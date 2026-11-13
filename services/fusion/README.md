@@ -101,6 +101,8 @@ with its default:
 | `inferenceTimeoutS` | `POLDER_FUSION_INFERENCE_TIMEOUT_S` | `120` | Longest silence from the inference server (s) |
 | `inferenceMode` | `POLDER_FUSION_INFERENCE_MODE` | `chat` | `chat` or `completion` (see below) |
 | `maxTokens` | `POLDER_FUSION_MAX_TOKENS` | `1024` | Maximum tokens per answer |
+| `temperature` | `POLDER_FUSION_TEMPERATURE` | `0.1` | Sampling temperature, 0.0 to 2.0; low keeps grounded answers stable and cited |
+| `seed` | `POLDER_FUSION_SEED` | none | Sampling seed for reproducible runs; not sent when unset |
 | `tokenBudgetPerSource` | `POLDER_FUSION_TOKEN_BUDGET_PER_SOURCE` | `2000` | Approximate token budget per snippet |
 | `startupProbeDelaysS` | `POLDER_FUSION_STARTUP_PROBE_DELAYS_S` | `[1, 2, 4, 8, 8, 8, 8]` | Delays between startup probes (s) |
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -45,6 +46,14 @@ def test_payload_includes_messages_and_caps() -> None:
 def test_payload_omits_stop_when_none() -> None:
     body = _payload([], max_tokens=1, temperature=0.0, stop=None, stream=False)
     assert "stop" not in body
+
+
+def test_payload_sends_seed_only_when_set() -> None:
+    common: dict[str, Any] = {"max_tokens": 1, "temperature": 0.0, "stop": None, "stream": False}
+    assert "seed" not in _payload([], **common)
+    assert "seed" not in _completion_payload("p", **common)
+    assert _payload([], seed=0, **common)["seed"] == 0
+    assert _completion_payload("p", seed=7, **common)["seed"] == 7
 
 
 def test_parse_sse_line_data_done() -> None:
@@ -260,3 +269,26 @@ def test_async_client_sends_model_name() -> None:
 
     asyncio.run(run())
     assert bodies[0]["model"] == "m"
+
+
+def test_client_sends_seed_only_when_set() -> None:
+    bodies, transport = _capture_bodies()
+    client = InferenceClient("http://127.0.0.1:8005", client=httpx.Client(transport=transport))
+    client.chat_completion([{"role": "user", "content": "hi"}])
+    client.chat_completion([{"role": "user", "content": "hi"}], seed=3)
+    assert "seed" not in bodies[0]
+    assert bodies[1]["seed"] == 3
+
+
+def test_async_client_sends_seed_and_temperature() -> None:
+    bodies, transport = _capture_bodies()
+
+    async def run() -> None:
+        client = AsyncInferenceClient(
+            "http://127.0.0.1:8005", client=httpx.AsyncClient(transport=transport)
+        )
+        await client.chat_completion([{"role": "user", "content": "hi"}], temperature=0.1, seed=9)
+
+    asyncio.run(run())
+    assert bodies[0]["seed"] == 9
+    assert bodies[0]["temperature"] == 0.1

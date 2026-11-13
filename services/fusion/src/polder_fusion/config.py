@@ -76,6 +76,13 @@ class FusionSettings(BaseSettings):
 
     # Maximum tokens the model may generate per answer.
     max_tokens: int = Field(default=1024, ge=1)
+    # Sampling temperature of the answer. Grounded answers want a low value: the model should
+    # restate the snippets and cite them, not vary its wording or skip a citation. The request
+    # value overrides llama-server's ``--temp``.
+    temperature: float = Field(default=0.1, ge=0.0, le=2.0)
+    # Sampling seed for reproducible runs (for example the evaluation set). ``None``: not sent,
+    # the server picks one.
+    seed: int | None = None
     # Approximate token budget per snippet; longer snippet texts are truncated.
     token_budget_per_source: int = Field(default=2000, ge=1)
     # Delays between inference-server probes at startup (seconds). The server may still be

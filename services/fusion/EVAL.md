@@ -63,6 +63,9 @@ Other flags: `--endpoint URL` (default: `/synthesize` at `fusion.host`/`fusion.p
 abstain phrase to look for; default: the dataset's `language`). The runner fails fast when
 `/healthz` does not answer, and exits 1 when a threshold is missed.
 
+For comparable runs, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) next to the default
+`fusion.temperature` of 0.1, so the same model and prompt give the same answers.
+
 `eval/last-run.json` (gitignored) holds the thresholds, a `summary` with the global metrics and a
 `by_category` breakdown, and an `items` list with the answer preview, citations, latency, and the
 `multi_source_*` fields of every item.

@@ -71,6 +71,7 @@ def _payload(
     stop: list[str] | None,
     stream: bool,
     return_progress: bool = False,
+    seed: int | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "messages": messages,
@@ -80,6 +81,8 @@ def _payload(
     }
     if stop:
         body["stop"] = stop
+    if seed is not None:
+        body["seed"] = seed
     if return_progress:
         body["return_progress"] = True
     return body
@@ -136,6 +139,7 @@ def _completion_payload(
     stop: list[str] | None,
     stream: bool,
     return_progress: bool = False,
+    seed: int | None = None,
 ) -> dict[str, Any]:
     """Build the body for /v1/completions (raw text completion). Used by
     callers that assemble a single prompt string themselves rather than
@@ -148,6 +152,8 @@ def _completion_payload(
     }
     if stop:
         body["stop"] = stop
+    if seed is not None:
+        body["seed"] = seed
     if return_progress:
         body["return_progress"] = True
     return body
@@ -224,6 +230,7 @@ class InferenceClient:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
+        seed: int | None = None,
     ) -> str:
         """Run a non-streaming completion and return the full assistant
         message text. Raises InferenceError on non-2xx."""
@@ -232,6 +239,7 @@ class InferenceClient:
             max_tokens=max_tokens,
             temperature=temperature,
             stop=stop,
+            seed=seed,
             stream=False,
         )
         r = self._client.post(f"{self._base_url}/v1/chat/completions", json=self._named(body))
@@ -253,6 +261,7 @@ class InferenceClient:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
+        seed: int | None = None,
         return_progress: bool = False,
     ) -> Iterator[str]:
         """Yield incremental token text as the server emits it. Raises
@@ -263,6 +272,7 @@ class InferenceClient:
             max_tokens=max_tokens,
             temperature=temperature,
             stop=stop,
+            seed=seed,
             stream=True,
             return_progress=return_progress,
         )
@@ -294,6 +304,7 @@ class InferenceClient:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
+        seed: int | None = None,
     ) -> str:
         """Raw /v1/completions (single prompt string). Used by callers
         that build their own structured prompt envelope and don't want
@@ -303,6 +314,7 @@ class InferenceClient:
             max_tokens=max_tokens,
             temperature=temperature,
             stop=stop,
+            seed=seed,
             stream=False,
         )
         r = self._client.post(f"{self._base_url}/v1/completions", json=self._named(body))
@@ -330,6 +342,7 @@ class InferenceClient:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
+        seed: int | None = None,
         return_progress: bool = False,
     ) -> Iterator[str]:
         """Streaming counterpart of completion()."""
@@ -338,6 +351,7 @@ class InferenceClient:
             max_tokens=max_tokens,
             temperature=temperature,
             stop=stop,
+            seed=seed,
             stream=True,
             return_progress=return_progress,
         )
@@ -423,12 +437,14 @@ class AsyncInferenceClient:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
+        seed: int | None = None,
     ) -> str:
         body = _payload(
             messages,
             max_tokens=max_tokens,
             temperature=temperature,
             stop=stop,
+            seed=seed,
             stream=False,
         )
         r = await self._client.post(f"{self._base_url}/v1/chat/completions", json=self._named(body))
@@ -450,6 +466,7 @@ class AsyncInferenceClient:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
+        seed: int | None = None,
         return_progress: bool = False,
     ) -> AsyncIterator[str]:
         body = _payload(
@@ -457,6 +474,7 @@ class AsyncInferenceClient:
             max_tokens=max_tokens,
             temperature=temperature,
             stop=stop,
+            seed=seed,
             stream=True,
             return_progress=return_progress,
         )
@@ -488,6 +506,7 @@ class AsyncInferenceClient:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
+        seed: int | None = None,
     ) -> str:
         """Raw /v1/completions (single prompt string)."""
         body = _completion_payload(
@@ -495,6 +514,7 @@ class AsyncInferenceClient:
             max_tokens=max_tokens,
             temperature=temperature,
             stop=stop,
+            seed=seed,
             stream=False,
         )
         r = await self._client.post(f"{self._base_url}/v1/completions", json=self._named(body))
@@ -522,6 +542,7 @@ class AsyncInferenceClient:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
+        seed: int | None = None,
         return_progress: bool = False,
     ) -> AsyncIterator[str]:
         """Streaming counterpart of completion()."""
@@ -530,6 +551,7 @@ class AsyncInferenceClient:
             max_tokens=max_tokens,
             temperature=temperature,
             stop=stop,
+            seed=seed,
             stream=True,
             return_progress=return_progress,
         )

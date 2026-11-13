@@ -15,6 +15,10 @@ Public API
     ``async generate(client, prompt, ...) -> str`` and
     ``generate_stream(client, prompt, ...) -> AsyncGenerator[str, None]``
         The same over raw ``/v1/completions`` (``inference_mode: completion``).
+
+All four take ``temperature`` and ``seed``. The endpoints pass ``fusion.temperature`` and
+``fusion.seed``; the defaults here are the SDK's, for other callers. A ``seed`` of ``None`` is
+not sent.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 
 import httpx
 
-from polder_sdk.inference_client import AsyncInferenceClient, InferenceError
+from polder_sdk.inference_client import DEFAULT_TEMPERATURE, AsyncInferenceClient, InferenceError
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +61,8 @@ async def generate(
     prompt: str,
     max_tokens: int = 1024,
     stop: list[str] | None = None,
+    temperature: float = DEFAULT_TEMPERATURE,
+    seed: int | None = None,
 ) -> str:
     """Run a non-streaming raw completion (``inference_mode: completion``).
 
@@ -68,7 +74,9 @@ async def generate(
     for a server that was unreachable at startup.
     """
     try:
-        return await client.completion(prompt, max_tokens=max_tokens, stop=stop or None)
+        return await client.completion(
+            prompt, max_tokens=max_tokens, temperature=temperature, stop=stop or None, seed=seed
+        )
     except (InferenceError, httpx.ReadTimeout) as exc:
         logger.error(
             "inference_failed",
@@ -82,6 +90,8 @@ async def generate_chat(
     messages: list[dict[str, str]],
     max_tokens: int = 1024,
     stop: list[str] | None = None,
+    temperature: float = DEFAULT_TEMPERATURE,
+    seed: int | None = None,
 ) -> str:
     """Chat counterpart of :func:`generate` (``inference_mode: chat``).
 
@@ -91,7 +101,13 @@ async def generate_chat(
     parser.
     """
     try:
-        return await client.chat_completion(messages, max_tokens=max_tokens, stop=stop or None)
+        return await client.chat_completion(
+            messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            stop=stop or None,
+            seed=seed,
+        )
     except (InferenceError, httpx.ReadTimeout) as exc:
         logger.error(
             "inference_failed",
@@ -105,6 +121,8 @@ def generate_stream(
     prompt: str,
     max_tokens: int = 1024,
     stop: list[str] | None = None,
+    temperature: float = DEFAULT_TEMPERATURE,
+    seed: int | None = None,
     cancel_event: asyncio.Event | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream a raw completion (``inference_mode: completion``).
@@ -113,7 +131,12 @@ def generate_stream(
     """
     return _relay_stream(
         client.completion_stream(
-            prompt, max_tokens=max_tokens, stop=stop or None, return_progress=True
+            prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            stop=stop or None,
+            seed=seed,
+            return_progress=True,
         ),
         cancel_event,
     )
@@ -124,6 +147,8 @@ def generate_chat_stream(
     messages: list[dict[str, str]],
     max_tokens: int = 1024,
     stop: list[str] | None = None,
+    temperature: float = DEFAULT_TEMPERATURE,
+    seed: int | None = None,
     cancel_event: asyncio.Event | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream a chat completion (``inference_mode: chat``).
@@ -132,7 +157,12 @@ def generate_chat_stream(
     """
     return _relay_stream(
         client.chat_completion_stream(
-            messages, max_tokens=max_tokens, stop=stop or None, return_progress=True
+            messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            stop=stop or None,
+            seed=seed,
+            return_progress=True,
         ),
         cancel_event,
     )

@@ -13,6 +13,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   partly warm install; [#10](https://github.com/polder-ai/polder/issues/10)). The README, tutorial,
   and roadmap say so, Linux stays unverified, and troubleshooting explains the harmless Hugging
   Face symlink warning on Windows.
+- Fusion answers are sampled at temperature 0.1 instead of the SDK default 0.7, which let the same
+  question produce different answers and occasionally none with a citation (#3). New settings
+  `fusion.temperature` and `fusion.seed` (reproducible runs); `seed` is also an optional parameter
+  of the SDK inference client.
 
 ### Fixed
 

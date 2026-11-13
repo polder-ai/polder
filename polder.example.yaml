@@ -27,6 +27,12 @@ fusion:
   inferenceMode: chat
   # Maximum tokens generated per answer.
   maxTokens: 1024
+  # Sampling temperature of the answer, 0.0 to 2.0. Grounded answers want a low value: the model
+  # should restate and cite the snippets, not vary its wording or skip a citation. Overrides
+  # llama-server's --temp.
+  temperature: 0.1
+  # Sampling seed for reproducible runs, such as the fusion evaluation; null: none is sent.
+  seed: null
   # Approximate token budget per snippet; longer snippet texts are truncated.
   tokenBudgetPerSource: 2000
   # Seconds to wait between inference-server probes at startup ([] probes once).

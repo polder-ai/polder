@@ -264,11 +264,21 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         try:
             if isinstance(rendered, list):
                 raw_answer = await llm_mod.generate_chat(
-                    client, rendered, max_tokens=settings.max_tokens, stop=_STOP
+                    client,
+                    rendered,
+                    max_tokens=settings.max_tokens,
+                    stop=_STOP,
+                    temperature=settings.temperature,
+                    seed=settings.seed,
                 )
             else:
                 raw_answer = await llm_mod.generate(
-                    client, rendered, max_tokens=settings.max_tokens, stop=_STOP
+                    client,
+                    rendered,
+                    max_tokens=settings.max_tokens,
+                    stop=_STOP,
+                    temperature=settings.temperature,
+                    seed=settings.seed,
                 )
         except httpx.TransportError as exc:
             # The inference server went away after startup. Answer as for a server that was
@@ -368,6 +378,8 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                         rendered,
                         max_tokens=settings.max_tokens,
                         stop=_STOP,
+                        temperature=settings.temperature,
+                        seed=settings.seed,
                         cancel_event=cancel_event,
                     )
                 else:
@@ -376,6 +388,8 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                         rendered,
                         max_tokens=settings.max_tokens,
                         stop=_STOP,
+                        temperature=settings.temperature,
+                        seed=settings.seed,
                         cancel_event=cancel_event,
                     )
                 try:

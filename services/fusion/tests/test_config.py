@@ -27,6 +27,8 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.inference_model == ""
     assert settings.inference_mode == "chat"
     assert settings.max_tokens == 1024
+    assert settings.temperature == 0.1
+    assert settings.seed is None
     assert settings.token_budget_per_source == 2000
     assert settings.startup_probe_delays_s == [1.0, 2.0, 4.0, 8.0, 8.0, 8.0, 8.0]
 
@@ -177,3 +179,48 @@ def test_example_section_lists_every_setting_with_its_default(
     defaults = FusionSettings().model_dump()
     _write_config(tmp_path / "polder.yaml", example.read_text(encoding="utf-8"), monkeypatch)
     assert FusionSettings().model_dump() == defaults
+
+
+def test_temperature_and_seed_come_from_the_platform_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(
+        tmp_path / "polder.yaml", "fusion:\n  temperature: 0.4\n  seed: 42\n", monkeypatch
+    )
+    settings = FusionSettings()
+    assert settings.temperature == 0.4
+    assert settings.seed == 42
+
+
+def test_env_overrides_temperature_and_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(
+        tmp_path / "polder.yaml", "fusion:\n  temperature: 0.4\n  seed: null\n", monkeypatch
+    )
+    monkeypatch.setenv("POLDER_FUSION_TEMPERATURE", "0")
+    monkeypatch.setenv("POLDER_FUSION_SEED", "7")
+    settings = FusionSettings()
+    assert settings.temperature == 0.0
+    assert settings.seed == 7
+
+
+@pytest.mark.parametrize("value", ["-0.1", "2.1"])
+def test_temperature_outside_zero_to_two_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("POLDER_FUSION_TEMPERATURE", value)
+    with pytest.raises(ValidationError, match="temperature"):
+        FusionSettings()
+
+
+@pytest.mark.parametrize("value", ["0", "2"])
+def test_temperature_bounds_are_inclusive(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("POLDER_FUSION_TEMPERATURE", value)
+    assert FusionSettings().temperature == float(value)
+
+
+def test_non_integer_seed_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("POLDER_FUSION_SEED", "abc")
+    with pytest.raises(ValidationError):
+        FusionSettings()

@@ -46,7 +46,8 @@ class StubInferenceClient:
     * ``aclose()`` is a no-op shutdown hook.
 
     ``calls`` records which transport method ran, so tests can assert the endpoint that
-    ``fusion.inference_mode`` selects.
+    ``fusion.inference_mode`` selects; ``call_kwargs`` records the keyword arguments of each call
+    (``temperature``, ``seed``, ...).
     """
 
     def __init__(
@@ -66,24 +67,28 @@ class StubInferenceClient:
         self._error = error
         self._on_stream_close = on_stream_close
         self.calls: list[str] = []
+        self.call_kwargs: list[dict[str, Any]] = []
 
     async def health(self) -> bool:
         return self._healthy
 
-    async def completion(self, prompt: str, **_: Any) -> str:
+    async def completion(self, prompt: str, **kwargs: Any) -> str:
         self.calls.append("completion")
+        self.call_kwargs.append(kwargs)
         if self._error is not None:
             raise self._error
         return self._text
 
-    async def chat_completion(self, messages: list[dict[str, str]], **_: Any) -> str:
+    async def chat_completion(self, messages: list[dict[str, str]], **kwargs: Any) -> str:
         self.calls.append("chat_completion")
+        self.call_kwargs.append(kwargs)
         if self._error is not None:
             raise self._error
         return self._text
 
-    async def completion_stream(self, prompt: str, **_: Any) -> AsyncIterator[str]:
+    async def completion_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
         self.calls.append("completion_stream")
+        self.call_kwargs.append(kwargs)
         try:
             for token in self._tokens():
                 if self._per_token_delay_s > 0:
@@ -94,9 +99,10 @@ class StubInferenceClient:
                 self._on_stream_close()
 
     async def chat_completion_stream(
-        self, messages: list[dict[str, str]], **_: Any
+        self, messages: list[dict[str, str]], **kwargs: Any
     ) -> AsyncIterator[str]:
         self.calls.append("chat_completion_stream")
+        self.call_kwargs.append(kwargs)
         try:
             for token in self._tokens():
                 if self._per_token_delay_s > 0:

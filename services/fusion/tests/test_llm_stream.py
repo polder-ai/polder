@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from polder_fusion import llm as llm_mod
-from polder_sdk.inference_client import AsyncInferenceClient, InferenceError
+from polder_sdk.inference_client import DEFAULT_TEMPERATURE, AsyncInferenceClient, InferenceError
 
 TRANSPORTS = ["completion", "chat"]
 
@@ -129,6 +129,54 @@ def test_generate_stream_requests_prefill_progress(transport: str) -> None:
     client = _RecordingStreamClient(tokens=["a"])
     _open(transport, client)
     assert client.stream_kwargs.get("return_progress") is True
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_generate_stream_passes_temperature_and_seed(transport: str) -> None:
+    client = _RecordingStreamClient(tokens=["a"])
+    _open(transport, client, temperature=0.2, seed=5)
+    assert client.stream_kwargs["temperature"] == 0.2
+    assert client.stream_kwargs["seed"] == 5
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_generate_stream_defaults_to_the_sdk_temperature_and_no_seed(transport: str) -> None:
+    client = _RecordingStreamClient(tokens=["a"])
+    _open(transport, client)
+    assert client.stream_kwargs["temperature"] == DEFAULT_TEMPERATURE
+    assert client.stream_kwargs["seed"] is None
+
+
+class _RecordingClient:
+    """Records the keyword arguments of the non-streaming calls."""
+
+    def __init__(self) -> None:
+        self.kwargs: dict[str, Any] = {}
+
+    async def completion(self, prompt: str, **kwargs: Any) -> str:
+        self.kwargs = kwargs
+        return "ok"
+
+    async def chat_completion(self, messages: list[dict[str, str]], **kwargs: Any) -> str:
+        self.kwargs = kwargs
+        return "ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", TRANSPORTS)
+async def test_generate_passes_temperature_and_seed(transport: str) -> None:
+    client = _RecordingClient()
+    if transport == "chat":
+        await llm_mod.generate_chat(
+            client,  # type: ignore[arg-type]
+            [{"role": "user", "content": "p"}],
+            temperature=0.3,
+            seed=11,
+        )
+    else:
+        await llm_mod.generate(client, "p", temperature=0.3, seed=11)  # type: ignore[arg-type]
+    assert client.kwargs["temperature"] == 0.3
+    assert client.kwargs["seed"] == 11
 
 
 class _FailingClient:

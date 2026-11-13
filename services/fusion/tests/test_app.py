@@ -259,3 +259,35 @@ def test_synthesize_503_when_inference_dies_after_startup(
         resp = client.post("/synthesize", json=_payload(["wiki-1"]))
     assert resp.status_code == 503
     assert "not reachable" in resp.json()["detail"].lower()
+
+
+@pytest.mark.parametrize(
+    ("mode", "endpoint"),
+    [
+        ("chat", "/synthesize"),
+        ("chat", "/synthesize/stream"),
+        ("completion", "/synthesize"),
+        ("completion", "/synthesize/stream"),
+    ],
+)
+def test_configured_temperature_and_seed_reach_the_inference_client(
+    make_client: Callable[..., TestClient], stub_cls: type[Any], mode: str, endpoint: str
+) -> None:
+    stub = stub_cls()
+    with make_client(stub, inference_mode=mode, temperature="0.3", seed="42") as client:
+        assert client.post(endpoint, json=_payload(["wiki-1"])).status_code == 200
+    (kwargs,) = stub.call_kwargs
+    assert kwargs["temperature"] == 0.3
+    assert kwargs["seed"] == 42
+
+
+@pytest.mark.parametrize("endpoint", ["/synthesize", "/synthesize/stream"])
+def test_default_temperature_is_low_and_no_seed_is_sent(
+    make_client: Callable[..., TestClient], stub_cls: type[Any], endpoint: str
+) -> None:
+    stub = stub_cls()
+    with make_client(stub) as client:
+        assert client.post(endpoint, json=_payload(["wiki-1"])).status_code == 200
+    (kwargs,) = stub.call_kwargs
+    assert kwargs["temperature"] == 0.1
+    assert kwargs["seed"] is None
