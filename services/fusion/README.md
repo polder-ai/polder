@@ -57,6 +57,10 @@ Response (`FusionResponse`):
   `wiki-1`, `filesystem-2-19`, `issues-ABC-385-0`. Any agent id works; nothing is hardcoded.
 - Citation-shaped markers whose id was not retrieved are removed from `answer` and listed in
   `invalidCitations`. `positions` are character offsets of each marker in `answer`.
+- A retrieved id in parentheses, `(wiki-1)`, is rewritten as the marker `[wiki-1]`. A bracketed
+  slug made from a title, `[access-request-form]` (lowercase letters and digits, three or more
+  hyphen-separated parts), that is not a retrieved id is removed. Other bracketed text, such as
+  `[see appendix]` or `[1]`, is left alone.
 - `snippets[].images` is passed through untouched; the prompt never includes it.
 - An `X-Request-ID` header is echoed into the logs.
 
@@ -69,7 +73,9 @@ Same request; the response is `text/event-stream` with one JSON event per `data:
 
 - `{"type": "token", "text": "..."}` for every generated chunk;
 - `{"type": "done", "citations": [...], "invalidCitations": [...]}` at the end, with citations
-  computed on the complete answer (tokens are streamed unfiltered);
+  computed on the complete answer. Tokens get the same parenthesized-id and slug repairs as
+  `/synthesize`; a possible marker is held back until it is complete. Hallucinated
+  citation-shaped markers are not removed from the stream, only reported;
 - `{"type": "error", "message": "..."}` on failure, including an unreachable inference server.
 
 Both endpoints share one lock, so the service runs one completion at a time. When a streaming
@@ -105,6 +111,7 @@ with its default:
 | `seed` | `POLDER_FUSION_SEED` | none | Sampling seed for reproducible runs; not sent when unset |
 | `tokenBudgetPerSource` | `POLDER_FUSION_TOKEN_BUDGET_PER_SOURCE` | `2000` | Approximate token budget per snippet |
 | `startupProbeDelaysS` | `POLDER_FUSION_STARTUP_PROBE_DELAYS_S` | `[1, 2, 4, 8, 8, 8, 8]` | Delays between startup probes (s) |
+| `minRerankScore` | `POLDER_FUSION_MIN_RERANK_SCORE` | none (off) | Relevance gate: abstain below this best rerank score (see below) |
 
 Section keys are camelCase like the other sections; snake_case spellings work too. An unknown key
 or an invalid value stops the service at startup, and so does a non-loopback `host` or
@@ -116,6 +123,29 @@ The language is a platform-wide setting: the top-level `language` key of `polder
 `fusion.language` (or `POLDER_FUSION_LANGUAGE`) only to give fusion a different language. The
 first of these that is set wins: `POLDER_FUSION_LANGUAGE`, `fusion.language`, `POLDER_LANGUAGE`,
 top-level `language`, then `en`.
+
+### Relevance gate
+
+For a question the sources do not cover, a model tends to say so and then list the snippets
+anyway. With `minRerankScore` set, the service compares it with the best cross-encoder score in
+the request, read from each snippet's `metadata.rerankScore`. Below the threshold it returns the
+catalog's fixed abstain answer (`fusion.answers.abstain`, for example "No information found in
+the sources.") without citations and without asking the model. `/synthesize/stream` sends that
+text as one `token` event followed by a `done` event with no citations. A request without rerank
+scores, for example with the reranker disabled, is never gated.
+
+The threshold depends on the rerank model and on the corpus, so there is no default. The scale
+of the score depends on the model: some cross-encoders return raw logits (roughly -10 to 10),
+others probabilities from 0 to 1. To choose a value:
+
+1. Run the service at log level INFO. Every `synthesize_request` and `synthesize_stream_request`
+   log line carries `best_rerank_score` (a number, never snippet text).
+2. Ask a set of questions your sources answer and a set they do not.
+3. Set `minRerankScore` below the lowest score of an answerable question, with a margin. A
+   threshold that is too high replaces real answers with the abstain answer.
+
+When the gate fires, the service logs `synthesize_relevance_gate` with the best score and the
+threshold.
 
 ### Inference mode
 

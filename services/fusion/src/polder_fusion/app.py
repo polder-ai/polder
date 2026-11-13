@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -28,7 +29,7 @@ from polder_fusion import llm as llm_mod
 from polder_fusion import prompt as prompt_mod
 from polder_fusion import queue as queue_mod
 from polder_fusion.config import FusionSettings, get_settings
-from polder_fusion.schema import FusionRequest, FusionResponse, FusionStreamChunk
+from polder_fusion.schema import FusionRequest, FusionResponse, FusionStreamChunk, Snippet
 from polder_sdk.inference_client import AsyncInferenceClient
 
 logger = logging.getLogger(__name__)
@@ -211,6 +212,45 @@ def _preview(rendered: str | list[dict[str, str]]) -> str:
     return text[:200]
 
 
+#: Snippet metadata key that carries the cross-encoder score of the rerank step.
+RERANK_SCORE_KEY = "rerankScore"
+
+
+def _best_rerank_score(snippets: list[Snippet]) -> float | None:
+    """Highest finite ``metadata.rerankScore`` among ``snippets``; None when none carries one."""
+    scores = [
+        float(value)
+        for snippet in snippets
+        if isinstance(value := snippet.metadata.get(RERANK_SCORE_KEY), int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    ]
+    return max(scores, default=None)
+
+
+def _gated_answer(
+    settings: FusionSettings, best_score: float | None, request_id: str, endpoint: str
+) -> str | None:
+    """The abstain answer when the relevance gate fires, else None (ask the model).
+
+    Fires only when ``min_rerank_score`` is set and the request carries rerank scores whose best
+    is below it. Logs the scores only, never snippet text or the question.
+    """
+    threshold = settings.min_rerank_score
+    if threshold is None or best_score is None or best_score >= threshold:
+        return None
+    logger.info(
+        "synthesize_relevance_gate",
+        extra={
+            "request_id": request_id,
+            "endpoint": endpoint,
+            "best_rerank_score": best_score,
+            "min_rerank_score": threshold,
+        },
+    )
+    return prompt_mod.abstain_phrase(settings.language)
+
+
 def _unavailable_reason() -> str:
     settings = state.settings or get_settings()
     return state.model_load_error or _unreachable_message(settings)
@@ -232,9 +272,16 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     """Fuse snippets into a cited answer using the inference server.
 
     Returns 503 when the inference server is unreachable. Concurrent requests are serialized
-    by an ``asyncio.Lock`` (see :mod:`polder_fusion.queue`).
+    by an ``asyncio.Lock`` (see :mod:`polder_fusion.queue`). When the relevance gate fires (see
+    ``min_rerank_score``), returns the abstain answer without asking the model.
     """
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    settings = state.settings or get_settings()
+
+    best_score = _best_rerank_score(request.snippets)
+    abstain = _gated_answer(settings, best_score, request_id, "synthesize")
+    if abstain is not None:
+        return FusionResponse(answer=abstain, citations=[], invalidCitations=None)
 
     client = await _ensure_inference_available()
     if client is None:
@@ -242,7 +289,6 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         logger.warning("synthesize_unavailable", extra={"request_id": request_id, "reason": msg})
         raise HTTPException(status_code=503, detail=msg)
 
-    settings = state.settings or get_settings()
     started = time.monotonic()
 
     rendered = _render(request, settings)
@@ -253,6 +299,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "question_len": len(request.question),
             "snippets": len(request.snippets),
             "inference_mode": settings.inference_mode,
+            "best_rerank_score": best_score,
             "prompt_preview": _preview(rendered),
         },
     )
@@ -290,10 +337,11 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             )
             raise HTTPException(status_code=503, detail=_unreachable_message(settings)) from exc
 
-    parsed = citations_mod.parse_citations(raw_answer)
     valid_ids = [s.id for s in request.snippets]
+    answer = citations_mod.normalize_answer(raw_answer, valid_ids)
+    parsed = citations_mod.parse_citations(answer)
     valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
-    cleaned = citations_mod.strip_invalid(raw_answer, invalid_ids).strip()
+    cleaned = citations_mod.strip_invalid(answer, invalid_ids).strip()
 
     duration_ms = int((time.monotonic() - started) * 1000)
     logger.info(
@@ -333,8 +381,24 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
     the terminal ``done`` event. A periodic ``Request.is_disconnected`` check ends the stream
     and closes the upstream connection while the lock is still held, so the inference server
     stops before the next request starts.
+
+    Tokens pass through :class:`polder_fusion.citations.AnswerFilter`, which repairs a
+    parenthesized id or drops a title slug before it reaches the client. When the relevance gate
+    fires, the abstain answer is sent as one token event and a done event without citations.
     """
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    settings = state.settings or get_settings()
+
+    best_score = _best_rerank_score(request.snippets)
+    abstain = _gated_answer(settings, best_score, request_id, "synthesize_stream")
+    if abstain is not None:
+        abstain_text = abstain
+
+        async def _abstain_stream() -> AsyncIterator[str]:
+            yield _sse_pack(FusionStreamChunk(type="token", text=abstain_text))
+            yield _sse_pack(FusionStreamChunk(type="done", citations=[]))
+
+        return StreamingResponse(_abstain_stream(), media_type="text/event-stream")
 
     client = await _ensure_inference_available()
     if client is None:
@@ -349,7 +413,6 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
 
         return StreamingResponse(_error_stream(), media_type="text/event-stream")
 
-    settings = state.settings or get_settings()
     started = time.monotonic()
 
     rendered = _render(request, settings)
@@ -360,10 +423,12 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             "question_len": len(request.question),
             "snippets": len(request.snippets),
             "inference_mode": settings.inference_mode,
+            "best_rerank_score": best_score,
         },
     )
 
     valid_ids = [s.id for s in request.snippets]
+    answer_filter = citations_mod.AnswerFilter(valid_ids)
     cancel_event = asyncio.Event()
 
     async def _event_stream() -> AsyncIterator[str]:
@@ -404,8 +469,10 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                                     extra={"request_id": request_id},
                                 )
                                 return
-                        accumulated.append(token)
-                        yield _sse_pack(FusionStreamChunk(type="token", text=token))
+                        text = answer_filter.feed(token)
+                        if text:
+                            accumulated.append(text)
+                            yield _sse_pack(FusionStreamChunk(type="token", text=text))
                 finally:
                     # Close the upstream stream before the lock is released: left to the
                     # garbage collector, the next queued request could reach the inference
@@ -415,8 +482,13 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             if cancel_event.is_set():
                 return
 
-            raw_answer = "".join(accumulated)
-            parsed = citations_mod.parse_citations(raw_answer)
+            tail = answer_filter.flush()
+            if tail:
+                accumulated.append(tail)
+                yield _sse_pack(FusionStreamChunk(type="token", text=tail))
+
+            answer = "".join(accumulated)
+            parsed = citations_mod.parse_citations(answer)
             valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
 
             duration_ms = int((time.monotonic() - started) * 1000)

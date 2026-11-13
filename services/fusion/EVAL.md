@@ -90,7 +90,9 @@ For comparable runs, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) nex
   the model the abstain phrase (that template caused spurious abstentions when relevant snippets
   were present); the API gateway sends it when retrieval returns nothing. A model that declines
   in its own words therefore counts as "no abstention", so read the abstain rate together with
-  the per-item answers.
+  the per-item answers. The alternative to an abstain sentence in the prompt is the relevance gate
+  `fusion.minRerankScore` (see [README.md](README.md#relevance-gate)); this set's snippets carry
+  no rerank scores, so the gate never fires here.
 - **Small N.** 50 items are enough as a smoke alarm, not for statistical significance. Swings of
   a few percentage points between runs are normal.
 - **Not deterministic.** The runner does not pin the sampling temperature, so results vary

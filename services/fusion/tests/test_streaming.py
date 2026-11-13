@@ -77,7 +77,10 @@ def test_stream_emits_tokens_in_order_then_done(stream_client: TestClient) -> No
     done_events = [e for e in events if e["type"] == "done"]
 
     assert len(done_events) == 1
-    assert [e["text"] for e in token_events] == CANNED_TOKENS
+    # The answer filter may hold a trailing space back until the next token (a title slug there
+    # would take it along), so compare the text, not the chunking.
+    assert "".join(e["text"] for e in token_events) == "".join(CANNED_TOKENS)
+    assert len(token_events) > 1
 
     done = done_events[0]
     assert done["citations"] == [{"snippetId": "wiki-1", "positions": [13]}]

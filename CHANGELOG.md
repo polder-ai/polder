@@ -38,6 +38,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   skipped with one notice each and marked in `--list` (#6).
 - `llama.gpu_layers` in a profile now reaches the llama.cpp servers: run-all adds
   `--n-gpu-layers <value>` to every `llama-server` service that does not pass it itself (#6).
+- For a question the sources do not cover, fusion listed every retrieved snippet and showed ids
+  as raw text such as `(fs-2-0)` (#2). A retrieved id in parentheses now becomes a citation, and
+  the new relevance gate `fusion.minRerankScore` (off by default; the value depends on the rerank
+  model and the corpus) returns the abstain answer without asking the model. A bracketed slug of a
+  document title, such as `[acme-backup-schedule]`, is removed from the answer (#3).
 
 ## [0.1.0-alpha.2] - 2026-11-13
 

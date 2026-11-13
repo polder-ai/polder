@@ -116,6 +116,12 @@ class FusionSettings(BaseSettings):
     # loading its model when every service starts at once; afterwards each request re-probes.
     startup_probe_delays_s: list[float] = Field(default=[1.0, 2.0, 4.0, 8.0, 8.0, 8.0, 8.0])
 
+    # Relevance gate: when the best cross-encoder score among the snippets (``rerankScore`` in a
+    # snippet's metadata) is below this value, the fixed abstain answer is returned without
+    # asking the model. The scale depends on the rerank model and the corpus, so there is no
+    # safe default. None disables the gate, and so does a request without rerank scores.
+    min_rerank_score: float | None = Field(default=None, allow_inf_nan=False)
+
     @field_validator("host")
     @classmethod
     def _host_is_loopback(cls, value: str) -> str:

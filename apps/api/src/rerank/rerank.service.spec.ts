@@ -5,7 +5,7 @@
 
 import type { Snippet } from '@polder-ai/shared-types';
 
-import { RerankService } from './rerank.service';
+import { RERANK_SCORE_KEY, RerankService } from './rerank.service';
 import { RerankClient } from './rerank.client';
 import type { RerankConfig } from '../config/configuration';
 
@@ -74,6 +74,46 @@ describe('RerankService', () => {
       { id: 'b', text: 'text-b' },
       { id: 'c', text: 'text-c' },
     ]);
+  });
+
+  it('adds the rerank score to the metadata of each reranked snippet', async () => {
+    const rerank = jest.fn().mockResolvedValue({
+      ranked: [
+        { id: 'b', score: -1.25 },
+        { id: 'a', score: 0.75 },
+      ],
+    });
+    const client = { rerank } as unknown as RerankClient;
+    const svc = new RerankService(client, enabledCfg);
+    const a = { ...snippet('a'), metadata: { path: 'docs/a.md' } };
+    const b = snippet('b');
+    const out = await svc.rerank('q', [a, b]);
+    expect(RERANK_SCORE_KEY).toBe('rerankScore');
+    expect(out.snippets.map((s) => s.metadata)).toEqual([
+      { rerankScore: -1.25 },
+      { path: 'docs/a.md', rerankScore: 0.75 },
+    ]);
+    // Every other field is kept, and the input snippets are not mutated.
+    expect(out.snippets[1]).toEqual({ ...a, metadata: { path: 'docs/a.md', rerankScore: 0.75 } });
+    expect(a.metadata).toEqual({ path: 'docs/a.md' });
+    expect(b.metadata).toEqual({});
+  });
+
+  it('leaves metadata untouched when rerank is disabled or fails', async () => {
+    const snippets = [snippet('a'), snippet('b')];
+    const disabled = new RerankService(
+      { rerank: jest.fn() } as unknown as RerankClient,
+      disabledCfg,
+    );
+    const failing = new RerankService(
+      { rerank: jest.fn().mockRejectedValue(new Error('timeout')) } as unknown as RerankClient,
+      enabledCfg,
+    );
+    for (const svc of [disabled, failing]) {
+      const out = await svc.rerank('q', snippets);
+      expect(out.applied).toBe(false);
+      expect(out.snippets.every((s) => !(RERANK_SCORE_KEY in s.metadata))).toBe(true);
+    }
   });
 
   it('falls back to the raw fan-out order when the rerank service throws', async () => {

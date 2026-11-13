@@ -11,9 +11,11 @@
  *     logs a WARN and returns snippets unchanged (raw fan-out fallback). The
  *     fusion call must never fail because the reranker is degraded.
  *
- * The original snippet objects are preserved (only their order/length changes)
- * so all downstream consumers — citations, web app rendering, persistence — keep
- * working without contract changes.
+ * The snippets keep every field (only their order/length changes) so all
+ * downstream consumers — citations, web app rendering, persistence — keep
+ * working without contract changes. A reranked snippet is a copy whose
+ * metadata also carries the cross-encoder score as `rerankScore`, which the
+ * fusion service's relevance gate (`fusion.minRerankScore`) reads.
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
@@ -23,6 +25,9 @@ import type { RerankConfig } from '../config/configuration';
 
 import { RerankClient } from './rerank.client';
 import { RERANK_CONFIG } from './rerank.tokens';
+
+/** Snippet metadata key for the cross-encoder score; read by the fusion relevance gate. */
+export const RERANK_SCORE_KEY = 'rerankScore';
 
 export interface RerankInvocationOptions {
   requestId?: string;
@@ -85,7 +90,12 @@ export class RerankService {
       const reordered: Snippet[] = [];
       for (const ranked of response.ranked) {
         const snippet = byId.get(ranked.id);
-        if (snippet) reordered.push(snippet);
+        if (!snippet) continue;
+        reordered.push(
+          Number.isFinite(ranked.score)
+            ? { ...snippet, metadata: { ...snippet.metadata, [RERANK_SCORE_KEY]: ranked.score } }
+            : snippet,
+        );
       }
       // Defensive: if the reranker dropped every id (mismatched contract),
       // fall back to the original order so fusion still has something to

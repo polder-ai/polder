@@ -45,6 +45,10 @@ fusion:
   tokenBudgetPerSource: 2000
   # Seconds to wait between inference-server probes at startup ([] probes once).
   startupProbeDelaysS: [1, 2, 4, 8, 8, 8, 8]
+  # Relevance gate: when the best rerank score of a question is below this, answer "no
+  # information found" without asking the model. Depends on the rerank model and the corpus;
+  # measure it first (see services/fusion/README.md). null disables the gate.
+  minRerankScore: null
 
 # --- Rerank: cross-encoder rescoring of hits from all agents ------------------------------
 rerank:
