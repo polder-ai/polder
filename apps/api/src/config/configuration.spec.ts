@@ -854,7 +854,7 @@ describe('loadConfig()', () => {
   const quiet = (): void => undefined;
 
   beforeEach(() => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), 'polder-load-')));
+    dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'polder-load-')));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 

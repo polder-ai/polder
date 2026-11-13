@@ -27,7 +27,7 @@ describe('platform config lookup', () => {
   let cwd: string;
 
   beforeEach(() => {
-    base = realpathSync(mkdtempSync(join(tmpdir(), 'polder-config-')));
+    base = realpathSync.native(mkdtempSync(join(tmpdir(), 'polder-config-')));
     repo = join(base, 'repo');
     cwd = join(repo, 'apps', 'api');
     mkdirSync(cwd, { recursive: true });
