@@ -12,5 +12,15 @@ A new ADR starts as a pull request and stays open for comments for at least five
 | [0003](0003-gitflow-branching-model.md) | Gitflow branching model | Superseded by 0005 |
 | [0004](0004-monorepo-with-uv-and-pnpm.md) | Monorepo with uv and pnpm workspaces | Accepted |
 | [0005](0005-trunk-based-development.md) | Trunk-based development | Accepted |
+| [0006](0006-packaging-and-desktop-shell.md) | Packaging and desktop shell | Proposed |
+| [0007](0007-per-user-data-directory.md) | Per-user data directory | Proposed |
+| [0008](0008-network-policy-and-model-provisioning.md) | Network policy and model provisioning | Proposed |
+| [0009](0009-one-inference-runtime.md) | One inference runtime on the default path | Proposed |
+| [0010](0010-hardware-detection-and-profile-contract-v2.md) | Hardware detection and profile contract v2 | Proposed |
+| [0011](0011-settings-store-and-local-administrator.md) | Settings store and local administrator | Proposed |
+| [0012](0012-branding-and-theme-contract.md) | Branding and theme contract | Proposed |
+| [0013](0013-assistant-persona.md) | Assistant persona | Proposed |
+| [0014](0014-signing-and-distribution.md) | Signing and distribution | Proposed |
+| [0015](0015-process-model-and-stop-protocol.md) | Process model and stop protocol | Proposed |
 
 To add one, copy the structure of an existing ADR, take the next number, and open a PR.

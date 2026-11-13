@@ -47,6 +47,16 @@ nav:
       - adr/0003-gitflow-branching-model.md
       - adr/0004-monorepo-with-uv-and-pnpm.md
       - adr/0005-trunk-based-development.md
+      - adr/0006-packaging-and-desktop-shell.md
+      - adr/0007-per-user-data-directory.md
+      - adr/0008-network-policy-and-model-provisioning.md
+      - adr/0009-one-inference-runtime.md
+      - adr/0010-hardware-detection-and-profile-contract-v2.md
+      - adr/0011-settings-store-and-local-administrator.md
+      - adr/0012-branding-and-theme-contract.md
+      - adr/0013-assistant-persona.md
+      - adr/0014-signing-and-distribution.md
+      - adr/0015-process-model-and-stop-protocol.md
 
 markdown_extensions:
   - admonition
