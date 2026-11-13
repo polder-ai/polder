@@ -273,7 +273,7 @@ class Setup:
     def preflight_ollama(
         self,
         *,
-        which: Callable[[str], str | None] = shutil.which,
+        which: Callable[[str], str | None] | None = None,
         installed_models: Callable[..., list[str] | None] | None = None,
     ) -> bool:
         """With --with-ollama: fail fast, before any download, if Ollama cannot be used.
@@ -289,6 +289,8 @@ class Setup:
             info(f"dry run: would check that Ollama is installed and answers at {host}")
             return True
         probe = installed_models or setup_ollama.installed_models
+        # Resolve shutil.which at call time, so tests that patch it are honored.
+        which = which or shutil.which
         reachable = probe(host, timeout=3.0) is not None
         problem = ollama_problem(host, binary=which("ollama"), reachable=reachable)
         if problem:

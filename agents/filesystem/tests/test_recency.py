@@ -1,8 +1,11 @@
 """Tests for document dates: capture, migration, and recency boost."""
 
+import os
 import sqlite3
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))  # legacy layout shim
@@ -19,6 +22,10 @@ DAY = 86400.0
 _DOC = "\\\\files.example.test\\share\\a.docx"
 
 
+@pytest.mark.skipif(
+    os.name != "nt" and not hasattr(os.stat("."), "st_birthtime"),
+    reason="this filesystem reports no creation time (st_birthtime); the scanner stores None",
+)
 def test_scanner_captures_creation_time(tmp_path):
     (tmp_path / "doc.docx").write_bytes(b"x" * 200)
     sources = SourcesConfig(roots=[SourceRootConfig(key="t", path=str(tmp_path), enabled=True)])
