@@ -1,7 +1,7 @@
 # Agent manifest (draft). The schema follows the agent contract draft in
 # docs/architecture/overview.md and may change before v0.1.
 id: confluence
-version: 0.1.0a2
+version: 0.1.0a3
 display_name: Confluence wiki
 description: >-
   Indexes Confluence space exports (XML/ZIP backups, PDF spaces, and loose documents, with

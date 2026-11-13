@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0-alpha.3] - 2026-11-13
+
+The first round of beta feedback, tested on Windows 11 with an AMD Ryzen AI Max: answers cite more
+reliably and say so when they cannot, the quickstart abstains on questions its documents do not
+answer, credential redaction catches far more labeled forms, and CI now runs on Linux, macOS, and
+Windows. **Upgrading:** follow the re-index steps under Security so text redacted by the new rules
+also leaves existing indexes.
+
 ### Added
 
 - CI runs `pnpm -r test` on `windows-latest` in its own job, next to the Python checks that
@@ -43,29 +51,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- The Confluence agent registers its startup and shutdown steps with a FastAPI `lifespan` handler instead of the deprecated `on_event` hooks, and the test run now fails on a deprecation raised from Polder's own modules (#8).
+- The Confluence agent registers its startup and shutdown steps with a FastAPI `lifespan` handler
+  instead of the deprecated `on_event` hooks, and the test run now fails on a deprecation raised
+  from Polder's own modules (#8).
 - `tools/run-all.py` no longer starts serving services on an ingest profile: each service in
   `tools/run-all.yaml` names its `roles:`, and services the profile's role does not run are
   skipped with one notice each and marked in `--list` (#6).
 - `llama.gpu_layers` in a profile now reaches the llama.cpp servers: run-all adds
   `--n-gpu-layers <value>` to every `llama-server` service that does not pass it itself (#6).
-- For a question the sources do not cover, fusion listed every retrieved snippet and showed ids
-  as raw text such as `(fs-2-0)` (#2). A retrieved id in parentheses now becomes a citation, and
-  the new relevance gate `fusion.minRerankScore` (the value depends on the rerank model and the
-  corpus) returns the abstain answer without asking the model. A bracketed slug of a
-  document title, such as `[acme-backup-schedule]`, is removed from the answer (#3).
+- For a question the sources do not cover, fusion listed every retrieved snippet, with ids as raw
+  text such as `(fs-2-0)` (#2). The new relevance gate `fusion.minRerankScore` returns the fixed
+  abstain answer without asking the model; the quickstart turns it on (see Changed, #22).
+- Citations the model writes in another form now count (#2, #20, #26). `(fs-2-0)`,
+  `[Cite: fs-0-0]`, and `[oncall-runbook.md:fs-0-0]` become `[fs-0-0]`. A bracketed slug of a
+  document name, also when truncated with `…`, becomes the citation of the one retrieved snippet
+  it names (through its title, a heading, its file name, or a one-word name of at least twelve
+  characters); any other slug is removed and listed in `invalidCitations`. The system prompt shows
+  one example of the exact citation form.
 - The issue templates applied labels that do not exist in the repository (`kind/*`, `area/*`,
   `needs-triage`), so new issues arrived without any label. They now apply `bug` or
   `enhancement`, the labels the project uses (#7).
-- Fusion turns a bracketed slug of a document name, such as
-  `[dijkzicht-conserven-bv-back-upschema]`, into the citation of the one retrieved snippet it
-  names, also when it is truncated with `…`, instead of leaving the answer uncited; a slug that
-  names no snippet or several is removed as before and now listed in `invalidCitations` (#20).
-- Fusion answers were often uncited when the model wrote a label or file name before the id
-  (`[Cite: fs-0-0]`, `[oncall-runbook.md:fs-0-0]`); such markers now become `[fs-0-0]`, a slug can
-  map through a one-word name of at least twelve characters (`verlofregeling`), and the system
-  prompt shows one example of the exact citation form (#26).
-
 ### Security
 
 - The filesystem agent redacts labeled credentials it missed before: compound, plural, and
@@ -201,6 +206,7 @@ and evaluation sets per agent (see the roadmap).
 - The API checks the id_token nonce, requires a session secret of at least 32 characters, and
   allows anonymous mode only on loopback.
 
-[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-alpha.2...main
+[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-alpha.3...main
+[0.1.0-alpha.3]: https://github.com/polder-ai/polder/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/polder-ai/polder/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/polder-ai/polder/releases/tag/v0.1.0-alpha.1

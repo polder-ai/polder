@@ -1,6 +1,6 @@
 [project]
 name = "polder-rerank"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "Cross-encoder reranking service that makes hits from different agents comparable."
 readme = "README.md"
 license = "Apache-2.0"

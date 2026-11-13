@@ -1,6 +1,6 @@
 {
   "name": "@polder-ai/api",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "private": true,
   "description": "Polder API gateway (NestJS): sign-in, roles and permissions, threads, and fan-out to the agents.",
   "scripts": {
