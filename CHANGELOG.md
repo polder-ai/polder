@@ -29,6 +29,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the gateway's "nothing found" answer, which was always English, and of fusion unless
   `fusion.language` is set; `answerCode` is unchanged
   ([#9](https://github.com/polder-ai/polder/issues/9)).
+- `polder.example.yaml`, which the quickstart reads when there is no `polder.yaml`, turns the
+  fusion relevance gate on with `fusion.minRerankScore: -5.0`, so an unanswerable question gets the
+  fixed abstain answer instead of a list of cited documents that looks grounded (#22). The value is
+  calibrated for the pinned rerank model `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` (raw logits)
+  on one corpus of 8 Dutch documents; re-measure it from the `best_rerank_score` log field when you
+  change the rerank model or corpus. The code default stays off, and a `polder.yaml` copied from an
+  older example keeps `minRerankScore: null` until you set it.
 
 ### Fixed
 
@@ -40,8 +47,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `--n-gpu-layers <value>` to every `llama-server` service that does not pass it itself (#6).
 - For a question the sources do not cover, fusion listed every retrieved snippet and showed ids
   as raw text such as `(fs-2-0)` (#2). A retrieved id in parentheses now becomes a citation, and
-  the new relevance gate `fusion.minRerankScore` (off by default; the value depends on the rerank
-  model and the corpus) returns the abstain answer without asking the model. A bracketed slug of a
+  the new relevance gate `fusion.minRerankScore` (the value depends on the rerank model and the
+  corpus) returns the abstain answer without asking the model. A bracketed slug of a
   document title, such as `[acme-backup-schedule]`, is removed from the answer (#3).
 - The issue templates applied labels that do not exist in the repository (`kind/*`, `area/*`,
   `needs-triage`), so new issues arrived without any label. They now apply `bug` or

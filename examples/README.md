@@ -42,3 +42,10 @@ To run these questions end to end, follow the
 A cited answer to questions 1 to 4 should name the document in the right-hand column. For
 question 5 a grounded answer says that nothing relevant was found; an invented figure means the
 answer is not based on the documents.
+
+Question 5 is what the fusion relevance gate is for: when the best rerank score of a question
+stays below `fusion.minRerankScore` (`-5.0` in `polder.example.yaml`), Polder answers "No
+information found in the sources." without citations and without asking the model. That threshold
+was measured on one small Dutch corpus, not on these questions; when question 5 still gets an
+answer that lists documents, compare the `best_rerank_score` field in the fusion log with the
+threshold (see the [fusion README](../services/fusion/README.md#relevance-gate)).

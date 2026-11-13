@@ -111,7 +111,7 @@ with its default:
 | `seed` | `POLDER_FUSION_SEED` | none | Sampling seed for reproducible runs; not sent when unset |
 | `tokenBudgetPerSource` | `POLDER_FUSION_TOKEN_BUDGET_PER_SOURCE` | `2000` | Approximate token budget per snippet |
 | `startupProbeDelaysS` | `POLDER_FUSION_STARTUP_PROBE_DELAYS_S` | `[1, 2, 4, 8, 8, 8, 8]` | Delays between startup probes (s) |
-| `minRerankScore` | `POLDER_FUSION_MIN_RERANK_SCORE` | none (off) | Relevance gate: abstain below this best rerank score (see below) |
+| `minRerankScore` | `POLDER_FUSION_MIN_RERANK_SCORE` | none (off); `-5.0` in `polder.example.yaml` | Relevance gate: abstain below this best rerank score (see below) |
 
 Section keys are camelCase like the other sections; snake_case spellings work too. An unknown key
 or an invalid value stops the service at startup, and so does a non-loopback `host` or
@@ -134,9 +134,21 @@ the sources.") without citations and without asking the model. `/synthesize/stre
 text as one `token` event followed by a `done` event with no citations. A request without rerank
 scores, for example with the reranker disabled, is never gated.
 
-The threshold depends on the rerank model and on the corpus, so there is no default. The scale
+The threshold depends on the rerank model and on the corpus, so the service itself has no
+default: without `minRerankScore` the gate is off. `polder.example.yaml` sets `-5.0`, paired with
+the cross-encoder it pins in `rerank.modelName` (`cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`,
+which returns raw logits). The quickstart has no `polder.yaml`, so every service reads the
+example and the gate is on there. A `polder.yaml` copied from an older example keeps
+`minRerankScore: null`, and the gate stays off until you set it.
+
+The value comes from one measurement (issue #22): on one corpus of 8 Dutch documents, answerable
+questions scored from -1.05 to 9.59 and unanswerable ones from -7.51 to -6.43. It is not measured
+on the English questions of the sample corpus or on other corpora, and the evaluation set in
+[EVAL.md](EVAL.md) carries no rerank scores, so `eval/run_eval.py` does not exercise the gate.
+Re-measure it when you change the rerank model or index a corpus of a different kind. The scale
 of the score depends on the model: some cross-encoders return raw logits (roughly -10 to 10),
-others probabilities from 0 to 1. To choose a value:
+others probabilities from 0 to 1, so a logit threshold such as `-5.0` never fires on a
+probability model and must be replaced, not kept. To choose a value:
 
 1. Run the service at log level INFO. Every `synthesize_request` and `synthesize_stream_request`
    log line carries `best_rerank_score` (a number, never snippet text).
