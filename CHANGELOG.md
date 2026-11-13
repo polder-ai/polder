@@ -14,6 +14,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and roadmap say so, Linux stays unverified, and troubleshooting explains the harmless Hugging
   Face symlink warning on Windows.
 
+### Fixed
+
+- The Confluence agent registers its startup and shutdown steps with a FastAPI `lifespan` handler instead of the deprecated `on_event` hooks, and the test run now fails on a deprecation raised from Polder's own modules (#8).
+
 ## [0.1.0-alpha.2] - 2026-11-13
 
 Makes the quickstart work on a clean machine. In 0.1.0-alpha.1 it stopped at the indexing step;

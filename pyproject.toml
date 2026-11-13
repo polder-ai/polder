@@ -88,6 +88,8 @@ testpaths = [
 pythonpath = ["tools"]
 addopts = "-ra --strict-markers --import-mode=importlib"
 asyncio_default_fixture_loop_scope = "function"
+# A deprecation raised from Polder's own modules fails the run; third-party ones do not.
+filterwarnings = ["error::DeprecationWarning:polder_.*"]
 markers = [
   "heavy: requires heavy ML dependencies (torch, sentence-transformers); runs in a dedicated CI job",
   "agpl: requires the optional AGPL-licensed PyMuPDF extra; skipped when it is not installed",

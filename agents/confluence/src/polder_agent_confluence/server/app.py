@@ -25,6 +25,8 @@ import re
 import time
 import uuid
 from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from html import escape
 from importlib import resources
@@ -115,7 +117,6 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
             (default: the configuration file's directory, ``settings.base_dir``).
     """
     root = Path(project_root) if project_root is not None else settings.base_dir
-    app = FastAPI(title=settings.pipeline.name)
     ui_html = render_ui(settings, message_catalog(settings.language))
 
     # State, per process
@@ -174,8 +175,8 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
     # Startup / shutdown
     # ---------------------------------------------------------------------------
 
-    @app.on_event("startup")
-    async def startup_event():
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Load the embedding model synchronously in the main thread before the
         # worker starts, so it is never loaded inside asyncio.to_thread
         # (thread-safety).
@@ -198,11 +199,11 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
             logger.info("Research backend (lazy): %s%s", backend, extra)
         except Exception as exc:  # informational only
             logger.warning("Could not resolve research backend at startup: %s", exc)
-
-    @app.on_event("shutdown")
-    async def shutdown_event():
+        yield
         if worker_task_ref[0] is not None:
             worker_task_ref[0].cancel()
+
+    app = FastAPI(title=settings.pipeline.name, lifespan=lifespan)
 
     # ---------------------------------------------------------------------------
     # Endpoints
