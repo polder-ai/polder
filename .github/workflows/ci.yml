@@ -61,6 +61,25 @@ jobs:
       - run: pnpm -r test
       - run: pnpm -r build
 
+  typescript-windows:
+    # Independent of the Linux job, so a Windows failure shows up on its own. The Python checks
+    # already run on windows-latest through the matrix of the python job. windows-latest has the
+    # Visual Studio Build Tools preinstalled, which native modules such as better-sqlite3 need
+    # when no prebuilt binary matches.
+    name: TypeScript (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r test
+
   hygiene:
     name: Public hygiene
     runs-on: ubuntu-latest

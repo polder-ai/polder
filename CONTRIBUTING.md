@@ -127,7 +127,8 @@ To start the platform and index the sample corpus, follow the
 
 ### Running the checks locally
 
-CI runs these same checks. Run them before you push:
+CI runs these same checks, the Python ones on Linux, macOS, and Windows and the TypeScript tests
+also on Windows (`.github/workflows/ci.yml`). Run them before you push:
 
 ```bash
 uv run ruff check .             # lint

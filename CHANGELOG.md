@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- CI runs `pnpm -r test` on `windows-latest` in its own job, next to the Python checks that
+  already run on Windows through the job matrix (#5).
+
 ### Changed
 
 - The quickstart is now also verified on Windows 11 x86-64 (AMD Ryzen AI Max, `cpu-16gb` profile,
