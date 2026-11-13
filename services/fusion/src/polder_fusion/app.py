@@ -338,10 +338,13 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             raise HTTPException(status_code=503, detail=_unreachable_message(settings)) from exc
 
     valid_ids = [s.id for s in request.snippets]
-    answer = citations_mod.normalize_answer(raw_answer, valid_ids)
+    repaired = citations_mod.repair_answer(raw_answer, request.snippets)
+    answer = repaired.text
     parsed = citations_mod.parse_citations(answer)
     valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
     cleaned = citations_mod.strip_invalid(answer, invalid_ids).strip()
+    # A removed title slug is reported like a hallucinated id: both named no retrieved snippet.
+    reported = invalid_ids + repaired.stripped
 
     duration_ms = int((time.monotonic() - started) * 1000)
     logger.info(
@@ -351,13 +354,15 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "duration_ms": duration_ms,
             "valid_citations": len(valid),
             "invalid_citations": len(invalid_ids),
+            "mapped_slugs": repaired.mapped,
+            "stripped_slugs": len(repaired.stripped),
         },
     )
 
     return FusionResponse(
         answer=cleaned,
         citations=valid,
-        invalidCitations=invalid_ids or None,
+        invalidCitations=reported or None,
     )
 
 
@@ -383,8 +388,10 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
     stops before the next request starts.
 
     Tokens pass through :class:`polder_fusion.citations.AnswerFilter`, which repairs a
-    parenthesized id or drops a title slug before it reaches the client. When the relevance gate
-    fires, the abstain answer is sent as one token event and a done event without citations.
+    parenthesized id, and turns a title slug into the citation of the snippet it names or drops
+    it, before it reaches the client. Dropped slugs are reported in ``invalidCitations``. When
+    the relevance gate fires, the abstain answer is sent as one token event and a done event
+    without citations.
     """
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
     settings = state.settings or get_settings()
@@ -428,7 +435,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
     )
 
     valid_ids = [s.id for s in request.snippets]
-    answer_filter = citations_mod.AnswerFilter(valid_ids)
+    answer_filter = citations_mod.AnswerFilter(request.snippets)
     cancel_event = asyncio.Event()
 
     async def _event_stream() -> AsyncIterator[str]:
@@ -490,6 +497,8 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             answer = "".join(accumulated)
             parsed = citations_mod.parse_citations(answer)
             valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
+            stripped = answer_filter.stripped
+            reported = invalid_ids + stripped
 
             duration_ms = int((time.monotonic() - started) * 1000)
             logger.info(
@@ -499,13 +508,15 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     "duration_ms": duration_ms,
                     "valid_citations": len(valid),
                     "invalid_citations": len(invalid_ids),
+                    "mapped_slugs": answer_filter.mapped,
+                    "stripped_slugs": len(stripped),
                 },
             )
             yield _sse_pack(
                 FusionStreamChunk(
                     type="done",
                     citations=valid,
-                    invalidCitations=invalid_ids or None,
+                    invalidCitations=reported or None,
                 )
             )
         except Exception as exc:  # surface as a terminal SSE error event

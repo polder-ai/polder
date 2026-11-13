@@ -13,9 +13,12 @@ from polder_fusion.citations import (
     is_title_slug,
     normalize_answer,
     parse_citations,
+    repair_answer,
+    slugify,
     strip_invalid,
     validate,
 )
+from polder_fusion.schema import Snippet
 
 
 def test_parse_citations_collects_positions_per_id() -> None:
@@ -310,3 +313,260 @@ def test_answer_filter_hold_is_bounded() -> None:
     stream = AnswerFilter(RETRIEVED)
     long_token = "[" + "a" * (MAX_CITATION_ID_LENGTH + 5)
     assert stream.feed(long_token) == long_token
+
+
+# --- Mapping a title slug to the snippet it names (issue #20) ----------------------------------
+
+HTML_TITLE = (
+    "Dijkzicht Conserven B.V. (fictief voorbeeldbedrijf) — afdeling Financiën —"
+    " Reiskostenvergoeding per kilometer"
+)
+TRUNCATED = "dijkzicht-conserven-b-v-fictief-voorbeeldbedrijf-afdeling-financien-…-per-kilometer"
+
+
+def _snippet(
+    sid: str,
+    title: str,
+    *,
+    text: str = "",
+    url: str = "",
+    metadata: dict[str, str | int | float | None] | None = None,
+) -> Snippet:
+    return Snippet(
+        id=sid,
+        source="filesystem",
+        title=title,
+        url=url,
+        score=0.5,
+        text=text or "Body text.",
+        metadata=metadata or {},
+    )
+
+
+BACKUP = _snippet("fs-0-0", "back-upschema.html")
+TRAVEL = _snippet(
+    "fs-1-0",
+    "reiskosten.html",
+    text=f"### reiskosten.html\n\n[titel] {HTML_TITLE}\nDe vergoeding is € 0,23.",
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "slug"),
+    [
+        ("back-upschema.html", "back-upschema-html"),
+        (HTML_TITLE, TRUNCATED.replace("-…-", "-reiskostenvergoeding-")),
+        ("  Ærø Straße — Q3 ", "r-stra-e-q3"),  # no ASCII base letter: a separator
+        ("Café_Menu (v2).pdf", "cafe-menu-v2-pdf"),
+    ],
+)
+def test_slugify(text: str, slug: str) -> None:
+    assert slugify(text) == slug
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        TRUNCATED,
+        TRUNCATED.replace("…", "..."),
+        "acme-finance-team-…",  # truncated at the end
+        "acme-…-back-upschema",
+        "acme-backup...schedule",
+    ],
+)
+def test_truncated_title_slugs_are_recognized(token: str) -> None:
+    assert is_title_slug(token)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "acme-…-x",  # two parts in all
+        "a…b",
+        "…-acme-backup-schedule",  # nothing before the mark
+        "acme-…-backup-…-schedule",  # two marks
+        "2024-…-03-15",  # no letter
+        "acme-backup..schedule",  # not a truncation mark
+    ],
+)
+def test_malformed_truncated_slugs_are_not_title_slugs(token: str) -> None:
+    assert not is_title_slug(token)
+
+
+def test_issue_20_slug_of_org_and_file_name_maps_to_the_snippet() -> None:
+    raw = "Backups run nightly [dijkzicht-conserven-bv-back-upschema]."
+    repaired = repair_answer(raw, [BACKUP])
+    assert repaired.text == "Backups run nightly [fs-0-0]."
+    assert repaired.stripped == []
+    assert repaired.mapped == 1
+    assert [(c.snippetId, c.positions) for c in parse_citations(repaired.text)] == [
+        ("fs-0-0", [repaired.text.index("[fs-0-0]")])
+    ]
+
+
+@pytest.mark.parametrize("mark", ["…", "..."])
+def test_issue_20_truncated_slug_of_the_html_title_maps_to_the_snippet(mark: str) -> None:
+    raw = f"De vergoeding is € 0,23 [{TRUNCATED.replace('…', mark)}]."
+    repaired = repair_answer(raw, [BACKUP, TRAVEL])
+    assert repaired.text == "De vergoeding is € 0,23 [fs-1-0]."
+    assert repaired.stripped == []
+
+
+@pytest.mark.parametrize(
+    ("slug", "snippet"),
+    [
+        ("back-upschema-html", BACKUP),  # exactly the title
+        ("acme-corp-back-upschema", BACKUP),  # a prefix before the file stem
+        ("acme-…-back-upschema", BACKUP),  # the prefix is what was elided
+        ("dijkzicht-conserven-b-v-fictief…", TRAVEL),  # truncated at the end
+        ("dijkzicht-conserven-b-v-fict…kilometer", TRAVEL),  # cut inside words
+        (
+            "acme-back-up-schema",
+            _snippet("fs-0-0", "x", url="https://files.example.test/it/Back-up%20schema.pdf"),
+        ),
+        (
+            "finance-travel-per-kilometer",
+            _snippet("fs-0-0", "x", metadata={"relpath": "finance/travel/per-kilometer.html"}),
+        ),
+        (
+            "acme-per-kilometer",
+            _snippet("fs-0-0", "x", metadata={"path": "Docs\\finance\\per-kilometer.html"}),
+        ),
+        ("acme-backup-procedure", _snippet("fs-0-0", "x", text="# Intro\n## Backup procedure\n")),
+    ],
+)
+def test_slug_maps_to_the_one_snippet_with_a_matching_name(slug: str, snippet: Snippet) -> None:
+    other = _snippet("wiki-1", "Onboarding checklist", text="## Laptop setup")
+    assert normalize_answer(f"Text [{slug}].", [other, snippet]) == f"Text [{snippet.id}]."
+
+
+@pytest.mark.parametrize(
+    "slug",
+    [
+        "acme-travel-policy",  # names nothing
+        "dijkzicht-conserven-bvback-upschema",  # ends with the stem, but not after a hyphen
+        "back-upschema-overview",  # starts with a name, does not end with one
+        "acme-team-budget",  # "budget" is too short a name
+        "acme-corp-…-upschema",  # "upschema" is one part
+        "dijkzicht-…-per-kilometer-tarief",  # no name ends with the tail
+        "a-b-c…",  # too little before the mark, though "a-b-cdefgh" starts with it
+    ],
+)
+def test_slug_without_a_specific_match_is_stripped_and_reported(slug: str) -> None:
+    budget = _snippet("fs-2-0", "Budget")
+    short_start = _snippet("fs-3-0", "A-B-Cdefgh")
+    repaired = repair_answer(f"Text [{slug}] here.", [BACKUP, TRAVEL, budget, short_start])
+    assert repaired.text == "Text here."
+    assert repaired.stripped == [slug]
+    assert repaired.mapped == 0
+
+
+def test_slug_naming_two_snippets_is_stripped() -> None:
+    chunk_a = _snippet("fs-0-0", "back-upschema.html")
+    chunk_b = _snippet("fs-1-4", "back-upschema.html")
+    repaired = repair_answer("Nightly [acme-back-upschema].", [chunk_a, chunk_b])
+    assert repaired.text == "Nightly."
+    assert repaired.stripped == ["acme-back-upschema"]
+
+
+def test_slug_matching_names_of_two_snippets_is_stripped() -> None:
+    """Every name the slug ends with counts, not only the longest."""
+    short = _snippet("fs-0-0", "back-upschema.html")
+    long = _snippet("fs-1-0", "Corp back-upschema")
+    assert normalize_answer("Nightly [corp-back-upschema].", [short, long]) == "Nightly."
+
+
+def test_truncated_slug_matching_two_snippets_is_stripped() -> None:
+    sibling = _snippet("fs-2-0", f"{HTML_TITLE.rsplit('—', 1)[0]}— Declaraties")
+    assert normalize_answer("Zie [dijkzicht-conserven-b-v-fictief…].", [TRAVEL, sibling]) == (
+        "Zie."
+    )
+
+
+def test_bare_ids_give_no_names() -> None:
+    assert normalize_answer("Text [acme-back-upschema-html].", ["fs-0-0"]) == "Text."
+
+
+def test_stripped_slugs_are_reported_once_in_order() -> None:
+    raw = "[b-c-d] one [a-b-c] two [b-c-d] three [dijkzicht-back-upschema]"
+    repaired = repair_answer(raw, [BACKUP])
+    assert repaired.text == " one two three [fs-0-0]"
+    assert repaired.stripped == ["b-c-d", "a-b-c"]
+    assert repaired.mapped == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See [see appendix] and [1] and [TODO] and [wiki-setup].",
+        "Read [acme-back-upschema](https://docs.example.com/backup) first.",
+        "Use [acme-back-upschema][ref] here.",
+        "[acme-back-upschema]: https://docs.example.com/backup",
+        "Upper [Acme-Back-Upschema] stays.",
+        "A range [1...3] and a date [2024-03-15].",
+    ],
+)
+def test_prose_and_link_labels_stay_when_snippets_have_names(text: str) -> None:
+    repaired = repair_answer(text, [BACKUP, TRAVEL])
+    assert repaired.text == text
+    assert repaired.stripped == []
+
+
+SNIPPETS = [BACKUP, TRAVEL, _snippet("wiki-1", "Onboarding checklist")]
+MAPPING_SAMPLES = [
+    "Backups run nightly (fs-0-0) [dijkzicht-conserven-bv-back-upschema]. Travel [acme-x-y].",
+    f"Pay [{TRUNCATED}] and [{TRUNCATED.replace('…', '...')}] [acme-onboarding-checklist]",
+    "Ends [acme-back-upschema]",
+    "Link [acme-back-upschema](https://docs.example.com/x) and [a-b-c][ref] [d-e-f]: x",
+    "Dots [acme-backup.. and [acme-backup.x] and [acme-back...upschema]\t[zz-yy-xx]",
+]
+
+
+@pytest.mark.parametrize("text", MAPPING_SAMPLES)
+def test_answer_filter_maps_like_repair_answer_for_every_split(text: str) -> None:
+    expected = repair_answer(text, SNIPPETS)
+
+    def run(pieces: list[str]) -> tuple[str, list[str], int]:
+        stream = AnswerFilter(SNIPPETS)
+        out = "".join(stream.feed(piece) for piece in pieces) + stream.flush()
+        return out, stream.stripped, stream.mapped
+
+    assert run(list(text)) == tuple(expected)
+    for cut in range(len(text) + 1):
+        assert run([text[:cut], text[cut:]]) == tuple(expected), cut
+
+
+def test_answer_filter_holds_a_partial_truncation_mark_back() -> None:
+    stream = AnswerFilter([BACKUP])
+    assert stream.feed("Nightly [acme-..") == "Nightly"
+    assert stream.feed(".-back-upschema]") == ""
+    assert stream.feed(".") == " [fs-0-0]."
+    assert stream.flush() == ""
+    assert stream.mapped == 1
+
+
+def test_slug_mapping_runs_in_linear_time() -> None:
+    n = 20_000
+    snippets = [
+        _snippet(
+            f"fs-{i}-0",
+            f"document-number-{i}.html",
+            text="\n".join(f"## Section heading {i} {j}" for j in range(20)),
+        )
+        for i in range(50)
+    ]
+    answers = [
+        "".join(f"[acme-distinct-slug-{i}] " for i in range(n)),
+        "".join(f"[abcd-efgh-{i}…ijkl-mnop] " for i in range(n)),
+        "".join(f"[document-number-{i % 50}-…-html] " for i in range(n)),
+        "[" + "ab-" * n + "…",  # unclosed truncated slug
+        "[a-b-…-c]" * n,
+    ]
+    started = time.perf_counter()
+    for answer in answers:
+        repair_answer(answer, snippets)
+        stream = AnswerFilter(snippets)
+        for start in range(0, len(answer), 7):
+            stream.feed(answer[start : start + 7])
+        stream.flush()
+    assert time.perf_counter() - started < 5.0

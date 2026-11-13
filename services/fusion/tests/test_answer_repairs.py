@@ -1,7 +1,8 @@
-"""Endpoint tests for the citation repairs: ``(id)`` (issue #2) and title slugs (issue #3).
+"""Endpoint tests for the citation repairs: ``(id)`` (issue #2) and title slugs (#3, #20).
 
 Both endpoints must give the client the same repaired text; the stream repairs it while it
-passes, so a marker split over several tokens must still be caught.
+passes, so a marker split over several tokens must still be caught. A slug that names exactly one
+snippet becomes its citation (#20); any other slug is removed and reported.
 """
 
 from __future__ import annotations
@@ -14,21 +15,23 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+def _snippet(sid: str, title: str = "back-upschema.html", text: str = "") -> dict[str, Any]:
+    """A snippet shaped like the gateway's filesystem mapping: the title is the file name."""
+    return {
+        "id": sid,
+        "source": "filesystem",
+        "title": title,
+        "url": f"https://files.example.test/it/{title}",
+        "score": 0.7,
+        "text": text or f"### {title}\n\nBackups run nightly.",
+        "metadata": {"relpath": f"it/{title}", "path": f"/srv/docs/it/{title}"},
+    }
+
+
 def _payload(snippet_ids: list[str]) -> dict[str, Any]:
     return {
         "question": "When do backups run?",
-        "snippets": [
-            {
-                "id": sid,
-                "source": "fs",
-                "title": "Dijkzicht Conserven BV back-upschema",
-                "url": "https://files.example.test/backup",
-                "score": 0.7,
-                "text": "Backups run nightly.",
-                "metadata": {},
-            }
-            for sid in snippet_ids
-        ],
+        "snippets": [_snippet(sid) for sid in snippet_ids],
     }
 
 
@@ -38,7 +41,8 @@ def _parse_sse(body: str) -> list[dict[str, Any]]:
     ]
 
 
-# Split mid-marker on purpose: the stream must hold the pieces until the marker is complete.
+# Split mid-marker on purpose: the stream must hold the pieces until the marker is complete. The
+# first slug is the one from issue #20 and names the only snippet; the second names nothing.
 TOKENS = [
     "Backups run ",
     "nightly (",
@@ -47,28 +51,37 @@ TOKENS = [
     "schedule is fixed [dijkzicht-",
     "conserven-bv-back",
     "-upschema]",
-    ". See [see appendix] and [1] (fs-9-9).",
+    ". Travel [acme-",
+    "travel-policy].",
+    " See [see appendix] and [1] (fs-9-9).",
 ]
 RAW = "".join(TOKENS)
 EXPECTED = (
-    "Backups run nightly [fs-2-0]. The schedule is fixed. See [see appendix] and [1] (fs-9-9)."
+    "Backups run nightly [fs-2-0]. The schedule is fixed [fs-2-0]. Travel."
+    " See [see appendix] and [1] (fs-9-9)."
 )
+EXPECTED_CITATIONS = [
+    {
+        "snippetId": "fs-2-0",
+        "positions": [EXPECTED.index("[fs-2-0]"), EXPECTED.rindex("[fs-2-0]")],
+    }
+]
 
 
-def test_synthesize_repairs_parenthesized_ids_and_drops_title_slugs(
+def test_synthesize_repairs_parenthesized_ids_and_title_slugs(
     make_client: Callable[..., TestClient], stub_cls: type[Any]
 ) -> None:
     with make_client(stub_cls(text=RAW)) as client:
         body = client.post("/synthesize", json=_payload(["fs-2-0"])).json()
 
     assert body["answer"] == EXPECTED
-    assert body["citations"] == [{"snippetId": "fs-2-0", "positions": [EXPECTED.index("[fs-2-0]")]}]
-    # Neither the slug nor an unretrieved parenthesized id counts as a hallucinated citation.
-    assert body["invalidCitations"] is None
+    assert body["citations"] == EXPECTED_CITATIONS
+    # The removed slug is reported; an unretrieved parenthesized id is plain text, not a citation.
+    assert body["invalidCitations"] == ["acme-travel-policy"]
 
 
 @pytest.mark.parametrize("mode", ["chat", "completion"])
-def test_stream_repairs_parenthesized_ids_and_drops_title_slugs(
+def test_stream_repairs_parenthesized_ids_and_title_slugs(
     make_client: Callable[..., TestClient], stub_cls: type[Any], mode: str
 ) -> None:
     stub = stub_cls(text=RAW, stream_tokens=TOKENS)
@@ -78,11 +91,75 @@ def test_stream_repairs_parenthesized_ids_and_drops_title_slugs(
     events = _parse_sse(resp.text)
     texts = [e["text"] for e in events if e["type"] == "token"]
     assert "".join(texts) == EXPECTED
-    assert not any("dijkzicht" in text or "(fs-2-0" in text for text in texts)
+    assert not any("dijkzicht" in text or "acme" in text or "(fs-2-0" in text for text in texts)
     done = events[-1]
     assert done["type"] == "done"
-    assert done["citations"] == [{"snippetId": "fs-2-0", "positions": [EXPECTED.index("[fs-2-0]")]}]
+    assert done["citations"] == EXPECTED_CITATIONS
+    assert done["invalidCitations"] == ["acme-travel-policy"]
+
+
+TRUNCATED = "dijkzicht-conserven-b-v-fictief-voorbeeldbedrijf-afdeling-financien-…-per-kilometer"
+HTML_TITLE = (
+    "Dijkzicht Conserven B.V. (fictief voorbeeldbedrijf) — afdeling Financiën —"
+    " Reiskostenvergoeding per kilometer"
+)
+
+
+def _truncated_payload() -> dict[str, Any]:
+    # The filesystem agent writes the HTML <title> into the chunk as a ``[titel]`` line; the
+    # snippet title is only the file name.
+    return {
+        "question": "Hoeveel is de kilometervergoeding?",
+        "snippets": [
+            _snippet("fs-0-0"),
+            _snippet(
+                "fs-1-0",
+                title="reiskosten.html",
+                text=f"### reiskosten.html\n\n[titel] {HTML_TITLE}\n€ 0,23 per kilometer.",
+            ),
+        ],
+    }
+
+
+def test_synthesize_maps_a_truncated_title_slug(
+    make_client: Callable[..., TestClient], stub_cls: type[Any]
+) -> None:
+    raw = f"De vergoeding is € 0,23 per kilometer [{TRUNCATED}]."
+    with make_client(stub_cls(text=raw)) as client:
+        body = client.post("/synthesize", json=_truncated_payload()).json()
+
+    assert body["answer"] == "De vergoeding is € 0,23 per kilometer [fs-1-0]."
+    assert [c["snippetId"] for c in body["citations"]] == ["fs-1-0"]
+    assert body["invalidCitations"] is None
+
+
+def test_stream_maps_a_truncated_title_slug(
+    make_client: Callable[..., TestClient], stub_cls: type[Any]
+) -> None:
+    tokens = ["De vergoeding is € 0,23 per kilometer [", TRUNCATED[:40], TRUNCATED[40:], "]."]
+    stub = stub_cls(text="".join(tokens), stream_tokens=tokens)
+    with make_client(stub) as client:
+        resp = client.post("/synthesize/stream", json=_truncated_payload())
+
+    events = _parse_sse(resp.text)
+    answer = "".join(e["text"] for e in events if e["type"] == "token")
+    assert answer == "De vergoeding is € 0,23 per kilometer [fs-1-0]."
+    done = events[-1]
+    assert done["citations"] == [{"snippetId": "fs-1-0", "positions": [answer.index("[fs-1-0]")]}]
     assert "invalidCitations" not in done
+
+
+def test_slug_naming_two_snippets_is_stripped_and_reported(
+    make_client: Callable[..., TestClient], stub_cls: type[Any]
+) -> None:
+    """Two chunks of the same file share its names, so the slug is ambiguous."""
+    raw = "Backups run nightly [dijkzicht-conserven-bv-back-upschema]."
+    with make_client(stub_cls(text=raw)) as client:
+        body = client.post("/synthesize", json=_payload(["fs-0-0", "fs-1-3"])).json()
+
+    assert body["answer"] == "Backups run nightly."
+    assert body["citations"] == []
+    assert body["invalidCitations"] == ["dijkzicht-conserven-bv-back-upschema"]
 
 
 def test_stream_flushes_a_slug_at_the_very_end(
@@ -96,6 +173,7 @@ def test_stream_flushes_a_slug_at_the_very_end(
     events = _parse_sse(resp.text)
     assert "".join(e["text"] for e in events if e["type"] == "token") == "Fixed [wiki-1]"
     assert events[-1]["citations"] == [{"snippetId": "wiki-1", "positions": [6]}]
+    assert events[-1]["invalidCitations"] == ["acme-backup-schedule"]
 
 
 def test_stream_keeps_bracketed_prose_and_link_labels(

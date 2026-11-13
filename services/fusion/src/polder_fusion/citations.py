@@ -14,19 +14,29 @@ citation. A citation-shaped marker whose id was not among the retrieved snippets
 hallucinated: it is stripped from the answer and reported in ``invalidCitations``. That also
 applies to prose that merely looks like an id (``[stage-1]``); stripping it is the safe side.
 
-Two slips of the model are repaired before parsing (:func:`normalize_answer`, and
+Two slips of the model are repaired before parsing (:func:`repair_answer`, and
 :class:`AnswerFilter` for a stream): a retrieved id in parentheses (``(filesystem-2-0)``) becomes
 a ``[filesystem-2-0]`` marker, and a title slug in brackets (``[acme-backup-schedule]``) that is
-not a retrieved id is removed, since it would otherwise show as raw text.
+not a retrieved id becomes the ``[id]`` of the one snippet it names, or is removed when it names
+no snippet or several, since it would otherwise show as raw text.
+
+A slug names a snippet when, after :func:`slugify`, it equals or ends with one of the snippet's
+names: its title, the heading lines of its text, the file name of its URL, and its ``relpath``
+and ``path`` metadata (each also without a file extension). Only names of at least
+:data:`MIN_NAME_PARTS` parts and :data:`MIN_NAME_LENGTH` characters count, and exactly one
+snippet must match; see :meth:`_SnippetNames.resolve` for truncated slugs.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
+from typing import NamedTuple
+from urllib.parse import unquote, urlsplit
 
-from .schema import Citation
+from .schema import Citation, Snippet
 
 #: Lowercase agent id, as in :data:`polder_fusion.schema.AGENT_ID_PATTERN`.
 _AGENT_ID = r"[a-z][a-z0-9-]*"
@@ -97,10 +107,17 @@ def strip_invalid(answer: str, invalid_ids: Iterable[str]) -> str:
 
 # ``(token)`` with the marker's token class: one character class, so the scan stays linear.
 _PAREN_MARKER_RE = re.compile(r"\(([a-z][A-Za-z0-9-]*)\)")
-# ``[token]`` in the lowercase alphabet of a slug; the same single-class, linear shape.
-_SLUG_MARKER_RE = re.compile(r"\[([a-z0-9][a-z0-9-]*)\]")
+#: A truncation mark inside a slug: the model shortened a long title in the middle.
+_ELLIPSIS = r"(?:…|\.\.\.)"
+_ELLIPSIS_RE = re.compile(_ELLIPSIS)
+# ``[token]`` in the lowercase alphabet of a slug, with at most one truncation mark. Every part is
+# one character class and no two adjacent parts share a character, so the scan stays linear.
+_SLUG_MARKER = rf"\[([a-z0-9][a-z0-9-]*(?:{_ELLIPSIS}[a-z0-9-]*)?)\]"
+_SLUG_MARKER_RE = re.compile(_SLUG_MARKER)
 #: A title slug: lowercase ASCII letters and digits in at least three hyphen-separated parts.
 _SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){2,}")
+#: One or more hyphen-separated parts: each side of a truncated slug.
+_SLUG_PARTS_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _LETTER_RE = re.compile(r"[a-z]")
 # After a bracketed token these characters make it markdown link syntax (``[text](url)``,
 # ``[text][ref]``, ``[ref]: url``), which is left alone.
@@ -108,19 +125,184 @@ _LINK_FOLLOWERS = frozenset("([:")
 _HORIZONTAL_SPACE = " \t"
 
 
+def _split_truncation(token: str) -> tuple[str, str | None]:
+    """Split ``token`` at its first truncation mark: ``(head, tail)``, or ``(token, None)``.
+
+    The hyphens next to the mark are dropped, so ``acme-…-schedule`` gives ``acme`` and
+    ``schedule``.
+    """
+    mark = _ELLIPSIS_RE.search(token)
+    if mark is None:
+        return token, None
+    return token[: mark.start()].rstrip("-"), token[mark.end() :].lstrip("-")
+
+
+def _part_count(slug: str) -> int:
+    return slug.count("-") + 1 if slug else 0
+
+
 def is_title_slug(token: str) -> bool:
     """True when ``token`` (without brackets) looks like a slug the model made from a title.
 
     Lowercase letters and digits in at least three hyphen-separated parts, at least one letter
     (so a bracketed date such as ``2024-03-15`` stays), and not citation-shaped: a citation-shaped
-    token goes through :func:`validate` instead.
+    token goes through :func:`validate` instead. One truncation mark (``…`` or ``...``) may stand
+    for an elided middle or end, as in ``acme-finance-…-per-kilometer``; the parts on both sides
+    together count.
     """
+    if (
+        len(token) > MAX_CITATION_ID_LENGTH
+        or _LETTER_RE.search(token) is None
+        or is_citation_id(token)
+    ):
+        return False
+    head, tail = _split_truncation(token)
+    if tail is None:
+        return _SLUG_RE.fullmatch(token) is not None
     return (
-        len(token) <= MAX_CITATION_ID_LENGTH
-        and _SLUG_RE.fullmatch(token) is not None
-        and _LETTER_RE.search(token) is not None
-        and not is_citation_id(token)
+        _SLUG_PARTS_RE.fullmatch(head) is not None
+        and (not tail or _SLUG_PARTS_RE.fullmatch(tail) is not None)
+        and _part_count(head) + _part_count(tail) >= 3
     )
+
+
+# --- Mapping a slug to the snippet it names ----------------------------------------------------
+
+#: A name must have at least this many hyphen-separated parts and this many characters before a
+#: slug can map to it, so a short or generic word (``budget``, ``notes``, ``handbook``) never
+#: turns a slug into a citation.
+MIN_NAME_PARTS = 2
+MIN_NAME_LENGTH = 8
+_NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
+# A file extension at the end: a dot and one to five letters or digits, at least one a letter.
+_EXTENSION_RE = re.compile(r"\.(?=[A-Za-z0-9]{1,5}$)[0-9]*[A-Za-z][A-Za-z0-9]*$")
+# A heading line in snippet text: a markdown heading (``### back-upschema.html``) or a section
+# label such as ``[titel] ...`` or ``[h2] ...`` that the filesystem agent writes for HTML.
+_HEADING_RE = re.compile(r"^[ \t]*(?:#{1,6}|\[[a-z][a-z0-9]{0,15}\])[ \t]+([^\n]+)$", re.MULTILINE)
+_PATH_SEPARATOR_RE = re.compile(r"[\\/]")
+#: Snippet metadata keys whose value is a file path; the gateway fills them for the filesystem
+#: agent. The file name is a name of the snippet, and so is the whole of ``relpath``.
+_PATH_KEYS = ("relpath", "path")
+_RELATIVE_PATH_KEY = "relpath"
+
+
+def slugify(text: str) -> str:
+    """The slug rule the model follows: accents folded, lowercase, other characters to ``-``.
+
+    ``Dijkzicht Conserven B.V. — Financiën`` gives ``dijkzicht-conserven-b-v-financien``.
+    Characters without an ASCII base letter (``ß``, ``ø``, non-Latin scripts) become separators.
+    """
+    decomposed = unicodedata.normalize("NFKD", text)
+    folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+    return _NON_SLUG_RE.sub("-", folded).strip("-")
+
+
+def _is_specific(slug: str) -> bool:
+    return len(slug) >= MIN_NAME_LENGTH and _part_count(slug) >= MIN_NAME_PARTS
+
+
+def _first_part(slug: str) -> str:
+    return slug.partition("-")[0]
+
+
+def _with_stem(value: str) -> Iterator[str]:
+    """``value``, and ``value`` without its file extension when it has one."""
+    yield value
+    extension = _EXTENSION_RE.search(value)
+    if extension is not None and extension.start() > 0:
+        yield value[: extension.start()]
+
+
+def _last_segment(path: str) -> str:
+    return _PATH_SEPARATOR_RE.split(path.rstrip("\\/"))[-1]
+
+
+def _url_file_name(url: str) -> str:
+    try:
+        path = urlsplit(url).path
+    except ValueError:  # a malformed URL names nothing
+        return ""
+    return _last_segment(unquote(path))
+
+
+def _snippet_names(snippet: Snippet) -> Iterator[str]:
+    """Every string a model might slug to name ``snippet``, before slugging."""
+    yield from _with_stem(snippet.title)
+    for heading in _HEADING_RE.finditer(snippet.text):
+        yield from _with_stem(heading.group(1))
+    yield from _with_stem(_url_file_name(snippet.url))
+    for key in _PATH_KEYS:
+        value = snippet.metadata.get(key)
+        if isinstance(value, str):
+            yield from _with_stem(_last_segment(value))
+    relative = snippet.metadata.get(_RELATIVE_PATH_KEY)
+    if isinstance(relative, str):
+        yield from _with_stem(relative)
+
+
+class _SnippetNames:
+    """The retrieved snippet ids, and the slugged names that point at each snippet.
+
+    A snippet given as a bare id string has no names: a slug never maps to it.
+    """
+
+    def __init__(self, snippets: Iterable[str | Snippet]) -> None:
+        ids: set[str] = set()
+        owners: dict[str, set[str]] = defaultdict(set)
+        for snippet in snippets:
+            if isinstance(snippet, str):
+                ids.add(snippet)
+                continue
+            ids.add(snippet.id)
+            for name in {slugify(raw) for raw in _snippet_names(snippet)}:
+                if _is_specific(name):
+                    owners[name].add(snippet.id)
+        self.ids = frozenset(ids)
+        self._owners = dict(owners)
+        # Names by their first part: a specific truncated head always holds a whole first part,
+        # so only names in its bucket can start with it.
+        self._by_first_part: dict[str, list[str]] = defaultdict(list)
+        for name in self._owners:
+            self._by_first_part[_first_part(name)].append(name)
+        self._resolved: dict[str, str | None] = {}
+
+    def resolve(self, slug: str) -> str | None:
+        """The id of the one snippet ``slug`` names; None when no snippet or several do.
+
+        ``slug`` names a snippet when it equals one of the snippet's names or ends with ``-`` and
+        a name (a prefix such as an organization name is tolerated). A truncated slug
+        ``head…tail`` also names a snippet when one name starts with ``head`` and ends with
+        ``tail``; ``head`` must then itself be specific (see :data:`MIN_NAME_PARTS`). Results are
+        cached per slug, and a truncated slug only compares names that share its first part, so
+        the cost per marker is bounded by the slug length and the number of names.
+        """
+        if slug in self._resolved:
+            return self._resolved[slug]
+        head, tail = _split_truncation(slug)
+        owners: set[str] = set()
+        if tail is None:
+            self._add_suffix_owners(slug, owners)
+        else:
+            if tail:
+                self._add_suffix_owners(tail, owners)
+            if _is_specific(head):
+                shortest = len(head) + len(tail)
+                for name in self._by_first_part.get(_first_part(head), ()):
+                    if len(owners) > 1:
+                        break
+                    if len(name) >= shortest and name.startswith(head) and name.endswith(tail):
+                        owners |= self._owners[name]
+        resolved = next(iter(owners)) if len(owners) == 1 else None
+        self._resolved[slug] = resolved
+        return resolved
+
+    def _add_suffix_owners(self, slug: str, owners: set[str]) -> None:
+        """Add the owners of every name that ``slug`` equals or ends with after a hyphen."""
+        start = 0
+        while start >= 0 and len(owners) <= 1:
+            owners |= self._owners.get(slug[start:], set())
+            hyphen = slug.find("-", start)
+            start = hyphen + 1 if hyphen >= 0 else -1
 
 
 def _parenthesized_ids_to_markers(answer: str, snippet_ids: frozenset[str]) -> str:
@@ -133,70 +315,126 @@ def _parenthesized_ids_to_markers(answer: str, snippet_ids: frozenset[str]) -> s
     return _PAREN_MARKER_RE.sub(_sub, answer)
 
 
-def _strip_title_slugs(answer: str, snippet_ids: frozenset[str], next_char: str | None) -> str:
-    """Remove ``[slug]`` markers that are no retrieved id, with the spaces or tabs before them.
+def _repairs_slug(token: str, snippet_ids: frozenset[str]) -> bool:
+    """True when the bracketed ``token`` is a title slug that the repair maps or removes."""
+    return token not in snippet_ids and is_title_slug(token)
 
-    ``next_char`` is the character that follows ``answer`` (None at the end of the answer), so a
-    marker at the very end can still be recognized as a link label.
+
+def _repair_slugs(
+    answer: str, names: _SnippetNames, next_char: str | None, stripped: list[str]
+) -> tuple[str, int]:
+    """Map or remove ``[slug]`` markers that are no retrieved id; return the text and the maps.
+
+    A slug that names exactly one snippet becomes that snippet's ``[id]`` marker. Any other slug
+    is removed with the spaces or tabs before it and appended to ``stripped``. ``next_char`` is
+    the character that follows ``answer`` (None at the end of the answer), so a marker at the
+    very end can still be recognized as a link label.
     """
     pieces: list[str] = []
     last = 0
+    mapped = 0
     for match in _SLUG_MARKER_RE.finditer(answer):
         token = match.group(1)
-        if token in snippet_ids or not is_title_slug(token):
+        if not _repairs_slug(token, names.ids):
             continue
         end = match.end()
         follower = answer[end] if end < len(answer) else next_char
         if follower is not None and follower in _LINK_FOLLOWERS:
             continue
-        pieces.append(answer[last : match.start()].rstrip(_HORIZONTAL_SPACE))
+        snippet_id = names.resolve(token)
+        if snippet_id is not None:
+            pieces.append(answer[last : match.start()])
+            pieces.append(f"[{snippet_id}]")
+            mapped += 1
+        else:
+            pieces.append(answer[last : match.start()].rstrip(_HORIZONTAL_SPACE))
+            stripped.append(token)
         last = end
     if not pieces:
-        return answer
+        return answer, 0
     pieces.append(answer[last:])
-    return "".join(pieces)
+    return "".join(pieces), mapped
+
+
+def _distinct(tokens: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(tokens))
+
+
+class Repaired(NamedTuple):
+    """Result of :func:`repair_answer`."""
+
+    #: The repaired answer.
+    text: str
+    #: Slugs that were removed because they named no snippet or several, distinct, in order.
+    stripped: list[str]
+    #: Number of slugs that were turned into a citation.
+    mapped: int
+
+
+def repair_answer(
+    answer: str, snippets: Iterable[str | Snippet], *, next_char: str | None = None
+) -> Repaired:
+    """Repair citation slips in ``answer`` before :func:`parse_citations` reads it.
+
+    - ``(id)`` becomes ``[id]`` when ``id`` is exactly the id of one of ``snippets``; any other
+      parenthesized text is left alone.
+    - A bracketed title slug (see :func:`is_title_slug`) that is not a snippet id becomes the
+      ``[id]`` of the one snippet it names (see :meth:`_SnippetNames.resolve`), or is removed
+      together with the spaces or tabs before it when it names no snippet or several. Bracketed
+      prose (``[see appendix]``, ``[1]``, ``[wiki-setup]``) and markdown link labels are left
+      alone.
+
+    ``snippets`` are the retrieved snippets; a bare id string stands for a snippet without names.
+    ``next_char`` is the character that follows ``answer`` when it is part of a longer text.
+    """
+    names = _SnippetNames(snippets)
+    stripped: list[str] = []
+    text, mapped = _repair_slugs(
+        _parenthesized_ids_to_markers(answer, names.ids), names, next_char, stripped
+    )
+    return Repaired(text, _distinct(stripped), mapped)
 
 
 def normalize_answer(
-    answer: str, snippet_ids: Iterable[str], *, next_char: str | None = None
+    answer: str, snippets: Iterable[str | Snippet], *, next_char: str | None = None
 ) -> str:
-    """Repair citation slips in ``answer`` before :func:`parse_citations` reads it.
-
-    - ``(id)`` becomes ``[id]`` when ``id`` is exactly one of ``snippet_ids``; any other
-      parenthesized text is left alone.
-    - A bracketed title slug (see :func:`is_title_slug`) that is not one of ``snippet_ids`` is
-      removed together with the spaces or tabs before it. Bracketed prose (``[see appendix]``,
-      ``[1]``, ``[wiki-setup]``) and markdown link labels are left alone.
-
-    ``next_char`` is for :class:`AnswerFilter`, which repairs a stream piece by piece.
-    """
-    ids = frozenset(snippet_ids)
-    return _strip_title_slugs(_parenthesized_ids_to_markers(answer, ids), ids, next_char)
+    """The repaired text of :func:`repair_answer`."""
+    return repair_answer(answer, snippets, next_char=next_char).text
 
 
-# A tail that may still grow into a marker: an opening bracket and token characters.
-_OPEN_TAIL_RE = re.compile(r"[\[(][A-Za-z0-9-]*")
+# A tail that may still grow into a marker: an opening parenthesis or bracket and token
+# characters, and after a bracket also a (partial) truncation mark.
+_OPEN_TAIL_RE = re.compile(rf"\([A-Za-z0-9-]*|\[[A-Za-z0-9-]*(?:{_ELLIPSIS}[a-z0-9-]*|\.\.?)?")
 # A closed slug marker at the end: the character after it decides whether it is a link label.
-_CLOSED_TAIL_RE = re.compile(r"\[([a-z0-9][a-z0-9-]*)\]")
+_CLOSED_TAIL_RE = _SLUG_MARKER_RE
 #: Spaces held back so a slug marker in the next piece can take them along. Bounded, so a
 #: long run of spaces cannot make every piece rescan it.
 _MAX_HELD_SPACE = 16
 
 
 class AnswerFilter:
-    """Apply :func:`normalize_answer` to a streamed answer, one piece at a time.
+    """Apply :func:`repair_answer` to a streamed answer, one piece at a time.
 
     A piece is passed on at once, except for a tail that may still change: an unclosed ``[`` or
     ``(`` with marker characters after it (at most :data:`MAX_CITATION_ID_LENGTH` of them), a
     closed slug marker whose next character is unknown, and the spaces or tabs before either
     (a removed slug takes them along). Concatenating every :meth:`feed` result and :meth:`flush`
-    gives ``normalize_answer(whole_answer, snippet_ids)``, except that a removed slug takes at
-    most ``_MAX_HELD_SPACE`` spaces before it along.
+    gives ``repair_answer(whole_answer, snippets).text``, except that a removed slug takes at
+    most ``_MAX_HELD_SPACE`` spaces before it along. :attr:`stripped` and :attr:`mapped` report
+    the slug repairs so far.
     """
 
-    def __init__(self, snippet_ids: Iterable[str]) -> None:
-        self._ids = frozenset(snippet_ids)
+    def __init__(self, snippets: Iterable[str | Snippet]) -> None:
+        self._names = _SnippetNames(snippets)
         self._pending = ""
+        self._stripped: list[str] = []
+        #: Number of slugs turned into a citation so far.
+        self.mapped = 0
+
+    @property
+    def stripped(self) -> list[str]:
+        """Slugs removed so far because they named no snippet or several, distinct, in order."""
+        return _distinct(self._stripped)
 
     def feed(self, piece: str) -> str:
         """Add ``piece`` and return the repaired text that is safe to pass on now."""
@@ -216,20 +454,21 @@ class AnswerFilter:
                 cut = opener
             else:
                 closed = _CLOSED_TAIL_RE.fullmatch(pending, opener)
-                if closed is not None and self._strippable(closed.group(1)):
+                if closed is not None and _repairs_slug(closed.group(1), self._names.ids):
                     cut = opener
         floor = max(0, cut - _MAX_HELD_SPACE)
         while cut > floor and pending[cut - 1] in _HORIZONTAL_SPACE:
             cut -= 1
         return cut
 
-    def _strippable(self, token: str) -> bool:
-        return token not in self._ids and is_title_slug(token)
-
     def _emit(self, cut: int) -> str:
         head, self._pending = self._pending[:cut], self._pending[cut:]
         if not head:
             return ""
         next_char = self._pending[0] if self._pending else None
-        ids = self._ids
-        return _strip_title_slugs(_parenthesized_ids_to_markers(head, ids), ids, next_char)
+        names = self._names
+        text, mapped = _repair_slugs(
+            _parenthesized_ids_to_markers(head, names.ids), names, next_char, self._stripped
+        )
+        self.mapped += mapped
+        return text

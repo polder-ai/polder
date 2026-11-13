@@ -59,8 +59,9 @@ Response (`FusionResponse`):
   `invalidCitations`. `positions` are character offsets of each marker in `answer`.
 - A retrieved id in parentheses, `(wiki-1)`, is rewritten as the marker `[wiki-1]`. A bracketed
   slug made from a title, `[access-request-form]` (lowercase letters and digits, three or more
-  hyphen-separated parts), that is not a retrieved id is removed. Other bracketed text, such as
-  `[see appendix]` or `[1]`, is left alone.
+  hyphen-separated parts), that is not a retrieved id becomes the citation of the one snippet it
+  names (see [Title slugs](#title-slugs)); otherwise it is removed and listed in
+  `invalidCitations`. Other bracketed text, such as `[see appendix]` or `[1]`, is left alone.
 - `snippets[].images` is passed through untouched; the prompt never includes it.
 - An `X-Request-ID` header is echoed into the logs.
 
@@ -74,13 +75,41 @@ Same request; the response is `text/event-stream` with one JSON event per `data:
 - `{"type": "token", "text": "..."}` for every generated chunk;
 - `{"type": "done", "citations": [...], "invalidCitations": [...]}` at the end, with citations
   computed on the complete answer. Tokens get the same parenthesized-id and slug repairs as
-  `/synthesize`; a possible marker is held back until it is complete. Hallucinated
-  citation-shaped markers are not removed from the stream, only reported;
+  `/synthesize`, and removed slugs are listed in `invalidCitations`; a possible marker is held
+  back until it is complete. Hallucinated citation-shaped markers are not removed from the
+  stream, only reported;
 - `{"type": "error", "message": "..."}` on failure, including an unreachable inference server.
 
 Both endpoints share one lock, so the service runs one completion at a time. When a streaming
 client disconnects, the upstream request to the inference server is closed before the next
 request starts.
+
+### Title slugs
+
+The model sometimes cites a slug of a document's name instead of the snippet id:
+`[dijkzicht-conserven-bv-back-upschema]` for the snippet `fs-0-0` of `back-upschema.html`. Fusion
+maps such a slug to a citation when it names exactly one retrieved snippet:
+
+- Names of a snippet: its `title`, every heading line of its `text` (`# ...` to `###### ...`, and
+  section labels such as `[titel] ...` or `[h2] ...` that the filesystem agent writes for HTML),
+  the file name in its `url`, the file name in `metadata.relpath` and `metadata.path`, and the
+  whole `metadata.relpath`. Each also counts without a file extension (`back-upschema`).
+- Both the names and the slug are compared as slugs: accents folded (`Financiën` to
+  `financien`), lowercase, every run of other characters turned into one `-`.
+- A name counts only with at least two parts and eight characters, so a short or generic word
+  (`budget`, `handbook`) never maps a slug.
+- The slug names a snippet when it equals one of its names or ends with `-` and one of them, so a
+  prefix such as an organization name is tolerated. A slug truncated with `…` or `...` names a
+  snippet when a name starts with the part before the mark (itself at least two parts and eight
+  characters) and ends with the part after it, or when the part after it ends with a name.
+- Exactly one snippet must match, counting every name the slug matches, not only the longest.
+  Otherwise the slug is removed and listed in `invalidCitations`.
+
+Limits: two chunks of the same document share its names, so a slug of that document is removed
+when both were retrieved. A folder name on its own, a slug that leaves out the end of a name
+(`[acme-backup]` for `acme-backup-schedule`), a truncated slug with a prefix before the start of
+the name, and a name without letters from the ASCII alphabet are not matched. The heading lines
+are read from the whole snippet text, also the part beyond the prompt's token budget.
 
 ### Prompt and injection hardening
 

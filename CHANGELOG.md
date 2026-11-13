@@ -53,6 +53,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The issue templates applied labels that do not exist in the repository (`kind/*`, `area/*`,
   `needs-triage`), so new issues arrived without any label. They now apply `bug` or
   `enhancement`, the labels the project uses (#7).
+- Fusion turns a bracketed slug of a document name, such as
+  `[dijkzicht-conserven-bv-back-upschema]`, into the citation of the one retrieved snippet it
+  names, also when it is truncated with `…`, instead of leaving the answer uncited; a slug that
+  names no snippet or several is removed as before and now listed in `invalidCitations` (#20).
 
 ### Security
 
