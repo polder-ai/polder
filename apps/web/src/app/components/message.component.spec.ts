@@ -83,6 +83,38 @@ describe('MessageComponent', () => {
     expect(el.querySelector('[data-testid="msg-interrupted"]')).toBeNull();
   });
 
+  describe('uncited answers (issue #26)', () => {
+    const uncitedSelector = '[data-testid="msg-uncited"]';
+
+    it('shows a note under an answer that could not be linked to a source', () => {
+      fixture.componentRef.setInput(
+        'message',
+        makeMsg({ role: 'assistant', content: 'An unsourced answer.', uncited: true }),
+      );
+      fixture.detectChanges();
+      const note = (fixture.nativeElement as HTMLElement).querySelector(uncitedSelector);
+      expect(note?.getAttribute('role')).toBe('note');
+      expect(note?.textContent).toContain('could not be linked to a source');
+      // The answer itself still renders.
+      expect((fixture.nativeElement as HTMLElement).querySelector('markdown')).toBeTruthy();
+    });
+
+    it.each([
+      ['a cited answer', {}],
+      ['an answer that is still streaming', { uncited: true, streaming: true }],
+      ['a fixed gateway answer', { uncited: true, answerCode: 'no_results' as const }],
+      ['an interrupted answer', { uncited: true, interrupted: true }],
+      ['a cancelled answer', { uncited: true, cancelled: true }],
+    ])('shows no note for %s', (_label, flags) => {
+      fixture.componentRef.setInput(
+        'message',
+        makeMsg({ role: 'assistant', content: 'Some answer.', ...flags }),
+      );
+      fixture.detectChanges();
+      expect((fixture.nativeElement as HTMLElement).querySelector(uncitedSelector)).toBeNull();
+    });
+  });
+
   it('renders error content with retry button that emits retry', () => {
     fixture.componentRef.setInput(
       'message',

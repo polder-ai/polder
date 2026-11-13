@@ -14,7 +14,8 @@
  *   6. otherwise: open the streaming POST to the fusion service's /synthesize/stream,
  *      emit `fusion.streaming` once, forward each token, accumulate them, then
  *      transform the terminal `done` chunk into a DoneEvent enriched with
- *      full meta + the persisted thread + messageId
+ *      full meta + the persisted thread + messageId; fusion's `uncited` flag
+ *      is passed on and persisted (never set on the `no_results` answer)
  *   7. on any unrecoverable error: emit a fatal `error` event and complete
  *
  * A fusion failure AFTER tokens arrived (timeout, stalled model, fusion-side
@@ -104,6 +105,7 @@ export class ChatStreamService {
         citations: Citation[],
         capturedSnippets: Snippet[],
         interrupted = false,
+        uncited = false,
       ): Promise<string | undefined> => {
         if (alreadyPersistedAssistant || !resolvedThreadId) {
           return Promise.resolve(undefined);
@@ -117,6 +119,7 @@ export class ChatStreamService {
             citations,
             snippets: capturedSnippets,
             interrupted,
+            uncited,
           })
           .then((row) => row.id)
           .catch((err: unknown) => {
@@ -268,31 +271,43 @@ export class ChatStreamService {
           let invalidCitations: string[] | undefined;
           // Set when fusion fails after tokens arrived — see header.
           let interrupted = false;
+          // Fusion's `uncited` from its done chunk (strictly true).
+          let uncited = false;
 
           const finishFusion = (): void => {
             const fusionLatencyMs = Date.now() - fusionStart;
             const accumulated = assistantBuf.join('');
-            void persistAssistantOnce(accumulated, citations, snippets, interrupted).then(
-              (messageId) => {
-                const done: DoneEvent = {
-                  type: 'done',
-                  citations,
-                  snippets,
-                  meta: this.assembleMeta(requestId, start, latencies, errors, fusionLatencyMs),
-                };
-                if (invalidCitations && invalidCitations.length > 0) {
-                  done.invalidCitations = invalidCitations;
-                }
-                if (interrupted) {
-                  done.interrupted = true;
-                }
-                if (resolvedThreadId && messageId) {
-                  done.thread = { threadId: resolvedThreadId, messageId };
-                }
-                subscriber.next(done);
-                subscriber.complete();
-              },
-            );
+            // A partial answer has no citations by construction; it is
+            // marked interrupted, not uncited.
+            const markUncited = uncited && !interrupted;
+            void persistAssistantOnce(
+              accumulated,
+              citations,
+              snippets,
+              interrupted,
+              markUncited,
+            ).then((messageId) => {
+              const done: DoneEvent = {
+                type: 'done',
+                citations,
+                snippets,
+                meta: this.assembleMeta(requestId, start, latencies, errors, fusionLatencyMs),
+              };
+              if (invalidCitations && invalidCitations.length > 0) {
+                done.invalidCitations = invalidCitations;
+              }
+              if (interrupted) {
+                done.interrupted = true;
+              }
+              if (markUncited) {
+                done.uncited = true;
+              }
+              if (resolvedThreadId && messageId) {
+                done.thread = { threadId: resolvedThreadId, messageId };
+              }
+              subscriber.next(done);
+              subscriber.complete();
+            });
           };
 
           // Semantic relevance gate: drops the
@@ -321,6 +336,7 @@ export class ChatStreamService {
                 } else if (chunk.type === 'done') {
                   citations = chunk.citations ?? [];
                   invalidCitations = chunk.invalidCitations;
+                  uncited = chunk.uncited === true;
                 } else if (chunk.type === 'error') {
                   const message = chunk.message ?? 'fusion service error';
                   if (assistantBuf.length > 0) {

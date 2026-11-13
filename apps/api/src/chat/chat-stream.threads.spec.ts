@@ -122,6 +122,7 @@ describe('ChatStreamService threads integration', () => {
     expect(allMessages[1].content).toBe('Hello world');
     expect(allMessages[1].mode).toBe('local');
     expect(allMessages[1].interrupted).toBe(0);
+    expect(allMessages[1].uncited).toBe(0);
 
     const done = events.find((e): e is Extract<StreamEvent, { type: 'done' }> => e.type === 'done');
     expect(done?.thread).toBeDefined();
@@ -286,5 +287,54 @@ describe('ChatStreamService threads integration', () => {
     expect(assistant?.snippets?.map((s) => s.id)).toEqual(['conf-1']);
     // A complete user message never carries the flag.
     expect(detail.messages.find((m) => m.role === 'user')?.interrupted).toBeUndefined();
+  });
+
+  it("persists fusion's uncited flag and returns it on reload (issue #26)", async () => {
+    const threads = buildThreadsSvc(ds);
+    const fanOut$ = new Subject<FanOutEvent>();
+    const fusion$ = new Subject<FusionStreamChunk>();
+    const gateway = {
+      fanOutObservable: jest.fn().mockReturnValue(fanOut$.asObservable()),
+    } as unknown as GatewayService;
+    const fusion = {
+      synthesizeStream: jest.fn().mockReturnValue(fusion$.asObservable()),
+    } as unknown as FusionService;
+    const svc = new ChatStreamService(
+      gateway,
+      fusion,
+      passthroughRerank,
+      threads,
+      passthroughRelevance,
+    );
+
+    const events: StreamEvent[] = [];
+    const completed = new Promise<void>((resolve, reject) => {
+      svc.stream({ question: 'q' }, 'req-5', { userId: 'user-a' }).subscribe({
+        next: (e) => events.push(e),
+        complete: resolve,
+        error: reject,
+      });
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    fanOut$.next({
+      source: 'confluence',
+      phase: 'agent.confluence.done',
+      latencyMs: 1,
+      snippets: [snippet('conf-1')],
+    });
+    fanOut$.complete();
+    await new Promise((r) => setTimeout(r, 5));
+    fusion$.next({ type: 'token', text: 'No source backs this.' });
+    fusion$.next({ type: 'done', citations: [], uncited: true });
+    fusion$.complete();
+    await completed;
+
+    const done = events.find((e): e is Extract<StreamEvent, { type: 'done' }> => e.type === 'done');
+    expect(done?.uncited).toBe(true);
+
+    const detail = await threads.detail('user-a', done!.thread!.threadId);
+    expect(detail.messages.find((m) => m.role === 'assistant')?.uncited).toBe(true);
+    expect(detail.messages.find((m) => m.role === 'user')?.uncited).toBeUndefined();
   });
 });

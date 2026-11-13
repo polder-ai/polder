@@ -44,6 +44,10 @@ export class MessageEntity {
   @Column({ type: 'integer', default: 0 })
   interrupted!: number;
 
+  /** 1 when `content` is a model answer without a valid citation (migration 000009), else 0. */
+  @Column({ type: 'integer', default: 0 })
+  uncited!: number;
+
   @Column({ type: 'integer', name: 'created_at' })
   createdAt!: number;
 }

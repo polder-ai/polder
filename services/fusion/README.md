@@ -48,7 +48,8 @@ Response (`FusionResponse`):
 {
   "answer": "Request access through the service desk [wiki-1].",
   "citations": [{"snippetId": "wiki-1", "positions": [40]}],
-  "invalidCitations": null
+  "invalidCitations": null,
+  "uncited": false
 }
 ```
 
@@ -63,6 +64,11 @@ Response (`FusionResponse`):
   hyphen-separated parts), that is not a retrieved id becomes the citation of the one snippet it
   names (see [Title slugs](#title-slugs)); otherwise it is removed and listed in
   `invalidCitations`. Other bracketed text, such as `[see appendix]` or `[1]`, is left alone.
+- `uncited` is `true` when the answer, after all repairs, has no valid citation left, is not
+  empty, and is not the abstain answer: `fusion.answers.abstain` of the configured language or
+  of English, compared ignoring case, whitespace, and surrounding `*`, `_`, quotes, and periods.
+  The web app then shows a note that the answer could not be linked to a source. The
+  relevance-gate answer is never uncited.
 - `snippets[].images` is passed through untouched; the prompt never includes it.
 - An `X-Request-ID` header is echoed into the logs.
 
@@ -74,8 +80,8 @@ Status codes: `200` with an answer (empty when the model produced nothing usable
 Same request; the response is `text/event-stream` with one JSON event per `data:` frame:
 
 - `{"type": "token", "text": "..."}` for every generated chunk;
-- `{"type": "done", "citations": [...], "invalidCitations": [...]}` at the end, with citations
-  computed on the complete answer. Tokens get the same parenthesized-id, labeled-id, and slug
+- `{"type": "done", "citations": [...], "invalidCitations": [...], "uncited": false}` at the
+  end, with citations and `uncited` computed on the complete streamed answer. Tokens get the same parenthesized-id, labeled-id, and slug
   repairs as `/synthesize`, and removed slugs are listed in `invalidCitations`; a possible marker
   is held back until it is complete: an open `[` with up to 200 characters on the same line, so
   other bracketed text also waits for its `]`. Hallucinated citation-shaped markers are not removed from the

@@ -61,7 +61,8 @@
   "message": {
     "imageStrip": "Images from cited sources",
     "cancelled": "Cancelled",
-    "interrupted": "Answer incomplete — generation stopped early. The sources below are complete."
+    "interrupted": "Answer incomplete — generation stopped early. The sources below are complete.",
+    "uncited": "This answer could not be linked to a source. Check it before you rely on it."
   },
   "image": {
     "open": "Open image {{ name }}",

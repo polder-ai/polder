@@ -69,19 +69,24 @@ class FusionResponse(BaseModel):
     answer: str
     citations: list[Citation]
     invalidCitations: list[str] | None = None
+    # True when the answer is a model answer (not empty, not the abstain answer) that kept no
+    # valid citation after all repairs; the web app then warns that it is not linked to a source.
+    uncited: bool = False
 
 
 class FusionStreamChunk(BaseModel):
     """One SSE event emitted by ``POST /synthesize/stream``.
 
     ``invalid_citations`` is serialized as ``invalidCitations`` (camelCase) on the wire through
-    the field alias.
+    the field alias. ``uncited`` is set on ``done`` only (see ``FusionResponse.uncited``); it is
+    None, and so left out of the frame, on the other event types.
     """
 
     type: Literal["token", "done", "error"]
     text: str | None = None
     citations: list[Citation] | None = None
     invalid_citations: list[str] | None = Field(default=None, alias="invalidCitations")
+    uncited: bool | None = None
     message: str | None = None
 
     model_config = ConfigDict(populate_by_name=True)

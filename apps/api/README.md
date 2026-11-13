@@ -97,3 +97,5 @@ migration stays in the chain, including those that created tables of features th
 exist: existing databases upgrade without losing rows, and a fresh install gets the same schema.
 Migration 000008 renames the system roles that earlier releases seeded with Dutch labels to
 "Administrator" and "Standard"; the seed is keyed by role kind, so no duplicate roles appear.
+Migration 000009 adds `messages.uncited` (default 0), so an answer fusion could not link to a
+source keeps its note after a reload; existing answers stay unmarked.

@@ -30,6 +30,7 @@ import { MessageInterrupted0000051700000000000 } from './migrations/000005-messa
 import { AccessControl0000061700000000000 } from './migrations/000006-access-control';
 import { ModelCatalog0000071700000000000 } from './migrations/000007-model-catalog';
 import { EnglishRoleLabels0000081700000000000 } from './migrations/000008-english-role-labels';
+import { MessageUncited0000091700000000000 } from './migrations/000009-message-uncited';
 
 /**
  * Resolve a database path against the project root (the same root the config loader uses:
@@ -55,6 +56,7 @@ export const MIGRATIONS = [
   AccessControl0000061700000000000,
   ModelCatalog0000071700000000000,
   EnglishRoleLabels0000081700000000000,
+  MessageUncited0000091700000000000,
 ] as const;
 
 export function buildDataSourceOptions(overrides?: Partial<DataSourceOptions>): DataSourceOptions {

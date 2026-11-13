@@ -12,6 +12,8 @@
  *     cancelled and the new question starts a fresh one. Nothing is queued.
  *   - A `done` event with `answerCode` marks a fixed gateway answer (for
  *     example `no_results`): the message shows the web app's own text.
+ *   - A `done` event with `uncited` marks a model answer without a valid
+ *     citation; a reloaded thread keeps the flag.
  *
  * Threads: the surface follows the active thread of {@link ThreadsService}.
  * A resource keyed on `activeThreadId` replaces the in-memory message list
@@ -369,6 +371,7 @@ export class ChatService {
           snippets: evt.snippets,
           interrupted: evt.interrupted === true,
           answerCode: evt.answerCode,
+          uncited: evt.uncited === true,
         });
         if (evt.thread) {
           // Persist-side effect: align active thread + refresh sidebar list.
@@ -418,6 +421,7 @@ export class ChatService {
     snippets: ChatMessage['snippets'];
     interrupted?: boolean;
     answerCode?: ChatMessage['answerCode'];
+    uncited?: boolean;
   }): void {
     const id = this.currentAssistantId;
     if (!id) {
@@ -433,6 +437,7 @@ export class ChatService {
               snippets: payload.snippets,
               ...(payload.interrupted ? { interrupted: true } : {}),
               ...(payload.answerCode ? { answerCode: payload.answerCode } : {}),
+              ...(payload.uncited ? { uncited: true } : {}),
             }
           : m,
       ),
@@ -655,5 +660,6 @@ function threadMessageToChatMessage(m: ThreadMessage): ChatMessage {
     citations: m.citations,
     snippets: m.snippets,
     ...(m.interrupted ? { interrupted: true } : {}),
+    ...(m.uncited ? { uncited: true } : {}),
   };
 }

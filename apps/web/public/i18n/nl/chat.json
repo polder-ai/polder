@@ -61,7 +61,8 @@
   "message": {
     "imageStrip": "Afbeeldingen uit geciteerde bronnen",
     "cancelled": "Geannuleerd",
-    "interrupted": "Antwoord onvolledig — het genereren is voortijdig gestopt. De bronnen hieronder zijn wel compleet."
+    "interrupted": "Antwoord onvolledig — het genereren is voortijdig gestopt. De bronnen hieronder zijn wel compleet.",
+    "uncited": "Dit antwoord kon niet aan een bron worden gekoppeld. Controleer het voordat je erop vertrouwt."
   },
   "image": {
     "open": "Open afbeelding {{ name }}",

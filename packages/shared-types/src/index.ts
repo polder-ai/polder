@@ -142,6 +142,13 @@ export interface AskResponse {
   citations: Citation[];
   snippets: Snippet[];
   meta: AskMeta;
+  /**
+   * True when the answer is a model answer that ended up without a single
+   * valid citation (fusion's `uncited`): the web app warns that it could not
+   * be linked to a source. Absent (or false) for cited answers, for the
+   * abstain answer and for fixed gateway answers (`answerCode`).
+   */
+  uncited?: boolean;
 }
 
 /** Capabilities surface — read by the web app on bootstrap. */
@@ -188,6 +195,12 @@ export interface ThreadMessage {
    * for complete answers and for messages persisted before the flag existed.
    */
   interrupted?: boolean;
+  /**
+   * True when `content` is a model answer without a single valid citation
+   * (see AskResponse.uncited). Absent otherwise and for messages persisted
+   * before the flag existed.
+   */
+  uncited?: boolean;
 }
 
 export interface ListThreadsResponse {
@@ -307,6 +320,12 @@ export interface FusionResponse {
   citations: Citation[];
   /** Snippet ids referenced by the model that did NOT match any provided snippet; the fusion service strips them from `answer`. */
   invalidCitations?: string[];
+  /**
+   * True when `answer` is not empty, is not the abstain answer, and kept no
+   * valid citation after fusion's repairs. Optional: a fusion service that
+   * predates the flag omits it, which reads as false.
+   */
+  uncited?: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -360,6 +379,13 @@ export interface DoneEvent {
    * with an error. Absent on normal completion.
    */
   interrupted?: boolean;
+  /**
+   * True when the answer is a model answer that ended up without a single
+   * valid citation (fusion's `uncited`): the web app warns that it could not
+   * be linked to a source. Absent (or false) for cited answers, for the
+   * abstain answer and for fixed gateway answers (`answerCode`).
+   */
+  uncited?: boolean;
 }
 
 /**
@@ -405,6 +431,8 @@ export interface FusionStreamChunk {
   /** Present on `done`. */
   citations?: Citation[];
   invalidCitations?: string[];
+  /** On `done`: see FusionResponse.uncited. */
+  uncited?: boolean;
   /** Present on `error`. */
   message?: string;
 }

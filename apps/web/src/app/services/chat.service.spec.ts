@@ -313,6 +313,62 @@ describe('ChatService (streaming)', () => {
       expect(svc.errorState()!.kind).toBe('fatal');
     });
 
+    it('marks the answer uncited on a done event with uncited: true (issue #26)', () => {
+      const svc = TestBed.inject(ChatService);
+      const stream = startWithTokens(svc);
+      stream.next({
+        type: 'done',
+        citations: [],
+        snippets: [snippet],
+        uncited: true,
+        meta: { requestId: 'r', durationMs: 1, agentLatencies: {}, fusionLatencyMs: 1 },
+      });
+      stream.complete();
+
+      const assistant = svc.messages()[1];
+      expect(assistant.uncited).toBe(true);
+      expect(assistant.streaming).toBe(false);
+      expect(assistant.interrupted).toBeUndefined();
+    });
+
+    it('leaves an answer without the flag unmarked', () => {
+      const svc = TestBed.inject(ChatService);
+      const stream = startWithTokens(svc);
+      stream.next({
+        type: 'done',
+        citations: [{ snippetId: 'conf-1', positions: [0] }],
+        snippets: [snippet],
+        meta: { requestId: 'r', durationMs: 1, agentLatencies: {}, fusionLatencyMs: 1 },
+      });
+      stream.complete();
+      expect(svc.messages()[1].uncited).toBeUndefined();
+    });
+
+    it('restores the uncited flag when a thread is reloaded', () => {
+      threadsStub.loadDetail.mockReturnValue(
+        of({
+          thread: { id: 't1', title: 't1', createdAt: 0, updatedAt: 0, messageCount: 2 },
+          messages: [
+            { id: 'u1', threadId: 't1', role: 'user', content: 'q', createdAt: 1 },
+            {
+              id: 'a1',
+              threadId: 't1',
+              role: 'assistant',
+              content: 'unsourced',
+              createdAt: 2,
+              uncited: true,
+            },
+          ],
+        }),
+      );
+      const svc = TestBed.inject(ChatService);
+      svc.loadThread('t1');
+
+      const [user, assistant] = svc.messages();
+      expect(user.uncited).toBeUndefined();
+      expect(assistant.uncited).toBe(true);
+    });
+
     it('restores the interrupted flag when a thread is reloaded', () => {
       threadsStub.loadDetail.mockReturnValue(
         of({

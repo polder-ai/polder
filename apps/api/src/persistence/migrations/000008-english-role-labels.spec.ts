@@ -98,9 +98,11 @@ describe('migration 000008 english-role-labels', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('is the last migration of the chain the app runs', () => {
-    expect(MIGRATIONS[MIGRATIONS.length - 1]).toBe(EnglishRoleLabels0000081700000000000);
-    expect(MIGRATIONS.slice(0, -1)).toEqual(BEFORE);
+  it('follows 000007 in the chain the app runs', () => {
+    expect(MIGRATIONS.slice(0, BEFORE.length + 1)).toEqual([
+      ...BEFORE,
+      EnglishRoleLabels0000081700000000000,
+    ]);
   });
 
   it('renames the seeded system roles, bumps their version and audits the change', async () => {

@@ -54,6 +54,8 @@ describe('AskService', () => {
     expect(res.meta.requestId).toBe('req-1');
     expect(res.meta.fusionLatencyMs).toBe(0);
     expect(fusion.synthesize).not.toHaveBeenCalled();
+    // The gateway's own answer is never uncited (issue #26).
+    expect(res.uncited).toBeUndefined();
   });
 
   it('writes the no_results answer in the configured language, answerCode unchanged', async () => {
@@ -100,12 +102,60 @@ describe('AskService', () => {
     const res = await svc.ask({ question: 'q' }, 'req-2');
     expect(res.answer).toBe('final');
     expect(res.answerCode).toBeUndefined();
+    expect(res.uncited).toBeUndefined();
     expect(res.citations).toHaveLength(1);
     expect(res.snippets).toHaveLength(2);
     expect(res.meta.fusionLatencyMs).toBe(250);
     expect(res.meta.agentLatencies.filesystem).toBeNull();
     expect(res.meta.agentErrors?.filesystem).toMatch(/connection refused/);
     expect(fusion.synthesize).toHaveBeenCalledWith('q', snippets, 'req-2', undefined);
+  });
+
+  describe('uncited answers (issue #26)', () => {
+    function setup(response: Record<string, unknown>) {
+      const gateway = {
+        fanOut: jest
+          .fn()
+          .mockResolvedValue({ snippets: [snippet('conf-1')], latencies: {}, errors: {} }),
+      } as unknown as GatewayService;
+      const fusion = {
+        synthesize: jest.fn().mockResolvedValue({ response, fusionLatencyMs: 5 }),
+      } as unknown as FusionService;
+      const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+      const threads = {
+        ...noopThreads,
+        create: jest.fn().mockResolvedValue({ id: 't-1' }),
+        persistMessage,
+      } as unknown as ThreadsService;
+      return { svc: new AskService(gateway, fusion, passthroughRerank, threads), persistMessage };
+    }
+
+    it('passes uncited: true through and persists it with the assistant message', async () => {
+      const { svc, persistMessage } = setup({ answer: 'unsourced', citations: [], uncited: true });
+
+      const res = await svc.ask({ question: 'q' }, 'req-u', { userId: 'u-1' });
+      expect(res.uncited).toBe(true);
+      expect(res.answerCode).toBeUndefined();
+      expect(persistMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ role: 'assistant', content: 'unsourced', uncited: true }),
+      );
+    });
+
+    it.each([
+      [
+        'false',
+        { answer: 'a', citations: [{ snippetId: 'conf-1', positions: [0] }], uncited: false },
+      ],
+      ['absent (older fusion)', { answer: 'a', citations: [] }],
+    ])('leaves uncited out when fusion sends it %s', async (_label, response) => {
+      const { svc, persistMessage } = setup(response);
+
+      const res = await svc.ask({ question: 'q' }, 'req-c', { userId: 'u-1' });
+      expect(res.uncited).toBeUndefined();
+      expect(persistMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ role: 'assistant', uncited: false }),
+      );
+    });
   });
 
   it('forwards the rerankered snippets (and order) to fusion', async () => {

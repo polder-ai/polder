@@ -29,8 +29,15 @@ from polder_fusion import llm as llm_mod
 from polder_fusion import prompt as prompt_mod
 from polder_fusion import queue as queue_mod
 from polder_fusion.config import FusionSettings, get_settings
-from polder_fusion.schema import FusionRequest, FusionResponse, FusionStreamChunk, Snippet
+from polder_fusion.schema import (
+    Citation,
+    FusionRequest,
+    FusionResponse,
+    FusionStreamChunk,
+    Snippet,
+)
 from polder_sdk.inference_client import AsyncInferenceClient
+from polder_sdk.locale import DEFAULT_LANGUAGE
 
 logger = logging.getLogger(__name__)
 
@@ -251,6 +258,34 @@ def _gated_answer(
     return prompt_mod.abstain_phrase(settings.language)
 
 
+def _fold(text: str) -> str:
+    """``text`` for comparison: whitespace collapsed, emphasis, quotes, and periods trimmed."""
+    return " ".join(text.split()).strip(" *_\"'.").casefold()
+
+
+def _is_abstain(answer: str, language: str) -> bool:
+    """Whether ``answer`` is the catalog's abstain answer (configured or English catalog).
+
+    The model is not asked for it, but may still write it; it has nothing to cite, so it is
+    never reported as uncited.
+    """
+    folded = _fold(answer)
+    return any(
+        folded == _fold(prompt_mod.abstain_phrase(lang)) for lang in (language, DEFAULT_LANGUAGE)
+    )
+
+
+def _is_uncited(answer: str, citations: list[Citation], language: str) -> bool:
+    """Whether a model answer kept no valid citation after all repairs.
+
+    False for an empty answer and for the abstain answer: neither claims anything a source
+    should back.
+    """
+    if citations or not answer.strip():
+        return False
+    return not _is_abstain(answer, language)
+
+
 def _unavailable_reason() -> str:
     settings = state.settings or get_settings()
     return state.model_load_error or _unreachable_message(settings)
@@ -273,7 +308,8 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
 
     Returns 503 when the inference server is unreachable. Concurrent requests are serialized
     by an ``asyncio.Lock`` (see :mod:`polder_fusion.queue`). When the relevance gate fires (see
-    ``min_rerank_score``), returns the abstain answer without asking the model.
+    ``min_rerank_score``), returns the abstain answer without asking the model. ``uncited`` marks
+    a non-empty, non-abstain answer that kept no valid citation after all repairs.
     """
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
     settings = state.settings or get_settings()
@@ -281,7 +317,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     best_score = _best_rerank_score(request.snippets)
     abstain = _gated_answer(settings, best_score, request_id, "synthesize")
     if abstain is not None:
-        return FusionResponse(answer=abstain, citations=[], invalidCitations=None)
+        return FusionResponse(answer=abstain, citations=[], invalidCitations=None, uncited=False)
 
     client = await _ensure_inference_available()
     if client is None:
@@ -345,6 +381,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     cleaned = citations_mod.strip_invalid(answer, invalid_ids).strip()
     # A removed title slug is reported like a hallucinated id: both named no retrieved snippet.
     reported = invalid_ids + repaired.stripped
+    uncited = _is_uncited(cleaned, valid, settings.language)
 
     duration_ms = int((time.monotonic() - started) * 1000)
     logger.info(
@@ -356,6 +393,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "invalid_citations": len(invalid_ids),
             "mapped_slugs": repaired.mapped,
             "stripped_slugs": len(repaired.stripped),
+            "uncited": uncited,
         },
     )
 
@@ -363,6 +401,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         answer=cleaned,
         citations=valid,
         invalidCitations=reported or None,
+        uncited=uncited,
     )
 
 
@@ -391,7 +430,8 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
     parenthesized id, and turns a title slug into the citation of the snippet it names or drops
     it, before it reaches the client. Dropped slugs are reported in ``invalidCitations``. When
     the relevance gate fires, the abstain answer is sent as one token event and a done event
-    without citations.
+    without citations. ``uncited`` on the done event is computed on the streamed text, as on
+    ``/synthesize``.
     """
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
     settings = state.settings or get_settings()
@@ -403,7 +443,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
 
         async def _abstain_stream() -> AsyncIterator[str]:
             yield _sse_pack(FusionStreamChunk(type="token", text=abstain_text))
-            yield _sse_pack(FusionStreamChunk(type="done", citations=[]))
+            yield _sse_pack(FusionStreamChunk(type="done", citations=[], uncited=False))
 
         return StreamingResponse(_abstain_stream(), media_type="text/event-stream")
 
@@ -499,6 +539,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
             stripped = answer_filter.stripped
             reported = invalid_ids + stripped
+            uncited = _is_uncited(answer, valid, settings.language)
 
             duration_ms = int((time.monotonic() - started) * 1000)
             logger.info(
@@ -510,6 +551,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     "invalid_citations": len(invalid_ids),
                     "mapped_slugs": answer_filter.mapped,
                     "stripped_slugs": len(stripped),
+                    "uncited": uncited,
                 },
             )
             yield _sse_pack(
@@ -517,6 +559,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     type="done",
                     citations=valid,
                     invalidCitations=reported or None,
+                    uncited=uncited,
                 )
             )
         except Exception as exc:  # surface as a terminal SSE error event

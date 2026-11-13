@@ -16,6 +16,11 @@
  * app's own text for the code (`errors.answer.*`) instead of the English
  * fallback the gateway streamed. Error messages show their `errorKey`.
  *
+ * A finished answer that fusion could not link to any source (`uncited`)
+ * gets a short note right under its text, so the reader checks it before
+ * relying on it. A cancelled or interrupted answer shows its own footer
+ * instead.
+ *
  * The marker -> chip swap is done by string-replacing the markers with `<a>`
  * chips before handing the text to `markdown` — only where marked reads them
  * as running text, not in code (citation-markers.util.ts) — then delegating
@@ -141,6 +146,11 @@ const MAX_STRIP_IMAGES = 6;
               </p>
             } @else {
               <markdown [data]="throttledRendered()" />
+              @if (showUncitedNote()) {
+                <p class="uncited-note" data-testid="msg-uncited" role="note">
+                  {{ 'chat.message.uncited' | transloco }}
+                </p>
+              }
               @if (citedImages().length > 0) {
                 <div
                   class="image-strip"
@@ -238,6 +248,16 @@ const MAX_STRIP_IMAGES = 6;
       .fixed-answer {
         margin: 0;
         line-height: 1.65;
+      }
+
+      /* Text, not color, carries the warning; the bar only groups it with the answer. */
+      .uncited-note {
+        margin: 10px 0 0;
+        padding: 4px 0 4px 10px;
+        border-left: 3px solid var(--pl-border);
+        color: var(--pl-fg-muted);
+        font-size: 0.8rem;
+        line-height: 1.5;
       }
 
       .cancelled-footer {
@@ -471,6 +491,23 @@ export class MessageComponent {
   readonly citationNumbers = computed<ReadonlyMap<string, number>>(() =>
     numberCitations(this.proseMarkers(), this.chipableIds()),
   );
+
+  /**
+   * The "not linked to a source" note: a finished model answer flagged
+   * `uncited`. Never on a fixed gateway answer, and a cancelled or
+   * interrupted answer keeps only its own footer.
+   */
+  readonly showUncitedNote = computed<boolean>(() => {
+    const m = this.message();
+    return (
+      m.role === 'assistant' &&
+      m.uncited === true &&
+      m.streaming !== true &&
+      !m.answerCode &&
+      !m.cancelled &&
+      !m.interrupted
+    );
+  });
 
   /** Sources-list footer: only once the done event delivered the snippets. */
   readonly showSources = computed<boolean>(() => {

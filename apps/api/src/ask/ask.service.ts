@@ -10,8 +10,12 @@
  *      web app can show its own text)
  *   5. otherwise call the fusion service to synthesize a cited answer,
  *      passing threadSummary built from prior turns when applicable
- *   6. persist the assistant message and bump thread counters
- *   7. assemble AskResponse with full meta (latencies, request id, errors)
+ *   6. persist the assistant message (with fusion's `uncited` flag) and bump
+ *      thread counters
+ *   7. assemble AskResponse with full meta (latencies, request id, errors),
+ *      plus `uncited: true` when fusion could not link the answer to a source
+ *
+ * A `no_results` answer is the gateway's own and is never uncited.
  */
 
 import { Inject, Injectable } from '@nestjs/common';
@@ -120,6 +124,9 @@ export class AskService {
       threadSummary,
     );
 
+    // Strictly `true`: a fusion service that predates the flag omits it.
+    const uncited = fusionRes.uncited === true;
+
     if (threadId) {
       await this.threads.persistMessage({
         threadId,
@@ -127,10 +134,11 @@ export class AskService {
         content: fusionRes.answer,
         citations: fusionRes.citations,
         snippets: fusionInputSnippets,
+        uncited,
       });
     }
 
-    return this.assemble(
+    const res = this.assemble(
       fusionRes.answer,
       fusionRes.citations ?? [],
       fusionInputSnippets,
@@ -140,6 +148,7 @@ export class AskService {
       requestId,
       Date.now() - start,
     );
+    return uncited ? { ...res, uncited: true } : res;
   }
 
   private assemble(

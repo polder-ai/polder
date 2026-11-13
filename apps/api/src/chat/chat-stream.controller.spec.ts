@@ -155,6 +155,7 @@ describe('ChatStreamService.stream', () => {
     expect(last.meta.agentErrors?.jira).toMatch(/connection refused/);
     expect(last.interrupted).toBeUndefined();
     expect(last.answerCode).toBeUndefined();
+    expect(last.uncited).toBeUndefined();
   });
 
   it('falls back to the no_results answer when no snippets are produced', async () => {
@@ -199,6 +200,8 @@ describe('ChatStreamService.stream', () => {
     expect(last.citations).toEqual([]);
     expect(last.snippets).toEqual([]);
     expect(last.answerCode).toBe('no_results');
+    // The gateway's own answer is never uncited (issue #26).
+    expect(last.uncited).toBeUndefined();
     // Fallback answer arrived as a single token.
     const tokens = events.filter(
       (e): e is Extract<StreamEvent, { type: 'token' }> => e.type === 'token',
@@ -472,6 +475,90 @@ describe('ChatStreamService.stream', () => {
       expect(err?.source).toBe('fusion');
       expect(err?.code).toBe('fusion_error');
       expect(err?.message).toMatch(/Fusion model not found/);
+    });
+  });
+
+  describe('uncited answers (issue #26)', () => {
+    async function run(chunks: FusionStreamChunk[], error?: Error): Promise<StreamEvent[]> {
+      const fusion$ = new Subject<FusionStreamChunk>();
+      const gateway = {
+        fanOutObservable: jest.fn().mockReturnValue(
+          of({
+            source: 'confluence',
+            phase: 'agent.confluence.done',
+            latencyMs: 5,
+            snippets: [snippet('conf-1')],
+          } as FanOutEvent),
+        ),
+      } as unknown as GatewayService;
+      const fusion = {
+        synthesizeStream: jest.fn().mockReturnValue(fusion$.asObservable()),
+      } as unknown as FusionService;
+      const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+      const threads = { ...noopThreads, persistMessage } as unknown as ThreadsService;
+      const svc = new ChatStreamService(
+        gateway,
+        fusion,
+        passthroughRerank,
+        threads,
+        passthroughRelevance,
+      );
+      const events: StreamEvent[] = [];
+      const completed = new Promise<void>((resolve, reject) => {
+        svc.stream({ question: 'q' }, 'req-u').subscribe({
+          next: (e) => events.push(e),
+          complete: resolve,
+          error: reject,
+        });
+      });
+      await flushMicrotasks();
+      for (const chunk of chunks) fusion$.next(chunk);
+      if (error) fusion$.error(error);
+      else fusion$.complete();
+      await completed;
+      return events;
+    }
+
+    function lastDone(events: StreamEvent[]): Extract<StreamEvent, { type: 'done' }> {
+      const last = events[events.length - 1];
+      if (last.type !== 'done') throw new Error('expected done as last event');
+      return last;
+    }
+
+    it('passes uncited: true from the fusion done chunk through to the done event', async () => {
+      const events = await run([
+        { type: 'token', text: 'An answer without a source.' },
+        { type: 'done', citations: [], uncited: true },
+      ]);
+      const done = lastDone(events);
+      expect(done.uncited).toBe(true);
+      expect(done.citations).toEqual([]);
+      expect(done.answerCode).toBeUndefined();
+    });
+
+    it.each([
+      [
+        'false',
+        { type: 'done', citations: [{ snippetId: 'conf-1', positions: [0] }], uncited: false },
+      ],
+      ['absent (older fusion)', { type: 'done', citations: [] }],
+    ] as [string, FusionStreamChunk][])(
+      'leaves uncited out when fusion sends it %s',
+      async (_label, chunk) => {
+        const events = await run([{ type: 'token', text: 'An answer.' }, chunk]);
+        expect(lastDone(events).uncited).toBeUndefined();
+      },
+    );
+
+    it('marks a partial answer interrupted, not uncited', async () => {
+      const events = await run([
+        { type: 'token', text: 'A partial' },
+        { type: 'done', citations: [], uncited: true },
+        { type: 'error', message: 'inference server went away' },
+      ]);
+      const done = lastDone(events);
+      expect(done.interrupted).toBe(true);
+      expect(done.uncited).toBeUndefined();
     });
   });
 });

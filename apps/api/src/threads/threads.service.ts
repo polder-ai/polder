@@ -47,6 +47,8 @@ export interface PersistMessageInput {
   snippets?: Snippet[];
   /** Marks `content` as a partial answer (generation stopped early). */
   interrupted?: boolean;
+  /** Marks `content` as a model answer without a valid citation (fusion's `uncited`). */
+  uncited?: boolean;
 }
 
 @Injectable()
@@ -179,6 +181,7 @@ export class ThreadsService {
         input.citations && input.citations.length > 0 ? JSON.stringify(input.citations) : '',
       snippets: input.snippets && input.snippets.length > 0 ? JSON.stringify(input.snippets) : '',
       interrupted: input.interrupted ? 1 : 0,
+      uncited: input.uncited ? 1 : 0,
       createdAt: now,
     });
     await this.messages.insert(row);
@@ -269,6 +272,9 @@ function toMessageDto(row: MessageEntity): ThreadMessage {
   };
   if (row.interrupted) {
     m.interrupted = true;
+  }
+  if (row.uncited) {
+    m.uncited = true;
   }
   if (row.citations && row.citations.length > 0) {
     try {

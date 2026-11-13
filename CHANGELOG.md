@@ -14,6 +14,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Community profile `profiles/community/strix-halo-serving.yaml`: a Strix Halo machine (Ryzen AI
   Max, 128 GB, Vulkan) that runs the whole serving stack, with the measurements from one machine
   reported in #6.
+- An answer that ends up without a single valid citation is marked `uncited` by fusion on both
+  endpoints, passed through by the gateway on `/api/ask` and `/api/chat/stream` (and stored with
+  the thread, migration 000009), and shown in the web app with a note to check it before relying
+  on it (#26).
 
 ### Changed
 

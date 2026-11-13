@@ -26,6 +26,8 @@ export interface ChatMessage {
   cancelled?: boolean;
   /** Generation stopped before the model finished; `content` is partial. */
   interrupted?: boolean;
+  /** A model answer that could not be linked to a single source (fusion's `uncited`). */
+  uncited?: boolean;
   /**
    * Set when `content` is a fixed gateway answer (for example `no_results`).
    * The message then shows the web app's own text for the code.
