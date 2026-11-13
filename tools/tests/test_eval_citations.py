@@ -1,0 +1,399 @@
+"""Tests for tools/eval_citations.py against a fake gateway (stdlib http.server on 127.0.0.1).
+
+The fake gateway answers with synthetic, hand-written /api/ask responses; no live service, no
+model, no network beyond loopback.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import eval_citations as ec
+from polder_fusion.prompt import abstain_phrase
+
+REPO = Path(__file__).resolve().parents[2]
+SECRET_ANSWER = "The vault code is 7319 [fs-1-0]"
+
+
+# --- Fake gateway ----------------------------------------------------------------------------
+
+
+class FakeGateway:
+    """Records requests and answers /api/ask through ``respond(body, n) -> (status, json)``."""
+
+    def __init__(self, respond: Callable[[dict[str, Any], int], tuple[int, Any]]):
+        self.respond = respond
+        self.requests: list[dict[str, Any]] = []
+        self.lock = threading.Lock()
+
+
+def _handler(gateway: FakeGateway) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # keep test output quiet
+            return
+
+        def _send(self, status: int, body: Any) -> None:
+            raw = json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == "/healthz":
+                self._send(200, {"status": "ok", "service": "polder-api"})
+            else:
+                self._send(404, {"statusCode": 404})
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            with gateway.lock:
+                gateway.requests.append(
+                    {
+                        "path": self.path,
+                        "body": body,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                    }
+                )
+                n = sum(1 for r in gateway.requests if r["body"] == body)
+            status, payload = gateway.respond(body, n)
+            self._send(status, payload)
+
+    return Handler
+
+
+@pytest.fixture
+def serve() -> Iterator[
+    Callable[[Callable[[dict[str, Any], int], tuple[int, Any]]], tuple[str, FakeGateway]]
+]:
+    servers: list[ThreadingHTTPServer] = []
+
+    def start(respond):
+        gateway = FakeGateway(respond)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(gateway))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_address[1]}", gateway
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def _snippet(sid: str, relpath: str) -> dict[str, Any]:
+    return {
+        "id": sid,
+        "source": "filesystem",
+        "title": relpath,
+        "url": f"file:///srv/corpus/{relpath.replace(' ', '%20')}",
+        "score": 0.5,
+        "text": "synthetic snippet",
+        "metadata": {"relpath": relpath, "path": f"/srv/corpus/{relpath}"},
+    }
+
+
+def _answer(
+    answer: str, snippets: list[dict[str, Any]], cited: list[str], **extra: Any
+) -> dict[str, Any]:
+    return {
+        "answer": answer,
+        "citations": [{"snippetId": c, "positions": [0]} for c in cited],
+        "snippets": snippets,
+        "meta": {"requestId": "r", "durationMs": 1, "agentLatencies": {}, "fusionLatencyMs": 1},
+        **extra,
+    }
+
+
+def _demo_gateway(body: dict[str, Any], n: int) -> tuple[int, Any]:
+    """Scripted answers for the five demo questions."""
+    question = body["question"]
+    if "SEV1" in question:  # cited from the expected document
+        return 200, _answer(SECRET_ANSWER, [_snippet("fs-1-0", "oncall-runbook.md")], ["fs-1-0"])
+    if "maaltijden" in question:  # cited, but from the wrong document; expected one retrieved
+        snippets = [
+            _snippet("fs-1-0", "werkplek-faq.html"),
+            _snippet("fs-2-0", "expense-policy.md"),
+        ]
+        return 200, _answer(SECRET_ANSWER, snippets, ["fs-1-0"])
+    if "vakantiedagen" in question:  # uncited model answer
+        return 200, _answer(
+            SECRET_ANSWER, [_snippet("fs-1-0", "verlofregeling.txt")], [], uncited=True
+        )
+    if "Rotawick" in question:  # the first run fails, later ones are cited
+        if n == 1:
+            return 500, {"statusCode": 500, "code": "fusion_unavailable", "message": "x"}
+        return 200, _answer(SECRET_ANSWER, [_snippet("fs-1-0", "product-faq.txt")], ["fs-1-0"])
+    # salary: the gateway's fixed answer
+    return 200, _answer("No information found in the sources.", [], [], answerCode="no_results")
+
+
+# --- The default set ---------------------------------------------------------------------------
+
+
+def test_the_default_set_is_the_demo_table_of_examples_readme():
+    readme = (REPO / "examples" / "README.md").read_text(encoding="utf-8")
+    questions = ec.load_questions(None)
+
+    assert len(questions) == 5
+    for q in questions:
+        assert q.question in readme
+        for doc in q.expected:
+            assert (REPO / "examples" / "corpus" / doc).is_file()
+    assert [q.expect_abstain for q in questions] == [False, False, False, False, True]
+
+
+def test_the_abstain_phrases_are_the_fusion_catalogs():
+    assert set(ec.ABSTAIN_PHRASES) == {abstain_phrase("en"), abstain_phrase("nl")}
+
+
+# --- Scoring -----------------------------------------------------------------------------------
+
+
+def _q(**kw: Any) -> ec.Question:
+    return ec.Question(id=kw.pop("id", "q"), question="?", **kw)
+
+
+def test_a_valid_citation_of_the_expected_document_is_a_hit():
+    body = _answer("a", [_snippet("fs-1-0", "dir/on call.md")], ["fs-1-0"])
+    r = ec.score_response(_q(expected=["on call.md"]), body, run=1, latency_ms=5)
+    assert (r.outcome, r.valid_citations, r.expected_hit, r.expected_retrieved) == (
+        "cited",
+        1,
+        True,
+        True,
+    )
+    assert r.cited_documents == ["dir/on call.md"]
+    assert r.answer is None
+
+
+def test_a_citation_of_an_unknown_snippet_does_not_count():
+    body = _answer("a", [_snippet("fs-1-0", "a.md")], ["fs-9-9"])
+    r = ec.score_response(_q(expected=["a.md"]), body, run=1, latency_ms=5)
+    assert (r.outcome, r.citations, r.valid_citations) == ("uncited", 1, 0)
+    assert (r.expected_hit, r.expected_retrieved) == (False, True)
+
+
+def test_the_uncited_flag_wins_over_citations():
+    body = _answer("a", [_snippet("fs-1-0", "a.md")], ["fs-1-0"], uncited=True)
+    assert ec.score_response(_q(), body, run=1, latency_ms=5).outcome == "uncited"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _answer("No information found in the sources.", [], [], answerCode="no_results"),
+        _answer("**No information found in the sources**", [_snippet("fs-1-0", "a.md")], []),
+        _answer("  geen informatie gevonden in de bronnen. ", [], []),
+    ],
+)
+def test_abstentions_are_recognized_like_fusion_does(body):
+    r = ec.score_response(_q(expect_abstain=True), body, run=1, latency_ms=5)
+    assert r.outcome == "abstained"
+
+
+def test_an_answer_that_only_mentions_the_phrase_is_not_an_abstention():
+    body = _answer("No information found in the sources. But maybe 42.", [], [])
+    assert ec.score_response(_q(), body, run=1, latency_ms=5).outcome == "uncited"
+
+
+def test_an_extra_abstain_phrase_counts():
+    body = _answer("Nothing relevant.", [], [])
+    r = ec.score_response(_q(), body, run=1, latency_ms=5, abstain_phrases=["Nothing relevant"])
+    assert r.outcome == "abstained"
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected", "match"),
+    [
+        (_snippet("fs-1-0", "oncall-runbook.md"), "oncall-runbook.md", True),
+        (_snippet("fs-1-0", "oncall-runbook.md"), "runbook.md", False),
+        (_snippet("fs-1-0", "ops/oncall-runbook.md"), "ops/oncall-runbook.md", True),
+        (_snippet("fs-1-0", "ops/oncall-runbook.md"), "OPS\\Oncall-Runbook.md", True),
+        (
+            {"id": "x", "title": "Release procedure", "url": "", "metadata": {}},
+            "release procedure",
+            True,
+        ),
+        (
+            {"id": "x", "title": "t", "url": "file:///C:/share/Plan%20Q3.md", "metadata": {}},
+            "plan q3.md",
+            True,
+        ),
+        (_snippet("fs-1-0", "a.md"), "", False),
+    ],
+)
+def test_snippet_matches(snippet, expected, match):
+    assert ec.snippet_matches(snippet, expected) is match
+
+
+def test_percentile_is_nearest_rank():
+    assert ec.percentile([], 95) is None
+    assert ec.percentile([3.0, 1.0, 2.0], 50) == 2.0
+    assert ec.percentile([float(v) for v in range(1, 21)], 95) == 19.0
+
+
+# --- Question sets -----------------------------------------------------------------------------
+
+
+def test_a_yaml_and_a_json_set_load_the_same(tmp_path):
+    entries = [
+        {"id": "a", "question": "Q1?", "expected": "x.md", "sources": ["filesystem"]},
+        {"id": "b", "question": "Q2?", "expect": "abstain"},
+    ]
+    (tmp_path / "set.json").write_text(json.dumps({"questions": entries}), encoding="utf-8")
+    (tmp_path / "set.yaml").write_text(
+        "questions:\n"
+        "  - {id: a, question: 'Q1?', expected: x.md, sources: [filesystem]}\n"
+        "  - {id: b, question: 'Q2?', expect: abstain}\n",
+        encoding="utf-8",
+    )
+    from_json = ec.load_questions(tmp_path / "set.json")
+    assert ec.load_questions(tmp_path / "set.yaml") == from_json
+    assert from_json[0] == ec.Question("a", "Q1?", ["x.md"], False, ["filesystem"])
+    assert from_json[1].expect_abstain is True
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        ([], "non-empty"),
+        ([{"id": "a"}], "needs an 'id' and a 'question'"),
+        ([{"id": "a", "question": "?"}, {"id": "a", "question": "?"}], "duplicate"),
+        ([{"id": "a", "question": "?", "expect": "maybe"}], "expect must be"),
+        ([{"id": "a", "question": "?", "expect": "abstain", "expected": "x.md"}], "no expected"),
+        ([{"id": "a", "question": "?", "sources": "filesystem"}], "sources must be"),
+    ],
+)
+def test_an_unusable_set_is_refused(tmp_path, entries, message):
+    path = tmp_path / "set.json"
+    path.write_text(json.dumps({"questions": entries}), encoding="utf-8")
+    with pytest.raises(ec.SetupError, match=message):
+        ec.load_questions(path)
+
+
+# --- End to end against the fake gateway ---------------------------------------------------------
+
+
+def test_the_demo_set_against_a_gateway(serve, tmp_path, capsys):
+    base_url, gateway = serve(_demo_gateway)
+    out_json, out_md = tmp_path / "r.json", tmp_path / "r.md"
+
+    code = ec.main(
+        [
+            "--base-url", base_url, "--runs", "2", "--source", "filesystem",
+            "--token", "t0ken", "--cookie", "polder_session=abc",
+            "--json", str(out_json), "--markdown", str(out_md),
+        ]
+    )  # fmt: skip
+
+    assert code == 1  # one failed request
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    by_id = {q["id"]: q for q in report["questions"]}
+    assert (by_id["q1-sev1-ack"]["cited"], by_id["q1-sev1-ack"]["expected_hit_rate"]) == (2, 1.0)
+    assert by_id["q2-meal-allowance"]["expected_hit_rate"] == 0.0
+    assert by_id["q2-meal-allowance"]["expected_retrieved_rate"] == 1.0
+    assert by_id["q3-vacation-days"]["uncited"] == 2
+    assert (by_id["q4-trial-workspace"]["error"], by_id["q4-trial-workspace"]["cited"]) == (1, 1)
+    assert by_id["q5-salary"]["abstained"] == 2
+    assert by_id["q5-salary"]["correct_rate"] == 1.0
+
+    overall = report["overall"]
+    assert overall["runs"] == 10
+    assert (overall["cited"], overall["uncited"], overall["abstained"], overall["error"]) == (
+        5,
+        2,
+        2,
+        1,
+    )
+    assert overall["expected_hit_rate"] == pytest.approx(3 / 7)
+    assert overall["abstain_when_expected_rate"] == 1.0
+    assert overall["abstain_when_answerable_rate"] == 0.0
+    assert overall["correct_rate"] == pytest.approx(5 / 9)  # q1 x2, q4 x1, q5 x2
+    assert overall["latency_ms_p50"] is not None
+    assert [r["error"] for r in report["runs"] if r["outcome"] == "error"] == [
+        "HTTP 500 (fusion_unavailable)"
+    ]
+
+    asks = [r for r in gateway.requests if r["path"] == "/api/ask"]
+    assert len(asks) == 10
+    assert asks[0]["body"] == {
+        "question": ec.DEFAULT_QUESTIONS[0]["question"],
+        "sources": ["filesystem"],
+    }
+    assert asks[0]["headers"]["authorization"] == "Bearer t0ken"
+    assert asks[0]["headers"]["cookie"] == "polder_session=abc"
+    assert asks[0]["headers"]["x-request-id"] == "eval-citations-q1-sev1-ack-1"
+
+    captured = capsys.readouterr()
+    assert captured.out == out_md.read_text(encoding="utf-8") + "\n"
+    assert "| q2-meal-allowance | expense-policy.md | 2 | 0 | 0 | 0 | 0% | 100% |" in captured.out
+    for text in (captured.out, captured.err, out_json.read_text(encoding="utf-8")):
+        assert SECRET_ANSWER not in text
+        assert "acknowledge a SEV1" not in text  # question texts stay out too
+
+
+def test_show_answers_puts_questions_and_answers_in_the_reports(serve, tmp_path, capsys):
+    base_url, _ = serve(_demo_gateway)
+    out_json = tmp_path / "r.json"
+
+    ec.main(["--base-url", base_url, "--runs", "1", "--json", str(out_json), "--show-answers"])
+
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["runs"][0]["answer"] == SECRET_ANSWER
+    assert report["questions"][0]["question"] == ec.DEFAULT_QUESTIONS[0]["question"]
+    assert SECRET_ANSWER in capsys.readouterr().out
+
+
+def test_a_set_file_and_its_sources_are_used(serve, tmp_path):
+    base_url, gateway = serve(_demo_gateway)
+    path = tmp_path / "set.json"
+    path.write_text(
+        json.dumps({"questions": [{"id": "x", "question": "SEV1?", "sources": ["jira"]}]}),
+        encoding="utf-8",
+    )
+    assert ec.main(["--base-url", base_url, "--runs", "3", "--questions", str(path)]) == 0
+    asks = [r for r in gateway.requests if r["path"] == "/api/ask"]
+    assert [r["body"] for r in asks] == [{"question": "SEV1?", "sources": ["jira"]}] * 3
+
+
+def _closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def test_an_unreachable_gateway_stops_before_any_question(capsys):
+    code = ec.main(["--base-url", f"http://127.0.0.1:{_closed_port()}", "--timeout", "2"])
+    assert code == 2
+    assert "does not answer" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("url", ["http://192.0.2.10:3000", "https://polder.example.test"])
+def test_a_remote_gateway_needs_allow_remote(url, capsys):
+    calls: list[str] = []
+
+    def transport(method, target, headers, data, timeout):
+        calls.append(target)
+        return ec.HttpResult(503)
+
+    assert ec.main(["--base-url", url], transport=transport) == 2
+    assert "--allow-remote" in capsys.readouterr().err
+    assert calls == []
+    assert ec.main(["--base-url", url, "--allow-remote"], transport=transport) == 2
+    assert calls == [url + "/healthz"]
+
+
+@pytest.mark.parametrize("argv", [["--runs", "0"], ["--base-url", "ftp://127.0.0.1"]])
+def test_bad_arguments_exit_2(argv):
+    assert ec.main(argv, transport=lambda *a: pytest.fail("no request expected")) == 2

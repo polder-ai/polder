@@ -1,0 +1,694 @@
+"""Classifier evaluation: the same labeled files through two (or more) classifier backends.
+
+Measures what a switch of ``classifier.backend`` would change before anyone re-classifies a
+corpus with it. Every labeled file is parsed with the agent's own parsers (redaction included)
+and classified per backend through ``DomainClassifier.classify_file``, the code path of the
+pipeline, so the confidence gate, key repair and fallback domain all apply. The report gives,
+per backend and per file, the domain and confidence, plus:
+
+  * accuracy against ``expected`` and, more leniently, against ``expected`` + ``acceptable``;
+  * the agreement rate of every pair of backends (over the files both classified);
+  * a per-domain confusion table (expected domain against predicted domain);
+  * latency p50 / p95 of the LLM calls that succeeded;
+  * failures (connection errors, server errors, invalid JSON) and the key-repair tally.
+
+What differs from the pipeline, on purpose:
+
+  * No cache and no database: every file is sent to every backend.
+  * The keyword pre-pass is off unless ``--keyword-pre-pass``: it decides without any LLM, so
+    it would hide the backends on exactly the files it settles.
+  * Suggestions for new domains are not logged and nothing is written outside ``--output``.
+  * Embedded images are not harvested, so their OCR text is not part of the excerpt.
+
+Backends come from the agent configuration (``--config``, default: the agent's usual lookup)
+with per-backend overrides of any ``classifier.*`` key::
+
+    --backend ollama
+    --backend "openai,model=Qwen3.5-4B,openai_base_url=http://127.0.0.1:8005"
+    --backend "ollama,label=ollama-8b,model=qwen3:8b"
+
+The labeled set is a YAML file (``labels.example.yaml`` next to this script covers the sample
+corpus); see README.md for the format. Results go to ``--output`` (JSON, default
+``last-run.json`` next to this script, gitignored) and the same path with ``.md`` (Markdown),
+which is also printed. Model rationales and the text of invalid answers can quote the document
+and are left out unless ``--show-model-text``.
+
+Exit codes: 0 when every backend ran (failed files included), 1 when a backend could not be
+used at all, 2 for an unusable labeled set or configuration.
+
+Usage (from the repository root)::
+
+    uv run python agents/filesystem/eval/classifier_eval.py
+    uv run python agents/filesystem/eval/classifier_eval.py --labels /path/to/private.yaml
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import dataclasses
+import json
+import logging
+import os
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from itertools import combinations
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from polder_agent_filesystem.classifier.domain_classifier import DomainClassifier, create_backend
+from polder_agent_filesystem.config import ClassifierConfig, Settings, load_config, message_catalog
+from polder_agent_filesystem.processor.parser_registry import extract_text
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_LABELS = HERE / "labels.example.yaml"
+DEFAULT_OUTPUT = HERE / "last-run.json"
+DEFAULT_BACKENDS = ("ollama", "openai")
+DEFAULT_WARMUP = 1
+FAILED = "(failed)"
+
+logger = logging.getLogger("filesystem.classifier.eval")
+
+
+class SetupError(Exception):
+    """The labeled set, a backend spec, or the configuration is unusable."""
+
+
+# --- Labeled set ------------------------------------------------------------------------
+
+
+@dataclass
+class LabeledFile:
+    """One entry of the labeled set."""
+
+    path: str
+    abspath: Path
+    expected: str
+    acceptable: list[str] = field(default_factory=list)
+
+
+def _keys(value: Any, where: str) -> list[str]:
+    if value is None:
+        return []
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, list) or not all(isinstance(v, str) and v.strip() for v in items):
+        raise SetupError(f"{where}: expected a domain key or a list of domain keys")
+    return [v.strip().upper() for v in items]
+
+
+def load_labels(path: Path, root: Path | None = None) -> list[LabeledFile]:
+    """Read the labeled set. ``root`` overrides the file's ``root:`` key.
+
+    A relative ``root:`` resolves against the directory of the labels file, so a set can sit
+    next to the folder it describes and be started from anywhere.
+    """
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise SetupError(f"labeled set unreadable ({path}): {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("files"), list) or not data["files"]:
+        raise SetupError(f"{path}: needs a non-empty 'files:' list")
+
+    if root is None:
+        raw_root = data.get("root")
+        if not isinstance(raw_root, str) or not raw_root.strip():
+            raise SetupError(f"{path}: needs 'root:' (the folder the paths are relative to)")
+        root = Path(raw_root)
+        if not root.is_absolute():
+            root = path.resolve().parent / root
+    root = root.resolve()
+
+    files: list[LabeledFile] = []
+    seen: set[str] = set()
+    for i, entry in enumerate(data["files"], start=1):
+        if not isinstance(entry, dict):
+            raise SetupError(f"{path}: entry #{i} is not a mapping")
+        rel = str(entry.get("path") or "").strip()
+        if not rel:
+            raise SetupError(f"{path}: entry #{i} has no 'path'")
+        if rel in seen:
+            raise SetupError(f"{path}: '{rel}' is listed twice")
+        seen.add(rel)
+        expected = _keys(entry.get("expected"), f"{path}: '{rel}' expected")
+        if len(expected) != 1:
+            raise SetupError(f"{path}: '{rel}' needs exactly one 'expected' domain")
+        abspath = root / rel
+        if not abspath.is_file():
+            raise SetupError(f"{path}: '{rel}' not found under {root}")
+        acceptable = [
+            k
+            for k in _keys(entry.get("acceptable"), f"{path}: '{rel}' acceptable")
+            if k != expected[0]
+        ]
+        files.append(LabeledFile(rel, abspath, expected[0], acceptable))
+    return files
+
+
+def check_labels_against_taxonomy(files: list[LabeledFile], known: list[str]) -> None:
+    """Every label must be a key of the configured taxonomy, or no backend can ever match it."""
+    unknown = sorted({k for f in files for k in [f.expected, *f.acceptable] if k not in known})
+    if unknown:
+        raise SetupError(
+            f"labels outside the configured taxonomy: {', '.join(unknown)} "
+            f"(taxonomy: {', '.join(known)}); pass the --config whose taxonomy the set uses"
+        )
+
+
+# --- Backend specs ----------------------------------------------------------------------
+
+_CLASSIFIER_FIELDS = {f.name: f for f in dataclasses.fields(ClassifierConfig)}
+
+
+@dataclass
+class BackendSpec:
+    """A backend type, a report label, and overrides of ``classifier.*``."""
+
+    label: str
+    backend: str
+    overrides: dict[str, Any] = field(default_factory=dict)
+
+
+def _coerce(name: str, raw: str) -> Any:
+    default = _CLASSIFIER_FIELDS[name].default
+    if isinstance(default, bool):
+        if raw.lower() in {"true", "1", "yes", "on"}:
+            return True
+        if raw.lower() in {"false", "0", "no", "off"}:
+            return False
+        raise SetupError(f"{name}: expected true or false, got {raw!r}")
+    try:
+        if isinstance(default, int):
+            return int(raw)
+        if isinstance(default, float):
+            return float(raw)
+    except ValueError as exc:
+        raise SetupError(f"{name}: expected a number, got {raw!r}") from exc
+    return raw
+
+
+def parse_backend_spec(text: str) -> BackendSpec:
+    """Parse ``TYPE[,label=NAME][,key=value...]``; keys are ``classifier.*`` settings."""
+    backend, *pairs = [part.strip() for part in text.split(",")]
+    if not backend or "=" in backend:
+        raise SetupError(f"--backend {text!r}: start with the backend type, e.g. 'openai'")
+    label = backend
+    overrides: dict[str, Any] = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        key = key.strip()
+        if not sep:
+            raise SetupError(f"--backend {text!r}: '{pair}' is not key=value")
+        if key == "label":
+            label = value.strip()
+        elif key == "backend":
+            raise SetupError(f"--backend {text!r}: the type is the first item, not backend=")
+        elif key in _CLASSIFIER_FIELDS:
+            overrides[key] = _coerce(key, value.strip())
+        else:
+            raise SetupError(f"--backend {text!r}: unknown classifier setting '{key}'")
+    return BackendSpec(label, backend, overrides)
+
+
+def backend_settings(settings: Settings, spec: BackendSpec, *, keyword_pre_pass: bool) -> Settings:
+    """A copy of ``settings`` for one backend; the original is left alone."""
+    s = copy.deepcopy(settings)
+    s.classifier = dataclasses.replace(
+        s.classifier, **spec.overrides, backend=spec.backend, keyword_pre_pass=keyword_pre_pass
+    )
+    s.potential_domains = dataclasses.replace(s.potential_domains, enabled=False)
+    return s
+
+
+def endpoint(cfg: ClassifierConfig) -> str:
+    """The server a backend talks to, for the report."""
+    if cfg.backend == "ollama":
+        return cfg.ollama_host
+    if cfg.backend == "openai":
+        return cfg.openai_base_url
+    return ""
+
+
+# --- Running ----------------------------------------------------------------------------
+
+
+class _NullDb:
+    """The two database calls ``DomainClassifier`` makes: no cache, nothing stored."""
+
+    def get_classification_cache(self, file_id: int) -> tuple[None, None, None]:
+        return None, None, None
+
+    def add_potential_domain(self, *args: Any) -> None:
+        return None
+
+
+class _RecordingBackend:
+    """Wraps a backend to time each LLM call and keep its outcome; never changes it."""
+
+    def __init__(self, inner: Any):
+        self.inner = inner
+        self.latency_ms: float | None = None
+        self.error: BaseException | None = None
+        self.raw_domain: str | None = None
+
+    def reset(self) -> None:
+        self.latency_ms, self.error, self.raw_domain = None, None, None
+
+    def classify(self, system_prompt: str, user_message: str) -> dict[str, Any]:
+        start = time.perf_counter()
+        try:
+            raw: dict[str, Any] = self.inner.classify(system_prompt, user_message)
+        except BaseException as exc:
+            self.error = exc
+            raise
+        finally:
+            self.latency_ms = (time.perf_counter() - start) * 1000.0
+        if isinstance(raw, dict):
+            self.raw_domain = str(raw.get("domain", ""))
+        return raw
+
+
+@dataclass
+class FileResult:
+    """One file through one backend."""
+
+    path: str
+    expected: str
+    domain: str | None = None
+    confidence: float | None = None
+    method: str = ""
+    raw_domain: str | None = None
+    latency_ms: float | None = None
+    error_type: str | None = None
+    error: str | None = None
+    rationale: str | None = None
+    correct: bool = False
+    acceptable: bool = False
+
+
+def _error_text(exc: BaseException, show_model_text: bool) -> str:
+    # A ValueError carries model output in some backends (the Ollama one quotes the invalid
+    # answer); transport and server errors do not.
+    if isinstance(exc, ValueError) and not show_model_text:
+        return "invalid answer from the model (text hidden; --show-model-text shows it)"
+    return str(exc)[:300]
+
+
+def run_backend(
+    classifier: DomainClassifier,
+    recorder: _RecordingBackend,
+    files: list[LabeledFile],
+    texts: dict[str, str | BaseException],
+    *,
+    show_model_text: bool,
+) -> list[FileResult]:
+    """Classify every labeled file once with one backend."""
+    results: list[FileResult] = []
+    for i, f in enumerate(files):
+        result = FileResult(path=f.path, expected=f.expected)
+        text = texts[f.path]
+        if isinstance(text, BaseException):
+            result.method = "parse_error"
+            result.error_type = type(text).__name__
+            result.error = str(text)[:300]
+            results.append(result)
+            continue
+        recorder.reset()
+        relpath = os.path.normpath(f.path)
+        cls = classifier.classify_file(i, relpath, Path(relpath).name, text)
+        result.method = cls.method
+        result.latency_ms = recorder.latency_ms
+        result.raw_domain = recorder.raw_domain
+        if recorder.error is not None:
+            result.error_type = type(recorder.error).__name__
+            result.error = _error_text(recorder.error, show_model_text)
+        elif cls.method == "fallback":
+            # The model answered, but the answer could not be used (not a JSON object, for
+            # example); classify_file turned that into the fallback domain.
+            result.error_type = "UnusableAnswer"
+            result.error = (cls.rationale or "")[:300]
+        else:
+            result.domain = cls.domain
+            result.confidence = cls.confidence
+            result.correct = cls.domain == f.expected
+            result.acceptable = result.correct or cls.domain in f.acceptable
+            if show_model_text:
+                result.rationale = cls.rationale
+        results.append(result)
+    return results
+
+
+def parse_files(files: list[LabeledFile], settings: Settings) -> dict[str, str | BaseException]:
+    """Text per file as the pipeline stores it (redacted); an exception for a failed parse."""
+    texts: dict[str, str | BaseException] = {}
+    for f in files:
+        try:
+            texts[f.path] = extract_text(str(f.abspath), f.abspath.suffix, settings.parsers)
+        except Exception as exc:
+            texts[f.path] = exc
+    return texts
+
+
+# --- Report -----------------------------------------------------------------------------
+
+
+def percentile(values: list[float], pct: float) -> float | None:
+    """Nearest-rank percentile (0..100); None without values."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, round(pct / 100.0 * len(ordered)))
+    return ordered[min(rank, len(ordered)) - 1]
+
+
+def backend_summary(results: list[FileResult]) -> dict[str, Any]:
+    """Accuracy, failures, latency and confusion of one backend's results."""
+    n = len(results)
+    failures = [r for r in results if r.error_type]
+    latencies = [r.latency_ms for r in results if r.latency_ms is not None and not r.error_type]
+    confusion: dict[str, dict[str, int]] = {}
+    for r in results:
+        predicted = r.domain if r.domain is not None else FAILED
+        row = confusion.setdefault(r.expected, {})
+        row[predicted] = row.get(predicted, 0) + 1
+    return {
+        "files": n,
+        "classified": n - len(failures),
+        "failures": len(failures),
+        "correct": sum(r.correct for r in results),
+        "accuracy": (sum(r.correct for r in results) / n) if n else None,
+        "accuracy_acceptable": (sum(r.acceptable for r in results) / n) if n else None,
+        # The final domain is not what the model said: the confidence gate sent the file to
+        # the fallback domain, a mangled key was repaired, or an unknown key fell back.
+        "changed_after_model": sum(
+            1
+            for r in results
+            if r.domain is not None and r.raw_domain is not None and r.raw_domain != r.domain
+        ),
+        "latency_ms_p50": percentile(latencies, 50),
+        "latency_ms_p95": percentile(latencies, 95),
+        "confusion": confusion,
+    }
+
+
+def agreement(results: dict[str, list[FileResult]]) -> list[dict[str, Any]]:
+    """Pairwise agreement over the files both backends classified."""
+    pairs = []
+    for a, b in combinations(results, 2):
+        both = [
+            (x, y)
+            for x, y in zip(results[a], results[b], strict=True)
+            if x.domain is not None and y.domain is not None
+        ]
+        agree = sum(1 for x, y in both if x.domain == y.domain)
+        pairs.append(
+            {
+                "a": a,
+                "b": b,
+                "compared": len(both),
+                "agree": agree,
+                "rate": (agree / len(both)) if both else None,
+            }
+        )
+    return pairs
+
+
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{100 * value:.1f}%"
+
+
+def _ms(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.0f}"
+
+
+def _cell(r: FileResult, acceptable: list[str]) -> str:
+    if r.error_type:
+        return f"FAILED ({r.error_type})"
+    conf = "" if r.confidence is None else f" {r.confidence:.2f}"
+    verdict = "ok" if r.correct else ("acceptable" if r.domain in acceptable else "miss")
+    return f"{r.domain}{conf} {verdict}"
+
+
+def render_markdown(report: dict[str, Any], files: list[LabeledFile]) -> str:
+    """The report as Markdown tables."""
+    backends: list[dict[str, Any]] = report["backends"]
+    ran = [b for b in backends if b["status"] == "ok"]
+    lines = [
+        "# Classifier eval",
+        "",
+        f"- Run: {report['started_at']}",
+        f"- Labeled set: `{report['labels']}` ({len(files)} files)",
+        f"- Configuration: `{report['config']}`",
+        f"- Keyword pre-pass: {'on' if report['keyword_pre_pass'] else 'off'}",
+        "",
+        "## Backends",
+        "",
+        "| Backend | Type | Model | Endpoint | Status | Failures | Accuracy | "
+        "Accuracy (acceptable) | p50 ms | p95 ms |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for b in backends:
+        s = b.get("summary") or {}
+        lines.append(
+            f"| {b['label']} | {b['backend']} | {b['model']} | {b['endpoint']} | {b['status']} "
+            f"| {s.get('failures', 'n/a')} | {_pct(s.get('accuracy'))} "
+            f"| {_pct(s.get('accuracy_acceptable'))} | {_ms(s.get('latency_ms_p50'))} "
+            f"| {_ms(s.get('latency_ms_p95'))} |"
+        )
+
+    if report["agreement"]:
+        lines += [
+            "",
+            "## Agreement",
+            "",
+            "| Pair | Files compared | Agree | Rate |",
+            "|---|---|---|---|",
+        ]
+        for p in report["agreement"]:
+            lines.append(
+                f"| {p['a']} / {p['b']} | {p['compared']} | {p['agree']} | {_pct(p['rate'])} |"
+            )
+
+    if ran:
+        acceptable = {f.path: f.acceptable for f in files}
+        header = "| File | Expected | " + " | ".join(b["label"] for b in ran) + " |"
+        lines += ["", "## Per file", "", header, "|---|---|" + "---|" * len(ran)]
+        for i, f in enumerate(files):
+            cells = " | ".join(_cell(b["results"][i], acceptable[f.path]) for b in ran)
+            lines.append(f"| `{f.path}` | {f.expected} | {cells} |")
+        lines += [
+            "",
+            "A cell is the final domain, its confidence, and `ok` (the expected domain), "
+            "`acceptable` (listed under `acceptable`), or `miss`.",
+        ]
+
+        for b in ran:
+            confusion: dict[str, dict[str, int]] = b["summary"]["confusion"]
+            predicted = sorted({p for row in confusion.values() for p in row})
+            lines += [
+                "",
+                f"## Confusion: {b['label']}",
+                "",
+                "| Expected \\ predicted | " + " | ".join(predicted) + " |",
+                "|---|" + "---|" * len(predicted),
+            ]
+            for expected in sorted(confusion):
+                row = confusion[expected]
+                lines.append(
+                    f"| {expected} | " + " | ".join(str(row.get(p, "")) for p in predicted) + " |"
+                )
+
+    failures = [f"- {b['label']}: not used ({b['status']})" for b in backends if b not in ran]
+    failures += [
+        f"- {b['label']}: `{r.path}`: {r.error_type}: {r.error}"
+        for b in ran
+        for r in b["results"]
+        if r.error_type is not None
+    ]
+    if failures:
+        lines += ["", "## Failures", "", *failures]
+    return "\n".join(lines) + "\n"
+
+
+def write_report(report: dict[str, Any], files: list[LabeledFile], output: Path) -> str:
+    """Write JSON to ``output`` and Markdown next to it; return the Markdown."""
+    serializable = copy.copy(report)
+    serializable["backends"] = [
+        {**b, "results": [dataclasses.asdict(r) for r in b["results"]]} for b in report["backends"]
+    ]
+    markdown = render_markdown(report, files)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(serializable, indent=2, ensure_ascii=False), encoding="utf-8")
+    output.with_suffix(".md").write_text(markdown, encoding="utf-8")
+    return markdown
+
+
+# --- Main -------------------------------------------------------------------------------
+
+
+def evaluate(
+    settings: Settings,
+    files: list[LabeledFile],
+    specs: list[BackendSpec],
+    *,
+    labels: str = "",
+    keyword_pre_pass: bool = False,
+    warmup: int = DEFAULT_WARMUP,
+    show_model_text: bool = False,
+    backend_factory: Any = None,
+) -> dict[str, Any]:
+    """Run every backend over the labeled set; return the report (results not yet serialized).
+
+    ``backend_factory(settings, catalog)`` builds a backend; default: the agent's own
+    ``create_backend``.
+    """
+    factory = backend_factory if backend_factory is not None else create_backend
+    catalog = message_catalog(settings.language)
+    texts = parse_files(files, settings)
+    parsed = [f for f in files if not isinstance(texts[f.path], BaseException)]
+    backends: list[dict[str, Any]] = []
+    results_by_label: dict[str, list[FileResult]] = {}
+    for spec in specs:
+        s = backend_settings(settings, spec, keyword_pre_pass=keyword_pre_pass)
+        entry: dict[str, Any] = {
+            "label": spec.label,
+            "backend": spec.backend,
+            "model": s.classifier.model,
+            "endpoint": endpoint(s.classifier),
+            "structured_output": s.classifier.structured_output,
+            "status": "ok",
+            "results": [],
+        }
+        backends.append(entry)
+        try:
+            inner = factory(s, catalog)
+        except Exception as exc:  # a missing optional client, a refused URL, a bad type
+            entry["status"] = f"could not start: {type(exc).__name__}: {exc}"
+            continue
+        probe = getattr(inner, "is_available", None)
+        if callable(probe) and not probe():
+            entry["status"] = f"not reachable at {entry['endpoint']} (or the model is missing)"
+            continue
+
+        recorder = _RecordingBackend(inner)
+        if parsed and warmup > 0:
+            # Loads the model, so the first measured file does not pay for it.
+            first = parsed[0]
+            warm = DomainClassifier(s, _NullDb(), backend=recorder, catalog=catalog)
+            for _ in range(warmup):
+                warm.classify_file(-1, first.path, Path(first.path).name, str(texts[first.path]))
+
+        classifier = DomainClassifier(s, _NullDb(), backend=recorder, catalog=catalog)
+        results = run_backend(classifier, recorder, files, texts, show_model_text=show_model_text)
+        entry["results"] = results
+        entry["summary"] = backend_summary(results)
+        entry["key_resolution"] = classifier.log_resolve_stats()
+        results_by_label[spec.label] = results
+        close = getattr(inner, "close", None)
+        if callable(close):
+            close()
+
+    return {
+        "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "config": settings.source_path,
+        "labels": labels,
+        "keyword_pre_pass": keyword_pre_pass,
+        "backends": backends,
+        "agreement": agreement(results_by_label),
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Compare classifier backends on a labeled set of files.",
+    )
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="filesystem agent configuration (default: the agent's usual lookup: "
+        "POLDER_FILESYSTEM_CONFIG, then config.yaml, then config.example.yaml)",
+    )
+    parser.add_argument(
+        "--labels",
+        type=Path,
+        default=DEFAULT_LABELS,
+        help=f"labeled set (YAML; default: {DEFAULT_LABELS.name}, the sample corpus)",
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help="folder the labeled paths are relative to (overrides the set's 'root:')",
+    )
+    parser.add_argument(
+        "--backend",
+        action="append",
+        default=None,
+        metavar="TYPE[,label=NAME][,key=value...]",
+        help="a backend to evaluate, with classifier.* overrides; repeat it "
+        f"(default: {' and '.join(DEFAULT_BACKENDS)})",
+    )
+    parser.add_argument(
+        "--keyword-pre-pass",
+        action="store_true",
+        help="let the keyword pre-pass decide first, as the pipeline does (default: off)",
+    )
+    parser.add_argument(
+        "--warmup",
+        type=int,
+        default=DEFAULT_WARMUP,
+        help=f"unmeasured calls per backend before the run, to load the model "
+        f"(default {DEFAULT_WARMUP})",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        help="JSON report; the Markdown goes next to it with .md (default: last-run.json here)",
+    )
+    parser.add_argument(
+        "--show-model-text",
+        action="store_true",
+        help="include model rationales and invalid answers (they can quote documents)",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        specs = [parse_backend_spec(t) for t in (args.backend or DEFAULT_BACKENDS)]
+        labels = [s.label for s in specs]
+        if len(set(labels)) != len(labels):
+            raise SetupError("two backends share a label; add label=NAME to one of them")
+        try:
+            settings = load_config(args.config)
+        except (OSError, ValueError) as exc:
+            raise SetupError(f"configuration: {exc}") from exc
+        files = load_labels(args.labels, args.root)
+        check_labels_against_taxonomy(files, settings.domains.keys())
+    except SetupError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    report = evaluate(
+        settings,
+        files,
+        specs,
+        labels=str(args.labels),
+        keyword_pre_pass=args.keyword_pre_pass,
+        warmup=args.warmup,
+        show_model_text=args.show_model_text,
+    )
+    markdown = write_report(report, files, args.output)
+    print(markdown)
+    print(f"Report: {args.output} and {args.output.with_suffix('.md')}")
+    return 0 if all(b["status"] == "ok" for b in report["backends"]) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

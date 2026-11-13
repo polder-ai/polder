@@ -1,0 +1,5 @@
+# Run output: file names and labels of whatever set was evaluated.
+last-run.json
+last-run.md
+# Private labeled sets: keep them out of the repository.
+*.local.yaml

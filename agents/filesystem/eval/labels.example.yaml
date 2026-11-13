@@ -1,0 +1,53 @@
+# Labeled set for the classifier eval: the eight documents of the sample corpus, labeled with
+# the taxonomy of domains.example.yaml (the one config.example.yaml uses).
+#
+# The corpus was written for questions and answers, not for classification, so several
+# documents sit between two domains of that generic taxonomy. `expected` is the best fit;
+# `acceptable` lists domains a careful reader could also defend. The report scores both, and
+# the agreement between backends does not depend on these labels at all.
+#
+# With this taxonomy the keyword pre-pass decides none of these files (no path hints match a
+# root-level file, and no document holds two keywords of one domain), so in the pipeline every
+# one of them reaches the LLM, just as in the eval.
+#
+# Format: `root` is the folder the paths are relative to (relative to this file, or absolute);
+# per file `path`, `expected` (one domain key), optional `acceptable` (keys) and `note`.
+root: ../../../examples/corpus
+
+files:
+  - path: expense-policy.md
+    expected: FINANCE
+    note: claim limits, approvals and reimbursement
+
+  - path: onboarding-guide.md
+    expected: HR
+    note: first weeks, probation and reviews of a new employee
+
+  - path: oncall-runbook.md
+    expected: ENGINEERING
+    acceptable: [IT_INFRASTRUCTURE, OPERATIONS]
+    note: on-call rotation and rollback of the company's own software platform
+
+  - path: product-faq.txt
+    expected: SALES
+    acceptable: [GENERAL]
+    note: trial, workspace size and support for customers of the product
+
+  - path: security-incident-policy.html
+    expected: IT_INFRASTRUCTURE
+    acceptable: [LEGAL, OPERATIONS]
+    note: reporting lost devices, phishing and data leaks; the taxonomy has no security domain
+
+  - path: vergadernotulen-planning-q3.md
+    expected: GENERAL
+    acceptable: [ENGINEERING]
+    note: Dutch minutes of a product planning meeting across departments
+
+  - path: verlofregeling.txt
+    expected: HR
+    note: Dutch leave policy
+
+  - path: werkplek-faq.html
+    expected: FACILITIES
+    acceptable: [HR]
+    note: Dutch FAQ on home working, office hours, meeting rooms and parking

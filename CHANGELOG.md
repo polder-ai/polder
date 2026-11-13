@@ -7,6 +7,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Filesystem classifier backend `openai` (`classifier.backend: openai`): the same prompt and
+  JSON schema as the Ollama backend, sent to an OpenAI-compatible `/v1/chat/completions` server
+  such as llama-server (`classifier.openai_base_url`, loopback only unless
+  `classifier.openai_allow_remote`), with thinking turned off. Ollama stays the default. Its
+  answers are cached under their own key, so switching backends re-classifies.
+- Classifier eval `agents/filesystem/eval/classifier_eval.py`: classifies a labeled set with two
+  or more backends and reports per-file domains, accuracy, agreement, per-domain confusion,
+  latency p50/p95, and failures as JSON and Markdown. It ships with a labeled set for the sample
+  corpus and accepts a private one.
+- Live citation check `tools/eval_citations.py`: asks a running gateway the demo questions (or
+  your own set) several times and reports how often answers are cited, uncited, or abstained,
+  the expected-source hit rate, and latency p50/p95. See the fusion `EVAL.md`.
+
 ## [0.1.0-alpha.3] - 2026-11-13
 
 The first round of beta feedback, tested on Windows 11 with an AMD Ryzen AI Max: answers cite more

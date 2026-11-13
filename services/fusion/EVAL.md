@@ -84,6 +84,73 @@ For comparable runs, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) nex
 - **Latency rises.** Compare `maxTokens` and `tokenBudgetPerSource`, and the inference server's
   own context and thread settings.
 
+## Live quickstart citation check
+
+The set above measures fusion alone, on fixed snippets. `tools/eval_citations.py` measures the
+whole path instead: it asks a running API gateway (`POST /api/ask`) the same questions several
+times. Retrieval, reranking, the relevance gate, fusion, and the gateway's citation handling then
+all play their part. By default it asks the five demo questions of
+[examples/README.md](../../examples/README.md) five times each, against the quickstart gateway on
+`http://127.0.0.1:3000`.
+
+Each answer counts as one of:
+
+| Outcome | When |
+|---|---|
+| Cited | At least one valid citation: a `snippetId` of a snippet in the same response |
+| Uncited | A model answer without a valid citation (`uncited: true`, or no citations at all) |
+| Abstained | `answerCode: no_results`, or the whole answer is fusion's abstain answer (en or nl) |
+| Error | An HTTP error status or a failed connection |
+
+For a question with an expected document, *Expected source* is the share of runs that cite a
+snippet from it. *Retrieved* is the share where any snippet came from it, which separates a
+retrieval miss from a citation miss. Demo question 5 expects an abstention. *Correct* combines
+both: a cited answer from the expected document, or an abstention where one is expected. Latency
+p50 and p95 are measured on the client, over the requests that succeeded.
+
+Start the quickstart (see [the first-answer tutorial](../../docs/first-answer.md)), index the
+sample corpus, and run the check from the repository root. On macOS or Linux:
+
+```bash
+uv run python tools/eval_citations.py --json citations.json --markdown citations.md
+```
+
+On Windows PowerShell:
+
+```powershell
+uv run python tools/eval_citations.py --json citations.json --markdown citations.md
+```
+
+Useful flags:
+
+- `--runs N`: requests per question (default 5).
+- `--questions PATH`: your own set, YAML or JSON. The format is in the script's docstring.
+- `--source filesystem`: ask only that agent (repeatable).
+- `--base-url URL`: another gateway. A non-loopback host also needs `--allow-remote`.
+- `--token` / `POLDER_EVAL_TOKEN`: a bearer token.
+- `--cookie` / `POLDER_EVAL_COOKIE`: a `Cookie` header. The gateway authenticates with its session
+  cookie when sign-in is on; on loopback the quickstart runs in single-user mode and needs neither.
+- `--timeout SECONDS`: per request (default 300).
+- `--delay SECONDS`: pause between requests.
+- `--abstain-phrase TEXT`: one more answer that counts as an abstention.
+
+The Markdown report is printed. `--json` and `--markdown` also write it to files.
+
+Answer texts and question texts are left out of the output unless you pass `--show-answers`, so a
+report of a private question set can be shared without the answers. The exit code is 0 when every
+request succeeded, 1 when at least one failed, and 2 when the set is unusable or `/healthz` does
+not answer.
+
+Two side effects to know about:
+
+- **Threads.** Every request creates a conversation thread for the user the tool runs as, as a
+  question in the web app does.
+- **Rate limit.** The gateway allows 30 requests per minute per user by default (`rateLimit` in
+  `polder.yaml`). Fast abstentions can reach it; `--delay 2` stays under it.
+
+Run it with `fusion.seed` set (see above) when you compare two configurations. Five runs per
+question show whether citing is stable, but they are a smoke test, not a statistical measurement.
+
 ## Known limitations
 
 - **Abstentions are detected by an exact phrase.** The system prompt deliberately does not give
