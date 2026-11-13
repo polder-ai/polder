@@ -41,7 +41,7 @@ ocr = ["pytesseract>=0.3.13"]
 classifier = ["ollama>=0.3"]
 # Fallback PDF text extraction. PyMuPDF is AGPL-3.0 licensed: installing this extra makes
 # the combined work subject to the AGPL. It is never installed by default.
-pdf-fallback-agpl = ["pymupdf>=1.24"]
+pdf-fallback-agpl = ["pymupdf>=1.24,<2"]
 
 [project.scripts]
 polder-filesystem-server = "polder_agent_filesystem.cli.run_server:main"
