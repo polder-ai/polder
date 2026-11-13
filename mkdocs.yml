@@ -38,6 +38,7 @@ nav:
       - Deployment: deployment.md
       - Process supervisor: operations/run-all.md
       - Maintenance: operations/maintenance.md
+      - Hardware detection: operations/hardware-detection.md
   - Architecture:
       - Overview: architecture/overview.md
   - Decisions (ADRs):

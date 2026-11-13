@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Hardware detection: `python -m polder_sdk.hardware` prints a JSON report of the OS and CPU
+  architecture, memory, CPU features (AVX2, AVX-512, NEON), and GPUs with their memory (DXGI on
+  Windows, `system_profiler` on macOS, `/sys/class/drm` and `nvidia-smi` on Linux), and with
+  `--with-llama` the devices `llama-server --list-devices` reports. Standard library only, no WMI,
+  and every probe has a timeout. See `docs/operations/hardware-detection.md`.
+
 ## [0.1.0-alpha.3] - 2026-11-13
 
 The first round of beta feedback, tested on Windows 11 with an AMD Ryzen AI Max: answers cite more
