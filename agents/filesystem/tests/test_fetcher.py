@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from polder_agent_filesystem.config import SourceRootConfig, SourcesConfig
 from polder_agent_filesystem.fetcher.filesystem_fetcher import (
@@ -167,3 +168,75 @@ def test_scan_root_on_its_own_logs_its_summary(tree, caplog):
     lines = _unsupported_lines(caplog)
     assert len(lines) == 1
     assert "txt (1)" in lines[0]
+
+
+# --- Credential file names (issue #1) ---------------------------------------------
+
+_EXAMPLE_CONFIG = Path(__file__).resolve().parents[1] / "config.example.yaml"
+
+
+def _example_exclude_patterns() -> list[str]:
+    data = yaml.safe_load(_EXAMPLE_CONFIG.read_text(encoding="utf-8"))
+    return list(data["sources"]["exclude_patterns"])
+
+
+def test_example_excludes_skip_credential_files_in_any_case(tmp_path):
+    """Dutch file names and capitalized English ones are excluded on every OS.
+
+    Each name sits in its own folder so 'wachtwoorden.xlsx' and
+    'Wachtwoorden.xlsx' can coexist on a case-insensitive filesystem."""
+    names = [
+        "wachtwoorden.xlsx",
+        "Wachtwoorden.xlsx",
+        "inloggegevens beheer.docx",
+        "toegangscodes.txt",
+        "Passwords.xlsx",
+    ]
+    for i, name in enumerate(names):
+        folder = tmp_path / f"d{i}"
+        folder.mkdir()
+        (folder / name).write_bytes(b"x" * 200)
+    (tmp_path / "handboek.docx").write_bytes(b"h" * 200)
+    sources = SourcesConfig(
+        roots=[SourceRootConfig(key="test", path=str(tmp_path), enabled=True)],
+        exclude_patterns=_example_exclude_patterns(),
+    )
+    files = scan_root(sources.roots[0], sources, {"xlsx", "docx", "txt"}, min_file_size_bytes=100)
+    assert _parsable(files) == ["handboek.docx"]
+
+
+def test_exclude_patterns_match_case_insensitively(tmp_path):
+    (tmp_path / "API-KEY overzicht.txt").write_bytes(b"k" * 200)
+    (tmp_path / "notes.txt").write_bytes(b"n" * 200)
+    sources = SourcesConfig(
+        roots=[SourceRootConfig(key="test", path=str(tmp_path), enabled=True)],
+        exclude_patterns=["*api-key*"],
+    )
+    files = scan_root(sources.roots[0], sources, {"txt"}, min_file_size_bytes=100)
+    assert _parsable(files) == ["notes.txt"]
+
+
+def test_case_insensitive_excludes_never_exclude_less(tmp_path):
+    """casefold() rewrites '[ß]' to '[ss]', a one-character class that no longer
+    matches 'ß'; the platform fnmatch match runs first so nothing that was
+    excluded before slips through."""
+    (tmp_path / "Straße.txt").write_bytes(b"s" * 200)
+    (tmp_path / "notes.txt").write_bytes(b"n" * 200)
+    sources = SourcesConfig(
+        roots=[SourceRootConfig(key="test", path=str(tmp_path), enabled=True)],
+        exclude_patterns=["Stra[ß]e*"],
+    )
+    files = scan_root(sources.roots[0], sources, {"txt"}, min_file_size_bytes=100)
+    assert _parsable(files) == ["notes.txt"]
+
+
+def test_example_excludes_prune_credential_folders(tmp_path):
+    (tmp_path / "Wachtwoordbeleid").mkdir()
+    (tmp_path / "Wachtwoordbeleid" / "beleid.docx").write_bytes(b"b" * 200)
+    (tmp_path / "handboek.docx").write_bytes(b"h" * 200)
+    sources = SourcesConfig(
+        roots=[SourceRootConfig(key="test", path=str(tmp_path), enabled=True)],
+        exclude_patterns=_example_exclude_patterns(),
+    )
+    files = scan_root(sources.roots[0], sources, {"docx"}, min_file_size_bytes=100)
+    assert _parsable(files) == ["handboek.docx"]

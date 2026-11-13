@@ -45,6 +45,7 @@ def _compiled(cfg: RedactionConfig) -> dict:
     compiled = {
         "strong_key": re.compile(cfg.strong_key_pattern, re.I),
         "weak_key": re.compile(cfg.weak_key_pattern, re.I),
+        "numeric_key": re.compile(cfg.numeric_key_pattern, re.I),
         "benign": re.compile(cfg.benign_value_pattern, re.I),
         "secret_value": re.compile(cfg.secret_value_pattern, re.I),
         # re.S so a PEM block's '.*?' crosses the newlines between its
@@ -64,12 +65,18 @@ def redact_value(key: str, value: str, cfg: RedactionConfig) -> tuple[str, bool]
 
     The value is never inspected for the strong-key decision — only to spare
     obviously benign placeholders (empty, ${ENV}, booleans, GUIDs) that would
-    make the output worse without protecting anything.
+    make the output worse without protecting anything. Under a numeric key
+    (a PIN, a door code) an all-digit value of at least ``min_pin_len`` digits
+    is the secret itself, so it is redacted rather than spared as benign.
     """
     if not cfg.enabled or not value:
         return value, False
     c = _compiled(cfg)
     k = str(key).lstrip("@#").strip()
+
+    digits = value.strip()
+    if c["numeric_key"].search(k) and digits.isdigit() and len(digits) >= cfg.min_pin_len:
+        return cfg.placeholder, True
 
     if c["strong_key"].search(k):
         if _looks_benign(value, c):
@@ -92,8 +99,10 @@ def redact_value(key: str, value: str, cfg: RedactionConfig) -> tuple[str, bool]
 def redact_text(text: str, cfg: RedactionConfig) -> tuple[str, int]:
     """Tier 2: redact secret-shaped substrings anywhere in a text.
 
-    Only the named group 'secret' is replaced when a pattern defines one, so
-    the surrounding label stays intact.
+    Only the named group 'secret' (or 'pin') is replaced when a pattern
+    defines one, so the surrounding label stays intact. A 'secret' value must
+    reach min_secret_len and must not look benign; a 'pin' value is short and
+    all digits by nature, so its pattern alone decides.
     """
     if not cfg.enabled or not text:
         return text, 0
@@ -101,21 +110,24 @@ def redact_text(text: str, cfg: RedactionConfig) -> tuple[str, int]:
     hits = 0
 
     for _pattern, rx in c["shapes"]:
-        has_group = "secret" in (rx.groupindex or {})
+        groups = rx.groupindex or {}
+        group = "pin" if "pin" in groups else "secret" if "secret" in groups else None
 
-        def _sub(m: re.Match, _has_group: bool = has_group) -> str:
+        def _sub(m: re.Match, _group: str | None = group) -> str:
             nonlocal hits
-            if not _has_group:
+            if _group is None:
                 # Whole-match pattern (PEM block, JWT): replace it entirely.
                 hits += 1
                 return cfg.placeholder
-            secret = m.group("secret")
-            if not secret or len(secret) < cfg.min_secret_len or _looks_benign(secret, c):
+            value = m.group(_group)
+            if not value:
+                return m.group(0)
+            if _group == "secret" and (len(value) < cfg.min_secret_len or _looks_benign(value, c)):
                 return m.group(0)
             hits += 1
             whole = m.group(0)
             offset = m.start()
-            start, end = m.span("secret")
+            start, end = m.span(_group)
             return whole[: start - offset] + cfg.placeholder + whole[end - offset :]
 
         text = rx.sub(_sub, text)

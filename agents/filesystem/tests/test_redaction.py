@@ -8,10 +8,10 @@ The known-false-negative tests are deliberate. They pin the LIMITS of content
 redaction as a reviewable contract, so nobody reads this suite as a promise
 that the corpus is clean.
 
-A few fixtures are Dutch on purpose (the keys ``wachtwoord`` and ``sleutel``
-and one Dutch prose sentence): the default key and separator patterns cover
-Dutch documentation as well, and these cases keep that coverage from
-regressing.
+Many fixtures are Dutch on purpose (keys such as ``wachtwoord``, ``sleutel``,
+``pincode``, and ``toegangscode``, and Dutch prose sentences): the default key
+and separator patterns cover Dutch documentation as well, and these cases keep
+that coverage from regressing.
 """
 
 import json
@@ -101,6 +101,51 @@ def test_secretariat_is_not_redacted_even_with_a_long_value(cfg):
     assert out == "Rack 10 North"
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("pincode", "8812"),
+        ("PinCode", "8812"),
+        ("pin_code", "0000"),
+        ("pin-code", "4471"),
+        ("toegangscode", "4471"),
+        ("Toegangscode", "4471-9926"),
+        ("pin", "8812"),
+        ("PIN", "8812"),
+        ("pincodes", "8812"),
+    ],
+)
+def test_pin_keys_redact_all_digit_values(key, value, cfg):
+    """A PIN or door code IS a number, so the benign all-digits rule that spares
+    an ID column under other keys must not spare it here (issue #1)."""
+    out, hit = redact_value(key, value, cfg)
+    assert hit, f"{key}={value!r} not redacted"
+    assert out == "******"
+
+
+def test_pin_keys_still_spare_placeholders(cfg):
+    out, hit = redact_value("pincode", "${DOOR_PIN}", cfg)
+    assert not hit
+    assert out == "${DOOR_PIN}"
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("pincode_length", "6"),  # describes a code, does not hold one
+        ("toegangscode_id", "42"),
+        ("PinCodeHint", "1234"),
+        ("pin", "7"),  # a GPIO pin number, below min_pin_len
+        ("spin", "1500"),  # 'pin' inside a word
+        ("gpioPin", "1234"),
+    ],
+)
+def test_numeric_keys_are_anchored_and_need_min_pin_len_digits(key, value, cfg):
+    out, hit = redact_value(key, value, cfg)
+    assert not hit, f"{key}={value!r} false-positived"
+    assert out == value
+
+
 # --- Tier 2: value-shape ----------------------------------------------------
 
 
@@ -177,7 +222,174 @@ def test_prose_form_is_caught_when_the_label_is_adjacent(line, cfg):
     assert "Summer2024!" not in out
 
 
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        # Compound labels: Dutch writes the qualifier into the word.
+        ("Het beheerwachtwoord is Summer2024!", "Summer2024!"),
+        ("Inlogwachtwoord: Summer2024!", "Summer2024!"),
+        ("rootwachtwoord: Summer2024!", "Summer2024!"),
+        # 'ww' is the Dutch shorthand for wachtwoord.
+        ("Gebruikersnaam beheer / ww: Summer2024!", "Summer2024!"),
+        # API keys written with a space or in Dutch.
+        ("API key: sk-test-0123456789abcdef", "sk-test-0123456789abcdef"),  # gitleaks:allow
+        ("De API-sleutel is sk-test-0123456789abcdef", "sk-test-0123456789abcdef"),
+        # Numeric access codes: shorter than min_secret_len and all digits.
+        ("Toegangscode: 4471-9926", "4471-9926"),
+        ("Toegangscode: 4471", "4471"),
+        ("Pincode: 1234", "1234"),
+        ("Pincode van de kluis: 8812", "8812"),
+        ("De pincode is 8812.", "8812"),
+        # Plural labels.
+        ("Credentials: admin/Summer2024", "admin/Summer2024"),
+        ("Wachtwoorden: Summer2024!", "Summer2024!"),
+        # A capitalized letters-only value is treated as a secret, also before
+        # a period: lowercase prose is spared, a capitalized word is not.
+        ("Het wachtwoord is Zomertijd.", "Zomertijd."),
+        ("The password is Summertime.", "Summertime."),
+        ("Passwords: Welkom2024!", "Welkom2024!"),
+        ("Tokens: abcdefghij0123456789", "abcdefghij0123456789"),  # gitleaks:allow
+        ("Secrets: abcdefghij0123456789", "abcdefghij0123456789"),  # gitleaks:allow
+        ("API keys: sk-test-0123456789abcdef", "sk-test-0123456789abcdef"),  # gitleaks:allow
+        ("Toegangscodes: 4471", "4471"),
+        ("Pincodes: 8812", "8812"),
+        # The code on the line after its label.
+        ("Pincode:\n8812", "8812"),
+        ("Toegangscode:\n4471-9926", "4471-9926"),
+        # A bare 'pin' only with ':' or '='.
+        ("PIN: 8812", "8812"),
+        ("Pin = 8812", "8812"),
+        # Words with digits or parentheses between label and separator.
+        ("Toegangscode (deur): 4471", "4471"),
+        ("Toegangscode deur 2: 4471", "4471"),
+    ],
+)
+def test_labelled_forms_from_issue_1_are_redacted_label_kept(line, secret, cfg):
+    """Only the value goes; the label stays so the line remains readable and
+    classifiable in a citation."""
+    out, hits = redact_text(line, cfg)
+    assert hits >= 1, f"{line!r} not caught"
+    assert out == line.replace(secret, "******")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Het wachtwoord is verlopen sinds maandag",
+        "The password is required.",
+        "Het wachtwoordbeleid staat in het handboek",
+        "Reset je wachtwoord via de portal",
+        "The API key rotation policy is described below",
+        "De pincode-instructies vind je in hoofdstuk 3",
+        "De pincode bestaat uit 4 tot 6 cijfers",
+        "Het secretariaat is bereikbaar op werkdagen",
+        "De WW-uitkering wordt maandelijks uitbetaald",
+        "De API-sleutel is opgeslagen in de kluis",
+        "The token is generated automatically.",
+        # Policy text with a number after the first word.
+        "Het wachtwoord is minimaal 12 tekens lang",
+        # Plural label followed by a word shorter than four characters.
+        "Wachtwoorden: zie de kluis in kamer 3",
+        # 'pin' as a word without ':' or '='.
+        "Pin het tabblad vast",
+        "De pin 8812 is verlopen",
+    ],
+)
+def test_prose_about_credentials_is_not_redacted(line, cfg):
+    """A label followed by ordinary words is documentation, not a secret: after
+    'is' or 'wordt' the value-shape pattern spares a letters-only first word
+    that starts with a lowercase letter and is followed by punctuation or
+    another word."""
+    out, hits = redact_text(line, cfg)
+    assert hits == 0, f"{line!r} false-positived as {out!r}"
+    assert out == line
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        # A capitalized word after a prose separator.
+        ("Wachtwoord is Raadpleegbaar", "Wachtwoord is ******"),
+        # Any word after ':', '=' or '|' (at least min_secret_len characters).
+        ("Wachtwoord: Raadpleeg de beheerder", "Wachtwoord: ****** de beheerder"),
+        ("Wachtwoord: raadpleeg de beheerder", "Wachtwoord: ****** de beheerder"),
+        ("Wachtwoord: minimaal 12 tekens", "Wachtwoord: ****** 12 tekens"),
+        ("Toegangscode: aanvragen bij de receptie", "Toegangscode: ****** bij de receptie"),
+        # 'contact' is shorter than min_secret_len, so this line keeps it.
+        ("Credentials: contact the service desk", "Credentials: contact the service desk"),
+    ],
+)
+def test_ACCEPTED_prose_after_a_structural_separator_loses_a_word(line, expected, cfg):
+    """DELIBERATE. After ':', '=' or '|' the value is always redacted, because
+    table cells and config lines hold lowercase passwords ('Wachtwoord |
+    welkomwelkom'). Erring toward redaction costs one word of prose there.
+    Pinned so the trade-off stays visible."""
+    out, _ = redact_text(line, cfg)
+    assert out == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("Wachtwoord | welkomwelkom | ", "Wachtwoord | ****** | "),
+        ("Wachtwoord | welkomwelkom | welkomwelkom", "Wachtwoord | ****** | welkomwelkom"),
+        ("Server01 | Password | correcthorse | notes", "Server01 | Password | ****** | notes"),
+        ("password | hunterhunter | expires 2027", "password | ****** | expires 2027"),
+        ("Password: letmeinplease.", "Password: ******"),
+        ("Passphrase: correcthorsebatterystaple.", "Passphrase: ******"),
+        ("Wachtwoord: zomertijd, gebruiker: beheer", "Wachtwoord: ****** gebruiker: beheer"),
+        ("password: changemenow; user: admin", "password: ****** user: admin"),
+        ("Wachtwoord: welkomwelkom gebruiker: admin", "Wachtwoord: ****** gebruiker: admin"),
+        (
+            "Wachtwoord: geheimgeheim Klik hier om in te loggen",
+            "Wachtwoord: ****** Klik hier om in te loggen",
+        ),
+        ("Het wachtwoord is welkomwelkom (tijdelijk)", "Het wachtwoord is ****** (tijdelijk)"),
+        ("secret: abcdefgh:ijklmnop", "secret: ******"),
+        ("token: abcdefghijkl and more", "token: ****** and more"),
+        ("Wachtwoord:\nwelkomwelkom gebruiker admin", "Wachtwoord:\n****** gebruiker admin"),
+        ("Credentials: admin:Summer2024", "Credentials: ******"),
+    ],
+)
+def test_lowercase_passwords_in_tables_and_config_lines_stay_redacted(line, expected, cfg):
+    """Regression guard: these were redacted before issue #1 (the last one is
+    new), and the prose exemption must never reach them. A lowercase
+    letters-only password is common in tables and config lines."""
+    out, hits = redact_text(line, cfg)
+    assert hits >= 1, f"{line!r} not caught"
+    assert out == expected
+
+
 # --- The honest limits ------------------------------------------------------
+
+
+def test_KNOWN_LIMIT_letters_only_password_followed_by_prose(cfg):
+    """DELIBERATE. A lowercase letters-only value followed by another word reads
+    exactly like a sentence ('is verlopen sinds maandag'). Telling them apart
+    needs a dictionary, so both are left alone. Pinned so the limit stays
+    visible."""
+    text = "Het wachtwoord is zomertijd tot vrijdag"
+    out, _ = redact_text(text, cfg)
+    assert out == text, "behaviour changed — update the docs and CHANGELOG"
+
+
+def test_KNOWN_LIMIT_three_digit_access_code(cfg):
+    """DELIBERATE. Numeric codes need at least four digits; a three-digit code
+    is left alone because short numbers after a label are mostly not codes.
+    Changing that is a separate product decision."""
+    text = "Toegangscode: 123"
+    out, _ = redact_text(text, cfg)
+    assert out == text, "behaviour changed — update the docs and CHANGELOG"
+
+
+def test_KNOWN_LIMIT_value_shorter_than_min_secret_len(cfg):
+    """DELIBERATE. Outside the PIN pattern a value shorter than min_secret_len
+    (8, including trailing punctuation) is never redacted, whatever its case:
+    the floor keeps short words after a label intact. Raising coverage here
+    means lowering that configured threshold for every pattern."""
+    text = "The password is Summer."
+    out, _ = redact_text(text, cfg)
+    assert out == text, "behaviour changed — update the docs and CHANGELOG"
 
 
 def test_KNOWN_LIMIT_prose_secret_far_from_its_label_is_not_caught(cfg):

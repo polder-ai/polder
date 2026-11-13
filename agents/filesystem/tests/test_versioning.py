@@ -52,3 +52,17 @@ def test_downgrade_detection():
     assert is_from_newer_version(PARSER_VERSIONS["pdf"] + 1, "pdf", None) is True
     assert is_from_newer_version(None, "pdf", CLASSIFICATION_VERSION + 1) is True
     assert is_from_newer_version(PARSER_VERSIONS["pdf"], "pdf", CLASSIFICATION_VERSION) is False
+
+
+def test_labeled_redaction_bump_covers_every_extension():
+    """Issue #1 changed the redaction at the extract_text choke point that every
+    parser passes through, so every extension re-parses and already indexed
+    secrets leave full_text. A version that skips an extension would keep its
+    secrets in the index."""
+    from polder_agent_filesystem.pipeline.versioning import _LABELED_REDACTION_BUMP
+
+    for ext, history in PARSER_VERSION_HISTORY.items():
+        bumped = [v for v, text in history.items() if text is _LABELED_REDACTION_BUMP]
+        assert len(bumped) == 1, f"{ext}: no labeled-redaction bump"
+        assert bumped[0] > 1, f"{ext}: the bump must follow the initial version"
+        assert bumped[0] <= PARSER_VERSIONS[ext]

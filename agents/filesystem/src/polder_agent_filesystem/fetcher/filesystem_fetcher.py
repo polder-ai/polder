@@ -29,6 +29,21 @@ def _is_excluded(name: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(name, pat) for pat in patterns)
 
 
+def _is_name_excluded(name: str, patterns: list[str]) -> bool:
+    """Match ``sources.exclude_patterns`` against an entry name, ignoring case.
+
+    These patterns keep credential files out of the index ("*password*"), so
+    "Passwords.xlsx" must match on every OS, not only on Windows where fnmatch
+    already ignores case. The platform match runs first, so this only ever
+    excludes MORE than before. Per-root excludes and include globs keep
+    ``_is_excluded``: their behavior does not change.
+    """
+    if _is_excluded(name, patterns):
+        return True
+    folded = name.casefold()
+    return any(fnmatch.fnmatchcase(folded, pat.casefold()) for pat in patterns)
+
+
 #: Label for files without an extension in the "skipped" summary.
 NO_EXTENSION = "(none)"
 
@@ -110,7 +125,7 @@ def scan_root(
         with entries:
             for entry in entries:
                 name = entry.name
-                if _is_excluded(name, sources.exclude_patterns):
+                if _is_name_excluded(name, sources.exclude_patterns):
                     continue
                 # Per-root excludes match the root-relative path (fnmatch,
                 # case-insensitive on Windows); an excluded dir is pruned

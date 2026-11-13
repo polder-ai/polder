@@ -47,6 +47,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `needs-triage`), so new issues arrived without any label. They now apply `bug` or
   `enhancement`, the labels the project uses (#7).
 
+### Security
+
+- The filesystem agent redacts labeled credentials it missed before: compound, plural, and
+  shorthand labels (`beheerwachtwoord`, `wachtwoorden`, `credentials`, `ww`), `API key` and
+  `API-sleutel`, and numeric `pincode`, `toegangscode`, and `PIN` values. Lowercase prose after
+  "is" or "wordt", such as "Het wachtwoord is verlopen", is no longer redacted; after `:`, `=`, or
+  `|` the value is always redacted (#1).
+- Every parser version is bumped, so the next pipeline run re-parses and redacts every indexed
+  file. The re-parse moves the old, unredacted text into `file_versions`, and
+  `polder-filesystem-pipeline --rollback` would restore it. After the first run, run
+  `polder-filesystem-purge-full-text --yes` and then `polder-filesystem-rebuild-index --force-full`
+  so the old text leaves the database and every index shard (#1).
+- `sources.exclude_patterns` ignore case on every OS, and the example configuration excludes
+  Dutch credential file names (`*wachtwoord*`, `*inloggegevens*`, `*toegangscode*`) (#1).
+
 ## [0.1.0-alpha.2] - 2026-11-13
 
 Makes the quickstart work on a clean machine. In 0.1.0-alpha.1 it stopped at the indexing step;

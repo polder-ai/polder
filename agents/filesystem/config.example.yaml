@@ -65,12 +65,18 @@ sources:
     # "*key*" also remove legitimate documentation ("keyboard layout.docx").
     # Excluding works retroactively: indexed files become 'missing' on the
     # next run; their text stays in the database until
-    # polder-filesystem-purge-full-text runs.
+    # polder-filesystem-purge-full-text runs. Matching ignores case on every
+    # OS, so "*password*" also skips "Passwords.xlsx". A pattern also matches
+    # folder names and prunes the whole folder: "*wachtwoord*" skips a
+    # "Wachtwoordbeleid/" folder with everything in it.
     - "*password*"
     - "*passwd*"
     - "*credential*"
     - "*apikey*"
     - "*api-key*"
+    - "*wachtwoord*"                      # Dutch: password
+    - "*inloggegevens*"                   # Dutch: login details
+    - "*toegangscode*"                    # Dutch: access code
     - "*.pfx"                             # certificate + private key
     - "*.p12"
     - "*.kdbx"                            # KeePass database
@@ -168,7 +174,11 @@ parsers:
   # catch a password written in prose far from its label. Exclude such files
   # with sources.exclude_patterns. The tuned default patterns live in code
   # (config.py, RedactionConfig); changing them here alters full_text without
-  # a version bump, so re-parse afterwards.
+  # a version bump, so re-parse afterwards. A value_shape_patterns list set
+  # here REPLACES the defaults rather than extending them: copy the defaults
+  # from config.py and add to them. In a pattern, a group named 'secret' is
+  # replaced only when it reaches min_secret_len and does not look benign; a
+  # group named 'pin' skips both checks, so give it a strict pattern.
   redaction:
     enabled: true
     placeholder: "******"

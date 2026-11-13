@@ -207,6 +207,19 @@ class MediaConfig:
         return self.max_per_doc
 
 
+# Secret labels shared by the two key/value patterns in RedactionConfig.
+# - No leading \b: Dutch compounds ("beheerwachtwoord", "Inlogwachtwoord")
+#   carry the label at the END of the word. The short labels keep their own \b
+#   so they never match inside a word.
+# - The trailing \b keeps "wachtwoordbeleid" and "secretariaat" out; plurals
+#   are spelled out instead.
+_SECRET_LABELS = (
+    r"(?:wachtwoord(?:en)?|passwords?|passwd|secrets?|geheim|api[ _-]?keys?|sleutel|"
+    r"tokens?|credentials?|connectionstring|private[ _-]?key|passphrase|"
+    r"toegangscodes?|pin[ _-]?codes?|\bpwd|\bpw|\bww)\b"
+)
+
+
 @dataclass
 class RedactionConfig:
     """Secret redaction applied to every parser's output.
@@ -234,8 +247,17 @@ class RedactionConfig:
     strong_key_pattern: str = (
         r"wachtwoord|password|passwd|\bpwd\b|\bpw\b|\bww\b|secret(?![a-z])|geheim|"
         r"api[_-]?key|apikey|token|credential|connectionstring|"
-        r"private[_-]?key|passphrase|sleutel|community"
+        r"private[_-]?key|passphrase|sleutel|community|toegangscode|pin[ _-]?code"
     )
+    # Keys whose value is a number by nature (a PIN, a door code). Under these
+    # keys an all-digit value of at least min_pin_len digits is the secret, so
+    # the benign '\d+' rule that spares an ID column elsewhere does not apply.
+    # Anchored at the END of the key: 'pincode_length', 'toegangscode_id' and
+    # 'PinCodeHint' describe a code without holding one. Bare 'pin' must not
+    # follow a letter, so 'spin' and 'gpioPin'-style words stay out; a short
+    # GPIO 'pin' number stays below min_pin_len.
+    numeric_key_pattern: str = r"(?:toegangscode|pin[ _-]?code|(?<![a-z])pin)s?$"
+    min_pin_len: int = 4
     # These collide with ordinary documentation, so the VALUE must also look
     # secret-shaped. Every entry is anchored on BOTH sides: '\bauth' alone
     # matches 'author', '\bcert' matches 'certification', '\bkey' matches
@@ -271,13 +293,34 @@ class RedactionConfig:
             # pattern: a bare space cannot go in the generic separator class
             # below without matching every sentence that mentions a password.
             r"\bcommunity\s+(?P<secret>\S{4,})",
-            # key = value / key: value. The separator class also includes the
-            # prose forms of English and Dutch documents ("the password is X"),
-            # because that is how such documents are actually written; an
-            # [:=]-only pattern misses the common case.
-            r"\b(?:wachtwoord|password|passwd|pwd|secret|geheim|api[_-]?key|"
-            r"token|passphrase)\b\s*(?::|=|\|| is | wordt )\s*"
-            r"(?P<secret>\S{4,})",
+            # key: value / key = value / table cells joined with " | ". After a
+            # structural separator the value is always redacted, whatever it
+            # looks like: a table cell or a config line holds data, not prose.
+            # See _SECRET_LABELS for how the labels are anchored.
+            _SECRET_LABELS + r"\s*(?::|=|\|)\s*(?P<secret>\S{4,})",
+            # The prose forms of English and Dutch documents ("the password is
+            # X"), because that is how such documents are actually written.
+            # Only here, the lookahead spares a letters-only first word that
+            # starts with a LOWERCASE letter and is followed by punctuation or
+            # by another word (optionally after a number): "is verlopen sinds
+            # maandag", "is required.", "is minimaal 12 tekens" are prose. A
+            # capitalized word is redacted ("is Zomertijd."), and so is a
+            # lowercase one followed by a parenthesis or the end of the line.
+            # (?-i:...) keeps the lowercase test case-sensitive although the
+            # pattern compiles with re.I.
+            _SECRET_LABELS + r"\s*(?: is | wordt )\s*"
+            r"(?P<secret>(?!(?-i:[a-zß-öø-ÿ])[^\W\d_]*"
+            r"(?:[.,;]|[ \t]+(?:\d+[ \t]+)?[^\W\d_]))\S{4,})",
+            # Numeric access codes ("Pincode van de kluis: 8812"). The group is
+            # named 'pin', not 'secret': a PIN is short and all digits, so the
+            # min_secret_len and benign-value checks do not apply to it. Up to
+            # four words (digits and parentheses allowed) may sit between label
+            # and separator, and the code may start on the next line. A bare
+            # 'pin' ("PIN: 8812") only counts with ':' or '=', since 'pin' is
+            # also an ordinary English verb.
+            r"(?:(?:toegangscodes?|pin[ _-]?codes?)\b(?:[ \t]+[\w()]+){0,4}?[ \t]*"
+            r"(?::|=| is | wordt )|\bpin\b[ \t]*[:=])"
+            r"[ \t]*\n?[ \t]*(?P<pin>\d{4,}(?:[ -]\d{2,})*)\b",
         ]
     )
     log_hits: bool = True  # counts and pattern names only, never the match

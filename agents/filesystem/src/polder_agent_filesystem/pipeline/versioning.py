@@ -76,21 +76,44 @@ _LEGACY_MEDIA_BUMP = (
     "selection as their OOXML equivalents (see the pdf/docx/xlsx v4 entry)."
 )
 
+# Shared history text: like _REDACTION_BUMP, this change sits at the
+# extract_text choke point (and in the JSON/XML flattener), so every extension
+# re-parses and secrets the earlier patterns missed leave full_text.
+_LABELED_REDACTION_BUMP = (
+    "2026-11-13 — labeled credential forms (issue #1): the key/value patterns "
+    "match labels at the end of a compound word (beheerwachtwoord, "
+    "Inlogwachtwoord), plurals (wachtwoorden, passwords, credentials, tokens, "
+    "secrets, API keys), the Dutch shorthand 'ww', 'API key' with a space, "
+    "'API-sleutel', toegangscode and pincode. After ':', '=' or '|' the value is "
+    "always redacted; after the prose separators 'is' and 'wordt' a letters-only "
+    "first word that starts with a lowercase letter and is followed by "
+    "punctuation or another word is spared ('Het wachtwoord is verlopen sinds "
+    "maandag'), which removes earlier false positives. A separate pattern "
+    "redacts numeric codes of four or more digits, also with up to four words "
+    "between label and separator, on the next line, or after a bare 'PIN:'. "
+    "Key-aware redaction redacts all-digit values of min_pin_len digits under "
+    "keys ending in pincode, toegangscode or pin. Operator note: this re-parse "
+    "moves the old, unredacted full_text into file_versions, where "
+    "'polder-filesystem-pipeline --rollback' would restore it; after the first "
+    "run, run 'polder-filesystem-purge-full-text --yes' and "
+    "'polder-filesystem-rebuild-index --force-full'."
+)
+
 # Version per file extension: bump the single extension whose parser changed.
 PARSER_VERSIONS: dict[str, int] = {
-    "pdf": 4,
-    "docx": 4,
-    "xlsx": 4,
-    "doc": 3,
-    "xls": 3,
-    "json": 1,
-    "xml": 1,
-    "xsl": 1,
-    "xslt": 1,
-    "html": 1,
-    "htm": 1,
-    "txt": 1,
-    "md": 1,
+    "pdf": 5,
+    "docx": 5,
+    "xlsx": 5,
+    "doc": 4,
+    "xls": 4,
+    "json": 2,
+    "xml": 2,
+    "xsl": 2,
+    "xslt": 2,
+    "html": 2,
+    "htm": 2,
+    "txt": 2,
+    "md": 2,
 }
 
 PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
@@ -99,51 +122,69 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         2: _REDACTION_BUMP,
         3: _MEDIA_HARVEST_BUMP,
         4: _RELEVANCE_CAP_BUMP,
+        5: _LABELED_REDACTION_BUMP,
     },
     "docx": {
         1: "2026-07-08 — initial python-docx extractor (paragraphs + tables)",
         2: _REDACTION_BUMP,
         3: _MEDIA_HARVEST_BUMP,
         4: _RELEVANCE_CAP_BUMP,
+        5: _LABELED_REDACTION_BUMP,
     },
     "xlsx": {
         1: "2026-07-08 — initial openpyxl extractor (read-only, per-sheet rows)",
         2: _REDACTION_BUMP,
         3: _MEDIA_HARVEST_BUMP,
         4: _RELEVANCE_CAP_BUMP,
+        5: _LABELED_REDACTION_BUMP,
     },
     "doc": {
         1: "2026-07-08 — initial LibreOffice headless pre-conversion (optional)",
         2: _REDACTION_BUMP,
         3: _LEGACY_MEDIA_BUMP,
+        4: _LABELED_REDACTION_BUMP,
     },
     "xls": {
         1: "2026-07-08 — initial LibreOffice headless pre-conversion (optional)",
         2: _REDACTION_BUMP,
         3: _LEGACY_MEDIA_BUMP,
+        4: _LABELED_REDACTION_BUMP,
     },
     "json": {
         1: "2026-07-15 — initial structure-aware flattener (structured.py): shape "
         "detection for Node-RED flows and OpenAPI/Swagger, generic leaf-path "
-        "fallback, JSONL fallback, blocks packed under block_max_chars"
+        "fallback, JSONL fallback, blocks packed under block_max_chars",
+        2: _LABELED_REDACTION_BUMP,
     },
     "xml": {
         1: "2026-07-15 — initial structure-aware flattener via defusedxml (XML "
         "normalized to the same node model as JSON: @attributes, #text, repeated "
-        "siblings as lists); refuses remote-desktop connection-manager credential stores"
+        "siblings as lists); refuses remote-desktop connection-manager credential stores",
+        2: _LABELED_REDACTION_BUMP,
     },
-    "xsl": {1: "2026-07-15 — same parser as xml (XSL is XML)"},
-    "xslt": {1: "2026-07-15 — same parser as xml (XSLT is XML)"},
+    "xsl": {
+        1: "2026-07-15 — same parser as xml (XSL is XML)",
+        2: _LABELED_REDACTION_BUMP,
+    },
+    "xslt": {
+        1: "2026-07-15 — same parser as xml (XSLT is XML)",
+        2: _LABELED_REDACTION_BUMP,
+    },
     "html": {
         1: "2026-07-15 — initial BeautifulSoup text extractor (script/style "
-        "stripped, headings kept as [h1..h4] section markers)"
+        "stripped, headings kept as [h1..h4] section markers)",
+        2: _LABELED_REDACTION_BUMP,
     },
-    "htm": {1: "2026-07-15 — same parser as html"},
+    "htm": {1: "2026-07-15 — same parser as html", 2: _LABELED_REDACTION_BUMP},
     "txt": {
         1: "2026-11-13 — initial plain-text reader (UTF-8/UTF-16 BOM/cp1252, line "
-        "endings normalized, NUL-byte files reported as not text)"
+        "endings normalized, NUL-byte files reported as not text)",
+        2: _LABELED_REDACTION_BUMP,
     },
-    "md": {1: "2026-11-13 — same reader as txt; Markdown is kept as written, not rendered"},
+    "md": {
+        1: "2026-11-13 — same reader as txt; Markdown is kept as written, not rendered",
+        2: _LABELED_REDACTION_BUMP,
+    },
 }
 
 # Bump when the domain taxonomy, the prompt, or the classifier model changes the outcome.
