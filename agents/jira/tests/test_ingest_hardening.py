@@ -183,7 +183,8 @@ def test_no_zips_with_populated_db_warns_and_flags(
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
     message = warnings[0].getMessage()
-    assert str(exports.resolve()) in message, "the searched path must be named"
+    # The code names an absolute path as given; resolve() can change its case on Windows.
+    assert str(exports) in message, "the searched path must be named"
     assert "1 issues" in message, "the number of already known issues must be named"
 
 

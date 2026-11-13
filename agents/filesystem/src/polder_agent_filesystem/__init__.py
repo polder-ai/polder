@@ -20,9 +20,10 @@ if sys.platform == "win32":
     import os
     import platform
 
-    if platform._uname_cache is None:
+    # _uname_cache is a private CPython attribute that typeshed does not declare.
+    if platform._uname_cache is None:  # type: ignore[attr-defined]
         _win = sys.getwindowsversion()
-        platform._uname_cache = platform.uname_result(
+        platform._uname_cache = platform.uname_result(  # type: ignore[attr-defined]
             system="Windows",
             node=os.environ.get("COMPUTERNAME", ""),
             release=str(_win.major),
