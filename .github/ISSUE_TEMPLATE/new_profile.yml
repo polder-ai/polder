@@ -1,7 +1,7 @@
 name: New system profile
 description: Propose a system profile for hardware we don't cover yet.
 title: "profile: <hardware class>"
-labels: ["kind/feature", "area/profiles", "needs-triage"]
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:

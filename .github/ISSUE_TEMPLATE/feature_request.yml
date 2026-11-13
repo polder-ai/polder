@@ -1,6 +1,6 @@
 name: Feature request
 description: Suggest an improvement or a new capability.
-labels: ["kind/feature", "needs-triage"]
+labels: ["enhancement"]
 body:
   - type: textarea
     id: problem

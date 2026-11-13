@@ -43,6 +43,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the new relevance gate `fusion.minRerankScore` (off by default; the value depends on the rerank
   model and the corpus) returns the abstain answer without asking the model. A bracketed slug of a
   document title, such as `[acme-backup-schedule]`, is removed from the answer (#3).
+- The issue templates applied labels that do not exist in the repository (`kind/*`, `area/*`,
+  `needs-triage`), so new issues arrived without any label. They now apply `bug` or
+  `enhancement`, the labels the project uses (#7).
 
 ## [0.1.0-alpha.2] - 2026-11-13
 

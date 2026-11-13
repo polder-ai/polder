@@ -1,7 +1,7 @@
 name: New agent proposal
 description: Propose an agent for a new kind of data source.
 title: "agent: <source name>"
-labels: ["kind/feature", "area/agents", "needs-triage"]
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
