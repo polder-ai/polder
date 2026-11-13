@@ -8,6 +8,7 @@ import pytest
 
 from polder_fusion.citations import (
     MAX_CITATION_ID_LENGTH,
+    MIN_SINGLE_PART_NAME_LENGTH,
     AnswerFilter,
     is_citation_id,
     is_title_slug,
@@ -570,3 +571,249 @@ def test_slug_mapping_runs_in_linear_time() -> None:
             stream.feed(answer[start : start + 7])
         stream.flush()
     assert time.perf_counter() - started < 5.0
+
+
+# --- Labeled ids (issue #26) -------------------------------------------------------------------
+
+RUNBOOK = _snippet(
+    "fs-0-0",
+    "oncall-runbook.md",
+    text="# On-call runbook\n\nAcknowledge a SEV1 page within the agreed time.",
+    metadata={"relpath": "ops/oncall-runbook.md"},
+)
+LABEL_SNIPPETS = [RUNBOOK, _snippet("fs-1-0", "expense-policy.md"), "issues-ABC-385-0"]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "[Cite: fs-0-0]",
+        "[Citation: fs-0-0]",
+        "[cite:fs-0-0]",
+        "[CITATION:fs-0-0]",
+        "[Source: fs-0-0]",
+        "[src: fs-0-0]",
+        "[Ref: fs-0-0]",
+        "[Reference: fs-0-0]",
+        "[Bron: fs-0-0]",
+        "[Bronvermelding: fs-0-0]",
+        "[Referentie: fs-0-0]",
+        "[ Cite :\tfs-0-0 ]",  # spaces and tabs around the label and the id
+        "[acme-ops-oncall-runbook.md:fs-0-0]",  # a file-name slug joined to the id
+        "[Oncall runbook.md: fs-0-0]",
+        "[Quelle: fs-0-0]",  # any text before a retrieved id
+        "[:fs-0-0]",
+        "[fs-0-0:fs-0-0]",
+    ],
+)
+def test_labeled_retrieved_id_becomes_a_citation(marker: str) -> None:
+    repaired = repair_answer(f"Acknowledge within the agreed time {marker}.", LABEL_SNIPPETS)
+    assert repaired.text == "Acknowledge within the agreed time [fs-0-0]."
+    assert repaired.stripped == []
+    assert [c.snippetId for c in parse_citations(repaired.text)] == ["fs-0-0"]
+
+
+def test_labeled_id_keeps_its_exact_case() -> None:
+    assert normalize_answer("See [Ref: issues-ABC-385-0].", LABEL_SNIPPETS) == (
+        "See [issues-ABC-385-0]."
+    )
+
+
+@pytest.mark.parametrize("label", ["Cite", "citation", "BRON", "ref"])
+def test_label_with_an_unretrieved_id_is_validated_as_invalid(label: str) -> None:
+    """After a known label, an unretrieved id is handled like a bare ``[fs-9-9]``."""
+    raw = f"Acknowledge quickly [{label}: fs-9-9] and [Cite: fs-0-0]."
+    answer = normalize_answer(raw, LABEL_SNIPPETS)
+    assert answer == "Acknowledge quickly [fs-9-9] and [fs-0-0]."
+    valid, invalid = validate(parse_citations(answer), ["fs-0-0", "fs-1-0"])
+    assert [c.snippetId for c in valid] == ["fs-0-0"]
+    assert invalid == ["fs-9-9"]
+    assert strip_invalid(answer, invalid) == "Acknowledge quickly  and [fs-0-0]."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Escalate [oncall-runbook.md:fs-9-9] now.",  # not a label, and not retrieved
+        "Escalate [Note: fs-9-9] now.",
+        "Escalate [Note: see appendix] now.",
+        "Meet at [Time: 10:30] now.",
+        "Escalate [Cite: the runbook] now.",  # the label cites no id
+        "Escalate [Cite: Fs-0-0] now.",  # not citation-shaped
+        "Escalate [Cite fs-0-0] now.",  # no colon
+        "Escalate [Cite: fs-0-0, fs-1-0] now.",  # no list form: the parser has none either
+        "Escalate [Cite: fs-0-0;] now.",
+        "Escalate [Cite:\nfs-0-0] now.",  # a line break
+        "Escalate [" + "x" * MAX_CITATION_ID_LENGTH + ":fs-0-0] now.",  # too long
+    ],
+)
+def test_other_bracketed_text_with_a_colon_is_left_alone(text: str) -> None:
+    repaired = repair_answer(text, LABEL_SNIPPETS)
+    assert repaired.text == text
+    assert repaired.stripped == []
+
+
+def test_adjacent_labeled_citations_are_both_rewritten() -> None:
+    """``[Cite: a][Cite: b]`` has the shape of a reference link; it is still two citations."""
+    raw = "Acknowledge [Cite: fs-0-0][Citation: fs-1-0] and [ref: fs-1-0](see below)."
+    assert normalize_answer(raw, LABEL_SNIPPETS) == (
+        "Acknowledge [fs-0-0][fs-1-0] and [fs-1-0](see below)."
+    )
+
+
+def test_labeled_parenthesized_and_slug_repairs_combine() -> None:
+    raw = "One (fs-0-0), two [Cite: fs-1-0], three [acme-ops-oncall-runbook], four [acme-x-y]."
+    repaired = repair_answer(raw, LABEL_SNIPPETS)
+    assert repaired.text == "One [fs-0-0], two [fs-1-0], three [fs-0-0], four."
+    assert repaired.stripped == ["acme-x-y"]
+    assert repaired.mapped == 1
+
+
+LABEL_STREAM_SAMPLES = [
+    "Acknowledge within the agreed time [Cite: fs-0-0]. Escalate [Citation: fs-1-0].",
+    "Runbook [acme-ops-oncall-runbook.md:fs-0-0] and [Bron:fs-9-9] [Note: x] [Time: 10:30]",
+    "Adjacent [Cite: fs-0-0][Ref: fs-1-0] (fs-0-0) [Cite: (fs-0-0)] [ref: fs-0-0](x) end",
+    "Mixed [acme-ops-oncall-runbook] [Cite: fs-0-0]\t[acme-x-y] [Cite:\nfs-0-0] [Cite: fs-0-0",
+    "Open [see the appendix (fs-0-0) for details] and [Source: issues-ABC-385-0]",
+    "Long [" + "x" * (MAX_CITATION_ID_LENGTH - 10) + ":fs-0-0] [Cite: fs-0-0]",
+    "Too long [" + "x" * MAX_CITATION_ID_LENGTH + ":fs-0-0] [Cite: fs-0-0]",
+]
+
+
+@pytest.mark.parametrize("text", LABEL_STREAM_SAMPLES)
+def test_answer_filter_rewrites_labels_like_repair_answer_for_every_split(text: str) -> None:
+    expected = repair_answer(text, LABEL_SNIPPETS)
+
+    def run(pieces: list[str]) -> tuple[str, list[str], int]:
+        stream = AnswerFilter(LABEL_SNIPPETS)
+        out = "".join(stream.feed(piece) for piece in pieces) + stream.flush()
+        return out, stream.stripped, stream.mapped
+
+    assert run(list(text)) == tuple(expected)
+    for cut in range(len(text) + 1):
+        assert run([text[:cut], text[cut:]]) == tuple(expected), cut
+    for first in range(0, len(text) + 1, 3):
+        for second in range(first, min(len(text), first + 40) + 1):
+            pieces = [text[:first], text[first:second], text[second:]]
+            assert run(pieces) == tuple(expected), (first, second)
+
+
+def test_answer_filter_holds_a_labeled_marker_back() -> None:
+    stream = AnswerFilter(LABEL_SNIPPETS)
+    assert stream.feed("Acknowledge quickly [Ci") == "Acknowledge quickly"
+    assert stream.feed("te: fs-") == ""
+    assert stream.feed("0-0]") == " [fs-0-0]"
+    assert stream.feed(".") == "."
+    assert stream.flush() == ""
+
+
+def test_answer_filter_hold_of_bracketed_text_is_bounded() -> None:
+    stream = AnswerFilter(LABEL_SNIPPETS)
+    assert stream.feed("[Cite: see ") == ""
+    tail = "x" * MAX_CITATION_ID_LENGTH
+    assert stream.feed(tail) == "[Cite: see " + tail
+    assert stream.feed("line\n[Cite") == "line\n"
+
+
+def test_labeled_markers_are_repaired_in_linear_time() -> None:
+    n = 50_000
+    answers = [
+        "[Cite: fs-0-0] " * n,
+        "[oncall-runbook.md:fs-0-0]" * n,
+        "[" + "a:" * n,  # unclosed
+        "[x:" * n,  # every bracket unclosed
+        "[" + "x" * n + ":fs-0-0]",  # too long
+        "[Cite: (fs-0-0) " * n,
+    ]
+    started = time.perf_counter()
+    for answer in answers:
+        repair_answer(answer, LABEL_SNIPPETS)
+        stream = AnswerFilter(LABEL_SNIPPETS)
+        for start in range(0, len(answer), 7):
+            stream.feed(answer[start : start + 7])
+        stream.flush()
+    assert time.perf_counter() - started < 5.0
+
+
+# --- One-part names (issue #26) ----------------------------------------------------------------
+
+LEAVE = _snippet("fs-0-0", "verlofregeling.txt")  # stem of 14 characters
+EXPENSES = _snippet(
+    "fs-1-0",
+    "acme-financien-2026.html",
+    text="[titel] Acme — Financiën — Declaratierichtlijn herzien\n[h1] Declaratierichtlijn\nBody.",
+)
+TRAVEL_RULES = _snippet("fs-2-0", "x", metadata={"relpath": "finance/reiskostenregeling.html"})
+WORKPLACE = _snippet("fs-3-0", "Werkplekgids")  # exactly 12 characters
+MANUAL = _snippet("fs-4-0", "Handleiding")  # 11 characters
+DOCS = _snippet(
+    "fs-5-0",
+    "security-documentation-overview.md",
+    text=(
+        "## Security documentation overview\n"
+        "Responsibilities, verantwoordelijkheden, implementation, and documentation of"
+        " medewerkerstevredenheid are described in the body, not in a heading."
+    ),
+)
+ONE_PART_SNIPPETS = [LEAVE, EXPENSES, TRAVEL_RULES, WORKPLACE, MANUAL, DOCS]
+
+
+@pytest.mark.parametrize(
+    ("slug", "snippet_id"),
+    [
+        ("acme-hr-verlofregeling", "fs-0-0"),  # the file stem
+        ("acme-conserven-declaratierichtlijn", "fs-1-0"),  # a heading line
+        ("acme-travel-reiskostenregeling", "fs-2-0"),  # the relpath file stem
+        ("acme-it-werkplekgids", "fs-3-0"),
+        ("acme-hr-…-verlofregeling", "fs-0-0"),  # truncated: the tail is the name
+    ],
+)
+def test_slug_ending_with_a_long_one_part_name_maps(slug: str, snippet_id: str) -> None:
+    repaired = repair_answer(f"Text [{slug}].", ONE_PART_SNIPPETS)
+    assert repaired.text == f"Text [{snippet_id}]."
+    assert repaired.mapped == 1
+
+
+def test_minimum_length_of_a_one_part_name() -> None:
+    assert MIN_SINGLE_PART_NAME_LENGTH == len("werkplekgids") == len("handleiding") + 1
+
+
+@pytest.mark.parametrize(
+    "slug",
+    [
+        "acme-it-handleiding",  # one part of 11 characters
+        "acme-hr-reisverlofregeling",  # ends with the name, but not after a hyphen
+        "verlofregeling-overzicht-hr",  # starts with the name, does not end with it
+        "acme-hr-regeling",
+        # Long common words that are no name of any snippet, though some appear in its body or
+        # inside a longer name.
+        "acme-team-documentation",
+        "acme-oncall-responsibilities",
+        "acme-hr-verantwoordelijkheden",
+        "acme-internal-implementation",
+        "acme-hr-medewerkerstevredenheid",
+        "acme-intranet-informatiebeveiliging",
+    ],
+)
+def test_long_words_that_name_no_snippet_are_stripped(slug: str) -> None:
+    repaired = repair_answer(f"Text [{slug}] here.", ONE_PART_SNIPPETS)
+    assert repaired.text == "Text here."
+    assert repaired.stripped == [slug]
+    assert repaired.mapped == 0
+
+
+def test_one_part_name_shared_by_two_snippets_is_stripped() -> None:
+    first = _snippet("fs-0-0", "a.md", text="## Responsibilities\nOn-call duties.")
+    second = _snippet("fs-1-0", "b.md", text="## Responsibilities\nManager duties.")
+    assert normalize_answer("Text [acme-oncall-responsibilities].", [first, second]) == "Text."
+    assert normalize_answer("Text [acme-oncall-responsibilities].", [first]) == "Text [fs-0-0]."
+
+
+def test_answer_filter_maps_one_part_names_like_repair_answer() -> None:
+    text = "Leave [acme-hr-verlofregeling] and [acme-it-handleiding]\t[Cite: fs-1-0]."
+    expected = repair_answer(text, ONE_PART_SNIPPETS)
+    assert expected.text == "Leave [fs-0-0] and\t[fs-1-0]."
+    for cut in range(len(text) + 1):
+        stream = AnswerFilter(ONE_PART_SNIPPETS)
+        out = stream.feed(text[:cut]) + stream.feed(text[cut:]) + stream.flush()
+        assert (out, stream.stripped, stream.mapped) == tuple(expected), cut

@@ -186,3 +186,83 @@ def test_stream_keeps_bracketed_prose_and_link_labels(
 
     events = _parse_sse(resp.text)
     assert "".join(e["text"] for e in events if e["type"] == "token") == "".join(tokens)
+
+
+# Issue #26: labels and file names around a retrieved id, split over tokens on purpose. The
+# second chunk of the runbook makes its title slug ambiguous, so only the labeled forms cite.
+LABEL_TOKENS = [
+    "Acknowledge a SEV1 page within the agreed time [Ci",
+    "te: fs-",
+    "0-0]. Escalate after that [Citation:",
+    " fs-1-0] [oncall-runbook",
+    ".md:fs-0-0]. Unknown [Cite: fs-9-9]",
+    " and [Note: see below].",
+]
+LABEL_RAW = "".join(LABEL_TOKENS)
+LABEL_STREAMED = (
+    "Acknowledge a SEV1 page within the agreed time [fs-0-0]. Escalate after that [fs-1-0]"
+    " [fs-0-0]. Unknown [fs-9-9] and [Note: see below]."
+)
+
+
+def _label_payload() -> dict[str, Any]:
+    return {
+        "question": "How quickly must the on-call engineer acknowledge a SEV1 page?",
+        "snippets": [
+            _snippet("fs-0-0", title="oncall-runbook.md"),
+            _snippet("fs-1-0", title="oncall-runbook.md"),
+        ],
+    }
+
+
+def test_synthesize_rewrites_labeled_ids(
+    make_client: Callable[..., TestClient], stub_cls: type[Any]
+) -> None:
+    with make_client(stub_cls(text=LABEL_RAW)) as client:
+        body = client.post("/synthesize", json=_label_payload()).json()
+
+    # The unretrieved id after a label is validated like a bare marker: removed and reported.
+    assert body["answer"] == LABEL_STREAMED.replace("[fs-9-9]", "")
+    assert [c["snippetId"] for c in body["citations"]] == ["fs-0-0", "fs-1-0"]
+    assert body["invalidCitations"] == ["fs-9-9"]
+
+
+@pytest.mark.parametrize("mode", ["chat", "completion"])
+def test_stream_rewrites_labeled_ids(
+    make_client: Callable[..., TestClient], stub_cls: type[Any], mode: str
+) -> None:
+    stub = stub_cls(text=LABEL_RAW, stream_tokens=LABEL_TOKENS)
+    with make_client(stub, inference_mode=mode) as client:
+        resp = client.post("/synthesize/stream", json=_label_payload())
+
+    events = _parse_sse(resp.text)
+    texts = [e["text"] for e in events if e["type"] == "token"]
+    assert "".join(texts) == LABEL_STREAMED
+    assert not any("Cit" in text or ".md:" in text for text in texts)
+    done = events[-1]
+    assert done["type"] == "done"
+    assert done["citations"] == [
+        {
+            "snippetId": "fs-0-0",
+            "positions": [LABEL_STREAMED.index("[fs-0-0]"), LABEL_STREAMED.rindex("[fs-0-0]")],
+        },
+        {"snippetId": "fs-1-0", "positions": [LABEL_STREAMED.index("[fs-1-0]")]},
+    ]
+    # Hallucinated ids are reported, not removed, in the stream (see the README).
+    assert done["invalidCitations"] == ["fs-9-9"]
+
+
+def test_synthesize_maps_a_slug_ending_with_a_long_one_part_name(
+    make_client: Callable[..., TestClient], stub_cls: type[Any]
+) -> None:
+    raw = "Leave requests go to HR [acme-hr-verlofregeling]."
+    payload = {
+        "question": "Waar vraag ik verlof aan?",
+        "snippets": [_snippet("fs-0-0"), _snippet("fs-1-0", title="verlofregeling.txt")],
+    }
+    with make_client(stub_cls(text=raw)) as client:
+        body = client.post("/synthesize", json=payload).json()
+
+    assert body["answer"] == "Leave requests go to HR [fs-1-0]."
+    assert [c["snippetId"] for c in body["citations"]] == ["fs-1-0"]
+    assert body["invalidCitations"] is None

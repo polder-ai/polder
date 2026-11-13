@@ -57,6 +57,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `[dijkzicht-conserven-bv-back-upschema]`, into the citation of the one retrieved snippet it
   names, also when it is truncated with `…`, instead of leaving the answer uncited; a slug that
   names no snippet or several is removed as before and now listed in `invalidCitations` (#20).
+- Fusion answers were often uncited when the model wrote a label or file name before the id
+  (`[Cite: fs-0-0]`, `[oncall-runbook.md:fs-0-0]`); such markers now become `[fs-0-0]`, a slug can
+  map through a one-word name of at least twelve characters (`verlofregeling`), and the system
+  prompt shows one example of the exact citation form (#26).
 
 ### Security
 

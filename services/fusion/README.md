@@ -57,8 +57,9 @@ Response (`FusionResponse`):
   `wiki-1`, `filesystem-2-19`, `issues-ABC-385-0`. Any agent id works; nothing is hardcoded.
 - Citation-shaped markers whose id was not retrieved are removed from `answer` and listed in
   `invalidCitations`. `positions` are character offsets of each marker in `answer`.
-- A retrieved id in parentheses, `(wiki-1)`, is rewritten as the marker `[wiki-1]`. A bracketed
-  slug made from a title, `[access-request-form]` (lowercase letters and digits, three or more
+- A retrieved id in parentheses, `(wiki-1)`, is rewritten as the marker `[wiki-1]`. So is a
+  labeled id (see [Labeled ids](#labeled-ids)), `[Cite: wiki-1]` or `[handbook.html:wiki-1]`. A
+  bracketed slug made from a title, `[access-request-form]` (lowercase letters and digits, three or more
   hyphen-separated parts), that is not a retrieved id becomes the citation of the one snippet it
   names (see [Title slugs](#title-slugs)); otherwise it is removed and listed in
   `invalidCitations`. Other bracketed text, such as `[see appendix]` or `[1]`, is left alone.
@@ -74,15 +75,33 @@ Same request; the response is `text/event-stream` with one JSON event per `data:
 
 - `{"type": "token", "text": "..."}` for every generated chunk;
 - `{"type": "done", "citations": [...], "invalidCitations": [...]}` at the end, with citations
-  computed on the complete answer. Tokens get the same parenthesized-id and slug repairs as
-  `/synthesize`, and removed slugs are listed in `invalidCitations`; a possible marker is held
-  back until it is complete. Hallucinated citation-shaped markers are not removed from the
+  computed on the complete answer. Tokens get the same parenthesized-id, labeled-id, and slug
+  repairs as `/synthesize`, and removed slugs are listed in `invalidCitations`; a possible marker
+  is held back until it is complete: an open `[` with up to 200 characters on the same line, so
+  other bracketed text also waits for its `]`. Hallucinated citation-shaped markers are not removed from the
   stream, only reported;
 - `{"type": "error", "message": "..."}` on failure, including an unreachable inference server.
 
 Both endpoints share one lock, so the service runs one completion at a time. When a streaming
 client disconnects, the upstream request to the inference server is closed before the next
 request starts.
+
+### Labeled ids
+
+The model sometimes puts a label or a file name before the id inside the brackets. Fusion
+rewrites `[<text>:<id>]` and `[<text>: <id>]` (at most 200 characters inside the brackets) as
+`[<id>]`:
+
+- After a label, any citation-shaped id: `cite`, `citation`, `source`, `src`, `ref`,
+  `reference`, `bron`, `bronvermelding`, or `referentie`, in any case (`[Cite: fs-0-0]`). An id
+  that was not retrieved is then handled like a bare `[fs-9-9]`: removed and listed in
+  `invalidCitations`.
+- After any other text, only a retrieved id (`[oncall-runbook.md:fs-0-0]`). Otherwise the text
+  is left alone, so `[Note: see appendix]` and `[Time: 10:30]` stay.
+
+One id per marker: a list such as `[Cite: fs-0-0, fs-1-0]` is left alone, as `[fs-0-0, fs-1-0]`
+is. A labeled marker is rewritten whatever follows it, also `(` or `[`: two adjacent citations
+`[Cite: a][Cite: b]` look like a markdown reference link.
 
 ### Title slugs
 
@@ -96,19 +115,22 @@ maps such a slug to a citation when it names exactly one retrieved snippet:
   whole `metadata.relpath`. Each also counts without a file extension (`back-upschema`).
 - Both the names and the slug are compared as slugs: accents folded (`Financiën` to
   `financien`), lowercase, every run of other characters turned into one `-`.
-- A name counts only with at least two parts and eight characters, so a short or generic word
-  (`budget`, `handbook`) never maps a slug.
+- A name counts only with at least two parts and eight characters, or as one part of at least
+  twelve characters (`verlofregeling`, `declaratierichtlijn`), so a short or generic word
+  (`budget`, `handbook`, `handleiding`) never maps a slug. A long word maps only when it is a
+  whole name of the snippet; appearing in its text or inside a longer name is not enough.
 - The slug names a snippet when it equals one of its names or ends with `-` and one of them, so a
   prefix such as an organization name is tolerated. A slug truncated with `…` or `...` names a
   snippet when a name starts with the part before the mark (itself at least two parts and eight
-  characters) and ends with the part after it, or when the part after it ends with a name.
+  characters, also for a long one-part word) and ends with the part after it, or when the part after it ends with a name.
 - Exactly one snippet must match, counting every name the slug matches, not only the longest.
   Otherwise the slug is removed and listed in `invalidCitations`.
 
 Limits: two chunks of the same document share its names, so a slug of that document is removed
 when both were retrieved. A folder name on its own, a slug that leaves out the end of a name
 (`[acme-backup]` for `acme-backup-schedule`), a truncated slug with a prefix before the start of
-the name, and a name without letters from the ASCII alphabet are not matched. The heading lines
+the name, and a name without letters from the ASCII alphabet are not matched. A slug needs three
+parts, so `[verlofregeling]` and `[acme-verlofregeling]` are bracketed text, not slugs, and stay. The heading lines
 are read from the whole snippet text, also the part beyond the prompt's token budget.
 
 ### Prompt and injection hardening
