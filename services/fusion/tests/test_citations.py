@@ -715,8 +715,7 @@ def test_answer_filter_hold_of_bracketed_text_is_bounded() -> None:
     assert stream.feed("line\n[Cite") == "line\n"
 
 
-def test_labeled_markers_are_repaired_in_linear_time() -> None:
-    n = 50_000
+def _labeled_marker_workload(n: int) -> float:
     answers = [
         "[Cite: fs-0-0] " * n,
         "[oncall-runbook.md:fs-0-0]" * n,
@@ -732,7 +731,15 @@ def test_labeled_markers_are_repaired_in_linear_time() -> None:
         for start in range(0, len(answer), 7):
             stream.feed(answer[start : start + 7])
         stream.flush()
-    assert time.perf_counter() - started < 5.0
+    return time.perf_counter() - started
+
+
+def test_labeled_markers_are_repaired_in_linear_time() -> None:
+    # Compare growth, not wall time: CI runners with coverage are many times slower than a
+    # laptop. Linear work grows about 4x for 4x the input; quadratic work grows about 16x.
+    small = _labeled_marker_workload(10_000)
+    large = _labeled_marker_workload(40_000)
+    assert large < max(small, 0.01) * 8
 
 
 # --- One-part names (issue #26) ----------------------------------------------------------------
