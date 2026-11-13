@@ -32,9 +32,11 @@ Examples:
     # Print the inventory without starting anything:
     python tools/run-all.py --list
 
-    # Pick the machine profile. It does two things: tools/run-all.<profile>.yaml
-    # becomes the inventory (when it exists), and POLDER_PROFILE is passed to every
-    # child so each component applies its overlay from profiles/<profile>.yaml:
+    # Pick the machine profile. tools/run-all.<profile>.yaml becomes the inventory
+    # (when it exists), POLDER_PROFILE is passed to every child so each component
+    # applies its overlay from profiles/<profile>.yaml, services whose `roles:` do
+    # not include the profile's role are skipped with a notice, and the profile's
+    # llama.gpu_layers reaches every llama-server service:
     python tools/run-all.py --profile <profile>
 
     # Production mode: one `pnpm build` at the repository root, then each service's
@@ -134,6 +136,7 @@ import yaml  # noqa: E402
 from polder_sdk.platform_config import load_section, platform_config_path  # noqa: E402
 from polder_sdk.profile import (  # noqa: E402
     ENV_PROFILE,
+    VALID_ROLES,
     Profile,
     ProfileError,
     available_profiles,
@@ -619,6 +622,44 @@ def _pnpm_prereqs(name: str, spec: dict[str, Any]) -> list[str]:
     return []
 
 
+# The spellings llama-server accepts for the number of layers it offloads to the GPU.
+_GPU_LAYER_FLAGS = ("-ngl", "--gpu-layers", "--n-gpu-layers")
+
+
+def profile_gpu_layers(profile: Profile | None) -> int | None:
+    """The profile's `llama.gpu_layers`, or None when there is no profile or no value.
+
+    Raises ValueError for anything other than a whole number >= 0.
+    """
+    if profile is None:
+        return None
+    block = profile.runtime.get("llama") or {}
+    value = block.get("gpu_layers") if isinstance(block, dict) else None
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(
+            f"profile '{profile.id}': llama.gpu_layers must be a whole number >= 0, not {value!r}"
+        )
+    return value
+
+
+def gpu_layer_args(spec: dict[str, Any], profile: Profile | None) -> list[str]:
+    """`--n-gpu-layers <n>` from the profile's `llama.gpu_layers` for a llama-server service.
+
+    Empty when the profile sets no value, or when the service's `extra_args` already
+    pass the layer count themselves: the inventory entry wins over the profile.
+    """
+    layers = profile_gpu_layers(profile)
+    if layers is None:
+        return []
+    with_value = tuple(f"{flag}=" for flag in _GPU_LAYER_FLAGS)
+    for arg in _str_args(spec, "extra_args"):
+        if arg in _GPU_LAYER_FLAGS or arg.startswith(with_value):
+            return []
+    return ["--n-gpu-layers", str(layers)]
+
+
 def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     bin_path = find_llama_server()
     model = REPO_ROOT / spec["model"]
@@ -636,12 +677,20 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
         "--port",
         str(spec["port"]),
         *_str_args(spec, "extra_args"),
+        *gpu_layer_args(spec, ACTIVE_PROFILE),
     ]
     return ResolvedCommand(cmd=cmd, cwd=REPO_ROOT, env=spec.get("env") or {})
 
 
 def _describe_llama_server(spec: dict[str, Any]) -> str:
-    return f"llama-server {spec.get('model', '?')}"
+    text = f"llama-server {spec.get('model', '?')}"
+    try:
+        offload = gpu_layer_args(spec, ACTIVE_PROFILE)
+    except ValueError:
+        return f"{text}  [llama.gpu_layers invalid]"
+    if offload:
+        text += f"  {' '.join(offload)} (profile llama.gpu_layers)"
+    return text
 
 
 def _llama_server_prereqs(name: str, spec: dict[str, Any]) -> list[str]:
@@ -1346,6 +1395,58 @@ def missing_config_file(
     return required
 
 
+def service_roles(name: str, spec: dict[str, Any]) -> tuple[str, ...]:
+    """The machine roles a service runs on: its `roles:` list, or every role without one.
+
+    Raises ValueError for a value that is not a non-empty list of known roles.
+    """
+    raw = spec.get("roles")
+    if raw is None:
+        return VALID_ROLES
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"{name}: `roles` must be a non-empty list of {', '.join(VALID_ROLES)}")
+    roles = tuple(str(role).strip() for role in raw)
+    unknown = [role for role in roles if role not in VALID_ROLES]
+    if unknown:
+        raise ValueError(
+            f"{name}: unknown role(s) in `roles`: {', '.join(unknown)} "
+            f"(known: {', '.join(VALID_ROLES)})"
+        )
+    return roles
+
+
+def role_skip_notice(name: str, spec: dict[str, Any], profile: Profile | None) -> str | None:
+    """Why a service does not start on this machine's role, or None when it starts.
+
+    The decision is data: the service's `roles:` against the active profile's `role`.
+    Without a profile nothing is held back, as before roles existed.
+    """
+    if profile is None:
+        return None
+    roles = service_roles(name, spec)
+    if profile.role in roles:
+        return None
+    return (
+        f"{name} skipped: profile '{profile.id}' has role {profile.role}, and this service "
+        f"runs on {' and '.join(roles)} machines only (`roles:` in the service inventory)"
+    )
+
+
+def skip_for_role(
+    selected: list[tuple[str, dict[str, Any]]],
+    profile: Profile | None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Drop the services the active profile's role does not run, with one notice each."""
+    kept: list[tuple[str, dict[str, Any]]] = []
+    for name, spec in selected:
+        notice = role_skip_notice(name, spec, profile)
+        if notice:
+            info(notice)
+            continue
+        kept.append((name, spec))
+    return kept
+
+
 def let_services_exit(
     runners: list[Service],
     grace_s: float,
@@ -1571,12 +1672,17 @@ def describe_service(spec: dict[str, Any]) -> str:
     return text
 
 
-def cmd_list(services: dict[str, dict[str, Any]], prod: bool = False) -> int:
+def cmd_list(
+    services: dict[str, dict[str, Any]],
+    prod: bool = False,
+    profile: Profile | None = None,
+) -> int:
     """Print the inventory without starting anything.
 
     With --prod the list shows the merged prod view (see apply_prod_overrides);
     without it, a service's `prod:` block is shown as a trailing note so the
-    difference is visible from the development listing too.
+    difference is visible from the development listing too. With a profile, a
+    service its role does not run is marked as such.
     """
     if prod:
         print("(--prod: prod overrides applied)", flush=True)
@@ -1598,6 +1704,14 @@ def cmd_list(services: dict[str, dict[str, Any]], prod: bool = False) -> int:
         listening = spec.get("skip_if_listening")
         if listening:
             bind += f"  [skip if listening: {listening}]"
+        if profile is not None:
+            try:
+                roles = service_roles(name, spec)
+            except ValueError:
+                bind += "  [roles invalid]"
+            else:
+                if profile.role not in roles:
+                    bind += f"  [not on {profile.role}: runs on {', '.join(roles)} only]"
         print(
             f"{name:<22}  {enabled:<8}  {restart_label(spec):<10}  {spec_type:<13}  {bind}",
             flush=True,
@@ -1850,6 +1964,11 @@ def main() -> int:
         # Exported so every child inherits it: this single assignment is how one
         # flag reaches every component's config loader.
         os.environ[ENV_PROFILE] = profile_id
+        try:
+            profile_gpu_layers(ACTIVE_PROFILE)
+        except ValueError as exc:
+            err(str(exc))
+            return 1
     for line in summary_lines(ACTIVE_PROFILE):
         info(line)
 
@@ -1874,7 +1993,7 @@ def main() -> int:
         return 1
 
     if args.list:
-        return cmd_list(services, prod=args.prod)
+        return cmd_list(services, prod=args.prod, profile=ACTIVE_PROFILE)
 
     try:
         logging_config = load_logging_config(config_path, DEFAULT_CONFIG)
@@ -1906,9 +2025,18 @@ def main() -> int:
     try:
         for _name, _spec in selected:
             parse_restart_policy(_name, _spec)
+            service_roles(_name, _spec)
     except ValueError as exc:
         err(f"{config_path.name}: {exc}")
         return 1
+
+    # Before the prerequisite check: a service this machine's role does not run needs
+    # no binary or model here, so its absence is no hint worth printing.
+    if selected:
+        selected = skip_for_role(selected, ACTIVE_PROFILE)
+        if not selected:
+            info("every selected service was skipped; nothing to start")
+            return 0
 
     if args.allow_network_bootstrap:
         # One-shot escape hatch for the offline default. Only the in-memory spec

@@ -18,7 +18,9 @@
 #                 `extra_args`. Binary: the active profile's llama.dir, else the install that
 #                 `python tools/setup-llama.py` recorded in runtime/llama.cpp/active.json
 #                 (install_dir in tools/llama.yaml), else runtime/llama.cpp/current/, else
-#                 `llama-server` on PATH.
+#                 `llama-server` on PATH. The active profile's `llama.gpu_layers` adds
+#                 `--n-gpu-layers <value>` unless extra_args already pass -ngl,
+#                 --gpu-layers, or --n-gpu-layers.
 #   ollama        `ollama <args>` (default `serve`). Binary: $POLDER_OLLAMA_BIN, then `ollama`
 #                 on PATH, then %LOCALAPPDATA%\Programs\Ollama\ollama.exe on Windows.
 #   caddy         Caddy v2 as an optional reverse proxy: `caddy run --config <caddyfile>`.
@@ -61,6 +63,11 @@
 #   config_env: POLDER_<ID>_CONFIG # an agent configured through this environment variable
 #                                  # (shell, .env, or the service's env:) also counts as
 #                                  # configured
+#   roles: [serving]               # the machine roles (profile.role: serving, ingest) the
+#                                  # service runs on. With an active profile whose role is
+#                                  # not listed, run-all prints one notice and skips it.
+#                                  # Absent = every role; without a profile nothing is
+#                                  # skipped. Roles are data: code never checks a profile id.
 # The wait between restarts starts at 5 s and doubles up to 300 s. Once the budget is spent
 # the service stays down and the log shows an ERROR. Quote "no": unquoted, YAML reads it as
 # a boolean. An invalid value stops run-all before anything starts.
@@ -89,6 +96,8 @@ services:
   #     leaves it alone and does not supervise it.
   ollama:
     enabled: true
+    # The filesystem classifier and vision OCR run while indexing.
+    roles: [ingest, serving]
     type: ollama
     args: ["serve"]
     env:
@@ -103,6 +112,7 @@ services:
   # fusion.inferenceUrl and the agents' qa_inference_url at this port.
   inference:
     enabled: true
+    roles: [serving]
     type: llama-server
     restart: on-failure
     port: 8005
@@ -124,6 +134,8 @@ services:
   # sentence-transformers), or retrieval degrades against indices built with the latter.
   embedding-shared:
     enabled: true
+    # Ingest machines rebuild shards through it (embeddings.service_for_rebuild).
+    roles: [ingest, serving]
     type: llama-server
     restart: on-failure
     port: 8010
@@ -142,6 +154,8 @@ services:
   # operator's shell exports; `--allow-network-bootstrap` sets it to 0 for one run.
   filesystem-agent:
     enabled: true
+    # The agent server also runs its pipeline schedule and POST /api/run.
+    roles: [ingest, serving]
     type: uv
     command: polder-filesystem-server
     port: 7777
@@ -153,6 +167,7 @@ services:
 
   confluence-agent:
     enabled: true
+    roles: [ingest, serving]
     type: uv
     command: polder-confluence-server
     port: 8888
@@ -164,6 +179,7 @@ services:
 
   jira-agent:
     enabled: true
+    roles: [ingest, serving]
     type: uv
     command: polder-jira-server
     port: 9999
@@ -176,6 +192,7 @@ services:
   # --- Platform services (services/*); host and port come from polder.yaml ---------------
   fusion:
     enabled: true
+    roles: [serving]
     type: uv
     command: polder-fusion
     port: 8001
@@ -185,6 +202,7 @@ services:
 
   rerank:
     enabled: true
+    roles: [serving]
     type: uv
     command: polder-rerank
     port: 8004
@@ -194,6 +212,8 @@ services:
 
   document-tools:
     enabled: true
+    # Analyzes uploads for the API gateway.
+    roles: [serving]
     type: uv
     command: polder-document-tools
     port: 8007
@@ -206,6 +226,7 @@ services:
   # with POLDER_MODE=prod, which applies identity.keycloakProd and api.publicUrl.
   api:
     enabled: true
+    roles: [serving]
     type: pnpm
     filter: "@polder-ai/api"
     script: dev
@@ -220,6 +241,7 @@ services:
   # output (apps/web/dist/web/browser) on the gateway's origin; see `proxy` below.
   web:
     enabled: true
+    roles: [serving]
     type: pnpm
     filter: "@polder-ai/web"
     script: dev
@@ -233,6 +255,7 @@ services:
   # one). To use it with --prod, add `prod: {enabled: true}` here.
   proxy:
     enabled: false
+    roles: [serving]
     type: caddy
     restart: on-failure
     caddyfile: deploy/caddy/Caddyfile   # not shipped: create it from docs/operations/run-all.md

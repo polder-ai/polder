@@ -11,6 +11,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - CI runs `pnpm -r test` on `windows-latest` in its own job, next to the Python checks that
   already run on Windows through the job matrix (#5).
+- Community profile `profiles/community/strix-halo-serving.yaml`: a Strix Halo machine (Ryzen AI
+  Max, 128 GB, Vulkan) that runs the whole serving stack, with the measurements from one machine
+  reported in #6.
 
 ### Changed
 
@@ -26,6 +29,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - The Confluence agent registers its startup and shutdown steps with a FastAPI `lifespan` handler instead of the deprecated `on_event` hooks, and the test run now fails on a deprecation raised from Polder's own modules (#8).
+- `tools/run-all.py` no longer starts serving services on an ingest profile: each service in
+  `tools/run-all.yaml` names its `roles:`, and services the profile's role does not run are
+  skipped with one notice each and marked in `--list` (#6).
+- `llama.gpu_layers` in a profile now reaches the llama.cpp servers: run-all adds
+  `--n-gpu-layers <value>` to every `llama-server` service that does not pass it itself (#6).
 
 ## [0.1.0-alpha.2] - 2026-11-13
 

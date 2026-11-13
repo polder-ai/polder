@@ -1995,3 +1995,247 @@ def test_run_still_starts_an_agent_that_has_a_config(monkeypatch, tmp_path):
     run_all.run([("jira-agent", _agent_spec())])
 
     assert resolved == ["jira-agent"]
+
+
+# ---------------------------------------------------------------------------
+# Machine roles: an ingest profile starts no serving services
+# ---------------------------------------------------------------------------
+
+SERVING_ONLY = {"inference", "fusion", "rerank", "document-tools", "api", "web", "proxy"}
+
+
+def _profile(role: str, **runtime) -> run_all.Profile:
+    return run_all.Profile(id=f"example-{role}", role=role, runtime=runtime)
+
+
+def test_every_shipped_service_names_its_roles_and_only_serving_ones_skip_ingest():
+    services = _shipped()
+
+    for name, spec in services.items():
+        assert "roles" in spec, f"{name}: state the roles explicitly"
+    skipped = {
+        name
+        for name, spec in services.items()
+        if run_all.role_skip_notice(name, spec, _profile("ingest"))
+    }
+    assert skipped == SERVING_ONLY
+    # Ingest needs the classifier, the shard-rebuild embedding server, and the agents'
+    # pipeline schedule.
+    assert {"ollama", "embedding-shared", "filesystem-agent"}.isdisjoint(skipped)
+    assert not any(
+        run_all.role_skip_notice(name, spec, _profile("serving")) for name, spec in services.items()
+    )
+
+
+def test_without_a_profile_or_a_roles_key_nothing_is_held_back():
+    spec = {"type": "command", "argv": ["x"], "roles": ["serving"]}
+
+    assert run_all.role_skip_notice("svc", spec, None) is None
+    assert run_all.role_skip_notice("svc", {"type": "command"}, _profile("ingest")) is None
+
+
+@pytest.mark.parametrize(
+    ("roles", "message"),
+    [
+        ("serving", "non-empty list"),
+        ([], "non-empty list"),
+        (["serving", "gpu"], "unknown role.*gpu"),
+    ],
+)
+def test_an_invalid_roles_value_is_a_hard_error(roles, message):
+    with pytest.raises(ValueError, match=message):
+        run_all.service_roles("svc", {"roles": roles})
+
+
+def _role_inventory(tmp_path: Path) -> Path:
+    config = tmp_path / "inventory.yaml"
+    config.write_text(
+        "services:\n"
+        "  answers:\n    type: command\n    argv: [x]\n    roles: [serving]\n"
+        "  indexer:\n    type: command\n    argv: [y]\n    roles: [ingest, serving]\n",
+        encoding="utf-8",
+    )
+    return config
+
+
+def _main_with_profile(tmp_path, monkeypatch, role: str, *extra: str):
+    profiles = tmp_path / "profiles"
+    _write_profile(profiles, f"example-{role}", role=role)
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(profiles))
+    monkeypatch.delenv("POLDER_PROFILE", raising=False)
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", None)  # main() sets it; restored afterwards
+    started: list[list[str]] = []
+    checked: list[list[str]] = []
+    monkeypatch.setattr(
+        run_all, "run", lambda selected, **k: started.append([n for n, _ in selected]) or 0
+    )
+    monkeypatch.setattr(
+        run_all, "_missing_prereqs", lambda selected: checked.append([n for n, _ in selected]) or []
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run-all.py",
+            "--profile",
+            f"example-{role}",
+            "--config",
+            str(_role_inventory(tmp_path)),
+            "--no-env-file",
+            *extra,
+        ],
+    )
+    return run_all.main(), started, checked
+
+
+def test_an_ingest_profile_skips_serving_services_with_one_notice_each(
+    tmp_path, monkeypatch, capsys
+):
+    rc, started, checked = _main_with_profile(tmp_path, monkeypatch, "ingest")
+
+    assert rc == 0
+    assert started == [["indexer"]]
+    assert checked == [["indexer"]], "no prerequisite hints for a service that does not run"
+    notices = [ln for ln in capsys.readouterr().out.splitlines() if "answers" in ln]
+    assert notices == [
+        "[run-all] answers skipped: profile 'example-ingest' has role ingest, and this service "
+        "runs on serving machines only (`roles:` in the service inventory)"
+    ]
+
+
+def test_a_serving_profile_starts_both(tmp_path, monkeypatch, capsys):
+    rc, started, _checked = _main_with_profile(tmp_path, monkeypatch, "serving")
+
+    assert rc == 0
+    assert started == [["answers", "indexer"]]
+    assert "skipped" not in capsys.readouterr().out
+
+
+def test_an_ingest_profile_with_only_serving_services_selected_starts_nothing(
+    tmp_path, monkeypatch, capsys
+):
+    rc, started, _checked = _main_with_profile(tmp_path, monkeypatch, "ingest", "--only", "answers")
+
+    assert rc == 0
+    assert started == []
+    out = capsys.readouterr().out
+    assert "answers skipped: profile 'example-ingest' has role ingest" in out
+    assert "every selected service was skipped; nothing to start" in out
+
+
+def test_main_refuses_an_invalid_roles_value(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "inventory.yaml"
+    config.write_text(
+        "services:\n  svc:\n    type: command\n    argv: [x]\n    roles: [gpu]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("POLDER_PROFILE", raising=False)
+    monkeypatch.setattr(run_all, "run", lambda *a, **k: pytest.fail("must not start"))
+    monkeypatch.setattr(sys, "argv", ["run-all.py", "--config", str(config), "--no-env-file"])
+
+    assert run_all.main() == 1
+    assert "unknown role(s) in `roles`: gpu" in capsys.readouterr().err
+
+
+def test_list_marks_the_services_an_ingest_profile_skips(capsys):
+    run_all.cmd_list(_shipped(), profile=_profile("ingest"))
+
+    lines = {ln.split()[0]: ln for ln in capsys.readouterr().out.splitlines()[2:]}
+    for name in SERVING_ONLY:
+        assert "[not on ingest: runs on serving only]" in lines[name], name
+    for name in set(lines) - SERVING_ONLY:
+        assert "not on ingest" not in lines[name], name
+
+
+def test_list_without_a_profile_shows_no_role_marks(capsys):
+    run_all.cmd_list(_shipped())
+
+    assert "not on " not in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# llama.gpu_layers: the profile's GPU offload reaches every llama-server
+# ---------------------------------------------------------------------------
+
+
+def _llama_cmd(monkeypatch, tmp_path, profile, extra_args=()):
+    monkeypatch.setattr(run_all, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(run_all, "find_llama_server", lambda: Path("/llama/llama-server"))
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", profile)
+    (tmp_path / "models").mkdir(exist_ok=True)
+    (tmp_path / "models" / "m.gguf").write_bytes(b"")
+    spec = {
+        "type": "llama-server",
+        "port": 8010,
+        "model": "models/m.gguf",
+        "extra_args": list(extra_args),
+    }
+    return run_all.resolve_command("embedding-shared", spec).cmd
+
+
+def test_the_profile_gpu_layers_are_added_to_a_llama_server(monkeypatch, tmp_path):
+    cmd = _llama_cmd(
+        monkeypatch, tmp_path, _profile("ingest", llama={"gpu_layers": 99}), ["--embedding"]
+    )
+
+    assert cmd[-3:] == ["--embedding", "--n-gpu-layers", "99"]
+
+
+@pytest.mark.parametrize(
+    "own", [["-ngl", "20"], ["--gpu-layers", "20"], ["--n-gpu-layers", "20"], ["-ngl=20"]]
+)
+def test_a_layer_count_in_extra_args_wins_over_the_profile(monkeypatch, tmp_path, own):
+    cmd = _llama_cmd(monkeypatch, tmp_path, _profile("ingest", llama={"gpu_layers": 99}), own)
+
+    assert cmd[-len(own) :] == own
+    assert "99" not in cmd
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [None, _profile("serving", llama={"backend": "cpu"}), _profile("serving")],
+)
+def test_without_gpu_layers_the_llama_command_is_unchanged(monkeypatch, tmp_path, profile):
+    cmd = _llama_cmd(monkeypatch, tmp_path, profile, ["-x"])
+
+    assert cmd[-1] == "-x"
+    assert not any("gpu-layers" in arg for arg in cmd)
+
+
+@pytest.mark.parametrize("value", [-1, "99", 1.5, True])
+def test_an_invalid_gpu_layers_value_is_rejected(value):
+    with pytest.raises(ValueError, match=r"llama\.gpu_layers must be a whole number"):
+        run_all.profile_gpu_layers(_profile("ingest", llama={"gpu_layers": value}))
+
+
+def test_main_refuses_a_profile_with_invalid_gpu_layers(tmp_path, monkeypatch, capsys):
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "example-gpu.yaml").write_text(
+        "profile:\n  id: example-gpu\n  role: serving\n  llama:\n    gpu_layers: all\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(profiles))
+    monkeypatch.delenv("POLDER_PROFILE", raising=False)
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run-all.py", "--profile", "example-gpu", "--list", "--no-env-file"],
+    )
+
+    assert run_all.main() == 1
+    assert "llama.gpu_layers must be a whole number >= 0, not 'all'" in capsys.readouterr().err
+
+
+def test_list_shows_the_gpu_layers_a_llama_server_gets(monkeypatch, capsys):
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", _profile("serving", llama={"gpu_layers": 99}))
+
+    run_all.cmd_list(_shipped())
+
+    out = capsys.readouterr().out
+    assert re.search(
+        r"inference .*Qwen3\.5-4B-Q4_K_M\.gguf  --n-gpu-layers 99 \(profile llama\.gpu_layers\)",
+        out,
+    )
+    assert "bge-m3-f16.gguf  --n-gpu-layers 99" in out

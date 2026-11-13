@@ -14,7 +14,8 @@ runnable on its own; a profile changes only what it names.
 **Which one?** One laptop, any platform: `cpu-16gb`. The other two are ingest machines for larger
 corpora.
 
-Community-contributed profiles live in [`community/`](community/).
+Community-contributed profiles live in [`community/`](community/), for example
+`strix-halo-serving`, which runs the whole serving stack on a Strix Halo machine.
 
 ## Roles
 
@@ -23,7 +24,10 @@ Community-contributed profiles live in [`community/`](community/).
 - **ingest** machines build indexes: pipelines, classification, and shard rebuilds. They serve
   no questions, and you copy the finished shards to a serving machine.
 
-Code branches on `role`, never on a profile id.
+Code branches on `role`, never on a profile id. `tools/run-all.py` starts only the services whose
+`roles:` in `tools/run-all.yaml` include the active profile's role: on an ingest profile it skips
+inference, fusion, rerank, document-tools, the API gateway, the web app, and the proxy, with one
+notice each, and `--list` marks them. Without a profile it starts everything that is enabled.
 
 ## Using a profile
 
@@ -92,7 +96,7 @@ profile:
   # Runtime blocks, read by tools/ rather than merged into a component:
   llama:
     backend: vulkan           # selects the llama.cpp release asset (tools/llama.yaml)
-    gpu_layers: 99
+    gpu_layers: 99            # run-all adds --n-gpu-layers 99 to every llama-server
   ollama:
     host: "http://127.0.0.1:11434"
     num_parallel_hint: 6      # what OLLAMA_NUM_PARALLEL should be at least
@@ -112,6 +116,12 @@ measured:                     # observations, kept apart from the settings
 Everything under `profile:` other than `id`, `role`, `description`, `match`, and `expect`, plus
 every top-level key other than `profile` and `components`, is a runtime block. The loader keeps
 those blocks as they are in `Profile.runtime`, for tools such as `tools/setup-llama.py`.
+
+`llama.gpu_layers` (a whole number, 0 or more) is the number of model layers llama.cpp offloads to
+the GPU. `tools/run-all.py` passes it as `--n-gpu-layers <value>` to every `llama-server` service it
+starts, unless that service's `extra_args` in `tools/run-all.yaml` already pass `-ngl`,
+`--gpu-layers`, or `--n-gpu-layers`. Without the key the command line is unchanged, and `--list`
+shows the flag where it applies.
 
 ## Fingerprints: `match` and `expect`
 
