@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The quickstart is now also verified on Windows 11 x86-64 (AMD Ryzen AI Max, `cpu-16gb` profile,
+  partly warm install; [#10](https://github.com/polder-ai/polder/issues/10)). The README, tutorial,
+  and roadmap say so, Linux stays unverified, and troubleshooting explains the harmless Hugging
+  Face symlink warning on Windows.
+
 ## [0.1.0-alpha.2] - 2026-11-13
 
 Makes the quickstart work on a clean machine. In 0.1.0-alpha.1 it stopped at the indexing step;

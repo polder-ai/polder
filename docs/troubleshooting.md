@@ -63,6 +63,15 @@ npm install --global pnpm
 
 If Corepack is present, `corepack enable` is the other fix.
 
+### `huggingface_hub` cache-system uses symlinks by default (Windows)
+
+On Windows with Developer Mode off, the Hugging Face library prints this warning while setup
+downloads the reranker and tokenizer files. It is harmless. The library copies the files instead of
+linking them, which costs some extra disk space in the Hugging Face cache. To hide the warning, set
+`HF_HUB_DISABLE_SYMLINKS_WARNING` to `1` in the terminal you run setup from (PowerShell:
+`$env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"`). Turning on Developer Mode in Windows settings
+lets the library link the files and avoids the copies.
+
 ## Starting Polder
 
 ### pnpm not found on PATH.

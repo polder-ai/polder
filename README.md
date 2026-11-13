@@ -11,8 +11,9 @@ offline when it has to.
 > **Status: alpha.** All v0.1 components are in the repository and their test suites pass. For
 > you, alpha means:
 >
-> - The quickstart below has been verified end to end only on macOS (Apple Silicon) with the
->   `cpu-16gb` profile and the file-share agent. Linux and Windows have not been verified.
+> - The quickstart below has been verified end to end on macOS (Apple Silicon) with the
+>   `cpu-16gb` profile and the file-share agent, and on Windows 11 (x86-64, AMD Ryzen AI Max) with
+>   the same profile and agent, from a partly warm install. Linux has not been verified.
 > - Some contracts (agent registry, generic OpenID Connect) are still being finalized. Expect
 >   breaking changes until v0.1.0.
 > - `main` is work in progress. Run a release tag, as the quickstart shows.
@@ -35,7 +36,7 @@ gap.
 | **Local-first** | Inference, embeddings, and retrieval run on your machine. Agents and internal services refuse to bind anywhere but loopback. | Unchanged. |
 | **Offline-capable** | No telemetry. Services never download models at runtime. Setup downloads pinned, checksum-verified files once, so it needs a network. | Documented air-gapped deployments. |
 | **Pluggable** | Data sources are *agents* and hardware setups are *system profiles*. Three agents ship in the repository. Adding an agent means editing platform files as well ([CONTRIBUTING](CONTRIBUTING.md#adding-an-agent)). | Agents and profiles as plugins with a documented contract, added without touching the core. |
-| **Hardware-aware** | Three profiles: `cpu-16gb` (any x86-64 or ARM64 machine, no GPU needed), `apple-silicon-36gb`, and `strix-halo-128gb` (AMD, Vulkan). Only `cpu-16gb` on macOS has been verified end to end. | A profile for NVIDIA GPUs. |
+| **Hardware-aware** | Three profiles: `cpu-16gb` (any x86-64 or ARM64 machine, no GPU needed), `apple-silicon-36gb`, and `strix-halo-128gb` (AMD, Vulkan). Only `cpu-16gb` has been verified end to end, on macOS and on Windows 11. | A profile for NVIDIA GPUs. |
 | **Vendor-neutral** | The inference and embedding clients speak the OpenAI-compatible API. Setup installs llama.cpp for that, and the file-share agent uses Ollama to classify documents. | More runtimes (vLLM, MLX, LM Studio) as plugins. They are not supported today. |
 
 ## Architecture (today)

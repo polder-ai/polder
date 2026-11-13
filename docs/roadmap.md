@@ -30,8 +30,8 @@ documents, and chat with cited answers.
 - [x] Services: answer fusion with citation validation, cross-encoder reranking, document tools
 - [x] Web UI and API gateway with OIDC (Keycloak-compatible) and a local single-user mode
 - [ ] Generic OpenID Connect discovery and claim-to-role mapping
-- [x] System profiles: CPU-only, Apple Silicon, AMD unified memory. Only `cpu-16gb` on macOS
-      has been run end to end
+- [x] System profiles: CPU-only, Apple Silicon, AMD unified memory. Only `cpu-16gb` has been run
+      end to end, on macOS and Windows 11
 - [ ] System profile for NVIDIA GPUs, and a published profile schema
 - [x] Process supervisor for native installs
 - [ ] `docker compose` quickstart

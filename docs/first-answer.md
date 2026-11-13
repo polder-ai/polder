@@ -4,9 +4,10 @@ In this tutorial you clone Polder, set it up on one laptop, index eight sample d
 question about them, and see which document the answer cites. You follow one path and type every
 command as shown.
 
-Polder is in alpha. The path below has been verified on macOS with Apple Silicon. Linux and
-Windows have not been verified yet, so the page shows the Windows form where it differs and
-[Troubleshooting](troubleshooting.md) lists the messages you may meet.
+Polder is in alpha. The path below has been verified on macOS with Apple Silicon and on
+Windows 11 (x86-64, AMD Ryzen AI Max, from a partly warm install). Linux has not been verified
+yet. The page shows the Windows form where it differs and [Troubleshooting](troubleshooting.md)
+lists the messages you may meet.
 
 Four terms you will see:
 
