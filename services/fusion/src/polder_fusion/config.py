@@ -7,6 +7,10 @@ reads the same file; they map onto the snake_case fields here (``inferenceUrl`` 
 ``inference_url``), and snake_case spellings are accepted too. An unknown key or an invalid
 value stops the service at startup.
 
+``language`` is shared: ``fusion.language`` (or ``POLDER_FUSION_LANGUAGE``) applies to this service
+only; without it the service follows the platform-wide ``language`` at the top level of the file
+(or ``POLDER_LANGUAGE``), which the API gateway reads too, and else ``en``.
+
 Both network settings are loopback-only. The service has no authentication of its own, so it
 never binds to a routable interface, and its prompts carry retrieved content, so it only talks
 to an inference server on the same machine.
@@ -14,6 +18,7 @@ to an inference server on the same machine.
 
 from __future__ import annotations
 
+import os
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -24,9 +29,12 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 
 from polder_sdk.locale import DEFAULT_LANGUAGE, load_catalog
 from polder_sdk.net import is_loopback as is_loopback  # re-exported for existing callers
-from polder_sdk.platform_config import load_section
+from polder_sdk.platform_config import load_section, load_value
 
 SECTION = "fusion"
+#: Platform-wide language: a top-level key of the platform config, and its environment variable.
+SHARED_LANGUAGE_KEY = "language"
+SHARED_LANGUAGE_ENV = "POLDER_LANGUAGE"
 #: Package that ships the message catalogs (``locales/<language>/fusion.yaml``).
 CATALOG_PACKAGE = "polder_fusion"
 
@@ -46,6 +54,24 @@ class _PlatformSectionSource(PydanticBaseSettingsSource):
         return dict(self._values)
 
 
+class _SharedLanguageSource(PydanticBaseSettingsSource):
+    """The platform-wide ``language``: ``POLDER_LANGUAGE``, else the top-level file key.
+
+    Last in the source order, so ``fusion.language`` and ``POLDER_FUSION_LANGUAGE`` win over it.
+    """
+
+    def __init__(self, settings_cls: type[BaseSettings]) -> None:
+        super().__init__(settings_cls)
+        value = os.environ.get(SHARED_LANGUAGE_ENV) or load_value(SHARED_LANGUAGE_KEY)
+        self._values = {} if value is None else {"language": value}
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        return self._values.get(field_name), field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        return dict(self._values)
+
+
 class FusionSettings(BaseSettings):
     """Runtime configuration of the fusion service."""
 
@@ -59,7 +85,8 @@ class FusionSettings(BaseSettings):
     # Bind address; loopback only, enforced by the validator below.
     host: str = "127.0.0.1"
     port: int = Field(default=8001, ge=1, le=65535)
-    # Language of the system prompt and fixed answer texts (a catalog in ``locales/``).
+    # Language of the system prompt and fixed answer texts (a catalog in ``locales/``). Unset:
+    # the platform-wide ``language`` (see _SharedLanguageSource), else the default.
     language: str = DEFAULT_LANGUAGE
 
     # OpenAI-compatible inference server (llama.cpp-server, Ollama, LM Studio, vLLM, ...).
@@ -135,8 +162,13 @@ class FusionSettings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """Environment variables win over the platform config file."""
-        return (init_settings, env_settings, _PlatformSectionSource(settings_cls))
+        """Environment variables win over the file; the platform-wide language comes last."""
+        return (
+            init_settings,
+            env_settings,
+            _PlatformSectionSource(settings_cls),
+            _SharedLanguageSource(settings_cls),
+        )
 
 
 def get_settings() -> FusionSettings:

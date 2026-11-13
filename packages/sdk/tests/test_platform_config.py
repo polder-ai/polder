@@ -10,6 +10,7 @@ from polder_sdk.env import UnresolvedEnvVarError
 from polder_sdk.platform_config import (
     PlatformConfigError,
     load_section,
+    load_value,
     platform_config_path,
 )
 
@@ -73,3 +74,25 @@ def test_invalid_content(tmp_path: Path, content: str, message: str) -> None:
     (tmp_path / "polder.yaml").write_text(content, encoding="utf-8")
     with pytest.raises(PlatformConfigError, match=message):
         load_section("fusion")
+
+
+def test_load_value_reads_a_top_level_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert load_value("language") is None
+
+    (tmp_path / "polder.yaml").write_text("fusion: {port: 1}\n", encoding="utf-8")
+    assert load_value("language") is None
+
+    (tmp_path / "polder.yaml").write_text(
+        "language: '${UI_LANGUAGE:-en}'\nfusion: {port: 1}\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("UI_LANGUAGE", "nl")
+    assert load_value("language") == "nl"
+
+
+@pytest.mark.parametrize("content", ["language: {code: nl}\n", "language: [nl]\n"])
+def test_load_value_rejects_a_section(tmp_path: Path, content: str) -> None:
+    (tmp_path / "polder.yaml").write_text(content, encoding="utf-8")
+    with pytest.raises(PlatformConfigError, match="single value"):
+        load_value("language")

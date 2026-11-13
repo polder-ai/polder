@@ -5,6 +5,7 @@
 
 import { Module } from '@nestjs/common';
 
+import { gatewayLanguageProvider } from '../common/gateway-language.provider';
 import { GatewayModule } from '../gateway/gateway.module';
 import { FusionModule } from '../fusion/fusion.module';
 import { RerankModule } from '../rerank/rerank.module';
@@ -16,6 +17,6 @@ import { ChatStreamService } from './chat-stream.service';
 @Module({
   imports: [GatewayModule, FusionModule, RerankModule, ThreadsModule],
   controllers: [ChatStreamController],
-  providers: [ChatStreamService],
+  providers: [ChatStreamService, gatewayLanguageProvider],
 })
 export class ChatModule {}

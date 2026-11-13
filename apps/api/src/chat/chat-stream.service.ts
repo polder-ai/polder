@@ -8,9 +8,9 @@
  *      (`ctx.sources`) — forwarding each `agent.<source>.fetching` and
  *      `agent.<source>.done|skipped` transition as it happens
  *   4. emit `fusion.start` with the total snippet count
- *   5. if 0 snippets: emit the `no_results` fallback answer and a `done`
- *      carrying `answerCode: 'no_results'`, persist the assistant message and
- *      complete
+ *   5. if 0 snippets: emit the `no_results` fallback answer (in the
+ *      configured `language`) and a `done` carrying
+ *      `answerCode: 'no_results'`, persist the assistant message and complete
  *   6. otherwise: open the streaming POST to the fusion service's /synthesize/stream,
  *      emit `fusion.streaming` once, forward each token, accumulate them, then
  *      transform the terminal `done` chunk into a DoneEvent enriched with
@@ -30,7 +30,7 @@
  * `interrupted`, so a reload shows it as a partial answer.
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import type {
   AgentSource,
@@ -41,7 +41,13 @@ import type {
   StreamEvent,
 } from '@polder-ai/shared-types';
 
-import { NO_RESULTS_ANSWER, NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
+import { NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
+import {
+  answerText,
+  DEFAULT_LANGUAGE,
+  GATEWAY_LANGUAGE,
+  type Language,
+} from '../common/answer-texts';
 import { GatewayService } from '../gateway/gateway.service';
 import { FusionService } from '../fusion/fusion.service';
 import { RerankService } from '../rerank/rerank.service';
@@ -70,6 +76,8 @@ export class ChatStreamService {
     private readonly rerank: RerankService,
     private readonly threads: ThreadsService,
     private readonly threadRelevance: ThreadRelevanceService,
+    /** Language of the fixed answers; the default serves specs that build the service by hand. */
+    @Inject(GATEWAY_LANGUAGE) private readonly language: Language = DEFAULT_LANGUAGE,
   ) {}
 
   stream(req: AskRequest, requestId: string, ctx: ChatStreamContext = {}): Observable<StreamEvent> {
@@ -234,8 +242,9 @@ export class ChatStreamService {
               code: 'no_sources_reached',
               message: 'No sources reached: every agent failed or returned nothing.',
             });
-            subscriber.next({ type: 'token', text: NO_RESULTS_ANSWER });
-            void persistAssistantOnce(NO_RESULTS_ANSWER, [], []).then((messageId) => {
+            const noResults = answerText(NO_RESULTS_ANSWER_CODE, this.language);
+            subscriber.next({ type: 'token', text: noResults });
+            void persistAssistantOnce(noResults, [], []).then((messageId) => {
               const done: DoneEvent = {
                 type: 'done',
                 citations: [],
@@ -411,5 +420,3 @@ export class ChatStreamService {
     return meta;
   }
 }
-
-export const CHAT_STREAM_NO_RESULTS_ANSWER = NO_RESULTS_ANSWER;

@@ -56,6 +56,30 @@ describe('AskService', () => {
     expect(fusion.synthesize).not.toHaveBeenCalled();
   });
 
+  it('writes the no_results answer in the configured language, answerCode unchanged', async () => {
+    const gateway = {
+      fanOut: jest.fn().mockResolvedValue({ snippets: [], latencies: {}, errors: {} }),
+    } as unknown as GatewayService;
+    const fusion = { synthesize: jest.fn() } as unknown as FusionService;
+    const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+    const threads = {
+      ...noopThreads,
+      create: jest.fn().mockResolvedValue({ id: 't-1' }),
+      persistMessage,
+    } as unknown as ThreadsService;
+    const svc = new AskService(gateway, fusion, passthroughRerank, threads, 'nl');
+
+    const res = await svc.ask({ question: 'q' }, 'req-nl', { userId: 'u-1' });
+    expect(res.answer).toBe('Geen informatie gevonden in de bronnen.');
+    expect(res.answerCode).toBe('no_results');
+    // The thread stores the same text, so later turns read it back in the same language.
+    expect(persistMessage).toHaveBeenLastCalledWith({
+      threadId: 't-1',
+      role: 'assistant',
+      content: 'Geen informatie gevonden in de bronnen.',
+    });
+  });
+
   it('happy path: calls fusion and assembles full meta with agent latencies', async () => {
     const snippets = [snippet('conf-1'), snippet('jira-1')];
     const gateway = {

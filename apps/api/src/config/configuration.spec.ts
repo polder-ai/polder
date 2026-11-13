@@ -184,6 +184,28 @@ describe('validate()', () => {
     });
   });
 
+  describe('language (top level, shared with fusion)', () => {
+    it('defaults to en', () => {
+      expect(validate(MINIMAL, 'dev', ROOT).language).toBe('en');
+      expect(validate({ ...MINIMAL, language: null }, 'dev', ROOT).language).toBe('en');
+    });
+
+    it('reads nl', () => {
+      expect(validate({ ...MINIMAL, language: 'nl' }, 'dev', ROOT).language).toBe('nl');
+    });
+
+    it.each([['de'], ['NL'], [''], [1]])('rejects %p', (value) => {
+      expect(() => validate({ ...MINIMAL, language: value }, 'dev', ROOT)).toThrow(
+        `language must be one of en, nl, got ${JSON.stringify(value)}`,
+      );
+    });
+
+    it('is independent of fusion.language, which belongs to the fusion service', () => {
+      const cfg = validate({ ...MINIMAL, fusion: { language: 'en' }, language: 'nl' }, 'dev', ROOT);
+      expect(cfg.language).toBe('nl');
+    });
+  });
+
   describe('platform service sections', () => {
     it('derives the endpoints from the services’ host and port', () => {
       const cfg = validate(
@@ -805,7 +827,11 @@ describe('environment overrides (POLDER_<SECTION>_<KEY>)', () => {
     const names = schemaLeaves().map(([path]) => envOverrideName(path));
     expect(new Set(names).size).toBe(names.length);
     expect(names).toEqual(
-      expect.arrayContaining(['POLDER_API_TLS_CERT_PATH', 'POLDER_ACCESS_ENABLED']),
+      expect.arrayContaining([
+        'POLDER_API_TLS_CERT_PATH',
+        'POLDER_ACCESS_ENABLED',
+        'POLDER_LANGUAGE',
+      ]),
     );
     expect(names.every((n) => /^POLDER_[A-Z0-9_]+$/.test(n))).toBe(true);
     expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(13);
@@ -877,6 +903,27 @@ describe('loadConfig()', () => {
     expect(cfg.rerank.endpoint).toBe('http://127.0.0.1:8004');
     expect(cfg.documentTools.endpoint).toBe('http://127.0.0.1:8007');
     expect(cfg.threads.databasePath).toBe(join(repoRoot, 'data', 'threads.db'));
+    expect(cfg.language).toBe('en');
+  });
+
+  it('reads the top-level language, resolving ${VAR}; POLDER_LANGUAGE wins', () => {
+    write(
+      'polder.yaml',
+      'language: ${POLDER_TEST_LANGUAGE:-nl}\nidentity: {allowAnonymousIdentity: true}\n',
+    );
+    expect(loadConfig({ env: {}, cwd: dir, warn: quiet }).language).toBe('nl');
+    expect(
+      loadConfig({ env: { POLDER_TEST_LANGUAGE: 'en' }, cwd: dir, warn: quiet }).language,
+    ).toBe('en');
+    expect(loadConfig({ env: { POLDER_LANGUAGE: 'en' }, cwd: dir, warn: quiet }).language).toBe(
+      'en',
+    );
+    // An empty variable counts as unset, as for every override.
+    expect(loadConfig({ env: { POLDER_LANGUAGE: '' }, cwd: dir, warn: quiet }).language).toBe('nl');
+    const path = write('polder.yaml', 'language: fr\nidentity: {allowAnonymousIdentity: true}\n');
+    expect(() => loadConfig({ env: {}, cwd: dir, warn: quiet })).toThrow(
+      `${path}: language must be one of en, nl, got "fr"`,
+    );
   });
 
   it('reads polder.yaml from the project root, resolving ${VAR} and applying overrides', () => {

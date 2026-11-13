@@ -25,6 +25,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   question produce different answers and occasionally none with a citation (#3). New settings
   `fusion.temperature` and `fusion.seed` (reproducible runs); `seed` is also an optional parameter
   of the SDK inference client.
+- One top-level `language` in `polder.yaml` (`en` or `nl`, default `en`) now sets the language of
+  the gateway's "nothing found" answer, which was always English, and of fusion unless
+  `fusion.language` is set; `answerCode` is unchanged
+  ([#9](https://github.com/polder-ai/polder/issues/9)).
 
 ### Fixed
 

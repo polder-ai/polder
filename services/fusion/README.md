@@ -95,7 +95,7 @@ with its default:
 |---|---|---|---|
 | `host` | `POLDER_FUSION_HOST` | `127.0.0.1` | Bind address; loopback only |
 | `port` | `POLDER_FUSION_PORT` | `8001` | HTTP port |
-| `language` | `POLDER_FUSION_LANGUAGE` | `en` | Catalog for the prompt and fixed answers |
+| `language` | `POLDER_FUSION_LANGUAGE` | top-level `language`, else `en` | Catalog for the prompt and fixed answers |
 | `inferenceUrl` | `POLDER_FUSION_INFERENCE_URL` | `http://127.0.0.1:8005` | Inference server; loopback host only |
 | `inferenceModel` | `POLDER_FUSION_INFERENCE_MODEL` | empty | `model` sent with each request; empty omits it |
 | `inferenceTimeoutS` | `POLDER_FUSION_INFERENCE_TIMEOUT_S` | `120` | Longest silence from the inference server (s) |
@@ -110,6 +110,12 @@ Section keys are camelCase like the other sections; snake_case spellings work to
 or an invalid value stops the service at startup, and so does a non-loopback `host` or
 `inferenceUrl`. List values in environment variables are JSON, for example
 `POLDER_FUSION_STARTUP_PROBE_DELAYS_S='[]'`.
+
+The language is a platform-wide setting: the top-level `language` key of `polder.yaml` (or
+`POLDER_LANGUAGE`), which the API gateway reads for its own fixed answers too. Set
+`fusion.language` (or `POLDER_FUSION_LANGUAGE`) only to give fusion a different language. The
+first of these that is set wins: `POLDER_FUSION_LANGUAGE`, `fusion.language`, `POLDER_LANGUAGE`,
+top-level `language`, then `en`.
 
 ### Inference mode
 

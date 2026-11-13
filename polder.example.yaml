@@ -1,13 +1,20 @@
 # Polder platform configuration: example.
 #
 # Copy to polder.yaml (gitignored) in the project root, or point POLDER_CONFIG at your own file.
-# Each platform service reads only its own top-level sections; the API gateway also reads the
-# address keys of web, fusion, rerank, and documentTools. Every key is optional and, unless its
-# comment says otherwise, the values below are the defaults. Environment variables win over this
-# file: POLDER_<SERVICE>_<SNAKE_CASE_KEY>, for example POLDER_FUSION_PORT or
-# POLDER_RERANK_MAX_LENGTH; the API gateway adds one _<KEY> per nesting level, for example
+# Each platform service reads only its own top-level sections, plus the platform-wide keys whose
+# comment names it; the API gateway also reads the address keys of web, fusion, rerank, and
+# documentTools. Every key is optional and, unless its comment says otherwise, the values below
+# are the defaults. Environment variables win over this file: POLDER_<SERVICE>_<SNAKE_CASE_KEY>,
+# for example POLDER_FUSION_PORT or POLDER_RERANK_MAX_LENGTH, or POLDER_<KEY> for a platform-wide
+# key; the API gateway adds one _<KEY> per nesting level, for example
 # POLDER_API_SERVICES_FUSION_TIMEOUT_MS. Secrets are never written here; reference them as
 # ${ENV_VAR} (or ${ENV_VAR:-default}).
+
+# --- Platform-wide settings ----------------------------------------------------------------
+# Language of the answers Polder writes itself: en or nl. Read by the API gateway (its fixed
+# answers, such as "nothing found") and by fusion (its prompt and fixed answers) unless
+# fusion.language is set. Document tools and the agents keep their own language settings.
+language: en
 
 # --- Fusion: grounded answers with validated citations ------------------------------------
 fusion:
@@ -16,7 +23,8 @@ fusion:
   # HTTP port of the fusion service.
   port: 8001
   # Language of the system prompt and fixed answers: a catalog in polder_fusion/locales (en, nl).
-  language: en
+  # Unset, fusion follows the top-level language above; set it only to give fusion its own.
+  # language: en
   # OpenAI-compatible inference server; must be on a loopback host, any port.
   inferenceUrl: http://127.0.0.1:8005
   # Model name sent with each request; empty omits it (the server's loaded model answers).

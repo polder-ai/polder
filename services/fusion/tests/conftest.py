@@ -19,6 +19,8 @@ from polder_fusion import queue as queue_mod
 def _isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Run every test against an empty platform config and no ``POLDER_FUSION_*`` variables.
 
+    ``POLDER_LANGUAGE`` (the platform-wide language, which fusion follows) is removed too.
+
     The startup probe retries are switched off: with them, every test of the unreachable path
     would sleep through the full backoff schedule. Tests of that setting delete the variable.
     """
@@ -28,6 +30,7 @@ def _isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in list(os.environ):
         if name.startswith("POLDER_FUSION_"):
             monkeypatch.delenv(name)
+    monkeypatch.delenv("POLDER_LANGUAGE", raising=False)
     monkeypatch.setenv("POLDER_FUSION_STARTUP_PROBE_DELAYS_S", "[]")
 
 

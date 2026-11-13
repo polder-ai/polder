@@ -126,8 +126,10 @@ export interface AskMeta {
 
 /**
  * Codes of the fixed answers the gateway writes itself instead of a model
- * answer. The web app shows its own text for a known code; `answer` holds the
- * English fallback.
+ * answer. The code is the stable signal: the web app shows its own text for a
+ * known code. `answer` (or the streamed tokens) holds the gateway's text in the
+ * platform-wide `language` of polder.yaml (`en` by default), which is also what
+ * the thread stores.
  *   - `no_results`: no agent returned a usable snippet.
  */
 export const ANSWER_CODES = ['no_results'] as const;

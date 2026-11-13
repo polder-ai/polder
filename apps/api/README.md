@@ -29,14 +29,18 @@ The gateway reads the shared platform file with the same rules as the Python SDK
 It owns the sections `api`, `agents`, `threads`, `identity`, `rateLimit`, `observability`,
 `persistence`, `media` and `access`; in them an unknown key or an invalid value stops the boot.
 From `web`, `fusion`, `rerank` and `documentTools` it reads only the address and shared limits
-(the owners validate the rest). Relative paths resolve against the project root.
+(the owners validate the rest). It also reads the top-level `language` (`en` or `nl`, default
+`en`), which it shares with fusion: the gateway writes its fixed answers in it, such as the
+`no_results` answer when no agent found anything. The `answerCode` on those answers does not
+change, and the web app shows its own text for it. Relative paths resolve against the project root.
 `polder.example.yaml` documents every key with its default.
 
 - `${VAR}` and `${VAR:-default}` references are resolved per section; an unset variable without
   a default is a startup error.
 - Environment variables win over the file: `POLDER_<SECTION>_<KEY>`, with one more `_<KEY>` per
   nesting level, for example `POLDER_API_PORT`, `POLDER_FUSION_PORT` (the variable the fusion
-  service reads too) or `POLDER_IDENTITY_KEYCLOAK_ISSUER`. Lists are JSON arrays.
+  service reads too) or `POLDER_IDENTITY_KEYCLOAK_ISSUER`. A top-level key has no section:
+  `POLDER_LANGUAGE`. Lists are JSON arrays.
 
 | Variable                        | Purpose                                                                            |
 | ------------------------------- | ---------------------------------------------------------------------------------- |

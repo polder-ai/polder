@@ -10,12 +10,16 @@
  *   the sign-in redirects), and the address and shared limits of `fusion`, `rerank` and
  *   `documentTools`. Those sections are validated by their owners, so keys the API does not
  *   read are left alone.
+ * - It reads one platform-wide top-level key: `language` (`en` or `nl`, default `en`), the
+ *   language of the answers the gateway writes itself. Fusion follows it too unless
+ *   `fusion.language` is set.
  * - `${VAR}` references are resolved per section, and only in the keys the API reads. In a
  *   number, boolean or list key the resolved text is parsed by the key's type.
  * - Environment variables win over the file: `POLDER_<SECTION>_<KEY>`, with camelCase keys in
  *   SCREAMING_SNAKE_CASE and one more `_<KEY>` per nesting level, for example `POLDER_API_PORT`,
  *   `POLDER_FUSION_PORT` (the same variable the fusion service reads) or
- *   `POLDER_IDENTITY_KEYCLOAK_ISSUER`. Lists are JSON arrays.
+ *   `POLDER_IDENTITY_KEYCLOAK_ISSUER`; a top-level key is `POLDER_<KEY>` (`POLDER_LANGUAGE`).
+ *   Lists are JSON arrays.
  * - Every key has a default, except that leaving the API without sign-in must be stated
  *   (`identity.allowAnonymousIdentity`).
  *
@@ -27,6 +31,8 @@ import { isAbsolute, resolve } from 'node:path';
 
 import { Logger } from '@nestjs/common';
 import type { AccessAdmission, AgentSource } from '@polder-ai/shared-types';
+
+import { DEFAULT_LANGUAGE, isLanguage, type Language, LANGUAGES } from '../common/answer-texts';
 
 import {
   type LookupOptions,
@@ -293,6 +299,11 @@ export interface PolderConfig {
   root: string;
   /** The platform file that was read (null: none was found), not a file key. */
   configPath: string | null;
+  /**
+   * Top-level `language`, shared with fusion: the language of the gateway's fixed answers
+   * (see common/answer-texts.ts).
+   */
+  language: Language;
   api: ApiConfig;
   web: { host: string; port: number };
   fusion: FusionConfig;
@@ -395,6 +406,9 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
   },
 };
 
+/** Platform-wide top-level keys the API reads (single values, not sections). */
+export const TOP_LEVEL_KEYS: Readonly<Branch> = { language: 'string' };
+
 /** Keys the API reads from sections other components own; the rest of those sections is theirs. */
 export const SHARED_READS: Readonly<Record<string, Branch>> = {
   web: { host: 'string', port: 'number' },
@@ -429,7 +443,11 @@ export function envOverrideName(path: readonly string[]): string {
 
 /** Every leaf of the schema with its kind, as [path, kind]. */
 export function schemaLeaves(
-  sections: Readonly<Record<string, Branch>> = { ...API_SECTIONS, ...SHARED_READS },
+  sections: Readonly<Record<string, Branch | Leaf>> = {
+    ...TOP_LEVEL_KEYS,
+    ...API_SECTIONS,
+    ...SHARED_READS,
+  },
 ): [string[], Leaf][] {
   const out: [string[], Leaf][] = [];
   const walk = (node: Branch, path: string[]): void => {
@@ -944,6 +962,15 @@ export function validate(
     if (name !== 'access') checkKnownKeys(cfg[name], schema, name);
   }
 
+  // ---- language (top level, shared with fusion) ----
+  const languageRaw = cfg['language'] ?? DEFAULT_LANGUAGE;
+  if (!isLanguage(languageRaw)) {
+    throw new Error(
+      `language must be one of ${LANGUAGES.join(', ')}, got ${JSON.stringify(languageRaw)}`,
+    );
+  }
+  const language: Language = languageRaw;
+
   // ---- api ----
   const api = new Section('api', cfg['api']);
   const host = api.str('host', '127.0.0.1');
@@ -1123,6 +1150,7 @@ export function validate(
     mode,
     root,
     configPath,
+    language,
     api: apiConfig,
     web,
     fusion,
@@ -1200,6 +1228,9 @@ export function loadConfig(options: LookupOptions = {}): PolderConfig {
   const file = readPlatformFile(path);
   try {
     const raw: Record<string, unknown> = {};
+    for (const name of Object.keys(TOP_LEVEL_KEYS)) {
+      if (file[name] !== undefined) raw[name] = resolveEnvRefs(file[name], env, name);
+    }
     for (const [name, schema] of Object.entries({ ...API_SECTIONS, ...SHARED_READS })) {
       if (file[name] === undefined) continue;
       // Shared sections: only the keys the API reads, so a reference elsewhere stays theirs.

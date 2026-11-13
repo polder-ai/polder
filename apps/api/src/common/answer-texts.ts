@@ -1,0 +1,38 @@
+/**
+ * The fixed answers the gateway writes itself instead of a model answer (see `AnswerCode` in
+ * shared-types), in the platform-wide `language` of `polder.yaml`.
+ *
+ * - `answerCode` stays the stable signal: the web app shows its own text for a known code. This
+ *   text is what API clients read, what the thread stores, and what later turns pass to fusion
+ *   as history, so it follows the configured language like fusion's own answers do.
+ * - `no_results` is the same sentence as fusion's `fusion.answers.abstain`
+ *   (services/fusion/src/polder_fusion/locales/<language>/fusion.yaml), so a thread reads the
+ *   same whichever component found nothing. A spec checks that they stay equal.
+ * - The languages are the ones fusion ships a catalog for.
+ *
+ * No runtime imports: configuration.ts imports this file, and the TypeORM CLI loads that.
+ */
+
+import type { AnswerCode } from '@polder-ai/shared-types';
+
+export const LANGUAGES = ['en', 'nl'] as const;
+export type Language = (typeof LANGUAGES)[number];
+export const DEFAULT_LANGUAGE: Language = 'en';
+
+/** DI token holding the configured `Language` (the top-level `language` key). */
+export const GATEWAY_LANGUAGE = Symbol('GATEWAY_LANGUAGE');
+
+const ANSWER_TEXTS: Readonly<Record<Language, Readonly<Record<AnswerCode, string>>>> = {
+  en: { no_results: 'No information found in the sources.' },
+  nl: { no_results: 'Geen informatie gevonden in de bronnen.' },
+};
+
+/** True when `value` is a language the gateway (and fusion) has texts for. */
+export function isLanguage(value: unknown): value is Language {
+  return typeof value === 'string' && (LANGUAGES as readonly string[]).includes(value);
+}
+
+/** The text of the fixed answer `code` in `language`. */
+export function answerText(code: AnswerCode, language: Language): string {
+  return ANSWER_TEXTS[language][code];
+}

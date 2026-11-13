@@ -6,23 +6,28 @@
  *   2. persist the user message immediately
  *   3. fan out the question across the granted agents (parallel)
  *   4. if no snippets came back, short-circuit with the `no_results`
- *      fallback answer (answerCode set, so the web app can translate it)
+ *      fallback answer in the configured `language` (answerCode set, so the
+ *      web app can show its own text)
  *   5. otherwise call the fusion service to synthesize a cited answer,
  *      passing threadSummary built from prior turns when applicable
  *   6. persist the assistant message and bump thread counters
  *   7. assemble AskResponse with full meta (latencies, request id, errors)
  */
 
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { AnswerCode, AskRequest, AskResponse, Snippet } from '@polder-ai/shared-types';
 
+import {
+  answerText,
+  DEFAULT_LANGUAGE,
+  GATEWAY_LANGUAGE,
+  type Language,
+} from '../common/answer-texts';
 import { GatewayService } from '../gateway/gateway.service';
 import { FusionService } from '../fusion/fusion.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadsService } from '../threads/threads.service';
 
-/** English fallback of the `no_results` answer; the web app shows its own text for the code. */
-export const NO_RESULTS_ANSWER = 'No information found in the sources.';
 export const NO_RESULTS_ANSWER_CODE: AnswerCode = 'no_results';
 
 export interface AskInvocationContext {
@@ -37,6 +42,8 @@ export class AskService {
     private readonly fusion: FusionService,
     private readonly rerank: RerankService,
     private readonly threads: ThreadsService,
+    /** Language of the fixed answers; the default serves specs that build the service by hand. */
+    @Inject(GATEWAY_LANGUAGE) private readonly language: Language = DEFAULT_LANGUAGE,
   ) {}
 
   async ask(
@@ -74,16 +81,17 @@ export class AskService {
     });
 
     if (fan.snippets.length === 0) {
+      const noResults = answerText(NO_RESULTS_ANSWER_CODE, this.language);
       if (threadId) {
         await this.threads.persistMessage({
           threadId,
           role: 'assistant',
-          content: NO_RESULTS_ANSWER,
+          content: noResults,
         });
       }
       return {
         ...this.assemble(
-          NO_RESULTS_ANSWER,
+          noResults,
           [],
           [],
           fan.latencies,

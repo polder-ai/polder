@@ -128,7 +128,8 @@ rules are implemented in `polder_sdk.profile` and documented in
 
 - Each agent has its own configuration file (`agents/<id>/config.yaml`, created from
   `config.example.yaml`). Platform services (API gateway, fusion, rerank, document tools) share
-  `polder.yaml` in the project root, one top-level section each; `POLDER_CONFIG` points elsewhere,
+  `polder.yaml` in the project root, one top-level section each, plus platform-wide keys such as
+  `language` (the language of the answers Polder writes itself); `POLDER_CONFIG` points elsewhere,
   and `polder.example.yaml` documents every key.
 - Configuration is validated at startup; unknown keys stop the process.
 - Secrets and host-specific values are `${ENV_VAR}` references. An unset variable without a

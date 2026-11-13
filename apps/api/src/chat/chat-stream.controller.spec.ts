@@ -221,6 +221,49 @@ describe('ChatStreamService.stream', () => {
     expect(tokenIdx).toBeLessThan(doneIdx);
   });
 
+  it('streams the no_results answer in the configured language, answerCode unchanged', async () => {
+    const gateway = {
+      fanOutObservable: jest.fn().mockReturnValue(of()),
+    } as unknown as GatewayService;
+    const fusion = { synthesizeStream: jest.fn() } as unknown as FusionService;
+    const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+    const threads = {
+      ...noopThreads,
+      create: jest.fn().mockResolvedValue({ id: 't-1' }),
+      persistMessage,
+    } as unknown as ThreadsService;
+    const svc = new ChatStreamService(
+      gateway,
+      fusion,
+      passthroughRerank,
+      threads,
+      passthroughRelevance,
+      'nl',
+    );
+
+    const events: StreamEvent[] = [];
+    await new Promise<void>((resolve, reject) => {
+      svc.stream({ question: 'q' }, 'req-nl', { userId: 'u-1' }).subscribe({
+        next: (e) => events.push(e),
+        complete: resolve,
+        error: reject,
+      });
+    });
+
+    const tokens = events.filter(
+      (e): e is Extract<StreamEvent, { type: 'token' }> => e.type === 'token',
+    );
+    expect(tokens.map((t) => t.text).join('')).toBe('Geen informatie gevonden in de bronnen.');
+    const last = events[events.length - 1];
+    if (last.type !== 'done') throw new Error('expected done event');
+    expect(last.answerCode).toBe('no_results');
+    expect(persistMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        role: 'assistant',
+        content: 'Geen informatie gevonden in de bronnen.',
+      }),
+    );
+  });
   it('emits a fusion-sourced error event when the fusion stream fails', async () => {
     const gateway = {
       fanOutObservable: jest.fn().mockReturnValue(

@@ -152,6 +152,50 @@ def test_any_inference_port_is_accepted() -> None:
     assert FusionSettings(inference_url="http://127.0.0.1:11434").inference_url.endswith(":11434")
 
 
+def test_language_follows_the_platform_wide_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without ``fusion.language`` the top-level ``language`` applies (the gateway reads it too)."""
+    _write_config(tmp_path / "polder.yaml", "language: nl\nfusion:\n  port: 9101\n", monkeypatch)
+    assert FusionSettings().language == "nl"
+
+
+@pytest.mark.parametrize(
+    ("config", "env", "expected"),
+    [
+        # fusion.language > language > default
+        ("language: nl\nfusion:\n  language: en\n", {}, "en"),
+        ("language: en\nfusion:\n  language: nl\n", {}, "nl"),
+        ("fusion:\n  port: 9101\n", {}, "en"),
+        # Each level's variable wins over its own file key, never over a more specific level.
+        ("language: en\n", {"POLDER_LANGUAGE": "nl"}, "nl"),
+        ("fusion:\n  language: en\n", {"POLDER_LANGUAGE": "nl"}, "en"),
+        ("language: en\n", {"POLDER_FUSION_LANGUAGE": "nl", "POLDER_LANGUAGE": "en"}, "nl"),
+        # An empty variable counts as unset, like in the gateway.
+        ("language: nl\n", {"POLDER_LANGUAGE": ""}, "nl"),
+    ],
+)
+def test_language_precedence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config: str,
+    env: dict[str, str],
+    expected: str,
+) -> None:
+    _write_config(tmp_path / "polder.yaml", config, monkeypatch)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert FusionSettings().language == expected
+
+
+def test_unknown_platform_wide_language_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(tmp_path / "polder.yaml", "language: xx\n", monkeypatch)
+    with pytest.raises(ValidationError, match="catalog"):
+        FusionSettings()
+
+
 def test_unknown_language_fails() -> None:
     with pytest.raises(ValidationError, match="catalog"):
         FusionSettings(language="xx")
@@ -170,10 +214,20 @@ def test_probe_delays_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_example_section_lists_every_setting_with_its_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``polder.example.yaml`` documents every setting and stays in sync."""
+    """``polder.example.yaml`` documents every setting and stays in sync.
+
+    ``language`` is commented out there: set, it would hide the platform-wide ``language`` from
+    fusion in every config copied from the example.
+    """
     example = Path(__file__).resolve().parents[3] / "polder.example.yaml"
-    section = yaml.safe_load(example.read_text(encoding="utf-8"))["fusion"]
-    assert {to_snake(key) for key in section} == set(FusionSettings.model_fields)
+    text = example.read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+    section = data["fusion"]
+    assert {to_snake(key) for key in section} | {"language"} == set(FusionSettings.model_fields)
+    assert "language" not in section
+    assert data["language"] == "en"
+    fusion_block = text.split("\nfusion:\n", 1)[1].split("\n\n", 1)[0]
+    assert "\n  # language: en\n" in fusion_block
 
     monkeypatch.delenv("POLDER_FUSION_STARTUP_PROBE_DELAYS_S")
     defaults = FusionSettings().model_dump()
