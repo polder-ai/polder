@@ -267,6 +267,26 @@ def test_two_backends_are_compared_file_by_file(ev, tmp_path, settings):
     assert good.closed
 
 
+def test_the_model_column_names_the_model_the_server_serves(ev, tmp_path, settings):
+    """llama-server ignores classifier.model; OpenAIBackend.model_name is what it serves."""
+    files = ev.load_labels(_three_files(tmp_path))
+    answers = {"marker-": _answer("HR")}
+    served = StubBackend(answers)
+    served.model_name = "Qwen3.5-4B-Q4_K_M.gguf"
+    report = ev.evaluate(
+        settings,
+        files,
+        [ev.parse_backend_spec("ollama,model=qwen3:14b"), ev.parse_backend_spec("openai")],
+        warmup=0,
+        backend_factory=_factory({"ollama": StubBackend(answers), "openai": served}),
+    )
+
+    ollama, openai = report["backends"]
+    assert (ollama["model"], openai["model"]) == ("qwen3:14b", "Qwen3.5-4B-Q4_K_M.gguf")
+    markdown = ev.render_markdown(report, files)
+    assert "| openai | openai | Qwen3.5-4B-Q4_K_M.gguf |" in markdown
+
+
 def test_the_keyword_pre_pass_is_off_unless_asked(ev, tmp_path, settings):
     path = _labels(
         tmp_path,

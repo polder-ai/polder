@@ -63,8 +63,9 @@ uv run python agents/filesystem/eval/classifier_eval.py `
 ```
 
 Without `--backend`, the eval compares `ollama` and `openai` with the values from the
-configuration. llama-server ignores `model`, so on the OpenAI side it only names the run in the
-report. The configuration is found the way the agent finds it: `--config`, then
+configuration. llama-server ignores `model` and serves the model it was started with, so on the
+OpenAI side the report's Model column shows the model the server names on `GET /v1/models`, and
+`model` only when that route fails. The configuration is found the way the agent finds it: `--config`, then
 `POLDER_FILESYSTEM_CONFIG`, then `agents/filesystem/config.yaml`, then the example. A system
 profile (`POLDER_PROFILE`) applies too.
 

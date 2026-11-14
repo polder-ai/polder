@@ -568,6 +568,8 @@ def evaluate(
         except Exception as exc:  # a missing optional client, a refused URL, a bad type
             entry["status"] = f"could not start: {type(exc).__name__}: {exc}"
             continue
+        # The model the server says it serves (llama-server ignores classifier.model).
+        entry["model"] = getattr(inner, "model_name", None) or entry["model"]
         probe = getattr(inner, "is_available", None)
         if callable(probe) and not probe():
             entry["status"] = f"not reachable at {entry['endpoint']} (or the model is missing)"

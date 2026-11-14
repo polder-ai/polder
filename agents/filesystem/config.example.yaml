@@ -240,8 +240,9 @@ classifier:
   ollama_host: "http://127.0.0.1:11434"
   model: "qwen3:14b"                      # pull it once: ollama pull qwen3:14b
   # backend openai only. The server's model is set when it starts (llama-server
-  # ignores `model`, which still names the answers in the cache), and so is its
-  # context window (num_ctx does not apply). Excerpts are document content: a
+  # ignores `model`; logs and the cache use the model the server names on
+  # /v1/models, and `model` only when it names none), and so is its context
+  # window (num_ctx does not apply). Excerpts are document content: a
   # non-loopback URL is refused unless openai_allow_remote is true.
   openai_base_url: "http://127.0.0.1:8005"
   openai_timeout_s: 120

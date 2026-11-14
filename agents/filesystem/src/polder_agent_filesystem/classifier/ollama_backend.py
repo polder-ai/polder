@@ -52,18 +52,26 @@ class OllamaBackend:
 
     @staticmethod
     def _build_format(
-        config: ClassifierConfig, known_keys: list[str] | None
+        config: ClassifierConfig,
+        known_keys: list[str] | None,
+        *,
+        log: logging.Logger | None = None,
     ) -> Literal["json"] | dict[str, Any]:
-        """Return the Ollama ``format`` argument: "json" or a JSON schema."""
+        """Return the Ollama ``format`` argument: "json" or a JSON schema.
+
+        ``log`` is the logger of the backend that asks (default: this module's), so the
+        structured-output line names the backend actually in use.
+        """
+        log = log if log is not None else logger
         if not getattr(config, "structured_output", False):
             return "json"
         if not known_keys:
-            logger.warning(
+            log.warning(
                 "classifier.structured_output is on but the taxonomy is empty; "
                 "falling back to free-form JSON."
             )
             return "json"
-        logger.info("Structured output: `domain` pinned to %d taxonomy keys.", len(known_keys))
+        log.info("Structured output: `domain` pinned to %d taxonomy keys.", len(known_keys))
         return {
             "type": "object",
             "properties": {
