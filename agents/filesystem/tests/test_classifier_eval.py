@@ -1,0 +1,460 @@
+"""Tests for ``eval/classifier_eval.py`` with stub backends: no model, no server, no network.
+
+The documents are synthetic and written by the tests; the shipped labeled set is checked
+against the sample corpus and the example taxonomy.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+from polder_agent_filesystem.config import EXAMPLE_CONFIG_NAME, load_config
+
+_AGENT = Path(__file__).resolve().parents[1]
+_SCRIPT = _AGENT / "eval" / "classifier_eval.py"
+_EXAMPLE_CONFIG = _AGENT / EXAMPLE_CONFIG_NAME
+_CORPUS = _AGENT.parents[1] / "examples" / "corpus"
+
+SECRET = "the vault code is 7319"
+
+
+@pytest.fixture(scope="module")
+def ev() -> ModuleType:
+    """Load the script as a module (it is a script, not part of the package)."""
+    spec = importlib.util.spec_from_file_location("classifier_eval", _SCRIPT)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their module through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def settings(monkeypatch, tmp_path):
+    monkeypatch.delenv("POLDER_FILESYSTEM_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    return load_config(_EXAMPLE_CONFIG)
+
+
+def _labels(tmp_path: Path, files: dict[str, str], entries: list[dict[str, Any]]) -> Path:
+    corpus = tmp_path / "docs"
+    corpus.mkdir(exist_ok=True)
+    for name, text in files.items():
+        (corpus / name).write_text(text, encoding="utf-8")
+    path = tmp_path / "labels.yaml"
+    path.write_text(json.dumps({"root": "docs", "files": entries}), encoding="utf-8")
+    return path
+
+
+class StubBackend:
+    """Answers from a {marker in user message: answer} script; an exception is raised."""
+
+    def __init__(self, script: dict[str, Any], *, available: bool = True):
+        self.script = script
+        self.available = available
+        self.calls: list[str] = []
+        self.closed = False
+
+    def is_available(self) -> bool:
+        return self.available
+
+    def close(self) -> None:
+        self.closed = True
+
+    def classify(self, system_prompt: str, user_message: str) -> Any:
+        for marker, answer in self.script.items():
+            if marker in user_message:
+                self.calls.append(marker)
+                if isinstance(answer, BaseException):
+                    raise answer
+                return answer
+        raise AssertionError("no scripted answer")
+
+
+def _factory(stubs: dict[str, Any]):
+    def build(settings, catalog):
+        stub = stubs[settings.classifier.backend]
+        if isinstance(stub, BaseException):
+            raise stub
+        return stub
+
+    return build
+
+
+# --- The shipped labeled set ----------------------------------------------------------
+
+
+def test_the_example_set_labels_every_corpus_document_with_example_domains(ev, settings):
+    files = ev.load_labels(ev.DEFAULT_LABELS)
+
+    assert sorted(f.path for f in files) == sorted(p.name for p in _CORPUS.iterdir())
+    assert all(f.abspath.is_file() for f in files)
+    ev.check_labels_against_taxonomy(files, settings.domains.keys())
+
+
+# --- Labeled set parsing -----------------------------------------------------------------
+
+
+def test_root_resolves_against_the_labels_file_and_acceptable_drops_the_expected(ev, tmp_path):
+    path = _labels(
+        tmp_path,
+        {"a.md": "x"},
+        [{"path": "a.md", "expected": "hr", "acceptable": ["HR", "facilities"]}],
+    )
+    [f] = ev.load_labels(path)
+    assert f.abspath == (tmp_path / "docs" / "a.md").resolve()
+    assert f.expected == "HR"
+    assert f.acceptable == ["FACILITIES"]
+
+
+def test_root_can_be_overridden(ev, tmp_path):
+    path = _labels(tmp_path, {"a.md": "x"}, [{"path": "a.md", "expected": "HR"}])
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (other / "a.md").write_text("y", encoding="utf-8")
+    [f] = ev.load_labels(path, root=other)
+    assert f.abspath == (other / "a.md").resolve()
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        ([{"path": "missing.md", "expected": "HR"}], "not found"),
+        ([{"path": "a.md", "expected": "HR"}, {"path": "a.md", "expected": "HR"}], "twice"),
+        ([{"path": "a.md", "expected": ["HR", "LEGAL"]}], "exactly one"),
+        ([{"path": "a.md"}], "exactly one"),
+        ([{"expected": "HR"}], "no 'path'"),
+        ([], "non-empty 'files:'"),
+    ],
+)
+def test_an_unusable_set_is_refused(ev, tmp_path, entries, message):
+    path = _labels(tmp_path, {"a.md": "x"}, entries)
+    with pytest.raises(ev.SetupError, match=message):
+        ev.load_labels(path)
+
+
+def test_labels_outside_the_taxonomy_are_refused(ev, tmp_path, settings):
+    path = _labels(tmp_path, {"a.md": "x"}, [{"path": "a.md", "expected": "SECURITY"}])
+    files = ev.load_labels(path)
+    with pytest.raises(ev.SetupError, match="SECURITY"):
+        ev.check_labels_against_taxonomy(files, settings.domains.keys())
+
+
+# --- Backend specs -----------------------------------------------------------------------
+
+
+def test_a_backend_spec_takes_a_label_and_typed_overrides(ev):
+    spec = ev.parse_backend_spec(
+        "openai, label=small, model=qwen3:4b, openai_base_url=http://127.0.0.1:8005,"
+        "structured_output=true, max_tokens=200, temperature=0"
+    )
+    assert spec.backend == "openai"
+    assert spec.label == "small"
+    assert spec.overrides == {
+        "model": "qwen3:4b",
+        "openai_base_url": "http://127.0.0.1:8005",
+        "structured_output": True,
+        "max_tokens": 200,
+        "temperature": 0.0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("model=x", "backend type"),
+        ("openai,nonsense=1", "unknown classifier setting"),
+        ("openai,backend=ollama", "first item"),
+        ("openai,structured_output=maybe", "true or false"),
+        ("openai,max_tokens=many", "number"),
+        ("openai,model", "key=value"),
+    ],
+)
+def test_a_bad_backend_spec_is_refused(ev, text, message):
+    with pytest.raises(ev.SetupError, match=message):
+        ev.parse_backend_spec(text)
+
+
+def test_backend_settings_leave_the_loaded_settings_alone(ev, settings):
+    spec = ev.parse_backend_spec("openai,model=m")
+    s = ev.backend_settings(settings, spec, keyword_pre_pass=False)
+    assert (s.classifier.backend, s.classifier.model, s.classifier.keyword_pre_pass) == (
+        "openai",
+        "m",
+        False,
+    )
+    assert s.potential_domains.enabled is False
+    assert settings.classifier.backend == "ollama"
+    assert settings.classifier.keyword_pre_pass is True
+    assert settings.potential_domains.enabled is True
+
+
+# --- A run -------------------------------------------------------------------------------
+
+
+def _three_files(tmp_path):
+    return _labels(
+        tmp_path,
+        {
+            "claims.md": f"marker-claims {SECRET}",
+            "leave.txt": "marker-leave",
+            "rooms.md": "marker-rooms",
+        },
+        [
+            {"path": "claims.md", "expected": "FINANCE"},
+            {"path": "leave.txt", "expected": "HR"},
+            {"path": "rooms.md", "expected": "FACILITIES", "acceptable": ["HR"]},
+        ],
+    )
+
+
+def _answer(domain: str, confidence: float = 0.9) -> dict[str, Any]:
+    return {"domain": domain, "confidence": confidence, "rationale": f"because {SECRET}"}
+
+
+def test_two_backends_are_compared_file_by_file(ev, tmp_path, settings):
+    files = ev.load_labels(_three_files(tmp_path))
+    good = StubBackend(
+        {
+            "marker-claims": _answer("FINANCE"),
+            "marker-leave": _answer("HR"),
+            "marker-rooms": _answer("FACILITIES"),
+        }
+    )
+    weak = StubBackend(
+        {
+            "marker-claims": _answer("FINANCE", 0.3),  # below the gate: GENERAL
+            "marker-leave": ConnectionError("refused"),
+            "marker-rooms": _answer("HR"),
+        }
+    )
+    report = ev.evaluate(
+        settings,
+        files,
+        [ev.parse_backend_spec("ollama"), ev.parse_backend_spec("openai")],
+        backend_factory=_factory({"ollama": good, "openai": weak}),
+    )
+
+    a, b = report["backends"]
+    assert (a["status"], b["status"]) == ("ok", "ok")
+    assert a["summary"]["accuracy"] == 1.0
+    assert a["summary"]["failures"] == 0
+    assert a["summary"]["latency_ms_p50"] is not None
+    assert [r.domain for r in b["results"]] == ["GENERAL", None, "HR"]
+    assert b["summary"]["failures"] == 1
+    assert b["summary"]["accuracy"] == 0.0
+    assert b["summary"]["accuracy_acceptable"] == pytest.approx(1 / 3)
+    assert b["summary"]["changed_after_model"] == 1
+    assert b["summary"]["confusion"] == {
+        "FINANCE": {"GENERAL": 1},
+        "HR": {ev.FAILED: 1},
+        "FACILITIES": {"HR": 1},
+    }
+    assert b["results"][1].error_type == "ConnectionError"
+    assert report["agreement"] == [
+        {"a": "ollama", "b": "openai", "compared": 2, "agree": 0, "rate": 0.0}
+    ]
+    # One warm-up call on the first file, then every file once, with the pre-pass off.
+    assert good.calls == ["marker-claims", "marker-claims", "marker-leave", "marker-rooms"]
+    assert good.closed
+
+
+def test_the_keyword_pre_pass_is_off_unless_asked(ev, tmp_path, settings):
+    path = _labels(
+        tmp_path,
+        {"invoice.md": "marker-inv invoice general ledger balance sheet"},
+        [{"path": "invoice.md", "expected": "FINANCE"}],
+    )
+    files = ev.load_labels(path)
+    stub = StubBackend({"marker-inv": _answer("LEGAL")})
+    spec = [ev.parse_backend_spec("ollama")]
+
+    off = ev.evaluate(settings, files, spec, warmup=0, backend_factory=_factory({"ollama": stub}))
+    on = ev.evaluate(
+        settings,
+        files,
+        spec,
+        warmup=0,
+        keyword_pre_pass=True,
+        backend_factory=_factory({"ollama": stub}),
+    )
+
+    assert off["backends"][0]["results"][0].domain == "LEGAL"
+    assert on["backends"][0]["results"][0].domain == "FINANCE"
+    assert on["backends"][0]["results"][0].method == "keyword"
+    assert stub.calls == ["marker-inv"]
+
+
+def test_an_unusable_answer_counts_as_a_failure(ev, tmp_path, settings):
+    files = ev.load_labels(_three_files(tmp_path))
+    stub = StubBackend(
+        {
+            "marker-claims": ["not", "an", "object"],
+            "marker-leave": _answer("HR"),
+            "marker-rooms": _answer("FACILITIES"),
+        }
+    )
+    report = ev.evaluate(
+        settings,
+        files,
+        [ev.parse_backend_spec("ollama")],
+        warmup=0,
+        backend_factory=_factory({"ollama": stub}),
+    )
+    first = report["backends"][0]["results"][0]
+    assert first.error_type == "UnusableAnswer"
+    assert first.domain is None
+
+
+def test_a_backend_that_cannot_start_or_is_unreachable_is_reported_not_run(ev, tmp_path, settings):
+    files = ev.load_labels(_three_files(tmp_path))
+    down = StubBackend({}, available=False)
+    report = ev.evaluate(
+        settings,
+        files,
+        [ev.parse_backend_spec("ollama"), ev.parse_backend_spec("openai")],
+        backend_factory=_factory(
+            {"ollama": ModuleNotFoundError("No module named 'ollama'"), "openai": down}
+        ),
+    )
+    ollama, openai = report["backends"]
+    assert ollama["status"].startswith("could not start: ModuleNotFoundError")
+    assert openai["status"].startswith("not reachable at http://127.0.0.1:8005")
+    assert down.calls == []
+    assert report["agreement"] == []
+
+
+def test_a_file_that_does_not_parse_is_a_failure_for_every_backend(ev, tmp_path, settings):
+    path = _labels(
+        tmp_path,
+        {"a.md": "marker-a", "b.bin": "marker-b"},
+        [{"path": "a.md", "expected": "HR"}, {"path": "b.bin", "expected": "HR"}],
+    )
+    files = ev.load_labels(path)
+    stub = StubBackend({"marker-a": _answer("HR")})
+    report = ev.evaluate(
+        settings,
+        files,
+        [ev.parse_backend_spec("ollama")],
+        backend_factory=_factory({"ollama": stub}),
+    )
+    results = report["backends"][0]["results"]
+    assert results[1].method == "parse_error"
+    assert results[1].error_type == "ParseError"
+    assert report["backends"][0]["summary"]["failures"] == 1
+
+
+# --- Report ----------------------------------------------------------------------------------
+
+
+def _run_and_write(ev, tmp_path, settings, *, show_model_text: bool):
+    files = ev.load_labels(_three_files(tmp_path))
+    stub = StubBackend(
+        {
+            "marker-claims": _answer("FINANCE"),
+            "marker-leave": ValueError(f"LLM returned invalid JSON: {SECRET}"),
+            "marker-rooms": _answer("HR"),
+        }
+    )
+    other = StubBackend(
+        {
+            "marker-claims": _answer("FINANCE"),
+            "marker-leave": _answer("HR"),
+            "marker-rooms": _answer("FACILITIES"),
+        }
+    )
+    report = ev.evaluate(
+        settings,
+        files,
+        [ev.parse_backend_spec("ollama"), ev.parse_backend_spec("openai,label=llama")],
+        labels="labels.yaml",
+        show_model_text=show_model_text,
+        backend_factory=_factory({"ollama": stub, "openai": other}),
+    )
+    output = tmp_path / "out" / "run.json"
+    markdown = ev.write_report(report, files, output)
+    return markdown, output
+
+
+def test_the_report_is_written_as_json_and_markdown_without_model_text(ev, tmp_path, settings):
+    markdown, output = _run_and_write(ev, tmp_path, settings, show_model_text=False)
+
+    data = json.loads(output.read_text(encoding="utf-8"))
+    assert [b["label"] for b in data["backends"]] == ["ollama", "llama"]
+    assert data["backends"][0]["results"][0]["domain"] == "FINANCE"
+    assert data["agreement"][0]["rate"] == 0.5
+    assert output.with_suffix(".md").read_text(encoding="utf-8") == markdown
+    assert "| `rooms.md` | FACILITIES | HR 0.90 acceptable | FACILITIES 0.90 ok |" in markdown
+    assert "FAILED (ValueError)" in markdown
+    assert "## Confusion: llama" in markdown
+    assert "| ollama / llama | 2 | 1 | 50.0% |" in markdown
+    for text in (output.read_text(encoding="utf-8"), markdown):
+        assert SECRET not in text
+
+
+def test_model_text_is_included_on_request(ev, tmp_path, settings):
+    markdown, output = _run_and_write(ev, tmp_path, settings, show_model_text=True)
+    data = json.loads(output.read_text(encoding="utf-8"))
+    assert SECRET in data["backends"][1]["results"][0]["rationale"]
+    assert SECRET in markdown  # the invalid-JSON message in the failures list
+
+
+def test_percentile_is_nearest_rank(ev):
+    assert ev.percentile([], 50) is None
+    assert ev.percentile([30.0, 10.0, 20.0], 50) == 20.0
+    assert ev.percentile([float(v) for v in range(1, 21)], 95) == 19.0
+
+
+# --- Command line ----------------------------------------------------------------------------
+
+
+def test_main_runs_the_example_set_and_exits_0(ev, tmp_path, settings, monkeypatch, capsys):
+    stubs = {
+        "ollama": StubBackend({"": _answer("HR")}),
+        "openai": StubBackend({"": _answer("HR")}),
+    }
+    monkeypatch.setattr(ev, "create_backend", _factory(stubs))
+    output = tmp_path / "r.json"
+
+    code = ev.main(["--config", str(_EXAMPLE_CONFIG), "--output", str(output), "--warmup", "0"])
+
+    assert code == 0
+    assert "## Per file" in capsys.readouterr().out
+    data = json.loads(output.read_text(encoding="utf-8"))
+    assert data["agreement"][0] == {
+        "a": "ollama",
+        "b": "openai",
+        "compared": 8,
+        "agree": 8,
+        "rate": 1.0,
+    }
+
+
+def test_main_exits_1_when_a_backend_is_not_usable(ev, tmp_path, settings, monkeypatch):
+    stubs = {"ollama": StubBackend({"": _answer("HR")}), "openai": StubBackend({}, available=False)}
+    monkeypatch.setattr(ev, "create_backend", _factory(stubs))
+    args = ["--config", str(_EXAMPLE_CONFIG), "--output", str(tmp_path / "r.json")]
+    assert ev.main(args) == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--labels", "missing.yaml"],
+        ["--backend", "ollama", "--backend", "ollama"],
+        ["--backend", "openai,bogus=1"],
+    ],
+)
+def test_main_exits_2_on_an_unusable_setup(ev, tmp_path, settings, extra, capsys):
+    args = ["--config", str(_EXAMPLE_CONFIG), "--output", str(tmp_path / "r.json"), *extra]
+    assert ev.main(args) == 2
+    assert "ERROR" in capsys.readouterr().err
+    assert not (tmp_path / "r.json").exists()

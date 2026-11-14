@@ -123,4 +123,8 @@ in [SECURITY.md](SECURITY.md).
 ## License
 
 Polder is licensed under the [Apache License 2.0](LICENSE). Model weights are not part of this
-repository and remain subject to their own licenses.
+repository and remain subject to their own licenses. The licenses of the third-party packages
+Polder installs are listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md); the one AGPL
+dependency (PyMuPDF) is an optional extra that is never installed by default, and the file-share
+agent needs it for OCR of scanned PDFs. Confluence and Jira are trademarks of their owners (see
+[NOTICE](NOTICE)).

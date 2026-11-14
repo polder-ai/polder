@@ -3,9 +3,10 @@
 Flow per file:
 1. Keyword pre-pass (free): match domain keywords/path_hints against the file
    path, name and content excerpt. One unambiguous winner -> done.
-2. LLM fallback (Ollama): strict-JSON classification with an input-hash cache
-   (SHA-256 of system prompt + user message + model) so unchanged files never
-   pay for a second LLM call.
+2. LLM fallback (Ollama, or an OpenAI-compatible server with
+   ``classifier.backend: openai``): strict-JSON classification with an
+   input-hash cache (SHA-256 of system prompt + user message + model) so
+   unchanged files never pay for a second LLM call.
 3. Low confidence or errors -> the configured fallback domain.
 
 The prompts come from the message catalog of ``settings.language``.
@@ -35,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from polder_agent_filesystem.classifier.ollama_backend import OllamaBackend
+from polder_agent_filesystem.classifier.openai_backend import OpenAIBackend
 from polder_agent_filesystem.classifier.prompts import build_system_prompt, build_user_message
 from polder_agent_filesystem.config import Settings, message_catalog
 from polder_agent_filesystem.pipeline.versioning import CLASSIFICATION_VERSION
@@ -47,10 +49,12 @@ logger = logging.getLogger("filesystem.classifier")
 
 def create_backend(settings: Settings, catalog: Catalog | None = None) -> Any:
     """Backend factory: the seam for swapping LLM backends."""
+    # The taxonomy goes in so the backend can pin `domain` to an enum when
+    # classifier.structured_output is on; ignored otherwise.
     if settings.classifier.backend == "ollama":
-        # The taxonomy goes in so the backend can pin `domain` to an enum when
-        # classifier.structured_output is on; ignored otherwise.
         return OllamaBackend(settings.classifier, settings.domains.keys(), catalog)
+    if settings.classifier.backend == "openai":
+        return OpenAIBackend(settings.classifier, settings.domains.keys(), catalog)
     raise ValueError(f"Unsupported classifier backend: {settings.classifier.backend}")
 
 
@@ -313,15 +317,22 @@ class DomainClassifier:
         version in the key makes every bump invalidate the cache automatically,
         instead of someone having to remember it per bump.
 
+        A backend other than Ollama is in here too: the same model name on
+        another inference engine is another quantization and another decoder,
+        and an answer cached from one must not pass for the other. Ollama adds
+        nothing, so the keys of existing Ollama installs stay valid.
+
         This does not change classification OUTPUT: the same question to the
         same model with the same decoder gives the same answer. It only changes
         when the LLM is asked again. The keyword pre-pass is unaffected.
         """
         cfg = self.settings.classifier
         structured = "structured" if getattr(cfg, "structured_output", False) else "free"
+        backend = getattr(cfg, "backend", "ollama")
+        engine = "" if backend == "ollama" else f"\nbackend={backend}"
         blob = (
             f"{self._system_prompt}\n{user_message}\n{cfg.model}"
-            f"\nformat={structured}\nv{CLASSIFICATION_VERSION}"
+            f"\nformat={structured}\nv{CLASSIFICATION_VERSION}{engine}"
         )
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
