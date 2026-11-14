@@ -517,6 +517,7 @@ def test_main_in_data_dir_mode_creates_both_configs(tmp_path, monkeypatch, capsy
     assert (data / "config" / "agents" / "filesystem" / "config.yaml").is_file()
     assert "created" in capsys.readouterr().out
 
+
 # --profile auto and the state.json record
 # ---------------------------------------------------------------------------
 

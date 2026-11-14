@@ -59,7 +59,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and every probe has a timeout. See `docs/operations/hardware-detection.md`.
 - Automatic profile selection (profile contract v2, ADR 0010). A profile's `match` gains `os`,
   `arch`, `gpu_vendor`, `backends`, `memory_gb` (`min`/`max`), `gpu_memory_gb_min`, and
-  `unified_memory`, and `python -m polder_sdk.profile select [--with-llama PATH] [--json]`
+  `unified_memory` (as hardware detection reports or infers it), and
+  `python -m polder_sdk.profile select [--with-llama PATH] [--json]`
   recommends the most specific matching profile in one sentence ("Recommended: … This computer
   has 96 GB of memory and …, so …"), falling back to `cpu-16gb` with a warning. The choice and a
   hardware fingerprint are recorded in `state.json` (the data directory, or `data/` in a
@@ -68,8 +69,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   auto` starts the recorded profile. `profiles/schema.json` is the JSON Schema of a profile, and
   the tests validate every profile against it and fail when two profiles tie.
 - A profile's `inference` block (`model`: a `tools/models.yaml` name, `ctx_size`) sets the
-  inference server's model and context size; `tools/run-all.yaml` keeps today's Qwen3.5-4B with
-  8192 tokens as the fallback, and `cpu-16gb` sets the same values.
+  inference server's model and context size through the new `from_profile` and `ctx_size` keys
+  of a `llama-server` service; `tools/run-all.yaml` keeps today's Qwen3.5-4B with 8192 tokens as
+  the fallback, and `cpu-16gb` sets the same values.
 - Serving profiles `amd-unified-64gb` (AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan,
   Windows or Linux; measurements from the community profile `strix-halo-serving`) and
   `apple-silicon-32gb` (Apple Silicon, 32 GB or more, Metal; not measured yet).

@@ -548,9 +548,6 @@ AUTO_PROFILE = "auto"
 FALLBACK_PROFILE_ID = "cpu-16gb"
 #: A machine reports a little less memory than is installed (kernel, firmware reservations).
 MEMORY_SLACK_GB = 2.0
-#: Unified-memory heuristic: on a machine with a firmware GPU carve-out, installed minus
-#: visible memory equals the GPU's dedicated memory within this margin.
-CARVE_OUT_TOLERANCE_GB = 1.5
 GIB = 1024**3
 
 MATCH_PLATFORMS = ("Linux", "Darwin", "Windows")
@@ -702,16 +699,18 @@ def _gb(value: int | None) -> float | None:
 def _llama_device_for(gpu: GpuInfo, report: HardwareReport) -> LlamaDevice | None:
     """The llama.cpp device that is ``gpu``: same name, or the only GPU and the only device.
 
-    The second rule covers Linux, where ``/sys/class/drm`` often has no name for an
-    integrated GPU.
+    Names compare as :mod:`polder_sdk.hardware` compares them. The second rule covers Linux,
+    where ``/sys/class/drm`` often has no name for an integrated GPU.
     """
+    from polder_sdk.hardware import _device_name_key
+
     if report.llama is None:
         return None
     devices = [device for device in report.llama.devices if device.backend != "cpu"]
-    if gpu.name:
-        wanted = gpu.name.strip().casefold()
+    wanted = _device_name_key(gpu.name)
+    if wanted:
         for device in devices:
-            if device.name.strip().casefold() == wanted:
+            if _device_name_key(device.name) == wanted:
                 return device
     usable = [other for other in report.gpus if other.vendor in GPU_VENDORS]
     if len(usable) == 1 and usable[0] is gpu and len(devices) == 1:
@@ -720,26 +719,17 @@ def _llama_device_for(gpu: GpuInfo, report: HardwareReport) -> LlamaDevice | Non
 
 
 def _gpu_unified(gpu: GpuInfo, report: HardwareReport) -> bool | None:
-    """Whether ``gpu`` shares system memory: reported, from llama.cpp, or from the carve-out.
+    """Whether ``gpu`` shares system memory, as :mod:`polder_sdk.hardware` determined it.
 
-    The carve-out rule: firmware that reserves memory for an integrated GPU removes it from
-    what the OS sees, so installed minus visible memory equals the GPU's dedicated memory.
-    A discrete card's memory is not part of system memory, so the two differ. Unknown when
-    installed memory is unknown (Linux) and nothing else says.
+    The GPU's own ``unified_memory`` (reported, or inferred by
+    :func:`~polder_sdk.hardware.infer_unified_memory`), else that of its llama.cpp device.
+    None (unknown) otherwise: a rule on unified memory then does not hold.
     """
     if gpu.unified_memory is not None:
         return gpu.unified_memory
-    if gpu.vendor == "apple":
-        return True
     device = _llama_device_for(gpu, report)
     if device is not None and device.unified_memory is not None:
         return bool(device.unified_memory)
-    installed = report.memory.installed_bytes
-    visible = report.memory.visible_bytes
-    dedicated = gpu.dedicated_memory_bytes
-    if installed and visible and dedicated is not None and installed > visible:
-        reserved_gb = (installed - visible) / GIB
-        return abs(reserved_gb - dedicated / GIB) <= CARVE_OUT_TOLERANCE_GB
     return None
 
 
@@ -770,7 +760,17 @@ def _inferred_backends(os_name: str, gpus: Sequence[GpuFacts]) -> set[str]:
 
 
 def machine_facts(report: HardwareReport) -> MachineFacts:
-    """Reduce a hardware report to the facts the match rules check."""
+    """Reduce a hardware report to the facts the match rules check.
+
+    Unified memory comes from the report, completed by
+    :func:`polder_sdk.hardware.infer_unified_memory` on a copy: :func:`detect_hardware` has
+    already run it, but a report built elsewhere (an older JSON report, a test) may lack it.
+    The rule is applied once, in one place; the caller's report is left unchanged.
+    """
+    from polder_sdk.hardware import infer_unified_memory
+
+    report = copy.deepcopy(report)
+    infer_unified_memory(report)
     gpus: list[GpuFacts] = []
     for gpu in report.gpus:
         if gpu.vendor not in GPU_VENDORS:

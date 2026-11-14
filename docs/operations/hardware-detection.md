@@ -129,12 +129,15 @@ How the report becomes the facts the rules check:
 | `cpu_contains` | `cpu.name` |
 | `memory_gb` | `memory.visible_bytes`, in GB (1024³ bytes), with 2 GB of slack below a minimum |
 | `gpu_vendor` | `gpus[].vendor`; only `apple`, `amd`, `nvidia`, and `intel` count, so a VM's virtual adapter means `none` |
-| `unified_memory` | `gpus[].unified_memory` when set (Apple Silicon); else the llama.cpp device of the same GPU (`uma: 1`); else, where installed memory is known (Windows), a GPU whose `dedicated_memory_bytes` equals installed minus visible memory within 1.5 GB: the firmware carve-out of an integrated GPU. A discrete card's memory is not part of system memory, so it fails that test. Otherwise unknown, and a rule on it does not hold. |
+| `unified_memory` | `gpus[].unified_memory` as described under [Unified memory](#unified-memory), else that of the GPU's llama.cpp device. `null` (unknown) does not satisfy `unified_memory: true` or `false`. |
 | `gpu_memory_gb_min` | the llama.cpp device's total memory; else dedicated memory, plus shared memory for a unified GPU |
 | `backends` | with `--with-llama`: `cpu` plus the backends of the listed devices. Without it, inferred: `metal` for an Apple GPU on macOS, `vulkan` for an AMD, NVIDIA, or Intel GPU on Windows and Linux, `cuda` for NVIDIA as well. |
 
-A llama.cpp device is paired with a GPU by name, or, when there is one GPU and one llama.cpp
-GPU device, with that one (Linux often reports no name for an integrated GPU).
+Selection applies the [Unified memory](#unified-memory) rules itself to a report that lacks them,
+such as a JSON report saved by an older version; it is the same code, not a second rule. For
+`unified_memory` and `gpu_memory_gb_min`, a llama.cpp device belongs to the GPU with the same name
+or, when there is one GPU and one llama.cpp GPU device, to that GPU: Linux often reports no name
+for an integrated GPU.
 
 The hardware fingerprint in `state.json` hashes `os`, `arch`, the CPU name, the visible memory in
 whole GB, and each GPU's vendor, name, and dedicated memory in whole GB. A memory upgrade, a new
@@ -142,8 +145,9 @@ GPU, or a different firmware carve-out changes it; noise of a few hundred MB doe
 changes, Polder proposes a profile and keeps the current one until the user confirms.
 
 Still to be measured on real machines: the visible memory Windows and Linux report on an AMD
-Ryzen AI Max per UMA frame buffer size (and so whether the carve-out rule recognizes it), whether
-`--list-devices` reports `uma: 1` there, and DXGI's figures on such a machine.
+Ryzen AI Max per UMA frame buffer size (and so whether the carve-out rule under
+[Unified memory](#unified-memory) recognizes it at every setting), whether `--list-devices`
+reports `uma: 1` there on Linux, and DXGI's figures on such a machine.
 
 ## Privacy
 

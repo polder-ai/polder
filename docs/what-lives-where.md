@@ -54,6 +54,7 @@ write to it.
 | `filesystem.log` and the `potential-domains` files | the filesystem agent | `agents/filesystem/logs/` | `<data>/logs/filesystem/` | grows with use |
 | The Confluence and Jira agents' database, index files, media, and exports, once you configure them | their pipelines | `agents/<id>/data/` and `agents/<id>/exports/` | `<data>/index/<id>/` | grows with your corpus |
 | Their log files | the agents | `agents/<id>/logs/` | `<data>/logs/<id>/` | grows with use |
+| `state.json`: the chosen system profile and a fingerprint of the hardware it was chosen for (OS, CPU and GPU names, memory) | `tools/setup.py`, after a successful run with a profile (`python -m polder_sdk.profile record`) | `data/state.json` | `<data>/state.json` | none (under a kilobyte) |
 | `threads.db` (chat threads, roles, audit log) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
 | `api.log`, only after you set `observability.logRotation.enabled` to `true` | the API gateway | `data/` | `<data>/logs/api/` | grows with use |
 | run-all's daily log | `tools/run-all.py` | none, unless you pass `--log-dir <dir>` (see [Running the platform](operations/run-all.md#logs)) | `<data>/logs/run-all/`, unless you pass `--log-dir` or set `logging.dir` | grows with use |

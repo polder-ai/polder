@@ -201,11 +201,68 @@ def ryzen_desktop_with_small_igpu() -> HardwareReport:
     )
 
 
+def ryzen_ai_max_windows_with_llama() -> HardwareReport:
+    """The Windows Vulkan build prints no `uma` flag; its device heap exceeds the carve-out."""
+    report = ryzen_ai_max_windows()
+    report.llama = LlamaProbe(
+        server_path="llama-server",
+        returncode=0,
+        devices=[
+            LlamaDevice(
+                id="Vulkan0",
+                backend="vulkan",
+                name="AMD Radeon(TM) 8060S Graphics",
+                total_bytes=_gb(108.6),
+                free_bytes=_gb(103),
+            )
+        ],
+    )
+    return report
+
+
+def discrete_radeon_box(with_llama: bool = False) -> HardwareReport:
+    """An AMD card with 24 GB of its own VRAM: not unified, with or without llama.cpp."""
+    report = HardwareReport(
+        os="windows",
+        platform="Windows",
+        arch="x86_64",
+        cpu=CpuInfo(name="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"),  # isolates the GPU rules
+        memory=MemoryInfo(visible_bytes=_gb(95.8), installed_bytes=_gb(96)),
+        gpus=[
+            GpuInfo(
+                source="dxgi",
+                name="AMD Radeon RX 7900 XTX",
+                vendor="amd",
+                dedicated_memory_bytes=_gb(24),
+                shared_memory_bytes=_gb(47.9),
+            )
+        ],
+    )
+    if with_llama:
+        report.llama = LlamaProbe(
+            server_path="llama-server",
+            returncode=0,
+            devices=[
+                LlamaDevice(
+                    id="Vulkan0",
+                    backend="vulkan",
+                    name="AMD Radeon RX 7900 XTX",
+                    total_bytes=_gb(24),
+                    free_bytes=_gb(23),
+                )
+            ],
+        )
+    return report
+
+
 FIXTURES = {
     "m-series-16gb": mac("Apple M2", 16),
     "m-series-36gb": mac("Apple M3 Pro", 36),
     "ryzen-ai-max-windows": ryzen_ai_max_windows(),
     "ryzen-ai-max-linux-llama": ryzen_ai_max_linux_with_llama(),
+    "ryzen-ai-max-windows-llama": ryzen_ai_max_windows_with_llama(),
+    "discrete-radeon": discrete_radeon_box(),
+    "discrete-radeon-llama": discrete_radeon_box(with_llama=True),
     "ryzen-ai-max-96gb-carve-out": ryzen_ai_max_windows(carve_out_gb=96),
     "nvidia-8gb": nvidia_8gb_box(),
     "cpu-only-12gb": cpu_only_laptop_12gb(),
@@ -238,6 +295,9 @@ def with_community(monkeypatch) -> list[Profile]:
         ("m-series-36gb", "apple-silicon-32gb"),
         ("ryzen-ai-max-windows", "amd-unified-64gb"),
         ("ryzen-ai-max-linux-llama", "amd-unified-64gb"),
+        ("ryzen-ai-max-windows-llama", "amd-unified-64gb"),
+        ("discrete-radeon", "cpu-16gb"),
+        ("discrete-radeon-llama", "cpu-16gb"),
         ("ryzen-ai-max-96gb-carve-out", "cpu-16gb"),
         ("nvidia-8gb", "cpu-16gb"),
         ("cpu-only-12gb", "cpu-16gb"),
@@ -392,6 +452,7 @@ def test_gpu_rules_must_hold_for_one_and_the_same_gpu():
             name="Intel(R) UHD Graphics",
             vendor="intel",
             dedicated_memory_bytes=_gb(0.1),
+            shared_memory_bytes=_gb(15.8),
         )
     )
     report.memory.installed_bytes = _gb(32)
@@ -702,3 +763,34 @@ def test_cli_record_refuses_an_unknown_profile(capsys):
 
     assert profile_mod.main(["record", "no-such-profile"], detect=detect) == 1
     assert "unknown profile 'no-such-profile'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fixture", ["discrete-radeon", "discrete-radeon-llama"])
+def test_a_discrete_card_fails_only_the_unified_memory_rule(fixture):
+    facts = machine_facts(FIXTURES[fixture])
+
+    _, failed = evaluate_match(load_profile("amd-unified-64gb").match, facts)
+
+    assert facts.gpus[0].unified is None
+    assert failed == ["unified_memory"]
+
+
+def test_unified_memory_comes_from_the_hardware_module_and_the_report_is_left_alone():
+    report = ryzen_ai_max_windows()
+    assert report.gpus[0].unified_memory is None
+
+    facts = machine_facts(report)
+
+    assert facts.gpus[0].unified is True  # hardware.infer_unified_memory, on a copy
+    assert report.gpus[0].unified_memory is None
+    assert report.gpus[0].unified_memory_source is None
+
+
+def test_a_uma_0_from_llama_cpp_outranks_the_carve_out_inference():
+    report = ryzen_ai_max_windows_with_llama()
+    assert report.llama is not None
+    report.llama.devices[0].unified_memory = False
+
+    # The inference is undone, and the device's reported value applies to its GPU.
+    assert machine_facts(report).gpus[0].unified is False
+    assert select_profile(report, shipped()).profile_id == "cpu-16gb"

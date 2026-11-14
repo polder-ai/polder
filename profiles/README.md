@@ -189,7 +189,7 @@ The rules are data in the profiles, never code:
 | `backends` | llama.cpp offers every listed backend: `metal`, `vulkan`, `cuda`, `cpu` (from `--list-devices`, else inferred from the GPUs) |
 | `memory_gb` | `min` and/or `max`: the memory the OS shows, in GB, with 2 GB of slack below `min`. On a machine with a firmware GPU carve-out, that is what remains after it. |
 | `gpu_memory_gb_min` | the GPU can use at least this much memory: llama.cpp's figure, else dedicated memory (plus shared memory with unified memory) |
-| `unified_memory` | the GPU shares system memory (`true`) or has its own (`false`). Reported on Apple Silicon and by llama.cpp's Vulkan backend; on Windows, a GPU whose dedicated memory equals installed minus visible memory (a firmware carve-out) counts as unified. |
+| `unified_memory` | the GPU shares system memory (`true`) or not (`false`), as the hardware report says: reported on Apple Silicon and by llama.cpp's Vulkan backend, inferred on Windows (see [Unified memory](../docs/operations/hardware-detection.md#unified-memory)). Unknown satisfies neither, and a discrete card is usually unknown, so do not rely on `false`. |
 
 ### Never switching silently
 
