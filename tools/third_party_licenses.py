@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""Write THIRD-PARTY-LICENSES.md: the licenses of the dependencies Polder installs.
+
+Python packages come from the synced environment (``importlib.metadata``): name, version,
+license, and homepage. ``uv export`` on ``uv.lock`` tells which packages belong to the default
+install, to each optional extra, and to the dev group. Node runtime dependencies of the apps come
+from ``pnpm licenses list --prod --json``.
+
+Regenerate, from the repository root, after a dependency change::
+
+    uv sync --all-packages --all-extras   # so the metadata of the extras is installed too
+    pnpm install
+    uv run python tools/third_party_licenses.py
+
+A package that is not installed in the environment keeps the version from ``uv.lock`` and shows
+its license as UNKNOWN, as does a package whose metadata declares none. Nothing here is guessed.
+
+``--check`` exits 1 when the committed file differs from what would be written.
+
+Standard library only; it runs ``uv`` and ``pnpm`` as subprocesses and never uses the network.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.metadata
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+ROOT = Path(__file__).resolve().parent.parent
+OUTPUT_NAME = "THIRD-PARTY-LICENSES.md"
+UNKNOWN = "**UNKNOWN**"
+WORKSPACE_GLOBS = ("packages/*", "agents/*", "services/*")
+APPS_GLOB = "apps/*"
+FIRST_PARTY_NODE_SCOPE = "@polder-ai/"
+AGPL_EXTRA_SUFFIX = "-agpl"
+
+# A license field longer than this is license text, not an identifier.
+_MAX_LICENSE_FIELD = 80
+_LGPL = re.compile(r"\bLGPL|Lesser General Public", re.IGNORECASE)
+_STRONG_COPYLEFT = re.compile(r"\bAGPL|Affero|(?<![A-Za-z])GPL|(?<!Lesser )General Public", re.I)
+
+
+class MetadataLike(Protocol):
+    """The part of ``importlib.metadata.PackageMetadata`` this script reads."""
+
+    def get(self, name: str, failobj: Any = None) -> Any: ...
+
+    def get_all(self, name: str, failobj: Any = None) -> Any: ...
+
+
+@dataclass(frozen=True)
+class PythonPackage:
+    """One Python distribution with the facts the license file shows."""
+
+    name: str
+    version: str
+    license: str
+    homepage: str
+
+
+@dataclass(frozen=True)
+class NodePackage:
+    """One Node runtime dependency (all versions that are installed)."""
+
+    name: str
+    versions: str
+    license: str
+    homepage: str
+
+
+# ---------------------------------------------------------------------------------------------
+# Python
+
+
+def normalize_name(name: str) -> str:
+    """Canonical form of a distribution name (PEP 503)."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def parse_requirements(text: str) -> dict[str, str]:
+    """Parse ``uv export --no-hashes`` output into ``{normalized name: version}``.
+
+    Comment lines (``# via ...``), continuation lines, and environment markers are ignored; a
+    requirement without a pinned version (a path or URL source) gets an empty version.
+    """
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line or line[0] in " #-":
+            continue
+        requirement = line.split(";", 1)[0].strip()
+        match = re.match(
+            r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(?:==\s*(\S+))?", requirement
+        )
+        if match:
+            found[normalize_name(match.group(1))] = match.group(2) or ""
+    return found
+
+
+def _clean(value: str) -> str:
+    return " ".join(value.split())
+
+
+def license_from_metadata(metadata: MetadataLike) -> str:
+    """The license of a distribution: SPDX expression, short License field, or classifiers.
+
+    Returns :data:`UNKNOWN` when the metadata declares nothing usable. A License field that holds
+    the full license text is not an identifier and is skipped in favor of the classifiers.
+    """
+    expression = _clean(metadata.get("License-Expression") or "")
+    if expression:
+        return expression
+    declared = (metadata.get("License") or "").strip()
+    is_identifier = "\n" not in declared and len(declared) <= _MAX_LICENSE_FIELD
+    if declared and declared.upper() != "UNKNOWN" and is_identifier:
+        return _clean(declared)
+    names: list[str] = []
+    for classifier in metadata.get_all("Classifier") or []:
+        parts = [part.strip() for part in classifier.split("::")]
+        if parts[0] != "License" or len(parts) < 2:
+            continue
+        leaf = parts[-1]
+        # "License :: OSI Approved" alone says nothing; the leaf must name a license.
+        if leaf != "OSI Approved" and leaf not in names:
+            names.append(leaf)
+    return " / ".join(names) if names else UNKNOWN
+
+
+def homepage_from_metadata(metadata: MetadataLike) -> str:
+    """The project's home page: ``Home-page``, else a Homepage/Source/Repository project URL."""
+    home = _clean(metadata.get("Home-page") or "")
+    if home and home.upper() != "UNKNOWN":
+        return home
+    urls: dict[str, str] = {}
+    for entry in metadata.get_all("Project-URL") or []:
+        label, _, url = entry.partition(",")
+        urls.setdefault(label.strip().lower(), url.strip())
+    for label in ("homepage", "home", "source", "source code", "repository", "documentation"):
+        if urls.get(label):
+            return urls[label]
+    return next((url for url in urls.values() if url), "")
+
+
+def installed_packages(paths: Sequence[str] | None = None) -> dict[str, PythonPackage]:
+    """Every distribution visible in the environment (or in ``paths``), by normalized name."""
+    found: dict[str, PythonPackage] = {}
+    distributions = (
+        importlib.metadata.distributions(path=list(paths))
+        if paths
+        else importlib.metadata.distributions()
+    )
+    for dist in distributions:
+        name = dist.metadata.get("Name")
+        if not name:
+            continue
+        found[normalize_name(name)] = PythonPackage(
+            name=name,
+            version=dist.version,
+            license=license_from_metadata(dist.metadata),
+            homepage=homepage_from_metadata(dist.metadata),
+        )
+    return found
+
+
+def resolve_packages(
+    wanted: Mapping[str, str], installed: Mapping[str, PythonPackage]
+) -> list[PythonPackage]:
+    """Packages from the lock, enriched from the environment; sorted by name.
+
+    A package that is not installed keeps the locked version and gets an UNKNOWN license.
+    """
+    resolved = []
+    for key, locked_version in wanted.items():
+        package = installed.get(key)
+        if package is None:
+            resolved.append(PythonPackage(key, locked_version, UNKNOWN, ""))
+        else:
+            resolved.append(package)
+    return sorted(resolved, key=lambda p: normalize_name(p.name))
+
+
+def python_groups(
+    default: Mapping[str, str],
+    extras: Mapping[str, Mapping[str, str]],
+    dev: Mapping[str, str],
+) -> tuple[dict[str, str], dict[tuple[str, ...], dict[str, str]], dict[str, str]]:
+    """Split the locked packages into default, per-extras-set, and dev-only groups.
+
+    ``extras`` maps an extra to everything its install contains. A package that several extras
+    add (torch, for instance) appears once, under the tuple of all the extras that add it.
+    Packages already in the default install are not repeated, and packages only the dev group
+    needs are listed separately.
+    """
+    by_set: dict[tuple[str, ...], dict[str, str]] = {}
+    added: dict[str, set[str]] = {}
+    versions: dict[str, str] = {}
+    for extra, packages in extras.items():
+        for key, version in packages.items():
+            if key in default:
+                continue
+            added.setdefault(key, set()).add(extra)
+            versions[key] = version
+    for key, names in added.items():
+        by_set.setdefault(tuple(sorted(names)), {})[key] = versions[key]
+    dev_only = {k: v for k, v in dev.items() if k not in default and k not in added}
+    return dict(default), by_set, dev_only
+
+
+# ---------------------------------------------------------------------------------------------
+# Workspace discovery
+
+
+def workspace_pyprojects(root: Path) -> list[Path]:
+    """The ``pyproject.toml`` of every Python workspace member."""
+    found: list[Path] = []
+    for pattern in WORKSPACE_GLOBS:
+        found.extend(sorted(root.glob(f"{pattern}/pyproject.toml")))
+    return found
+
+
+def discover_extras(root: Path) -> tuple[list[str], set[str]]:
+    """Names of all optional extras and of all workspace members, from their pyproject files."""
+    extras: set[str] = set()
+    members: set[str] = set()
+    for path in workspace_pyprojects(root):
+        project = tomllib.loads(path.read_text(encoding="utf-8")).get("project", {})
+        if project.get("name"):
+            members.add(normalize_name(project["name"]))
+        extras.update(project.get("optional-dependencies", {}))
+    return sorted(extras), members
+
+
+# ---------------------------------------------------------------------------------------------
+# Node
+
+
+def parse_pnpm_licenses(data: Mapping[str, Sequence[Mapping[str, Any]]]) -> list[NodePackage]:
+    """Flatten the JSON of ``pnpm licenses list --json`` (grouped by license) into a list.
+
+    First-party workspace packages are left out. Sorted by name; a package without a license
+    is marked UNKNOWN.
+    """
+    packages = []
+    for group, entries in data.items():
+        for entry in entries:
+            name = str(entry.get("name", ""))
+            if not name or name.startswith(FIRST_PARTY_NODE_SCOPE):
+                continue
+            license_name = _clean(str(entry.get("license") or group or ""))
+            if not license_name or license_name.lower() in {"unknown", "unlicensed"}:
+                license_name = UNKNOWN
+            packages.append(
+                NodePackage(
+                    name=name,
+                    versions=", ".join(sorted(str(v) for v in entry.get("versions", []))),
+                    license=license_name,
+                    homepage=_clean(str(entry.get("homepage") or "")),
+                )
+            )
+    return sorted(packages, key=lambda p: p.name.lower())
+
+
+# ---------------------------------------------------------------------------------------------
+# Rendering
+
+
+def _cell(value: str) -> str:
+    return _clean(value).replace("|", "\\|") or "-"
+
+
+def _table(rows: Iterable[tuple[str, str, str, str]], headers: tuple[str, ...]) -> list[str]:
+    lines = ["| " + " | ".join(headers) + " |", "|" + "|".join("---" for _ in headers) + "|"]
+    lines += ["| " + " | ".join(_cell(c) for c in row) + " |" for row in rows]
+    return lines
+
+
+def _python_rows(packages: Sequence[PythonPackage]) -> list[tuple[str, str, str, str]]:
+    return [(p.name, p.version, p.license, p.homepage) for p in packages]
+
+
+def _node_rows(packages: Sequence[NodePackage]) -> list[tuple[str, str, str, str]]:
+    return [(p.name, p.versions, p.license, p.homepage) for p in packages]
+
+
+def render(
+    *,
+    default: Sequence[PythonPackage],
+    extras: Mapping[tuple[str, ...], Sequence[PythonPackage]],
+    empty_extras: Sequence[str],
+    dev: Sequence[PythonPackage],
+    node: Mapping[str, Sequence[NodePackage]],
+) -> str:
+    """The full Markdown document. Deterministic: no dates, sorted rows."""
+    headers = ("Package", "Version", "License", "Homepage")
+    out: list[str] = [
+        "# Third-party licenses",
+        "",
+        "<!-- Generated by tools/third_party_licenses.py. Do not edit by hand. -->",
+        "",
+        "This file lists the third-party software that a Polder installation depends on and the",
+        "license each package declares. It is generated, not legal advice: a package is listed",
+        "with the license its own metadata declares, and **UNKNOWN** means the package declares",
+        "none or was not installed where this file was generated (for example the NVIDIA CUDA",
+        "wheels that only install on Linux, or a package that no installed extra needed).",
+        "Polder itself is licensed under Apache-2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).",
+        "",
+        "To regenerate it after a dependency change, from the repository root:",
+        "",
+        "```bash",
+        "uv sync --all-packages --all-extras",
+        "pnpm install",
+        "uv run python tools/third_party_licenses.py",
+        "```",
+        "",
+    ]
+
+    every_python: list[PythonPackage] = [
+        *default,
+        *(p for group in extras.values() for p in group),
+        *dev,
+    ]
+    every_node: list[NodePackage] = [p for group in node.values() for p in group]
+    every: list[PythonPackage | NodePackage] = [*every_python, *every_node]
+    lgpl = sorted({(p.name, p.license) for p in every if _LGPL.search(p.license)})
+    strong = sorted(
+        {
+            (p.name, p.license)
+            for p in every
+            if _STRONG_COPYLEFT.search(p.license) and not _LGPL.search(p.license)
+        }
+    )
+    unknown = sorted(
+        {p.name for p in every_python if p.license == UNKNOWN}
+        | {p.name for p in every_node if p.license == UNKNOWN}
+    )
+
+    out += ["## Notes", ""]
+    if lgpl:
+        names = ", ".join(f"`{name}`" for name, _ in lgpl)
+        out += [
+            f"- **LGPL packages:** {names}. Polder uses LGPL packages only as unmodified "
+            "libraries that are installed as separate packages and imported dynamically; it "
+            "neither modifies nor vendors them.",
+        ]
+    else:
+        out += ["- **LGPL packages:** none found."]
+    # An extra named *-agpl installs AGPL code by design, even when its metadata is not at hand.
+    agpl_extras = {
+        p.name: "AGPL extra"
+        for names_tuple, group in extras.items()
+        if any(name.endswith(AGPL_EXTRA_SUFFIX) for name in names_tuple)
+        for p in group
+    }
+    strong_found = {name: lic for name, lic in strong}
+    for name, label in agpl_extras.items():
+        strong_found.setdefault(name, label)
+    if strong_found:
+        names = ", ".join(f"`{name}` ({lic})" for name, lic in sorted(strong_found.items()))
+        out += [
+            f"- **Strong copyleft (GPL or AGPL):** {names}. These are optional extras that are "
+            "never installed by default; installing one makes the combined work subject to its "
+            "license. See the README of the package that declares the extra.",
+        ]
+    if unknown:
+        names = ", ".join(f"`{name}`" for name in unknown)
+        out += [f"- **License UNKNOWN:** {names}."]
+    else:
+        out += ["- **License UNKNOWN:** none."]
+    out += [
+        "- **Model weights** are not part of Polder and are not listed here; each model keeps its "
+        "own license (see `tools/models.yaml`).",
+        "- **Third-party product names** such as Confluence and Jira are trademarks of their "
+        "owners; see [NOTICE](NOTICE).",
+        "",
+    ]
+
+    out += [
+        "## Python: default install",
+        "",
+        "What `uv sync --all-packages` installs for the workspace, without optional extras and "
+        "without the dev group.",
+        "",
+        *_table(_python_rows(default), headers),
+        "",
+        "## Python: optional extras",
+        "",
+        "Installed only with `--extra NAME`. A package that several extras add is listed once, "
+        "under all of them.",
+        "",
+    ]
+    if empty_extras:
+        names = ", ".join(f"`{name}`" for name in empty_extras)
+        out += [f"Adds nothing beyond the default install: {names}.", ""]
+    for names_tuple in sorted(extras):
+        heading = ", ".join(f"`{name}`" for name in names_tuple)
+        out += [f"### Extra {heading}", "", *_table(_python_rows(extras[names_tuple]), headers), ""]
+    out += [
+        "## Python: development tools",
+        "",
+        "The `dev` dependency group (tests, linting, documentation build). Not part of a runtime "
+        "installation.",
+        "",
+        *_table(_python_rows(dev), headers),
+        "",
+        "## Node: runtime dependencies",
+        "",
+        "From `pnpm licenses list --prod` for each app. Development tools and the build chain are "
+        "not listed.",
+        "",
+    ]
+    for app, packages in node.items():
+        out += [f"### {app}", "", *_table(_node_rows(packages), headers), ""]
+    return "\n".join(out).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------------------------------------
+# Running the tools
+
+
+def _run(command: Sequence[str], cwd: Path) -> str:
+    result = subprocess.run(list(command), cwd=cwd, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise SystemExit(
+            f"error: `{' '.join(command)}` failed ({result.returncode}):\n{result.stderr.strip()}"
+        )
+    return result.stdout
+
+
+def uv_export(root: Path, *flags: str) -> dict[str, str]:
+    """Run ``uv export`` against the lock (never re-locking) and parse the result."""
+    base = [
+        "uv", "export", "--all-packages", "--no-hashes", "--no-header", "--no-emit-workspace",
+        "--frozen",
+    ]  # fmt: skip
+    return parse_requirements(_run([*base, *flags], root))
+
+
+def pnpm_command() -> list[str]:
+    """``pnpm``, or ``corepack pnpm`` when only Corepack is on PATH."""
+    if shutil.which("pnpm"):
+        return ["pnpm"]
+    if shutil.which("corepack"):
+        return ["corepack", "pnpm"]
+    raise SystemExit("error: neither pnpm nor corepack found on PATH")
+
+
+def node_licenses(root: Path) -> dict[str, list[NodePackage]]:
+    """Runtime dependencies per app under ``apps/``, keyed by directory."""
+    result: dict[str, list[NodePackage]] = {}
+    for manifest in sorted(root.glob(f"{APPS_GLOB}/package.json")):
+        app = manifest.parent
+        relative = app.relative_to(root).as_posix()
+        output = _run(
+            [*pnpm_command(), "--filter", f"./{relative}", "licenses", "list", "--prod", "--json"],
+            root,
+        )
+        result[relative] = parse_pnpm_licenses(json.loads(output or "{}"))
+    return result
+
+
+def generate(
+    root: Path, metadata_paths: Sequence[str] | None = None, *, with_node: bool = True
+) -> str:
+    """Collect everything and return the document text."""
+    extra_names, _members = discover_extras(root)
+    default_lock = uv_export(root, "--no-dev")
+    extras_lock = {name: uv_export(root, "--no-dev", "--extra", name) for name in extra_names}
+    dev_lock = uv_export(root, "--only-dev")
+    default, by_set, dev_only = python_groups(default_lock, extras_lock, dev_lock)
+    installed = installed_packages(metadata_paths)
+    added_by = {extra for names in by_set for extra in names}
+    return render(
+        default=resolve_packages(default, installed),
+        extras={names: resolve_packages(group, installed) for names, group in by_set.items()},
+        empty_extras=[name for name in extra_names if name not in added_by],
+        dev=resolve_packages(dev_only, installed),
+        node=node_licenses(root) if with_node else {},
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Command-line entry point."""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--root", type=Path, default=ROOT, help="repository root")
+    parser.add_argument("--output", type=Path, help=f"file to write (default: ROOT/{OUTPUT_NAME})")
+    parser.add_argument(
+        "--metadata-path",
+        action="append",
+        dest="metadata_paths",
+        help="read package metadata from this site-packages directory instead of the running "
+        "environment (repeatable)",
+    )
+    parser.add_argument("--no-node", action="store_true", help="skip the Node dependencies")
+    parser.add_argument("--check", action="store_true", help="exit 1 if the file is out of date")
+    args = parser.parse_args(argv)
+
+    root: Path = args.root.resolve()
+    output: Path = args.output or root / OUTPUT_NAME
+    text = generate(root, args.metadata_paths, with_node=not args.no_node)
+    if args.check:
+        current = output.read_text(encoding="utf-8") if output.exists() else ""
+        if current != text:
+            print(
+                f"{output.name} is out of date; run tools/third_party_licenses.py", file=sys.stderr
+            )
+            return 1
+        return 0
+    output.write_text(text, encoding="utf-8", newline="\n")
+    print(f"wrote {output}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

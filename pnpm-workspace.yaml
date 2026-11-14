@@ -15,3 +15,9 @@ allowBuilds:
 peerDependencyRules:
   allowedVersions:
     "typeorm>better-sqlite3": "13"
+
+# Patched transitive dependencies (security advisories); remove an entry once the direct
+# dependency that pulls it in requires the patched version itself.
+overrides:
+  multer: ">=2.5.0 <3"
+  zod: ">=4.6.6 <5"

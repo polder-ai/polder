@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -28,7 +29,12 @@ from polder_fusion import citations as citations_mod
 from polder_fusion import llm as llm_mod
 from polder_fusion import prompt as prompt_mod
 from polder_fusion import queue as queue_mod
-from polder_fusion.config import FusionSettings, get_settings
+from polder_fusion.config import (
+    AssistantSettings,
+    FusionSettings,
+    get_assistant_settings,
+    get_settings,
+)
 from polder_fusion.schema import (
     Citation,
     FusionRequest,
@@ -54,6 +60,8 @@ class _AppState:
     """Mutable container for the inference client and the settings."""
 
     settings: FusionSettings | None = None
+    # The configured assistant persona (the top-level ``assistant`` section).
+    assistant: AssistantSettings | None = None
     # The inference client once the server answered a health probe; None while unreachable.
     model: AsyncInferenceClient | None = None
     model_load_error: str | None = None
@@ -144,6 +152,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """
     settings = get_settings()
     state.settings = settings
+    state.assistant = get_assistant_settings()
     state.model = None
     state.model_load_error = None
     queue_mod.reset_for_tests()  # bind a fresh lock to this event loop
@@ -195,11 +204,19 @@ _STOP = ["</answer>"]
 _DISCONNECT_POLL_INTERVAL_S = 0.05
 
 
+def _assistant_name(request: FusionRequest) -> str:
+    """The name the prompt introduces: the request's persona, else ``assistant.name``."""
+    if request.persona is not None:
+        return request.persona.name
+    return (state.assistant or get_assistant_settings()).name
+
+
 def _render(request: FusionRequest, settings: FusionSettings) -> str | list[dict[str, str]]:
     """Render the request for ``settings.inference_mode``.
 
     ``chat`` yields system and user messages, ``completion`` the single raw prompt; both carry
-    the same content (see ``prompt._context_parts``).
+    the same content (see ``prompt._context_parts``). The prompt introduces the assistant by the
+    request's persona, else by the configured ``assistant.name``.
     """
     kwargs: dict[str, Any] = {
         "question": request.question,
@@ -207,6 +224,7 @@ def _render(request: FusionRequest, settings: FusionSettings) -> str | list[dict
         "thread_summary": request.threadSummary,
         "token_budget_per_source": settings.token_budget_per_source,
         "language": settings.language,
+        "assistant_name": _assistant_name(request),
     }
     if settings.inference_mode == "chat":
         return prompt_mod.build_messages(**kwargs)
@@ -275,15 +293,47 @@ def _is_abstain(answer: str, language: str) -> bool:
     )
 
 
-def _is_uncited(answer: str, citations: list[Citation], language: str) -> bool:
+#: Longest answer (stripped) that can count as a short identity answer.
+_IDENTITY_ANSWER_MAX_CHARS = 200
+#: Sentence terminators for the one-sentence check of an identity answer.
+_SENTENCE_END = re.compile(r"[.!?]")
+
+
+def _is_identity_answer(answer: str, assistant_name: str) -> bool:
+    """Whether ``answer`` is the short "my name is ..." answer the prompt allows without citation.
+
+    The system prompt's last paragraph lets the model answer "who are you?" in one sentence with
+    its name, without a citation. Narrow on purpose, so a factual answer never escapes the
+    ``uncited`` flag: at most ``_IDENTITY_ANSWER_MAX_CHARS`` characters on a single line, the
+    effective assistant name as a whole word, and after folding no sentence terminator except at
+    the end (the name itself, such as "B.", does not count). "Ik heet Berta." qualifies; "My
+    name is Berta. Leave is requested at the desk." does not.
+    """
+    text = answer.strip()
+    if not text or len(text) > _IDENTITY_ANSWER_MAX_CHARS or "\n" in text:
+        return False
+    folded = _fold(text)
+    name = _fold(assistant_name)
+    if not name:
+        return False
+    name_pattern = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
+    if not name_pattern.search(folded):
+        return False
+    body = name_pattern.sub(" ", folded).rstrip(" .!?")
+    return _SENTENCE_END.search(body) is None
+
+
+def _is_uncited(answer: str, citations: list[Citation], language: str, assistant_name: str) -> bool:
     """Whether a model answer kept no valid citation after all repairs.
 
-    False for an empty answer and for the abstain answer: neither claims anything a source
-    should back.
+    False for an empty answer, for the abstain answer, and for a short identity answer (see
+    :func:`_is_identity_answer`): none of them claims anything a source should back.
     """
     if citations or not answer.strip():
         return False
-    return not _is_abstain(answer, language)
+    if _is_abstain(answer, language):
+        return False
+    return not _is_identity_answer(answer, assistant_name)
 
 
 def _unavailable_reason() -> str:
@@ -381,7 +431,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     cleaned = citations_mod.strip_invalid(answer, invalid_ids).strip()
     # A removed title slug is reported like a hallucinated id: both named no retrieved snippet.
     reported = invalid_ids + repaired.stripped
-    uncited = _is_uncited(cleaned, valid, settings.language)
+    uncited = _is_uncited(cleaned, valid, settings.language, _assistant_name(request))
 
     duration_ms = int((time.monotonic() - started) * 1000)
     logger.info(
@@ -539,7 +589,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
             stripped = answer_filter.stripped
             reported = invalid_ids + stripped
-            uncited = _is_uncited(answer, valid, settings.language)
+            uncited = _is_uncited(answer, valid, settings.language, _assistant_name(request))
 
             duration_ms = int((time.monotonic() - started) * 1000)
             logger.info(

@@ -4,6 +4,9 @@
  *   1. resolve or create a thread (when threadId is set, ownership is enforced;
  *      when absent, a new thread is auto-created from the question).
  *   2. persist the user message immediately
+ *   2a. if the question asks who the assistant is ("what is your name?", see
+ *      common/assistant-intent.ts), answer with the configured name
+ *      (`answerCode: 'identity'`, no retrieval, no fusion call) and persist it
  *   3. fan out the question across the granted agents (parallel)
  *   4. if no snippets came back, short-circuit with the `no_results`
  *      fallback answer in the configured `language` (answerCode set, so the
@@ -15,7 +18,7 @@
  *   7. assemble AskResponse with full meta (latencies, request id, errors),
  *      plus `uncited: true` when fusion could not link the answer to a source
  *
- * A `no_results` answer is the gateway's own and is never uncited.
+ * A `no_results` or `identity` answer is the gateway's own and is never uncited.
  */
 
 import { Inject, Injectable } from '@nestjs/common';
@@ -27,12 +30,15 @@ import {
   GATEWAY_LANGUAGE,
   type Language,
 } from '../common/answer-texts';
+import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
+import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { GatewayService } from '../gateway/gateway.service';
 import { FusionService } from '../fusion/fusion.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadsService } from '../threads/threads.service';
 
 export const NO_RESULTS_ANSWER_CODE: AnswerCode = 'no_results';
+export const IDENTITY_ANSWER_CODE: AnswerCode = 'identity';
 
 export interface AskInvocationContext {
   /** When omitted (e.g. legacy callers / tests), thread persistence is skipped. */
@@ -48,6 +54,8 @@ export class AskService {
     private readonly threads: ThreadsService,
     /** Language of the fixed answers; the default serves specs that build the service by hand. */
     @Inject(GATEWAY_LANGUAGE) private readonly language: Language = DEFAULT_LANGUAGE,
+    /** The assistant's name for identity answers; the default serves specs as above. */
+    @Inject(GATEWAY_ASSISTANT) private readonly assistant: AssistantConfig = DEFAULT_ASSISTANT,
   ) {}
 
   async ask(
@@ -76,6 +84,19 @@ export class AskService {
         role: 'user',
         content: req.question,
       });
+    }
+
+    if (isAssistantIdentityQuestion(req.question)) {
+      const identity = answerText(IDENTITY_ANSWER_CODE, this.language, {
+        name: this.assistant.name,
+      });
+      if (threadId) {
+        await this.threads.persistMessage({ threadId, role: 'assistant', content: identity });
+      }
+      return {
+        ...this.assemble(identity, [], [], {}, {}, 0, requestId, Date.now() - start),
+        answerCode: IDENTITY_ANSWER_CODE,
+      };
     }
 
     const fan = await this.gateway.fanOut(req.question, {

@@ -27,6 +27,18 @@ paths:
   # <data>/models with POLDER_DATA_DIR set.
   modelsDir: ""
 
+# The assistant persona, read by the API gateway and by fusion (POLDER_ASSISTANT_NAME,
+# POLDER_ASSISTANT_GENDER). Both stop at startup on an invalid value.
+assistant:
+  # The name the assistant gives when asked "what is your name?" or "who are you?" (the gateway
+  # answers that itself, in the language above), the name fusion's prompt introduces it by, and
+  # the name the web app shows. 1 to 24 characters: letters, digits, spaces, and . ' - , starting
+  # with a letter or digit.
+  name: Berta
+  # female, male, or neutral. Never part of a prompt, and texts refer to the assistant by its
+  # name rather than a pronoun, so every value reads right; kept for texts that need it later.
+  gender: female
+
 # --- Fusion: grounded answers with validated citations ------------------------------------
 fusion:
   # Bind address. Loopback only (127.0.0.1, ::1, or localhost); anything else stops the service.

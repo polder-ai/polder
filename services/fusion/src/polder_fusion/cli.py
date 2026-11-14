@@ -13,9 +13,9 @@ import uvicorn
 from pydantic import ValidationError
 
 from polder_fusion.app import app
-from polder_fusion.config import get_settings
+from polder_fusion.config import get_assistant_settings, get_settings
 from polder_sdk.env import UnresolvedEnvVarError
-from polder_sdk.platform_config import PlatformConfigError
+from polder_sdk.platform_config import PlatformConfigError, platform_config_path
 
 try:  # python-json-logger 3.x moved the formatter; 2.x keeps it in ``jsonlogger``
     from pythonjsonlogger import json as json_logger
@@ -38,6 +38,14 @@ def main() -> None:
         settings = get_settings()
     except (ValidationError, PlatformConfigError, UnresolvedEnvVarError) as exc:
         raise SystemExit(f"polder-fusion: invalid configuration: {exc}") from exc
+    try:
+        get_assistant_settings()
+    except (ValidationError, PlatformConfigError, UnresolvedEnvVarError) as exc:
+        # Shared with the API gateway, so name the file: the fix may be needed there.
+        raise SystemExit(
+            f"polder-fusion: invalid assistant section in {platform_config_path()} "
+            f"(or POLDER_ASSISTANT_*): {exc}"
+        ) from exc
     configure_logging()
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
 

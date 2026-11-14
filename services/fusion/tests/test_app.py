@@ -227,7 +227,7 @@ def test_synthesize_sends_system_and_user_messages(
 
 @pytest.mark.parametrize(
     ("language", "marker"),
-    [("en", "You are Polder"), ("nl", "Je bent Polder")],
+    [("en", "You are Berta"), ("nl", "Je bent Berta")],
 )
 def test_synthesize_uses_the_configured_language(
     monkeypatch: pytest.MonkeyPatch,

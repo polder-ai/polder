@@ -4,6 +4,12 @@ The system prompt and the fixed answer texts come from the message catalog of th
 language (``locales/<language>/fusion.yaml``); the prompt structure below is the same for every
 language.
 
+The system prompt has three parts: the identity sentence with the assistant name, the grounding
+rules (the catalog's ``fusion.prompt.system``, used unchanged), and a last paragraph that lets
+the model give its name when asked. Only the first and the last part carry the name; it is
+validated (see :mod:`polder_fusion.persona`) and XML-escaped. The assistant's gender never goes
+into the prompt.
+
 Prompt-injection guard: every snippet is wrapped in an XML-like ``<snippet>...</snippet>``
 envelope, its attributes and its body are XML-escaped so the content cannot close the envelope
 or forge another one, and the system prompt tells the model to treat anything inside the
@@ -17,6 +23,7 @@ from functools import lru_cache
 from polder_sdk.locale import DEFAULT_LANGUAGE, Catalog, load_catalog
 
 from .config import CATALOG_PACKAGE
+from .persona import DEFAULT_ASSISTANT_NAME, normalize_assistant_name
 from .schema import Snippet
 
 # Heuristic: 0.75 words per token (the real ratio depends on the language).
@@ -29,9 +36,20 @@ def message_catalog(language: str = DEFAULT_LANGUAGE) -> Catalog:
     return load_catalog(CATALOG_PACKAGE, language)
 
 
-def system_prompt(language: str = DEFAULT_LANGUAGE) -> str:
-    """The system prompt in ``language``."""
-    return message_catalog(language).get("fusion.prompt.system").strip()
+def system_prompt(
+    language: str = DEFAULT_LANGUAGE, assistant_name: str = DEFAULT_ASSISTANT_NAME
+) -> str:
+    """The system prompt in ``language``, introducing the assistant as ``assistant_name``.
+
+    Raises:
+        ValueError: if ``assistant_name`` is not a valid name (see persona.py).
+    """
+    catalog = message_catalog(language)
+    name = _xml_escape(normalize_assistant_name(assistant_name))
+    identity = catalog.get("fusion.prompt.identity", name=name).strip()
+    rules = catalog.get("fusion.prompt.system").strip()
+    persona = catalog.get("fusion.prompt.persona", name=name).strip()
+    return f"{identity} {rules}\n\n{persona}"
 
 
 def abstain_phrase(language: str = DEFAULT_LANGUAGE) -> str:
@@ -121,18 +139,19 @@ def build_prompt(
     thread_summary: str | None = None,
     token_budget_per_source: int = 2000,
     language: str = DEFAULT_LANGUAGE,
+    assistant_name: str = DEFAULT_ASSISTANT_NAME,
 ) -> str:
     """Assemble the single raw prompt for ``inference_mode: completion``.
 
     The structure is:
 
-    - the system prompt (policy)
+    - the system prompt (policy), introducing the assistant as ``assistant_name``
     - ``<previous_answer>`` (optional, for follow-up questions)
     - one ``<snippet>`` per evidence chunk (truncated to the token budget)
     - ``<question>``: the user's question
     - ``<answer>``: cue for the model to begin the response
     """
-    parts = [system_prompt(language), ""]
+    parts = [system_prompt(language, assistant_name), ""]
     parts += _context_parts(question, snippets, thread_summary, token_budget_per_source)
     parts.append("<answer>")
     return "\n".join(parts)
@@ -144,6 +163,7 @@ def build_messages(
     thread_summary: str | None = None,
     token_budget_per_source: int = 2000,
     language: str = DEFAULT_LANGUAGE,
+    assistant_name: str = DEFAULT_ASSISTANT_NAME,
 ) -> list[dict[str, str]]:
     """Assemble the chat messages for ``inference_mode: chat`` (the default).
 
@@ -154,6 +174,6 @@ def build_messages(
     """
     user = "\n".join(_context_parts(question, snippets, thread_summary, token_budget_per_source))
     return [
-        {"role": "system", "content": system_prompt(language)},
+        {"role": "system", "content": system_prompt(language, assistant_name)},
         {"role": "user", "content": user},
     ]

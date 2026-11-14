@@ -5,6 +5,7 @@
 
 import { Module } from '@nestjs/common';
 
+import { gatewayAssistantProvider } from '../common/gateway-assistant.provider';
 import { gatewayLanguageProvider } from '../common/gateway-language.provider';
 import { GatewayModule } from '../gateway/gateway.module';
 import { FusionModule } from '../fusion/fusion.module';
@@ -17,6 +18,6 @@ import { AskService } from './ask.service';
 @Module({
   imports: [GatewayModule, FusionModule, RerankModule, ThreadsModule],
   controllers: [AskController],
-  providers: [AskService, gatewayLanguageProvider],
+  providers: [AskService, gatewayLanguageProvider, gatewayAssistantProvider],
 })
 export class AskModule {}

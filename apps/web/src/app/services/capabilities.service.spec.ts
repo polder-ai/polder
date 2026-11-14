@@ -22,6 +22,7 @@ import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { CURRENT_ACCESS, injectReportAccessDenied } from './access.util';
 import { ApiService } from './api.service';
+import { ASSISTANT_NAME } from './assistant.util';
 import { CAPABILITIES_STALE_MS, CapabilitiesService } from './capabilities.service';
 import { GATEWAY_RECONNECTS } from './gateway-reconnect.util';
 
@@ -82,6 +83,36 @@ describe('CapabilitiesService', () => {
     expect(svc.capabilities()).toEqual({ access: ACCESS });
     TestBed.tick();
     expect(calls).toBe(1);
+  });
+
+  it('publishes the assistant name and keeps it when a later load fails', async () => {
+    const answers = [
+      () => of<CapabilitiesResponse>({ assistantName: 'Fien' }),
+      () => throwError(() => new Error('caps boom')),
+    ];
+    response = () => answers[Math.min(calls - 1, answers.length - 1)]!();
+    const svc = TestBed.inject(CapabilitiesService);
+    const name = TestBed.inject(ASSISTANT_NAME);
+    expect(name()).toBeNull();
+
+    TestBed.tick();
+    await settle();
+    expect(name()).toBe('Fien');
+
+    svc.reload();
+    TestBed.tick();
+    await settle();
+    expect(calls).toBe(2);
+    expect(name()).toBe('Fien');
+  });
+
+  it('leaves the assistant name unknown when the gateway sends none', async () => {
+    response = () => of<CapabilitiesResponse>({ assistantName: '  ' });
+    TestBed.inject(CapabilitiesService);
+
+    TestBed.tick();
+    await settle();
+    expect(TestBed.inject(ASSISTANT_NAME)()).toBeNull();
   });
 
   it('keeps empty capabilities when the call fails', async () => {

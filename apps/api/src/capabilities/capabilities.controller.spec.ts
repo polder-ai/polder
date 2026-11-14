@@ -1,6 +1,8 @@
 /**
  * Unit and HTTP tests for CapabilitiesController.
  *
+ *   - `assistantName`: the configured assistant name, always present (the
+ *     default "Berta" when the controller is built by hand);
  *   - `access`: absent while
  *     access.enabled is false — the policy is not even asked — and equal to
  *     what the resolver gives the session while it is true, for the bases
@@ -28,6 +30,8 @@ import {
   type AccessHarness,
 } from '../access/access.test-utils';
 
+import { GATEWAY_ASSISTANT } from '../common/assistant';
+
 import { CapabilitiesController } from './capabilities.controller';
 
 /** A policy with the flag off whose forRequest must never be reached. */
@@ -50,12 +54,17 @@ describe('CapabilitiesController', () => {
   });
 
   describe('access.enabled false', () => {
-    it('returns an empty object without an access field, without asking the policy', async () => {
+    it('returns only the assistant name, without an access field, without asking the policy', async () => {
       const policy = flagOff();
       const res = await new CapabilitiesController(policy).capabilities(requestAs([]));
-      expect(res).toEqual({});
+      expect(res).toEqual({ assistantName: 'Berta' });
       expect(res).not.toHaveProperty('access');
       expect(policy.forRequest).not.toHaveBeenCalled();
+    });
+
+    it('returns the configured assistant name', async () => {
+      const controller = new CapabilitiesController(flagOff(), { name: 'Fien', gender: 'neutral' });
+      expect(await controller.capabilities(requestAs([]))).toEqual({ assistantName: 'Fien' });
     });
   });
 
@@ -156,7 +165,10 @@ describe('CapabilitiesController', () => {
     async function start(policy: AccessPolicyService): Promise<void> {
       const moduleRef = await Test.createTestingModule({
         controllers: [CapabilitiesController],
-        providers: [{ provide: AccessPolicyService, useValue: policy }],
+        providers: [
+          { provide: AccessPolicyService, useValue: policy },
+          { provide: GATEWAY_ASSISTANT, useValue: { name: 'Fien', gender: 'neutral' } },
+        ],
       }).compile();
       app = moduleRef.createNestApplication({ logger: false });
       app.use(fakeSession);
@@ -176,7 +188,7 @@ describe('CapabilitiesController', () => {
         .set('x-test-groups', REQUIRED_GROUP);
       expect(res.status).toBe(200);
       expect(res.headers['cache-control']).toBe('no-store');
-      expect(res.body).toEqual({});
+      expect(res.body).toEqual({ assistantName: 'Fien' });
     });
 
     it('flag on: 200 with the user’s access, with Cache-Control: no-store', async () => {
@@ -190,6 +202,7 @@ describe('CapabilitiesController', () => {
       expect(res.status).toBe(200);
       expect(res.headers['cache-control']).toBe('no-store');
       expect(res.body.access).toEqual(await h.policy.forGroups(['Team_Finance']));
+      expect(res.body.assistantName).toBe('Fien');
     });
 
     it('flag on, basis none: 403 AccessDeniedBody no_access_role, still no-store', async () => {

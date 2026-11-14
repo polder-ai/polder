@@ -337,4 +337,73 @@ describe('ChatStreamService threads integration', () => {
     expect(detail.messages.find((m) => m.role === 'assistant')?.uncited).toBe(true);
     expect(detail.messages.find((m) => m.role === 'user')?.uncited).toBeUndefined();
   });
+
+  describe('identity questions', () => {
+    function build(language: 'en' | 'nl') {
+      const threads = buildThreadsSvc(ds);
+      const gateway = { fanOutObservable: jest.fn() } as unknown as GatewayService;
+      const fusion = { synthesizeStream: jest.fn() } as unknown as FusionService;
+      const rerank = { rerank: jest.fn() } as unknown as RerankService;
+      const relevance = {
+        filter: jest.fn(),
+      } as unknown as import('../threads/thread-relevance.service').ThreadRelevanceService;
+      const svc = new ChatStreamService(gateway, fusion, rerank, threads, relevance, language, {
+        name: 'Fien',
+        gender: 'neutral',
+      });
+      return { svc, threads, gateway, fusion, rerank };
+    }
+
+    function collect(stream$: ReturnType<ChatStreamService['stream']>): Promise<StreamEvent[]> {
+      const events: StreamEvent[] = [];
+      return new Promise((resolve, reject) => {
+        stream$.subscribe({ next: (e) => events.push(e), complete: () => resolve(events), error: reject });
+      });
+    }
+
+    it.each([
+      ['en', 'What is your name?', 'My name is Fien. I answer questions from your documents and cite the source.'],
+      ['nl', 'wie ben je', 'Ik heet Fien. Ik beantwoord vragen uit je documenten en noem de bron.'],
+    ] as const)(
+      '%s: streams the name as the answer with answerCode identity and persists it',
+      async (language, question, text) => {
+        const { svc, threads, gateway, fusion, rerank } = build(language);
+
+        const events = await collect(svc.stream({ question }, 'req-id', { userId: 'user-a' }));
+
+        expect(events.map((e) => e.type)).toEqual(['phase', 'token', 'done']);
+        expect(events[1]).toEqual({ type: 'token', text });
+        const done = events[2] as Extract<StreamEvent, { type: 'done' }>;
+        expect(done.answerCode).toBe('identity');
+        expect(done.citations).toEqual([]);
+        expect(done.snippets).toEqual([]);
+        expect(done.uncited).toBeUndefined();
+        expect(done.meta.fusionLatencyMs).toBe(0);
+        expect(done.thread?.messageId).toBeDefined();
+        expect(gateway.fanOutObservable).not.toHaveBeenCalled();
+        expect(rerank.rerank).not.toHaveBeenCalled();
+        expect(fusion.synthesizeStream).not.toHaveBeenCalled();
+
+        const detail = await threads.detail('user-a', done.thread!.threadId);
+        expect(detail.messages.map((m) => [m.role, m.content])).toEqual([
+          ['user', question],
+          ['assistant', text],
+        ]);
+        const assistant = detail.messages.find((m) => m.role === 'assistant');
+        expect(assistant?.id).toBe(done.thread!.messageId);
+        expect(assistant?.citations ?? []).toEqual([]);
+        expect(assistant?.uncited).toBeUndefined();
+      },
+    );
+
+    it('answers without a thread too (no userId)', async () => {
+      const { svc } = build('en');
+
+      const events = await collect(svc.stream({ question: 'who are you?' }, 'req-anon'));
+
+      const done = events.find((e): e is Extract<StreamEvent, { type: 'done' }> => e.type === 'done');
+      expect(done?.answerCode).toBe('identity');
+      expect(done?.thread).toBeUndefined();
+    });
+  });
 });

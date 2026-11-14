@@ -15,7 +15,9 @@
  *     follows a role change at once.
  *
  * The access itself is published through CURRENT_ACCESS (`access.util.ts`),
- * for the parts of the app that must not depend on this load.
+ * for the parts of the app that must not depend on this load; the
+ * assistant's name (`assistantName`) likewise through ASSISTANT_NAME
+ * (`assistant.util.ts`). A failed load keeps the last name.
  */
 
 import { DOCUMENT, DestroyRef, Service, computed, inject, signal, untracked } from '@angular/core';
@@ -26,6 +28,7 @@ import { catchError, of, tap } from 'rxjs';
 
 import { CURRENT_ACCESS, accessDeniedBody, onAccessDenied } from './access.util';
 import { ApiService } from './api.service';
+import { ASSISTANT_NAME, assistantNameOf } from './assistant.util';
 import { onGatewayReconnect } from './gateway-reconnect.util';
 
 const DEFAULT_CAPABILITIES: CapabilitiesResponse = {};
@@ -38,6 +41,7 @@ export class CapabilitiesService {
   private readonly api = inject(ApiService);
   private readonly doc = inject(DOCUMENT);
   private readonly currentAccess = inject(CURRENT_ACCESS);
+  private readonly assistantName = inject(ASSISTANT_NAME);
   /** True when the last load failed; a gateway comeback loads them again. */
   private failed = false;
   /** The last capabilities the gateway answered; a failed reload keeps them. */
@@ -54,6 +58,7 @@ export class CapabilitiesService {
           this.failed = false;
           this.lastGood = caps;
           this._noAccess.set(false);
+          this.assistantName.set(assistantNameOf(caps));
           this.settle(caps.access ?? null);
         }),
         catchError((err: unknown) => {

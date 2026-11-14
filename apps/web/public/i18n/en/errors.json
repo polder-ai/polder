@@ -73,7 +73,8 @@
     "stream_failed": "Something went wrong while answering. Try again."
   },
   "answer": {
-    "no_results": "No relevant information was found in the connected sources. Try rephrasing your question."
+    "no_results": "No relevant information was found in the connected sources. Try rephrasing your question.",
+    "identity": "My name is {{ assistant }}. I answer questions from your documents and cite the source."
   },
   "admin": {
     "invalid": "The data does not meet the rules.",

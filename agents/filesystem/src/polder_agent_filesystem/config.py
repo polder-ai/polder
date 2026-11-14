@@ -351,9 +351,19 @@ class ParsersConfig:
 
 @dataclass
 class ClassifierConfig:
+    # "ollama" (the Ollama chat API) or "openai" (an OpenAI-compatible
+    # /v1/chat/completions server such as llama-server).
     backend: str = "ollama"
     ollama_host: str = "http://127.0.0.1:11434"
+    # The model the backend selects. llama-server serves one model and ignores
+    # the name, but it is still part of the classification cache key.
     model: str = "qwen3:14b"
+    # backend "openai" only: the server's base URL (without /v1). Document
+    # excerpts go there, so a non-loopback host is refused unless
+    # openai_allow_remote is true.
+    openai_base_url: str = "http://127.0.0.1:8005"
+    openai_timeout_s: float = 120.0
+    openai_allow_remote: bool = False
     temperature: float = 0.1
     max_tokens: int = 256
     confidence_threshold: float = 0.6

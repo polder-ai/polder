@@ -82,6 +82,79 @@ describe('AskService', () => {
     });
   });
 
+  describe('identity questions', () => {
+    function setup(language: 'en' | 'nl' = 'en') {
+      const gateway = { fanOut: jest.fn() } as unknown as GatewayService;
+      const fusion = { synthesize: jest.fn() } as unknown as FusionService;
+      const rerank = { rerank: jest.fn() } as unknown as RerankService;
+      const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+      const threads = {
+        ...noopThreads,
+        create: jest.fn().mockResolvedValue({ id: 't-1' }),
+        persistMessage,
+      } as unknown as ThreadsService;
+      const svc = new AskService(gateway, fusion, rerank, threads, language, {
+        name: 'Fien',
+        gender: 'neutral',
+      });
+      return { svc, gateway, fusion, rerank, persistMessage };
+    }
+
+    it('answers with the configured name, without retrieval, rerank or fusion', async () => {
+      const { svc, gateway, fusion, rerank } = setup();
+
+      const res = await svc.ask({ question: 'What is your name?' }, 'req-id');
+      expect(res.answer).toBe(
+        'My name is Fien. I answer questions from your documents and cite the source.',
+      );
+      expect(res.answerCode).toBe('identity');
+      expect(res.citations).toEqual([]);
+      expect(res.snippets).toEqual([]);
+      expect(res.uncited).toBeUndefined();
+      expect(res.meta).toMatchObject({ requestId: 'req-id', agentLatencies: {}, fusionLatencyMs: 0 });
+      expect(gateway.fanOut).not.toHaveBeenCalled();
+      expect(rerank.rerank).not.toHaveBeenCalled();
+      expect(fusion.synthesize).not.toHaveBeenCalled();
+    });
+
+    it('writes the answer in the configured language and persists it on the thread', async () => {
+      const { svc, persistMessage } = setup('nl');
+
+      const res = await svc.ask({ question: 'Hoe heet je?' }, 'req-nl', { userId: 'u-1' });
+      const text = 'Ik heet Fien. Ik beantwoord vragen uit je documenten en noem de bron.';
+      expect(res.answer).toBe(text);
+      expect(res.answerCode).toBe('identity');
+      expect(persistMessage).toHaveBeenNthCalledWith(1, {
+        threadId: 't-1',
+        role: 'user',
+        content: 'Hoe heet je?',
+      });
+      expect(persistMessage).toHaveBeenLastCalledWith({
+        threadId: 't-1',
+        role: 'assistant',
+        content: text,
+      });
+    });
+
+    it('defaults to Berta when no assistant config is injected', async () => {
+      const gateway = { fanOut: jest.fn() } as unknown as GatewayService;
+      const fusion = { synthesize: jest.fn() } as unknown as FusionService;
+      const svc = new AskService(gateway, fusion, passthroughRerank, noopThreads);
+
+      const res = await svc.ask({ question: 'who are you' }, 'req-d');
+      expect(res.answer).toMatch(/^My name is Berta\. /);
+    });
+
+    it('sends a near-miss to retrieval as usual', async () => {
+      const { svc, gateway } = setup();
+      (gateway.fanOut as jest.Mock).mockResolvedValue({ snippets: [], latencies: {}, errors: {} });
+
+      const res = await svc.ask({ question: 'What is the name of the policy?' }, 'req-n');
+      expect(gateway.fanOut).toHaveBeenCalledTimes(1);
+      expect(res.answerCode).toBe('no_results');
+    });
+  });
+
   it('happy path: calls fusion and assembles full meta with agent latencies', async () => {
     const snippets = [snippet('conf-1'), snippet('jira-1')];
     const gateway = {

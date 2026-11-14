@@ -14,7 +14,10 @@
  *
  * A fixed gateway answer (`answerCode`, e.g. `no_results`) shows the web
  * app's own text for the code (`errors.answer.*`) instead of the English
- * fallback the gateway streamed. Error messages show their `errorKey`.
+ * fallback the gateway streamed. The `identity` text names the assistant
+ * (`{{ assistant }}`, from ASSISTANT_NAME); until that name is known it
+ * shows the gateway's text, which already carries it. Error messages show
+ * their `errorKey`.
  *
  * A finished answer that fusion could not link to any source (`uncited`)
  * gets a short note right under its text, so the reader checks it before
@@ -58,6 +61,7 @@ import { answerCodeKey } from '../i18n/error-texts';
 import { LanguageService } from '../i18n/language.service';
 import type { ChatMessage } from '../models/chat-message.model';
 import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
+import { ASSISTANT_NAME } from '../services/assistant.util';
 import {
   type CitationMarker,
   numberCitations,
@@ -142,7 +146,11 @@ const MAX_STRIP_IMAGES = 6;
               />
             } @else if (message().answerCode && !message().streaming) {
               <p class="fixed-answer" data-testid="msg-fixed-answer">
-                {{ fixedAnswerKey() | transloco }}
+                @if (fixedAnswerKey(); as key) {
+                  {{ key | transloco: fixedAnswerParams() }}
+                } @else {
+                  {{ message().content }}
+                }
               </p>
             } @else {
               <markdown [data]="throttledRendered()" />
@@ -371,6 +379,7 @@ export class MessageComponent {
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly destroyRef = inject(DestroyRef);
   private readonly access = inject(CURRENT_ACCESS);
+  private readonly assistantName = inject(ASSISTANT_NAME);
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);
 
@@ -402,11 +411,23 @@ export class MessageComponent {
     return m.role === 'assistant' && m.kind === 'document-tool-result' && !!m.documentToolResult;
   });
 
-  /** Translation key of a fixed gateway answer (`answerCode`), e.g. no results. */
+  /**
+   * Translation key of a fixed gateway answer (`answerCode`), e.g. no
+   * results. Empty for `identity` while the assistant's name is unknown: the
+   * message then shows the gateway's own text, which names the assistant.
+   */
   readonly fixedAnswerKey = computed<string>(() => {
     const code = this.message().answerCode;
-    return code ? answerCodeKey(code) : '';
+    if (!code || (code === 'identity' && !this.assistantName())) {
+      return '';
+    }
+    return answerCodeKey(code);
   });
+
+  /** Parameters of the fixed answer texts: the assistant's name. */
+  readonly fixedAnswerParams = computed<Record<string, string>>(() => ({
+    assistant: this.assistantName() ?? '',
+  }));
 
   constructor() {
     // Coalesce per-token re-parse into per-frame flushes during

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+from .persona import normalize_assistant_name
 
 #: Agent ids are lowercase: a letter, then letters, digits, and hyphens.
 AGENT_ID_PATTERN = r"^[a-z][a-z0-9-]*$"
@@ -55,12 +57,26 @@ class Citation(BaseModel):
     positions: list[int]
 
 
+class Persona(BaseModel):
+    """The assistant persona the system prompt introduces (only the name, never the gender)."""
+
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_valid(cls, value: str) -> str:
+        # The gateway validated it already; fusion does not rely on that (see persona.py).
+        return normalize_assistant_name(value)
+
+
 class FusionRequest(BaseModel):
     """Inbound payload from the API gateway."""
 
     question: str
     snippets: list[Snippet]
     threadSummary: str | None = None
+    # Absent: the configured ``assistant.name`` (see config.AssistantSettings).
+    persona: Persona | None = None
 
 
 class FusionResponse(BaseModel):
