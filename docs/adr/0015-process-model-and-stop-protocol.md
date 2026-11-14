@@ -71,3 +71,28 @@ the next start.
 - **Operating system services** (launchd, systemd, Windows services). Suitable for servers, but
   needs administrator rights and changes the install model of a desktop app. Rejected for the
   desktop; server deployments keep that option.
+
+## Implementation notes
+
+*Added 2026-11-14, while the status is Proposed.* `tools/run-all.py` opens the channel
+(`tools/control_channel.py`) and writes `run.json` next to `state.json`; the `polder` command
+(`packages/launcher`) starts run-all with `--detached` and uses the channel for status, stop, and
+index. See [Running the platform](../operations/run-all.md#control-channel). The clean stop of
+step 2 is chosen per OS and per way of starting:
+
+| | Started by `polder start` (`--detached`) | Started in a terminal |
+|---|---|---|
+| Linux, macOS | `SIGTERM` to the service's own process group | `SIGTERM` to the service, which uv and pnpm pass on |
+| Windows | `CTRL_BREAK` to the service's own process group, in run-all's console without a window | Ctrl+C to the whole console, as `deploy/windows/stop-run-all.ps1` does; services cannot be reached one by one there |
+
+Services are asked the last of the inventory first, each gets `shutdown.step_s` before the next
+one is asked, and after `shutdown.grace_s` what still runs is killed: `SIGKILL` to the process
+group on Linux and macOS, `TerminateProcess` plus the job object on Windows. `SIGTERM` uvicorn
+handles like Ctrl+C, and a second one does not force an exit, which a second `SIGINT` would.
+
+Not verified on Windows yet, and the largest risk: `polder start` runs under `uv run`, which may
+keep its children in a kill-on-close job object. The launcher starts run-all with
+`CREATE_BREAKAWAY_FROM_JOB` and, when the job does not allow that, without it; in that case
+run-all would end when `uv` exits, without a warning. The Windows smoke test must start Polder
+with `uv run polder start` and with `Polder.cmd`, close the window, and check that run-all and
+the services keep running, then stop and check for leftover processes and WAL files.

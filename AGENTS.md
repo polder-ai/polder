@@ -22,6 +22,7 @@ applies here too.
 | Path | What lives there |
 |---|---|
 | `packages/sdk/` | `polder-sdk`: shared Python library used by agents and services |
+| `packages/launcher/` | `polder-launcher`: the `polder` command (start, stop, status, index, logs, doctor) |
 | `packages/shared-types/` | `@polder-ai/shared-types`: TypeScript contracts |
 | `agents/` | Data-source agents (plugins), *v0.1* |
 | `services/` | Fusion, rerank, and document-tools services, *v0.1* |

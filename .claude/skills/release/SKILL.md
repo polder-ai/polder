@@ -34,6 +34,7 @@ form (`0.2.0a1`); `package.json` uses the SemVer form (`0.2.0-alpha.1`). Find ea
 git grep -n -E '^version|"version"' -- '*/pyproject.toml' '*/*/pyproject.toml' '*/package.json' '*/*/package.json' 'agents/*/agent.yaml'
 ```
 
+The list includes `packages/sdk/pyproject.toml` and `packages/launcher/pyproject.toml`; bump both.
 Leave the workspace root `pyproject.toml` (`0.0.0`, not published) alone. Then refresh the lock
 file with `uv lock` and check that the diff only changes Polder package versions.
 

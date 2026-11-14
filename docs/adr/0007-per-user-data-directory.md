@@ -41,6 +41,10 @@ Rules:
 - **The launcher always sets it.** The launcher and the desktop shell compute the default and pass
   `POLDER_DATA_DIR` to the supervisor and every service, so no service has to guess. One function
   in `polder_sdk` computes the default, and the gateway mirrors it.
+
+  *Clarification (2026-11-14):* in a git checkout the `polder` command follows the shell and
+  `.env` for `POLDER_DATA_DIR`, as setup and run-all do, and sets the default itself only in
+  packaged installs (work package B10).
 - **Layout.** The directory holds `state.json` (chosen profile, hardware fingerprint, ports, setup
   phase), `config/` (`polder.yaml` and `agents/<id>/config.yaml`), `models/`, `index/`, `db/`,
   `branding/`, `logs/`, and `diagnostics/`. The exact names are fixed in the implementation and

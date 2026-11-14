@@ -51,6 +51,7 @@
 | Embeddings | llama.cpp `llama-server --embedding` | Shared bge-m3 server on :8010 so agents don't each load the model |
 | Ollama | external | Runs the file-share agent's document classifier (and optional VLM OCR) |
 | SDK | `packages/sdk` | Shared Python code: config and profiles, device detection, inference and embedding clients, chunking, shard metadata and reuse, media store, locale catalogs |
+| Launcher | `packages/launcher` | The `polder` command: starts the supervisor in the background and talks to it through its loopback control channel (start, stop, status, index, logs, doctor) |
 | Shared types | `packages/shared-types` | TypeScript contracts between the API and the web app, plus the draft agent contract |
 
 ### Question flow (today)
@@ -181,7 +182,9 @@ an ADR before it is built.
 
 - **Native:** `tools/setup.py` installs dependencies, llama.cpp, and models for a profile, and
   `tools/run-all.py` starts, restarts, and stops every service
-  ([guide](../operations/run-all.md)).
+  ([guide](../operations/run-all.md)). `uv run polder start` runs it in the background and
+  `polder stop` stops it through its control channel
+  ([ADR 0015](../adr/0015-process-model-and-stop-protocol.md)).
 - **Templates:** a hardened systemd unit for the inference server (`deploy/systemd`) and Windows
   scheduled-task scripts (`deploy/windows`). See [deployment](../deployment.md).
 - **Target:** a `docker compose` quickstart and launchd templates for macOS.
