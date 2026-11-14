@@ -1,0 +1,144 @@
+"""Tests for the supervisor's run file (run.json): location, owner-only writes, staleness.
+
+uv run pytest packages/sdk/tests/test_runfile.py -q
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from polder_sdk import runfile
+from polder_sdk.runfile import RunFileError, RunInfo
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+
+
+def _info(**overrides: object) -> RunInfo:
+    values: dict[str, object] = {"pid": os.getpid(), "port": 40123, "token": "t" * 43}
+    values.update(overrides)
+    return RunInfo(**values)  # type: ignore[arg-type]
+
+
+def test_the_run_file_sits_next_to_state_json_in_the_data_dir(tmp_path):
+    data = tmp_path / "Polder"
+    env = {"POLDER_DATA_DIR": str(data)}
+
+    assert runfile.run_file(env, root=tmp_path / "repo") == data / "run.json"
+
+
+def test_without_a_data_dir_the_run_file_sits_in_the_checkouts_data_folder(tmp_path):
+    assert runfile.run_file({}, root=tmp_path) == tmp_path / "data" / "run.json"
+
+
+def test_a_relative_data_dir_is_refused():
+    with pytest.raises(ValueError, match="absolute"):
+        runfile.run_file({"POLDER_DATA_DIR": "relative/dir"}, root=Path("/"))
+
+
+def test_write_then_read_gives_the_same_info(tmp_path):
+    path = tmp_path / "data" / "run.json"
+    info = _info(profile="cpu-16gb", gateway_url="http://127.0.0.1:3000/", detached=True)
+
+    runfile.write_run_file(path, info)
+
+    assert runfile.read_run_file(path) == info
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == runfile.RUN_FILE_VERSION
+    assert [p.name for p in path.parent.iterdir()] == ["run.json"], "no temporary file left"
+
+
+@posix_only
+def test_the_run_file_and_a_new_folder_are_owner_only(tmp_path):
+    previous = os.umask(0o002)  # a permissive umask must not leak the token
+    try:
+        path = tmp_path / "new" / "run.json"
+        runfile.write_run_file(path, _info())
+    finally:
+        os.umask(previous)
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert runfile.private_file_problems(path) == []
+
+
+@posix_only
+def test_a_run_file_others_can_read_is_reported(tmp_path):
+    path = tmp_path / "run.json"
+    runfile.write_run_file(path, _info())
+    os.chmod(path, 0o644)
+
+    assert "644" in runfile.private_file_problems(path)[0]
+
+
+def test_the_token_is_not_in_the_repr():
+    assert "t" * 43 not in repr(_info())
+
+
+def test_a_missing_run_file_reads_as_none(tmp_path):
+    assert runfile.read_run_file(tmp_path / "run.json") is None
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        "[]",
+        '{"version": 99, "pid": 1, "port": 2, "token": "x"}',
+        '{"version": 1, "pid": 0, "port": 2, "token": "x"}',
+        '{"version": 1, "pid": 1, "port": 70000, "token": "x"}',
+        '{"version": 1, "pid": 1, "port": 2, "token": ""}',
+        '{"version": 1, "pid": true, "port": 2, "token": "x"}',
+    ],
+)
+def test_an_invalid_run_file_is_an_error(tmp_path, content):
+    path = tmp_path / "run.json"
+    path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(RunFileError):
+        runfile.read_run_file(path)
+
+
+def test_a_supervisor_removes_only_its_own_run_file(tmp_path):
+    path = tmp_path / "run.json"
+    runfile.write_run_file(path, _info(pid=4242))
+
+    assert runfile.remove_run_file(path, pid=1234) is False
+    assert path.exists(), "a newer supervisor's file stays"
+    assert runfile.remove_run_file(path, pid=4242) is True
+    assert not path.exists()
+    assert runfile.remove_run_file(path) is False
+
+
+def test_this_process_is_alive_and_a_finished_one_is_not():
+    child = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.getpid())"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert runfile.pid_alive(os.getpid()) is True
+    assert runfile.pid_alive(int(child.stdout)) is False
+    assert runfile.pid_alive(0) is False
+
+
+def test_a_supervisor_is_reachable_only_while_its_port_listens():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert runfile.supervisor_reachable(_info(port=port)) is True
+    assert runfile.supervisor_reachable(_info(port=port)) is False
+
+
+def test_a_run_file_of_a_process_that_is_gone_is_stale(monkeypatch):
+    monkeypatch.setattr(runfile, "pid_alive", lambda pid: False)
+
+    assert runfile.supervisor_reachable(_info()) is False

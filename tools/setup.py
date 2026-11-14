@@ -747,8 +747,11 @@ def closing_lines(
 ) -> list[str]:
     """What to run next, as literal commands for the profile that was chosen.
 
-    With ``config_created`` the filesystem config was just written from the example, so no
-    ``cp`` step is shown; a dry run never shows it either, because a real run creates the file.
+    The `polder` command is the same on every OS: it starts Polder in the background with the
+    profile setup recorded, and indexes without a second terminal. The run-all line stays for
+    developers who want the output in this terminal. With ``config_created`` the filesystem
+    config was just written from the example, so no ``cp`` step is shown; a dry run never shows
+    it either, because a real run creates the file.
     """
     # On Windows run-all does not re-run itself with the workspace interpreter (see its
     # _ensure_dependencies), so a bare `python` would stop on the missing PyYAML.
@@ -760,7 +763,21 @@ def closing_lines(
         index = f'$env:POLDER_PROFILE = "{profile}"; uv run polder-filesystem-pipeline'
     else:
         index = f"POLDER_PROFILE={profile} uv run polder-filesystem-pipeline"
-    index_line = f"  then, in a second terminal: {index}   (indexes the documents)"
+    # `polder start` uses the profile this run records in state.json (`--profile auto`).
+    start = "uv run polder start"
+    double_click = {"nt": "Polder.cmd"}.get(os.name, "")
+    if not double_click and sys.platform == "darwin":
+        double_click = "Polder.command"
+    or_click = f"; or double-click {double_click} in this folder" if double_click else ""
+    steps = [
+        f"{start}   (starts Polder in the background and opens http://127.0.0.1:3000/{or_click})",
+        "uv run polder index   (indexes the documents; `uv run polder status` shows progress)",
+        "uv run polder stop    (stops Polder cleanly)",
+    ]
+    developers = (
+        f"  Developers: {run_all} keeps everything in this terminal (Ctrl+C stops it); "
+        f"index with {index} in a second one."
+    )
     lines = ["dry run: nothing was changed. After a real run, next:" if dry_run else "done. Next:"]
     target = filesystem_config_target(root, env)
     if not dry_run and not target.is_file():
@@ -768,16 +785,15 @@ def closing_lines(
             f"  1. cp {FILESYSTEM_CONFIG_EXAMPLE.as_posix()} {_shown(target, root)}"
             "   (then point sources.roots at your documents)"
         )
-        lines.append(f"  2. {run_all}   (starts every service; keep it running)")
-        lines.append(index_line)
+        lines.extend(f"  {n}. {step}" for n, step in enumerate(steps, start=2))
     else:
-        lines.append(f"  {run_all}   (starts every service; keep it running)")
-        lines.append(index_line)
+        lines.extend(f"  {step}" for step in steps)
         if config_created:
             lines.append(
                 "  The filesystem agent indexes the sample corpus in examples/corpus; set "
                 "POLDER_FILESYSTEM_ROOT to a folder of your own to index that instead."
             )
+    lines.append(developers)
     data = load_sdk_paths().data_dir(env)
     if data is not None:
         lines.append(

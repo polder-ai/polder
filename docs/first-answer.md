@@ -98,49 +98,60 @@ models for `cpu-16gb` (checked against pinned checksums), pulls the Ollama model
 `agents/filesystem/config.yaml` from `agents/filesystem/config.example.yaml`. That file points the
 agent at the sample corpus in `examples/corpus/`.
 
-Setup ends with `done. Next:` and the command for step 3. A failed setup is safe to run again:
-each step reuses what is already in place.
+Setup ends with `done. Next:` and the commands for steps 3, 4, and 6. A failed setup is safe to
+run again: each step reuses what is already in place. When something does not work,
+`uv run polder doctor` checks what Polder needs and says how to fix it.
 
 ## 3. Start Polder
 
 ```bash
-python3 tools/run-all.py --profile cpu-16gb
+uv run polder start
 ```
 
-On Windows, use `uv run python tools/run-all.py --profile cpu-16gb`.
+The command is the same on Windows. Instead of typing it, you can also double-click
+`Polder.command` (macOS) or `Polder.cmd` (Windows) in the `polder` folder.
 
-Leave this terminal open. It runs every service and prints their output. On the first start it
-builds the web app before anything else, which can take a minute on a slow machine; later
-starts reuse the build until the web app's sources change. You will see two notices that the `confluence` and
-`jira` agents are skipped, because they have no `config.yaml` of their own. That is expected:
-this tutorial uses only the `filesystem` agent.
+`polder start` checks that the ports Polder needs are free, starts every service in the
+background, waits until Polder answers, and opens <http://127.0.0.1:3000> in your browser. It uses
+the profile setup recorded for this computer (`cpu-16gb` here). On the first start it builds the
+web app and loads the models, which can take a few minutes on a slow machine; it prints a line
+every few seconds while it waits. You can close the terminal afterwards: Polder keeps running.
 
-The models take a while to load. Check that the inference server and the embedding server are
-ready. Each answers `{"status":"ok"}` once its model is loaded and HTTP 503 while it loads (on
-Windows PowerShell, type `curl.exe`):
+To see what runs, and whether each part answers:
 
 ```bash
-curl http://127.0.0.1:8005/health
-curl http://127.0.0.1:8010/health
+uv run polder status
 ```
+
+The `confluence-agent` and `jira-agent` lines say they do not run, because they have no
+`config.yaml` of their own. That is expected: this tutorial uses only the `filesystem` agent.
 
 ## 4. Index the sample corpus
 
-Open a second terminal in the same `polder` folder. Select the profile for this terminal, then run
-the pipeline, which reads the files, sorts them into topics with Ollama, and builds the index:
-
 ```bash
-export POLDER_PROFILE=cpu-16gb
-uv run polder-filesystem-pipeline
+uv run polder index
 ```
 
-In Windows PowerShell, set the profile with `$env:POLDER_PROFILE = "cpu-16gb"` instead of
-`export`.
+This starts the indexing in the background: Polder reads the files, sorts them into topics with
+Ollama, and builds the index. It is the slowest step. Follow it with:
 
-This is the slowest step. First the output shows a line that starts with `[pipeline] done`: the
-files are read and sorted. Then the index is built, which ends with a `=== Summary ===` table that
-lists the number of vectors per topic. Wait until your prompt comes back. If an error appears
+```bash
+uv run polder logs --follow
+```
+
+First a line that contains `[pipeline] done` appears: the files are read and sorted. Then the
+index is built, which ends with a `=== Summary ===` table that lists the number of vectors per
+topic. Press Ctrl+C to stop following the log; the indexing itself goes on. If an error appears
 instead, see [Troubleshooting](troubleshooting.md).
+
+??? note "For developers: everything in one terminal"
+
+    `python3 tools/run-all.py --profile cpu-16gb` (Windows:
+    `uv run python tools/run-all.py --profile cpu-16gb`) runs every service in the foreground and
+    prints their output; Ctrl+C stops it. Index in a second terminal with
+    `POLDER_PROFILE=cpu-16gb uv run polder-filesystem-pipeline` (PowerShell:
+    `$env:POLDER_PROFILE = "cpu-16gb"; uv run polder-filesystem-pipeline`). `uv run polder status`
+    and `uv run polder stop` work for that run too.
 
 ## 5. Ask a question
 
@@ -163,13 +174,18 @@ invent a figure.
 
 ## 6. Stop Polder
 
-Go to the first terminal and press Ctrl+C once. Polder waits up to 20 seconds for the services to
-shut down cleanly.
+```bash
+uv run polder stop
+```
+
+Polder asks every service to shut down cleanly, waits up to 20 seconds, and then says which
+services stopped cleanly and which it had to stop hard.
 
 ## Where to go next
 
 - To index your own folder, set `POLDER_FILESYSTEM_ROOT` to its absolute path in the terminal
-  where you run `uv run polder-filesystem-pipeline`, then run the pipeline again. The agent
+  where you run `uv run polder start` (or in `.env`), start Polder again, and run
+  `uv run polder index`. The agent
   indexes the file types enabled under `parsers.extensions` in
   `agents/filesystem/config.yaml`, which includes `.txt` and `.md`.
 - To find out what Polder put on your disk, and how to remove it, read

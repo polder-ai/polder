@@ -84,6 +84,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runtime, hardware detection and profile contract v2, settings store and local administrator,
   branding and theme contract, assistant persona, signing and distribution, and the process
   model and stop protocol. See `docs/adr/`.
+- The `polder` command (new package `packages/launcher`), so nobody needs to keep a terminal open:
+  `uv run polder start` checks the ports (naming the program that holds a taken one), starts
+  `tools/run-all.py` in the background, waits until the gateway answers, and opens
+  <http://127.0.0.1:3000>; `polder status`, `polder index` (indexing without a second terminal),
+  `polder logs [--follow]`, `polder stop`, and `polder doctor` (uv, Node.js, pnpm, profile, data
+  directory, models, llama.cpp, ports; a plain-language fix for each problem). Double-click
+  `Polder.command` (macOS), `Polder.cmd` or `polder.ps1` (Windows) to start; the docs show a
+  Linux desktop entry. Setup now ends with these commands; the run-all commands stay for
+  developers.
+- run-all's control channel (ADR 0015): it listens on a free port on `127.0.0.1` and writes the
+  port and a random token to an owner-only `run.json` next to `state.json`, which it removes on
+  exit. `GET /status`, `POST /stop`, and `POST /index` need the token and refuse non-loopback
+  clients, foreign `Host` headers, and browser requests. A stop asks the services one by one, the
+  last of the inventory first (`SIGTERM` to each service's process group, `CTRL_BREAK` on
+  Windows), waits up to the grace period, kills what still runs, and reports which services
+  stopped cleanly. `SIGTERM` to run-all and the exit of a `--parent-pid` process stop it the same
+  way. New run-all options `--detached`, `--preflight` (ports, prerequisites, and configuration as
+  JSON), `--no-control`, and `--parent-pid`; new inventory keys `gateway`, `index`, and a
+  top-level `shutdown:` block (`grace_s`, `step_s`). A busy-port warning now names the program
+  that holds the port.
 
 ### Changed
 

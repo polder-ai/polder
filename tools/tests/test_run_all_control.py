@@ -1,0 +1,869 @@
+"""Tests for run-all's control channel, stop protocol, index trigger, and preflight (ADR 0015).
+
+Offline: every child process is a fake, the run file lives in a temporary folder, and the agent
+that `index` calls is a stub HTTP server on 127.0.0.1.
+
+    uv run pytest tools/tests/test_run_all_control.py -q
+"""
+
+from __future__ import annotations
+
+import http.client
+import http.server
+import itertools
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+
+TOOLS_DIR = Path(__file__).resolve().parent.parent
+
+
+def _load_run_all():
+    if "run_all" in sys.modules:
+        return sys.modules["run_all"]
+    import importlib.util
+
+    if str(TOOLS_DIR) not in sys.path:
+        sys.path.insert(0, str(TOOLS_DIR))
+    spec = importlib.util.spec_from_file_location("run_all", TOOLS_DIR / "run-all.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+run_all = _load_run_all()
+posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX signals and process groups")
+
+_PIDS = itertools.count(5001)
+
+
+class Child:
+    """A Popen stand-in that records the signals it gets and exits on the ones it honors."""
+
+    def __init__(self, cmd, events: list[tuple[str, str, int]], honors=(signal.SIGTERM,), **kw):
+        self.cmd = cmd
+        self.kwargs = kw
+        self.pid = next(_PIDS)
+        self.stdout = iter(())
+        self.rc: int | None = None
+        self.events = events
+        self.honors = honors
+        self.name = ""
+
+    def poll(self) -> int | None:
+        return self.rc
+
+    @property
+    def returncode(self) -> int | None:
+        return self.rc
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self.rc is None:
+            raise subprocess.TimeoutExpired(self.cmd, timeout or 0)
+        return self.rc
+
+    def send_signal(self, sig: int) -> None:
+        self.events.append(("signal", self.name, int(sig)))
+        if sig in self.honors:
+            self.rc = 0
+
+    def terminate(self) -> None:
+        self.events.append(("terminate", self.name, 0))
+        self.rc = 1
+
+    def kill(self) -> None:
+        self.events.append(("kill", self.name, 0))
+        self.rc = -9
+
+
+@pytest.fixture
+def children(monkeypatch):
+    """Patch Popen; returns (started children, event log). A child's name is its argv[0]."""
+    started: list[Child] = []
+    events: list[tuple[str, str, int]] = []
+    honors: dict[str, tuple[int, ...]] = {}
+
+    def fake_popen(cmd, **kwargs):
+        child = Child(cmd, events, honors.get(cmd[0], (signal.SIGTERM,)), **kwargs)
+        child.name = cmd[0]
+        started.append(child)
+        return child
+
+    monkeypatch.setattr(run_all.subprocess, "Popen", fake_popen)
+    return started, events, honors
+
+
+@pytest.fixture(autouse=True)
+def _restore_signals_and_state():
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    run_all._stop_reason = ""
+    yield
+    for sig, handler in saved.items():
+        signal.signal(sig, handler)
+    run_all._stop_reason = ""
+
+
+def _spec(name: str, port: int | None = None, **extra: Any) -> tuple[str, dict[str, Any]]:
+    spec: dict[str, Any] = {"type": "command", "argv": [name], **extra}
+    if port is not None:
+        spec["port"] = port
+    return name, spec
+
+
+def _free_ports(monkeypatch):
+    monkeypatch.setattr(run_all, "is_listening", lambda address, timeout_s=1.0: False)
+
+
+def _wait_for(path: Path, timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not path.exists():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{path} did not appear")
+        time.sleep(0.02)
+
+
+def _call(info: dict[str, Any], method: str, path: str) -> tuple[int, dict[str, Any]]:
+    connection = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=30)
+    connection.request(
+        method,
+        path,
+        body=b"" if method == "POST" else None,
+        headers={"Authorization": f"Bearer {info['token']}"},
+    )
+    response = connection.getresponse()
+    body = json.loads(response.read() or b"{}")
+    connection.close()
+    return response.status, body
+
+
+def _in_background(fn) -> tuple[threading.Thread, dict[str, Any]]:
+    result: dict[str, Any] = {}
+
+    def target():
+        try:
+            result["value"] = fn()
+        except Exception as exc:  # surfaced by the test
+            result["error"] = exc
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    return thread, result
+
+
+def _stop_when_ready(run_file: Path, also: Any = None):
+    def go():
+        _wait_for(run_file)
+        info = json.loads(run_file.read_text(encoding="utf-8"))
+        seen = {"mode": stat.S_IMODE(run_file.stat().st_mode), "info": info}
+        if also is not None:
+            seen["also"] = also(info)
+        seen["stop"] = _call(info, "POST", "/stop")
+        return seen
+
+    return go
+
+
+# ---------------------------------------------------------------------------
+# The whole lifecycle through the channel
+# ---------------------------------------------------------------------------
+
+
+@posix_only
+def test_a_stop_through_the_channel_asks_in_reverse_order_and_cleans_up(
+    tmp_path, monkeypatch, children
+):
+    _free_ports(monkeypatch)
+    started, events, _honors = children
+    run_file = tmp_path / "state" / "run.json"
+    options = run_all.ControlOptions(
+        profile="cpu-16gb", gateway_url="http://127.0.0.1:3000/", step_s=0.2, run_file=run_file
+    )
+    thread, result = _in_background(
+        _stop_when_ready(run_file, also=lambda info: _call(info, "GET", "/status"))
+    )
+
+    rc = run_all.run(
+        [_spec("inference", 8005), _spec("fusion", 8001), _spec("api", 3000, gateway=True)],
+        shutdown_grace_s=5.0,
+        control=options,
+    )
+    thread.join(10)
+
+    assert rc == 0
+    assert "error" not in result, result
+    seen = result["value"]
+    assert seen["mode"] == 0o600
+    assert seen["info"]["pid"] == os.getpid()
+    assert seen["info"]["profile"] == "cpu-16gb"
+    assert seen["info"]["gateway_url"] == "http://127.0.0.1:3000/"
+    status_code, status = seen["also"]
+    assert status_code == 200
+    assert [s["name"] for s in status["services"]] == ["inference", "fusion", "api"]
+    assert {s["state"] for s in status["services"]} == {"running"}
+    stop_code, stop = seen["stop"]
+    assert stop_code == 200
+    assert stop["report"]["clean"] == ["api", "fusion", "inference"]
+    assert stop["report"]["killed"] == []
+    # Console mode: SIGTERM to each child, the gateway first.
+    assert [(name, sig) for kind, name, sig in events if kind == "signal"] == [
+        ("api", signal.SIGTERM),
+        ("fusion", signal.SIGTERM),
+        ("inference", signal.SIGTERM),
+    ]
+    assert not run_file.exists(), "run.json is removed on exit"
+    assert all("process_group" not in c.kwargs for c in started), "console mode shares the group"
+
+
+@posix_only
+def test_what_ignores_the_clean_stop_is_killed_after_the_grace_period(
+    tmp_path, monkeypatch, children, capsys
+):
+    _free_ports(monkeypatch)
+    _started, events, honors = children
+    honors["stubborn"] = ()
+    run_file = tmp_path / "run.json"
+    thread, result = _in_background(_stop_when_ready(run_file))
+
+    run_all.run(
+        [_spec("stubborn", 8004), _spec("api", 3000)],
+        shutdown_grace_s=0.6,
+        control=run_all.ControlOptions(step_s=0.1, run_file=run_file),
+    )
+    thread.join(10)
+
+    report = result["value"]["stop"][1]["report"]
+    assert report == {
+        "reason": "polder stop",
+        "clean": ["api"],
+        "killed": ["stubborn"],
+        "not_running": [],
+    }
+    assert ("kill", "stubborn", 0) in events
+    assert "killed after the grace period: stubborn" in capsys.readouterr().out
+
+
+@posix_only
+def test_detached_services_get_their_own_process_group_and_the_group_is_signalled(
+    tmp_path, monkeypatch, children
+):
+    _free_ports(monkeypatch)
+    started, _events, _honors = children
+    groups: list[tuple[int, int]] = []
+    by_pid = {}
+
+    def killpg(pgid: int, sig: int) -> None:
+        groups.append((pgid, sig))
+        if sig in (signal.SIGTERM, signal.SIGKILL) and pgid in by_pid:
+            by_pid[pgid].rc = 0
+
+    monkeypatch.setattr(run_all.os, "killpg", killpg)
+    run_file = tmp_path / "run.json"
+
+    def stop():
+        _wait_for(run_file)
+        by_pid.update({c.pid: c for c in started})
+        return _call(json.loads(run_file.read_text(encoding="utf-8")), "POST", "/stop")
+
+    thread, result = _in_background(stop)
+    run_all.run(
+        [_spec("fusion", 8001), _spec("api", 3000)],
+        control=run_all.ControlOptions(detached=True, step_s=0.1, run_file=run_file),
+    )
+    thread.join(10)
+
+    assert [c.kwargs.get("process_group") for c in started] == [0, 0]
+    fusion, api = started
+    assert groups[:2] == [(api.pid, signal.SIGTERM), (fusion.pid, signal.SIGTERM)]
+    assert result["value"][1]["report"]["clean"] == ["api", "fusion"]
+
+
+def test_detached_refuses_to_start_when_a_port_is_taken(tmp_path, monkeypatch, children, capsys):
+    started, _events, _honors = children
+    monkeypatch.setattr(
+        run_all, "is_listening", lambda address, timeout_s=1.0: address.endswith(":3000")
+    )
+    monkeypatch.setattr(run_all, "port_owner", lambda port: "node (pid 99)")
+    run_file = tmp_path / "run.json"
+
+    rc = run_all.run(
+        [_spec("fusion", 8001), _spec("api", 3000)],
+        control=run_all.ControlOptions(detached=True, run_file=run_file),
+    )
+
+    assert rc == run_all.EXIT_PORTS_BUSY
+    assert started == []
+    assert not run_file.exists()
+    err = capsys.readouterr().err
+    assert "api: port 3000 is already in use by node (pid 99)" in err
+    assert "nothing is started" in err
+
+
+@posix_only
+def test_sigterm_to_run_all_runs_the_stop_protocol(tmp_path, monkeypatch, children, capsys):
+    _free_ports(monkeypatch)
+    _started, events, _honors = children
+    run_file = tmp_path / "run.json"
+
+    def send_sigterm():
+        _wait_for(run_file)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    thread, _result = _in_background(send_sigterm)
+    rc = run_all.run(
+        [_spec("fusion", 8001), _spec("api", 3000)],
+        control=run_all.ControlOptions(step_s=0.1, run_file=run_file),
+    )
+    thread.join(10)
+
+    assert rc == 0
+    assert [name for kind, name, _ in events if kind == "signal"] == ["api", "fusion"]
+    assert "stop report: stopped cleanly: api, fusion" in capsys.readouterr().out
+    assert not run_file.exists()
+
+
+@posix_only
+def test_the_parent_going_away_is_a_stop(tmp_path, monkeypatch, children, capsys):
+    _free_ports(monkeypatch)
+    run_file = tmp_path / "run.json"
+    gone = os.getppid() + 100_000  # never this process's parent
+
+    rc = run_all.run(
+        [_spec("api", 3000)],
+        control=run_all.ControlOptions(parent_pid=gone, step_s=0.1, run_file=run_file),
+    )
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"stop requested (parent process {gone} exited)" in out
+    assert "stop report: stopped cleanly: api" in out
+    assert not run_file.exists()
+
+
+def test_on_a_windows_console_a_stop_is_a_ctrl_c_for_the_whole_console(
+    tmp_path, monkeypatch, children, capsys
+):
+    _free_ports(monkeypatch)
+    started, events, _honors = children
+    monkeypatch.setattr(run_all, "IS_WINDOWS", True)
+    monkeypatch.setattr(run_all, "enable_kill_on_close_job", lambda: (True, ""))
+    run_file = tmp_path / "run.json"
+
+    def ctrl_c() -> tuple[bool, str]:
+        # Windows delivers the event to every process on the console: run-all's Ctrl+C
+        # handler runs, and the services exit on their own.
+        run_all_handler = signal.getsignal(signal.SIGINT)
+        assert callable(run_all_handler)
+        run_all_handler(signal.SIGINT, None)
+        for child in started:
+            child.rc = 0
+        return True, ""
+
+    monkeypatch.setattr(run_all, "send_console_ctrl_c", ctrl_c)
+    thread, result = _in_background(_stop_when_ready(run_file))
+
+    run_all.run(
+        [_spec("fusion", 8001), _spec("api", 3000)],
+        shutdown_grace_s=2.0,
+        control=run_all.ControlOptions(run_file=run_file),
+    )
+    thread.join(10)
+
+    assert result["value"]["stop"][1]["report"]["clean"] == ["fusion", "api"]
+    assert [e for e in events if e[0] == "signal"] == [], "no per-service signal on a console"
+    assert "Ctrl+C sent to this console" in capsys.readouterr().out
+
+
+def test_without_a_console_to_signal_windows_falls_back_to_stopping_one_by_one(
+    tmp_path, monkeypatch, children, capsys
+):
+    _free_ports(monkeypatch)
+    _started, events, _honors = children
+    monkeypatch.setattr(run_all, "IS_WINDOWS", True)
+    monkeypatch.setattr(run_all, "enable_kill_on_close_job", lambda: (True, ""))
+    monkeypatch.setattr(run_all, "send_console_ctrl_c", lambda: (False, "no console"))
+    run_file = tmp_path / "run.json"
+    thread, result = _in_background(_stop_when_ready(run_file))
+
+    run_all.run(
+        [_spec("fusion", 8001), _spec("api", 3000)],
+        control=run_all.ControlOptions(step_s=0.1, run_file=run_file),
+    )
+    thread.join(10)
+
+    assert [(kind, name) for kind, name, _ in events] == [
+        ("terminate", "api"),
+        ("terminate", "fusion"),
+    ]
+    report = result["value"]["stop"][1]["report"]
+    assert (report["clean"], report["killed"]) == ([], ["api", "fusion"]), "no clean stop claimed"
+    assert "could not send Ctrl+C to this console (no console)" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# One service: how each OS asks it to stop
+# ---------------------------------------------------------------------------
+
+
+def _service(children, new_group: bool, name: str = "api"):
+    service = run_all.Service(
+        name,
+        run_all.ResolvedCommand(cmd=[name], cwd=TOOLS_DIR, env={}),
+        new_group=new_group,
+    )
+    assert service.start()
+    return service
+
+
+def test_windows_detached_services_start_in_a_new_group_and_get_ctrl_break(monkeypatch, children):
+    started, events, honors = children
+    monkeypatch.setattr(run_all, "IS_WINDOWS", True)
+    monkeypatch.setattr(run_all.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(run_all.signal, "CTRL_BREAK_EVENT", 1, raising=False)
+    honors["api"] = (1,)
+
+    service = _service(children, new_group=True)
+    service.request_clean_stop()
+
+    assert started[0].kwargs["creationflags"] == 0x200
+    assert "process_group" not in started[0].kwargs
+    assert events == [("signal", "api", 1)]
+    assert not service.running
+
+
+def test_windows_hard_stop_terminates_the_child_the_job_object_does_the_rest(monkeypatch, children):
+    _started, events, honors = children
+    monkeypatch.setattr(run_all, "IS_WINDOWS", True)
+    monkeypatch.setattr(run_all.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    honors["api"] = ()
+
+    _service(children, new_group=True).hard_stop()
+
+    assert events == [("kill", "api", 0)]
+
+
+@posix_only
+def test_posix_hard_stop_kills_the_whole_group(monkeypatch, children):
+    started, _events, _honors = children
+    groups: list[tuple[int, int]] = []
+
+    def killpg(pgid, sig):
+        groups.append((pgid, sig))
+        started[0].rc = -9
+
+    monkeypatch.setattr(run_all.os, "killpg", killpg)
+
+    _service(children, new_group=True).hard_stop()
+
+    assert groups == [(started[0].pid, signal.SIGKILL)]
+
+
+def test_a_console_service_starts_without_a_group_of_its_own(children):
+    started, _events, _honors = children
+
+    _service(children, new_group=False)
+
+    assert "process_group" not in started[0].kwargs
+    assert "creationflags" not in started[0].kwargs
+
+
+# ---------------------------------------------------------------------------
+# Status and index (SupervisorControl)
+# ---------------------------------------------------------------------------
+
+AGENT = "filesystem-agent"
+INDEX = {
+    "run_path": "/api/run",
+    "api_key_env": "POLDER_EXAMPLE_API_KEY",
+    "pipeline": "polder-example-pipeline",
+}
+
+
+def _control(children, selected, skipped=None, running=(AGENT,)):
+    runners = []
+    for name, _ignored in selected:
+        if name in running:
+            runners.append(_service(children, new_group=False, name=name))
+    return run_all.SupervisorControl(
+        runners,
+        selected,
+        skipped or {},
+        run_all.ControlOptions(),
+        grace_s=1.0,
+        request_stop=lambda reason: None,
+    )
+
+
+class AgentStub(http.server.BaseHTTPRequestHandler):
+    keys: ClassVar[list[str]] = []
+    answer = 200
+
+    def do_POST(self):
+        AgentStub.keys.append(self.headers.get("X-API-Key", ""))
+        body = json.dumps({"status": "started"}).encode()
+        self.send_response(AgentStub.answer)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        return
+
+
+@pytest.fixture
+def agent_stub():
+    AgentStub.keys = []
+    AgentStub.answer = 200
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), AgentStub)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server.server_address[1]
+    server.shutdown()
+    server.server_close()
+
+
+def test_index_without_an_indexing_agent_says_so(children):
+    control = _control(children, [_spec("api", 3000)], running=("api",))
+
+    code, body = control.index()
+
+    assert code == 409
+    assert "no agent that can index runs" in body["error"]
+    assert "started: api" in body["error"]
+
+
+def test_index_names_why_the_agent_does_not_run(children):
+    selected = [_spec(AGENT, 7777, index=INDEX)]
+    control = _control(
+        children,
+        selected,
+        skipped={AGENT: "agents/filesystem/config.yaml does not exist"},
+        running=(),
+    )
+
+    code, body = control.index()
+
+    assert code == 409
+    assert body["results"] == [
+        {
+            "service": AGENT,
+            "status": "not-running",
+            "error": "agents/filesystem/config.yaml does not exist",
+        }
+    ]
+
+
+def test_index_goes_through_the_agent_when_its_key_is_set(children, agent_stub, monkeypatch):
+    monkeypatch.setenv("POLDER_EXAMPLE_API_KEY", "k-123")
+    control = _control(children, [_spec(AGENT, agent_stub, index=INDEX)])
+
+    code, body = control.index()
+
+    assert code == 202
+    assert body["results"] == [{"service": AGENT, "status": "started", "via": "agent"}]
+    assert AgentStub.keys == ["k-123"]
+    assert control.status()[1]["index"][0]["via"] == "agent"
+
+
+def _pipeline(monkeypatch, resolved: list[str]):
+    def fake_resolve(name, spec):
+        resolved.append(spec["command"])
+        return run_all.ResolvedCommand(cmd=["pipeline"], cwd=TOOLS_DIR, env=spec["env"])
+
+    monkeypatch.setattr(run_all, "_resolve_uv", fake_resolve)
+
+
+def test_without_a_key_index_runs_the_pipeline_once(children, monkeypatch):
+    monkeypatch.delenv("POLDER_EXAMPLE_API_KEY", raising=False)
+    resolved: list[str] = []
+    _pipeline(monkeypatch, resolved)
+    started, _events, _honors = children
+    control = _control(children, [_spec(AGENT, 7777, index=INDEX, env={"HF_HUB_OFFLINE": "1"})])
+
+    first = control.index()
+    second = control.index()
+
+    assert first == (202, {"results": [{"service": AGENT, "status": "started", "via": "pipeline"}]})
+    assert second[1]["results"][0]["status"] == "already-running"
+    assert resolved == ["polder-example-pipeline"]
+    assert started[-1].cmd == ["pipeline"]
+    assert started[-1].kwargs["env"]["HF_HUB_OFFLINE"] == "1"
+    # The pipeline run is stopped before the services it needs.
+    assert control.stoppable[-1].name == f"{AGENT}-index"
+
+
+def test_index_falls_back_to_the_pipeline_when_the_agent_refuses(
+    children, agent_stub, monkeypatch, capsys
+):
+    monkeypatch.setenv("POLDER_EXAMPLE_API_KEY", "wrong")
+    AgentStub.answer = 401
+    resolved: list[str] = []
+    _pipeline(monkeypatch, resolved)
+    control = _control(children, [_spec(AGENT, agent_stub, index=INDEX)])
+
+    code, body = control.index()
+
+    assert code == 202
+    assert body["results"][0]["via"] == "pipeline"
+    err = capsys.readouterr().err
+    assert "answered HTTP 401" in err
+    assert "wrong" not in err, "the key is never logged"
+
+
+def test_index_is_refused_while_stopping(children):
+    control = _control(children, [_spec(AGENT, 7777, index=INDEX)])
+    control.request_stop("test")
+
+    assert control.index() == (409, {"error": "Polder is stopping"})
+    assert control.status()[1]["supervisor"]["state"] == "stopping"
+
+
+def test_a_stop_started_by_ctrl_c_also_closes_index(children):
+    control = _control(children, [_spec(AGENT, 7777, index=INDEX)])
+    control.begin_stop()
+
+    assert control.index() == (409, {"error": "Polder is stopping"})
+
+
+def test_status_reports_state_and_whether_the_port_answers(children, monkeypatch):
+    monkeypatch.setattr(
+        run_all, "is_listening", lambda address, timeout_s=1.0: address.endswith(":3000")
+    )
+    selected = [_spec("fusion", 8001), _spec("api", 3000)]
+    control = _control(children, selected, running=("fusion", "api"))
+    control.runners[0].proc.rc = 1  # fusion crashed
+
+    code, body = control.status()
+
+    assert code == 200
+    assert [(s["name"], s["state"], s["health"]) for s in body["services"]] == [
+        ("fusion", "stopped", "down"),
+        ("api", "running", "ok"),
+    ]
+
+
+def test_a_second_supervisor_leaves_a_live_run_file_alone(children, tmp_path, monkeypatch, capsys):
+    run_file = tmp_path / "run.json"
+    from polder_sdk.runfile import RunInfo, write_run_file
+
+    write_run_file(run_file, RunInfo(pid=os.getppid(), port=1, token="other"))
+    monkeypatch.setattr(run_all, "supervisor_reachable", lambda info: True)
+    control = _control(children, [_spec("api", 3000)], running=("api",))
+    control.options.run_file = run_file
+
+    assert control.open() is False
+    assert json.loads(run_file.read_text(encoding="utf-8"))["token"] == "other"
+    assert f"another run-all (pid {os.getppid()}) owns" in capsys.readouterr().err
+
+
+def test_a_stale_run_file_is_replaced(children, tmp_path, monkeypatch):
+    run_file = tmp_path / "run.json"
+    from polder_sdk.runfile import RunInfo, write_run_file
+
+    write_run_file(run_file, RunInfo(pid=os.getppid(), port=1, token="old"))
+    monkeypatch.setattr(run_all, "supervisor_reachable", lambda info: False)
+    control = _control(children, [_spec("api", 3000)], running=("api",))
+    control.options.run_file = run_file
+
+    assert control.open() is True
+    try:
+        assert json.loads(run_file.read_text(encoding="utf-8"))["pid"] == os.getpid()
+    finally:
+        control.finish(run_all.StopReport())
+    assert not run_file.exists()
+
+
+# ---------------------------------------------------------------------------
+# Inventory keys, preflight, port owners
+# ---------------------------------------------------------------------------
+
+
+def test_the_shipped_inventory_marks_the_gateway_and_the_indexing_agent():
+    services = run_all.load_services(run_all.DEFAULT_CONFIG)
+
+    assert [n for n, s in services.items() if s.get("gateway")] == ["api"]
+    block = run_all.index_block("filesystem-agent", services["filesystem-agent"])
+    assert block == {
+        "run_path": "/api/run",
+        "api_key_env": "POLDER_FILESYSTEM_API_KEY",
+        "pipeline": "polder-filesystem-pipeline",
+    }
+    order = list(services)
+    # A stop goes the other way round: the gateway first, the model servers last.
+    for dependency in ("inference", "embedding-shared", "filesystem-agent", "fusion", "rerank"):
+        assert order.index(dependency) < order.index("api")
+
+
+def test_the_shipped_inventory_sets_the_stop_timing():
+    assert run_all.load_shutdown_config(run_all.DEFAULT_CONFIG) == run_all.ShutdownConfig(20, 5)
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ([], "must be a mapping"),
+        ({"grace": 1}, "unknown key"),
+        ({"grace_s": 0}, "grace_s must be a number >= 1"),
+        ({"step_s": -1}, "step_s must be a number >= 0"),
+        ({"grace_s": True}, "grace_s"),
+    ],
+)
+def test_an_invalid_shutdown_block_is_refused(raw, message):
+    with pytest.raises(ValueError, match=message):
+        run_all.parse_shutdown_config(raw, "inventory.yaml")
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ("x", "must be a mapping"),
+        ({"pipeline": "p", "extra": 1}, "unknown key"),
+        ({"api_key_env": "K"}, "needs a `pipeline` or a `run_path`"),
+        ({"run_path": "api/run"}, "must start with /"),
+    ],
+)
+def test_an_invalid_index_block_is_refused(raw, message):
+    with pytest.raises(ValueError, match=message):
+        run_all.index_block("agent", {"index": raw})
+
+
+def test_the_gateway_url_comes_from_the_gateway_service(monkeypatch):
+    monkeypatch.setattr(run_all, "load_section", lambda name, path=None: {})
+    assert run_all.gateway_url([_spec("api", 3000, gateway=True)]) == "http://127.0.0.1:3000/"
+    assert run_all.gateway_url([_spec("fusion", 8001)]) == ""
+
+    monkeypatch.setattr(
+        run_all,
+        "load_section",
+        lambda name, path=None: {"tls": {"certPath": "c.pem", "keyPath": "k.pem"}},
+    )
+    assert run_all.gateway_url([_spec("api", 3443, gateway=True)]) == "https://127.0.0.1:3443/"
+
+
+def test_preflight_reports_skips_prerequisites_and_taken_ports(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_all, "REPO_ROOT", tmp_path)
+    monkeypatch.delenv("POLDER_JIRA_CONFIG", raising=False)
+    selected = [
+        _spec("jira-agent", 9999, requires_config="agents/jira/config.yaml"),
+        _spec("ollama", None, skip_if_listening="127.0.0.1:11434"),
+        ("inference", {"type": "command", "argv": [str(tmp_path / "missing-bin")], "port": 8005}),
+        _spec("api", 3000, gateway=True),
+    ]
+    listening = {"127.0.0.1:11434", "127.0.0.1:3000"}
+    monkeypatch.setattr(run_all, "load_section", lambda name, path=None: {})
+
+    report = run_all.preflight_report(
+        selected, "cpu-16gb", listening=listening.__contains__, owner=lambda port: "node (pid 7)"
+    )
+
+    by_name = {s["name"]: s for s in report["services"]}
+    assert report["profile"] == "cpu-16gb"
+    assert report["gateway_url"] == "http://127.0.0.1:3000/"
+    assert by_name["jira-agent"]["skipped"] == "agents/jira/config.yaml does not exist"
+    assert "already listening" in by_name["ollama"]["skipped"]
+    assert "does not exist on this machine" in by_name["inference"]["prereqs"][0]
+    assert (by_name["api"]["busy"], by_name["api"]["owner"]) == (True, "node (pid 7)")
+    assert by_name["inference"]["busy"] is False
+    json.dumps(report)  # what --preflight prints
+
+
+def test_main_preflight_prints_json_and_starts_nothing(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "inventory.yaml"
+    config.write_text(
+        "services:\n  api:\n    type: command\n    argv: [x]\n    port: 3999\n    gateway: true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(run_all, "run", lambda *a, **k: pytest.fail("must not start"))
+    monkeypatch.setattr(run_all, "is_listening", lambda address, timeout_s=1.0: False)
+    monkeypatch.delenv("POLDER_PROFILE", raising=False)
+    monkeypatch.setattr(
+        sys, "argv", ["run-all.py", "--config", str(config), "--no-env-file", "--preflight"]
+    )
+
+    assert run_all.main() == 0
+
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    report = json.loads(last)
+    assert report["services"][0]["name"] == "api"
+    assert report["gateway_url"].endswith(":3999/")
+
+
+def test_main_passes_the_control_options_and_the_configured_grace(tmp_path, monkeypatch):
+    config = tmp_path / "inventory.yaml"
+    config.write_text(
+        "shutdown:\n  grace_s: 7\n  step_s: 2\n"
+        "services:\n  api:\n    type: command\n    argv: [x]\n    port: 3999\n    gateway: true\n",
+        encoding="utf-8",
+    )
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(run_all, "run", lambda *a, **k: calls.append((a, k)) or 0)
+    monkeypatch.setattr(run_all, "load_section", lambda name, path=None: {})
+    monkeypatch.delenv("POLDER_PROFILE", raising=False)
+    argv = ["run-all.py", "--config", str(config), "--no-env-file", "--skip-build"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--detached", "--parent-pid", "4242"])
+
+    assert run_all.main() == 0
+    _args, kwargs = calls[-1]
+    assert kwargs["shutdown_grace_s"] == 7
+    control = kwargs["control"]
+    assert (control.detached, control.parent_pid, control.step_s) == (True, 4242, 2)
+    assert control.gateway_url == "http://127.0.0.1:3999/"
+
+    monkeypatch.setattr(sys, "argv", [*argv, "--no-control", "--shutdown-grace", "3"])
+    assert run_all.main() == 0
+    _args, kwargs = calls[-1]
+    assert kwargs["shutdown_grace_s"] == 3
+    assert kwargs["control"] is None
+
+
+def _completed(stdout: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+
+
+def test_port_owner_on_posix_reads_lsof():
+    calls: list[list[str]] = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return _completed("p4242\ncnode\nf23\n")
+
+    owner = run_all.port_owner(3000, windows=False, run=run, which=lambda name: "/usr/sbin/lsof")
+
+    assert owner == "node (pid 4242)"
+    assert calls == [["/usr/sbin/lsof", "-nP", "-iTCP:3000", "-sTCP:LISTEN", "-Fpc"]]
+
+
+def test_port_owner_without_lsof_or_with_a_failure_is_unknown():
+    assert run_all.port_owner(3000, windows=False, which=lambda name: None) is None
+
+    def broken(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, 3)
+
+    assert run_all.port_owner(3000, windows=False, run=broken, which=lambda n: "lsof") is None
+
+
+def test_port_owner_on_windows_reads_netstat_and_tasklist_in_any_language():
+    netstat = (
+        "\r\nActive Connections\r\n\r\n  Proto  Local Address  Foreign Address  State  PID\r\n"
+        "  TCP    127.0.0.1:30000  0.0.0.0:0  ABHÖREN  11\r\n"
+        "  TCP    127.0.0.1:3000   127.0.0.1:52000  HERGESTELLT  12\r\n"
+        "  TCP    127.0.0.1:3000   0.0.0.0:0  ABHÖREN  4242\r\n"
+    )
+    tasklist = '"node.exe","4242","Console","1","80.000 K"\r\n'
+    calls: list[list[str]] = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return _completed(netstat if cmd[0] == "netstat" else tasklist)
+
+    assert run_all.port_owner(3000, windows=True, run=run) == "node.exe (pid 4242)"
+    assert calls[1] == ["tasklist", "/FI", "PID eq 4242", "/FO", "CSV", "/NH"]

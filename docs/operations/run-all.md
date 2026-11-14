@@ -2,8 +2,73 @@
 
 `tools/run-all.py` starts every service of a native Polder installation in parallel, prefixes
 each line of their output with `[<service>]`, restarts a service that crashes, can write a daily
-log file, and stops everything cleanly on Ctrl+C. It runs on Linux, macOS, and Windows and
-needs only the uv workspace (PyYAML and `polder-sdk`).
+log file, and stops everything cleanly on Ctrl+C or through its control channel. It runs on
+Linux, macOS, and Windows and needs only the uv workspace (PyYAML and `polder-sdk`).
+
+Most people never call it directly: the `polder` command starts it in the background and talks
+to it (see [The `polder` command](#the-polder-command)). Developers who want the output in their
+terminal run it as shown below.
+
+## The `polder` command
+
+`polder` (the `polder-launcher` package in `packages/launcher`) starts one run-all in the
+background, without a console, and drives it through run-all's control channel. It never starts
+a service itself ([ADR 0015](../adr/0015-process-model-and-stop-protocol.md)). Run it from the
+Polder folder:
+
+| Command | What it does |
+|---|---|
+| `uv run polder start` | checks the ports, starts `tools/run-all.py --detached`, waits until the gateway answers, and opens <http://127.0.0.1:3000/> |
+| `uv run polder status` | the supervisor, each service's state and whether its port answers, skipped services, index runs |
+| `uv run polder index` | starts indexing the documents, without a second terminal |
+| `uv run polder logs [--follow] [-n N]` | the end of the newest daily log, and with `--follow` the new lines as they come |
+| `uv run polder stop` | stops cleanly (see [Stopping](#stopping)) and reports which services stopped cleanly and which had to be killed |
+| `uv run polder doctor` | checks uv, Node.js, pnpm, the profile, the data directory, the run file, and per service the configuration, the models and llama.cpp, and the ports, and says how to fix each problem |
+
+`polder start` options: `--profile <id>` (default: `auto` when `tools/setup.py` recorded a profile
+for this computer, else none), `--no-browser`, `--timeout <s>` (600), and for developers `--only`,
+`--skip`, `--config`, and `--skip-build`, which it passes on to run-all. When Polder already runs,
+`start` only opens the browser. Before it starts anything it runs `run-all.py --preflight` with
+the same arguments; a port that a service needs and another program holds stops it with the
+program's name and pid (from `lsof` on Linux and macOS, `netstat` and `tasklist` on Windows,
+when those answer quickly). run-all checks the ports again itself and exits with code 3 before it
+starts anything. Exit codes of `polder`: 0 done, 1 failed, 3 not running (`status`, `index`) or a
+port is taken (`start`).
+
+The supervisor's output goes to the daily log in `<data>/logs/run-all/` (with `POLDER_DATA_DIR`)
+or `data/logs/run-all/` in the checkout; what it prints before that log is open goes to
+`run-all.console.log` in the same folder, which `polder start` shows when run-all stops while
+starting.
+
+When the local-administrator tool `tools/admin-url.py` exists, `polder start` runs it with
+`--launcher` and opens the link it prints instead of the plain address, provided the link starts
+with the gateway's address. It opens the link without printing it. Without the tool nothing
+changes.
+
+### Double-click
+
+The Polder folder has a file to double-click for each desktop:
+
+- **macOS**: `Polder.command`. Terminal opens, runs `uv run polder start`, and you can close it
+  once the browser shows Polder. On a problem it waits for Return so you can read it.
+- **Windows**: `Polder.cmd` (Explorer) or `polder.ps1` (PowerShell; any `polder` command as an
+  argument, `start` by default). Both stay open on a problem.
+- **Linux**: no file ships; a desktop entry does the same. Save it as
+  `~/.local/share/applications/polder.desktop` with your Polder folder in `Path` and `Exec`:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Polder
+Comment=Start Polder and open it in the browser
+Path=/home/you/polder
+Exec=sh -c 'cd /home/you/polder && uv run --no-sync polder start'
+Terminal=true
+Categories=Office;
+```
+
+The double-click files run `uv run --no-sync polder start`, so they never install anything. After
+an update, run setup again before you double-click.
 
 ## Start the platform
 
@@ -53,8 +118,8 @@ The inventory is `tools/run-all.yaml`. As shipped:
 | `proxy` | `caddy` | 443 | optional reverse proxy, disabled |
 
 Everything binds to `127.0.0.1`. Services start without ordering; each consumer retries a
-dependency that comes up late. Ingestion is not a service: run `uv run polder-<agent>-pipeline`
-when a source changed.
+dependency that comes up late. Ingestion is not a service: run `uv run polder index` (the
+filesystem agent) or `uv run polder-<agent>-pipeline` when a source changed.
 
 ## Configuration file
 
@@ -96,6 +161,22 @@ fallback; `--list` names the values that came from the profile. Every type also 
   window is spent. A clean exit (rc 0) and a shutdown never restart. Quote `"no"`.
 - `skip_if_listening: "host:port"`: skip the service, and do not supervise it, when that address
   already accepts connections (for example an Ollama started by its tray app).
+- `gateway: true`: the API gateway. `http://127.0.0.1:<port>/` (https when `api.tls` is set in
+  `polder.yaml`) is the address `polder start` waits for and opens.
+- `index: {run_path, api_key_env, pipeline}`: `polder index` starts this agent's pipeline while
+  the agent runs. When the variable named by `api_key_env` is set (shell or `.env`), run-all calls
+  the agent's `run_path` (`POST /api/run`) with it as `X-API-Key`; otherwise, or when the agent
+  refuses, it runs `uv run --no-sync <pipeline>` itself as a one-off child with the service's
+  `env`, with its output in the log as `[<service>-index]`. The shipped `filesystem-agent` has
+  this block.
+
+The order of the services in the file matters for a stop through the control channel:
+dependencies come first, and a stop goes the other way, so the gateway stops taking requests
+before what it calls goes away. Keep a new service below what it depends on.
+
+The top-level `shutdown:` block sets how long a stop may take: `grace_s` (20) in total, and
+`step_s` (5), how long a stop through the control channel gives each service before it asks the
+next one. `--shutdown-grace` wins over `grace_s`.
 
 An invalid value stops run-all before anything starts. Adding a type means adding one
 `ServiceType` (resolve, describe, prerequisites) to `SERVICE_TYPES`. Discovering agents from
@@ -114,9 +195,13 @@ their manifests instead of this static list is planned for a later release.
 | `--skip-build` | use the existing build: no web build, or no `pnpm build` with `--prod` |
 | `--log-dir <dir>` | daily log file (see below) |
 | `--env-file <file>`, `--no-env-file` | which `.env` to load, or none |
-| `--shutdown-grace <s>` | how long services get after Ctrl+C (default 20) |
+| `--shutdown-grace <s>` | how long services get after Ctrl+C or a stop (default: `shutdown.grace_s`, 20) |
 | `--allow-network-bootstrap` | `HF_HUB_OFFLINE=0` for this run only |
 | `--bootstrap` | run `tools/setup.py` first |
+| `--preflight` | check what would start (configuration, prerequisites, ports and who holds them), print it as one line of JSON, start nothing |
+| `--detached` | run without a console, as `polder start` does (see [Control channel](#control-channel)) |
+| `--no-control` | open no control channel and write no `run.json` |
+| `--parent-pid <pid>` | stop, as `polder stop` does, when that process exits (for a launcher that owns run-all) |
 
 ## Profiles
 
@@ -185,12 +270,62 @@ Without a log directory run-all writes to the console only. With `--log-dir <dir
   stopped (Ctrl+C, a signal, a console event, a crash, or all services gone);
 - fatal interpreter errors land in `run-all.fault.log` next to it.
 
+## Control channel
+
+When run-all has started its services, it opens a small HTTP endpoint on `127.0.0.1` on a free
+port, creates a random token, and writes both to `run.json` next to `state.json`:
+`<data>/run.json` with `POLDER_DATA_DIR`, else `data/run.json` in the checkout. The file is
+created owner-only (mode 600 on Linux and macOS; on Windows the folder's per-user permissions
+apply) and holds the pid, the port, the token, the profile, the gateway address, the grace period,
+and the log folder. run-all removes it when it exits. `polder` reads it; nothing else needs to.
+
+| Route | Effect |
+|---|---|
+| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers), the skipped services and why, index runs |
+| `POST /stop` | the stop protocol (see [Stopping](#stopping)); answers with the report when it is done |
+| `POST /index` | starts indexing through each running service with an `index:` block |
+
+Every request needs `Authorization: Bearer <token>`; the token is compared in constant time and
+never logged. The channel also refuses a client that is not on loopback, a `Host` header other
+than its own loopback address (DNS rebinding), and any request with an `Origin` header, so a web
+page cannot reach it.
+
+A `run.json` whose run-all no longer runs, or whose port no longer answers, is stale (after a
+crash or a hard kill). `polder start` and `polder stop` remove it, `polder status` and
+`polder doctor` name it, and a new run-all replaces it. When a second run-all starts while the
+first still answers (for example `--only` for one agent in another terminal), the second one opens
+no channel and says so; `polder` keeps talking to the first.
+
 ## Stopping
 
-Press Ctrl+C once. The interrupt reaches the services too; run-all waits up to
+**In a terminal**, press Ctrl+C once. The interrupt reaches the services too; run-all waits up to
 `--shutdown-grace` seconds for their own clean shutdown (SQLite checkpoints its WAL, uvicorn
 drains requests) and then stops what is left. A second Ctrl+C is a hard stop. Closing the
-console window kills the services without cleanup. `SIGTERM` stops every service at once.
+console window kills the services without cleanup.
+
+**Without a terminal**, `polder stop` sends `POST /stop`. run-all then follows the stop protocol
+of [ADR 0015](../adr/0015-process-model-and-stop-protocol.md):
+
+1. It asks each service to shut down cleanly, the last of the inventory first (the gateway first,
+   the model servers last), and gives each up to `shutdown.step_s` seconds before it asks the
+   next one.
+2. It waits for all of them up to the grace period.
+3. It stops what still runs: on Linux and macOS with `SIGKILL` to the service's process group, on
+   Windows by terminating the process, after which the job object ends whatever it started.
+4. It logs and returns a report of which services stopped cleanly and which it had to kill, removes
+   `run.json`, and exits.
+
+How a service is asked, per OS and mode:
+
+| | Started by `polder start` (`--detached`) | Started in a terminal |
+|---|---|---|
+| Linux, macOS | `SIGTERM` to the service's own process group (uv and its Python, pnpm and its node) | `SIGTERM` to the service, which uv and pnpm pass on |
+| Windows | `CTRL_BREAK` to the service's own process group, in run-all's hidden console | Ctrl+C to the whole console, exactly like pressing it, then the Ctrl+C path above |
+
+uvicorn treats `SIGTERM` and `CTRL_BREAK` like Ctrl+C. `SIGTERM` sent to run-all itself (for
+example by `kill` or launchd) runs the same protocol, and so does the exit of the process named by
+`--parent-pid`. On Windows without any console (a scheduled task), run-all cannot raise Ctrl+C and
+terminates the services one by one instead; use `deploy\windows\stop-run-all.ps1` there.
 
 ## Development mode
 
@@ -299,8 +434,13 @@ For the messages a first run produces, see [Troubleshooting](../troubleshooting.
 ### Leftover processes
 
 **"port N is already in use"** at startup usually means a previous run did not stop cleanly.
-Find the process with `lsof -i :N` (Linux, macOS) or
-`Get-NetTCPConnection -LocalPort N | Select-Object OwningProcess` (Windows) and stop it.
+run-all names the program when it can (`… is already in use by node (pid 4242)`). Otherwise find
+it with `lsof -i :N` (Linux, macOS) or
+`Get-NetTCPConnection -LocalPort N | Select-Object OwningProcess` (Windows) and stop it. Under
+`polder start` (`--detached`) a taken port stops run-all before it starts anything (exit code 3).
+
+**"another run-all (pid N) owns …/run.json"**: a second run-all started while the first still
+runs. The second has no control channel; stop it with Ctrl+C, and the first with `polder stop`.
 
 ### Other messages
 

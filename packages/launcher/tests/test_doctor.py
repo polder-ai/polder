@@ -1,0 +1,242 @@
+"""Tests for `polder doctor`: every check, and a plain-language fix for every problem.
+
+uv run pytest packages/launcher/tests/test_doctor.py -q
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from polder_launcher import cli, doctor
+from polder_launcher.cli import Context
+from polder_launcher.layout import Installation
+from polder_sdk.runfile import RunInfo, write_run_file
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture
+def installation(tmp_path) -> Installation:
+    root = tmp_path / "polder"
+    (root / "tools").mkdir(parents=True)
+    (root / "tools" / "run-all.py").write_text("# stub\n", encoding="utf-8")
+    (root / "tools" / "bootstrap_helpers.py").write_bytes(
+        (REPO / "tools" / "bootstrap_helpers.py").read_bytes()
+    )
+    (root / ".venv").mkdir()
+    data = tmp_path / "data"
+    data.mkdir(mode=0o700)
+    return Installation(root=root, env={"POLDER_DATA_DIR": str(data)})
+
+
+def _preflight(*services: dict[str, Any], rc: int = 0, stderr: str = ""):
+    report = {
+        "profile": "cpu-16gb",
+        "gateway_url": "http://127.0.0.1:3000/",
+        "services": list(services),
+    }
+
+    def run(cmd, **kwargs):
+        stdout = json.dumps(report) if rc == 0 else ""
+        return subprocess.CompletedProcess(cmd, rc, stdout=stdout, stderr=stderr)
+
+    return run
+
+
+def _svc(name: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "port": 3000,
+        "skipped": "",
+        "prereqs": [],
+        "busy": False,
+        "owner": None,
+        **extra,
+    }
+
+
+def _which(found: dict[str, str]):
+    return lambda name: found.get(name)
+
+
+def _record_profile(installation: Installation) -> None:
+    state = installation.state_file
+    state.write_text(
+        json.dumps({"profile": {"id": "cpu-16gb", "chosen": "auto"}}), encoding="utf-8"
+    )
+
+
+def _levels(checks: list[doctor.Check]) -> dict[str, str]:
+    return {c.text: c.level for c in checks}
+
+
+class AllTools:
+    @staticmethod
+    def resolve_uv():
+        return ["/opt/uv"]
+
+    @staticmethod
+    def resolve_pnpm():
+        return ["/opt/pnpm"]
+
+
+def test_a_healthy_installation_has_no_problems(installation, monkeypatch):
+    _record_profile(installation)
+    monkeypatch.setattr(Installation, "helpers", lambda self: AllTools)
+
+    checks = doctor.run_checks(
+        installation, [], run=_preflight(_svc("api")), which=_which({"node": "/bin/node"})
+    )
+    lines, code = doctor.render(checks)
+
+    assert code == 0
+    assert lines[-1] == "No problems found."
+    texts = [c.text for c in checks]
+    assert "uv found: /opt/uv" in texts
+    assert "profile cpu-16gb (chosen auto, " + str(installation.state_file) + ")" in texts
+    assert "1 service(s) checked: prerequisites present, ports free" in texts
+    assert "Polder is not running." in texts
+
+
+def test_missing_tools_are_problems_with_a_fix(installation, monkeypatch):
+    class NoTools:
+        @staticmethod
+        def resolve_uv():
+            return None
+
+        @staticmethod
+        def resolve_pnpm():
+            return None
+
+    monkeypatch.setattr(Installation, "helpers", lambda self: NoTools)
+    (installation.root / ".venv").rmdir()
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+    lines, code = doctor.render(checks)
+    text = "\n".join(lines)
+
+    assert code == 1
+    assert "[problem] uv is not installed" in text
+    assert "[problem] Node.js is not installed" in text
+    assert "Fix: Run `corepack enable`" in text
+    assert "Fix: Run setup once: `python3 tools/setup.py --profile auto`." in text
+    assert "4 problem(s)" in lines[-1]
+
+
+def test_a_taken_port_names_the_program_and_how_to_stop_it(installation):
+    checks = doctor.run_checks(
+        installation,
+        [],
+        run=_preflight(_svc("api", busy=True, owner="node (pid 4242)")),
+        which=_which({"node": "/bin/node"}),
+    )
+    text = "\n".join(doctor.render(checks)[0])
+
+    assert "[problem] port 3000 (api) is already taken by node (pid 4242)." in text
+    assert "uv run polder stop" in text
+
+
+def test_missing_models_and_runtime_come_from_run_alls_prerequisite_check(installation):
+    hints = [
+        "llama.cpp server: no llama-server found. Run `python tools/setup-llama.py`",
+        "model missing (models/x.gguf): run `python tools/download-models.py download`",
+    ]
+    checks = doctor.run_checks(
+        installation, [], run=_preflight(_svc("inference", prereqs=hints)), which=_which({})
+    )
+    problems = [c.text for c in checks if c.level == doctor.PROBLEM]
+
+    assert f"inference: {hints[0]}" in problems
+    assert f"inference: {hints[1]}" in problems
+
+
+def test_an_agent_without_config_is_a_warning(installation):
+    checks = doctor.run_checks(
+        installation,
+        [],
+        run=_preflight(_svc("jira-agent", skipped="agents/jira/config.yaml does not exist")),
+        which=_which({}),
+    )
+
+    assert (
+        _levels(checks)["jira-agent does not start: agents/jira/config.yaml does not exist."]
+        == doctor.WARN
+    )
+
+
+def test_no_recorded_profile_is_a_warning_with_the_setup_command(installation):
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+
+    [check] = [c for c in checks if "No profile is recorded" in c.text]
+    assert check.level == doctor.WARN
+    assert "python3 tools/setup.py --profile auto" in check.fix
+
+
+def test_a_hardware_change_since_setup_is_reported(installation):
+    _record_profile(installation)
+
+    def detect():
+        raise RuntimeError("no probe in a test")
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}), detect=detect)
+
+    assert any("hardware could not be checked" in c.text for c in checks)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_a_data_dir_others_can_write_is_a_problem(installation):
+    os.chmod(installation.data_dir, 0o777)
+    try:
+        checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+    finally:
+        os.chmod(installation.data_dir, 0o700)
+
+    [problem] = [c for c in checks if "writable by other users" in c.text]
+    assert problem.level == doctor.PROBLEM
+    assert "chmod 700" in problem.fix
+
+
+def test_a_stale_run_file_is_a_warning(installation):
+    write_run_file(installation.run_file, RunInfo(pid=999_999_999, port=1, token="x"))
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+
+    [check] = [c for c in checks if "left over" in c.text]
+    assert check.level == doctor.WARN
+    assert "`polder start` removes it" in check.fix
+
+
+def test_when_run_all_cannot_check_the_error_is_shown(installation):
+    checks = doctor.run_checks(
+        installation,
+        [],
+        run=_preflight(rc=1, stderr="[run-all] ERROR: unknown profile 'x'\n"),
+        which=_which({}),
+    )
+
+    assert any("[run-all] ERROR: unknown profile 'x'" in c.text for c in checks)
+
+
+def test_the_doctor_command_prints_the_report_and_exits_1_on_a_problem(installation):
+    lines: list[str] = []
+    ctx = Context(
+        load=lambda: installation,
+        run=_preflight(_svc("api", busy=True)),
+        out=lines.append,
+        detect=lambda: None,
+    )
+
+    code = cli.main(["doctor", "--no-hardware"], ctx)
+
+    assert lines[0].startswith("Polder doctor (")
+    assert any(
+        "[problem] port 3000 (api) is already taken by another program." in line for line in lines
+    )
+    assert code == 1

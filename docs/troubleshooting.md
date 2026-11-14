@@ -2,7 +2,9 @@
 
 Each heading below is a message you can see, quoted from the code or the web app. Find your
 message, read the cause, and run the one command that fixes it. Setup messages start with
-`[setup] ERROR:` and run-all messages with `[run-all]`. Run the commands from the repository root.
+`[setup] ERROR:` and run-all messages with `[run-all]`; the `polder` command's messages are
+plain sentences. Run the commands from the repository root. When you do not know where to start,
+run `uv run polder doctor`: it checks what Polder needs and says how to fix each problem.
 On Windows, use `py -3` in place of `python3` for setup and the other tools, but start run-all
 with `uv run python tools/run-all.py`: on Windows run-all does not switch to the project's own
 Python by itself.
@@ -161,6 +163,52 @@ lsof -i :7777
 On Windows, use `Get-NetTCPConnection -LocalPort 7777 | Select-Object OwningProcess` in
 PowerShell. Stop that process, then start run-all again. Read
 [Leftover processes](operations/run-all.md#leftover-processes) for more.
+
+### Port 3000 is taken by node (pid 4242); api needs it.
+
+`polder start` checks every port before it starts anything, and stopped because another program
+holds one. The message names the program and its process id when it can; the port and the service
+differ per case. When it is an earlier Polder, stop that one first:
+
+```bash
+uv run polder stop
+```
+
+If that says `Polder is not running.`, the program is a leftover of a run that ended without
+cleaning up, or something else entirely. End it with Activity Monitor (macOS), Task Manager
+(Windows), or `kill 4242` (Linux, macOS), then run `uv run polder start` again.
+
+### Polder is not running. A run file from an earlier run (pid …) was left behind
+
+Polder ended without removing its run file `run.json`, for example after a crash, a forced quit,
+or a restart of the computer. Nothing is wrong: `uv run polder start` and `uv run polder stop`
+remove it. You can also delete the file yourself; the message names where it is.
+
+### Polder stopped while starting (exit code 1). The last lines it wrote:
+
+The supervisor ended before the gateway answered. The lines below the message are its own
+output; the other headings on this page explain the usual ones, such as a failed web build or a
+missing model. The message names the full log. Fix the cause, then run `uv run polder start`
+again.
+
+### Polder is still starting after 600 s and keeps going in the background.
+
+The first start builds the web app and loads the models, which can take long on a slow machine.
+Polder keeps starting. See what is up, and what it prints:
+
+```bash
+uv run polder status
+uv run polder logs --follow
+```
+
+Open <http://127.0.0.1:3000> once `status` shows `api` with `answers yes`.
+
+### Cannot index: no agent that can index runs in this Polder
+
+`polder index` indexes through the filesystem agent, and that agent does not run. Either it has no
+`config.yaml` (see [filesystem-agent skipped](#filesystem-agent-skipped-agentsfilesystemconfigyaml-does-not-exist)),
+or Polder was started with `--only` without it. `uv run polder status` lists the services that do
+not run and why.
 
 ## Indexing
 

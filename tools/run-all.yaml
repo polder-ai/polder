@@ -4,6 +4,11 @@
 # dependency that comes up late (the fusion service probes the inference server, the
 # gateway reports an unreachable agent and skips it).
 #
+# The order of this file matters for a stop without a console (`polder stop`, the control
+# channel): dependencies come first, and a stop goes the other way, so the gateway stops
+# taking requests before the services it calls go away. Keep a new service below what it
+# depends on.
+#
 # `enabled: false` keeps an entry without starting it, so a subset is one edit away;
 # `--only` and `--skip` do the same for a single run.
 #
@@ -57,6 +62,13 @@
 #                 the service serves the built web app (apps/web/dist/web/browser). In the
 #                 default mode run-all builds it once before starting anything when the
 #                 build is missing or older than its sources (`--skip-build` skips that).
+#   gateway: true the API gateway: `http://127.0.0.1:<port>/` is the address `polder start`
+#                 waits for and opens, and the control channel reports.
+#   index: {...}  `polder index` (POST /index on the control channel) starts a run of this
+#                 agent's pipeline while the agent runs. With `api_key_env` set in the
+#                 environment (shell or .env), through the agent's `run_path` endpoint with
+#                 that key as X-API-Key; otherwise, or when the endpoint refuses, as a one-off
+#                 `uv run --no-sync <pipeline>` under run-all, with the service's env.
 #
 # Restart policy per service (optional; absent means "no"):
 #   restart: "no" | "on-failure"   # on-failure: restart on rc != 0, never on rc 0 and
@@ -99,6 +111,16 @@ logging:
   retention_days: 10         # today + 9 earlier days; 0 = never prune
   max_file_mb: 200           # per day, then run-all-DATE.1.log; 0 = no limit
   console_timestamps: false  # true = also prefix console lines with a timestamp
+
+# How long a stop may take (Ctrl+C, `polder stop`, SIGTERM). --shutdown-grace wins over grace_s.
+#   grace_s: after the stop request, the services get this long in total to finish their own
+#            shutdown (uvicorn drains requests, SQLite folds its -wal file back in); whatever
+#            still runs then is killed.
+#   step_s:  a stop without a console asks one service at a time, the last of this file
+#            first, and gives each up to step_s seconds before it asks the next.
+shutdown:
+  grace_s: 20
+  step_s: 5
 
 services:
   # --- Ollama: vision OCR and the file classifier of the agents ---------------------------
@@ -182,6 +204,12 @@ services:
     env:
       HF_HUB_OFFLINE: "1"
     restart: on-failure
+    # `polder index`: POST /api/run with the key the agent's server.api_key reads, else the
+    # pipeline command (what the second terminal ran before).
+    index:
+      run_path: /api/run
+      api_key_env: POLDER_FILESYSTEM_API_KEY
+      pipeline: polder-filesystem-pipeline
 
   confluence-agent:
     enabled: true
@@ -252,6 +280,7 @@ services:
     script: dev
     port: 3000
     restart: on-failure
+    gateway: true
     web_build: true
     dev:
       # The dev server serves the app with live reload; no build needed.

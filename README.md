@@ -59,6 +59,7 @@ gap.
 | Services | [`services/`](services) | Fusion (grounded, cited answers), reranking, document tools |
 | Apps | [`apps/`](apps) | Web UI (Angular) and API gateway (NestJS) |
 | System profiles | [`profiles/`](profiles) | Hardware-specific overlays (runtimes, models, threads, batch sizes) |
+| Launcher | [`packages/launcher`](packages/launcher) | The `polder` command: start, stop, status, index, logs, doctor |
 | Tooling | [`tools/`](tools) | Setup, process supervisor (`run-all.py`), model downloads, maintenance |
 | Deployment | [`deploy/`](deploy) | Hardened systemd unit for inference, Windows scheduled tasks |
 
@@ -68,34 +69,37 @@ the [architecture decision records](docs/adr/).
 ## Quickstart
 
 This is the short version of the [first-answer tutorial](docs/first-answer.md), which explains each
-step and what to do when one fails. Install these first: Git, Python 3.12 (to run the setup
-script), [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 24 LTS with Corepack, a C/C++
-toolchain for one native Node module, and [Ollama](https://ollama.com), installed and running. The
-tutorial lists the checks, the Windows commands, and what the download and the disk space cost.
-On Windows (PowerShell) the commands differ in three places: `py -3 tools/setup.py …` for setup,
-`uv run python tools/run-all.py --profile cpu-16gb` to start, and
-`$env:POLDER_PROFILE = "cpu-16gb"` instead of `export`. The tutorial shows every difference.
+step and what to do when one fails.
 
-```bash
-git clone https://github.com/polder-ai/polder.git
-cd polder
-git checkout "$(git describe --tags --abbrev=0)"
-corepack enable
-python3 tools/setup.py --profile cpu-16gb --with-ollama
-python3 tools/run-all.py --profile cpu-16gb      # keep it running
-```
+1. **Install the prerequisites:** Git, Python 3.12 (to run the setup script),
+   [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 24 LTS with Corepack, a C/C++ toolchain
+   for one native Node module, and [Ollama](https://ollama.com), installed and running. The
+   tutorial lists the checks, the Windows commands, and what the download and the disk space cost.
+2. **Set up** (on Windows, `py -3` in place of `python3`):
 
-In a second terminal in the same folder, index the sample documents:
+   ```bash
+   git clone https://github.com/polder-ai/polder.git
+   cd polder
+   git checkout "$(git describe --tags --abbrev=0)"
+   corepack enable
+   python3 tools/setup.py --profile auto --with-ollama
+   ```
 
-```bash
-export POLDER_PROFILE=cpu-16gb
-uv run polder-filesystem-pipeline
-```
+3. **Start Polder** with `uv run polder start`, or double-click `Polder.command` (macOS) or
+   `Polder.cmd` (Windows). It starts everything in the background and opens
+   <http://127.0.0.1:3000> when Polder is ready. Then index the sample documents:
 
-Open <http://127.0.0.1:3000> and ask: *How quickly must the on-call engineer acknowledge a SEV1
-page?* The answer cites `oncall-runbook.md`. Press Ctrl+C in the first terminal to stop. Platform
-settings live in [`polder.example.yaml`](polder.example.yaml); copy it to `polder.yaml` to change
-them. See [what lives where](docs/what-lives-where.md), [troubleshooting](docs/troubleshooting.md),
+   ```bash
+   uv run polder index
+   ```
+
+Ask: *How quickly must the on-call engineer acknowledge a SEV1 page?* The answer cites
+`oncall-runbook.md`. `uv run polder status` shows what runs, `uv run polder stop` stops Polder
+cleanly, and `uv run polder doctor` says how to fix what is missing. Developers who want every
+service's output in their terminal still run `python3 tools/run-all.py --profile auto` (Windows:
+`uv run python tools/run-all.py --profile auto`) and stop it with Ctrl+C. Platform settings live
+in [`polder.example.yaml`](polder.example.yaml); copy it to `polder.yaml` to change them. See
+[what lives where](docs/what-lives-where.md), [troubleshooting](docs/troubleshooting.md),
 [deployment](docs/deployment.md), and the [process supervisor](docs/operations/run-all.md).
 
 ## Development

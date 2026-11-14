@@ -13,6 +13,7 @@ members = [
     "polder-agent-jira",
     "polder-document-tools",
     "polder-fusion",
+    "polder-launcher",
     "polder-rerank",
     "polder-sdk",
     "polder-workspace",
@@ -2231,6 +2232,17 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
 ]
+
+[[package]]
+name = "polder-launcher"
+version = "0.1.0a3"
+source = { editable = "packages/launcher" }
+dependencies = [
+    { name = "polder-sdk" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "polder-sdk", editable = "packages/sdk" }]
 
 [[package]]
 name = "polder-rerank"

@@ -26,7 +26,7 @@ package = false
 
 [tool.uv.workspace]
 # New agents and services are added here as workspace members.
-members = ["packages/sdk", "agents/*", "services/*"]
+members = ["packages/sdk", "packages/launcher", "agents/*", "services/*"]
 
 [tool.uv.sources]
 polder-sdk = { workspace = true }
@@ -47,10 +47,12 @@ python_version = "3.12"
 strict = true
 files = [
   "packages/sdk/src",
+  "packages/launcher/src",
   "agents/*/src",
   "services/*/src",
   "tools/agent_discovery.py",
   "tools/check_public_hygiene.py",
+  "tools/control_channel.py",
   "tools/third_party_licenses.py",
 ]
 

@@ -1,0 +1,251 @@
+"""`polder doctor`: check what Polder needs, and say in plain words how to fix what is missing."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from polder_launcher.client import SupervisorState, find_supervisor
+from polder_launcher.layout import Installation
+from polder_launcher.runall import Preflight, Runner, preflight
+from polder_sdk import paths
+from polder_sdk.profile import ProfileError, check_recorded_profile, read_profile_state
+from polder_sdk.runfile import private_file_problems
+
+OK, WARN, PROBLEM = "ok", "warning", "problem"
+
+SETUP_AUTO = "python3 tools/setup.py --profile auto"
+
+
+@dataclass(frozen=True)
+class Check:
+    level: str  # ok | warning | problem
+    text: str
+    fix: str = ""
+
+
+def _tools(installation: Installation, which: Callable[[str], str | None]) -> list[Check]:
+    checks: list[Check] = []
+    try:
+        helpers = installation.helpers()
+        uv = helpers.resolve_uv()
+        pnpm = helpers.resolve_pnpm()
+    except Exception:  # a broken checkout: report it, keep checking
+        uv = pnpm = None
+    if uv:
+        checks.append(Check(OK, f"uv found: {uv[0]}"))
+    else:
+        checks.append(
+            Check(
+                PROBLEM,
+                "uv is not installed (or not on PATH).",
+                "Install uv (https://docs.astral.sh/uv/getting-started/installation/), open a "
+                "new terminal, and run setup again.",
+            )
+        )
+    node = which("node")
+    if node:
+        checks.append(Check(OK, f"Node.js found: {node}"))
+    else:
+        checks.append(
+            Check(
+                PROBLEM,
+                "Node.js is not installed (or not on PATH).",
+                "Install Node.js 24 LTS from https://nodejs.org, then open a new terminal.",
+            )
+        )
+    if pnpm:
+        checks.append(Check(OK, f"pnpm found: {' '.join(pnpm)}"))
+    else:
+        checks.append(
+            Check(
+                PROBLEM,
+                "pnpm is not available.",
+                "Run `corepack enable` (it ships with Node.js 24), then open a new terminal.",
+            )
+        )
+    venv = installation.root / ".venv"
+    if venv.is_dir():
+        checks.append(Check(OK, f"Python environment found: {venv}"))
+    else:
+        checks.append(Check(PROBLEM, f"{venv} is missing.", f"Run setup once: `{SETUP_AUTO}`."))
+    return checks
+
+
+def _profile(installation: Installation, detect: Callable[[], Any] | None) -> list[Check]:
+    path = installation.state_file
+    try:
+        state = read_profile_state(path)
+    except ProfileError as exc:
+        return [Check(PROBLEM, str(exc), f"Remove {path} and run `{SETUP_AUTO}` again.")]
+    if state is None:
+        # Not fatal (run-all runs without a profile), but the defaults may not fit.
+        return [
+            Check(
+                WARN,
+                f"No profile is recorded for this computer ({path}).",
+                f"Run `{SETUP_AUTO}` once; it picks the profile that fits this hardware.",
+            )
+        ]
+    checks = [Check(OK, f"profile {state.profile_id} (chosen {state.chosen}, {path})")]
+    if detect is not None:
+        try:
+            warning = check_recorded_profile(state.profile_id, detect(), state)
+        except Exception as exc:  # detection is best effort here
+            warning = f"the hardware could not be checked ({type(exc).__name__})"
+        if warning:
+            checks.append(
+                Check(WARN, warning, f"Run `{SETUP_AUTO}` to choose a profile for this hardware.")
+            )
+    return checks
+
+
+def _data_dir(installation: Installation) -> list[Check]:
+    data = installation.data_dir
+    if data is None:
+        return [
+            Check(
+                OK,
+                f"no data directory ({paths.ENV_DATA_DIR} is not set): Polder keeps its files "
+                f"in {installation.root}",
+            )
+        ]
+    if not data.is_dir():
+        return [
+            Check(
+                PROBLEM,
+                f"the data directory {data} does not exist.",
+                f"Run `{SETUP_AUTO}` with {paths.ENV_DATA_DIR} set, or create the folder.",
+            )
+        ]
+    problems: list[str] = []
+    for folder in (data, *(data / name for name in paths.TOP_LEVEL_DIRS)):
+        problems.extend(paths.private_dir_problems(folder))
+    if not problems:
+        return [Check(OK, f"data directory {data}: only you can change it")]
+    return [
+        Check(
+            PROBLEM,
+            problem,
+            "Make it yours only: `chmod 700 <folder>` on macOS and Linux (or `chown` it back).",
+        )
+        for problem in problems
+    ]
+
+
+def _supervisor(installation: Installation) -> tuple[list[Check], bool]:
+    path = installation.run_file
+    found = find_supervisor(path)
+    checks: list[Check] = []
+    running = found.state is SupervisorState.RUNNING
+    if found.state is SupervisorState.NONE:
+        checks.append(Check(OK, "Polder is not running."))
+    elif running and found.info is not None:
+        where = found.info.gateway_url or "no gateway on this machine"
+        checks.append(Check(OK, f"Polder is running (pid {found.info.pid}): {where}"))
+    elif found.state is SupervisorState.STALE and found.info is not None:
+        checks.append(
+            Check(
+                WARN,
+                f"{path} is left over from a run that ended without cleaning up "
+                f"(pid {found.info.pid} no longer runs).",
+                "Nothing to do: `polder start` removes it. `polder stop` removes it too.",
+            )
+        )
+    else:
+        checks.append(
+            Check(WARN, found.problem, f"Delete {path}; `polder start` writes a new one.")
+        )
+    checks.extend(
+        Check(PROBLEM, problem, f"Run `chmod 600 {path}`, or stop and start Polder.")
+        for problem in private_file_problems(path)
+    )
+    return checks, running
+
+
+def _services(result: Preflight, running: bool) -> list[Check]:
+    if result.report is None:
+        return [
+            Check(PROBLEM, f"run-all cannot check the services: {line}", "")
+            for line in result.errors
+        ]
+    checks: list[Check] = []
+    for service in result.services:
+        name = service.get("name", "?")
+        skipped = str(service.get("skipped") or "")
+        if skipped:
+            checks.append(
+                Check(
+                    WARN,
+                    f"{name} does not start: {skipped}.",
+                    "Only needed if you use it; the filesystem agent's config is created by "
+                    f"`{SETUP_AUTO}`.",
+                )
+            )
+            continue
+        checks.extend(
+            Check(
+                PROBLEM,
+                f"{name}: {hint}",
+                f"Run setup again to install what is missing: `{SETUP_AUTO}`.",
+            )
+            for hint in service.get("prereqs") or []
+        )
+        if service.get("busy") and not running:
+            owner = service.get("owner")
+            by = f" by {owner}" if owner else " by another program"
+            checks.append(
+                Check(
+                    PROBLEM,
+                    f"port {service.get('port')} ({name}) is already taken{by}.",
+                    "Stop that program. If it is an earlier Polder, run `uv run polder stop`; "
+                    "if that says Polder is not running, end the process "
+                    "(Activity Monitor, Task Manager, or `kill <pid>`).",
+                )
+            )
+    if not any(c.level == PROBLEM for c in checks):
+        what = "prerequisites present" if running else "prerequisites present, ports free"
+        checks.insert(0, Check(OK, f"{len(result.services)} service(s) checked: {what}"))
+    return checks
+
+
+def run_checks(
+    installation: Installation,
+    run_all_args: Sequence[str],
+    *,
+    run: Runner = subprocess.run,
+    which: Callable[[str], str | None] = shutil.which,
+    detect: Callable[[], Any] | None = None,
+) -> list[Check]:
+    """Every check, in the order they are shown."""
+    checks = [Check(OK, f"Polder installation: {installation.root}")]
+    checks += _tools(installation, which)
+    checks += _profile(installation, detect)
+    checks += _data_dir(installation)
+    supervisor, running = _supervisor(installation)
+    checks += supervisor
+    result = preflight(installation, run_all_args, run)
+    checks += _services(result, running)
+    return checks
+
+
+def render(checks: Sequence[Check]) -> tuple[list[str], int]:
+    """The report lines and the exit code (1 when a problem was found)."""
+    labels = {OK: "[ok]     ", WARN: "[warning]", PROBLEM: "[problem]"}
+    lines: list[str] = []
+    for check in checks:
+        lines.append(f"  {labels[check.level]} {check.text}")
+        if check.fix and check.level != OK:
+            lines.append(f"            Fix: {check.fix}")
+    problems = sum(1 for c in checks if c.level == PROBLEM)
+    warnings = sum(1 for c in checks if c.level == WARN)
+    if problems:
+        lines.append(f"{problems} problem(s), {warnings} warning(s). Fix the problems first.")
+    elif warnings:
+        lines.append(f"No problems; {warnings} warning(s).")
+    else:
+        lines.append("No problems found.")
+    return lines, 1 if problems else 0
