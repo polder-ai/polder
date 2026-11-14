@@ -92,7 +92,7 @@ export POLDER_PROFILE=cpu-16gb
 uv run polder-filesystem-pipeline
 ```
 
-Open <http://127.0.0.1:4200> and ask: *How quickly must the on-call engineer acknowledge a SEV1
+Open <http://127.0.0.1:3000> and ask: *How quickly must the on-call engineer acknowledge a SEV1
 page?* The answer cites `oncall-runbook.md`. Press Ctrl+C in the first terminal to stop. Platform
 settings live in [`polder.example.yaml`](polder.example.yaml); copy it to `polder.yaml` to change
 them. See [what lives where](docs/what-lives-where.md), [troubleshooting](docs/troubleshooting.md),
@@ -123,4 +123,8 @@ in [SECURITY.md](SECURITY.md).
 ## License
 
 Polder is licensed under the [Apache License 2.0](LICENSE). Model weights are not part of this
-repository and remain subject to their own licenses.
+repository and remain subject to their own licenses. The licenses of the third-party packages
+Polder installs are listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md); the one AGPL
+dependency (PyMuPDF) is an optional extra that is never installed by default, and the file-share
+agent needs it for OCR of scanned PDFs. Confluence and Jira are trademarks of their owners (see
+[NOTICE](NOTICE)).

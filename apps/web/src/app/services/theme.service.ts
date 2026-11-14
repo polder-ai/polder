@@ -1,8 +1,9 @@
 /**
  * Light/dark theme manager.
  *
- * The inline bootstrap script in `index.html` resolves the theme before
- * first paint and sets `data-theme` on `<html>`; on construction we adopt
+ * The bootstrap script `public/theme-init.js` (loaded by `index.html`)
+ * resolves the theme before first paint and sets `data-theme` on `<html>`;
+ * on construction we adopt
  * that value, so the two can never disagree. Without it (tests, script
  * blocked) we read the persisted choice from localStorage and fall back to
  * the OS-level `prefers-color-scheme` media query. Toggling updates the
@@ -42,7 +43,7 @@ export class ThemeService {
   }
 
   private detectInitialTheme(): Theme {
-    // Set by the inline script in index.html; same resolution order as below.
+    // Set by public/theme-init.js; same resolution order as below.
     if (typeof document !== 'undefined') {
       const preset = document.documentElement.dataset['theme'];
       if (preset === 'light' || preset === 'dark') {
@@ -72,7 +73,7 @@ export class ThemeService {
       return;
     }
     document.documentElement.setAttribute('data-theme', value);
-    // The inline script pins color-scheme too; keep it in step on toggle.
+    // theme-init.js pins color-scheme too; keep it in step on toggle.
     document.documentElement.style.colorScheme = value;
   }
 }

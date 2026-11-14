@@ -109,9 +109,11 @@ python3 tools/run-all.py --profile cpu-16gb
 
 On Windows, use `uv run python tools/run-all.py --profile cpu-16gb`.
 
-Leave this terminal open. It runs every service and prints their output. You will see two
-notices that the `confluence` and `jira` agents are skipped, because they have no `config.yaml`
-of their own. That is expected: this tutorial uses only the `filesystem` agent.
+Leave this terminal open. It runs every service and prints their output. On the first start it
+builds the web app before anything else, which can take a minute on a slow machine; later
+starts reuse the build until the web app's sources change. You will see two notices that the `confluence` and
+`jira` agents are skipped, because they have no `config.yaml` of their own. That is expected:
+this tutorial uses only the `filesystem` agent.
 
 The models take a while to load. Check that the inference server and the embedding server are
 ready. Each answers `{"status":"ok"}` once its model is loaded and HTTP 503 while it loads (on
@@ -142,8 +144,8 @@ instead, see [Troubleshooting](troubleshooting.md).
 
 ## 5. Ask a question
 
-Open <http://127.0.0.1:4200>. On loopback the app runs in single-user mode, so there is no
-sign-in. Type this question, one of the demo questions in the
+Open <http://127.0.0.1:3000>. The API gateway serves the web app there, on the same address as
+its API. On loopback the app runs in single-user mode, so there is no sign-in. Type this question, one of the demo questions in the
 [sample corpus guide](https://github.com/polder-ai/polder/blob/main/examples/README.md):
 
 > How quickly must the on-call engineer acknowledge a SEV1 page?

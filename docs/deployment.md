@@ -22,7 +22,7 @@ Ollama).
 | Rerank | `127.0.0.1:8004` | cross-encoder, needs the `model` extra |
 | Document tools | `127.0.0.1:8007` | |
 | API gateway | `127.0.0.1:3000` | the only process that may bind elsewhere, and then only with TLS |
-| Web app | `127.0.0.1:4200` | |
+| Web app | served by the API gateway on `127.0.0.1:3000` | `127.0.0.1:4200` only with `run-all.py --dev` (Angular dev server) |
 | Strict inference tier | `127.0.0.1:8005` | `llama-server`, offline consumers |
 | General inference tier | `127.0.0.1:8006` | `llama-server`, consumers with network access |
 | Shared embedding server | `127.0.0.1:8010` | `llama-server` with bge-m3 (`embeddings.service_url`) |
@@ -60,7 +60,17 @@ Optional extras (`--extra`): `classifier` (Ollama client for the filesystem agen
 (Tesseract bindings; also install the Tesseract binary), `local-models` and `local-embeddings`
 (torch and sentence-transformers for in-process models), and `model` (the rerank service's
 cross-encoder). The `pdf-fallback-agpl` extra installs PyMuPDF, which is AGPL-3.0 licensed, so it
-is never added for you.
+is never added for you. The file-share agent needs it for OCR of scanned PDFs and for images inside
+PDFs; without it, only the text layer of a PDF is indexed, even with the `ocr` extra and Tesseract
+installed.
+
+The `model`, `local-models`, and `local-embeddings` extras pull in PyTorch and the packages that
+go with it (transformers, sentence-transformers). On Linux, `torch` also brings the NVIDIA CUDA
+wheels (`nvidia-*`, `cuda-*`) and `triton`, several gigabytes in total, and the NVIDIA wheels are
+distributed under NVIDIA's own license terms rather than an open-source license. On macOS and
+Windows the wheels are smaller and carry no NVIDIA packages. Install these extras only when you run
+the models in-process; the default setup uses the shared inference and embedding servers instead.
+`THIRD-PARTY-LICENSES.md` lists every package each extra adds, with its license.
 
 ## 2. The llama.cpp runtime
 

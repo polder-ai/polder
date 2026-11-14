@@ -233,9 +233,19 @@ media:
 
 # --- Domain classification -------------------------------------------------------
 classifier:
-  backend: "ollama"                       # currently only ollama
+  # ollama, or openai: an OpenAI-compatible /v1/chat/completions server such as
+  # llama-server. Compare the two on your own files first with
+  # agents/filesystem/eval/classifier_eval.py.
+  backend: "ollama"
   ollama_host: "http://127.0.0.1:11434"
   model: "qwen3:14b"                      # pull it once: ollama pull qwen3:14b
+  # backend openai only. The server's model is set when it starts (llama-server
+  # ignores `model`, which still names the answers in the cache), and so is its
+  # context window (num_ctx does not apply). Excerpts are document content: a
+  # non-loopback URL is refused unless openai_allow_remote is true.
+  openai_base_url: "http://127.0.0.1:8005"
+  openai_timeout_s: 120
+  openai_allow_remote: false
   temperature: 0.1
   max_tokens: 384                         # headroom above the JSON answer; thinking is disabled
   confidence_threshold: 0.6               # below -> fallback_domain

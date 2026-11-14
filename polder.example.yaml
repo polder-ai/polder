@@ -114,9 +114,13 @@ api:
   port: 3000
   # Log level: trace, debug, info, warn, error, or fatal. POLDER_LOG_LEVEL wins.
   logLevel: info
-  # Browser origins that may call the API with cookies: the web app's origin.
+  # Browser origins that may call the API with cookies: the web app on another origin, such as
+  # the `ng serve` dev server. The app the gateway serves itself (webRoot) needs no entry.
   corsOrigins:
     - http://127.0.0.1:4200
+  # The built web app the gateway serves on its own origin (http://127.0.0.1:3000/); relative
+  # paths start at the project root. Without an index.html there it serves the API only.
+  webRoot: apps/web/dist/web/browser
   # Public https origin behind a reverse proxy, used for sign-in redirects when POLDER_MODE=prod.
   # publicUrl: https://polder.example.test
   # TLS certificate and key (PEM) for a non-loopback host; relative paths start at the project root.

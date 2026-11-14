@@ -74,4 +74,15 @@ jobs:
       - uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
         with:
           fail-on-severity: high
-          deny-licenses: GPL-2.0-only, GPL-3.0-only, AGPL-3.0-only, AGPL-3.0-or-later
+          # Allow-list of the licenses in the current dependency tree; the inventory is written to
+          # THIRD-PARTY-LICENSES.md by tools/third_party_licenses.py. Any other license, GPL and
+          # AGPL included, fails the check until a maintainer reviews it. LGPL-2.1-only keeps the
+          # status quo (pycountry, used unmodified as a library).
+          allow-licenses: >-
+            0BSD, Apache-2.0, BSD-2-Clause, BSD-3-Clause, BSL-1.0, BlueOak-1.0.0, CC0-1.0,
+            CNRI-Python, ISC, LGPL-2.1-only, MIT, MIT-0, MIT-CMU, MPL-2.0, PSF-2.0, Python-2.0,
+            Unlicense, Zlib
+          # The dependency graph reads uv.lock and does not tell optional extras from the default
+          # install, so PyMuPDF (AGPL-3.0, extra `pdf-fallback-agpl`, never installed by default)
+          # is exempted by name rather than by license.
+          allow-dependencies-licenses: pkg:pypi/pymupdf

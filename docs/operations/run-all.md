@@ -16,6 +16,12 @@ After setup:
 .venv/bin/python tools/run-all.py --profile cpu-16gb         # start everything that is enabled
 ```
 
+Then open <http://127.0.0.1:3000>: the API gateway serves the web app and its API on that one
+address. Before it starts anything, run-all builds the web app
+(`pnpm --filter @polder-ai/web build`, into `apps/web/dist/web/browser`) when the build is
+missing or older than its sources, for example after a `git pull`. Otherwise it reuses the build
+and says it is up to date. `--skip-build` skips this check and serves whatever build is there.
+
 On Windows use `.venv\Scripts\python.exe`. `uv run python tools/run-all.py` works too. Started
 with a Python that lacks PyYAML, run-all re-runs itself with `.venv` (Linux and macOS) or prints
 the command to use (Windows). Missing prerequisites (uv, pnpm, the venv, `node_modules`, the
@@ -42,8 +48,8 @@ The inventory is `tools/run-all.yaml`. As shipped:
 | `fusion` | `uv` | 8001 | `uv run polder-fusion` |
 | `rerank` | `uv` | 8004 | `uv run polder-rerank` |
 | `document-tools` | `uv` | 8007 | `uv run polder-document-tools` |
-| `api` | `pnpm` | 3000 | `pnpm --filter @polder-ai/api dev` (`start` with `--prod`) |
-| `web` | `pnpm` | 4200 | `pnpm --filter @polder-ai/web dev` (off with `--prod`) |
+| `api` | `pnpm` | 3000 | `pnpm --filter @polder-ai/api dev` (`start` with `--prod`); serves the built web app |
+| `web` | `pnpm` | 4200 | `pnpm --filter @polder-ai/web dev`, the `ng serve` dev server (only with `--dev`) |
 | `proxy` | `caddy` | 443 | optional reverse proxy, disabled |
 
 Everything binds to `127.0.0.1`. Services start without ordering; each consumer retries a
@@ -76,7 +82,10 @@ at a missing binary is an error, never a silent fallback. Every type also accept
   run-all only uses it for `--list` and the busy-port warning.
 - `cwd`: working directory relative to the repository root (default: the root).
 - `env`: extra environment for the child, non-secrets only.
-- `prod`: keys that replace the service's own keys under `--prod` (shallow merge).
+- `dev`, `prod`: keys that replace the service's own keys under `--dev` or `--prod` (shallow
+  merge, `enabled` included).
+- `web_build: true`: the service serves the built web app, so run-all builds it first when it is
+  missing or out of date (default mode only; `--prod` builds everything anyway).
 - `restart: "on-failure"`, `restart_max` (default 5), `restart_window_s` (default 3600): restart
   after a non-zero exit, after 5 s doubling to at most 300 s, until the budget for the sliding
   window is spent. A clean exit (rc 0) and a shutdown never restart. Quote `"no"`.
@@ -95,7 +104,9 @@ their manifests instead of this static list is planned for a later release.
 | `--only a,b` / `--skip a,b` | start a subset |
 | `--profile <id>` | machine profile (see below) |
 | `--config <file>` | a different inventory |
-| `--prod`, `--skip-build` | production mode (see below) |
+| `--dev` | development mode: the `ng serve` dev server on :4200 (see below) |
+| `--prod` | production mode (see below) |
+| `--skip-build` | use the existing build: no web build, or no `pnpm build` with `--prod` |
 | `--log-dir <dir>` | daily log file (see below) |
 | `--env-file <file>`, `--no-env-file` | which `.env` to load, or none |
 | `--shutdown-grace <s>` | how long services get after Ctrl+C (default 20) |
@@ -146,33 +157,40 @@ Press Ctrl+C once. The interrupt reaches the services too; run-all waits up to
 drains requests) and then stops what is left. A second Ctrl+C is a hard stop. Closing the
 console window kills the services without cleanup. `SIGTERM` stops every service at once.
 
+## Development mode
+
+`--dev` applies the `dev:` blocks: the `web` service starts the `ng serve` dev server on
+<http://127.0.0.1:4200>, which rebuilds and reloads the page on every change, and run-all skips
+the web build. The dev server's page calls the gateway on port 3000 of the same host, which allows
+it through `api.corsOrigins`. Combine it with `--only` for UI work:
+`--dev --only web,api,fusion`. `--dev` and `--prod` exclude each other.
+
+The gateway serves the web app on its own address and port, and the browser returns to `web.port`
+in `polder.yaml` after a sign-in. With sign-in enabled, set `web.port` to the gateway's port
+(3000) unless you work with `--dev`.
+
 ## Production mode
 
 `--prod` runs `pnpm build` once at the repository root and applies the `prod:` blocks: the
-gateway runs its build with `POLDER_MODE=prod` and the `ng serve` development server stays off.
-`--skip-build` reuses the existing build and only warns about missing output.
+gateway runs its build with `POLDER_MODE=prod` and serves the web build, and the `ng serve`
+dev server stays off. `--skip-build` reuses the existing build and only warns about missing
+output.
 
-The web build (`apps/web/dist/web/browser`) needs a reverse proxy on the gateway's origin. The
-optional `proxy` service runs Caddy for that: add `prod: {enabled: true}` to it and provide the
-Caddyfile. run-all exports `POLDER_PUBLIC_HOST`, `POLDER_API_UPSTREAM`, `POLDER_TLS_CERT`,
-`POLDER_TLS_KEY`, and `POLDER_WEB_ROOT`, derived from `api.publicUrl`, `api.port`, `api.host`,
-and `api.tls` in `polder.yaml`. A minimal Caddyfile:
+The gateway serves the web app itself, with a strict Content-Security-Policy, from
+`api.webRoot` (default `apps/web/dist/web/browser`; `POLDER_API_WEB_ROOT` overrides it). For
+access from the network on :443 with a public hostname, the optional `proxy` service runs Caddy
+in front of it: add `prod: {enabled: true}` to it and provide the Caddyfile. run-all exports
+`POLDER_PUBLIC_HOST`, `POLDER_API_UPSTREAM`, `POLDER_TLS_CERT`, `POLDER_TLS_KEY`, and
+`POLDER_WEB_ROOT`, derived from `api.publicUrl`, `api.port`, `api.host`, and `api.tls` in
+`polder.yaml`. A minimal Caddyfile that forwards everything to the gateway:
 
 ```
 {$POLDER_PUBLIC_HOST} {
 	tls {$POLDER_TLS_CERT} {$POLDER_TLS_KEY}
-	@gateway path /api/* /healthz
-	handle @gateway {
-		reverse_proxy {$POLDER_API_UPSTREAM} {
-			transport http {
-				tls_server_name {$POLDER_PUBLIC_HOST}
-			}
+	reverse_proxy {$POLDER_API_UPSTREAM} {
+		transport http {
+			tls_server_name {$POLDER_PUBLIC_HOST}
 		}
-	}
-	handle {
-		root * {$POLDER_WEB_ROOT}
-		try_files {path} /index.html
-		file_server
 	}
 }
 ```

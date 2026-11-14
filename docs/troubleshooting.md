@@ -103,6 +103,32 @@ run-all lists what it cannot find, such as `node_modules missing`, a missing lla
 python3 tools/setup.py --profile cpu-16gb --with-ollama
 ```
 
+### web app: the build failed (rc=1); nothing is started
+
+run-all builds the web app before it starts the services, and that build stopped with an error.
+The build's own output just above this line says why. After a `git pull` the Node packages are
+often out of date. Install them, then start run-all again:
+
+```bash
+pnpm install
+```
+
+### not serving the web app: …/index.html does not exist
+
+The API gateway prints this, with the `[api]` prefix, when it finds no web build. It then serves
+only its API, and <http://127.0.0.1:3000> answers `Cannot GET /`. This happens when you start
+run-all with `--skip-build` before the first build, or start the gateway on its own. Build the
+web app, then restart run-all:
+
+```bash
+pnpm --filter @polder-ai/web build
+```
+
+### Nothing answers at http://127.0.0.1:4200
+
+The API gateway serves the web app at <http://127.0.0.1:3000>. Port 4200 is the development
+server, which run-all starts only with `--dev`.
+
 ### filesystem-agent skipped: agents/filesystem/config.yaml does not exist
 
 run-all starts an agent only when it has its own `config.yaml`. Setup creates the file for the

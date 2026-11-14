@@ -10,6 +10,7 @@
  *   - ThreadsModule (/api/threads CRUD)
  *   - CorrelationIdMiddleware (X-Request-ID propagation)
  *   - HttpsEnforceMiddleware (HTTPS redirect, opt-in via identity.requireHttps)
+ *   - WebAppMiddleware (the built web app on the gateway's origin, from api.webRoot)
  *   - IdentityMiddleware (cookie + UUID + req.userId for downstream use)
  *   - HealthController (/healthz)
  *   - AccessModule (roles and permissions: policy, enforcement helpers, seed)
@@ -40,6 +41,7 @@ import { ThreadsModule } from './threads/threads.module';
 import { DocumentsModule } from './documents/documents.module';
 import { MediaModule } from './media/media.module';
 import { AccessModule } from './access/access.module';
+import { WebAppMiddleware } from './web-app/web-app.middleware';
 
 // OIDC sign-in is opt-in via identity.keycloak.enabled. When disabled the AuthModule is not
 // imported, so the /api/auth/* routes do not exist, no client secret is required, and the
@@ -124,8 +126,10 @@ const authModules = _bootCfg.identity.keycloak?.enabled ? [AuthModule.forRoot()]
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
+    // WebAppMiddleware after the HTTPS redirect, and before the identity cookie, which a static
+    // file does not need.
     consumer
-      .apply(HttpsEnforceMiddleware, CorrelationIdMiddleware, IdentityMiddleware)
+      .apply(HttpsEnforceMiddleware, CorrelationIdMiddleware, WebAppMiddleware, IdentityMiddleware)
       .forRoutes('*');
   }
 }

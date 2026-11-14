@@ -139,6 +139,7 @@ describe('validate()', () => {
         port: 3000,
         logLevel: 'info',
         corsOrigins: ['http://127.0.0.1:4200'],
+        webRoot: resolve(ROOT, 'apps/web/dist/web/browser'),
       });
       expect(cfg.web).toEqual({ host: '127.0.0.1', port: 4200 });
       expect(cfg.agents.filesystem).toEqual({
@@ -973,6 +974,7 @@ describe('loadConfig()', () => {
     expect(cfg.rerank.endpoint).toBe('http://127.0.0.1:8004');
     expect(cfg.documentTools.endpoint).toBe('http://127.0.0.1:8007');
     expect(cfg.threads.databasePath).toBe(join(repoRoot, 'data', 'threads.db'));
+    expect(cfg.api.webRoot).toBe(join(repoRoot, 'apps', 'web', 'dist', 'web', 'browser'));
     expect(cfg.language).toBe('en');
     expect(cfg.assistant).toEqual({ name: 'Berta', gender: 'female' });
   });
@@ -1000,6 +1002,17 @@ describe('loadConfig()', () => {
     expect(() => loadConfig({ env: {}, cwd: dir, warn: quiet })).toThrow(
       `${path}: assistant.name must start with a letter or digit`,
     );
+  });
+
+  it('reads api.webRoot against the project root; POLDER_API_WEB_ROOT wins', () => {
+    write('polder.yaml', 'api: {webRoot: build/web}\nidentity: {allowAnonymousIdentity: true}\n');
+    expect(loadConfig({ env: {}, cwd: dir, warn: quiet }).api.webRoot).toBe(
+      join(dir, 'build', 'web'),
+    );
+    const elsewhere = join(dir, 'elsewhere');
+    expect(
+      loadConfig({ env: { POLDER_API_WEB_ROOT: elsewhere }, cwd: dir, warn: quiet }).api.webRoot,
+    ).toBe(elsewhere);
   });
 
   it('reads the top-level language, resolving ${VAR}; POLDER_LANGUAGE wins', () => {

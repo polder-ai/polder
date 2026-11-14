@@ -51,6 +51,7 @@ files = [
   "services/*/src",
   "tools/agent_discovery.py",
   "tools/check_public_hygiene.py",
+  "tools/third_party_licenses.py",
 ]
 
 # Ported agent code is type-checked gradually: bodies are checked, but annotations are not yet

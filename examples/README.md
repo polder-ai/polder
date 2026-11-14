@@ -43,6 +43,10 @@ A cited answer to questions 1 to 4 should name the document in the right-hand co
 question 5 a grounded answer says that nothing relevant was found; an invented figure means the
 answer is not based on the documents.
 
+To ask all five several times and count cited, uncited, and abstained answers, run
+`uv run python tools/eval_citations.py` (see the
+[live citation check](../services/fusion/EVAL.md#live-quickstart-citation-check)).
+
 Question 5 is what the fusion relevance gate is for: when the best rerank score of a question
 stays below `fusion.minRerankScore` (`-5.0` in `polder.example.yaml`), Polder answers "No
 information found in the sources." without citations and without asking the model. That threshold
