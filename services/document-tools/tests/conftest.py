@@ -40,6 +40,8 @@ def build_pdf(lines: Iterable[str]) -> bytes:
 def _isolated_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Run every test without a platform config file and with uploads under ``tmp_path``."""
     monkeypatch.delenv("POLDER_CONFIG", raising=False)
+    # A data directory would put <data>/config/polder.yaml first in the lookup.
+    monkeypatch.delenv("POLDER_DATA_DIR", raising=False)
     monkeypatch.setenv("POLDER_ROOT", str(tmp_path))
     for name in [key for key in os.environ if key.startswith("POLDER_DOCUMENT_TOOLS_")]:
         monkeypatch.delenv(name)

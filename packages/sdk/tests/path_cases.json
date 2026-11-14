@@ -1,0 +1,28 @@
+{
+  "_comment": "Cases polder_sdk.paths (test_paths.py) and the gateway (data-dir.spec.ts) must agree on. dirValues: POLDER_DATA_DIR and paths.modelsDir under each platform's rules. relocate: a relative state path in data-directory mode; result is the path under the target, or null when it is refused.",
+  "dirValues": [
+    { "value": "/srv/polder data", "posix": "ok", "win32": "error" },
+    { "value": "//server/share/polder", "posix": "ok", "win32": "ok" },
+    { "value": "\\\\server\\share\\Zoë Müller", "posix": "error", "win32": "ok" },
+    { "value": "C:/Users/Zoë Müller/AppData/Local/Polder", "posix": "error", "win32": "ok" },
+    { "value": "c:/polder", "posix": "error", "win32": "ok" },
+    { "value": "C:x", "posix": "error", "win32": "error" },
+    { "value": "C:", "posix": "error", "win32": "error" },
+    { "value": "\\foo", "posix": "error", "win32": "error" },
+    { "value": "/foo", "posix": "ok", "win32": "error" },
+    { "value": "relative/polder", "posix": "error", "win32": "error" },
+    { "value": "~user/polder", "posix": "error", "win32": "error" }
+  ],
+  "relocate": [
+    { "value": "data/filesystem.db", "folder": "data", "result": ["filesystem.db"] },
+    { "value": "data", "folder": "data", "result": [] },
+    { "value": "./data/media", "folder": "data", "result": ["media"] },
+    { "value": "exports", "folder": "data", "result": ["exports"] },
+    { "value": "data/../x", "folder": "data", "result": ["x"] },
+    { "value": "logs/a/../b.log", "folder": "logs", "result": ["b.log"] },
+    { "value": "data/../../../etc/passwd", "folder": "data", "result": null },
+    { "value": "logs/../../config/polder.yaml", "folder": "logs", "result": null },
+    { "value": "../outside.db", "folder": "data", "result": null },
+    { "value": "a/../..", "folder": "data", "result": null }
+  ]
+}

@@ -8,13 +8,19 @@
  *   looked up in `<data>/config/` first, the threads database moves to `<data>/db/`, and the
  *   rotated log file to `<data>/logs/api/`. A leading `data/` segment of a relative path names
  *   the checkout folder that directory replaces: `data/threads.db` becomes
- *   `<data>/db/threads.db`. Absolute paths never move.
+ *   `<data>/db/threads.db`. A relative path that would leave that directory is refused (write
+ *   an absolute path for a location outside the data directory). Absolute paths never move.
+ *
+ * `POLDER_DATA_DIR` must be absolute: on Windows a drive letter with a root, or a UNC share;
+ * `C:x` and `\foo` are refused, as in Python. Only `~`, `~/` (and `~\` on Windows) expand to
+ * the home directory. `packages/sdk/tests/path_cases.json` holds the cases both languages must
+ * agree on.
  *
  * Node built-ins only: the TypeORM CLI loads this file too (through data-source.ts).
  */
 
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, normalize, posix, relative, resolve, sep, win32 } from 'node:path';
 
 export const ENV_DATA_DIR = 'POLDER_DATA_DIR';
 
@@ -23,8 +29,37 @@ const DB_DIR = 'db';
 const LOGS_DIR = 'logs';
 const PLATFORM_CONFIG_NAME = 'polder.yaml';
 
-function expandHome(path: string): string {
-  return path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path;
+function expandHome(path: string, windows: boolean): string {
+  const prefixed = path.startsWith('~/') || (windows && path.startsWith('~\\'));
+  return path === '~' || prefixed ? homedir() + path.slice(1) : path;
+}
+
+/**
+ * Validate a configured absolute folder (`polder_sdk.paths.absolute_dir_value`). `platform`
+ * picks the path rules (default: this machine's); with an explicit platform no `~` expands, so
+ * a test can check the Windows rules anywhere.
+ */
+export function absoluteDirValue(raw: string, what: string, platform?: NodeJS.Platform): string {
+  const windows = (platform ?? process.platform) === 'win32';
+  const value = platform === undefined ? expandHome(raw, windows) : raw;
+  const shown = JSON.stringify(raw);
+  if (windows) {
+    const root = win32.parse(value).root;
+    const drive = /^[A-Za-z]:/.test(value);
+    const unc = /^[\\/]{2}/.test(root);
+    if ((drive && !/^[A-Za-z]:[\\/]/.test(value)) || (root !== '' && !drive && !unc)) {
+      throw new Error(
+        `${what} must be an absolute path with a drive letter and a root (or a ` +
+          `\\\\server\\share path), not ${shown}`,
+      );
+    }
+    if (!win32.isAbsolute(value)) {
+      throw new Error(`${what} must be an absolute path, not ${shown}`);
+    }
+  } else if (!posix.isAbsolute(value)) {
+    throw new Error(`${what} must be an absolute path, not ${shown}`);
+  }
+  return value;
 }
 
 /**
@@ -33,14 +68,7 @@ function expandHome(path: string): string {
  */
 export function dataDir(env: NodeJS.ProcessEnv = process.env): string | null {
   const raw = (env[ENV_DATA_DIR] ?? '').trim();
-  if (!raw) {
-    return null;
-  }
-  const path = expandHome(raw);
-  if (!isAbsolute(path)) {
-    throw new Error(`${ENV_DATA_DIR} must be an absolute path, not ${JSON.stringify(raw)}`);
-  }
-  return path;
+  return raw ? absoluteDirValue(raw, ENV_DATA_DIR) : null;
 }
 
 /** `<data>/config/polder.yaml` (whether or not it exists), or null in checkout mode. */
@@ -69,8 +97,9 @@ function segments(path: string): string[] {
  * Resolve a relative state path from `polder.yaml` (`polder_sdk.paths.relocate`).
  *
  * `:memory:` and absolute paths are returned unchanged. With `target` null (checkout mode) the
- * path resolves against `root` exactly as before; otherwise a leading `folder` segment is
- * dropped and the rest lands under `target`.
+ * path resolves against `root` exactly as before. Otherwise the path is normalized, a leading
+ * `folder` segment is dropped, and the rest lands under `target`; a result outside `target`
+ * throws.
  */
 export function relocate(
   path: string,
@@ -84,6 +113,15 @@ export function relocate(
   if (target === null) {
     return resolve(root, path);
   }
-  const parts = segments(path);
-  return join(target, ...(parts[0] === folder ? parts.slice(1) : parts));
+  const parts = segments(normalize(path));
+  const base = normalize(target);
+  const result = join(base, ...(parts[0] === folder ? parts.slice(1) : parts));
+  const inside = relative(base, result);
+  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+    throw new Error(
+      `${JSON.stringify(path)} leaves ${base}: use an absolute path for a location outside ` +
+        'the data directory',
+    );
+  }
+  return result;
 }

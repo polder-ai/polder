@@ -388,7 +388,8 @@ def test_a_checkout_config_does_not_count_in_data_dir_mode(tmp_path):
 
     text = "\n".join(setup.closing_lines("cpu-16gb", root=root, env=env))
 
-    assert f'"{data / "config" / "agents" / "filesystem" / "config.yaml"}"' in text
+    shown = str(data / "config" / "agents" / "filesystem" / "config.yaml")
+    assert (f'"{shown}"' if setup.os.name == "nt" else setup.shlex.quote(shown)) in text
     assert f"POLDER_DATA_DIR={data}" in text
 
 
@@ -408,3 +409,22 @@ def test_a_relative_data_dir_stops_setup_before_any_phase(monkeypatch, capsys):
     monkeypatch.setenv("POLDER_DATA_DIR", "relative/polder")
     assert setup.main(["--only", "prereqs"]) == 1
     assert "absolute" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_setup_creates_the_data_dir_owner_only(tmp_path):
+    import stat
+
+    data, env = _data_env(tmp_path)
+    setup.prepare_data_dir(env)
+    root = _checkout_with_example(tmp_path / "repo")
+    assert setup.ensure_filesystem_config(root=root, env=env) is True
+
+    for folder in (data, data / "config", data / "models", data / "config" / "agents"):
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700, folder
+
+
+def test_the_cp_hint_quotes_a_data_dir_path_for_the_shell(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup.os, "name", "posix")
+    path = tmp_path / "Zoë Müller" / "it's here" / "config.yaml"
+    assert setup._shown(path, tmp_path / "repo") == setup.shlex.quote(str(path))

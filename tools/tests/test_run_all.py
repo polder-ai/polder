@@ -2612,3 +2612,26 @@ def test_with_a_data_dir_run_all_logs_into_it(data_dir, tmp_path, monkeypatch):
     lines = [ln.split(" ", 1)[1] for ln in _read_log(data_dir / "logs" / "run-all")]
     assert lines[0].startswith("[run-all] run-all started (pid=")
     assert any(f"data directory: {data_dir}" in line for line in lines)
+
+
+def test_run_all_creates_the_data_dir_folders(data_dir):
+    run_all.apply_data_layout()
+    for name in ("config", "models", "index", "db", "logs"):
+        assert (data_dir / name).is_dir()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_run_all_warns_about_a_models_dir_others_can_write(tmp_path, monkeypatch, capsys):
+    shared = tmp_path / "shared models"
+    shared.mkdir()
+    shared.chmod(0o777)
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "polder.yaml").write_text(
+        f"paths:\n  modelsDir: '{shared}'\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("POLDER_ROOT", str(tmp_path / "repo"))
+    monkeypatch.delenv("POLDER_CONFIG", raising=False)
+
+    run_all.apply_data_layout()
+
+    assert "writable by other users" in capsys.readouterr().err

@@ -6,6 +6,10 @@ or writes the real home directory.
 
 from __future__ import annotations
 
+import json
+import os
+import stat
+import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
@@ -244,3 +248,100 @@ def test_configured_models_dir_rejects_bad_values(tmp_path: Path, value: str) ->
 def test_the_example_config_relocates_nothing() -> None:
     example = Path(__file__).resolve().parents[3] / "polder.example.yaml"
     assert configured_models_dir(example) is None
+
+
+# ---- cases shared with the gateway (apps/api/src/config/data-dir.spec.ts) ------------------
+
+CASES = json.loads((Path(__file__).parent / "path_cases.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", CASES["dirValues"], ids=lambda c: c["value"])
+@pytest.mark.parametrize("platform", ["posix", "win32"])
+def test_shared_absolute_dir_cases(case: dict[str, str], platform: str) -> None:
+    windows = platform == "win32"
+    if case[platform] == "ok":
+        paths.absolute_dir_value(case["value"], "X", windows=windows)
+    else:
+        with pytest.raises(paths.DataDirError, match="absolute"):
+            paths.absolute_dir_value(case["value"], "X", windows=windows)
+
+
+@pytest.mark.parametrize("case", CASES["relocate"], ids=lambda c: c["value"])
+def test_shared_relocate_cases(tmp_path: Path, case: dict[str, object]) -> None:
+    target = tmp_path / AWKWARD / "index" / "filesystem"
+    value, folder, result = str(case["value"]), str(case["folder"]), case["result"]
+    if result is None:
+        with pytest.raises(paths.DataDirError, match="use an absolute path"):
+            paths.relocate(value, checkout_base=tmp_path, target=target, folder=folder)
+    else:
+        assert isinstance(result, list)
+        got = paths.relocate(value, checkout_base=tmp_path, target=target, folder=folder)
+        assert got == str(target.joinpath(*result))
+
+
+def test_checkout_mode_still_allows_climbing_out(tmp_path: Path) -> None:
+    """Escapes are refused only in data-directory mode; a checkout keeps its old anchoring."""
+    got = paths.relocate("data/../../../x", checkout_base=tmp_path, target=None, folder="data")
+    assert got == str(tmp_path / "data/../../../x")
+
+
+def test_a_data_dir_relocate_refusal_reaches_model_path(tmp_path: Path) -> None:
+    with pytest.raises(paths.DataDirError):
+        paths.model_path("models/../../evil.gguf", root=tmp_path, models=tmp_path / "m")
+
+
+# ---- home expansion ------------------------------------------------------------------------
+
+
+def test_only_the_own_home_expands(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert paths.data_dir({paths.ENV_DATA_DIR: "~/Polder"}) == tmp_path / "Polder"
+    assert paths.data_dir({paths.ENV_DATA_DIR: "~"}) == tmp_path
+    with pytest.raises(paths.DataDirError, match="absolute"):
+        paths.data_dir({paths.ENV_DATA_DIR: "~root/Polder"})
+
+
+def test_an_unknown_home_is_a_data_dir_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_home() -> Path:
+        raise RuntimeError("no home directory")
+
+    monkeypatch.setattr(paths.Path, "home", staticmethod(no_home))
+    with pytest.raises(paths.DataDirError, match="cannot expand"):
+        paths.data_dir({paths.ENV_DATA_DIR: "~/Polder"})
+
+
+# ---- owner-only folders --------------------------------------------------------------------
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+
+
+@posix_only
+def test_the_data_dir_and_its_folders_are_created_owner_only(tmp_path: Path) -> None:
+    data = tmp_path / AWKWARD
+    old = os.umask(0o022)
+    try:
+        assert paths.ensure_data_dir({paths.ENV_DATA_DIR: str(data)}) == data
+    finally:
+        os.umask(old)
+    for folder in (data, data.parent, *(data / name for name in paths.TOP_LEVEL_DIRS)):
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700, folder
+    assert paths.private_dir_problems(data / "config") == []
+
+
+def test_checkout_mode_creates_nothing(tmp_path: Path) -> None:
+    assert paths.ensure_data_dir({}) is None
+
+
+@posix_only
+def test_an_existing_folder_keeps_its_mode_and_is_reported(tmp_path: Path) -> None:
+    shared = tmp_path / "shared models"
+    shared.mkdir()
+    shared.chmod(0o777)
+    paths.ensure_private_dir(shared)
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o777
+    assert any("writable by other users" in p for p in paths.private_dir_problems(shared))
+
+
+def test_a_missing_folder_has_no_problems(tmp_path: Path) -> None:
+    assert paths.private_dir_problems(tmp_path / "missing") == []

@@ -205,12 +205,26 @@ def filesystem_config_target(root: Path = REPO_ROOT, env: Mapping[str, str] | No
     return in_data_dir if in_data_dir is not None else root / FILESYSTEM_CONFIG
 
 
+def prepare_data_dir(env: Mapping[str, str] | None = None) -> None:
+    """Create the data directory and its folders owner-only; warn when others could write."""
+    paths = load_sdk_paths()
+    data = paths.ensure_data_dir(env)
+    if data is None:
+        return
+    for problem in paths.private_dir_problems(data / paths.CONFIG_DIR_NAME):
+        warn(problem)
+
+
 def _shown(path: Path, root: Path) -> str:
-    """A path for the console: repository-relative in a checkout, else absolute and quoted."""
+    """A path for the console: repository-relative in a checkout, else absolute and quoted.
+
+    Quoted for the shell the command is shown for: POSIX quoting (``shlex.quote``) on macOS
+    and Linux, double quotes for PowerShell on Windows.
+    """
     try:
         return path.relative_to(root).as_posix()
     except ValueError:
-        return f'"{path}"'
+        return f'"{path}"' if os.name == "nt" else shlex.quote(str(path))
 
 
 def ollama_problem(host: str, *, binary: str | None, reachable: bool) -> str | None:
@@ -526,7 +540,11 @@ def ensure_filesystem_config(
         info(f"dry run: would create {shown} from {FILESYSTEM_CONFIG_EXAMPLE.as_posix()}")
         return False
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_relative_to(root):
+            target.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            # In the data directory: owner-only, like every folder Polder creates there.
+            load_sdk_paths().ensure_private_dir(target.parent)
         # "x": fail instead of overwriting when the file appears between the check and now.
         with open(target, "xb") as out:
             out.write(example.read_bytes())
@@ -626,6 +644,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if data is not None:
         info(f"data directory: {data} (POLDER_DATA_DIR)")
+        if not args.dry_run:
+            prepare_data_dir()
 
     setup = Setup(args, profile_id, phases)
     info(f"phases: {', '.join(phases) or '(none)'}")

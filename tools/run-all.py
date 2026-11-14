@@ -149,7 +149,15 @@ _ensure_dependencies()
 
 import yaml  # noqa: E402
 
-from polder_sdk.paths import config_file_for, data_dir, logs_dir, model_path  # noqa: E402
+from polder_sdk.paths import (  # noqa: E402
+    config_dir,
+    config_file_for,
+    data_dir,
+    ensure_data_dir,
+    logs_dir,
+    model_path,
+    private_dir_problems,
+)
 from polder_sdk.platform_config import (  # noqa: E402
     configured_models_dir,
     load_section,
@@ -1974,7 +1982,9 @@ def apply_data_layout() -> list[str]:
     Sets MODELS_DIR. Every child inherits os.environ, so POLDER_DATA_DIR reaches each service
     as it is, and HF_HOME (unless the environment already names one) sends the Hugging Face
     cache to <models>/huggingface, where download-models.py put the snapshots. In a checkout
-    without paths.modelsDir this changes nothing and returns no lines.
+    without paths.modelsDir this changes nothing and returns no lines. With POLDER_DATA_DIR
+    the data directory and its folders are created owner-only; a config or models folder
+    other users could write to is warned about (never refused).
 
     Raises:
         ValueError: POLDER_DATA_DIR is relative, or paths.modelsDir is not usable.
@@ -1984,10 +1994,14 @@ def apply_data_layout() -> list[str]:
     MODELS_DIR = configured_models_dir()
     lines: list[str] = []
     if data is not None:
+        ensure_data_dir()
         lines.append(f"data directory: {data} (POLDER_DATA_DIR)")
     if MODELS_DIR is not None:
         os.environ.setdefault("HF_HOME", str(MODELS_DIR / "huggingface"))
         lines.append(f"models: {MODELS_DIR} (HF_HOME={os.environ['HF_HOME']})")
+    for folder in (config_dir(), MODELS_DIR):
+        for problem in private_dir_problems(folder) if folder is not None else []:
+            warn(problem)
     return lines
 
 

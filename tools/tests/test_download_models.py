@@ -474,3 +474,87 @@ def test_a_relative_models_dir_stops_the_download(tmp_path, monkeypatch, capsys)
 
     assert dm.main(["download", "--config", str(_inventory(tmp_path))]) == 1
     assert "modelsDir" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Owner-only folders, the cleanup marker, and the .part file
+# ---------------------------------------------------------------------------
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and links")
+
+
+def test_a_relocated_download_marks_its_folder_for_cleanup(tmp_path, monkeypatch):
+    data = tmp_path / _AWKWARD
+    monkeypatch.setenv("POLDER_DATA_DIR", str(data))
+    _targets_of_a_download(monkeypatch, tmp_path)
+    assert (data / "models" / ".polder-models").is_file()
+    assert {p.name for p in data.iterdir()} >= {"config", "models", "index", "db", "logs"}
+
+
+def test_a_checkout_download_leaves_no_marker(tmp_path, monkeypatch):
+    _targets_of_a_download(monkeypatch, tmp_path)
+    assert not (dm.REPO_ROOT / "models" / ".polder-models").exists()
+
+
+@posix_only
+def test_a_relocated_download_creates_the_folders_owner_only(tmp_path, monkeypatch):
+    import stat
+
+    data = tmp_path / _AWKWARD
+    monkeypatch.setenv("POLDER_DATA_DIR", str(data))
+    _targets_of_a_download(monkeypatch, tmp_path)
+    assert stat.S_IMODE((data / "models").stat().st_mode) == 0o700
+    assert stat.S_IMODE(data.stat().st_mode) == 0o700
+
+
+@posix_only
+def test_a_shared_models_dir_is_warned_about(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "repo"
+    root.mkdir()
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    (root / "polder.yaml").write_text(f"paths:\n  modelsDir: '{shared}'\n", encoding="utf-8")
+    monkeypatch.setenv("POLDER_ROOT", str(root))
+    _targets_of_a_download(monkeypatch, tmp_path)
+    assert "writable by other users" in capsys.readouterr().err
+
+
+@posix_only
+def test_a_link_planted_as_the_part_file_is_replaced_not_followed(tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me", encoding="utf-8")
+    part = tmp_path / "m.gguf.part"
+    part.symlink_to(victim)
+
+    with dm.open_part_file(part) as out:
+        out.write(PAYLOAD)
+
+    assert victim.read_text(encoding="utf-8") == "keep me"
+    assert not part.is_symlink()
+    assert part.read_bytes() == PAYLOAD
+
+
+def test_fetch_writes_a_fresh_part_file(tmp_path, monkeypatch):
+    class Response:
+        def __init__(self) -> None:
+            self.headers = {"Content-Length": str(len(PAYLOAD))}
+            self._chunks = [PAYLOAD, b""]
+
+        def read(self, _size):
+            return self._chunks.pop(0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(dm.urllib.request, "urlopen", lambda request, timeout: Response())
+    part = tmp_path / "models" / "m.gguf.part"
+    part.parent.mkdir()
+    part.write_bytes(b"stale leftover that is longer than the payload")
+
+    dm._fetch("https://huggingface.co/example/tiny/resolve/main/m.gguf", part)
+
+    assert part.read_bytes() == PAYLOAD

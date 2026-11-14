@@ -30,7 +30,16 @@ Relative state paths in a config file (``data/filesystem.db``, ``logs/filesystem
 ``models/x.gguf``) are relocated with :func:`relocate`: in checkout mode they resolve against
 the folder they always did; in data-directory mode a leading ``data``, ``logs`` or ``models``
 segment names the checkout folder that the target directory replaces, and the rest of the path
-lands under it.
+lands under it. A relative path that would leave that directory (``data/../../x``) is refused:
+a location outside the data directory must be written as an absolute path.
+
+``POLDER_DATA_DIR`` and ``paths.modelsDir`` must be absolute. On Windows that means a drive
+letter with a root (``C:/Polder``) or a UNC share; ``C:x`` (drive-relative) and ``\\foo``
+(rooted, without a drive) are refused, because each process would complete them differently.
+Only ``~``, ``~/`` (and ``~\\`` on Windows) expand to the home directory, as in the gateway.
+
+:func:`ensure_private_dir` creates the data directory and its folders owner-only (0o700 on
+POSIX); :func:`private_dir_problems` names a folder others could write to.
 
 Standard library only: ``tools/setup.py`` loads this file by path before the workspace
 environment exists. The API gateway mirrors these rules in ``apps/api/src/config/data-dir.ts``.
@@ -39,6 +48,7 @@ environment exists. The API gateway mirrors these rules in ``apps/api/src/config
 from __future__ import annotations
 
 import os
+import stat
 import sys
 from collections.abc import Mapping
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
@@ -59,6 +69,12 @@ LOGS_DIR_NAME = "logs"
 BRANDING_DIR_NAME = "branding"
 PLATFORM_CONFIG_NAME = "polder.yaml"
 AGENT_CONFIG_NAME = "config.yaml"
+#: The folders setup and run-all create in a data directory, owner-only.
+TOP_LEVEL_DIRS = (CONFIG_DIR_NAME, MODELS_DIR_NAME, INDEX_DIR_NAME, DB_DIR_NAME, LOGS_DIR_NAME)
+#: Written by tools/download-models.py into a models folder it downloads to; cleanup-models.py
+#: deletes unattended (-y) only in a folder that carries it.
+MODELS_MARKER_NAME = ".polder-models"
+PRIVATE_MODE = 0o700
 
 
 class DataDirError(ValueError):
@@ -67,6 +83,44 @@ class DataDirError(ValueError):
 
 def _environ(env: Mapping[str, str] | None) -> Mapping[str, str]:
     return os.environ if env is None else env
+
+
+def _expand_home(raw: str, windows: bool) -> str:
+    """Expand ``~``, ``~/`` and (on Windows) ``~\\``; never ``~user``, matching the gateway."""
+    prefixes = ("~/", "~\\") if windows else ("~/",)
+    if raw != "~" and not raw.startswith(prefixes):
+        return raw
+    try:
+        home = Path.home()
+    except RuntimeError as exc:
+        raise DataDirError(f"cannot expand ~ in {raw!r}: {exc}") from exc
+    return str(home) + raw[1:]
+
+
+def absolute_dir_value(raw: str, what: str, *, windows: bool | None = None) -> PurePath:
+    """Validate a configured absolute folder (``POLDER_DATA_DIR``, ``paths.modelsDir``).
+
+    ``windows`` picks the path rules (default: this machine's); with an explicit value no ``~``
+    is expanded, so a test can check the Windows rules anywhere. Returns a concrete
+    :class:`~pathlib.Path` for this machine's rules.
+
+    Raises:
+        DataDirError: the value is relative, drive-relative (``C:x``), rooted without a drive
+            (``\\foo`` on Windows), or ``~`` cannot be expanded.
+    """
+    host = windows is None
+    is_windows = sys.platform == "win32" if windows is None else windows
+    text = _expand_home(raw, is_windows) if host else raw
+    flavor: type[PurePath] = PureWindowsPath if is_windows else PurePosixPath
+    pure: PurePath = Path(text) if host else flavor(text)
+    if pure.anchor and not pure.is_absolute():
+        raise DataDirError(
+            f"{what} must be an absolute path with a drive letter and a root (or a "
+            f"\\\\server\\share path), not {raw!r}"
+        )
+    if not pure.is_absolute():
+        raise DataDirError(f"{what} must be an absolute path, not {raw!r}")
+    return pure
 
 
 # ---------------------------------------------------------------------------
@@ -119,10 +173,7 @@ def data_dir(env: Mapping[str, str] | None = None) -> Path | None:
     raw = _environ(env).get(ENV_DATA_DIR, "").strip()
     if not raw:
         return None
-    path = Path(raw).expanduser()
-    if not path.is_absolute():
-        raise DataDirError(f"{ENV_DATA_DIR} must be an absolute path, not {raw!r}")
-    return path
+    return Path(absolute_dir_value(raw, ENV_DATA_DIR))
 
 
 def _under(name: str, env: Mapping[str, str] | None, *parts: str) -> Path | None:
@@ -195,10 +246,7 @@ def relocated_models_dir(
     """
     text = str(override or "").strip()
     if text:
-        path = Path(text).expanduser()
-        if not path.is_absolute():
-            raise DataDirError(f"paths.modelsDir must be an absolute path, not {text!r}")
-        return path
+        return Path(absolute_dir_value(text, "paths.modelsDir"))
     return _under(MODELS_DIR_NAME, env)
 
 
@@ -246,10 +294,18 @@ def relocate(value: str, *, checkout_base: Path, target: Path | None, folder: st
         return value
     if target is None:
         return str(checkout_base / path)
-    parts = [part for part in path.parts if part != "."]
+    # Normalize first, so `data/../x` is `x` (inside) and `data/../../x` climbs out.
+    parts = [part for part in Path(os.path.normpath(value)).parts if part != "."]
     if parts and parts[0] == folder:
         parts = parts[1:]
-    return str(target.joinpath(*parts))
+    base = os.path.normpath(target)
+    result = os.path.normpath(os.path.join(base, *parts))
+    if os.path.commonpath([base, result]) != base:
+        raise DataDirError(
+            f"{value!r} leaves {base}: use an absolute path for a location outside the data "
+            "directory"
+        )
+    return result
 
 
 def model_path(value: str, *, root: Path, models: Path | None) -> Path:
@@ -261,3 +317,54 @@ def model_path(value: str, *, root: Path, models: Path | None) -> Path:
     files through here, so they can never disagree about which file is which.
     """
     return Path(relocate(value, checkout_base=root, target=models, folder=MODELS_DIR_NAME))
+
+
+# ---------------------------------------------------------------------------
+# Owner-only folders
+# ---------------------------------------------------------------------------
+
+
+def ensure_private_dir(path: Path) -> Path:
+    """Create ``path`` (and missing parents) and make a folder it created owner-only.
+
+    On POSIX a newly created folder gets mode 0o700 whatever the umask. An existing folder is
+    left as it is: :func:`private_dir_problems` reports it instead. Windows: no mode change;
+    a folder under ``%LOCALAPPDATA%`` inherits the user's own ACL.
+    """
+    missing = [p for p in (path, *path.parents) if not p.exists()]
+    path.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        for created in missing:
+            os.chmod(created, PRIVATE_MODE)
+    return path
+
+
+def ensure_data_dir(env: Mapping[str, str] | None = None) -> Path | None:
+    """Create ``<data>`` and its top-level folders owner-only; None in checkout mode."""
+    base = data_dir(env)
+    if base is None:
+        return None
+    ensure_private_dir(base)
+    for name in TOP_LEVEL_DIRS:
+        ensure_private_dir(base / name)
+    return base
+
+
+def private_dir_problems(path: Path) -> list[str]:
+    """Why others could change what is in ``path``: not yours, or group/world-writable.
+
+    POSIX only (an empty list on Windows and for a folder that does not exist yet). For
+    warnings, never a refusal: a shared models disk may be set up that way on purpose.
+    """
+    if sys.platform == "win32":
+        return []
+    try:
+        info = path.lstat()
+    except OSError:
+        return []
+    problems: list[str] = []
+    if info.st_uid != os.getuid():
+        problems.append(f"{path} is not owned by you (uid {info.st_uid})")
+    if stat.S_IMODE(info.st_mode) & (stat.S_IWGRP | stat.S_IWOTH):
+        problems.append(f"{path} is writable by other users (mode {stat.S_IMODE(info.st_mode):o})")
+    return problems

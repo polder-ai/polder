@@ -30,6 +30,13 @@ prune_media = importlib.util.module_from_spec(_spec)
 sys.modules["prune_media"] = prune_media
 _spec.loader.exec_module(prune_media)
 
+
+@pytest.fixture(autouse=True)
+def _checkout_mode(monkeypatch):
+    """A data directory would move every agent's database and media out of the test tree."""
+    monkeypatch.delenv("POLDER_DATA_DIR", raising=False)
+
+
 LIVE = "a" * 64
 ORPHAN = "b" * 64
 

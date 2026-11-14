@@ -27,9 +27,16 @@ The launcher uses the per-user folder your operating system intends for applicat
 
 The folder name stays `Polder` (`polder` on Linux) whatever the product is called. You can point
 `POLDER_DATA_DIR` at any other folder; the value must be an absolute path, and a relative one
-stops setup, run-all, the services, and the gateway with an error. Spaces and non-ASCII
+stops setup, run-all, the services, and the gateway with an error. On Windows that means a drive
+letter followed by a backslash, or a network share (`\\server\share`); a path such as `C:Polder`
+or `\Polder` is refused too. `~` and `~/` stand for your home folder. Spaces and non-ASCII
 characters in the path are fine. Set the variable in every terminal that runs Polder: a process
 without it reads and writes the checkout.
+
+Setup and run-all create the data directory and its folders so that only you can open them
+(mode 700 on macOS and Linux; on Windows the folder under `%LOCALAPPDATA%` already belongs to
+you). They warn when `config/` or the models folder belongs to someone else or other users can
+write to it.
 
 ## Where each part lands
 
@@ -85,7 +92,9 @@ and its first folder names the checkout folder it replaces:
 | `data/api.log` (`observability.logRotation.file`) | `data/api.log` | `<data>/logs/api/api.log` |
 | `models/Qwen3.5-4B-Q4_K_M.gguf` (`tools/models.yaml`, `tools/run-all.yaml`) | `models/Qwen3.5-4B-Q4_K_M.gguf` | `<data>/models/Qwen3.5-4B-Q4_K_M.gguf` |
 
-Absolute paths never move. Relative paths to files Polder only reads, such as an agent's source
+Absolute paths never move. A relative path that would climb out of its folder, such as
+`data/../../x`, stops the component with an error: write an absolute path for a location outside
+the data directory. Relative paths to files Polder only reads, such as an agent's source
 folders, its taxonomy file, or a local model of the research mode, resolve against the agent's
 folder in the installation, where the example configuration and `domains.example.yaml` are. That
 is why the copied example still indexes `examples/corpus`. Use absolute paths for folders of your
@@ -110,6 +119,12 @@ On Windows use a full path that starts with a drive letter. The GGUF files then 
 folder and the Hugging Face files in its `huggingface/` subfolder. Download them there with
 `tools/setup.py` (or `tools/download-models.py download`), or move the existing files yourself. A
 relative value is an error.
+
+Choose a folder only you can write to. llama.cpp parses the model files it loads, so anyone who
+can replace a file there can feed the servers a file of their choosing; that is why the
+downloads are pinned to a checksum. `tools/download-models.py` creates a missing folder
+owner-only and warns about a folder other users can write to. It also leaves a `.polder-models`
+file in the folder, which marks it as Polder's for the cleanup tool (see below).
 
 ## Outside the repository
 
@@ -176,4 +191,7 @@ other projects too, so `pnpm store prune` removes only packages no project uses.
 
 To find model files Polder no longer references after an upgrade, run
 `uv run python tools/cleanup-models.py`. It reports them and deletes nothing unless you add
-`--apply`. It looks in the models folder of the active mode.
+`--apply`. It looks in the models folder of the active mode and only ever deletes regular
+`.gguf` files there, never a folder or a link. It refuses a models folder that is your home
+folder or the root of a drive, and in a models folder outside the repository it deletes without
+asking (`--apply -y`) only when the `.polder-models` file is there.

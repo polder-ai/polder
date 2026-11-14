@@ -18,6 +18,8 @@ from polder_sdk.platform_config import (
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("POLDER_CONFIG", raising=False)
+    # A data directory would put <data>/config/polder.yaml first in the lookup.
+    monkeypatch.delenv("POLDER_DATA_DIR", raising=False)
     monkeypatch.setenv("POLDER_ROOT", str(tmp_path))
 
 

@@ -17,7 +17,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `threads.db`), and `logs/`. `polder_sdk.paths` resolves the layout and gives the OS default:
   `~/Library/Application Support/Polder` on macOS, `%LOCALAPPDATA%\Polder` on Windows, and
   `${XDG_DATA_HOME:-~/.local/share}/polder` on Linux. A Git checkout without the variable keeps
-  every path exactly as before. See [What lives where](docs/what-lives-where.md).
+  every path exactly as before. See [What lives where](docs/what-lives-where.md). Setup, run-all,
+  and the model download create the data directory and its folders owner-only and warn about a
+  config or models folder other users can write to; a relative path that would climb out of the
+  data directory is refused; and `tools/cleanup-models.py --apply` deletes only regular `.gguf`
+  files, never in your home folder or a filesystem root, and without asking only in a models
+  folder that `tools/download-models.py` marked with `.polder-models`.
 - `paths.modelsDir` in `polder.yaml`: an absolute folder for the models (and their Hugging Face
   cache), for example on a larger disk. `tools/download-models.py`, `tools/run-all.py`, and
   `tools/cleanup-models.py` follow it.

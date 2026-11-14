@@ -35,7 +35,10 @@ Where models land: a relative ``target_path`` starts at the repository root, so 
 a checkout GGUF files go to ``models/``. With ``POLDER_DATA_DIR`` set, or
 ``paths.modelsDir`` in ``polder.yaml``, a leading ``models/`` maps onto that models
 directory instead, and ``HF_HOME`` defaults to ``<models>/huggingface`` (an
-``HF_HOME`` already in the environment wins). See ``polder_sdk.paths``.
+``HF_HOME`` already in the environment wins). See ``polder_sdk.paths``. A download
+creates that folder owner-only, leaves a ``.polder-models`` marker in it (the
+cleanup tool deletes unattended only in a marked folder), and warns when other
+users could write to it.
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ import urllib.request
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "tools" / "models.yaml"
@@ -288,6 +291,44 @@ def gguf_url(entry: ModelEntry) -> str:
     return f"https://{HF_HOST}/{entry.repo_id}/resolve/{revision}/{filename}"
 
 
+def open_part_file(dest: Path) -> BinaryIO:
+    """Create ``dest`` afresh for writing, never through a link planted in its place.
+
+    A leftover ``.part`` (or a symbolic link with that name) is removed first; the new file is
+    created exclusively and, where the OS supports it, without following links.
+    """
+    dest.unlink(missing_ok=True)
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    return os.fdopen(os.open(dest, flags, 0o644), "wb")
+
+
+def prepare_models_dir(models_dir: Path) -> list[str]:
+    """Create a relocated models folder owner-only and mark it; return what looks unsafe.
+
+    With ``POLDER_DATA_DIR`` set the data directory and its folders are created first. The
+    ``.polder-models`` marker tells tools/cleanup-models.py that this folder holds Polder's
+    downloads, so ``-y`` may delete unreferenced GGUF files in it.
+    """
+    from polder_sdk.paths import (
+        MODELS_MARKER_NAME,
+        ensure_data_dir,
+        ensure_private_dir,
+        private_dir_problems,
+    )
+
+    ensure_data_dir()
+    ensure_private_dir(models_dir)
+    marker = models_dir / MODELS_MARKER_NAME
+    if not os.path.lexists(marker):
+        with open_part_file(marker) as out:
+            out.write(
+                b"Models downloaded by tools/download-models.py. tools/cleanup-models.py -y "
+                b"deletes GGUF files here that tools/models.yaml no longer names.\n"
+            )
+    return private_dir_problems(models_dir)
+
+
 def _fetch(url: str, dest: Path) -> None:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or parsed.hostname != HF_HOST:
@@ -300,7 +341,7 @@ def _fetch(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     received = 0
     last_report = 0
-    with urllib.request.urlopen(request, timeout=60) as response, dest.open("wb") as out:
+    with urllib.request.urlopen(request, timeout=60) as response, open_part_file(dest) as out:
         total = int(response.headers.get("Content-Length") or 0)
         for chunk in iter(lambda: response.read(CHUNK), b""):
             out.write(chunk)
@@ -589,6 +630,9 @@ def main(argv: list[str] | None = None) -> int:
     use_models_location(models_dir)
     if models_dir is not None:
         print(f"[models] models directory: {models_dir} (HF_HOME={os.environ['HF_HOME']})")
+        if args.command == "download":
+            for problem in prepare_models_dir(models_dir):
+                print(f"[models] WARNING: {problem}", file=sys.stderr)
     if profile_id and not args.only:
         print(f"[models] profile: {profile_id}")
     if not entries:

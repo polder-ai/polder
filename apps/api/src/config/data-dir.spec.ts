@@ -7,13 +7,14 @@
  * in the data directory, and passes env and cwd explicitly; none touches the home directory.
  */
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { loadConfig, validate } from './configuration';
 import {
   ENV_DATA_DIR,
+  absoluteDirValue,
   dataDir,
   dataPlatformConfigFile,
   dbDir,
@@ -23,6 +24,18 @@ import {
 import { platformConfigPath } from './platform-config';
 
 const quiet = (): void => undefined;
+
+/** The cases polder_sdk.paths must agree on (packages/sdk/tests/test_paths.py reads them too). */
+interface PathCases {
+  dirValues: { value: string; posix: 'ok' | 'error'; win32: 'ok' | 'error' }[];
+  relocate: { value: string; folder: string; result: string[] | null }[];
+}
+const CASES = JSON.parse(
+  readFileSync(
+    join(__dirname, '..', '..', '..', '..', 'packages', 'sdk', 'tests', 'path_cases.json'),
+    'utf-8',
+  ),
+) as PathCases;
 const MINIMAL = 'identity: {allowAnonymousIdentity: true}\n';
 
 describe('data-dir', () => {
@@ -65,6 +78,37 @@ describe('data-dir', () => {
 
     it('refuses a relative directory', () => {
       expect(() => dataDir({ [ENV_DATA_DIR]: 'relative/polder' })).toThrow(/absolute/);
+    });
+  });
+
+  describe('the cases shared with polder_sdk.paths', () => {
+    const platforms: ['posix' | 'win32', NodeJS.Platform][] = [
+      ['posix', 'linux'],
+      ['win32', 'win32'],
+    ];
+    for (const [key, platform] of platforms) {
+      it.each(CASES.dirValues)(`judges $value under ${key} rules`, (c) => {
+        const check = (): string => absoluteDirValue(c.value, 'X', platform);
+        if (c[key] === 'ok') {
+          expect(check).not.toThrow();
+        } else {
+          expect(check).toThrow(/absolute/);
+        }
+      });
+    }
+
+    it.each(CASES.relocate)('relocates $value in data mode', (c) => {
+      const target = join(data, 'index', 'filesystem');
+      const run = (): string => relocate(c.value, repo, target, c.folder);
+      if (c.result === null) {
+        expect(run).toThrow(/use an absolute path for a location outside the data directory/);
+      } else {
+        expect(run()).toBe(join(target, ...c.result));
+      }
+    });
+
+    it('still lets a checkout climb out, as before', () => {
+      expect(relocate('data/../../../x', repo, null, 'data')).toBe(resolve(repo, '../../x'));
     });
   });
 
