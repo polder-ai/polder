@@ -48,7 +48,7 @@ write to it.
 | The llama.cpp build for your OS, and `active.json`, which records the active install | `tools/setup.py` (`tools/setup-llama.py`) | `runtime/llama.cpp/` | `runtime/llama.cpp/` in the installation | llama.cpp |
 | `bge-m3-f16.gguf` and `Qwen3.5-4B-Q4_K_M.gguf` | `tools/setup.py` (`tools/download-models.py`) | `models/` | `<data>/models/` | GGUF models |
 | `models--BAAI--bge-m3` (tokenizer files only) and `models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1` (the reranker) | `tools/setup.py` (`tools/download-models.py`) | the Hugging Face cache (see [outside the repository](#outside-the-repository)) | `<data>/models/huggingface/hub/` | Hugging Face snapshots |
-| The platform configuration, `polder.yaml` | you, optionally | `polder.yaml` | `<data>/config/polder.yaml` | none |
+| The platform configuration, `polder.yaml`, a copy of `polder.example.yaml`; edit it to change the platform settings | you, optionally, in checkout mode; `tools/setup.py` in data-directory mode, unless `POLDER_CONFIG` is set or the checkout has a `polder.yaml` | `polder.yaml` | `<data>/config/polder.yaml` | none |
 | The filesystem agent's configuration, a copy of `config.example.yaml`; edit it to change what the agent indexes | `tools/setup.py` | `agents/filesystem/config.yaml` | `<data>/config/agents/filesystem/config.yaml` | none (a few kilobytes) |
 | `filesystem.db` (extracted text), one `fsdocs_<DOMAIN>.faiss` index file per topic with a metadata file beside it, and `media/` for images | `uv run polder-filesystem-pipeline` | `agents/filesystem/data/` | `<data>/index/filesystem/` | grows with your corpus |
 | `filesystem.log` and the `potential-domains` files | the filesystem agent | `agents/filesystem/logs/` | `<data>/logs/filesystem/` | grows with use |
@@ -107,10 +107,19 @@ Hugging Face documents.
 
 ## Moving the models to another disk
 
-The models take most of the space. To keep them elsewhere, in either mode, set an absolute path in
-your `polder.yaml`:
+The models take most of the space. To keep them elsewhere, in either mode, set an absolute path
+as `paths.modelsDir` in your `polder.yaml`.
+
+Start from a copy of `polder.example.yaml`, never from an empty file. Once a `polder.yaml`
+exists, the services read it instead of the example, without merging the two, and every setting
+it leaves out falls back to the default in the code. Some of those defaults are closed: without
+`identity.allowAnonymousIdentity: true` the gateway refuses to start until you configure sign-in.
+In data-directory mode `tools/setup.py` creates the copy for you as
+`<data>/config/polder.yaml`; in checkout mode copy `polder.example.yaml` to `polder.yaml`
+yourself. Then change the one key in that copy, and leave the rest as it is:
 
 ```yaml
+# In your copy of polder.example.yaml: only this value changes (it was "").
 paths:
   modelsDir: /Volumes/Models/polder
 ```
