@@ -73,7 +73,8 @@
     "stream_failed": "Er ging iets mis bij het antwoorden. Probeer het opnieuw."
   },
   "answer": {
-    "no_results": "In de gekoppelde bronnen is geen relevante informatie gevonden. Probeer je vraag anders te formuleren."
+    "no_results": "In de gekoppelde bronnen is geen relevante informatie gevonden. Probeer je vraag anders te formuleren.",
+    "identity": "Ik heet {{ assistant }}. Ik beantwoord vragen uit je documenten en noem de bron."
   },
   "admin": {
     "invalid": "De gegevens voldoen niet aan de regels.",

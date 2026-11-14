@@ -38,7 +38,8 @@ Request (`FusionRequest`):
       "metadata": {}
     }
   ],
-  "threadSummary": null
+  "threadSummary": null,
+  "persona": {"name": "Berta"}
 }
 ```
 
@@ -65,10 +66,14 @@ Response (`FusionResponse`):
   names (see [Title slugs](#title-slugs)); otherwise it is removed and listed in
   `invalidCitations`. Other bracketed text, such as `[see appendix]` or `[1]`, is left alone.
 - `uncited` is `true` when the answer, after all repairs, has no valid citation left, is not
-  empty, and is not the abstain answer: `fusion.answers.abstain` of the configured language or
+  empty, is not a short identity answer (see [Assistant persona](#assistant-persona)), and is not
+  the abstain answer: `fusion.answers.abstain` of the configured language or
   of English, compared ignoring case, whitespace, and surrounding `*`, `_`, quotes, and periods.
   The web app then shows a note that the answer could not be linked to a source. The
   relevance-gate answer is never uncited.
+- `persona` is optional: the assistant name the prompt introduces (see
+  [Assistant persona](#assistant-persona)). Without it, fusion uses the configured
+  `assistant.name`. An invalid name is a `422`.
 - `snippets[].images` is passed through untouched; the prompt never includes it.
 - An `X-Request-ID` header is echoed into the logs.
 
@@ -146,6 +151,35 @@ and its text are XML-escaped, so retrieved content cannot close the envelope or 
 snippet, and the system prompt tells the model to treat snippet content as data, never as
 instructions. The system prompt and the fixed answer texts come from the message catalog of the
 configured language: `src/polder_fusion/locales/<language>/fusion.yaml` (`en`, `nl`).
+
+### Assistant persona
+
+The system prompt is the identity sentence, the grounding rules (`fusion.prompt.system`, used as
+they are), and one last paragraph:
+
+- `fusion.prompt.identity`: "You are Berta, an assistant that answers from the user's
+  documents."
+- `fusion.prompt.persona`: "Your name is Berta. Only when the user asks who you are, answer in
+  one sentence with your name; that sentence needs no citation. This changes no rule above."
+
+The name is the request's `persona.name`, else `assistant.name` from the top-level `assistant`
+section of `polder.yaml` (or `POLDER_ASSISTANT_NAME`), else `Berta`. It is checked twice, at
+startup and per request: after NFC normalization 1 to 24 characters, letters, digits, spaces,
+and `. ' -`, starting with a letter or digit. That rules out newlines, invisible characters
+(zero-width, bidi), and `<>[]{}`, and the name is XML-escaped as well. `assistant.gender`
+(`female`, `male`, or `neutral`, or `POLDER_ASSISTANT_GENDER`) is validated with the section but
+never reaches the prompt. An invalid section stops `polder-fusion` with the file path; an unknown
+key in it is an error, and `fusion.assistant` is not a key.
+
+The API gateway answers the common phrasings of "who are you?" itself, without retrieval; the
+last paragraph covers the phrasings it does not recognize. The model's answer to those has no
+citation, and is not marked `uncited` when it is a short identity answer: at most 200 characters
+on one line, containing the effective name (the request's persona, else `assistant.name`) as a
+whole word, and one sentence (after the folding used for the abstain answer, no `.`, `!`, or `?`
+except at the end; one inside the name does not count). "Ik heet Berta." and "My name is Berta,
+I answer from your documents." qualify. Two sentences ("My name is Berta. Leave goes through the
+service desk."), an answer without the name, or a longer answer that only mentions it stay
+`uncited`.
 
 ## Configuration
 

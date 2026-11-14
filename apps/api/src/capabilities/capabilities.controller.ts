@@ -1,6 +1,9 @@
 /**
  * Capabilities controller — exposes GET /api/config/capabilities.
  *
+ * `assistantName`: the configured `assistant.name`, always present, so the
+ * web app can name the assistant in its own texts.
+ *
  * `access`: the effective access of
  * THIS user — exactly what enforcement resolves for the session — and only
  * while access.enabled is true; without it the web app keeps its pre-RBAC
@@ -10,24 +13,29 @@
  * cached: `Cache-Control: no-store`, on the 403 too.
  */
 
-import { Controller, Get, Header, Logger, Req } from '@nestjs/common';
+import { Controller, Get, Header, Inject, Logger, Req } from '@nestjs/common';
 import type { CapabilitiesResponse } from '@polder-ai/shared-types';
 import type { Request } from 'express';
 
 import { AccessPolicyService } from '../access/access-policy.service';
 import { AccessDeniedException } from '../access/access.errors';
 import type { AccessRequest } from '../access/access.types';
+import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 
 @Controller('api/config')
 export class CapabilitiesController {
   private readonly logger = new Logger(CapabilitiesController.name);
 
-  constructor(private readonly policy: AccessPolicyService) {}
+  constructor(
+    private readonly policy: AccessPolicyService,
+    /** The validated `assistant` section; the default serves specs that build the controller by hand. */
+    @Inject(GATEWAY_ASSISTANT) private readonly assistant: AssistantConfig = DEFAULT_ASSISTANT,
+  ) {}
 
   @Get('capabilities')
   @Header('Cache-Control', 'no-store')
   async capabilities(@Req() req: Request): Promise<CapabilitiesResponse> {
-    const response: CapabilitiesResponse = {};
+    const response: CapabilitiesResponse = { assistantName: this.assistant.name };
     if (!this.policy.enabled) return response;
 
     const access = await this.policy.forRequest(req);

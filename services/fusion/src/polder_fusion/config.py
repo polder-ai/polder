@@ -11,6 +11,11 @@ value stops the service at startup.
 only; without it the service follows the platform-wide ``language`` at the top level of the file
 (or ``POLDER_LANGUAGE``), which the API gateway reads too, and else ``en``.
 
+The assistant persona is shared too, as its own top-level section ``assistant`` (``name``,
+``gender``) that the API gateway reads as well: :class:`AssistantSettings`, with the environment
+variables ``POLDER_ASSISTANT_NAME`` and ``POLDER_ASSISTANT_GENDER``. It is not part of
+:class:`FusionSettings`, so ``fusion.assistant`` is an unknown key like any other.
+
 Both network settings are loopback-only. The service has no authentication of its own, so it
 never binds to a routable interface, and its prompts carry retrieved content, so it only talks
 to an inference server on the same machine.
@@ -31,7 +36,16 @@ from polder_sdk.locale import DEFAULT_LANGUAGE, load_catalog
 from polder_sdk.net import is_loopback as is_loopback  # re-exported for existing callers
 from polder_sdk.platform_config import load_section, load_value
 
+from .persona import (
+    DEFAULT_ASSISTANT_GENDER,
+    DEFAULT_ASSISTANT_NAME,
+    AssistantGender,
+    normalize_assistant_name,
+)
+
 SECTION = "fusion"
+#: Platform-wide assistant persona: a top-level section of the platform config.
+ASSISTANT_SECTION = "assistant"
 #: Platform-wide language: a top-level key of the platform config, and its environment variable.
 SHARED_LANGUAGE_KEY = "language"
 SHARED_LANGUAGE_ENV = "POLDER_LANGUAGE"
@@ -40,11 +54,11 @@ CATALOG_PACKAGE = "polder_fusion"
 
 
 class _PlatformSectionSource(PydanticBaseSettingsSource):
-    """Settings source backed by the ``fusion`` section of the platform config file."""
+    """Settings source backed by one section of the platform config file (``fusion`` by default)."""
 
-    def __init__(self, settings_cls: type[BaseSettings]) -> None:
+    def __init__(self, settings_cls: type[BaseSettings], section: str = SECTION) -> None:
         super().__init__(settings_cls)
-        self._values = {to_snake(str(key)): value for key, value in load_section(SECTION).items()}
+        self._values = {to_snake(str(key)): value for key, value in load_section(section).items()}
 
     def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         return self._values.get(field_name), field_name, False
@@ -180,3 +194,55 @@ class FusionSettings(BaseSettings):
 def get_settings() -> FusionSettings:
     """Build a fresh settings instance (cheap; no global cache by design)."""
     return FusionSettings()
+
+
+class AssistantSettings(BaseSettings):
+    """The platform-wide assistant persona: the top-level ``assistant`` section.
+
+    Precedence, highest first: ``POLDER_ASSISTANT_NAME`` / ``POLDER_ASSISTANT_GENDER``, the
+    section, the defaults. A key set to null and an empty variable count as unset, as in the API
+    gateway. An unknown key or an invalid value stops the service at startup.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="POLDER_ASSISTANT_",
+        env_file=None,
+        env_ignore_empty=True,
+        extra="forbid",
+    )
+
+    # The name the assistant gives when asked, and the one the system prompt introduces when a
+    # request carries no persona. Validated by persona.normalize_assistant_name.
+    name: str = DEFAULT_ASSISTANT_NAME
+    # Grammatical gender for UI texts that need one (none do yet). Never part of a prompt.
+    gender: AssistantGender = DEFAULT_ASSISTANT_GENDER
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_valid(cls, value: str) -> str:
+        return normalize_assistant_name(value)
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Environment variables win over the ``assistant`` section of the file."""
+        return (init_settings, env_settings, _AssistantSectionSource(settings_cls))
+
+
+class _AssistantSectionSource(_PlatformSectionSource):
+    """The ``assistant`` section, without null values (they read as unset)."""
+
+    def __init__(self, settings_cls: type[BaseSettings]) -> None:
+        super().__init__(settings_cls, ASSISTANT_SECTION)
+        self._values = {key: value for key, value in self._values.items() if value is not None}
+
+
+def get_assistant_settings() -> AssistantSettings:
+    """Build a fresh assistant-persona instance (no global cache, like :func:`get_settings`)."""
+    return AssistantSettings()

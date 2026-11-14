@@ -8,6 +8,9 @@
  * - `no_results` is the same sentence as fusion's `fusion.answers.abstain`
  *   (services/fusion/src/polder_fusion/locales/<language>/fusion.yaml), so a thread reads the
  *   same whichever component found nothing. A spec checks that they stay equal.
+ * - `identity` names the assistant (`{name}`: the configured `assistant.name`, see
+ *   assistant.ts) and says what it does. It refers to the assistant by name only, never by a
+ *   pronoun, so it reads right for every configured gender.
  * - The languages are the ones fusion ships a catalog for.
  *
  * No runtime imports: configuration.ts imports this file, and the TypeORM CLI loads that.
@@ -23,8 +26,14 @@ export const DEFAULT_LANGUAGE: Language = 'en';
 export const GATEWAY_LANGUAGE = Symbol('GATEWAY_LANGUAGE');
 
 const ANSWER_TEXTS: Readonly<Record<Language, Readonly<Record<AnswerCode, string>>>> = {
-  en: { no_results: 'No information found in the sources.' },
-  nl: { no_results: 'Geen informatie gevonden in de bronnen.' },
+  en: {
+    no_results: 'No information found in the sources.',
+    identity: 'My name is {name}. I answer questions from your documents and cite the source.',
+  },
+  nl: {
+    no_results: 'Geen informatie gevonden in de bronnen.',
+    identity: 'Ik heet {name}. Ik beantwoord vragen uit je documenten en noem de bron.',
+  },
 };
 
 /** True when `value` is a language the gateway (and fusion) has texts for. */
@@ -32,7 +41,17 @@ export function isLanguage(value: unknown): value is Language {
   return typeof value === 'string' && (LANGUAGES as readonly string[]).includes(value);
 }
 
-/** The text of the fixed answer `code` in `language`. */
-export function answerText(code: AnswerCode, language: Language): string {
-  return ANSWER_TEXTS[language][code];
+/**
+ * The text of the fixed answer `code` in `language`, with each `{key}` replaced by `vars[key]`
+ * in one pass (a value is never scanned for placeholders itself). A placeholder without a value
+ * stays as it is.
+ */
+export function answerText(
+  code: AnswerCode,
+  language: Language,
+  vars: Readonly<Record<string, string>> = {},
+): string {
+  return ANSWER_TEXTS[language][code].replace(/\{(\w+)\}/g, (placeholder, key: string) =>
+    Object.hasOwn(vars, key) ? vars[key] : placeholder,
+  );
 }

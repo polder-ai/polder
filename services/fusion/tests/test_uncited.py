@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -109,6 +110,118 @@ def test_stream_marks_an_answer_without_a_valid_citation(
     assert done["uncited"] is True
     # Only the done event carries the flag.
     assert all("uncited" not in e for e in events[:-1])
+
+
+# --- Identity answers (the persona paragraph allows them without a citation) -------------------
+
+ENDPOINTS = ["/synthesize", "/synthesize/stream"]
+LONG_CLAIM = (
+    "Berta notes that leave is requested through the example service desk "
+    + "and approved by the team lead within five working days " * 5
+).strip()
+assert len(LONG_CLAIM) > 290
+
+
+def _uncited_flag(
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+    endpoint: str,
+    text: str,
+    persona: str | None,
+    **env: str,
+) -> bool:
+    """The ``uncited`` flag of ``text`` as the model answer, on ``endpoint``."""
+    payload = _payload()
+    if persona is not None:
+        payload["persona"] = {"name": persona}
+    # Word-sized tokens that keep their own whitespace, newlines included.
+    stub = stub_cls(text=text, stream_tokens=re.findall(r"\S+\s*", text))
+    with make_client(stub, **env) as client:
+        resp = client.post(endpoint, json=payload)
+    assert resp.status_code == 200
+    if endpoint == "/synthesize":
+        flag = resp.json()["uncited"]
+    else:
+        flag = _parse_sse(resp.text)[-1]["uncited"]
+    assert isinstance(flag, bool)
+    return flag
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("language", "text", "persona"),
+    [
+        ("en", "My name is Berta, I answer from your documents.", None),
+        ("en", "My name is Berta, I answer from your documents.", "Berta"),
+        ("en", "I am Fien!", "Fien"),
+        ("nl", "Ik heet Berta.", None),
+        ("nl", "Ik heet Berta.", "Berta"),
+        ("nl", "**Ik heet Fien.**", "Fien"),
+    ],
+)
+def test_a_short_identity_answer_is_not_uncited(
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+    endpoint: str,
+    mode: str,
+    language: str,
+    text: str,
+    persona: str | None,
+) -> None:
+    flag = _uncited_flag(
+        make_client, stub_cls, endpoint, text, persona, inference_mode=mode, language=language
+    )
+    assert flag is False
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("language", "text", "persona"),
+    [
+        # Two sentences: the name, then a factual claim.
+        ("en", "My name is Berta. Leave is requested through the service desk.", None),
+        ("nl", "Ik heet Berta. Verlof vraag je aan via de servicedesk.", "Berta"),
+        ("en", "Who am I? Berta, and leave is requested through the service desk.", None),
+        # No name at all.
+        ("en", "I am an assistant that answers from your documents.", None),
+        ("nl", "Ik ben een assistent.", None),
+        # Another name than the effective one.
+        ("nl", "Ik heet Berta.", "Fien"),
+        # The name as part of another word.
+        ("en", "Bertals is the name of the service desk.", None),
+        # The name inside a long (about 300 characters) single-sentence claim.
+        ("en", LONG_CLAIM, None),
+        # The name on one line, a claim on the next.
+        ("en", "My name is Berta\n- leave goes through the service desk", None),
+    ],
+)
+def test_other_uncited_answers_with_or_without_the_name_stay_uncited(
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+    endpoint: str,
+    mode: str,
+    language: str,
+    text: str,
+    persona: str | None,
+) -> None:
+    flag = _uncited_flag(
+        make_client, stub_cls, endpoint, text, persona, inference_mode=mode, language=language
+    )
+    assert flag is True
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_the_configured_name_counts_when_the_request_has_no_persona(
+    monkeypatch: pytest.MonkeyPatch,
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+    endpoint: str,
+) -> None:
+    monkeypatch.setenv("POLDER_ASSISTANT_NAME", "Fien")
+    assert _uncited_flag(make_client, stub_cls, endpoint, "Ik heet Fien.", None) is False
+    assert _uncited_flag(make_client, stub_cls, endpoint, "Ik heet Berta.", None) is True
 
 
 # --- Cited answers -----------------------------------------------------------------------------

@@ -131,6 +131,12 @@ rules are implemented in `polder_sdk.profile` and documented in
   `polder.yaml` in the project root, one top-level section each, plus platform-wide keys such as
   `language` (the language of the answers Polder writes itself); `POLDER_CONFIG` points elsewhere,
   and `polder.example.yaml` documents every key.
+- The top-level `assistant` section names the assistant (`name`, default `Berta`; `gender`,
+  `female`, `male`, or `neutral`). The gateway answers "what is your name?" and "who are you?"
+  (English and Dutch) with that name before retrieval, fusion's prompt introduces the assistant by
+  it, and the web app shows it. Texts use the name, never a pronoun, and the gender never reaches
+  a prompt. The name is limited to letters, digits, spaces, and `. ' -` (at most 24 characters),
+  because it is part of the system prompt.
 - Configuration is validated at startup; unknown keys stop the process.
 - Secrets and host-specific values are `${ENV_VAR}` references. An unset variable without a
   default (`${NAME:-default}`) is a startup error.

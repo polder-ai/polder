@@ -11,6 +11,7 @@ import { MarkdownComponent, provideMarkdown } from 'ngx-markdown';
 import { firstValueFrom } from 'rxjs';
 
 import type { ChatMessage } from '../models/chat-message.model';
+import { ASSISTANT_NAME } from '../services/assistant.util';
 import { MessageComponent } from './message.component';
 
 function makeMsg(
@@ -81,6 +82,51 @@ describe('MessageComponent', () => {
     fixture.detectChanges();
     expect(el.querySelector('[data-testid="msg-cancelled"]')).toBeTruthy();
     expect(el.querySelector('[data-testid="msg-interrupted"]')).toBeNull();
+  });
+
+  describe('fixed gateway answers', () => {
+    const fixedSelector = '[data-testid="msg-fixed-answer"]';
+
+    function render(partial: Partial<ChatMessage>): HTMLElement | null {
+      fixture.componentRef.setInput(
+        'message',
+        makeMsg({ role: 'assistant', content: 'Gateway text.', ...partial }),
+      );
+      fixture.detectChanges();
+      return (fixture.nativeElement as HTMLElement).querySelector(fixedSelector);
+    }
+
+    it('shows the web text for no_results', () => {
+      expect(render({ answerCode: 'no_results' })?.textContent?.trim()).toBe(
+        'No relevant information was found in the connected sources. Try rephrasing your question.',
+      );
+    });
+
+    it('names the assistant in the identity answer once the name is known', () => {
+      TestBed.inject(ASSISTANT_NAME).set('Fien');
+      const el = render({ answerCode: 'identity' });
+      expect(el?.textContent?.trim()).toBe(
+        'My name is Fien. I answer questions from your documents and cite the source.',
+      );
+      expect((fixture.nativeElement as HTMLElement).querySelector('markdown')).toBeNull();
+    });
+
+    it('shows the name as text, never as markup', () => {
+      TestBed.inject(ASSISTANT_NAME).set('<b>Fien</b>');
+      const el = render({ answerCode: 'identity' });
+      expect(el?.querySelector('b')).toBeNull();
+      expect(el?.textContent).toContain('<b>Fien</b>');
+    });
+
+    it('shows the gateway text for identity while the name is unknown', () => {
+      const el = render({
+        answerCode: 'identity',
+        content: 'My name is Berta. I answer questions from your documents and cite the source.',
+      });
+      expect(el?.textContent?.trim()).toBe(
+        'My name is Berta. I answer questions from your documents and cite the source.',
+      );
+    });
   });
 
   describe('uncited answers (issue #26)', () => {

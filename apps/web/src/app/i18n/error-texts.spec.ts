@@ -81,6 +81,7 @@ describe('error texts', () => {
     });
     expect(streamErrorText(undefined)).toEqual({ key: 'errors.stream.stream_failed' });
     expect(answerCodeKey('no_results')).toBe('errors.answer.no_results');
+    expect(answerCodeKey('identity')).toBe('errors.answer.identity');
     expect(adminErrorKey('duplicate')).toBe('errors.admin.duplicate');
     expect(bodyCode({ code: 7 })).toBeNull();
   });

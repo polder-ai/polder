@@ -59,6 +59,33 @@ describe('answerText()', () => {
     expect(answerText('no_results', 'nl')).toBe('Geen informatie gevonden in de bronnen.');
   });
 
+  it('writes identity with the assistant name in English and Dutch', () => {
+    expect(answerText('identity', 'en', { name: 'Berta' })).toBe(
+      'My name is Berta. I answer questions from your documents and cite the source.',
+    );
+    expect(answerText('identity', 'nl', { name: 'Berta' })).toBe(
+      'Ik heet Berta. Ik beantwoord vragen uit je documenten en noem de bron.',
+    );
+  });
+
+  it('fills placeholders in one pass and leaves unknown ones alone', () => {
+    // A value that looks like a placeholder is not expanded again.
+    expect(answerText('identity', 'en', { name: '{name}' })).toMatch(/^My name is \{name\}\. /);
+    expect(answerText('identity', 'en')).toMatch(/^My name is \{name\}\. /);
+    expect(answerText('no_results', 'en', { name: 'Berta' })).toBe(
+      'No information found in the sources.',
+    );
+  });
+
+  it.each(LANGUAGES)('refers to the assistant by name, never by a pronoun, in %s', (language) => {
+    const words = answerText('identity', language, { name: 'X' })
+      .toLowerCase()
+      .split(/[^a-z]+/);
+    for (const pronoun of ['she', 'he', 'her', 'his', 'him', 'zij', 'ze', 'hij', 'haar', 'hem', 'zijn']) {
+      expect(words).not.toContain(pronoun);
+    }
+  });
+
   it.each(LANGUAGES)('matches fusion’s abstain answer in %s', (language) => {
     expect(answerText('no_results', language)).toBe(fusionAbstain(language));
   });

@@ -2,11 +2,22 @@
  * FusionService — thin wrapper around FusionClient that adds latency
  * measurement. Kept separate from the client itself so unit tests can
  * stub the HTTP layer without going through the timing logic.
+ *
+ * Every request carries the configured assistant name as `persona`, so
+ * fusion's prompt introduces the assistant by the name the gateway answers
+ * with. Only the name: the gender never reaches fusion.
  */
 
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { Observable } from 'rxjs';
-import type { FusionResponse, FusionStreamChunk, Snippet } from '@polder-ai/shared-types';
+import type {
+  FusionPersona,
+  FusionResponse,
+  FusionStreamChunk,
+  Snippet,
+} from '@polder-ai/shared-types';
+
+import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 
 import { FusionClient } from './fusion.client';
 
@@ -17,7 +28,15 @@ export interface FusionResult {
 
 @Injectable()
 export class FusionService {
-  constructor(private readonly client: FusionClient) {}
+  private readonly persona: FusionPersona;
+
+  constructor(
+    private readonly client: FusionClient,
+    /** The validated `assistant` section; the default serves specs that build the service by hand. */
+    @Inject(GATEWAY_ASSISTANT) assistant: AssistantConfig = DEFAULT_ASSISTANT,
+  ) {
+    this.persona = { name: assistant.name };
+  }
 
   async synthesize(
     question: string,
@@ -26,7 +45,10 @@ export class FusionService {
     threadSummary?: string,
   ): Promise<FusionResult> {
     const start = Date.now();
-    const response = await this.client.synthesize({ question, snippets, threadSummary }, requestId);
+    const response = await this.client.synthesize(
+      { question, snippets, threadSummary, persona: this.persona },
+      requestId,
+    );
     return { response, fusionLatencyMs: Date.now() - start };
   }
 
@@ -39,7 +61,7 @@ export class FusionService {
     upstreamSignal?: AbortSignal,
   ): Observable<FusionStreamChunk> {
     return this.client.synthesizeStream(
-      { question, snippets, threadSummary },
+      { question, snippets, threadSummary, persona: this.persona },
       requestId,
       upstreamSignal,
     );

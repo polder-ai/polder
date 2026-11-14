@@ -13,6 +13,10 @@
  * - It reads one platform-wide top-level key: `language` (`en` or `nl`, default `en`), the
  *   language of the answers the gateway writes itself. Fusion follows it too unless
  *   `fusion.language` is set.
+ * - It reads the platform-wide `assistant` section (`name`, default "Berta"; `gender`, `female`,
+ *   `male` or `neutral`, default `female`), which fusion reads and validates too. It is listed
+ *   with the API's sections: an unknown key or an invalid value stops the boot (see
+ *   common/assistant.ts for the name rule).
  * - `${VAR}` references are resolved per section, and only in the keys the API reads. In a
  *   number, boolean or list key the resolved text is parsed by the key's type.
  * - Environment variables win over the file: `POLDER_<SECTION>_<KEY>`, with camelCase keys in
@@ -33,6 +37,13 @@ import { Logger } from '@nestjs/common';
 import type { AccessAdmission, AgentSource } from '@polder-ai/shared-types';
 
 import { DEFAULT_LANGUAGE, isLanguage, type Language, LANGUAGES } from '../common/answer-texts';
+import {
+  ASSISTANT_GENDERS,
+  type AssistantConfig,
+  DEFAULT_ASSISTANT,
+  isAssistantGender,
+  normalizeAssistantName,
+} from '../common/assistant';
 
 import {
   type LookupOptions,
@@ -304,6 +315,11 @@ export interface PolderConfig {
    * (see common/answer-texts.ts).
    */
   language: Language;
+  /**
+   * Top-level `assistant` section, shared with fusion: the assistant's name and gender (see
+   * common/assistant.ts).
+   */
+  assistant: AssistantConfig;
   api: ApiConfig;
   web: { host: string; port: number };
   fusion: FusionConfig;
@@ -404,6 +420,9 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     roleGroupPrefixes: 'strings',
     sessionsNotBefore: 'string',
   },
+  // Shared with fusion, which validates it the same way; listed here so the gateway rejects an
+  // unknown key too.
+  assistant: { name: 'string', gender: 'string' },
 };
 
 /** Platform-wide top-level keys the API reads (single values, not sections). */
@@ -971,6 +990,9 @@ export function validate(
   }
   const language: Language = languageRaw;
 
+  // ---- assistant (top-level section, shared with fusion) ----
+  const assistant = validateAssistant(cfg['assistant']);
+
   // ---- api ----
   const api = new Section('api', cfg['api']);
   const host = api.str('host', '127.0.0.1');
@@ -1151,6 +1173,7 @@ export function validate(
     root,
     configPath,
     language,
+    assistant,
     api: apiConfig,
     web,
     fusion,
@@ -1166,6 +1189,27 @@ export function validate(
     // Roles and permissions: off unless the block says otherwise, see validateAccess.
     access: validateAccess(cfg['access']),
   };
+}
+
+/** The `assistant` section: a valid, NFC-normalized name and a known gender, else the defaults. */
+export function validateAssistant(raw: unknown): AssistantConfig {
+  const section = new Section('assistant', raw);
+  let name = DEFAULT_ASSISTANT.name;
+  if (section.has('name')) {
+    try {
+      name = normalizeAssistantName(section.raw['name']);
+    } catch (err) {
+      return section.fail('name', err instanceof Error ? err.message : String(err));
+    }
+  }
+  const gender = section.has('gender') ? section.raw['gender'] : DEFAULT_ASSISTANT.gender;
+  if (!isAssistantGender(gender)) {
+    return section.fail(
+      'gender',
+      `must be one of ${ASSISTANT_GENDERS.join(', ')}, got ${JSON.stringify(gender)}`,
+    );
+  }
+  return { name, gender };
 }
 
 /** Picks the keys of `section` that `schema` names, recursively; the rest is not ours to read. */

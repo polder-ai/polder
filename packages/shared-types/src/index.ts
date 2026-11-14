@@ -131,8 +131,11 @@ export interface AskMeta {
  * platform-wide `language` of polder.yaml (`en` by default), which is also what
  * the thread stores.
  *   - `no_results`: no agent returned a usable snippet.
+ *   - `identity`: the question asked who the assistant is ("what is your
+ *     name?"); the gateway answers with the configured `assistant.name`
+ *     without retrieval, so the answer has no citations and no snippets.
  */
-export const ANSWER_CODES = ['no_results'] as const;
+export const ANSWER_CODES = ['no_results', 'identity'] as const;
 export type AnswerCode = (typeof ANSWER_CODES)[number];
 
 export interface AskResponse {
@@ -160,6 +163,12 @@ export interface CapabilitiesResponse {
    * with `Cache-Control: no-store`.
    */
   access?: EffectiveAccess;
+  /**
+   * The assistant's name (`assistant.name` in polder.yaml, default "Berta"),
+   * for UI texts that refer to the assistant. Optional: a gateway that
+   * predates it omits it.
+   */
+  assistantName?: string;
 }
 
 export interface HealthResponse {
@@ -313,6 +322,20 @@ export interface FusionRequest {
   snippets: Snippet[];
   /** Optional consolidated context from previous thread turns. */
   threadSummary?: string;
+  /**
+   * The assistant persona the prompt introduces. Optional: without it fusion
+   * uses its own configured `assistant.name`.
+   */
+  persona?: FusionPersona;
+}
+
+/**
+ * The assistant persona sent to fusion. Only the name: the configured gender
+ * never reaches a prompt. Both the gateway and fusion validate the name
+ * (NFC, 1 to 24 characters, letters and digits plus space . ' -).
+ */
+export interface FusionPersona {
+  name: string;
 }
 
 export interface FusionResponse {

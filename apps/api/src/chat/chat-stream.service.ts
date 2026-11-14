@@ -2,7 +2,10 @@
  * ChatStreamService — orchestrates the streaming /api/chat/stream flow.
  *
  *   1. resolve or create a thread and persist the user message
- *   2. emit `gateway.start`
+ *   2. emit `gateway.start`; if the question asks who the assistant is ("what
+ *      is your name?", see common/assistant-intent.ts), emit the configured
+ *      name as the answer and a `done` carrying `answerCode: 'identity'`,
+ *      persist it and complete: no fan-out, no fusion call
  *   3. fan out the question across the RAG agents in parallel — exactly the
  *      sources the controller resolved against the user's access
  *      (`ctx.sources`) — forwarding each `agent.<source>.fetching` and
@@ -42,13 +45,15 @@ import type {
   StreamEvent,
 } from '@polder-ai/shared-types';
 
-import { NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
+import { IDENTITY_ANSWER_CODE, NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
 import {
   answerText,
   DEFAULT_LANGUAGE,
   GATEWAY_LANGUAGE,
   type Language,
 } from '../common/answer-texts';
+import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
+import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { GatewayService } from '../gateway/gateway.service';
 import { FusionService } from '../fusion/fusion.service';
 import { RerankService } from '../rerank/rerank.service';
@@ -79,6 +84,8 @@ export class ChatStreamService {
     private readonly threadRelevance: ThreadRelevanceService,
     /** Language of the fixed answers; the default serves specs that build the service by hand. */
     @Inject(GATEWAY_LANGUAGE) private readonly language: Language = DEFAULT_LANGUAGE,
+    /** The assistant's name for identity answers; the default serves specs as above. */
+    @Inject(GATEWAY_ASSISTANT) private readonly assistant: AssistantConfig = DEFAULT_ASSISTANT,
   ) {}
 
   stream(req: AskRequest, requestId: string, ctx: ChatStreamContext = {}): Observable<StreamEvent> {
@@ -157,6 +164,31 @@ export class ChatStreamService {
 
         // 1) gateway.start
         subscriber.next({ type: 'phase', phase: 'gateway.start', meta: {} });
+
+        // 1a) A question about the assistant itself: answer with its name,
+        // without retrieval or fusion.
+        if (isAssistantIdentityQuestion(req.question)) {
+          const identity = answerText(IDENTITY_ANSWER_CODE, this.language, {
+            name: this.assistant.name,
+          });
+          subscriber.next({ type: 'token', text: identity });
+          void persistAssistantOnce(identity, [], []).then((messageId) => {
+            if (cancelled) return;
+            const done: DoneEvent = {
+              type: 'done',
+              citations: [],
+              snippets: [],
+              meta: this.assembleMeta(requestId, start, latencies, errors, 0),
+              answerCode: IDENTITY_ANSWER_CODE,
+            };
+            if (resolvedThreadId && messageId) {
+              done.thread = { threadId: resolvedThreadId, messageId };
+            }
+            subscriber.next(done);
+            subscriber.complete();
+          });
+          return;
+        }
 
         // 2) Fan out across the granted agents.
         const fanOutSub = this.gateway

@@ -35,12 +35,30 @@ From `web`, `fusion`, `rerank` and `documentTools` it reads only the address and
 change, and the web app shows its own text for it. Relative paths resolve against the project root.
 `polder.example.yaml` documents every key with its default.
 
+The top-level `assistant` section, which fusion reads too, names the assistant: `name` (default
+`Berta`; after NFC normalization 1 to 24 letters, digits, spaces, and `. ' -`, starting with a
+letter or digit, so no markup, newlines, or invisible characters) and `gender` (`female`, `male`,
+or `neutral`, default `female`). An invalid value stops the boot with the file path, like
+`language`. The gender is validated only: it never reaches a prompt, and texts name the assistant
+instead of using a pronoun.
+
+- A question that asks who the assistant is, such as "what is your name?", "who are you?",
+  "hoe heet je?", or "wie ben je?" (the whole question, in any case and with any closing
+  punctuation, optionally after a greeting; see `src/common/assistant-intent.ts`), is answered
+  before retrieval with `answerCode: 'identity'`: "My name is Berta. I answer questions from your
+  documents and cite the source." in the platform `language`. It has no citations, is never
+  `uncited`, is stored with the thread like any answer, and works on `/api/ask` and
+  `/api/chat/stream`. A question that only contains such words ("what is the name of the
+  policy?") goes to retrieval as before.
+- Every fusion request carries the name as `persona`, so fusion's prompt introduces the assistant
+  by it; `GET /api/config/capabilities` returns it as `assistantName` for the web app.
+
 - `${VAR}` and `${VAR:-default}` references are resolved per section; an unset variable without
   a default is a startup error.
 - Environment variables win over the file: `POLDER_<SECTION>_<KEY>`, with one more `_<KEY>` per
   nesting level, for example `POLDER_API_PORT`, `POLDER_FUSION_PORT` (the variable the fusion
-  service reads too) or `POLDER_IDENTITY_KEYCLOAK_ISSUER`. A top-level key has no section:
-  `POLDER_LANGUAGE`. Lists are JSON arrays.
+  service reads too), `POLDER_IDENTITY_KEYCLOAK_ISSUER` or `POLDER_ASSISTANT_NAME`. A top-level
+  key has no section: `POLDER_LANGUAGE`. Lists are JSON arrays.
 
 | Variable                        | Purpose                                                                            |
 | ------------------------------- | ---------------------------------------------------------------------------------- |
@@ -78,7 +96,7 @@ change, and the web app shows its own text for it. Relative paths resolve agains
 | `GET`, `POST`, `PATCH`, `DELETE` | `/api/threads/*`              | Thread history of the current user                       |
 | `GET`, `POST`                    | `/api/documents/*`            | Document tools (local service)                           |
 | `GET`                            | `/api/media/:source/:mediaId` | Images referenced by hits, proxied from the owning agent |
-| `GET`                            | `/api/config/capabilities`    | The effective access of the current user                 |
+| `GET`                            | `/api/config/capabilities`    | The assistant's name and the current user's access       |
 | `GET`                            | `/api/whoami`                 | The current user id (anonymous single-user identity)     |
 | `*`                              | `/api/access-admin/*`         | Roles and permissions (admin group only)                 |
 | `*`                              | `/api/auth/*`                 | OIDC sign-in, BFF pattern (when enabled)                 |

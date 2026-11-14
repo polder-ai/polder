@@ -208,8 +208,8 @@ def test_messages_without_snippets_use_the_none_envelope() -> None:
 
 
 def test_languages_have_their_own_system_prompt_and_abstain_phrase() -> None:
-    assert system_prompt("en").startswith("You are Polder")
-    assert system_prompt("nl").startswith("Je bent Polder")
+    assert system_prompt("en").startswith("You are Berta")
+    assert system_prompt("nl").startswith("Je bent Berta")
     assert abstain_phrase("en") == "No information found in the sources."
     assert abstain_phrase("nl")
     assert abstain_phrase("nl") != abstain_phrase("en")

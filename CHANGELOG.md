@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The assistant has a name, `Berta` by default, set with the new top-level `assistant` section of
+  `polder.yaml` (`name`, and `gender`: `female`, `male`, or `neutral`, default `female`) or
+  `POLDER_ASSISTANT_NAME` / `POLDER_ASSISTANT_GENDER`. The API gateway answers "what is your
+  name?", "who are you?", "hoe heet je?", "wie ben je?" and close variants itself, before
+  retrieval, with "My name is Berta. I answer questions from your documents and cite the source."
+  in the platform `language` and the new `answerCode: 'identity'`, on `/api/ask` and
+  `/api/chat/stream`, stored with the thread. Fusion requests carry the name as the optional
+  `persona`, and fusion's prompt now introduces the assistant by it ("You are Berta, an assistant
+  that answers from the user's documents.") and ends with one paragraph that lets the model give
+  its name when asked; the grounding rules are unchanged. Such a one-sentence answer with the name
+  (at most 200 characters) is not marked `uncited`. `GET /api/config/capabilities` returns
+  `assistantName`, and the web app names the assistant in the identity answer. The gateway and
+  fusion both refuse to start on an invalid name (more than 24 characters, or anything but
+  letters, digits, spaces, and `. ' -`). The gender is never part of a prompt.
+
 ## [0.1.0-alpha.3] - 2026-11-13
 
 The first round of beta feedback, tested on Windows 11 with an AMD Ryzen AI Max: answers cite more
