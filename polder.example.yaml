@@ -45,11 +45,14 @@ assistant:
 branding:
   # Page titles, the logo's text alternative, and sign-in texts. 1 to 60 characters on one line.
   productName: Polder AI
-  # Colors as #rrggbb, per theme: accent for buttons and links, secondary for highlights.
+  # Colors as #rrggbb, per theme: accent for buttons and links, secondary for highlights. The
+  # page background, borders, and gray text take the accent's hue. A change in the web app must
+  # reach the WCAG 2.2 AA contrast (docs/operations/settings.md); values in this file are not
+  # refused, but the settings page shows their contrast and the nearest tone that passes.
   colors:
     light:
       accent: "#2a7354"
-      secondary: "#a87a12"
+      secondary: "#7a5810"
     dark:
       accent: "#9ad3a9"
       secondary: "#e3c26b"

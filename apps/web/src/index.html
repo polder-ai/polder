@@ -2,16 +2,18 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Polder</title>
+    <!-- The default product name; theme-init.js puts the last known one in its place. -->
+    <title>Polder AI</title>
     <base href="/" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
     <!--
-      Before first paint: the theme and the language of <html>. A file, not an
-      inline script, so the gateway's Content-Security-Policy needs no
-      'unsafe-inline' for scripts. Synchronous on purpose.
+      Before first paint: the theme, the language of <html>, and the last known
+      branding (title, colors). A file, not an inline script, so the gateway's
+      Content-Security-Policy needs no 'unsafe-inline' for scripts.
+      Synchronous on purpose.
     -->
     <script src="theme-init.js"></script>
     <style>
@@ -36,11 +38,11 @@
         justify-content: center;
         /* Keep in sync with FADE_OUT_MS in splash-screen.service.ts. */
         transition: opacity 200ms ease;
-        /* Keep in sync with --pl-bg in styles/tokens.css. */
-        background-color: #fafbf8;
+        /* As --pl-bg in styles/tokens.css: the cached brand's, else the default. */
+        background-color: var(--pl-brand-bg-light, #fafbf8);
       }
       :root[data-theme='dark'] #splash-screen {
-        background-color: #111a16;
+        background-color: var(--pl-brand-bg-dark, #111a16);
       }
       #splash-screen.loaded {
         opacity: 0;
@@ -57,7 +59,7 @@
         right: 16px;
         bottom: max(16px, 6vh);
         margin: 0;
-        color: #4d6158;
+        color: var(--pl-brand-fg-muted-light, #4d6158);
         font-family:
           system-ui,
           -apple-system,
@@ -68,7 +70,7 @@
         text-align: center;
       }
       :root[data-theme='dark'] #splash-screen .splash-note {
-        color: #a8bab0;
+        color: var(--pl-brand-fg-muted-dark, #a8bab0);
       }
       @media (prefers-reduced-motion: reduce) {
         #splash-screen {
@@ -79,10 +81,11 @@
   </head>
   <body class="splash-active">
     <!-- Static splash: painted before Angular boots, removed by SplashScreenService.hide(). -->
-    <div id="splash-screen" role="status" aria-label="Polder">
+    <div id="splash-screen" role="status" aria-label="Polder AI">
       <img src="images/polder-mark.svg" alt="" width="72" height="72" fetchpriority="high" />
       <noscript>
-        <p class="splash-note">Polder needs JavaScript. Turn it on and reload the page.</p>
+        <!-- No script runs here, so no product name: it could be the wrong one. -->
+        <p class="splash-note">This app needs JavaScript. Turn it on and reload the page.</p>
       </noscript>
     </div>
     <pl-root></pl-root>

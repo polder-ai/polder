@@ -38,7 +38,7 @@ describe('SettingsService', () => {
         branding: {
           productName: 'Polder AI',
           colors: {
-            light: { accent: '#2a7354', secondary: '#a87a12' },
+            light: { accent: '#2a7354', secondary: '#7a5810' },
             dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
           },
         },
@@ -183,6 +183,47 @@ describe('SettingsService', () => {
         .getRepository(AccessAuditEntity)
         .find({ order: { createdAt: 'ASC' } });
       expect(rows.map((r) => r.targetLabel)).toEqual(['language', 'assistant.name']);
+    });
+
+    it('refuses colors below the WCAG AA contrast with the ratios, and writes nothing', async () => {
+      h = await settingsHarness();
+      const err = await rejection(
+        h.service.update(
+          {
+            // Pastel on the light page (1.7:1), saturated blue on the dark one (2.1:1).
+            'branding.colors.light.accent': '#a7c7e7',
+            'branding.colors.dark.accent': '#0000ff',
+          },
+          TEST_ACTOR,
+        ),
+      );
+      expect(err.getStatus()).toBe(400);
+      expect(err.body.code).toBe('invalid');
+      expect(Object.keys(err.body.fieldErrors ?? {}).sort()).toEqual([
+        'branding.colors.dark.accent',
+        'branding.colors.light.accent',
+      ]);
+      expect(err.body.fieldErrors?.['branding.colors.light.accent']).toMatch(
+        /^fails the WCAG 2\.2 AA contrast in the light theme: 1\.\d\d:1 as text on the page background \(needs 4\.5:1\)/,
+      );
+      expect(await h.ds.getRepository(AppSettingEntity).count()).toBe(0);
+      expect(await h.ds.getRepository(AccessAuditEntity).count()).toBe(0);
+      expect(h.service.effective().branding.colors.light.accent).toBe('#2a7354');
+    });
+
+    it('checks the whole theme a color change touches, including the stored other color', async () => {
+      h = await settingsHarness({
+        branding: { colors: { dark: { accent: '#9ad3a9', secondary: '#3b3b3b' } } },
+      });
+      // The dark secondary of polder.yaml fails, but a name change is not a color change.
+      await h.service.update({ 'branding.productName': 'Acme' }, TEST_ACTOR);
+      const err = await rejection(
+        h.service.update({ 'branding.colors.dark.accent': '#b4d0ff' }, TEST_ACTOR),
+      );
+      expect(Object.keys(err.body.fieldErrors ?? {})).toEqual(['branding.colors.dark.secondary']);
+      // A passing light change leaves the dark theme alone.
+      await h.service.update({ 'branding.colors.light.accent': '#1d4ed8' }, TEST_ACTOR);
+      expect(h.service.effective().branding.colors.light.accent).toBe('#1d4ed8');
     });
 
     it('refuses a non-string value', async () => {

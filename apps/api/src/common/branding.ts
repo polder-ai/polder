@@ -6,8 +6,9 @@
  *   After NFC normalization and trimming, 1 to 60 characters, without control, format or
  *   separator characters (newlines, zero-width, bidi overrides) and without `<` and `>`. The
  *   web app renders it as text, never as HTML; the rule keeps it on one visible line.
- * - `colors.{light,dark}.{accent,secondary}`: `#rrggbb`. Only the format is checked here;
- *   contrast is the web app's concern (B13a adds a WCAG gate).
+ * - `colors.{light,dark}.{accent,secondary}`: `#rrggbb`. Only the format is checked here and
+ *   for polder.yaml; a change through PUT /api/settings must also pass the WCAG 2.2 AA contrast
+ *   gate of common/palette.ts (SettingsService), as the settings page does before it saves.
  *
  * No runtime imports: configuration.ts imports this file, and the TypeORM CLI loads that.
  */
@@ -22,11 +23,14 @@ export interface BrandingConfig {
   colors: { light: BrandingColorsConfig; dark: BrandingColorsConfig };
 }
 
-/** The web app's built-in palette (tokens.css): accent = brand green, secondary = amber. */
+/**
+ * The web app's built-in palette (tokens.css): accent = brand green, secondary = an amber that
+ * reads as text on both themes. Equal to DEFAULT_PALETTE of common/palette.ts (palette.spec.ts).
+ */
 export const DEFAULT_BRANDING: Readonly<BrandingConfig> = Object.freeze({
   productName: 'Polder AI',
   colors: {
-    light: { accent: '#2a7354', secondary: '#a87a12' },
+    light: { accent: '#2a7354', secondary: '#7a5810' },
     dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
   },
 });

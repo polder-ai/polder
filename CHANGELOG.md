@@ -66,6 +66,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runtime, hardware detection and profile contract v2, settings store and local administrator,
   branding and theme contract, assistant persona, signing and distribution, and the process
   model and stop protocol. See `docs/adr/`.
+- A contrast check for the brand colors (ADR 0012). The settings page and `PUT /api/settings`
+  refuse a theme whose colors changed unless it reaches WCAG 2.2 AA: the accent as text on the
+  page, panel, and hover backgrounds (4.5:1), the text on an accent button (4.5:1), the focus ring
+  (3:1), and the secondary color as text on the page (4.5:1). The gateway answers 400 `invalid`
+  with the ratios per failing color in `fieldErrors`. Under each color the page lists its checks
+  with the ratios, offers the nearest passing tone (same hue, other OKLCH lightness) in one click
+  with the ratio before and after, and previews both themes live. The math is one dependency-free
+  module, `apps/web/src/app/services/palette.util.ts`, copied byte for byte to
+  `apps/api/src/common/palette.ts`; a gateway test fails when the copies differ, and both run the
+  same test vectors. The default light secondary color is now `#7a5810` (was `#a87a12`, 3.7:1 on
+  the page), so the built-in palette passes. See
+  [Settings and the admin token](docs/operations/settings.md#branding-product-name-and-colors).
+- The neutral colors (page background, panels, borders, body and gray text) take the accent's hue
+  at a low chroma in both themes, so a non-green brand no longer sits on green-gray surfaces. The
+  default accent keeps the current values; the success, error, and warning colors never change.
+- The product name and brand colors apply before the first paint: the web app caches the last
+  branding the gateway reported in local storage (`polder.branding`), and `theme-init.js` sets the
+  title, the start-up screen's label and background, and the colors from it. Page titles follow a
+  saved product name at once. `index.html` names "Polder AI" by default, and its no-script note
+  names no product.
 
 ### Changed
 

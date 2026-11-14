@@ -225,6 +225,34 @@
       "darkAccent": "Accentkleur, donker thema",
       "darkSecondary": "Secundaire kleur, donker thema"
     },
+    "contrastHint": "Kleuren moeten voor iedereen leesbaar blijven (WCAG 2.2 AA): 4,5:1 voor tekst, 3:1 voor de focusrand. De paginaachtergrond, randen en grijze tekst krijgen de tint van de accentkleur. Kleuren die niet voldoen, kun je niet opslaan.",
+    "themes": {
+      "light": "Licht thema",
+      "dark": "Donker thema"
+    },
+    "checks": {
+      "accentOnBg": "Accent als tekst op de pagina",
+      "accentOnBgMuted": "Accent als tekst op een paneel",
+      "accentOnHover": "Accent als tekst op een gemarkeerde rij",
+      "textOnAccent": "Tekst op een accentknop",
+      "focusRing": "Focusrand op de pagina",
+      "secondaryOnBg": "Secundaire kleur als tekst op de pagina"
+    },
+    "checkRatio": "{{ ratio }}:1, minimaal {{ min }}:1",
+    "checkPass": "voldoet",
+    "checkFail": "te laag",
+    "fix": "Gebruik de dichtstbijzijnde tint die voldoet, {{ hex }}",
+    "fixResult": "{{ check }}: nu {{ before }}:1, met {{ hex }} {{ after }}:1.",
+    "contrastBlocked": "Niet opgeslagen: sommige kleuren halen het WCAG 2.2 AA-contrast niet. Onder elke kleur staat welke controle faalt; de dichtstbijzijnde tint die voldoet, lost dat met één klik op.",
+    "preview": {
+      "label": "Voorbeeld, {{ theme }}",
+      "text": "Gewone tekst op de pagina.",
+      "muted": "Secundaire tekst.",
+      "link": "Een link in de accentkleur",
+      "secondary": "Tekst in de secundaire kleur",
+      "button": "Knop",
+      "focus": "Knop met focus"
+    },
     "assistant": "Assistent",
     "assistantName": "Naam van de assistent",
     "assistantGender": "Gender van de assistent",

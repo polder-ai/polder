@@ -225,6 +225,34 @@
       "darkAccent": "Accent color, dark theme",
       "darkSecondary": "Secondary color, dark theme"
     },
+    "contrastHint": "Colors must stay readable for everyone (WCAG 2.2 AA): 4.5:1 for text, 3:1 for the focus ring. The page background, borders, and gray text take the accent's hue. Colors that fail cannot be saved.",
+    "themes": {
+      "light": "Light theme",
+      "dark": "Dark theme"
+    },
+    "checks": {
+      "accentOnBg": "Accent as text on the page",
+      "accentOnBgMuted": "Accent as text on a panel",
+      "accentOnHover": "Accent as text on a highlighted row",
+      "textOnAccent": "Text on an accent button",
+      "focusRing": "Focus ring on the page",
+      "secondaryOnBg": "Secondary color as text on the page"
+    },
+    "checkRatio": "{{ ratio }}:1, needs {{ min }}:1",
+    "checkPass": "passes",
+    "checkFail": "too low",
+    "fix": "Use the nearest passing tone, {{ hex }}",
+    "fixResult": "{{ check }}: {{ before }}:1 now, {{ after }}:1 with {{ hex }}.",
+    "contrastBlocked": "Not saved: some colors are below the WCAG 2.2 AA contrast. Each failing check is marked under its color; the nearest passing tone fixes a color in one click.",
+    "preview": {
+      "label": "Preview, {{ theme }}",
+      "text": "Body text on the page.",
+      "muted": "Secondary text.",
+      "link": "A link in the accent color",
+      "secondary": "Text in the secondary color",
+      "button": "Button",
+      "focus": "Focused button"
+    },
     "assistant": "Assistant",
     "assistantName": "Assistant name",
     "assistantGender": "Gender of the assistant",

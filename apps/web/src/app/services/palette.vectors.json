@@ -1,0 +1,105 @@
+{
+  "contrast": [
+    { "fg": "#000000", "bg": "#ffffff", "ratio": 21 },
+    { "fg": "#ffffff", "bg": "#ffffff", "ratio": 1 },
+    { "fg": "#767676", "bg": "#ffffff", "ratio": 4.54 },
+    { "fg": "#777777", "bg": "#ffffff", "ratio": 4.48 },
+    { "fg": "#595959", "bg": "#ffffff", "ratio": 7.0 },
+    { "fg": "#ff0000", "bg": "#ffffff", "ratio": 4.0 },
+    { "fg": "#0000ff", "bg": "#ffffff", "ratio": 8.59 },
+    { "fg": "#008000", "bg": "#ffffff", "ratio": 5.14 }
+  ],
+  "neutrals": [
+    {
+      "theme": "light",
+      "accent": "#2a7354",
+      "expected": {
+        "bg": "#fafbf8",
+        "bgMuted": "#f1f4ef",
+        "hover": "#e8ede6",
+        "border": "#d9e1d6",
+        "fg": "#1e3d31",
+        "fgMuted": "#4d6158",
+        "ink": "#1e3d31",
+        "nearBlack": "#111a16"
+      }
+    },
+    {
+      "theme": "dark",
+      "accent": "#9ad3a9",
+      "expected": {
+        "bg": "#111a16",
+        "bgMuted": "#17221d",
+        "hover": "#1e2b25",
+        "border": "#2b3b33",
+        "fg": "#e6eee9",
+        "fgMuted": "#a8bab0",
+        "ink": "#1e3d31",
+        "nearBlack": "#111a16"
+      }
+    },
+    {
+      "theme": "light",
+      "accent": "#1d4ed8",
+      "expected": {
+        "bg": "#f8fbfd",
+        "bgMuted": "#eef4f7",
+        "hover": "#e5ecf2",
+        "border": "#d4e0e9",
+        "fg": "#2d354c",
+        "fgMuted": "#555b6c",
+        "ink": "#2d354c",
+        "nearBlack": "#15181f"
+      }
+    }
+  ],
+  "palettes": [
+    {
+      "name": "default",
+      "colors": {
+        "light": { "accent": "#2a7354", "secondary": "#7a5810" },
+        "dark": { "accent": "#9ad3a9", "secondary": "#e3c26b" }
+      },
+      "failing": { "light": [], "dark": [] }
+    },
+    {
+      "name": "monochrome dark",
+      "colors": {
+        "light": { "accent": "#222222", "secondary": "#444444" },
+        "dark": { "accent": "#333333", "secondary": "#555555" }
+      },
+      "failing": {
+        "light": [],
+        "dark": ["accentOnBg", "accentOnBgMuted", "accentOnHover", "focusRing", "secondaryOnBg"]
+      }
+    },
+    {
+      "name": "pastel",
+      "colors": {
+        "light": { "accent": "#a7c7e7", "secondary": "#f8c8dc" },
+        "dark": { "accent": "#a7c7e7", "secondary": "#f8c8dc" }
+      },
+      "failing": {
+        "light": ["accentOnBg", "accentOnBgMuted", "accentOnHover", "focusRing", "secondaryOnBg"],
+        "dark": []
+      }
+    },
+    {
+      "name": "saturated",
+      "colors": {
+        "light": { "accent": "#ff0000", "secondary": "#ffcc00" },
+        "dark": { "accent": "#0000ff", "secondary": "#ff00ff" }
+      },
+      "failing": {
+        "light": [
+          "accentOnBg",
+          "accentOnBgMuted",
+          "accentOnHover",
+          "textOnAccent",
+          "secondaryOnBg"
+        ],
+        "dark": ["accentOnBg", "accentOnBgMuted", "accentOnHover", "focusRing"]
+      }
+    }
+  ]
+}

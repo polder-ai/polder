@@ -17,6 +17,56 @@ Saving a field in the web app overrides the file for that field only. The gatewa
 value from the next request on. The fusion service reads its own language at startup, so a
 changed language reaches fusion's prompt after you restart fusion.
 
+## Branding: product name and colors
+
+The product name appears in page titles, the logo's text alternative, the start-up screen, and
+the sign-in texts. Each theme, light and dark, has two brand colors:
+
+- the **accent**: links, primary buttons, citation markers, and the keyboard focus ring;
+- the **secondary** color: dots and rules of notices.
+
+The page background, panels, borders, and gray text take the accent's hue at a low saturation,
+so a blue brand gets blue-gray surfaces instead of the default green-gray ones. With the default
+accent they keep their original values. The colors for success, errors, and warnings never
+change.
+
+### The contrast check
+
+Colors must stay readable for everyone, including people with low vision. The settings page and
+the gateway refuse to save a theme whose colors changed unless it reaches the
+[WCAG 2.2](https://www.w3.org/TR/WCAG22/) level AA contrast:
+
+| Check | Minimum |
+|---|---|
+| The accent as text on the page background, a panel, and a highlighted row | 4.5:1 |
+| The text on an accent button (white or a near-black, whichever passes) | 4.5:1 |
+| The focus ring (the accent) against the page background | 3:1 |
+| The secondary color as text on the page background | 4.5:1 |
+
+The backgrounds in these checks are the ones derived from that theme's accent, so the check
+measures what the browser paints. Under each color the page lists its checks with the measured
+ratio. A color that fails gets a button **Use the nearest passing tone**: it keeps the hue and
+changes only the lightness (in the OKLCH color space) to the closest value that passes, and it
+shows the ratio before and after. A preview per theme shows text on the page, the accent as a
+link, the secondary color, an accent button, and the focus ring, while you edit.
+
+If you save anyway, the page says why it did not save. The gateway checks again: `PUT
+/api/settings` answers 400 `invalid` with a reason per failing color in `fieldErrors`, for
+example `fails the WCAG 2.2 AA contrast in the light theme: 3.83:1 as text on the page
+background (needs 4.5:1)`. Because the backgrounds follow the accent, a changed accent can make
+the theme's secondary color fail; that color is then named even though you did not change it.
+
+Values from `polder.yaml` and `branding.json` are not refused: the gateway starts with them, the
+browser logs a warning, and the settings page shows their contrast and the nearest passing tones.
+A change to a name or the language saves even while a stored color fails.
+
+### No flash of the default brand
+
+The web app remembers the last product name and colors the gateway reported in the browser's
+local storage (`polder.branding`). On the next visit it applies them before anything is painted,
+so a rebranded app never shows the default name or colors first. Without local storage (blocked
+or in a private window) the defaults show until the gateway answers.
+
 ## Who is an admin
 
 **With sign-in on** (`identity.keycloak.enabled: true`), members of `identity.keycloak.adminGroup`

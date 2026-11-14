@@ -13,6 +13,10 @@
  *     later release) is skipped with a warning naming the key, never the value: the file
  *     default applies until an admin saves the key again.
  *   - `settings.locked: true` makes `update()` throw 409 `locked`; reads keep working.
+ *   - A change to a brand color must leave that theme's palette above the WCAG 2.2 AA contrast
+ *     of common/palette.ts (400 `invalid`, a field error per failing color, possibly one the
+ *     body did not name: the neutrals follow the accent). polder.yaml values and stored rows
+ *     are not gated; the settings page shows their contrast.
  *   - Every successful update writes one audit row to `access_audit_log` in the same
  *     transaction (target_type `settings`, action `settings.updated`, before/after snapshots of
  *     the changed keys). The access-admin change log lists role and import rows only, so these
@@ -35,13 +39,20 @@ import { APP_SETTING_KEYS } from '@polder-ai/shared-types';
 import { Repository } from 'typeorm';
 
 import type { AccessActor } from '../access/access.types';
+import { contrastFieldErrors } from '../common/palette';
 import type { PolderConfig } from '../config/configuration';
 import { AccessAuditEntity } from '../persistence/entities/access-audit.entity';
 import { AppSettingEntity } from '../persistence/entities/app-setting.entity';
 import { APP_SETTING_REPOSITORY } from '../persistence/persistence.module';
 
 import { SettingsException } from './settings.errors';
-import { isAppSettingKey, SETTING_RULES, settingValue, withSetting } from './settings-rules';
+import {
+  colorThemes,
+  isAppSettingKey,
+  SETTING_RULES,
+  settingValue,
+  withSetting,
+} from './settings-rules';
 
 /** Keys of internal rows in `app_settings` (AdminSessionService's `admin.sessionEpoch`). */
 const INTERNAL_KEY_PREFIX = 'admin.';
@@ -161,6 +172,10 @@ export class SettingsService implements OnModuleInit {
     }
     const before = this.current;
     const after = merge(this.defaults, next);
+    // The contrast gate (ADR 0012) on the colors that would apply, for each theme whose colors
+    // change: the settings page checks the same before it sends, this is the boundary.
+    const contrastErrors = contrastFieldErrors(after.branding.colors, colorThemes(keys));
+    if (Object.keys(contrastErrors).length > 0) throw SettingsException.invalid(contrastErrors);
     const now = Date.now();
 
     await this.rows.manager.transaction(async (m) => {

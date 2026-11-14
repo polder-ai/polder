@@ -3,6 +3,13 @@
  * the four brand colours (native colour inputs), the assistant's name and
  * gender, and the language of the gateway's own answers.
  *
+ * The brand colours pass the contrast gate of ADR 0012 (palette.util.ts):
+ * per theme, each colour lists its WCAG checks with the ratios, a failing
+ * colour offers the nearest passing tone in one click (with the ratio before
+ * and after), and a live preview paints both themes. Save refuses, and says
+ * why, while a theme whose colours changed fails a check; the gateway checks
+ * the same again.
+ *
  * Loads GET /api/settings; Save sends only the fields that changed (PUT,
  * a partial update), then applies the new branding at once and reloads the
  * capabilities, so the assistant's name in the chat follows. A 400 shows the
@@ -30,26 +37,92 @@ import {
 
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
+import { LanguageService } from '../../i18n/language.service';
 import { AppSettingsError, AppSettingsService } from '../../services/app-settings.service';
 import { BrandingService } from '../../services/branding.service';
 import { CapabilitiesService } from '../../services/capabilities.service';
+import {
+  type ContrastCheck,
+  type ContrastCheckId,
+  PALETTE_ROLES,
+  PALETTE_THEMES,
+  type PaletteRole,
+  type PaletteTheme,
+  type ThemeReport,
+  checkTheme,
+  colorSettingKey,
+  failingChecks,
+  formatRatio,
+  nearestPassingTone,
+} from '../../services/palette.util';
+import { PalettePreviewComponent } from './palette-preview.component';
 
 type Values = Record<AppSettingKey, string>;
 
-const COLOR_KEYS = [
-  'branding.colors.light.accent',
-  'branding.colors.light.secondary',
-  'branding.colors.dark.accent',
-  'branding.colors.dark.secondary',
-] as const satisfies readonly AppSettingKey[];
+/** The text of a save the contrast gate refused. */
+const CONTRAST_BLOCKED = 'admin.settings.contrastBlocked';
 
-/** The translation key suffix of each colour field. */
-const COLOR_LABELS: Record<(typeof COLOR_KEYS)[number], string> = {
-  'branding.colors.light.accent': 'lightAccent',
-  'branding.colors.light.secondary': 'lightSecondary',
-  'branding.colors.dark.accent': 'darkAccent',
-  'branding.colors.dark.secondary': 'darkSecondary',
-};
+type ColorKey =
+  | 'branding.colors.light.accent'
+  | 'branding.colors.light.secondary'
+  | 'branding.colors.dark.accent'
+  | 'branding.colors.dark.secondary';
+
+/** The settings key of a brand colour. */
+function colorKey(theme: PaletteTheme, role: PaletteRole): ColorKey {
+  return colorSettingKey(theme, role) as ColorKey;
+}
+
+/** The translation key suffix of a colour field (`admin.settings.colors.*`). */
+function colorLabel(theme: PaletteTheme, role: PaletteRole): string {
+  return `${theme}${role === 'accent' ? 'Accent' : 'Secondary'}`;
+}
+
+/** The nearest passing tone of a failing colour, with its worst check before and after. */
+export interface ToneFix {
+  hex: string;
+  check: ContrastCheckId;
+  before: string;
+  after: string;
+}
+
+/** The contrast reports of both themes for the form's colours. */
+export function paletteReports(v: Values): Record<PaletteTheme, ThemeReport> {
+  const report = (theme: PaletteTheme): ThemeReport =>
+    checkTheme(theme, {
+      accent: v[colorKey(theme, 'accent')],
+      secondary: v[colorKey(theme, 'secondary')],
+    });
+  return { light: report('light'), dark: report('dark') };
+}
+
+/**
+ * The fix for `role` in `report`: null when it passes. Shows the check that
+ * misses its minimum by the widest margin, before and with the new tone.
+ */
+export function toneFix(report: ThemeReport, role: PaletteRole): ToneFix | null {
+  const failing = failingChecks(report, role);
+  if (failing.length === 0) return null;
+  const hex = nearestPassingTone(report.theme, report.colors, role);
+  if (hex === null) return null;
+  const worst = failing.reduce((a, b) => (b.ratio / b.min < a.ratio / a.min ? b : a));
+  const after = checkTheme(report.theme, { ...report.colors, [role]: hex }).checks.find(
+    (c) => c.id === worst.id,
+  ) as ContrastCheck;
+  return {
+    hex,
+    check: worst.id,
+    before: formatRatio(worst.ratio),
+    after: formatRatio(after.ratio),
+  };
+}
+
+/** The themes with a colour that differs from `saved`: the ones the gate applies to. */
+export function changedThemes(saved: Values, edited: Values): PaletteTheme[] {
+  return PALETTE_THEMES.filter((theme) =>
+    PALETTE_ROLES.some((role) => saved[colorKey(theme, role)] !== edited[colorKey(theme, role)]),
+  );
+}
 
 /** The flat key → value view of the nested settings. */
 export function flatSettings(s: AppSettings): Values {
@@ -76,7 +149,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
 
 @Component({
   selector: 'pl-settings',
-  imports: [TranslocoPipe, I18nTextPipe],
+  imports: [TranslocoPipe, I18nTextPipe, PalettePreviewComponent],
   template: `
     <div class="page">
       <h1>{{ 'admin.settings.title' | transloco }}</h1>
@@ -111,25 +184,95 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                 <small class="field-error">{{ e }}</small>
               }
             </label>
-            <div class="colors">
-              @for (key of colorKeys; track key) {
-                <label class="field color">
-                  <span>{{ 'admin.settings.colors.' + colorLabels[key] | transloco }}</span>
-                  <span class="color-row">
-                    <input
-                      type="color"
-                      [attr.data-testid]="key"
-                      [value]="v[key]"
-                      (input)="set(key, $event)"
-                    />
-                    <code>{{ v[key] }}</code>
-                  </span>
-                  @if (fieldError(key); as e) {
-                    <small class="field-error">{{ e }}</small>
-                  }
-                </label>
+            <p class="hint" id="contrast-hint">{{ 'admin.settings.contrastHint' | transloco }}</p>
+            @if (reports(); as reports) {
+              @for (theme of themes; track theme) {
+                @let report = reports[theme];
+                <section class="theme" [attr.aria-labelledby]="'theme-' + theme">
+                  <h2 [id]="'theme-' + theme">
+                    {{ 'admin.settings.themes.' + theme | transloco }}
+                  </h2>
+                  <div class="theme-body">
+                    <div class="colors">
+                      @for (role of roles; track role) {
+                        @let key = colorKey(theme, role);
+                        @let fix = fixes()[key];
+                        <div class="field color">
+                          <label [for]="'color-' + theme + '-' + role">
+                            {{ 'admin.settings.colors.' + colorLabel(theme, role) | transloco }}
+                          </label>
+                          <span class="color-row">
+                            <input
+                              type="color"
+                              [id]="'color-' + theme + '-' + role"
+                              [attr.data-testid]="key"
+                              [attr.aria-describedby]="'checks-' + theme + '-' + role"
+                              [attr.aria-invalid]="fix ? 'true' : null"
+                              [value]="v[key]"
+                              (input)="set(key, $event)"
+                            />
+                            <code>{{ v[key] }}</code>
+                          </span>
+                          <ul
+                            class="checks"
+                            [id]="'checks-' + theme + '-' + role"
+                            [attr.data-testid]="'checks-' + key"
+                          >
+                            @for (check of checksOf(report, role); track check.id) {
+                              <li [class.fail]="!check.pass" [attr.data-check]="check.id">
+                                {{ 'admin.settings.checks.' + check.id | transloco }}:
+                                {{
+                                  'admin.settings.checkRatio'
+                                    | transloco: { ratio: num(ratio(check)), min: num(check.min) }
+                                }}
+                                <strong>{{
+                                  (check.pass
+                                    ? 'admin.settings.checkPass'
+                                    : 'admin.settings.checkFail'
+                                  ) | transloco
+                                }}</strong>
+                              </li>
+                            }
+                          </ul>
+                          @if (fix) {
+                            <div class="fix">
+                              <button
+                                type="button"
+                                [attr.data-testid]="'fix-' + key"
+                                (click)="applyFix(key, fix.hex)"
+                              >
+                                <span
+                                  class="swatch"
+                                  aria-hidden="true"
+                                  [style.background-color]="fix.hex"
+                                ></span>
+                                {{ 'admin.settings.fix' | transloco: { hex: fix.hex } }}
+                              </button>
+                              <small class="hint" [attr.data-testid]="'fix-result-' + key">
+                                {{
+                                  'admin.settings.fixResult'
+                                    | transloco
+                                      : {
+                                          check: ('admin.settings.checks.' + fix.check | transloco),
+                                          before: num(fix.before),
+                                          after: num(fix.after),
+                                          hex: fix.hex,
+                                        }
+                                }}
+                              </small>
+                            </div>
+                          }
+                          @if (fieldError(key); as e) {
+                            <small class="field-error">{{ e }}</small>
+                          }
+                        </div>
+                      }
+                    </div>
+                    <pl-palette-preview [report]="report" />
+                  </div>
+                </section>
               }
-            </div>
+            }
           </fieldset>
 
           <fieldset [disabled]="locked() || saving()">
@@ -247,15 +390,50 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
       .field select {
         max-width: 360px;
       }
-      .colors {
+      .theme {
+        margin-top: 16px;
+      }
+      h2 {
+        font-size: 1rem;
+        margin: 0 0 4px;
+      }
+      .theme-body {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-        gap: 4px 16px;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 12px 24px;
+        align-items: start;
       }
       .color-row {
         display: inline-flex;
         align-items: center;
         gap: 8px;
+      }
+      .checks {
+        margin: 4px 0 0;
+        padding-left: 18px;
+        font-size: 0.85rem;
+        color: var(--pl-fg-muted);
+      }
+      .checks .fail {
+        color: var(--pl-danger);
+      }
+      .fix {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+        margin-top: 6px;
+      }
+      .fix button {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .swatch {
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        border: 1px solid var(--pl-border);
       }
       .hint {
         color: var(--pl-fg-muted);
@@ -298,13 +476,16 @@ export class SettingsPageComponent {
   private readonly branding = inject(BrandingService);
   private readonly capabilities = inject(CapabilitiesService);
   private readonly router = inject(Router);
+  private readonly language = inject(LanguageService);
 
   /** Single-user mode with the admin cookie: the sign-out applies. */
   protected readonly localAdmin = computed(() => this.capabilities.capabilities().admin === true);
   protected readonly signOutError = signal<I18nText | null>(null);
 
-  protected readonly colorKeys = COLOR_KEYS;
-  protected readonly colorLabels = COLOR_LABELS;
+  protected readonly themes = PALETTE_THEMES;
+  protected readonly roles = PALETTE_ROLES;
+  protected readonly colorKey = colorKey;
+  protected readonly colorLabel = colorLabel;
   protected readonly genders = ASSISTANT_GENDERS;
   protected readonly languages = APP_LANGUAGES;
 
@@ -328,8 +509,65 @@ export class SettingsPageComponent {
     );
   });
 
+  /** The contrast gate of both themes for the form's colours. */
+  protected readonly reports = computed(() => {
+    const values = this.values();
+    return values ? paletteReports(values) : null;
+  });
+
+  /** The nearest passing tone per failing colour key. */
+  protected readonly fixes = computed(() => {
+    const reports = this.reports();
+    const fixes: Partial<Record<ColorKey, ToneFix>> = {};
+    if (!reports) return fixes;
+    for (const theme of PALETTE_THEMES) {
+      for (const role of PALETTE_ROLES) {
+        const fix = toneFix(reports[theme], role);
+        if (fix) fixes[colorKey(theme, role)] = fix;
+      }
+    }
+    return fixes;
+  });
+
+  /** True while a theme whose colours changed fails the gate: Save refuses. */
+  private readonly contrastBlocked = computed(() => {
+    const saved = this.stored();
+    const values = this.values();
+    const reports = this.reports();
+    if (!saved || !values || !reports) return false;
+    return changedThemes(saved, values).some((theme) => !reports[theme].pass);
+  });
+
   constructor() {
     void this.load();
+  }
+
+  protected checksOf(report: ThemeReport, role: PaletteRole): ContrastCheck[] {
+    return report.checks.filter((c) => c.role === role);
+  }
+
+  protected ratio(check: ContrastCheck): string {
+    return formatRatio(check.ratio);
+  }
+
+  /** A ratio as the active language writes it: 4.5 in English, 4,5 in Dutch. */
+  protected num(value: number | string): string {
+    const text = String(value);
+    return this.language.lang() === 'nl' ? text.replace('.', ',') : text;
+  }
+
+  /** Replaces a failing colour with its nearest passing tone. */
+  protected applyFix(key: ColorKey, hex: string): void {
+    this.values.update((v) => (v ? { ...v, [key]: hex } : v));
+    this.savedNotice.set(false);
+    this.clearContrastError();
+  }
+
+  /** Takes the gate's refusal down once the colours pass. */
+  private clearContrastError(): void {
+    if (this.saveError()?.key === CONTRAST_BLOCKED && !this.contrastBlocked()) {
+      this.saveError.set(null);
+    }
   }
 
   protected fieldError(key: AppSettingKey): string | null {
@@ -340,6 +578,7 @@ export class SettingsPageComponent {
     const value = (event.target as HTMLInputElement | HTMLSelectElement).value;
     this.values.update((v) => (v ? { ...v, [key]: value } : v));
     this.savedNotice.set(false);
+    this.clearContrastError();
   }
 
   private async load(): Promise<void> {
@@ -357,6 +596,10 @@ export class SettingsPageComponent {
     if (!saved || !values || this.locked()) return;
     const body = changedSettings(saved, values);
     if (Object.keys(body).length === 0) return;
+    if (this.contrastBlocked()) {
+      this.saveError.set(i18nText(CONTRAST_BLOCKED));
+      return;
+    }
     this.saving.set(true);
     this.saveError.set(null);
     this.fieldErrors.set({});

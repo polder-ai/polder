@@ -11,6 +11,7 @@ import { APP_SETTING_KEYS, type AppSettingKey, type AppSettings } from '@polder-
 import { isLanguage, LANGUAGES } from '../common/answer-texts';
 import { ASSISTANT_GENDERS, isAssistantGender, normalizeAssistantName } from '../common/assistant';
 import { normalizeHexColor, normalizeProductName } from '../common/branding';
+import { PALETTE_THEMES, type PaletteTheme } from '../common/palette';
 
 export type SettingRule = (raw: unknown) => string;
 
@@ -36,6 +37,13 @@ export const SETTING_RULES: Readonly<Record<AppSettingKey, SettingRule>> = {
     return raw;
   },
 };
+
+/** The themes with a brand color among `keys`: the ones the contrast gate checks. */
+export function colorThemes(keys: readonly AppSettingKey[]): PaletteTheme[] {
+  return PALETTE_THEMES.filter((theme) =>
+    keys.some((key) => key.startsWith(`branding.colors.${theme}.`)),
+  );
+}
 
 export function isAppSettingKey(key: string): key is AppSettingKey {
   return (APP_SETTING_KEYS as readonly string[]).includes(key);

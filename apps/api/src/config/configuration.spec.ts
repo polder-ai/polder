@@ -282,7 +282,7 @@ describe('validate()', () => {
       expect(cfg.branding).toEqual({
         productName: 'Polder AI',
         colors: {
-          light: { accent: '#2a7354', secondary: '#a87a12' },
+          light: { accent: '#2a7354', secondary: '#7a5810' },
           dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
         },
       });

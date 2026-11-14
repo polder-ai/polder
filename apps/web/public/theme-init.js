@@ -1,7 +1,10 @@
 /*
- * Before first paint: the theme (so dark mode never flashes light) and the
- * language of <html>. ThemeService and LanguageService take over on boot;
- * keep the storage keys in sync with them.
+ * Before first paint: the theme (so dark mode never flashes light), the
+ * language of <html>, and the last branding the gateway reported (so the
+ * default brand never flashes: the product name as the title and on the
+ * splash, and the brand colours as custom properties). ThemeService,
+ * LanguageService and BrandingService take over on boot; keep the storage
+ * keys in sync with them (BRANDING_CACHE_KEY for 'polder.branding').
  *
  * A file rather than an inline script, so the Content-Security-Policy the
  * gateway sends can stay at script-src 'self'. index.html loads it
@@ -33,4 +36,41 @@
     }
   }
   root.lang = lang;
+
+  // { name, vars } as BrandingService caches it; anything malformed is skipped,
+  // and without storage (blocked, private mode) the defaults of index.html and
+  // tokens.css stay.
+  var name = null;
+  try {
+    var cached = JSON.parse(localStorage.getItem('polder.branding') || 'null');
+    if (cached && typeof cached === 'object') {
+      var vars = cached.vars;
+      if (vars && typeof vars === 'object') {
+        for (var key in vars) {
+          if (
+            Object.prototype.hasOwnProperty.call(vars, key) &&
+            /^--pl-brand-[a-z-]{1,40}$/.test(key) &&
+            /^#[0-9a-fA-F]{6}$/.test(vars[key])
+          ) {
+            root.style.setProperty(key, vars[key]);
+          }
+        }
+      }
+      if (typeof cached.name === 'string' && cached.name.trim() !== '') {
+        name = cached.name.trim().slice(0, 60);
+        document.title = name;
+      }
+    }
+  } catch (e) {}
+  if (name !== null) {
+    // The splash comes after this script in index.html.
+    document.addEventListener(
+      'DOMContentLoaded',
+      function () {
+        var splash = document.getElementById('splash-screen');
+        if (splash) splash.setAttribute('aria-label', name);
+      },
+      { once: true },
+    );
+  }
 })();

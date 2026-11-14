@@ -2,26 +2,36 @@
  * Behaviour spec for `SettingsPageComponent` (Administration → Settings):
  * shows the effective values, sends only what changed, applies the saved
  * branding at once, shows the API's reason under a rejected field, and is
- * read-only with a note when the settings are locked. Texts are asserted in
- * English; the API is a plain stub; runs zoneless.
+ * read-only with a note when the settings are locked. The brand colours show
+ * their contrast checks and a live preview per theme; a failing colour offers
+ * the nearest passing tone, and Save refuses (with the reason) while a theme
+ * whose colours changed fails. Texts are asserted in English unless a test
+ * switches to Dutch; the API is a plain stub; runs zoneless.
  */
 
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
+import { TranslocoService } from '@jsverse/transloco';
 import type { AppSettings, AppSettingsResponse, AppSettingsUpdate } from '@polder-ai/shared-types';
 
 import { i18nText } from '../../i18n/i18n-text';
 import { AppSettingsError, AppSettingsService } from '../../services/app-settings.service';
 import { BrandingService } from '../../services/branding.service';
 import { CapabilitiesService } from '../../services/capabilities.service';
-import { SettingsPageComponent, changedSettings, flatSettings } from './settings.component';
+import { checkTheme } from '../../services/palette.util';
+import {
+  SettingsPageComponent,
+  changedSettings,
+  changedThemes,
+  flatSettings,
+} from './settings.component';
 
 const SETTINGS: AppSettings = {
   branding: {
     productName: 'Polder AI',
     colors: {
-      light: { accent: '#2a7354', secondary: '#a87a12' },
+      light: { accent: '#2a7354', secondary: '#7a5810' },
       dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
     },
   },
@@ -98,6 +108,22 @@ async function setup(
     signOuts: () => signOuts,
   };
 }
+
+/** `#rrggbb` as jsdom serializes a style colour. */
+function rgb(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+describe('changedThemes', () => {
+  it('names the themes whose colours differ', () => {
+    const saved = flatSettings(SETTINGS);
+    expect(changedThemes(saved, { ...saved, language: 'nl' })).toEqual([]);
+    expect(changedThemes(saved, { ...saved, 'branding.colors.dark.secondary': '#ffffff' })).toEqual(
+      ['dark'],
+    );
+  });
+});
 
 describe('changedSettings / flatSettings', () => {
   it('names only the keys that differ', () => {
@@ -190,5 +216,128 @@ describe('SettingsPageComponent', () => {
     expect(signOuts()).toBe(1);
     expect(reloads()).toBe(1);
     expect(navigate).toHaveBeenCalledWith('/');
+  });
+  describe('the contrast gate', () => {
+    it('lists each colour’s checks with ratios; the default palette passes', async () => {
+      const { el } = await setup();
+      const checks = q(el, 'checks-branding.colors.light.accent');
+      expect(checks.querySelectorAll('li')).toHaveLength(5);
+      expect(checks.textContent).toContain('Accent as text on the page: 5.49:1, needs 4.5:1');
+      expect(checks.textContent).toContain('Focus ring on the page: 5.49:1, needs 3:1');
+      expect(checks.textContent).toContain('passes');
+      expect(q(el, 'checks-branding.colors.dark.secondary').textContent).toContain(
+        'Secondary color as text on the page: 10.30:1',
+      );
+      expect(el.querySelector('[data-testid^="fix-"]')).toBeNull();
+      expect(el.querySelector('.checks .fail')).toBeNull();
+    });
+
+    it('marks a failing colour and replaces it with the nearest passing tone in one click', async () => {
+      const { fixture, el } = await setup();
+      const input = q<HTMLInputElement>(el, 'branding.colors.light.accent');
+      type(input, '#a7c7e7');
+      fixture.detectChanges();
+
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      const failed = Array.from(
+        q(el, 'checks-branding.colors.light.accent').querySelectorAll('li.fail'),
+      ).map((li) => li.getAttribute('data-check'));
+      expect(failed).toEqual(['accentOnBg', 'accentOnBgMuted', 'accentOnHover', 'focusRing']);
+      const fix = q<HTMLButtonElement>(el, 'fix-branding.colors.light.accent');
+      const hex = /#[0-9a-f]{6}/.exec(fix.textContent ?? '')?.[0] as string;
+      expect(fix.textContent).toContain('Use the nearest passing tone');
+      expect(q(el, 'fix-result-branding.colors.light.accent').textContent).toMatch(
+        new RegExp(
+          `Accent as text on a highlighted row: 1\\.\\d\\d:1 now, 4\\.\\d\\d:1 with ${hex}`,
+        ),
+      );
+
+      fix.click();
+      fixture.detectChanges();
+      expect(input.value).toBe(hex);
+      expect(checkTheme('light', { accent: hex, secondary: '#7a5810' }).pass).toBe(true);
+      expect(q(el, 'fix-branding.colors.light.accent')).toBeNull();
+      expect(q(el, 'preview-light').querySelector('[data-testid="preview-accent"]')).toHaveProperty(
+        'style.color',
+        rgb(hex),
+      );
+    });
+
+    it('refuses to save a failing palette and says why; after the fix it saves', async () => {
+      const { fixture, el, sent } = await setup();
+      type(q<HTMLInputElement>(el, 'branding.colors.dark.secondary'), '#3b3b3b');
+      fixture.detectChanges();
+      q<HTMLButtonElement>(el, 'settings-save').click();
+      await settle(fixture);
+
+      expect(sent).toEqual([]);
+      expect(q(el, 'settings-save-error').textContent).toContain(
+        'Not saved: some colors are below the WCAG 2.2 AA contrast',
+      );
+
+      q<HTMLButtonElement>(el, 'fix-branding.colors.dark.secondary').click();
+      fixture.detectChanges();
+      expect(q(el, 'settings-save-error')).toBeNull();
+      q<HTMLButtonElement>(el, 'settings-save').click();
+      await settle(fixture);
+      const fixed = sent[0]?.['branding.colors.dark.secondary'] as string;
+      expect(fixed).toMatch(/^#[0-9a-f]{6}$/);
+      expect(checkTheme('dark', { accent: '#9ad3a9', secondary: fixed }).pass).toBe(true);
+    });
+
+    it('lets a name change through while a stored colour fails, as the gateway does', async () => {
+      const stored = response();
+      stored.settings.branding.colors.dark.secondary = '#3b3b3b';
+      const { fixture, el, sent } = await setup(async () => stored);
+      expect(q(el, 'fix-branding.colors.dark.secondary')).not.toBeNull();
+      type(q<HTMLInputElement>(el, 'productName'), 'Acme Docs');
+      fixture.detectChanges();
+      q<HTMLButtonElement>(el, 'settings-save').click();
+      await settle(fixture);
+      expect(sent).toEqual([{ 'branding.productName': 'Acme Docs' }]);
+    });
+
+    it('previews both themes: text on the derived page, the accent button and the focus ring', async () => {
+      const { fixture, el } = await setup();
+      type(q<HTMLInputElement>(el, 'branding.colors.light.accent'), '#1d4ed8');
+      fixture.detectChanges();
+
+      const light = q(el, 'preview-light');
+      expect(light.getAttribute('aria-label')).toBe('Preview, Light theme');
+      expect(light.style.backgroundColor).toBe(rgb('#f8fbfd'));
+      const button = light.querySelector<HTMLElement>('[data-testid="preview-button"]')!;
+      expect(button.style.backgroundColor).toBe(rgb('#1d4ed8'));
+      expect(button.style.color).toBe(rgb('#ffffff'));
+      const focus = light.querySelector<HTMLElement>('[data-testid="preview-focus"]')!;
+      expect(focus.style.outlineColor).toBe(rgb('#1d4ed8'));
+
+      const dark = q(el, 'preview-dark');
+      expect(dark.getAttribute('aria-label')).toBe('Preview, Dark theme');
+      expect(dark.style.backgroundColor).toBe(rgb('#111a16'));
+    });
+
+    it('labels every control and ties each colour to its checks', async () => {
+      const { el } = await setup();
+      for (const input of Array.from(el.querySelectorAll<HTMLInputElement>('input'))) {
+        const label = el.querySelector(`label[for="${input.id}"]`) ?? input.closest('label');
+        expect(label?.textContent?.trim(), input.name || input.id).toBeTruthy();
+      }
+      const color = q<HTMLInputElement>(el, 'branding.colors.dark.accent');
+      expect(el.querySelector(`label[for="${color.id}"]`)?.textContent).toContain(
+        'Accent color, dark theme',
+      );
+      const described = color.getAttribute('aria-describedby') as string;
+      expect(el.querySelector(`#${described}`)?.textContent).toContain('Text on an accent button');
+    });
+
+    it('speaks Dutch, with Dutch decimals', async () => {
+      const { fixture, el } = await setup();
+      TestBed.inject(TranslocoService).setActiveLang('nl');
+      await settle(fixture);
+      expect(q(el, 'checks-branding.colors.light.accent').textContent).toContain(
+        'Accent als tekst op de pagina: 5,49:1, minimaal 4,5:1',
+      );
+      expect(q(el, 'preview-dark').getAttribute('aria-label')).toBe('Voorbeeld, Donker thema');
+    });
   });
 });

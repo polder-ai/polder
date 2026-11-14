@@ -2,7 +2,9 @@
  * Runtime branding from the gateway (`GET /api/branding`) over
  * `branding.json`: valid fields win, anything else keeps the next source's
  * value, down to the Polder AI default; the colours become the --pl-brand-*
- * custom properties on <html>, with a readable text colour on the primary.
+ * custom properties on <html>, with a readable text colour on the primary and
+ * the neutrals derived from it; what the gateway reported is cached for
+ * theme-init.js.
  */
 
 import { provideHttpClient } from '@angular/common/http';
@@ -11,14 +13,15 @@ import { TestBed } from '@angular/core/testing';
 
 import {
   BRANDING_API_URL,
+  BRANDING_CACHE_KEY,
   BRANDING_URL,
   BrandingService,
   DEFAULT_BRANDING,
-  contrastRatio,
+  brandingVars,
   parseBranding,
-  textColorOn,
   withGatewayBranding,
 } from './branding.service';
+import { BASE_NEUTRALS, contrastRatio } from './palette.util';
 
 describe('parseBranding', () => {
   it('takes valid fields', () => {
@@ -82,15 +85,25 @@ describe('withGatewayBranding', () => {
   });
 });
 
-describe('contrast helpers', () => {
-  it('computes WCAG contrast ratios', () => {
-    expect(contrastRatio('#ffffff', '#000000')).toBeCloseTo(21, 5);
-    expect(contrastRatio('#2a7354', '#ffffff')).toBeGreaterThan(4.5);
+describe('brandingVars', () => {
+  it('keeps today’s tokens for the default palette', () => {
+    const vars = brandingVars(DEFAULT_BRANDING);
+    expect(vars['--pl-brand-on-accent-light']).toBe('#ffffff');
+    expect(vars['--pl-brand-on-accent-dark']).toBe('#1e3d31');
+    expect(vars['--pl-brand-bg-light']).toBe(BASE_NEUTRALS.light.bg);
+    expect(vars['--pl-brand-fg-muted-dark']).toBe(BASE_NEUTRALS.dark.fgMuted);
+    expect(Object.keys(vars)).toHaveLength(18);
+    for (const value of Object.values(vars)) expect(value).toMatch(/^#[0-9a-f]{6}$/);
   });
 
-  it('puts white on a dark fill and ink on a light one', () => {
-    expect(textColorOn('#2a7354')).toBe('#ffffff');
-    expect(textColorOn('#9ad3a9')).toBe('#1e3d31');
+  it('derives the neutrals from another accent’s hue', () => {
+    const vars = brandingVars({
+      ...DEFAULT_BRANDING,
+      primaryColor: { light: '#1D4ED8', dark: '#93c5fd' },
+    });
+    expect(vars['--pl-brand-accent-light']).toBe('#1d4ed8');
+    expect(vars['--pl-brand-bg-light']).toBe('#f8fbfd');
+    expect(vars['--pl-brand-bg-dark']).not.toBe(BASE_NEUTRALS.dark.bg);
   });
 });
 
@@ -102,11 +115,8 @@ describe('BrandingService', () => {
   });
 
   afterEach(() => {
-    const style = document.documentElement.style;
-    for (const name of ['accent', 'on-accent', 'secondary']) {
-      style.removeProperty(`--pl-brand-${name}-light`);
-      style.removeProperty(`--pl-brand-${name}-dark`);
-    }
+    document.documentElement.removeAttribute('style');
+    localStorage.removeItem(BRANDING_CACHE_KEY);
   });
 
   it('applies the operator colours as custom properties on <html>', async () => {
@@ -125,7 +135,10 @@ describe('BrandingService', () => {
     expect(style.getPropertyValue('--pl-brand-accent-light')).toBe('#1d4ed8');
     expect(style.getPropertyValue('--pl-brand-on-accent-light')).toBe('#ffffff');
     expect(style.getPropertyValue('--pl-brand-accent-dark')).toBe('#fde68a');
-    expect(style.getPropertyValue('--pl-brand-on-accent-dark')).toBe('#1e3d31');
+    // Ink in the accent's hue, not white.
+    const onDark = style.getPropertyValue('--pl-brand-on-accent-dark');
+    expect(contrastRatio(onDark, '#fde68a')).toBeGreaterThan(contrastRatio('#ffffff', '#fde68a'));
+    expect(contrastRatio(onDark, '#fde68a')).toBeGreaterThanOrEqual(4.5);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -141,7 +154,9 @@ describe('BrandingService', () => {
     expect(document.documentElement.style.getPropertyValue('--pl-brand-accent-light')).toBe(
       '#9ad3a9',
     );
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('primaryColor.light'));
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/the light colours miss WCAG AA: accentOnBg 1\.\d\d:1/),
+    );
     warn.mockRestore();
   });
 
@@ -158,6 +173,45 @@ describe('BrandingService', () => {
     expect(document.documentElement.style.getPropertyValue('--pl-brand-accent-light')).toBe(
       DEFAULT_BRANDING.primaryColor.light,
     );
+    expect(document.documentElement.style.getPropertyValue('--pl-brand-bg-dark')).toBe('#111a16');
+  });
+
+  it('caches what the gateway reported for theme-init.js, and nothing while it is down', async () => {
+    localStorage.setItem(BRANDING_CACHE_KEY, '{"name":"Earlier"}');
+    let svc = TestBed.inject(BrandingService);
+    let loading = svc.load();
+    let http = TestBed.inject(HttpTestingController);
+    http.expectOne(BRANDING_URL).flush({ name: 'File Name' });
+    gatewayDown(http);
+    await loading;
+    expect(localStorage.getItem(BRANDING_CACHE_KEY)).toBe('{"name":"Earlier"}');
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+    svc = TestBed.inject(BrandingService);
+    loading = svc.load();
+    http = TestBed.inject(HttpTestingController);
+    http.expectOne(BRANDING_URL).flush({});
+    http.expectOne(BRANDING_API_URL).flush({ productName: 'Acme Docs' });
+    await loading;
+    const cached = JSON.parse(localStorage.getItem(BRANDING_CACHE_KEY) ?? 'null') as {
+      name: string;
+      vars: Record<string, string>;
+    };
+    expect(cached.name).toBe('Acme Docs');
+    expect(cached.vars).toEqual(brandingVars(svc.branding()));
+  });
+
+  it('still applies the branding when storage refuses to cache it', () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    });
+    const svc = TestBed.inject(BrandingService);
+    svc.apply({ productName: 'Acme Docs', colors: DEFAULT_COLORS });
+    expect(svc.name()).toBe('Acme Docs');
+    setItem.mockRestore();
   });
 
   it('prefers the gateway’s name and colours over the file, and applies the secondary colour', async () => {
@@ -212,6 +266,11 @@ describe('BrandingService', () => {
     warn.mockRestore();
   });
 });
+
+const DEFAULT_COLORS = {
+  light: { accent: '#2a7354', secondary: '#7a5810' },
+  dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+};
 
 /** The gateway's branding call fails as a refused connection would. */
 function gatewayDown(http: HttpTestingController): void {

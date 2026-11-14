@@ -102,16 +102,24 @@ name and colors are the fallback while the gateway is unreachable:
   "logo": { "light": "images/polder-logo.svg", "dark": "images/polder-logo-dark.svg" },
   "mark": "images/polder-mark.svg",
   "primaryColor": { "light": "#2A7354", "dark": "#9AD3A9" },
-  "secondaryColor": { "light": "#A87A12", "dark": "#E3C26B" }
+  "secondaryColor": { "light": "#7A5810", "dark": "#E3C26B" }
 }
 ```
 
 `BrandingService` loads both before the first screen renders (the gateway gets three seconds).
 Every field is optional; an invalid one keeps the next source's value, down to the default. Logo
 paths must be on the web app's own origin. The primary color sets `--pl-accent` per theme, with
-white or ink text on it, whichever contrasts more; a color below 4.5:1 is applied with a console
-warning. The secondary color sets the amber accent fills (`--pl-accent-special`); its contrast is
-not checked yet. After a save on the settings page the new branding applies at once.
+white or ink text on it (a near-black when neither reaches 4.5:1), and the neutrals (`--pl-bg`,
+`--pl-bg-muted`, `--pl-hover`, `--pl-border`, `--pl-fg`, `--pl-fg-muted`) take its hue at a low
+chroma; the default accent keeps today's green-tinted values. The secondary color sets the accent
+fills (`--pl-accent-special`). The status colors never change. The math lives in
+`src/app/services/palette.util.ts`, a byte-for-byte copy of the gateway's
+`apps/api/src/common/palette.ts`. The settings page and the gateway refuse a palette below
+WCAG 2.2 AA (see `docs/operations/settings.md`); a failing palette from `branding.json` or
+`polder.yaml` is applied with a console warning. After a save on the settings page the new
+branding applies at once. The product name and colors the gateway reported last are cached in
+`localStorage` (`polder.branding`), and `public/theme-init.js` applies them before the first
+paint, so a rebranded app never flashes the default brand.
 
 The administration (`/admin`) opens for members of the admin group with sign-in on, and in
 single-user mode for the browser that opened the gateway's admin claim URL

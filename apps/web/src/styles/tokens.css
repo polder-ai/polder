@@ -18,13 +18,21 @@
  *     --pl-accent-special-on) clears 4.5:1 on that fill;
  *   - graphic tokens (--pl-focus-ring, --pl-accent-special) clear 3:1.
  *
- * Operators can override the primary colour at runtime (Administration →
- * Settings or polder.yaml `branding`, with public/branding.json as fallback;
- * see BrandingService): it sets --pl-brand-accent-light/-dark and the
- * matching --pl-brand-on-accent-light/-dark on <html>, which the accent
- * tokens below prefer over their defaults. The secondary colour sets
- * --pl-brand-secondary-light/-dark, which --pl-accent-special prefers; its
- * contrast is not checked yet.
+ * Operators set the brand colours at runtime (Administration → Settings or
+ * polder.yaml `branding`, with public/branding.json as fallback; see
+ * BrandingService and ADR 0012). Per theme, BrandingService sets on <html>:
+ *   - --pl-brand-accent-*, and --pl-brand-on-accent-* for text on it;
+ *   - --pl-brand-secondary-*, for --pl-accent-special;
+ *   - the neutrals derived from the accent (services/palette.util.ts):
+ *     --pl-brand-bg-*, -bg-muted-*, -hover-*, -border-*, -fg-*, -fg-muted-*.
+ *     They keep the lightness and chroma of the values below and take the
+ *     accent's hue, so a blue brand gets blue-grey surfaces; the default
+ *     accent gives exactly the values below.
+ * The tokens below prefer those properties over their defaults. The status
+ * colours (--pl-success, --pl-danger, the amber notices) never change. The
+ * settings page and the gateway refuse a palette that misses the WCAG AA
+ * ratios above (accent text, text on the accent, focus ring, and the
+ * secondary colour as text on --pl-bg).
  */
 
 :root {
@@ -38,14 +46,16 @@
   --pl-color-sand: #f3e3b5;
   --pl-color-ink: #1e3d31;
 
-  /* Surfaces and text: neutrals with a hint of green. Ink on them is
-     10.0-11.4:1; the muted text 5.6-6.4:1. */
-  --pl-bg: #fafbf8;
-  --pl-bg-muted: #f1f4ef;
-  --pl-hover: #e8ede6;
-  --pl-border: #d9e1d6;
-  --pl-fg: var(--pl-color-ink);
-  --pl-fg-muted: #4d6158;
+  /* Surfaces and text: neutrals with a hint of the accent's hue (green by
+     default). Ink on them is 10.0-11.4:1; the muted text 5.6-6.4:1, and
+     above 5.5:1 for any derived accent. Keep in sync with BASE_NEUTRALS in
+     services/palette.util.ts. */
+  --pl-bg: var(--pl-brand-bg-light, #fafbf8);
+  --pl-bg-muted: var(--pl-brand-bg-muted-light, #f1f4ef);
+  --pl-hover: var(--pl-brand-hover-light, #e8ede6);
+  --pl-border: var(--pl-brand-border-light, #d9e1d6);
+  --pl-fg: var(--pl-brand-fg-light, var(--pl-color-ink));
+  --pl-fg-muted: var(--pl-brand-fg-muted-light, #4d6158);
 
   /*
    * Primary: links, citation markers, primary buttons. The polder green,
@@ -76,15 +86,15 @@
   /*
    * Warm accent for calm warnings (offline banner, low-confidence badge,
    * notices). The names are historic; the colour is sand-amber:
-   *   --pl-accent-special: fills, rules and dots; a graphic colour, never
-   *     text (3.2-3.7:1);
+   *   --pl-accent-special: fills, rules and dots; the brand's secondary
+   *     colour, which must also read as text on --pl-bg (6.2:1 by default);
    *   --pl-accent-special-text: amber text (5.5-6.3:1);
    *   --pl-accent-special-on: text on an amber fill (4.9:1);
    *   --pl-accent-special-bg: a sand tint behind a notice (ink 10.7:1,
    *     amber text 5.9:1);
    *   --pl-accent-special-border: a decorative hairline, never the only cue.
    */
-  --pl-accent-special: var(--pl-brand-secondary-light, #a87a12);
+  --pl-accent-special: var(--pl-brand-secondary-light, #7a5810);
   --pl-accent-special-text: #7a5810;
   --pl-accent-special-on: #1a1307;
   --pl-accent-special-bg: #fbf3dc;
@@ -105,13 +115,14 @@
 [data-theme='dark'] {
   color-scheme: dark;
 
-  /* Deep field-green neutrals. Text 12.5-15.0:1, muted text 7.2-8.7:1. */
-  --pl-bg: #111a16;
-  --pl-bg-muted: #17221d;
-  --pl-hover: #1e2b25;
-  --pl-border: #2b3b33;
-  --pl-fg: #e6eee9;
-  --pl-fg-muted: #a8bab0;
+  /* Deep neutrals in the accent's hue (field green by default). Text
+     12.5-15.0:1, muted text 7.2-8.7:1. */
+  --pl-bg: var(--pl-brand-bg-dark, #111a16);
+  --pl-bg-muted: var(--pl-brand-bg-muted-dark, #17221d);
+  --pl-hover: var(--pl-brand-hover-dark, #1e2b25);
+  --pl-border: var(--pl-brand-border-dark, #2b3b33);
+  --pl-fg: var(--pl-brand-fg-dark, #e6eee9);
+  --pl-fg-muted: var(--pl-brand-fg-muted-dark, #a8bab0);
 
   /* Dike green on dark (8.6-10.4:1); fills carry ink (6.9:1). */
   --pl-accent: var(--pl-brand-accent-dark, var(--pl-color-dike));

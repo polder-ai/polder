@@ -126,7 +126,7 @@ describe('settings HTTP API', () => {
       expect(res.body).toEqual({
         productName: 'Polder AI',
         colors: {
-          light: { accent: '#2a7354', secondary: '#a87a12' },
+          light: { accent: '#2a7354', secondary: '#7a5810' },
           dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
         },
         assistantName: 'Fien',
@@ -408,6 +408,21 @@ describe('settings HTTP API', () => {
         'branding.colors.dark.accent',
         'language',
       ]);
+    });
+
+    it('answers 400 with a field error for a color below the WCAG AA contrast', async () => {
+      await start();
+      const res = await request(server())
+        .put('/api/settings')
+        .set('Host', HOST)
+        .set('Cookie', adminCookie())
+        .send({ 'branding.colors.light.secondary': '#ffcc00' });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid');
+      expect(Object.keys(res.body.fieldErrors)).toEqual(['branding.colors.light.secondary']);
+      expect(res.body.fieldErrors['branding.colors.light.secondary']).toContain('(needs 4.5:1)');
+      const branding = await request(server()).get('/api/branding').set('Host', HOST);
+      expect(branding.body.colors.light.secondary).toBe('#7a5810');
     });
 
     it('answers 409 locked when settings.locked is true, and GET says locked', async () => {
