@@ -1,0 +1,87 @@
+name: Beta test report
+description: Something went wrong, or felt wrong, while you were testing Polder.
+title: "[beta] "
+labels: ["beta-test", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing Polder. A good report lets us reproduce the problem on a machine
+        like yours.
+
+        **Before you post, read everything you paste.** The diagnostics report masks your home
+        folder, user name, tokens, and URL query strings, and it never includes document text,
+        questions, or answers. Remove anything else that is private (hostnames, names, file
+        names). See [Reporting a problem](https://github.com/polder-ai/polder/blob/main/docs/operations/reporting-a-problem.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the exact message you saw, and where (the web app, a terminal).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run ...
+        2. Open ...
+        3. Ask ...
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows, macOS, Linux, Other]
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware (CPU, GPU, RAM)
+      placeholder: "e.g. AMD Ryzen AI Max+ 395, integrated GPU, 128 GB RAM"
+    validations:
+      required: true
+  - type: input
+    id: bios-video-memory
+    attributes:
+      label: BIOS video memory setting (AMD Ryzen AI Max machines only)
+      description: >-
+        The memory reserved for the integrated GPU (UMA frame buffer size or similar) in your
+        BIOS, for example "96 GB" or "Auto". Leave empty on other machines.
+  - type: input
+    id: version
+    attributes:
+      label: Polder version
+      description: The `polder.version` and `polder.git_commit` values of the diagnostics report.
+      placeholder: "e.g. 0.1.0a3, commit 04cd1238a3ca"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        Run `uv run python tools/diagnostics.py` from the Polder folder and paste the output here
+        **without** `--markdown`: this form puts it in a code block for you. If the command does
+        not run, say so and paste its error instead.
+      render: json
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: >-
+            I read what I pasted and removed anything private: names, hostnames, document text,
+            questions, and answers.
+          required: true

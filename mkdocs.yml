@@ -39,6 +39,7 @@ nav:
       - Process supervisor: operations/run-all.md
       - Maintenance: operations/maintenance.md
       - Hardware detection: operations/hardware-detection.md
+      - Reporting a problem: operations/reporting-a-problem.md
   - Architecture:
       - Overview: architecture/overview.md
   - Decisions (ADRs):
