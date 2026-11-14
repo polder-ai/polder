@@ -5,3 +5,11 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Polder does not ship model weights. Models referenced by system profiles are
 downloaded by the operator and remain subject to their own licenses.
+
+The licenses of the third-party software that Polder depends on are listed in
+THIRD-PARTY-LICENSES.md.
+
+Confluence and Jira are trademarks of Atlassian. All other product and company names are
+trademarks of their respective owners. Polder is an independent project; it is not affiliated
+with, endorsed by, or sponsored by any of them, and the names are used only to say which systems
+its agents can read.

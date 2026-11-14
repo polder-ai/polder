@@ -36,12 +36,15 @@ Optional extras of `polder-agent-filesystem`:
 | `local-embeddings` | In-process embeddings (sentence-transformers, torch) instead of the shared embedding server |
 | `ocr` | `pytesseract`; also install the Tesseract binary and the language data you need |
 | `classifier` | The Ollama client for LLM domain classification |
-| `pdf-fallback-agpl` | PyMuPDF as a fallback PDF extractor |
+| `pdf-fallback-agpl` | PyMuPDF (`>=1.24,<2`) as a fallback PDF extractor; also required for PDF image harvesting and OCR of scanned PDFs |
 
 > [!WARNING]
 > PyMuPDF is licensed under the **AGPL-3.0**. Installing the `pdf-fallback-agpl` extra makes the
 > combined work subject to the AGPL. It is never installed by default; only enable it if that
-> license works for your deployment.
+> license works for your deployment. Without it, `pypdf` still extracts the text layer, but scanned
+> PDFs (no text layer) are not OCR'd and images inside PDFs are not harvested, even with the `ocr`
+> extra and Tesseract installed. OCR of images in Office files and of standalone images does not
+> need it.
 
 Runtime services, all local: [Ollama](https://ollama.com) with the classifier model that the
 profile names (`qwen3:14b` by default, `qwen3:4b` on `cpu-16gb`; `tools/setup.py --with-ollama`
@@ -132,7 +135,8 @@ agent contract in `docs/architecture/overview.md` is finalized.
 - Browsers block `file://` links from `https` pages; the hits therefore also carry a plain path
   to copy.
 - Legacy `.doc`/`.xls` need LibreOffice, and OCR needs Tesseract; without them those files are
-  skipped with a warning.
+  skipped with a warning. OCR of scanned PDFs also needs the AGPL-licensed `pdf-fallback-agpl`
+  extra (see above).
 
 ## Tests
 

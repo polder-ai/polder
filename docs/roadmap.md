@@ -26,7 +26,8 @@ documents, and chat with cited answers.
 - [ ] Evaluation sets per agent (synthetic corpus + questions) and an end-to-end citation check
 - [x] Agents: file shares (PDF, Office, HTML, plain text, Markdown), wiki exports, issue-tracker
       backups. OCR of scanned PDFs and images needs the optional `ocr` extra and the Tesseract
-      binary
+      binary; for scanned PDFs in the file-share agent it also needs the AGPL-licensed
+      `pdf-fallback-agpl` extra
 - [x] Services: answer fusion with citation validation, cross-encoder reranking, document tools
 - [x] Web UI and API gateway with OIDC (Keycloak-compatible) and a local single-user mode
 - [ ] Generic OpenID Connect discovery and claim-to-role mapping
