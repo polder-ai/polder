@@ -71,7 +71,7 @@ models:
     sha256: "08e9d9f201d26c70c605e6ebbd30c06e686adf948c10faf27e1b333a945fb4f3"
     size: 1157671200
     license: MIT
-    profiles: [cpu-16gb, strix-halo-128gb, strix-halo-serving]
+    profiles: [cpu-16gb, strix-halo-128gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
 
   # The same model for in-process embedding: on Apple Silicon, where
   # sentence-transformers runs on Metal (embeddings.service_url: ""), and as the
@@ -93,7 +93,8 @@ models:
   # token window, and refuses to index without it. The indexer runs with HF_HUB_OFFLINE=1
   # and loads "BAAI/bge-m3" without a revision, hence `cache_ref: main`. Machines that
   # download the full `bge-m3` snapshot above already have these files. Serving profiles that
-  # index through the server (cpu-16gb, strix-halo-serving) need only these.
+  # index through the server (cpu-16gb, strix-halo-serving, amd-unified-64gb,
+  # apple-silicon-32gb) need only these.
   - name: bge-m3-tokenizer
     kind: hf
     repo_id: BAAI/bge-m3
@@ -107,12 +108,13 @@ models:
     cache_ref: main
     sha256: null
     license: MIT
-    profiles: [cpu-16gb, strix-halo-serving]
+    profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
 
   # --- Answer synthesis (QA) ------------------------------------------------------
   # Served by the strict and general inference tiers (llama-server on :8005 and
   # :8006). The GGUF ships a thinking-mode chat template; the server units turn
   # it off with --jinja --chat-template-kwargs '{"enable_thinking":false}'.
+  # Serving profiles select it by this name in `profile.inference.model`.
   - name: qwen3.5-4b-q4_k_m
     kind: gguf
     repo_id: unsloth/Qwen3.5-4B-GGUF
@@ -122,7 +124,7 @@ models:
     sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
     size: 2740937888
     license: Apache-2.0
-    profiles: [cpu-16gb, strix-halo-serving]
+    profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
 
   # --- Rerank ---------------------------------------------------------------------
   # Default cross-encoder of services/rerank (rerank.modelName in polder.yaml).
@@ -147,7 +149,7 @@ models:
       The weights are Apache-2.0. The model was trained on mMARCO, a machine
       translation of a public passage-ranking dataset that carries its own
       terms; check them if training-data licensing matters for your use.
-    profiles: [cpu-16gb, strix-halo-serving]
+    profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
 
   # --- Domain classifier (filesystem agent, through Ollama) -----------------------
   # classifier.model in agents/filesystem/config.example.yaml.
@@ -156,7 +158,8 @@ models:
     repo_id: "qwen3:14b"
     sha256: null
     license: Apache-2.0
-    profiles: [strix-halo-128gb, apple-silicon-36gb, strix-halo-serving]
+    profiles:
+      [strix-halo-128gb, apple-silicon-36gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
 
   # The smaller classifier the cpu-16gb profile selects: the 14B model does not
   # fit next to the serving stack in 16 GB.

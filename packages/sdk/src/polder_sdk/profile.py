@@ -32,6 +32,15 @@ Deliberately stdlib + PyYAML only: this module is imported by every config
 loader, so it must never be able to drag ML libraries (or the fork-safety
 hazards they bring on macOS) into a pipeline process.
 
+Profile contract v2 (ADR 0010) adds selection: ``match`` rules describe the
+hardware class a profile is for, :func:`select_profile` picks the most
+specific profile for a :class:`~polder_sdk.hardware.HardwareReport`, and
+``state.json`` records the choice with a hardware fingerprint so a hardware
+change is proposed to the user instead of switching silently::
+
+    python -m polder_sdk.profile select [--with-llama PATH] [--json]
+    python -m polder_sdk.profile record <profile-id>
+
 Usage:
     from polder_sdk.profile import apply_overlay
     raw = apply_overlay(raw, "confluence")
@@ -39,15 +48,25 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
 import copy
+import hashlib
+import json
 import logging
 import os
 import sys
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+from polder_sdk import paths
+
+if TYPE_CHECKING:
+    from polder_sdk.hardware import GpuInfo, HardwareReport, LlamaDevice
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +77,8 @@ ENV_PROFILES_DIR = "POLDER_PROFILES_DIR"
 ENV_STRICT = "POLDER_PROFILE_STRICT"
 
 VALID_ROLES = ("serving", "ingest")
+# Keys of `profile:` that describe the profile itself; every other key is a runtime block.
+HEADER_KEYS = ("id", "role", "description", "match", "expect", "reason")
 
 # Profiles already applied in this process, so a run that loads several
 # components logs the banner once instead of once per config load.
@@ -87,6 +108,8 @@ class Profile:
     # to know about every runner.
     runtime: dict[str, Any] = field(default_factory=dict)
     path: Path | None = None
+    # Contract v2: the end of the user-facing recommendation sentence ("so ...").
+    reason: str = ""
 
     @property
     def is_ingest(self) -> bool:
@@ -191,22 +214,26 @@ def load_profile(profile_id: str) -> Profile:
     if not isinstance(components, dict):
         raise ProfileError(f"{path}: `components:` must be a mapping")
 
+    match = validate_match(header.get("match"), str(path))
+    validate_inference(header.get("inference"), str(path))
+
     runtime = {key: value for key, value in raw.items() if key not in ("profile", "components")}
     # The machine-level blocks (llama:, mlx:) are nested under `profile:`
     # in the schema; lift them so tools/ can read profile.runtime["llama"].
     for key, value in header.items():
-        if key not in ("id", "role", "description", "match", "expect"):
+        if key not in HEADER_KEYS:
             runtime[key] = value
 
     return Profile(
         id=profile_id,
         role=role,
         description=str(header.get("description", "")),
-        match=header.get("match") or {},
+        match=match,
         expect=header.get("expect") or {},
         components=components,
         runtime=runtime,
         path=path,
+        reason=str(header.get("reason") or "").strip(),
     )
 
 
@@ -508,3 +535,851 @@ def summary_lines(profile: Profile | None) -> list[str]:
     for problem in fingerprint_problems(profile):
         lines.append(f"WARNING: {problem}")
     return lines
+
+
+# ---------------------------------------------------------------------------
+# Contract v2: match rules and the inference block
+# ---------------------------------------------------------------------------
+
+#: The value of ``--profile`` that asks for automatic selection (tools/setup.py, run-all).
+AUTO_PROFILE = "auto"
+#: The documented fallback (profiles/README.md): chosen when no profile matches. The only
+#: profile id code may name.
+FALLBACK_PROFILE_ID = "cpu-16gb"
+#: A machine reports a little less memory than is installed (kernel, firmware reservations).
+MEMORY_SLACK_GB = 2.0
+#: Unified-memory heuristic: on a machine with a firmware GPU carve-out, installed minus
+#: visible memory equals the GPU's dedicated memory within this margin.
+CARVE_OUT_TOLERANCE_GB = 1.5
+GIB = 1024**3
+
+MATCH_PLATFORMS = ("Linux", "Darwin", "Windows")
+MATCH_OS = ("macos", "windows", "linux")
+MATCH_ARCH = ("x86_64", "arm64")
+MATCH_GPU_VENDORS = ("apple", "amd", "nvidia", "intel", "none")
+MATCH_BACKENDS = ("metal", "vulkan", "cuda", "cpu")
+MATCH_KEYS = (
+    "platform",
+    "cpu_contains",
+    "os",
+    "arch",
+    "gpu_vendor",
+    "backends",
+    "memory_gb",
+    "gpu_memory_gb_min",
+    "unified_memory",
+)
+#: GPU vendors a profile can target; any other adapter (software, virtual) counts as none.
+GPU_VENDORS = tuple(vendor for vendor in MATCH_GPU_VENDORS if vendor != "none")
+INFERENCE_KEYS = ("model", "ctx_size")
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _names(value: object) -> list[str]:
+    """A match value that may be one name or a list of names, as a list."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return list(value)
+    return []
+
+
+def validate_match(match: object, origin: str) -> dict[str, Any]:
+    """Check a profile's ``match`` block against contract v2; return it as a dict.
+
+    Raises:
+        ProfileError: unknown key, wrong type, or a value outside the documented names.
+    """
+    if match is None:
+        return {}
+    if not isinstance(match, dict):
+        raise ProfileError(f"{origin}: `match:` must be a mapping")
+    for key, value in match.items():
+        where = f"{origin}: match.{key}"
+        if key not in MATCH_KEYS:
+            raise ProfileError(f"{origin}: unknown key match.{key}; known: {', '.join(MATCH_KEYS)}")
+        if key == "platform":
+            if value not in MATCH_PLATFORMS:
+                raise ProfileError(f"{where} must be one of {', '.join(MATCH_PLATFORMS)}")
+        elif key == "cpu_contains":
+            if not isinstance(value, str) or not value.strip():
+                raise ProfileError(f"{where} must be a non-empty string")
+        elif key in ("os", "arch", "gpu_vendor", "backends"):
+            allowed = {
+                "os": MATCH_OS,
+                "arch": MATCH_ARCH,
+                "gpu_vendor": MATCH_GPU_VENDORS,
+                "backends": MATCH_BACKENDS,
+            }[key]
+            names = _names(value)
+            if key == "backends" and not isinstance(value, list):
+                names = []
+            if not names or any(name not in allowed for name in names):
+                shape = "a list" if key == "backends" else "a name or a list"
+                raise ProfileError(f"{where} must be {shape} of {', '.join(allowed)}")
+        elif key == "memory_gb":
+            if not isinstance(value, dict) or not value or set(value) - {"min", "max"}:
+                raise ProfileError(f"{where} must be a mapping with min and/or max")
+            for bound, number in value.items():
+                if not _is_number(number) or number < 0:
+                    raise ProfileError(f"{where}.{bound} must be a number >= 0")
+            if "min" in value and "max" in value and value["min"] > value["max"]:
+                raise ProfileError(f"{where}.min is larger than max")
+        elif key == "gpu_memory_gb_min":
+            if not _is_number(value) or value < 0:
+                raise ProfileError(f"{where} must be a number >= 0")
+        elif key == "unified_memory" and not isinstance(value, bool):
+            raise ProfileError(f"{where} must be true or false")
+    return match
+
+
+def validate_inference(block: object, origin: str) -> None:
+    """Check a profile's ``inference`` block: ``model`` (a tools/models.yaml name), ``ctx_size``.
+
+    Raises:
+        ProfileError: not a mapping, an unknown key, or a value of the wrong type.
+    """
+    if block is None:
+        return
+    if not isinstance(block, dict) or not block:
+        raise ProfileError(f"{origin}: `inference:` must be a mapping with model and/or ctx_size")
+    for key, value in block.items():
+        if key not in INFERENCE_KEYS:
+            raise ProfileError(
+                f"{origin}: unknown key inference.{key}; known: {', '.join(INFERENCE_KEYS)}"
+            )
+        if key == "model" and (not isinstance(value, str) or not value.strip()):
+            raise ProfileError(f"{origin}: inference.model must be a tools/models.yaml name")
+        if key == "ctx_size" and (
+            not isinstance(value, int) or isinstance(value, bool) or value <= 0
+        ):
+            raise ProfileError(f"{origin}: inference.ctx_size must be a whole number > 0")
+
+
+def load_all_profiles() -> list[Profile]:
+    """Every profile in :func:`profiles_dir`, loaded and validated, sorted by id."""
+    return [load_profile(profile_id) for profile_id in available_profiles()]
+
+
+# ---------------------------------------------------------------------------
+# Contract v2: hardware facts as the match rules see them
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GpuFacts:
+    """One GPU a profile can target (apple, amd, nvidia, intel)."""
+
+    name: str
+    vendor: str
+    memory_gb: float | None
+    unified: bool | None
+
+
+@dataclass(frozen=True)
+class MachineFacts:
+    """What the match rules check, derived from a :class:`HardwareReport`."""
+
+    os: str
+    arch: str
+    platform: str
+    cpu_name: str
+    memory_gb: float | None
+    gpus: tuple[GpuFacts, ...]
+    backends: frozenset[str]
+    #: True when ``backends`` come from ``llama-server --list-devices``, False when they
+    #: were inferred from the GPUs because llama.cpp was not probed (or the probe failed).
+    backends_probed: bool
+
+
+def _gb(value: int | None) -> float | None:
+    return None if value is None else value / GIB
+
+
+def _llama_device_for(gpu: GpuInfo, report: HardwareReport) -> LlamaDevice | None:
+    """The llama.cpp device that is ``gpu``: same name, or the only GPU and the only device.
+
+    The second rule covers Linux, where ``/sys/class/drm`` often has no name for an
+    integrated GPU.
+    """
+    if report.llama is None:
+        return None
+    devices = [device for device in report.llama.devices if device.backend != "cpu"]
+    if gpu.name:
+        wanted = gpu.name.strip().casefold()
+        for device in devices:
+            if device.name.strip().casefold() == wanted:
+                return device
+    usable = [other for other in report.gpus if other.vendor in GPU_VENDORS]
+    if len(usable) == 1 and usable[0] is gpu and len(devices) == 1:
+        return devices[0]
+    return None
+
+
+def _gpu_unified(gpu: GpuInfo, report: HardwareReport) -> bool | None:
+    """Whether ``gpu`` shares system memory: reported, from llama.cpp, or from the carve-out.
+
+    The carve-out rule: firmware that reserves memory for an integrated GPU removes it from
+    what the OS sees, so installed minus visible memory equals the GPU's dedicated memory.
+    A discrete card's memory is not part of system memory, so the two differ. Unknown when
+    installed memory is unknown (Linux) and nothing else says.
+    """
+    if gpu.unified_memory is not None:
+        return gpu.unified_memory
+    if gpu.vendor == "apple":
+        return True
+    device = _llama_device_for(gpu, report)
+    if device is not None and device.unified_memory is not None:
+        return bool(device.unified_memory)
+    installed = report.memory.installed_bytes
+    visible = report.memory.visible_bytes
+    dedicated = gpu.dedicated_memory_bytes
+    if installed and visible and dedicated is not None and installed > visible:
+        reserved_gb = (installed - visible) / GIB
+        return abs(reserved_gb - dedicated / GIB) <= CARVE_OUT_TOLERANCE_GB
+    return None
+
+
+def _gpu_memory_gb(gpu: GpuInfo, unified: bool | None, report: HardwareReport) -> float | None:
+    """Memory the GPU can use: llama.cpp's figure, else dedicated (+ shared when unified)."""
+    device = _llama_device_for(gpu, report)
+    if device is not None and device.total_bytes:
+        return _gb(device.total_bytes)
+    if unified and gpu.vendor == "apple":
+        return _gb(gpu.shared_memory_bytes or report.memory.visible_bytes)
+    if unified:
+        total = (gpu.dedicated_memory_bytes or 0) + (gpu.shared_memory_bytes or 0)
+        return _gb(total) if total else None
+    return _gb(gpu.dedicated_memory_bytes)
+
+
+def _inferred_backends(os_name: str, gpus: Sequence[GpuFacts]) -> set[str]:
+    """What a llama.cpp build could use, from the GPU list alone (llama.cpp not probed)."""
+    backends = {"cpu"}
+    for gpu in gpus:
+        if gpu.vendor == "apple" and os_name == "macos":
+            backends.add("metal")
+        elif gpu.vendor in ("amd", "nvidia", "intel") and os_name in ("windows", "linux"):
+            backends.add("vulkan")
+            if gpu.vendor == "nvidia":
+                backends.add("cuda")
+    return backends
+
+
+def machine_facts(report: HardwareReport) -> MachineFacts:
+    """Reduce a hardware report to the facts the match rules check."""
+    gpus: list[GpuFacts] = []
+    for gpu in report.gpus:
+        if gpu.vendor not in GPU_VENDORS:
+            continue  # software, virtual, or unknown adapters: nothing a profile targets
+        unified = _gpu_unified(gpu, report)
+        device = _llama_device_for(gpu, report)
+        name = gpu.name or (device.name if device is not None else "") or f"{gpu.vendor} GPU"
+        gpus.append(
+            GpuFacts(
+                name=name.strip(),
+                vendor=gpu.vendor,
+                memory_gb=_gpu_memory_gb(gpu, unified, report),
+                unified=unified,
+            )
+        )
+    probe = report.llama
+    probed = probe is not None and probe.returncode == 0
+    if probe is not None and probed:
+        backends = {"cpu", *(device.backend for device in probe.devices)}
+    else:
+        backends = _inferred_backends(report.os, gpus)
+    return MachineFacts(
+        os=report.os,
+        arch=report.arch,
+        platform=report.platform,
+        cpu_name=report.cpu.name or "",
+        memory_gb=_gb(report.memory.visible_bytes),
+        gpus=tuple(gpus),
+        backends=frozenset(backends),
+        backends_probed=probed,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Contract v2: evaluating match rules
+# ---------------------------------------------------------------------------
+
+
+def _gpu_fits(gpu: GpuFacts, match: Mapping[str, Any]) -> bool:
+    """Whether one GPU meets every GPU rule of ``match`` (vendor, memory, unified)."""
+    vendors = set(_names(match.get("gpu_vendor"))) - {"none"}
+    if "gpu_vendor" in match and gpu.vendor not in vendors:
+        return False
+    minimum = match.get("gpu_memory_gb_min")
+    if minimum is not None and (gpu.memory_gb is None or gpu.memory_gb + MEMORY_SLACK_GB < minimum):
+        return False
+    unified = match.get("unified_memory")
+    return unified is None or gpu.unified is unified
+
+
+def _no_gpu_fits(facts: MachineFacts, match: Mapping[str, Any]) -> bool:
+    """``gpu_vendor: none`` (alone or in a list) holds for a machine without a usable GPU."""
+    return (
+        not facts.gpus
+        and "none" in _names(match.get("gpu_vendor"))
+        and "gpu_memory_gb_min" not in match
+        and match.get("unified_memory") is not True
+    )
+
+
+def evaluate_match(match: Mapping[str, Any], facts: MachineFacts) -> tuple[list[str], list[str]]:
+    """Check every rule of ``match`` against ``facts``.
+
+    Returns:
+        ``(matched, failed)``: rule labels (``os``, ``memory_gb.min``, ...). A profile
+        matches when ``failed`` is empty; its specificity is ``len(matched)``. The GPU rules
+        (``gpu_vendor``, ``gpu_memory_gb_min``, ``unified_memory``) must hold for one and
+        the same GPU; when each holds for a different GPU, ``gpu`` is reported as failed.
+    """
+    matched: list[str] = []
+    failed: list[str] = []
+
+    def check(label: str, ok: bool) -> None:
+        (matched if ok else failed).append(label)
+
+    if "platform" in match:
+        check("platform", facts.platform == match["platform"])
+    if "cpu_contains" in match:
+        needle = str(match["cpu_contains"]).casefold()
+        check("cpu_contains", bool(facts.cpu_name) and needle in facts.cpu_name.casefold())
+    if "os" in match:
+        check("os", facts.os in _names(match["os"]))
+    if "arch" in match:
+        check("arch", facts.arch in _names(match["arch"]))
+    if "backends" in match:
+        check("backends", set(_names(match["backends"])) <= facts.backends)
+    memory = match.get("memory_gb")
+    if isinstance(memory, Mapping):
+        visible = facts.memory_gb
+        if "min" in memory:
+            check(
+                "memory_gb.min", visible is not None and visible + MEMORY_SLACK_GB >= memory["min"]
+            )
+        if "max" in memory:
+            check("memory_gb.max", visible is not None and visible <= memory["max"])
+
+    gpu_rules = [
+        key for key in ("gpu_vendor", "gpu_memory_gb_min", "unified_memory") if key in match
+    ]
+    for key in gpu_rules:
+        single = {key: match[key]}
+        check(key, any(_gpu_fits(gpu, single) for gpu in facts.gpus) or _no_gpu_fits(facts, single))
+    if len(gpu_rules) > 1 and not set(gpu_rules) & set(failed):
+        together = any(_gpu_fits(gpu, match) for gpu in facts.gpus) or _no_gpu_fits(facts, match)
+        if not together:
+            failed.append("gpu")
+    return matched, failed
+
+
+# ---------------------------------------------------------------------------
+# Contract v2: the hardware fingerprint and state.json
+# ---------------------------------------------------------------------------
+
+STATE_FILE_NAME = "state.json"
+#: Checkout mode (no POLDER_DATA_DIR): next to the gateway database in ``<root>/data``.
+CHECKOUT_STATE_DIR = "data"
+STATE_KEY = "profile"
+
+
+def hardware_summary(report: HardwareReport) -> dict[str, Any]:
+    """The hardware facts a profile choice depends on, rounded so noise does not count.
+
+    Kept in ``state.json`` next to the fingerprint, so a change can be named ("memory
+    96 GB -> 64 GB"). Holds no host name, user name, or serial number.
+    """
+    visible = report.memory.visible_bytes
+    gpus = sorted(
+        f"{gpu.vendor}: {(gpu.name or '').strip()}"
+        + (f", {round(gpu.dedicated_memory_bytes / GIB)} GB" if gpu.dedicated_memory_bytes else "")
+        for gpu in report.gpus
+        if gpu.vendor in GPU_VENDORS
+    )
+    return {
+        "os": report.os,
+        "arch": report.arch,
+        "cpu": (report.cpu.name or "").strip(),
+        "memory_gb": round(visible / GIB) if visible else None,
+        "gpus": gpus,
+    }
+
+
+def hardware_fingerprint(report: HardwareReport) -> str:
+    """A short, stable hash of :func:`hardware_summary` (``sha256:<16 hex>``)."""
+    canonical = json.dumps(hardware_summary(report), sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
+class ProfileState:
+    """The ``profile`` entry of ``state.json``: what was chosen, for which hardware."""
+
+    profile_id: str
+    fingerprint: str
+    hardware: dict[str, Any] = field(default_factory=dict)
+    chosen: str = "explicit"  # auto | explicit
+    recorded_at: str = ""
+
+
+def state_file(env: Mapping[str, str] | None = None, root: Path | None = None) -> Path:
+    """``<data>/state.json`` with ``POLDER_DATA_DIR`` set, else ``<root>/data/state.json``.
+
+    Raises:
+        paths.DataDirError: ``POLDER_DATA_DIR`` is set to a relative path.
+    """
+    data = paths.data_dir(env)
+    if data is not None:
+        return data / STATE_FILE_NAME
+    return (root or project_root()) / CHECKOUT_STATE_DIR / STATE_FILE_NAME
+
+
+def _read_state_document(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ProfileError(f"{path} is not readable JSON ({exc}); fix or remove it") from exc
+    if not isinstance(document, dict):
+        raise ProfileError(f"{path}: the top level must be an object; fix or remove it")
+    return document
+
+
+def read_profile_state(path: Path | None = None) -> ProfileState | None:
+    """The recorded profile choice, or None when nothing was recorded yet.
+
+    Raises:
+        ProfileError: the file exists but is not valid JSON or has the wrong shape.
+    """
+    path = path or state_file()
+    entry = _read_state_document(path).get(STATE_KEY)
+    if entry is None:
+        return None
+    if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+        raise ProfileError(f"{path}: `{STATE_KEY}` must be an object with an `id`")
+    hardware = entry.get("hardware")
+    return ProfileState(
+        profile_id=entry["id"],
+        fingerprint=str(entry.get("hardware_fingerprint") or ""),
+        hardware=hardware if isinstance(hardware, dict) else {},
+        chosen=str(entry.get("chosen") or "explicit"),
+        recorded_at=str(entry.get("recorded_at") or ""),
+    )
+
+
+def record_profile_state(
+    profile_id: str,
+    report: HardwareReport,
+    *,
+    chosen: str = "explicit",
+    path: Path | None = None,
+    now: datetime | None = None,
+) -> Path:
+    """Write the chosen profile and this hardware's fingerprint into ``state.json``.
+
+    Other top-level entries of the file (ADR 0007 reserves it for ports and the setup
+    phase as well) are kept. The write is atomic: a temporary file, then a rename. The
+    folder is created owner-only when it does not exist.
+
+    Raises:
+        ProfileError: the existing file is not valid JSON (it is left untouched).
+        OSError: the file cannot be written.
+    """
+    path = path or state_file()
+    document = _read_state_document(path)
+    document[STATE_KEY] = {
+        "id": profile_id,
+        "chosen": chosen,
+        "recorded_at": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
+        "hardware_fingerprint": hardware_fingerprint(report),
+        "hardware": hardware_summary(report),
+    }
+    paths.ensure_private_dir(path.parent)
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+    return path
+
+
+def hardware_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    """Plain-English differences between two :func:`hardware_summary` results."""
+    labels = {
+        "os": "operating system",
+        "arch": "architecture",
+        "cpu": "processor",
+        "memory_gb": "memory",
+        "gpus": "graphics",
+    }
+    changes: list[str] = []
+    for key, label in labels.items():
+        old, new = before.get(key), after.get(key)
+        if old == new or key not in before:
+            continue
+        if key == "memory_gb":
+            changes.append(f"{label} {old} GB -> {new} GB")
+        elif key == "gpus":
+            shown_old = "; ".join(old) if isinstance(old, list) and old else "none"
+            shown_new = "; ".join(new) if isinstance(new, list) and new else "none"
+            changes.append(f"{label} {shown_old} -> {shown_new}")
+        else:
+            changes.append(f"{label} {old} -> {new}")
+    return changes
+
+
+# ---------------------------------------------------------------------------
+# Contract v2: selection
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Candidate:
+    """A profile whose match rules all hold, with how specific it is."""
+
+    profile_id: str
+    score: int
+    matched: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Selection:
+    """The outcome of :func:`select_profile`.
+
+    ``profile_id`` is the recommendation of the match rules; :attr:`profile_to_use` is what
+    automatic selection applies now, which keeps a choice recorded for the same hardware.
+    """
+
+    profile_id: str | None
+    reason: str
+    candidates: list[Candidate] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    needs_confirmation: bool = False
+    current_profile_id: str | None = None
+    fingerprint: str = ""
+    hardware_changes: list[str] = field(default_factory=list)
+    ties: list[str] = field(default_factory=list)
+    fallback: bool = False
+
+    @property
+    def profile_to_use(self) -> str | None:
+        """The profile to apply without asking, or None when the user must choose."""
+        if self.needs_confirmation:
+            return None
+        return self.current_profile_id or self.profile_id
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "profile_to_use": self.profile_to_use}
+
+
+def _memory_phrase(facts: MachineFacts) -> str:
+    if facts.memory_gb is None:
+        return "an unknown amount of memory"
+    return f"{round(facts.memory_gb)} GB of memory"
+
+
+def _gpu_phrase(gpu: GpuFacts | None) -> str:
+    if gpu is None:
+        return "no graphics processor Polder can use"
+    if gpu.unified:
+        return f"a graphics processor that shares that memory ({gpu.name})"
+    if gpu.memory_gb:
+        return f"a graphics processor with {round(gpu.memory_gb)} GB of its own memory ({gpu.name})"
+    return f"a graphics processor ({gpu.name})"
+
+
+def _shown_gpu(facts: MachineFacts, profile: Profile | None) -> GpuFacts | None:
+    """The GPU the sentence names: the one the profile's GPU rules picked, else the largest."""
+    if not facts.gpus:
+        return None
+    if profile is not None and any(
+        key in profile.match for key in ("gpu_vendor", "gpu_memory_gb_min", "unified_memory")
+    ):
+        for gpu in facts.gpus:
+            if _gpu_fits(gpu, profile.match):
+                return gpu
+    return max(facts.gpus, key=lambda gpu: gpu.memory_gb or 0.0)
+
+
+def recommendation_sentence(profile: Profile, facts: MachineFacts) -> str:
+    """``Recommended: <id>. This computer has N GB of memory and <GPU>, so <reason>``."""
+    because = profile.reason or "this profile fits it best."
+    if not because.endswith((".", "!", "?")):
+        because += "."
+    return (
+        f"Recommended: {profile.id}. This computer has {_memory_phrase(facts)} and "
+        f"{_gpu_phrase(_shown_gpu(facts, profile))}, so {because}"
+    )
+
+
+def _memory_floor(profile: Profile) -> float | None:
+    """The least memory a profile asks for: ``match.memory_gb.min`` or ``expect``."""
+    values = (
+        (profile.match.get("memory_gb") or {}).get("min"),
+        profile.expect.get("unified_memory_gb_min"),
+    )
+    floors = [float(value) for value in values if isinstance(value, int | float)]
+    return max(floors) if floors else None
+
+
+def _range_text(memory: Mapping[str, Any]) -> str:
+    low, high = memory.get("min"), memory.get("max")
+    if low is not None and high is not None:
+        return f"{low}-{high} GB"
+    return f"at least {low} GB" if low is not None else f"at most {high} GB"
+
+
+def select_profile(
+    report: HardwareReport,
+    profiles: Iterable[Profile],
+    *,
+    state: ProfileState | None = None,
+    role: str | None = "serving",
+) -> Selection:
+    """Recommend a profile for ``report``: the most specific one whose rules all hold.
+
+    Rules, in order:
+
+    1. Only profiles with ``role`` are considered (``None``: every role).
+    2. A profile matches when every rule in its ``match`` holds; its specificity is the
+       number of rules (``memory_gb.min`` and ``.max`` count separately). The highest
+       specificity wins. A tie is reported in ``ties`` and a warning, and the first id
+       wins; the test suite fails on a tie among the shipped profiles.
+    3. When nothing matches, :data:`FALLBACK_PROFILE_ID` is recommended with a warning.
+    4. A memory floor (``memory_gb.min``, ``expect.unified_memory_gb_min``) above what the
+       machine shows adds a warning.
+    5. With ``state`` (the recorded choice): a different hardware fingerprint sets
+       ``needs_confirmation``; the same fingerprint keeps the recorded profile in
+       :attr:`Selection.profile_to_use`, with a warning when the recommendation differs.
+
+    Code never checks a profile id here apart from the documented fallback.
+    """
+    facts = machine_facts(report)
+    every = list(profiles)
+    pool = [p for p in every if role is None or p.role == role]
+    by_id = {p.id: p for p in pool}
+    warnings: list[str] = []
+    candidates: list[Candidate] = []
+    for profile in pool:
+        matched, failed = evaluate_match(profile.match, facts)
+        if not failed:
+            candidates.append(Candidate(profile.id, len(matched), matched))
+        elif all(label.startswith("memory_gb") for label in failed):
+            memory = profile.match.get("memory_gb") or {}
+            warnings.append(
+                f"{profile.id} fits this computer except for its memory: it is for "
+                f"{_range_text(memory)} and this computer shows "
+                f"{_memory_phrase(facts).removesuffix(' of memory')}."
+            )
+    candidates.sort(key=lambda c: (-c.score, c.profile_id))
+
+    chosen: Profile | None = None
+    ties: list[str] = []
+    fallback = False
+    if candidates:
+        best = candidates[0].score
+        ties = [c.profile_id for c in candidates if c.score == best]
+        if len(ties) > 1:
+            warnings.append(
+                f"profiles {', '.join(ties)} match this computer equally well; "
+                f"{ties[0]} is used. Make one of them more specific."
+            )
+        else:
+            ties = []
+        chosen = by_id[candidates[0].profile_id]
+    elif FALLBACK_PROFILE_ID in by_id:
+        chosen = by_id[FALLBACK_PROFILE_ID]
+        fallback = True
+        warnings.append(f"no profile matches this computer; falling back to {chosen.id}.")
+
+    if chosen is None:
+        reason = (
+            f"No {role + ' ' if role else ''}profile matches this computer, which has "
+            f"{_memory_phrase(facts)} and {_gpu_phrase(_shown_gpu(facts, None))}. "
+            "Choose one with --profile <id>."
+        )
+    else:
+        reason = recommendation_sentence(chosen, facts)
+        floor = _memory_floor(chosen)
+        if floor is not None and (
+            facts.memory_gb is None or facts.memory_gb + MEMORY_SLACK_GB < floor
+        ):
+            warnings.append(
+                f"{chosen.id} is meant for at least {floor:g} GB of memory and this computer "
+                f"shows {_memory_phrase(facts).removesuffix(' of memory')}: expect slow "
+                "answers, and large models may not fit."
+            )
+        if "backends" in chosen.match and not facts.backends_probed:
+            warnings.append(
+                "llama.cpp was not asked which devices it can use, so the graphics backends "
+                "were inferred from the graphics hardware; pass --with-llama to check."
+            )
+    if facts.backends_probed and facts.gpus and facts.backends == {"cpu"}:
+        warnings.append(
+            "the installed llama.cpp build lists no graphics device although this computer "
+            "has one; a build for its graphics backend may be faster."
+        )
+
+    selection = Selection(
+        profile_id=chosen.id if chosen else None,
+        reason=reason,
+        candidates=candidates,
+        warnings=warnings,
+        fingerprint=hardware_fingerprint(report),
+        ties=ties,
+        fallback=fallback,
+    )
+    if state is not None:
+        _apply_state(selection, state, report, {p.id for p in every})
+    if any(error.startswith(("gpu.", "memory.")) for error in report.errors):
+        selection.warnings.append(
+            "some hardware probes failed (see `python -m polder_sdk.hardware`); the "
+            "recommendation may be off."
+        )
+    return selection
+
+
+def _apply_state(
+    selection: Selection,
+    state: ProfileState,
+    report: HardwareReport,
+    known: set[str],
+) -> None:
+    """Fold the recorded choice into ``selection``: keep it, or ask on a hardware change."""
+    selection.current_profile_id = state.profile_id
+    if state.fingerprint != selection.fingerprint:
+        selection.needs_confirmation = True
+        selection.hardware_changes = hardware_changes(state.hardware, hardware_summary(report))
+        changed = "; ".join(selection.hardware_changes) or "details differ"
+        selection.warnings.append(
+            f"this computer's hardware changed since {state.profile_id} was chosen "
+            f"({changed}). Polder keeps {state.profile_id} until you confirm a profile."
+        )
+    elif state.profile_id not in known:
+        selection.needs_confirmation = True
+        selection.warnings.append(
+            f"the recorded profile {state.profile_id} is not available here; choose a profile."
+        )
+    elif selection.profile_id and state.profile_id != selection.profile_id:
+        selection.warnings.append(
+            f"this computer uses {state.profile_id} (chosen {state.chosen}); the "
+            f"recommendation is {selection.profile_id}. Choose it explicitly to switch."
+        )
+
+
+def check_recorded_profile(
+    profile_id: str,
+    report: HardwareReport,
+    state: ProfileState | None,
+) -> str | None:
+    """A warning when ``profile_id`` was recorded for other hardware, else None.
+
+    For tools that apply the recorded profile (run-all ``--profile auto``): they keep it and
+    say so, they never switch.
+    """
+    if state is None or state.profile_id != profile_id:
+        return None
+    if state.fingerprint == hardware_fingerprint(report):
+        return None
+    changes = "; ".join(hardware_changes(state.hardware, hardware_summary(report)))
+    return (
+        f"this computer's hardware changed since profile {profile_id} was chosen"
+        f"{f' ({changes})' if changes else ''}; it stays active. Run "
+        "`python3 tools/setup.py --profile auto` to choose again."
+    )
+
+
+# ---------------------------------------------------------------------------
+# CLI: python -m polder_sdk.profile select | record
+# ---------------------------------------------------------------------------
+
+
+def _print_selection(selection: Selection, state_path: Path) -> None:
+    print(selection.reason)
+    if selection.current_profile_id:
+        print(f"Current: {selection.current_profile_id} (recorded in {state_path})")
+    if selection.needs_confirmation and selection.profile_id:
+        print(
+            "Not switched. To use the recommendation: "
+            f"python3 tools/setup.py --profile {selection.profile_id}"
+        )
+    for warning in selection.warnings:
+        print(f"WARNING: {warning}")
+    if selection.candidates:
+        shown = ", ".join(f"{c.profile_id} ({c.score} rules)" for c in selection.candidates)
+        print(f"Matching profiles: {shown}")
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    detect: Callable[..., HardwareReport] | None = None,
+) -> int:
+    """``select`` prints the recommendation; ``record`` writes the choice to state.json.
+
+    Exit codes: 0 done; 1 error; 2 (``select``) the user must choose, because the hardware
+    changed since the recorded choice or no profile matches.
+    """
+    parser = argparse.ArgumentParser(
+        prog="python -m polder_sdk.profile",
+        description="Recommend a system profile for this computer, or record the chosen one.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    select = commands.add_parser("select", help="print the recommended profile")
+    select.add_argument(
+        "--with-llama",
+        metavar="PATH",
+        type=Path,
+        help="also ask PATH (llama-server) which devices it can use (--list-devices)",
+    )
+    select.add_argument("--json", action="store_true", help="print the selection as JSON")
+    select.add_argument(
+        "--role", choices=VALID_ROLES, default="serving", help="machine role (default: serving)"
+    )
+    record = commands.add_parser(
+        "record", help="record a profile and this computer's hardware fingerprint in state.json"
+    )
+    record.add_argument("profile_id")
+    record.add_argument(
+        "--chosen",
+        choices=("auto", "explicit"),
+        default="explicit",
+        help="whether the profile was recommended (auto) or named by the user (explicit)",
+    )
+    args = parser.parse_args(argv)
+
+    if detect is None:
+        from polder_sdk.hardware import detect_hardware
+
+        detect = detect_hardware
+    try:
+        path = state_file()
+        if args.command == "record":
+            load_profile(args.profile_id)
+            written = record_profile_state(args.profile_id, detect(), chosen=args.chosen)
+            print(f"recorded profile {args.profile_id} for this computer in {written}")
+            return 0
+        profiles = load_all_profiles()
+        if not profiles:
+            print(f"no profiles found in {profiles_dir()}", file=sys.stderr)
+            return 1
+        report = detect(llama_server=args.with_llama)
+        selection = select_profile(report, profiles, state=read_profile_state(path), role=args.role)
+    except (ProfileError, paths.DataDirError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({**selection.to_dict(), "state_file": str(path)}))
+    else:
+        _print_selection(selection, path)
+    return 0 if selection.profile_to_use else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

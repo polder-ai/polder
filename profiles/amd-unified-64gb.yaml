@@ -1,0 +1,112 @@
+# amd-unified-64gb: an AMD Ryzen AI Max machine with 64 to 128 GB of unified memory, as one
+# serving machine on Windows or Linux.
+#
+# Role: serving. This machine answers questions: the agents' HTTP APIs, fusion, rerank, the API
+# gateway, the shared embedding server (llama-server with bge-m3 on 127.0.0.1:8010), and the
+# inference server (llama-server on 127.0.0.1:8005). Like cpu-16gb it also indexes its own
+# corpora, through the shared embedding server (embeddings.service_for_rebuild below).
+#
+# GPU work runs through Vulkan, in two engines:
+#   * llama.cpp (Vulkan build, see llama.backend) runs both llama-server instances with every
+#     layer on the integrated GPU: run-all adds --n-gpu-layers from llama.gpu_layers.
+#     `llama-server --list-devices` should list a Vulkan device for the Radeon iGPU.
+#   * Ollama (its own bundled Vulkan backend) runs the filesystem classifier, the base model
+#     qwen3:14b. Check with `ollama ps` that it runs 100% on the GPU.
+#
+# Memory: the iGPU's share is set in firmware (UMA frame buffer size). What the OS reports as
+# system memory is what remains, and `match.memory_gb` checks that visible amount: with 32 GB
+# of 128 GB assigned to the iGPU, about 96 GB stays visible. A 64 GB machine matches only with
+# a small carve-out; with a large one, selection falls back to cpu-16gb and names this profile
+# in a warning. Which firmware settings Windows and Linux report how is still being measured.
+#
+# Inference model: the same Qwen3.5-4B as cpu-16gb for now. This machine has room for a larger
+# model; switch `inference.model` once one is pinned in tools/models.yaml and measured here.
+#
+# Based on the community profile strix-halo-serving (issue #6); the numbers in `measured:` come
+# from there.
+
+profile:
+  id: amd-unified-64gb
+  role: serving
+  description: "AMD Ryzen AI Max with a Radeon iGPU, 64-128 GB unified memory, Vulkan, Windows or Linux"
+  reason: "it runs the language model and the embeddings on the graphics processor through Vulkan, which answers about two to three times faster than the processor alone."
+  match:
+    os: [windows, linux]
+    # The Ryzen AI Max family only: a desktop Ryzen with a small iGPU also has AMD unified
+    # memory, but runs llama.cpp faster on its CPU cores.
+    cpu_contains: "Ryzen AI Max"
+    gpu_vendor: amd
+    unified_memory: true
+    backends: [vulkan]
+    # Memory the OS shows, after the iGPU carve-out (see above).
+    memory_gb: { min: 64, max: 128 }
+  expect:
+    unified_memory_gb_min: 64
+
+  inference:
+    # Qwen3.5-4B Q4_K_M, as on cpu-16gb, for now (see above).
+    model: qwen3.5-4b-q4_k_m
+    ctx_size: 8192
+  llama:
+    backend: vulkan
+    # Layers offloaded to the iGPU by every llama-server run-all starts (inference and the
+    # shared embedding server).
+    gpu_layers: 99
+  ollama:
+    host: "http://127.0.0.1:11434"
+    # Set OLLAMA_NUM_PARALLEL=6 (or more) on the Ollama service, matching
+    # filesystem.classifier.max_concurrent_classify below, and restart it.
+    num_parallel_hint: 6
+  setup:
+    # classifier = the Ollama client for the filesystem agent,
+    # model = torch and sentence-transformers for the rerank service.
+    extras: [classifier, model]
+
+components:
+  filesystem:
+    classifier:
+      # Throughput only: the model (qwen3:14b, the base value) and prompt are unchanged, so
+      # the classifications are the same as with fewer slots. Needs OLLAMA_NUM_PARALLEL >= 6.
+      max_concurrent_classify: 6
+    embeddings:
+      # Index rebuilds use the shared embedding server on the iGPU, so the machine needs the
+      # GGUF embedding model plus the bge-m3 tokenizer files, and no in-process bge-m3 weights.
+      service_for_rebuild: true
+
+  confluence:
+    embeddings:
+      service_for_rebuild: true
+
+  jira:
+    embeddings:
+      service_for_rebuild: true
+
+# Observations from the community profile strix-halo-serving (issue #6), on one machine with
+# 128 GB. Not repeated on a 64 GB machine. Settings above, numbers here.
+measured:
+  date: "2026-11"
+  source: "community profile strix-halo-serving (issue #6), one machine; not verified by the maintainers"
+  hardware: "AMD Ryzen AI Max+ PRO 395, Radeon 8060S"
+  os: "Windows 11"
+  memory: "128 GB unified memory, 32 GB assigned to the iGPU in the firmware (UMA frame buffer size)"
+  tools:
+    llama_cpp: "b11803"
+  # `llama-server --list-devices` with the Vulkan build.
+  vulkan_device: "Vulkan0: AMD Radeon(TM) 8060S Graphics (111227 MiB, 105666 MiB free)"
+
+  # Vulkan build with --n-gpu-layers 99 against the CPU build of the same release, on the same
+  # machine. Ranges over the reporter's runs.
+  inference_decode:
+    model: "Qwen3.5-4B Q4_K_M"
+    tokens_per_s_vulkan: "41-49"
+    tokens_per_s_cpu: "17-18"
+  embedding:
+    model: "bge-m3 F16"
+    texts_per_s_vulkan: "61-129"
+    texts_per_s_cpu: "33-44"
+  ask_latency:
+    endpoint: "POST /api/ask"
+    seconds_vulkan: "1-7"
+    seconds_cpu: "4-18"
+  # Not measured yet: the memory Windows and Linux report per UMA frame buffer size, and
+  # whether `--list-devices` reports `uma: 1` for this iGPU on Linux.

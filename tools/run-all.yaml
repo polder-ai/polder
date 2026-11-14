@@ -23,6 +23,10 @@
 #                 `llama-server` on PATH. The active profile's `llama.gpu_layers` adds
 #                 `--n-gpu-layers <value>` unless extra_args already pass -ngl,
 #                 --gpu-layers, or --n-gpu-layers.
+#                 `ctx_size: N` adds `--ctx-size N` unless extra_args already pass -c or
+#                 --ctx-size. `from_profile: <block>` takes `model` (a tools/models.yaml
+#                 name) and `ctx_size` from that block of the active profile when it sets
+#                 them; the service's own `model:` and `ctx_size:` are the fallback.
 #   ollama        `ollama <args>` (default `serve`). Binary: $POLDER_OLLAMA_BIN, then `ollama`
 #                 on PATH, then %LOCALAPPDATA%\Programs\Ollama\ollama.exe on Windows.
 #   caddy         Caddy v2 as an optional reverse proxy: `caddy run --config <caddyfile>`.
@@ -115,9 +119,12 @@ services:
     skip_if_listening: "127.0.0.1:11434"
 
   # --- Inference server (OpenAI-compatible, used by fusion and the agents' ask) -----------
-  # Qwen3.5-4B Q4_K_M (Apache-2.0); tools/models.yaml pins its SHA-256. Qwen3.5 thinks by
-  # default (<think> blocks); `--jinja --chat-template-kwargs {"enable_thinking":false}`
-  # turns that off so grounded answers stay clean and CPU latency does not double. Point
+  # The model and context size come from the active profile's `inference` block
+  # (`from_profile`); `model:` and `ctx_size:` here apply without a profile or when the
+  # profile does not set them: Qwen3.5-4B Q4_K_M (Apache-2.0, tools/models.yaml pins its
+  # SHA-256) with 8192 tokens, the values of cpu-16gb. Qwen3.5 thinks by default (<think>
+  # blocks); `--jinja --chat-template-kwargs {"enable_thinking":false}` turns that off so
+  # grounded answers stay clean and CPU latency does not double. Point
   # fusion.inferenceUrl and the agents' qa_inference_url at this port.
   inference:
     enabled: true
@@ -125,8 +132,10 @@ services:
     type: llama-server
     restart: on-failure
     port: 8005
+    from_profile: inference
     model: models/Qwen3.5-4B-Q4_K_M.gguf
-    extra_args: ["--ctx-size", "8192", "--n-predict", "2048", "--log-disable", "--jinja", "--chat-template-kwargs", '{"enable_thinking":false}']
+    ctx_size: 8192
+    extra_args: ["--n-predict", "2048", "--log-disable", "--jinja", "--chat-template-kwargs", '{"enable_thinking":false}']
     env:
       HF_HUB_OFFLINE: "1"
 

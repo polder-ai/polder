@@ -22,13 +22,21 @@ profile:
   id: cpu-16gb
   role: serving
   description: "Single machine, no GPU required: 6 or more cores, 16 GB RAM"
-  # Any platform and CPU vendor.
+  # The end of the recommendation sentence: "This computer has ..., so <reason>".
+  reason: "it runs the language model on the processor, which works on any computer with 16 GB of memory or more."
+  # Any platform and CPU vendor. With no rules this profile matches every machine, and
+  # automatic selection falls back to it when no other profile matches.
   match: {}
   expect:
     # Total physical memory; a 16 GB machine reports a little less.
     unified_memory_gb_min: 16
 
   # Runtime blocks read by tools/ (not component overlays).
+  # The inference server (run-all's `inference` service): a tools/models.yaml name and the
+  # context size in tokens.
+  inference:
+    model: qwen3.5-4b-q4_k_m
+    ctx_size: 8192
   llama:
     backend: cpu
   ollama:

@@ -104,10 +104,52 @@ dedicated memory alone proves nothing: Windows lets every adapter, discrete card
 a share of the RAM, often half. NVIDIA cards stay `null`, and a llama.cpp device whose name
 matches more than one adapter is left as it is.
 
+## From report to profile
+
+The report is the input of automatic profile selection
+([ADR 0010](../adr/0010-hardware-detection-and-profile-contract-v2.md)). The rules live in the
+profiles, in `match` (see [System profiles](https://github.com/polder-ai/polder/blob/main/profiles/README.md#automatic-selection)),
+and `polder_sdk.profile` applies them:
+
+```bash
+uv run python -m polder_sdk.profile select                       # recommendation, in a sentence
+uv run python -m polder_sdk.profile select --json --with-llama runtime/llama.cpp/<build>/llama-server
+python3 tools/setup.py --profile auto                            # detect, choose, record
+```
+
+```text
+Recommended: amd-unified-64gb. This computer has 96 GB of memory and a graphics processor that shares that memory (AMD Radeon(TM) 8060S Graphics), so it runs the language model and the embeddings on the graphics processor through Vulkan, which answers about two to three times faster than the processor alone.
+```
+
+How the report becomes the facts the rules check:
+
+| Rule | Comes from |
+|---|---|
+| `os`, `arch`, `platform` | the same fields of the report |
+| `cpu_contains` | `cpu.name` |
+| `memory_gb` | `memory.visible_bytes`, in GB (1024³ bytes), with 2 GB of slack below a minimum |
+| `gpu_vendor` | `gpus[].vendor`; only `apple`, `amd`, `nvidia`, and `intel` count, so a VM's virtual adapter means `none` |
+| `unified_memory` | `gpus[].unified_memory` when set (Apple Silicon); else the llama.cpp device of the same GPU (`uma: 1`); else, where installed memory is known (Windows), a GPU whose `dedicated_memory_bytes` equals installed minus visible memory within 1.5 GB: the firmware carve-out of an integrated GPU. A discrete card's memory is not part of system memory, so it fails that test. Otherwise unknown, and a rule on it does not hold. |
+| `gpu_memory_gb_min` | the llama.cpp device's total memory; else dedicated memory, plus shared memory for a unified GPU |
+| `backends` | with `--with-llama`: `cpu` plus the backends of the listed devices. Without it, inferred: `metal` for an Apple GPU on macOS, `vulkan` for an AMD, NVIDIA, or Intel GPU on Windows and Linux, `cuda` for NVIDIA as well. |
+
+A llama.cpp device is paired with a GPU by name, or, when there is one GPU and one llama.cpp
+GPU device, with that one (Linux often reports no name for an integrated GPU).
+
+The hardware fingerprint in `state.json` hashes `os`, `arch`, the CPU name, the visible memory in
+whole GB, and each GPU's vendor, name, and dedicated memory in whole GB. A memory upgrade, a new
+GPU, or a different firmware carve-out changes it; noise of a few hundred MB does not. When it
+changes, Polder proposes a profile and keeps the current one until the user confirms.
+
+Still to be measured on real machines: the visible memory Windows and Linux report on an AMD
+Ryzen AI Max per UMA frame buffer size (and so whether the carve-out rule recognizes it), whether
+`--list-devices` reports `uma: 1` there, and DXGI's figures on such a machine.
+
 ## Privacy
 
 The report holds hardware facts only: no host name, user name, serial numbers, or attached displays.
-It is printed locally and never sent anywhere.
+It is printed locally and never sent anywhere. `state.json` keeps the same facts (CPU and GPU
+names, memory) next to the chosen profile, in the user's own data directory.
 
 ## Using it before the environment exists
 

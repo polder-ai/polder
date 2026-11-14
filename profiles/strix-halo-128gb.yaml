@@ -21,6 +21,7 @@ profile:
   id: strix-halo-128gb
   role: ingest
   description: "AMD Ryzen AI Max+ 395 (Strix Halo), Radeon 8060S iGPU, 128 GB LPDDR5X unified memory"
+  reason: "it builds indexes on the graphics processor through Vulkan; it answers no questions."
   match:
     # Matches the CPU name on Linux and the processor identifier on Windows.
     cpu_contains: "AMD"
