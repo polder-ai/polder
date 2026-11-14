@@ -118,8 +118,10 @@ uv run python tools/setup-ollama.py --profile cpu-16gb              # pull the O
 
 - `gguf` files are fetched at a pinned repository revision and checked against their SHA256 pin;
   a mismatch deletes the download. The inference units run `verify` before every start.
-- `hf` snapshots go into the Hugging Face cache at a pinned revision (needs `huggingface_hub`,
-  which the model extras install).
+- `hf` snapshots go into the Hugging Face cache at a pinned revision, file by file, each checked
+  against the SHA256 its `files:` list pins. Downloads contact only an allow-list of Hugging
+  Face hosts and resume after an interruption; a machine without internet imports an offline
+  model pack instead ([Model downloads and packs](operations/model-downloads.md)).
 - `ollama` tags are pulled by `tools/setup-ollama.py`, which reads the agents' effective
   configuration (base config plus profile overlay) to find the models in use.
 - **License gating:** both tools print each model's license. A model with a `license_warning`

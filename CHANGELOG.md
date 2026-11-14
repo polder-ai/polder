@@ -66,6 +66,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runtime, hardware detection and profile contract v2, settings store and local administrator,
   branding and theme contract, assistant persona, signing and distribution, and the process
   model and stop protocol. See `docs/adr/`.
+- Model downloads follow ADR 0008. `tools/download-models.py` contacts only an allow-list of
+  hosts in code (`huggingface.co` and its LFS and Xet download hosts), checks every redirect hop
+  against it, and stops at any other host. An interrupted download resumes with an HTTP range
+  request, but only for a `.part` file this tool created for the same URL and pin and only when
+  the server confirms with `206` and the same `ETag` or `Last-Modified`; otherwise it starts over.
+  Transient errors are retried with backoff (`--retries`, default 5), and the SHA256 is checked
+  over the whole file before it is moved into place. A partial file is reopened only when `lstat`
+  shows a regular file (no link, FIFO, or Windows reparse point) with the recorded file id; a file
+  never grows past its listed `size` or 64 GiB. Repository paths are refused when they would
+  misbehave on some OS (Windows device names, trailing dots or spaces, control and bidirectional
+  characters, non-NFC names).
+- Per-file SHA256 pins for Hugging Face snapshots: every `hf` entry in `tools/models.yaml` now
+  lists `files:`, a list of `path` and `sha256` items, one for every file it fetches, and the
+  download, `verify`, and the model pack check them. Like a GGUF entry without `sha256`, an `hf` entry without `files:` is refused
+  unless `--allow-unpinned` is passed; setup never passes it on its own. The new `pin` command
+  takes the hashes of LFS files from the repository listing (`?blobs=true`) and hashes only small
+  Git files, and `--write-hashes <copy>` writes them into a copy of `models.yaml` for review. The
+  pins in this release were obtained that way. `hf` entries must now pin `revision` to a commit,
+  and `cache_ref` must be a plain branch name.
+- The full `bge-m3` snapshot (in-process embeddings) is limited to what sentence-transformers
+  loads: the module configs, the tokenizer files, and `pytorch_model.bin`, the only PyTorch weights
+  at the pinned revision. The ONNX export, the FlagEmbedding heads (`*.pt`), and the images are no
+  longer downloaded.
+- `--no-proxy` for `tools/download-models.py`: connect directly, ignoring the proxy environment
+  variables and the macOS and Windows system proxy settings that are used by default.
+- `--progress json` for `tools/download-models.py` and `tools/model-pack.py`: one JSON object per
+  event (`model`, `file`, `phase`, `bytes`, `total`, `rate`, `eta`) on standard output, for the
+  setup wizard.
+- Offline model packs for air-gapped machines: `tools/model-pack.py create --profile <id> --out
+  <pack.zip>` packs the GGUF files and snapshot files a profile needs, with a `manifest.json` of
+  sizes, hashes, and pinned revisions; `tools/model-pack.py import <pack.zip>` checks every file
+  against `tools/models.yaml` and refuses unsafe names, links, compressed or unlisted files, sizes
+  that differ from `models.yaml`, other revisions, and packs that do not fit on the disk before it
+  writes anything. It never uses the network. See
+  [Model downloads and packs](docs/operations/model-downloads.md).
 
 ### Changed
 
@@ -96,6 +131,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   extra, and what the `model` and `local-models` extras install (PyTorch, NVIDIA wheels on Linux).
 - The web app moves from Angular 22.1 to 22.2, which fixes three denial-of-service advisories in
   `@angular/router`.
+- `tools/download-models.py` fetches the files of Hugging Face snapshots itself, with the standard
+  library, instead of through `huggingface_hub`, so they pass the same host allow-list, resume,
+  and hash checks as GGUF files. They land in the same cache layout; without the right to create
+  links (Windows without Developer Mode) each file is moved into the snapshot folder.
 
 ### Security
 

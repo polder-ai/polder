@@ -1,12 +1,19 @@
-"""Tests for tools/download-models.py: license gating and checksum verification.
+"""Tests for tools/download-models.py: licenses, pins, resume, the host allow-list, progress.
 
-Offline: the HTTP fetch is replaced; files live in tmp_path.
+Offline: downloads go to the ``fake_hub`` fixture (conftest.py), a local HTTP server on
+127.0.0.1; files live in tmp_path.
 """
 
 from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
+import json
+import os
+import re
+import socket
+import stat
 import sys
 import textwrap
 from pathlib import Path
@@ -32,7 +39,7 @@ dm = _load()
 @pytest.fixture(autouse=True)
 def _checkout_mode(monkeypatch, tmp_path):
     """No data directory, no platform config of the developer's, no Hugging Face home."""
-    for name in ("POLDER_DATA_DIR", "POLDER_CONFIG", "HF_HOME"):
+    for name in ("POLDER_DATA_DIR", "POLDER_CONFIG", "HF_HOME", "HF_HUB_CACHE", "HF_TOKEN"):
         # setenv first: delenv of an absent variable records no undo, and main() sets HF_HOME.
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
@@ -164,71 +171,101 @@ def test_committed_inventory_declares_licenses():
         if entry.kind == "gguf":
             assert entry.sha256, f"{entry.name}: gguf entries must be pinned"
             assert entry.revision, f"{entry.name}: gguf entries must pin a revision"
+        if entry.kind == "hf":
+            assert entry.revision, f"{entry.name}: hf entries must pin a revision"
+            assert len(entry.revision) == 40, f"{entry.name}: pin a commit, not a branch"
 
 
 # ---------------------------------------------------------------------------
-# Checksum verification
+# Checksum verification (a local fake hub stands in for huggingface.co)
 # ---------------------------------------------------------------------------
+
+GGUF_PATH = "/example/tiny-gguf/resolve/main/tiny.gguf"
+BIG = bytes(range(256)) * 64  # 16 KiB, so a body can be cut in the middle
+BIG_SHA = hashlib.sha256(BIG).hexdigest()
 
 
 def _gguf(tmp_path, **overrides):
     return dm.parse_entry(_entry(**overrides), tmp_path)
 
 
-def _fake_fetch(payload: bytes):
-    def fetch(url, dest):
-        assert url.startswith("https://huggingface.co/")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(payload)
+def _downloader(hub, *, hosts=("127.0.0.1",), retries=3, progress=None):
+    """A downloader whose allow-list is the fake hub; sleeps are recorded, not slept."""
+    sleeps: list[float] = []
+    policy = dm.NetworkPolicy(
+        endpoint=hub.url(""),
+        hosts=frozenset(hosts),
+        schemes=frozenset({"http"}),
+        token_host="127.0.0.1",
+        any_port=True,
+    )
+    dl = dm.Downloader(
+        policy=policy,
+        proxies={},
+        retries=retries,
+        backoff=1.0,
+        timeout=5,
+        sleep=sleeps.append,
+        progress=progress or dm.Progress(),
+    )
+    return dl, sleeps
 
-    return fetch
+
+def _part(entry):
+    return entry.target_path.with_name(entry.target_path.name + ".part")
 
 
-def test_matching_download_is_moved_into_place(tmp_path, monkeypatch):
+def test_matching_download_is_moved_into_place(tmp_path, fake_hub):
     entry = _gguf(tmp_path)
-    monkeypatch.setattr(dm, "_fetch", _fake_fetch(PAYLOAD))
+    fake_hub.serve(GGUF_PATH, PAYLOAD)
+    dl, _ = _downloader(fake_hub)
 
-    assert dm.download_gguf(entry, allow_unpinned=False)
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
     assert entry.target_path.read_bytes() == PAYLOAD
-    assert not entry.target_path.with_name("tiny.gguf.part").exists()
+    assert not _part(entry).exists()
+    assert not dm.state_path(_part(entry)).exists()
 
 
-def test_mismatching_download_is_deleted(tmp_path, monkeypatch, capsys):
+def test_mismatching_download_is_deleted(tmp_path, fake_hub, capsys):
     entry = _gguf(tmp_path)
-    monkeypatch.setattr(dm, "_fetch", _fake_fetch(b"tampered"))
+    fake_hub.serve(GGUF_PATH, b"tampered")
+    dl, _ = _downloader(fake_hub)
 
-    assert not dm.download_gguf(entry, allow_unpinned=False)
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
     assert not entry.target_path.exists()
-    assert not entry.target_path.with_name("tiny.gguf.part").exists()
+    assert not _part(entry).exists()
+    assert not dm.state_path(_part(entry)).exists()
     assert "MISMATCH" in capsys.readouterr().err
 
 
-def test_unpinned_download_is_refused_without_flag(tmp_path, monkeypatch):
+def test_unpinned_download_is_refused_without_flag(tmp_path, fake_hub):
     entry = _gguf(tmp_path, sha256=None)
+    fake_hub.serve(GGUF_PATH, PAYLOAD)
+    dl, _ = _downloader(fake_hub)
 
-    def must_not_fetch(*_args):
-        raise AssertionError("an unpinned file must not be fetched without --allow-unpinned")
-
-    monkeypatch.setattr(dm, "_fetch", must_not_fetch)
-    assert not dm.download_gguf(entry, allow_unpinned=False)
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert fake_hub.requests == [], "an unpinned file must not be fetched without the flag"
 
 
-def test_unpinned_download_with_flag_warns(tmp_path, monkeypatch, capsys):
+def test_unpinned_download_with_flag_warns(tmp_path, fake_hub, capsys):
     entry = _gguf(tmp_path, sha256=None)
-    monkeypatch.setattr(dm, "_fetch", _fake_fetch(PAYLOAD))
+    fake_hub.serve(GGUF_PATH, PAYLOAD)
+    dl, _ = _downloader(fake_hub)
 
-    assert dm.download_gguf(entry, allow_unpinned=True)
+    assert dm.download_gguf(entry, allow_unpinned=True, downloader=dl)
     err = capsys.readouterr().err
     assert "UNVERIFIED" in err
     assert PAYLOAD_SHA in err
 
 
-def test_verified_file_is_not_downloaded_again(tmp_path, monkeypatch):
+def test_verified_file_is_not_downloaded_again(tmp_path, fake_hub):
     entry = _gguf(tmp_path)
     entry.target_path.parent.mkdir(parents=True)
     entry.target_path.write_bytes(PAYLOAD)
-    monkeypatch.setattr(dm, "_fetch", lambda *_: pytest.fail("must not re-download"))
-    assert dm.download_gguf(entry, allow_unpinned=False)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert fake_hub.requests == []
 
 
 def test_verify_fails_on_mismatch_missing_and_unpinned(tmp_path):
@@ -278,49 +315,91 @@ def _hf(**overrides):
     return dm.parse_entry(raw, ROOT)
 
 
-def _fake_hub(monkeypatch, calls):
-    """Stand in for huggingface_hub so nothing is fetched."""
-    module = type(sys)("huggingface_hub")
-    module.snapshot_download = lambda **kwargs: calls.append(kwargs)
-    monkeypatch.setitem(sys.modules, "huggingface_hub", module)
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+def _hf_paths(revision=REVISION):
+    return f"/example/model/resolve/{revision}/tokenizer.json", (
+        f"/example/model/resolve/{revision}/config.json"
+    )
 
 
-def test_hf_download_is_limited_to_the_allowed_files(tmp_path, monkeypatch):
-    calls: list[dict] = []
-    _fake_hub(monkeypatch, calls)
+TOKENIZER = b'{"tokenizer": true}'
+CONFIG = b'{"config": true}'
+
+
+def _serve_snapshot(hub):
+    tokenizer, config = _hf_paths()
+    hub.serve(tokenizer, TOKENIZER)
+    hub.serve(config, CONFIG)
+
+
+def _snapshot(tmp_path):
+    return tmp_path / "models--example--model" / "snapshots" / REVISION
+
+
+def test_hf_download_fetches_only_the_allowed_files_into_the_cache(tmp_path, monkeypatch, fake_hub):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_snapshot(fake_hub)
+    fake_hub.serve(f"/example/model/resolve/{REVISION}/model.safetensors", b"weights")
+    dl, _ = _downloader(fake_hub)
 
-    assert dm.download_hf(_hf())
+    assert dm.download_hf(_hf(), allow_unpinned=True, downloader=dl)
 
-    assert calls == [
-        {
-            "repo_id": "example/model",
-            "revision": REVISION,
-            "allow_patterns": ["tokenizer.json", "config.json"],
+    assert sorted(fake_hub.paths()) == sorted(_hf_paths()), "no listing, no other file"
+    snapshot = _snapshot(tmp_path)
+    assert (snapshot / "tokenizer.json").read_bytes() == TOKENIZER
+    assert (snapshot / "config.json").read_bytes() == CONFIG
+    assert dl.observed == {
+        "tok": {
+            "tokenizer.json": hashlib.sha256(TOKENIZER).hexdigest(),
+            "config.json": hashlib.sha256(CONFIG).hexdigest(),
         }
-    ]
+    }
 
 
-def test_hf_download_without_patterns_fetches_the_whole_repository(tmp_path, monkeypatch):
-    calls: list[dict] = []
-    _fake_hub(monkeypatch, calls)
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege on Windows")
+def test_hf_files_are_blobs_linked_from_the_snapshot_as_huggingface_hub_lays_them_out(
+    tmp_path, monkeypatch, fake_hub
+):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_snapshot(fake_hub)
+    dl, _ = _downloader(fake_hub)
 
-    assert dm.download_hf(_hf(allow_patterns=[], cache_ref=None))
+    assert dm.download_hf(_hf(), allow_unpinned=True, downloader=dl)
 
-    assert calls[0]["allow_patterns"] is None
+    link = _snapshot(tmp_path) / "tokenizer.json"
+    digest = hashlib.sha256(TOKENIZER).hexdigest()
+    assert link.is_symlink()
+    assert os.readlink(link) == os.path.join("..", "..", "blobs", digest)
+    assert (tmp_path / "models--example--model" / "blobs" / digest).read_bytes() == TOKENIZER
 
 
-def test_cache_ref_lets_an_offline_load_by_name_find_the_pinned_snapshot(tmp_path, monkeypatch):
-    calls: list[dict] = []
-    _fake_hub(monkeypatch, calls)
+def test_without_links_the_file_lands_in_the_snapshot_itself(tmp_path, monkeypatch, fake_hub):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_snapshot(fake_hub)
 
-    dm.download_hf(_hf())
+    def no_links(*_args, **_kwargs):
+        raise OSError("symbolic links are not available")
+
+    monkeypatch.setattr(dm.os, "symlink", no_links)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_hf(_hf(), allow_unpinned=True, downloader=dl)
+    link = _snapshot(tmp_path) / "tokenizer.json"
+    assert not link.is_symlink()
+    assert link.read_bytes() == TOKENIZER
+
+
+def test_cache_ref_lets_an_offline_load_by_name_find_the_pinned_snapshot(
+    tmp_path, monkeypatch, fake_hub
+):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_snapshot(fake_hub)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_hf(_hf(), allow_unpinned=True, downloader=dl)
 
     ref = tmp_path / "models--example--model" / "refs" / "main"
     assert ref.read_text(encoding="utf-8") == REVISION
+    assert dm.hf_snapshot_present(_hf())
 
 
 def test_a_stale_cache_ref_is_moved_to_the_pinned_revision(tmp_path, monkeypatch):
@@ -535,26 +614,969 @@ def test_a_link_planted_as_the_part_file_is_replaced_not_followed(tmp_path):
     assert part.read_bytes() == PAYLOAD
 
 
-def test_fetch_writes_a_fresh_part_file(tmp_path, monkeypatch):
-    class Response:
-        def __init__(self) -> None:
-            self.headers = {"Content-Length": str(len(PAYLOAD))}
-            self._chunks = [PAYLOAD, b""]
+def test_a_leftover_part_without_its_record_is_replaced_not_resumed(tmp_path, fake_hub):
+    entry = _gguf(tmp_path)
+    _part(entry).parent.mkdir(parents=True)
+    _part(entry).write_bytes(b"stale leftover that is longer than the payload")
+    fake_hub.serve(GGUF_PATH, PAYLOAD)
+    dl, _ = _downloader(fake_hub)
 
-        def read(self, _size):
-            return self._chunks.pop(0)
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert "Range" not in fake_hub.requests[0].headers
+    assert entry.target_path.read_bytes() == PAYLOAD
 
-        def __enter__(self):
-            return self
 
-        def __exit__(self, *exc):
-            return False
+# ---------------------------------------------------------------------------
+# Resume: range requests, and only for a .part this script created
+# ---------------------------------------------------------------------------
 
-    monkeypatch.setattr(dm.urllib.request, "urlopen", lambda request, timeout: Response())
-    part = tmp_path / "models" / "m.gguf.part"
-    part.parent.mkdir()
-    part.write_bytes(b"stale leftover that is longer than the payload")
 
-    dm._fetch("https://huggingface.co/example/tiny/resolve/main/m.gguf", part)
+def _interrupted(tmp_path, hub, *, cut=5000):
+    """Leave a .part (and its record) the way a dropped connection does."""
+    entry = _gguf(tmp_path, sha256=BIG_SHA)
+    hub.serve(GGUF_PATH, BIG, truncate=[cut])
+    dl, _ = _downloader(hub, retries=1)
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert _part(entry).stat().st_size == cut
+    hub.requests.clear()
+    return entry
 
-    assert part.read_bytes() == PAYLOAD
+
+def test_an_interrupted_download_resumes_with_a_range_request(tmp_path, fake_hub):
+    entry = _gguf(tmp_path, sha256=BIG_SHA)
+    fake_hub.serve(GGUF_PATH, BIG, truncate=[5000])
+    dl, sleeps = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+
+    assert entry.target_path.read_bytes() == BIG
+    first, second = fake_hub.requests
+    assert "Range" not in first.headers
+    assert second.headers["Range"] == "bytes=5000-"
+    assert second.headers["If-Range"] == '"v1"'
+    assert sleeps == [1.0]
+    assert not _part(entry).exists()
+    assert not dm.state_path(_part(entry)).exists()
+
+
+def test_a_failed_run_keeps_the_part_and_the_next_run_resumes_it(tmp_path, fake_hub, capsys):
+    entry = _interrupted(tmp_path, fake_hub)
+    assert "kept; run the same command again" in capsys.readouterr().err
+
+    fake_hub.serve(GGUF_PATH, BIG)
+    dl, _ = _downloader(fake_hub)
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+
+    assert [seen.headers.get("Range") for seen in fake_hub.requests] == ["bytes=5000-"]
+    assert entry.target_path.read_bytes() == BIG
+
+
+def test_a_server_that_ignores_range_restarts_from_byte_zero(tmp_path, fake_hub):
+    entry = _interrupted(tmp_path, fake_hub)
+    fake_hub.serve(GGUF_PATH, BIG, honor_range=False)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert entry.target_path.read_bytes() == BIG
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    [{"range_shift": 1}, {"range_etag": '"v2"'}],
+    ids=["content-range-elsewhere", "another-etag"],
+)
+def test_a_206_that_does_not_continue_the_file_starts_over(tmp_path, fake_hub, mismatch):
+    entry = _interrupted(tmp_path, fake_hub)
+    fake_hub.serve(GGUF_PATH, BIG, **mismatch)
+    dl, sleeps = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+
+    ranges = [seen.headers.get("Range") for seen in fake_hub.requests]
+    assert ranges == ["bytes=5000-", None], "one refused resume, then a fresh download"
+    assert sleeps == [], "starting over does not wait"
+    assert entry.target_path.read_bytes() == BIG
+
+
+def test_a_part_recorded_for_another_pin_is_not_resumed(tmp_path, fake_hub):
+    entry = _interrupted(tmp_path, fake_hub)
+    record = dm.state_path(_part(entry))
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data["sha256"] = "0" * 64
+    record.write_text(json.dumps(data), encoding="utf-8")
+    fake_hub.serve(GGUF_PATH, BIG)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert "Range" not in fake_hub.requests[0].headers
+
+
+@posix_only
+def test_a_link_planted_as_the_part_is_never_appended_to(tmp_path, fake_hub):
+    entry = _interrupted(tmp_path, fake_hub)
+    victim = tmp_path / "victim.bin"
+    victim.write_bytes(_part(entry).read_bytes())
+    _part(entry).unlink()
+    _part(entry).symlink_to(victim)
+    fake_hub.serve(GGUF_PATH, BIG)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert victim.read_bytes() == BIG[:5000], "the link target is untouched"
+    assert "Range" not in fake_hub.requests[0].headers
+    assert entry.target_path.read_bytes() == BIG
+
+
+def test_a_part_with_a_second_name_is_never_appended_to(tmp_path, fake_hub):
+    entry = _interrupted(tmp_path, fake_hub)
+    other = tmp_path / "other-name.bin"
+    os.link(_part(entry), other)
+    fake_hub.serve(GGUF_PATH, BIG)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert other.read_bytes() == BIG[:5000]
+    assert "Range" not in fake_hub.requests[0].headers
+
+
+def test_damaged_kept_bytes_are_caught_by_the_hash_and_downloaded_again(tmp_path, fake_hub):
+    entry = _interrupted(tmp_path, fake_hub)
+    with _part(entry).open("r+b") as handle:  # same file, same inode: only the hash can tell
+        handle.write(b"\x00" * 16)
+    fake_hub.serve(GGUF_PATH, BIG)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert [seen.headers.get("Range") for seen in fake_hub.requests] == ["bytes=5000-", None]
+    assert entry.target_path.read_bytes() == BIG
+
+
+def test_transient_errors_are_retried_with_backoff(tmp_path, fake_hub):
+    entry = _gguf(tmp_path)
+    fake_hub.serve(GGUF_PATH, PAYLOAD, failures=[503, 429])
+    dl, sleeps = _downloader(fake_hub, retries=3)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert sleeps == [1.0, 2.0]
+
+
+def test_retries_end_with_a_clear_message(tmp_path, fake_hub, capsys):
+    entry = _gguf(tmp_path)
+    fake_hub.serve(GGUF_PATH, PAYLOAD, failures=[503] * 5)
+    dl, sleeps = _downloader(fake_hub, retries=3)
+
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    err = capsys.readouterr().err
+    assert "gave up after 3 failed attempt(s)" in err
+    assert "HTTP 503" in err
+    assert sleeps == [1.0, 2.0]
+    assert len(fake_hub.requests) == 3
+
+
+def test_a_permanent_error_is_not_retried(tmp_path, fake_hub, capsys):
+    entry = _gguf(tmp_path)  # no route: 404
+    dl, sleeps = _downloader(fake_hub)
+
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert "HTTP 404" in capsys.readouterr().err
+    assert sleeps == []
+    assert len(fake_hub.requests) == 1
+
+
+# ---------------------------------------------------------------------------
+# The host allow-list and redirects (ADR 0008)
+# ---------------------------------------------------------------------------
+
+
+def test_the_allow_list_is_fixed():
+    """Changing this set needs a security review (ADR 0008)."""
+    assert {
+        "huggingface.co",
+        "cdn-lfs.hf.co",
+        "cdn-lfs-us-1.hf.co",
+        "cdn-lfs-eu-1.hf.co",
+        "cdn-lfs.huggingface.co",
+        "cdn-lfs-us-1.huggingface.co",
+        "cdn-lfs-eu-1.huggingface.co",
+        "cas-bridge.xethub.hf.co",
+    } == dm.ALLOWED_HOSTS
+    policy = dm.Downloader().policy
+    assert policy == dm.NetworkPolicy()
+    assert policy.endpoint == "https://huggingface.co"
+    assert policy.schemes == frozenset({"https"})
+    assert policy.token_host == "huggingface.co"
+    assert not policy.any_port
+
+
+@pytest.mark.parametrize("host", sorted(dm.ALLOWED_HOSTS))
+def test_the_production_policy_accepts_https_to_listed_hosts(host):
+    dm.NetworkPolicy().check(f"https://{host}/some/file")
+    dm.NetworkPolicy().check(f"https://{host.upper()}:443/some/file")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://huggingface.co/x",
+        "https://example.com/x",
+        "https://huggingface.co.example.com/x",
+        "https://evil-huggingface.co/x",
+        "https://cdn-lfs.hf.co.example.net/x",
+        "https://huggingface.co:8443/x",
+        "https://user:secret@huggingface.co/x",  # hygiene: allow (URL credentials)
+        "https://192.0.2.10/x",
+        "file:///etc/passwd",
+        "ftp://huggingface.co/x",
+    ],
+)
+def test_the_production_policy_refuses_everything_else(url):
+    with pytest.raises(dm.HostRefused):
+        dm.NetworkPolicy().check(url)
+
+
+def test_hf_endpoint_from_the_environment_is_ignored(monkeypatch, tmp_path):
+    monkeypatch.setenv("HF_ENDPOINT", "https://mirror.example.com")
+    assert dm.gguf_url(_gguf(tmp_path)).startswith("https://huggingface.co/")
+    assert dm.Downloader().policy.endpoint == "https://huggingface.co"
+
+
+def test_a_redirect_to_an_allowed_host_is_followed(tmp_path, fake_hub):
+    entry = _gguf(tmp_path)
+    fake_hub.redirect(GGUF_PATH, fake_hub.url("/cdn/blob"))
+    fake_hub.serve("/cdn/blob", PAYLOAD)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert fake_hub.paths() == [GGUF_PATH, "/cdn/blob"]
+
+
+def test_a_redirect_off_the_allow_list_is_refused_before_any_request(tmp_path, fake_hub, capsys):
+    entry = _gguf(tmp_path)
+    fake_hub.redirect(GGUF_PATH, fake_hub.url("/elsewhere", host="localhost"))
+    fake_hub.serve("/elsewhere", PAYLOAD)
+    dl, sleeps = _downloader(fake_hub)
+
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert fake_hub.paths() == [GGUF_PATH]
+    assert "refusing to contact 'localhost'" in capsys.readouterr().err
+    assert sleeps == [], "a refused host is not retried"
+    assert not entry.target_path.exists()
+
+
+def test_every_redirect_hop_is_checked(tmp_path, fake_hub, capsys):
+    entry = _gguf(tmp_path)
+    fake_hub.redirect(GGUF_PATH, fake_hub.url("/hop"))
+    fake_hub.redirect("/hop", fake_hub.url("/elsewhere", host="localhost"))
+    fake_hub.serve("/elsewhere", PAYLOAD)
+    dl, _ = _downloader(fake_hub)
+
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert fake_hub.paths() == [GGUF_PATH, "/hop"]
+    assert "localhost" in capsys.readouterr().err
+
+
+def test_the_token_goes_to_the_hub_host_and_never_to_a_download_host(
+    tmp_path, fake_hub, monkeypatch
+):
+    monkeypatch.setenv("HF_TOKEN", "hf_example_token")
+    entry = _gguf(tmp_path)
+    fake_hub.redirect(GGUF_PATH, fake_hub.url("/cdn/blob", host="localhost"))
+    fake_hub.serve("/cdn/blob", PAYLOAD)
+    dl, _ = _downloader(fake_hub, hosts=("127.0.0.1", "localhost"))
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    hub_request, cdn_request = fake_hub.requests
+    assert hub_request.headers["Authorization"] == "Bearer hf_example_token"
+    assert "Authorization" not in cdn_request.headers
+    assert cdn_request.host.startswith("localhost")
+
+
+# ---------------------------------------------------------------------------
+# Progress as JSON lines
+# ---------------------------------------------------------------------------
+
+PROGRESS_KEYS = {"model", "file", "phase", "bytes", "total", "rate", "eta"}
+
+
+def test_json_progress_reports_every_phase_of_a_download(tmp_path, fake_hub):
+    entry = _gguf(tmp_path, sha256=BIG_SHA)
+    fake_hub.serve(GGUF_PATH, BIG)
+    stream = io.StringIO()
+    dl, _ = _downloader(fake_hub, progress=dm.Progress("json", stream))
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+
+    events = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert all(set(event) >= PROGRESS_KEYS for event in events)
+    assert [e["phase"] for e in events] == ["start", "download", "verify", "done"]
+    download = events[1]
+    assert (download["bytes"], download["total"]) == (len(BIG), len(BIG))
+    assert download["eta"] == 0
+    assert events[-1]["sha256"] == BIG_SHA
+    assert events[-1]["pinned"] is True
+    assert {e["model"] for e in events} == {"tiny"}
+    assert {e["file"] for e in events} == {"tiny.gguf"}
+
+
+def test_json_progress_reports_retries_and_resumes(tmp_path, fake_hub):
+    entry = _gguf(tmp_path, sha256=BIG_SHA)
+    fake_hub.serve(GGUF_PATH, BIG, truncate=[5000])
+    stream = io.StringIO()
+    dl, _ = _downloader(fake_hub, progress=dm.Progress("json", stream))
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+
+    events = [json.loads(line) for line in stream.getvalue().splitlines()]
+    phases = [e["phase"] for e in events]
+    assert "retry" in phases
+    assert "message" in events[phases.index("retry")]
+    resume = events[phases.index("resume")]
+    assert (resume["bytes"], resume["total"]) == (5000, len(BIG))
+
+
+def test_main_with_json_progress_keeps_stdout_for_events(tmp_path, capsys):
+    target = tmp_path / "tiny.gguf"
+    target.write_bytes(PAYLOAD)
+    config = tmp_path / "models.yaml"
+    config.write_text(
+        textwrap.dedent(
+            f"""
+            models:
+              - name: tiny
+                kind: gguf
+                repo_id: example/tiny-gguf
+                filename: tiny.gguf
+                target_path: {target}
+                sha256: "{PAYLOAD_SHA}"
+                license: Apache-2.0
+            """
+        ),
+        encoding="utf-8",
+    )
+
+    assert dm.main(["download", "--config", str(config), "--progress", "json"]) == 0
+
+    out, err = capsys.readouterr()
+    events = [json.loads(line) for line in out.splitlines()]
+    assert [e["phase"] for e in events] == ["present"]
+    assert "[license]" in err
+    assert "already present and verified" in err
+
+
+# ---------------------------------------------------------------------------
+# Per-file hashes of Hugging Face snapshots
+# ---------------------------------------------------------------------------
+
+
+def _files(pins):
+    """``files:`` as models.yaml writes it: a list of {path, sha256} items."""
+    return [{"path": path, "sha256": digest} for path, digest in pins.items()]
+
+
+def _pins(tokenizer=TOKENIZER, config=CONFIG):
+    return {
+        "tokenizer.json": hashlib.sha256(tokenizer).hexdigest(),
+        "config.json": hashlib.sha256(config).hexdigest(),
+    }
+
+
+def test_a_pinned_snapshot_is_verified_file_by_file(tmp_path, monkeypatch, fake_hub, capsys):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_snapshot(fake_hub)
+    entry = _hf(files=_files(_pins()))
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.cmd_download([entry], accepted=[], allow_unpinned=False, downloader=dl) == 0
+    assert dl.observed == {}
+    assert "UNPINNED" not in capsys.readouterr().err
+    assert dm.cmd_verify([entry]) == 0
+
+
+def test_a_snapshot_file_that_misses_its_pin_is_deleted_and_not_installed(
+    tmp_path, monkeypatch, fake_hub, capsys
+):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_snapshot(fake_hub)
+    entry = _hf(files=_files(_pins(tokenizer=b"what the maintainer pinned")))
+    dl, _ = _downloader(fake_hub)
+
+    assert not dm.download_hf(entry, downloader=dl)
+
+    assert "MISMATCH" in capsys.readouterr().err
+    snapshot = _snapshot(tmp_path)
+    assert not (snapshot / "tokenizer.json").exists()
+    assert (snapshot / "config.json").read_bytes() == CONFIG
+    assert not (tmp_path / "models--example--model" / "refs" / "main").exists()
+    leftovers = list((tmp_path / "models--example--model" / "blobs").glob("*.part*"))
+    assert leftovers == []
+
+
+def test_an_unpinned_snapshot_downloads_with_a_warning_and_the_observed_hashes(
+    tmp_path, monkeypatch, fake_hub, capsys
+):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_snapshot(fake_hub)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.cmd_download([_hf()], accepted=[], allow_unpinned=True, downloader=dl) == 0
+
+    err = capsys.readouterr().err
+    assert "UNPINNED SNAPSHOT FILES" in err
+    assert hashlib.sha256(TOKENIZER).hexdigest() in err
+    assert "--write-hashes" in err
+
+
+def test_verify_checks_the_pinned_hashes_of_a_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    entry = _hf(files=_files(_pins()))
+    snapshot = _snapshot(tmp_path)
+    snapshot.mkdir(parents=True)
+    (snapshot / "tokenizer.json").write_bytes(TOKENIZER)
+    (snapshot / "config.json").write_bytes(b"swapped")
+    dm.record_cache_ref(entry)
+
+    assert dm.cmd_verify([entry]) == 1
+    (snapshot / "config.json").write_bytes(CONFIG)
+    assert dm.cmd_verify([entry]) == 0
+
+
+def test_glob_patterns_are_resolved_through_the_repository_listing(tmp_path, monkeypatch, fake_hub):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_snapshot(fake_hub)
+    listing = {
+        "sha": REVISION,
+        "siblings": [
+            {"rfilename": "config.json"},
+            {"rfilename": "tokenizer.json"},
+            {"rfilename": "pytorch_model.bin"},
+        ],
+    }
+    api = f"/api/models/example/model/revision/{REVISION}?blobs=true"
+    fake_hub.serve(api, json.dumps(listing).encode(), content_type="application/json")
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_hf(
+        _hf(allow_patterns=["*.json"], cache_ref=None), allow_unpinned=True, downloader=dl
+    )
+    assert fake_hub.paths()[0] == api
+    assert sorted(fake_hub.paths()[1:]) == sorted(_hf_paths())
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        {"sha": REVISION, "siblings": [{"rfilename": "../../outside.json"}]},
+        {"sha": REVISION, "siblings": [{"rfilename": "/etc/passwd.json"}]},
+        {"sha": REVISION, "siblings": [{"rfilename": "sub\\..\\..\\x.json"}]},
+        {"sha": "0" * 40, "siblings": [{"rfilename": "config.json"}]},
+    ],
+    ids=["dotdot", "absolute", "backslash", "other-revision"],
+)
+def test_a_suspicious_repository_listing_is_refused(tmp_path, monkeypatch, fake_hub, listing):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    api = f"/api/models/example/model/revision/{REVISION}?blobs=true"
+    fake_hub.serve(api, json.dumps(listing).encode(), content_type="application/json")
+    dl, _ = _downloader(fake_hub)
+
+    assert not dm.download_hf(
+        _hf(allow_patterns=["*.json"], cache_ref=None), allow_unpinned=True, downloader=dl
+    )
+    assert fake_hub.paths() == [api]
+    assert not (tmp_path.parent / "outside.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"files": _files({"../escape.json": "a" * 64})}, "plain repository path"),
+        ({"files": _files({"tokenizer.json": "abc"})}, "64 hex"),
+        ({"files": _files({"tokenizer.json": "a" * 64})}, "no hash for config.json"),
+        (
+            {
+                "files": _files(
+                    {"tokenizer.json": "a" * 64, "config.json": "a" * 64, "model.bin": "b" * 64}
+                )
+            },
+            "not selected",
+        ),
+        ({"files": ["tokenizer.json"]}, "exactly `path` and `sha256`"),
+        ({"files": {"tokenizer.json": "a" * 64, "config.json": "a" * 64}}, "must be a list"),
+        (
+            {"files": [{"path": "config.json", "sha256": "a" * 64, "size": 1}]},
+            "exactly `path` and `sha256`",
+        ),
+        (
+            {
+                "files": _files({"tokenizer.json": "a" * 64, "config.json": "a" * 64})
+                + _files({"config.json": "b" * 64})
+            },
+            "listed twice",
+        ),
+        ({"revision": "main", "cache_ref": None}, "40-character commit"),
+        ({"repo_id": "../example"}, "namespace/name"),
+        ({"allow_patterns": ["../x.json"]}, "plain repository path"),
+    ],
+)
+def test_snapshot_pins_are_validated(overrides, message):
+    with pytest.raises(dm.ModelConfigError, match=message):
+        _hf(**overrides)
+
+
+def test_files_apply_to_hf_entries_only():
+    with pytest.raises(dm.ModelConfigError, match="hf entries only"):
+        dm.parse_entry(_entry(files=_files({"tiny.gguf": PAYLOAD_SHA})), ROOT)
+    with pytest.raises(dm.ModelConfigError, match="filename"):
+        dm.parse_entry(_entry(filename="../tiny.gguf"), ROOT)
+
+
+# ---------------------------------------------------------------------------
+# --write-hashes: a reviewed copy of models.yaml with the observed hashes
+# ---------------------------------------------------------------------------
+
+INVENTORY = f"""\
+# Model inventory (a comment that must survive)
+models:
+  # The tokenizer
+  - name: tok
+    kind: hf
+    repo_id: example/model
+    revision: "{REVISION}"
+    allow_patterns:
+      - tokenizer.json
+      - config.json
+    sha256: null
+    license: MIT
+
+  # Another snapshot that stays as it is
+  - name: other
+    kind: hf
+    repo_id: example/other
+    revision: "{REVISION}"
+    sha256: null
+    license: MIT
+
+superseded:
+  hf: []
+"""
+
+
+def test_write_hashes_pins_the_observed_files_in_a_copy(tmp_path):
+    config = tmp_path / "models.yaml"
+    config.write_text(INVENTORY, encoding="utf-8")
+    copy = tmp_path / "models.pinned.yaml"
+
+    dm.write_hashes_copy(config, {"tok": _pins()}, copy)
+
+    assert config.read_text(encoding="utf-8") == INVENTORY, "the original is untouched"
+    text = copy.read_text(encoding="utf-8")
+    assert "# Model inventory (a comment that must survive)" in text
+    assert "  # Another snapshot that stays as it is" in text
+    entries = {e.name: e for e in dm.load_entries(copy, ROOT)}
+    assert entries["tok"].file_pins == _pins()
+    assert entries["other"].files == ()
+    assert text.index("files:") > text.index("sha256: null")
+    assert text.index("files:") < text.index("license: MIT")
+
+
+def test_write_hashes_replaces_an_earlier_files_block(tmp_path):
+    config = tmp_path / "models.yaml"
+    config.write_text(INVENTORY, encoding="utf-8")
+    first = tmp_path / "first.yaml"
+    dm.write_hashes_copy(config, {"tok": _pins(tokenizer=b"old")}, first)
+    second = tmp_path / "second.yaml"
+
+    dm.write_hashes_copy(first, {"tok": _pins()}, second)
+
+    assert second.read_text(encoding="utf-8").count("files:") == 1
+    assert {e.name: e for e in dm.load_entries(second, ROOT)}["tok"].file_pins == _pins()
+
+
+def test_write_hashes_never_overwrites_the_inventory_itself(tmp_path):
+    config = tmp_path / "models.yaml"
+    config.write_text(INVENTORY, encoding="utf-8")
+    with pytest.raises(dm.ModelConfigError, match="copy"):
+        dm.write_hashes_copy(config, {"tok": _pins()}, config)
+
+
+def test_compute_writes_hashes_from_the_local_cache_without_a_network(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    config = tmp_path / "models.yaml"
+    config.write_text(INVENTORY, encoding="utf-8")
+    snapshot = tmp_path / "hub" / "models--example--model" / "snapshots" / REVISION
+    snapshot.mkdir(parents=True)
+    (snapshot / "tokenizer.json").write_bytes(TOKENIZER)
+    (snapshot / "config.json").write_bytes(CONFIG)
+    copy = tmp_path / "copy.yaml"
+
+    args = ["compute", "--config", str(config), "--only", "tok", "--write-hashes", str(copy)]
+    assert dm.main(args) == 0
+
+    assert {e.name: e for e in dm.load_entries(copy, ROOT)}["tok"].file_pins == _pins()
+
+
+# ---------------------------------------------------------------------------
+# Security review follow-ups
+# ---------------------------------------------------------------------------
+
+
+def test_an_unpinned_snapshot_is_refused_without_the_flag(tmp_path, monkeypatch, fake_hub, capsys):
+    """M1: snapshots fail closed like GGUF files."""
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_snapshot(fake_hub)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.cmd_download([_hf()], accepted=[], allow_unpinned=False, downloader=dl) == 1
+    assert "REFUSED, no `files:` hashes" in capsys.readouterr().err
+    assert fake_hub.requests == []
+    assert not _snapshot(tmp_path).exists()
+
+
+def test_verify_fails_for_an_unpinned_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    entry = _hf()
+    snapshot = _snapshot(tmp_path)
+    snapshot.mkdir(parents=True)
+    (snapshot / "tokenizer.json").write_bytes(TOKENIZER)
+    (snapshot / "config.json").write_bytes(CONFIG)
+    dm.record_cache_ref(entry)
+
+    assert dm.cmd_verify([entry]) == 1
+
+
+def test_setup_passes_allow_unpinned_only_when_the_user_does():
+    lines = (TOOLS_DIR / "setup.py").read_text(encoding="utf-8").splitlines()
+    appends = [n for n, line in enumerate(lines) if 'extra.append("--allow-unpinned")' in line]
+    assert appends, "setup forwards the user's flag"
+    assert all(lines[n - 1].strip() == "if self.args.allow_unpinned:" for n in appends)
+    assert "--allow-unpinned" not in " ".join(
+        line for line in lines if "extra +=" in line or "extra = [" in line
+    )
+
+
+def test_every_committed_snapshot_pins_every_file():
+    for entry in _committed().values():
+        if entry.kind != "hf":
+            continue
+        assert entry.files, f"{entry.name}: pin `files:` (download-models.py pin)"
+        plain = {p for p in entry.allow_patterns if dm.is_plain_pattern(p)}
+        assert plain == set(entry.file_pins), entry.name
+
+
+def test_the_full_bge_m3_snapshot_skips_onnx_and_the_flag_embedding_heads():
+    entry = _committed()["bge-m3"]
+    assert entry.allow_patterns, "no longer the whole repository"
+    assert not any(p.startswith("onnx") or p.endswith(".pt") for p in entry.allow_patterns)
+    assert "modules.json" in entry.allow_patterns, "sentence-transformers needs its modules"
+    tokenizer = _committed()["bge-m3-tokenizer"]
+    for path, digest in tokenizer.files:
+        assert entry.file_pins[path] == digest, "the same revision has the same files"
+
+
+def _listing(*files):
+    return {
+        "sha": REVISION,
+        "siblings": [
+            {"rfilename": path, "size": size, **({"lfs": {"sha256": lfs}} if lfs else {})}
+            for path, size, lfs in files
+        ],
+    }
+
+
+WEIGHTS_SHA = "ab" * 32
+
+
+def test_pin_takes_lfs_hashes_from_the_listing_and_downloads_only_small_git_files(
+    tmp_path, monkeypatch, fake_hub
+):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    api = f"/api/models/example/model/revision/{REVISION}?blobs=true"
+    listing = _listing(
+        ("config.json", len(CONFIG), None),
+        ("model.safetensors", 10**9, WEIGHTS_SHA),
+        ("onnx/model.onnx", 10**9, "cd" * 32),
+    )
+    fake_hub.serve(api, json.dumps(listing).encode(), content_type="application/json")
+    fake_hub.serve(f"/example/model/resolve/{REVISION}/config.json", CONFIG)
+    entry = _hf(allow_patterns=["config.json", "model.safetensors"], cache_ref=None)
+    dl, _ = _downloader(fake_hub)
+
+    pins = dm.pin_from_listing(dl, entry, tmp_path / "scratch")
+
+    assert pins == {
+        "config.json": hashlib.sha256(CONFIG).hexdigest(),
+        "model.safetensors": WEIGHTS_SHA,
+    }
+    assert fake_hub.paths() == [api, f"/example/model/resolve/{REVISION}/config.json"]
+    assert not (tmp_path / "hub").exists(), "pinning never fills the cache"
+    assert list((tmp_path / "scratch").iterdir()) == []
+
+
+def test_pin_refuses_a_large_file_stored_in_git(tmp_path, fake_hub):
+    api = f"/api/models/example/model/revision/{REVISION}?blobs=true"
+    listing = _listing(("config.json", 50 * 1024**2, None))
+    fake_hub.serve(api, json.dumps(listing).encode(), content_type="application/json")
+    dl, _ = _downloader(fake_hub)
+
+    with pytest.raises(dm.DownloadError, match="stored in Git"):
+        dm.pin_from_listing(dl, _hf(allow_patterns=["config.json"]), tmp_path)
+    assert fake_hub.paths() == [api]
+
+
+def test_write_hashes_after_a_download_must_agree_with_the_listed_lfs_hash(tmp_path, fake_hub):
+    api = f"/api/models/example/model/revision/{REVISION}?blobs=true"
+    listing = _listing(("tokenizer.json", len(TOKENIZER), "ef" * 32), ("config.json", 1, None))
+    fake_hub.serve(api, json.dumps(listing).encode(), content_type="application/json")
+    dl, _ = _downloader(fake_hub)
+    observed = {"tok": _pins()}
+
+    problems = dm.confirm_with_listing(dl, [_hf()], observed)
+
+    assert len(problems) == 1
+    assert "tokenizer.json" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://[::1/x", "https://huggingface.co:99999/x", "https://huggingface.co:port/x"],
+)
+def test_a_malformed_url_is_refused_not_raised(url):
+    """S2: urlsplit and port errors become HostRefused."""
+    with pytest.raises(dm.HostRefused):
+        dm.NetworkPolicy().check(url)
+    assert not dm.NetworkPolicy().sends_token(url)
+
+
+def test_a_url_http_client_rejects_is_a_permanent_error(tmp_path, fake_hub):
+    dl, sleeps = _downloader(fake_hub)
+    with pytest.raises(dm.DownloadError) as caught:
+        dl.open(fake_hub.url("/bad\x01path"), {})
+    assert not isinstance(caught.value, dm.TransientError)
+    assert sleeps == []
+
+
+@pytest.mark.parametrize("ref", ["../main", "main/../x", "refs/main", "main branch", "ma\nin"])
+def test_cache_ref_must_be_a_plain_branch_name(ref):
+    """S3."""
+    with pytest.raises(dm.ModelConfigError, match="cache_ref"):
+        _hf(cache_ref=ref)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "con",
+        "NUL.txt",
+        "sub/com1.json",
+        "lpt9",
+        "aux.tar.gz",
+        "Prn",
+        "name.",
+        "folder /x.json",
+        "a\x7fb.json",
+        "a\x85b.json",
+        "file‮gnp.json",
+        "a‎b.json",
+        "é.json",
+    ],
+)
+def test_repository_paths_that_misbehave_on_some_os_are_refused(path):
+    """S4: Windows device names, trailing dots and spaces, C1 and bidi controls, non-NFC."""
+    with pytest.raises(ValueError):  # noqa: PT011 - one message per rule
+        dm.safe_repo_path(path)
+
+
+@pytest.mark.parametrize(
+    "path", ["conf.json", "console.json", "com10.json", "1_Pooling/config.json", "é.json"]
+)
+def test_ordinary_repository_paths_are_accepted(path):
+    assert dm.safe_repo_path(path) == path
+
+
+def test_no_proxy_bypasses_the_proxy_settings(tmp_path, fake_hub, monkeypatch):
+    """S5: proxies=None reads the environment; {} (--no-proxy) connects directly."""
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://192.0.2.10:3128")
+    monkeypatch.setenv("http_proxy", "http://192.0.2.10:3128")
+    entry = _gguf(tmp_path)
+    fake_hub.serve(GGUF_PATH, PAYLOAD)
+    proxied, _ = _downloader(fake_hub, retries=1)
+    proxied.proxies = None
+
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=proxied)
+    assert fake_hub.requests == [], "the request went to the (blocked) proxy"
+
+    direct, _ = _downloader(fake_hub)
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=direct)
+
+
+def test_the_no_proxy_flag_reaches_the_downloader(tmp_path, monkeypatch):
+    built = []
+    real = dm.Downloader
+
+    def recording(**kwargs):
+        built.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(dm, "Downloader", recording)
+    config = _inventory(tmp_path)
+    dm.main(["compute", "--config", str(config), "--no-proxy"])
+    dm.main(["compute", "--config", str(config)])
+    assert [kwargs["proxies"] for kwargs in built] == [{}, None]
+
+
+@posix_only
+def test_a_fifo_planted_as_the_part_is_not_opened(tmp_path, fake_hub):
+    """N1: opening a FIFO for writing would block; lstat refuses it first."""
+    entry = _interrupted(tmp_path, fake_hub)
+    _part(entry).unlink()
+    os.mkfifo(_part(entry))
+    fake_hub.serve(GGUF_PATH, BIG)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert "Range" not in fake_hub.requests[0].headers
+    assert entry.target_path.read_bytes() == BIG
+
+
+def test_a_windows_reparse_point_is_not_a_plain_file():
+    """V1: on Windows lstat reports links and junctions with FILE_ATTRIBUTE_REPARSE_POINT."""
+    import stat as stat_module
+    import types
+
+    regular = types.SimpleNamespace(st_mode=stat_module.S_IFREG | 0o600, st_file_attributes=0)
+    reparse = types.SimpleNamespace(
+        st_mode=stat_module.S_IFREG | 0o600,
+        st_file_attributes=stat_module.FILE_ATTRIBUTE_REPARSE_POINT,
+    )
+    assert dm._plain_file(regular)
+    assert not dm._plain_file(reparse)
+
+
+def test_a_part_whose_file_id_is_unknown_is_not_resumed(tmp_path, fake_hub, monkeypatch):
+    """V1: without a file id (st_ino 0) the identity cannot be checked, so no resume."""
+    entry = _interrupted(tmp_path, fake_hub)
+    real_lstat = dm.os.lstat
+
+    def no_file_id(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if str(path) == str(_part(entry)):
+            values = list(info)
+            values[1] = 0  # st_ino
+            return os.stat_result(values)
+        return info
+
+    monkeypatch.setattr(dm.os, "lstat", no_file_id)
+    fake_hub.serve(GGUF_PATH, BIG)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert "Range" not in fake_hub.requests[0].headers
+
+
+def test_a_file_larger_than_its_size_is_stopped_and_deleted(tmp_path, fake_hub, capsys):
+    """N3: models.yaml `size` caps the download, with a Content-Length."""
+    entry = _gguf(tmp_path, sha256=BIG_SHA, size=1000)
+    fake_hub.serve(GGUF_PATH, BIG)
+    dl, sleeps = _downloader(fake_hub)
+
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert "more than the 1000 expected" in capsys.readouterr().err
+    assert not _part(entry).exists()
+    assert sleeps == []
+
+
+def test_a_body_without_length_is_capped_too(tmp_path, fake_hub, capsys):
+    """N3: and without a Content-Length, while it streams."""
+    entry = _gguf(tmp_path, sha256=BIG_SHA, size=1000)
+    fake_hub.serve(GGUF_PATH, BIG, no_length=True)
+    dl, _ = _downloader(fake_hub)
+
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert "larger than the 1000 bytes expected" in capsys.readouterr().err
+    assert not _part(entry).exists()
+
+
+@posix_only
+def test_compute_does_not_follow_a_link_out_of_the_cache(tmp_path, monkeypatch, capsys):
+    """N5: a snapshot link to another file on the machine is never hashed or pinned."""
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    secret = tmp_path / "secret.txt"
+    secret.write_text("not a model", encoding="utf-8")
+    snapshot = tmp_path / "hub" / "models--example--model" / "snapshots" / REVISION
+    snapshot.mkdir(parents=True)
+    (snapshot / "tokenizer.json").write_bytes(TOKENIZER)
+    (snapshot / "config.json").symlink_to(secret)
+    observed: dict[str, dict[str, str]] = {}
+
+    dm.cmd_compute([_hf()], observed)
+
+    assert observed == {"tok": {"tokenizer.json": hashlib.sha256(TOKENIZER).hexdigest()}}
+    assert "config.json: MISSING" in capsys.readouterr().err
+
+
+def test_tools_tests_cannot_reach_the_internet():
+    """N7: the autouse fixture in conftest.py blocks every non-loopback connection."""
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock,
+        pytest.raises(OSError, match="must not connect"),
+    ):
+        sock.connect(("192.0.2.1", 443))
+
+
+def _windows_like(monkeypatch):
+    """What Windows does differently: identity from lstat, no O_NONBLOCK, files not pipes.
+
+    fstat reports no file id and no attributes (as a Windows handle may), and set_blocking
+    fails with WinError 87 on a file, as it does on Windows since Python 3.12.
+    """
+    real_fstat = os.fstat
+
+    def handle_fstat(fd):
+        info = real_fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return info
+        values = list(info)
+        values[1] = 0  # st_ino
+        return os.stat_result(values)
+
+    def file_set_blocking(_fd, _blocking):
+        raise OSError(22, "[WinError 87] The parameter is incorrect")
+
+    monkeypatch.setattr(dm, "IS_WINDOWS", True)
+    monkeypatch.setattr(dm.os, "fstat", handle_fstat)
+    monkeypatch.delattr(dm.os, "O_NONBLOCK", raising=False)
+    monkeypatch.setattr(dm.os, "set_blocking", file_set_blocking)
+
+
+def test_a_download_resumes_with_windows_file_semantics(tmp_path, fake_hub, monkeypatch):
+    """V1 on Windows: the identity comes from lstat while the file is open, not from fstat."""
+    _windows_like(monkeypatch)
+    entry = _interrupted(tmp_path, fake_hub)
+    record = json.loads(dm.state_path(_part(entry)).read_text(encoding="utf-8"))
+    assert record["ino"] == os.lstat(_part(entry)).st_ino != 0
+    fake_hub.serve(GGUF_PATH, BIG)
+    dl, _ = _downloader(fake_hub)
+
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert [seen.headers.get("Range") for seen in fake_hub.requests] == ["bytes=5000-"]
+    assert entry.target_path.read_bytes() == BIG
+
+
+def test_a_stat_without_windows_attributes_counts_as_plain():
+    """A stat_result built from ten fields has st_file_attributes None on Windows."""
+    info = os.stat_result((stat.S_IFREG | 0o600, 1, 1, 1, 0, 0, 5, 0, 0, 0))
+    assert dm._plain_file(info)
+
+
+def test_written_pins_never_put_a_file_name_and_its_hash_on_one_line(tmp_path):
+    """Secret scanners (gitleaks generic-api-key) flag `tokenizer.json: <hex>` as a token."""
+    config = tmp_path / "models.yaml"
+    config.write_text(INVENTORY, encoding="utf-8")
+    copy = tmp_path / "copy.yaml"
+    dm.write_hashes_copy(config, {"tok": _pins()}, copy)
+
+    for text in (copy.read_text(encoding="utf-8"), (TOOLS_DIR / "models.yaml").read_text("utf-8")):
+        for line in text.splitlines():
+            if re.search(r"[0-9a-f]{64}", line):
+                assert re.match(r"^\s*(-\s+)?sha256: \"[0-9a-f]{64}\"$", line), line
