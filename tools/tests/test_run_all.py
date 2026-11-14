@@ -2482,3 +2482,133 @@ def test_list_shows_the_gpu_layers_a_llama_server_gets(monkeypatch, capsys):
         out,
     )
     assert "bge-m3-f16.gguf  --n-gpu-layers 99" in out
+
+
+# ---------------------------------------------------------------------------
+# The per-user data directory (POLDER_DATA_DIR) and paths.modelsDir
+# ---------------------------------------------------------------------------
+
+_AWKWARD = Path("Zoë Müller") / "App Data" / "Polder"
+
+
+@pytest.fixture(autouse=True)
+def _no_data_dir(monkeypatch):
+    """Checkout mode unless a test says otherwise; main() may set MODELS_DIR and HF_HOME."""
+    monkeypatch.setattr(run_all, "MODELS_DIR", None)
+    for name in ("POLDER_DATA_DIR", "HF_HOME"):
+        # setenv first: delenv of an absent variable records no undo.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch) -> Path:
+    data = tmp_path / _AWKWARD
+    monkeypatch.setenv("POLDER_DATA_DIR", str(data))
+    # A root without polder.yaml: no paths.modelsDir from the developer's own file.
+    (tmp_path / "repo").mkdir()
+    monkeypatch.setenv("POLDER_ROOT", str(tmp_path / "repo"))
+    monkeypatch.delenv("POLDER_CONFIG", raising=False)
+    return data
+
+
+def test_checkout_mode_changes_nothing(tmp_path, monkeypatch):
+    (tmp_path / "repo").mkdir()
+    monkeypatch.setenv("POLDER_ROOT", str(tmp_path / "repo"))
+    monkeypatch.delenv("POLDER_CONFIG", raising=False)
+
+    assert run_all.apply_data_layout() == []
+    assert run_all.MODELS_DIR is None
+    assert "HF_HOME" not in run_all.os.environ
+    assert run_all.model_file("models/m.gguf") == run_all.REPO_ROOT / "models" / "m.gguf"
+
+
+def test_a_data_dir_moves_the_llama_models_and_the_hugging_face_home(
+    data_dir, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(run_all, "find_llama_server", lambda: Path("/llama/llama-server"))
+    (data_dir / "models").mkdir(parents=True)
+    (data_dir / "models" / "m.gguf").write_bytes(b"")
+    spec = {"type": "llama-server", "port": 8005, "model": "models/m.gguf"}
+
+    lines = run_all.apply_data_layout()
+
+    models = run_all.MODELS_DIR
+    assert models == data_dir / "models"
+    assert run_all.os.environ["HF_HOME"] == str(data_dir / "models" / "huggingface")
+    assert any(str(data_dir) in line for line in lines)
+    resolved = run_all.resolve_command("inference", spec)
+    assert resolved.cmd[resolved.cmd.index("--model") + 1] == str(data_dir / "models" / "m.gguf")
+    assert run_all._llama_server_prereqs("inference", spec) == []
+
+
+def test_an_hf_home_from_the_shell_wins_over_the_data_dir(data_dir, monkeypatch, tmp_path):
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "own-hf"))
+    run_all.apply_data_layout()
+    assert run_all.os.environ["HF_HOME"] == str(tmp_path / "own-hf")
+
+
+def test_paths_models_dir_relocates_the_models_of_a_checkout(tmp_path, monkeypatch):
+    big_disk = tmp_path / "Große Platte" / "models"
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "polder.yaml").write_text(
+        f"paths:\n  modelsDir: '{big_disk}'\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("POLDER_ROOT", str(tmp_path / "repo"))
+    monkeypatch.delenv("POLDER_CONFIG", raising=False)
+
+    run_all.apply_data_layout()
+
+    assert run_all.model_file("models/m.gguf") == big_disk / "m.gguf"
+    assert run_all.os.environ["HF_HOME"] == str(big_disk / "huggingface")
+
+
+def test_a_relative_data_dir_stops_run_all_before_anything_starts(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("POLDER_DATA_DIR", "relative/polder")
+    monkeypatch.setattr(run_all, "run", lambda *a, **k: pytest.fail("started"))
+    monkeypatch.delenv("POLDER_PROFILE", raising=False)
+    monkeypatch.setattr(
+        sys, "argv", ["run-all.py", "--config", str(_inventory_file(tmp_path)), "--no-env-file"]
+    )
+
+    assert run_all.main() == 1
+    assert "absolute" in capsys.readouterr().err
+
+
+def test_an_agent_configured_in_the_data_dir_counts_as_configured(tmp_path):
+    spec = _agent_spec()
+    data = tmp_path / _AWKWARD
+    env = {"POLDER_DATA_DIR": str(data)}
+
+    assert run_all.missing_config_file(spec, root=tmp_path, environ=env) == (
+        "agents/jira/config.yaml"
+    )
+    target = data / "config" / "agents" / "jira" / "config.yaml"
+    target.parent.mkdir(parents=True)
+    target.write_text("x: 1\n", encoding="utf-8")
+    assert run_all.missing_config_file(spec, root=tmp_path, environ=env) is None
+    # Without the variable the data directory is never consulted.
+    assert run_all.missing_config_file(spec, root=tmp_path, environ={}) is not None
+
+
+def test_the_log_dir_falls_back_to_the_data_dir_last(tmp_path):
+    fallback = tmp_path / _AWKWARD / "logs" / "run-all"
+    assert run_all.resolve_log_dir("", "", fallback) == (fallback, None)
+    assert run_all.resolve_log_dir("", str(tmp_path / "cfg"), fallback) == (tmp_path / "cfg", None)
+    assert run_all.resolve_log_dir(str(tmp_path / "cli"), "", fallback) == (tmp_path / "cli", None)
+
+
+def test_with_a_data_dir_run_all_logs_into_it(data_dir, tmp_path, monkeypatch):
+    monkeypatch.setattr(run_all, "run", lambda *a, **k: 0)
+    monkeypatch.delenv("POLDER_PROFILE", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run-all.py", "--config", str(_inventory_file(tmp_path)), "--no-env-file", "--prod"],
+    )
+
+    assert run_all.entrypoint() == 0
+
+    lines = [ln.split(" ", 1)[1] for ln in _read_log(data_dir / "logs" / "run-all")]
+    assert lines[0].startswith("[run-all] run-all started (pid=")
+    assert any(f"data directory: {data_dir}" in line for line in lines)

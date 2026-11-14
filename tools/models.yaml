@@ -26,7 +26,8 @@
 #                   that loads the model by name without a revision resolves
 #                   `main` offline through that record; a download by commit
 #                   hash does not create it. Needs `revision`.
-#   target_path     where the file lands, relative to the repository root (gguf)
+#   target_path     where the file lands, relative to the repository root (gguf);
+#                   a leading models/ follows the models directory (see Storage)
 #   sha256          pinned SHA256 of the file (gguf), or null when the kind has
 #                   no single file to pin. A gguf entry with sha256: null is
 #                   refused unless --allow-unpinned is passed. Never guess one.
@@ -49,7 +50,10 @@
 #   4. Check the model card license and set `license` (and `license_warning`
 #      when it is not free for commercial use).
 #
-# Storage: GGUF files live in models/ at the repository root (gitignored). Keep
+# Storage: GGUF files live in models/ at the repository root (gitignored). With
+# POLDER_DATA_DIR set they live in <data>/models, and paths.modelsDir in
+# polder.yaml moves them anywhere; `models/` in target_path stands for that
+# directory, and the Hugging Face cache goes to its huggingface/ subfolder. Keep
 # that directory read-only for the service account that runs the servers.
 
 models:

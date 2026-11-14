@@ -11,8 +11,10 @@ and the API gateway) read their settings from one file, each from its own top-le
 A few settings are shared by every component and sit at the top level instead, such as
 ``language``; :func:`load_value` reads them.
 
-Lookup order: ``POLDER_CONFIG``; otherwise ``polder.yaml`` in the project root; otherwise
-``polder.example.yaml`` there (logged as a warning, so a fresh checkout still starts).
+Lookup order: ``POLDER_CONFIG``; otherwise, with ``POLDER_DATA_DIR`` set,
+``<data>/config/polder.yaml`` (see :mod:`polder_sdk.paths`); otherwise ``polder.yaml`` in the
+project root; otherwise ``polder.example.yaml`` there (logged as a warning, so a fresh checkout
+still starts).
 ``${VAR}`` references are resolved per section, so a missing secret only stops the service
 that actually needs it.
 """
@@ -26,6 +28,7 @@ from typing import Any
 
 import yaml
 
+from polder_sdk import paths
 from polder_sdk.env import resolve_env_refs
 from polder_sdk.profile import project_root
 
@@ -34,6 +37,8 @@ logger = logging.getLogger(__name__)
 ENV_CONFIG = "POLDER_CONFIG"
 CONFIG_NAME = "polder.yaml"
 EXAMPLE_NAME = "polder.example.yaml"
+#: Top-level section with installation paths (``paths.modelsDir``).
+PATHS_SECTION = "paths"
 
 
 class PlatformConfigError(ValueError):
@@ -48,6 +53,9 @@ def platform_config_path() -> Path | None:
         if not path.is_file():
             raise PlatformConfigError(f"{ENV_CONFIG} points to a missing file: {path}")
         return path
+    in_data_dir = paths.platform_config_file()
+    if in_data_dir is not None and in_data_dir.is_file():
+        return in_data_dir
     root = project_root()
     if (root / CONFIG_NAME).is_file():
         return root / CONFIG_NAME
@@ -94,6 +102,26 @@ def load_value(name: str, path: Path | None = None) -> Any:
     if isinstance(value, dict | list):
         raise PlatformConfigError(f"top-level key {name!r} in {config_path} must be a single value")
     return resolve_env_refs(value)
+
+
+def configured_models_dir(path: Path | None = None) -> Path | None:
+    """Where models live when not in ``<root>/models``: ``paths.modelsDir``, else ``<data>/models``.
+
+    None means checkout mode without ``paths.modelsDir``: the models stay in the checkout.
+    Pair it with :func:`polder_sdk.paths.models_dir` for the effective directory and
+    :func:`polder_sdk.paths.hf_home` for the Hugging Face cache that goes with it.
+
+    Raises:
+        PlatformConfigError: ``paths`` is not a mapping, ``paths.modelsDir`` is not an absolute
+            path, or ``POLDER_DATA_DIR`` is relative.
+    """
+    override = load_section(PATHS_SECTION, path).get("modelsDir")
+    if override is not None and not isinstance(override, str):
+        raise PlatformConfigError(f"paths.modelsDir must be a path, not {override!r}")
+    try:
+        return paths.relocated_models_dir(override)
+    except paths.DataDirError as exc:
+        raise PlatformConfigError(str(exc)) from exc
 
 
 def _read_file(config_path: Path) -> dict[str, Any]:

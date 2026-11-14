@@ -1,6 +1,9 @@
 # Polder platform configuration: example.
 #
 # Copy to polder.yaml (gitignored) in the project root, or point POLDER_CONFIG at your own file.
+# With POLDER_DATA_DIR set (the launcher sets it), <data>/config/polder.yaml is read first, and
+# the relative paths of writable files below move into that directory: see
+# docs/what-lives-where.md.
 # Each platform service reads only its own top-level sections, plus the platform-wide keys whose
 # comment names it; the API gateway also reads the address keys of web, fusion, rerank, and
 # documentTools. Every key is optional and, unless its comment says otherwise, the values below
@@ -15,6 +18,14 @@
 # answers, such as "nothing found") and by fusion (its prompt and fixed answers) unless
 # fusion.language is set. Document tools and the agents keep their own language settings.
 language: en
+
+# Installation paths, read by tools/download-models.py (which setup runs), tools/run-all.py, and
+# tools/cleanup-models.py. No environment variable overrides them.
+paths:
+  # Absolute folder for the GGUF models, with the Hugging Face cache in its huggingface/
+  # subfolder (HF_HOME), for example on a larger disk. Empty: models/ in the repository, or
+  # <data>/models with POLDER_DATA_DIR set.
+  modelsDir: ""
 
 # --- Fusion: grounded answers with validated citations ------------------------------------
 fusion:
@@ -165,7 +176,8 @@ agents:
 
 # --- API gateway: chat threads ------------------------------------------------------------
 threads:
-  # SQLite database for threads, roles, and the audit log; relative to the project root.
+  # SQLite database for threads, roles, and the audit log; relative to the project root
+  # (with POLDER_DATA_DIR set: data/threads.db becomes <data>/db/threads.db).
   databasePath: data/threads.db
   # Threads kept per user; the oldest beyond this are deleted.
   lastN: 20
@@ -236,7 +248,8 @@ observability:
   logRotation:
     # Write rotated log files instead of only logging to stdout.
     enabled: false
-    # Log file; relative to the project root.
+    # Log file; relative to the project root (with POLDER_DATA_DIR set: data/api.log becomes
+    # <data>/logs/api/api.log).
     file: data/api.log
     # Rotate when a file reaches this size.
     maxSize: 20M

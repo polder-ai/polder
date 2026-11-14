@@ -223,3 +223,50 @@ def test_a_non_loopback_host_is_refused(tmp_path, host):
     )
     with pytest.raises(ValueError, match="loopback"):
         load_config(config)
+
+
+# --- per-user data directory (POLDER_DATA_DIR) -------------------------------------------------
+
+_STATE_BODY = """
+    pipeline: {exports_dir: "exports"}
+    storage: {database_path: "data/confluence.db"}
+    embeddings: {index_dir: "data"}
+    media: {dir: "data/media"}
+    logging: {file: "logs/confluence.log"}
+    research: {qa_model_gguf_path: "../../models/qa.gguf"}
+"""
+
+
+def test_checkout_mode_keeps_the_example_state_inside_the_agent(monkeypatch, tmp_path):
+    """Pins today's layout: without POLDER_DATA_DIR nothing moves."""
+    monkeypatch.chdir(tmp_path)
+    s = load_config(_AGENT_ROOT / EXAMPLE_CONFIG_NAME)
+    agent = _AGENT_ROOT.resolve()
+    assert Path(s.pipeline.exports_dir) == agent / "exports"
+    assert Path(s.storage.database_path) == agent / "data" / "confluence.db"
+    assert Path(s.embeddings.index_dir) == agent / "data"
+    assert Path(s.media.dir) == agent / "data" / "media"
+    assert Path(s.logging.file) == agent / "logs" / "confluence.log"
+
+
+def test_a_data_dir_moves_the_state_and_finds_its_config(tmp_path, monkeypatch):
+    data = tmp_path / "Zoë Müller" / "App Data" / "Polder"
+    monkeypatch.setenv("POLDER_DATA_DIR", str(data))
+    monkeypatch.chdir(tmp_path)
+    target = data / "config" / "agents" / "confluence" / LOCAL_CONFIG_NAME
+    target.parent.mkdir(parents=True)
+    _write_config(target.parent, _STATE_BODY, LOCAL_CONFIG_NAME)
+    checkout = tmp_path / "agent"
+    checkout.mkdir()
+    _write_config(checkout, "{}", LOCAL_CONFIG_NAME)
+
+    assert resolve_config_path(directory=checkout) == target
+    s = load_config()
+    index = data / "index" / "confluence"
+    assert Path(s.pipeline.exports_dir) == index / "exports"
+    assert Path(s.storage.database_path) == index / "confluence.db"
+    assert Path(s.embeddings.index_dir) == index
+    assert Path(s.media.dir) == index / "media"
+    assert Path(s.logging.file) == data / "logs" / "confluence" / "confluence.log"
+    # An input resolves against the installed agent directory, not the data directory.
+    assert Path(s.research.qa_model_gguf_path) == agent_dir() / "../../models/qa.gguf"

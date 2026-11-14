@@ -27,6 +27,8 @@ def _no_machine_profile(monkeypatch):
     monkeypatch.delenv("POLDER_PROFILE", raising=False)
     # The configuration file named in the environment must not leak into tests either.
     monkeypatch.delenv("POLDER_CONFLUENCE_CONFIG", raising=False)
+    # And neither may a data directory, which moves every state path.
+    monkeypatch.delenv("POLDER_DATA_DIR", raising=False)
 
 
 def pytest_report_header(config):

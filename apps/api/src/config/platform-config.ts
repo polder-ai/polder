@@ -4,11 +4,12 @@
  * gateway and the platform services always read the same file:
  *
  *   1. `POLDER_CONFIG`: an explicit file; a missing file is an error.
- *   2. Otherwise the project root: `POLDER_ROOT`, else the nearest ancestor of the working
+ *   2. With `POLDER_DATA_DIR` set, `<data>/config/polder.yaml` when it exists (data-dir.ts).
+ *   3. Otherwise the project root: `POLDER_ROOT`, else the nearest ancestor of the working
  *      directory that contains `profiles/`, `polder.yaml` or `polder.example.yaml`, else the
  *      working directory itself.
- *   3. `polder.yaml` in that root.
- *   4. `polder.example.yaml` in that root, with a warning, so a fresh checkout still starts.
+ *   4. `polder.yaml` in that root.
+ *   5. `polder.example.yaml` in that root, with a warning, so a fresh checkout still starts.
  *
  * `${VAR}` references are resolved like `polder_sdk.env.resolve_env_refs`: `${NAME}` is required,
  * `${NAME:-default}` falls back when NAME is unset or empty, and `$${` is a literal `${`. Every
@@ -23,6 +24,8 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import * as yaml from 'js-yaml';
+
+import { dataPlatformConfigFile } from './data-dir';
 
 export const ENV_CONFIG = 'POLDER_CONFIG';
 export const ENV_ROOT = 'POLDER_ROOT';
@@ -131,6 +134,10 @@ export function platformConfigPath(options: LookupOptions = {}): string | null {
       throw new PlatformConfigError(`${ENV_CONFIG} points to a missing file: ${path}`);
     }
     return path;
+  }
+  const inDataDir = dataPlatformConfigFile(env);
+  if (inDataDir !== null && isFile(inDataDir)) {
+    return inDataDir;
   }
   const root = projectRoot({ env, cwd });
   const config = join(root, CONFIG_NAME);

@@ -133,15 +133,36 @@ shell win, and values are never logged. Keep secrets there or in the shell, neve
 |---|---|
 | `POLDER_PROFILE`, `POLDER_PROFILES_DIR` | machine profile and where profiles live |
 | `POLDER_CONFIG`, `POLDER_ROOT` | platform config file and project root |
+| `POLDER_DATA_DIR` | the per-user data directory; see [Data directory](#data-directory) |
+| `HF_HOME` | the Hugging Face cache; run-all sets it in data-directory mode unless it is already set |
 | `POLDER_MODE` | `prod` for the API gateway; set by the `api` entry under `--prod` |
 | `POLDER_UV_BIN`, `POLDER_OLLAMA_BIN`, `POLDER_CADDY_BIN` | binaries outside `PATH` |
 | `POLDER_FILESYSTEM_API_KEY`, `POLDER_KEYCLOAK_CLIENT_SECRET` | examples of secrets for `.env` |
 
+### Data directory
+
+Without `POLDER_DATA_DIR` run-all works on the checkout, as it always has. With the variable set
+(the launcher sets it; the value must be an absolute path), run-all:
+
+- passes it on to every service, so each one keeps its state in that folder;
+- starts the `llama-server` services on the models in `<data>/models` instead of `models/`;
+- sets `HF_HOME` to `<data>/models/huggingface` for every service, unless `HF_HOME` is already
+  set;
+- also counts an agent as configured when its `config.yaml` is in
+  `<data>/config/agents/<id>/`, where `tools/setup.py` writes it;
+- writes its daily log to `<data>/logs/run-all/` when neither `--log-dir` nor `logging.dir`
+  names a folder.
+
+`paths.modelsDir` in `polder.yaml` moves the models (and the `HF_HOME` default) in either mode.
+run-all prints the data directory and the models folder when it starts. For the full layout, see
+[What lives where](../what-lives-where.md).
+
 ## Logs
 
 Without a log directory run-all writes to the console only. With `--log-dir <dir>` (or
-`logging.dir` in `run-all.yaml`, `${VAR}` expanded) everything, including service output, also
-goes to `<dir>/run-all-YYYY-MM-DD.log`:
+`logging.dir` in `run-all.yaml`, `${VAR}` expanded, or `<data>/logs/run-all` with
+`POLDER_DATA_DIR` set) everything, including service output, also goes to
+`<dir>/run-all-YYYY-MM-DD.log`:
 
 - every line starts with an ISO 8601 timestamp with offset;
 - a new file starts at local midnight; above `max_file_mb` (200) the day continues in `.1.log`;

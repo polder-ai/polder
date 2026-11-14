@@ -20,6 +20,8 @@ _MACHINE_ENV = (
     "POLDER_JIRA_CONFIG",
     "POLDER_JIRA_EMBED_DEVICE",
     "POLDER_JIRA_EMBED_BATCH_SIZE",
+    # Would move every state path into a per-user data directory.
+    "POLDER_DATA_DIR",
 )
 
 

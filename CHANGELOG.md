@@ -7,6 +7,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A per-user data directory. With `POLDER_DATA_DIR` set (the launcher will set it), setup,
+  run-all, the agents, and the API gateway keep everything they write in that one folder:
+  `config/` (`polder.yaml` is read from there first, and setup writes the filesystem agent's
+  `config.yaml` there), `models/` (GGUF files, with `HF_HOME` in `models/huggingface`),
+  `index/<agent>/` (each agent's database, index files, and media), `db/` (the gateway's
+  `threads.db`), and `logs/`. `polder_sdk.paths` resolves the layout and gives the OS default:
+  `~/Library/Application Support/Polder` on macOS, `%LOCALAPPDATA%\Polder` on Windows, and
+  `${XDG_DATA_HOME:-~/.local/share}/polder` on Linux. A Git checkout without the variable keeps
+  every path exactly as before. See [What lives where](docs/what-lives-where.md).
+- `paths.modelsDir` in `polder.yaml`: an absolute folder for the models (and their Hugging Face
+  cache), for example on a larger disk. `tools/download-models.py`, `tools/run-all.py`, and
+  `tools/cleanup-models.py` follow it.
+
 ### Changed
 
 - The API gateway serves the web app: open <http://127.0.0.1:3000>, one address for the app and

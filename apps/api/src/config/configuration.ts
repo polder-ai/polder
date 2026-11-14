@@ -34,6 +34,7 @@ import type { AccessAdmission, AgentSource } from '@polder-ai/shared-types';
 
 import { DEFAULT_LANGUAGE, isLanguage, type Language, LANGUAGES } from '../common/answer-texts';
 
+import { dataDir, dbDir, logsDir, relocate } from './data-dir';
 import {
   type LookupOptions,
   platformConfigPath,
@@ -956,13 +957,15 @@ function validateKeycloak(identity: Section, mode: RuntimeMode): KeycloakConfig 
 /**
  * Validates the raw sections (as js-yaml parses the file, env overrides applied) and fills in
  * the defaults. Exported for tests: `loadConfig()` reads the real file off disk, so pinning
- * boot-time guards means driving the validator directly.
+ * boot-time guards means driving the validator directly. `data` is `POLDER_DATA_DIR` (null in
+ * checkout mode): the writable paths move under it (data-dir.ts).
  */
 export function validate(
   cfg: unknown,
   mode: RuntimeMode = runtimeMode(),
   root: string = projectRoot(),
   configPath: string | null = null,
+  data: string | null = null,
 ): PolderConfig {
   if (!isMapping(cfg)) {
     throw new Error('the platform config must be a mapping at the top level');
@@ -1075,7 +1078,8 @@ export function validate(
   // ---- threads ----
   const t = new Section('threads', cfg['threads']);
   const threads: ThreadsConfig = {
-    databasePath: fromRoot(root, t.str('databasePath', 'data/threads.db')),
+    // Writable: under <data>/db with POLDER_DATA_DIR set, else the project root (data-dir.ts).
+    databasePath: relocate(t.str('databasePath', 'data/threads.db'), root, dbDir(data), 'data'),
     lastN: t.num('lastN', 20, POSITIVE_INT),
     followupContextTurns: t.num('followupContextTurns', 1, NON_NEGATIVE_INT),
     autoTitleMaxChars: t.num('autoTitleMaxChars', 60, POSITIVE_INT),
@@ -1129,7 +1133,7 @@ export function validate(
     slowRequestThresholdMs: obs.num('slowRequestThresholdMs', 5000, NON_NEGATIVE),
     logRotation: {
       enabled: rot.bool('enabled', false),
-      file: fromRoot(root, rot.str('file', 'data/api.log')),
+      file: relocate(rot.str('file', 'data/api.log'), root, logsDir(data, 'api'), 'data'),
       maxSize: rot.str('maxSize', '20M'),
       maxFiles: rot.num('maxFiles', 14, POSITIVE_INT),
       interval: rot.str('interval', '1d'),
@@ -1250,7 +1254,7 @@ export function loadConfig(options: LookupOptions = {}): PolderConfig {
       coerceResolvedRefs(section, raw[name], schema, [name]);
     }
     applyEnvOverrides(raw, env);
-    return validate(raw, runtimeMode(env), root, path);
+    return validate(raw, runtimeMode(env), root, path, dataDir(env));
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(`${path}: ${reason}`, { cause: err });

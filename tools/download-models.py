@@ -30,6 +30,12 @@ loads. ``ollama`` tags are pulled by ``tools/setup-ollama.py``.
 
 Gated repositories need ``HF_TOKEN`` in the environment; it is sent to
 huggingface.co only, never to the download CDN it redirects to.
+
+Where models land: a relative ``target_path`` starts at the repository root, so in
+a checkout GGUF files go to ``models/``. With ``POLDER_DATA_DIR`` set, or
+``paths.modelsDir`` in ``polder.yaml``, a leading ``models/`` maps onto that models
+directory instead, and ``HF_HOME`` defaults to ``<models>/huggingface`` (an
+``HF_HOME`` already in the environment wins). See ``polder_sdk.paths``.
 """
 
 from __future__ import annotations
@@ -98,8 +104,11 @@ def _optional_str(value: Any) -> str | None:
     return text or None
 
 
-def parse_entry(raw: Any, root: Path = REPO_ROOT) -> ModelEntry:
-    """Validate one ``models:`` item."""
+def parse_entry(raw: Any, root: Path = REPO_ROOT, models_dir: Path | None = None) -> ModelEntry:
+    """Validate one ``models:`` item.
+
+    ``models_dir`` is the relocated models directory (None: the checkout's ``models/``).
+    """
     if not isinstance(raw, dict):
         raise ModelConfigError(f"model entry must be a mapping, got {raw!r}")
     name = _optional_str(raw.get("name"))
@@ -140,7 +149,12 @@ def parse_entry(raw: Any, root: Path = REPO_ROOT) -> ModelEntry:
             raise ModelConfigError(f"{name}: gguf entries need `filename` and `target_path`")
         target = Path(target_raw).expanduser()
         if not target.is_absolute():
-            target = (root / target).resolve()
+            if models_dir is None:
+                target = (root / target).resolve()
+            else:
+                from polder_sdk.paths import model_path
+
+                target = model_path(str(target), root=root, models=models_dir).resolve()
 
     return ModelEntry(
         name=name,
@@ -160,7 +174,9 @@ def parse_entry(raw: Any, root: Path = REPO_ROOT) -> ModelEntry:
     )
 
 
-def load_entries(config_path: Path, root: Path = REPO_ROOT) -> list[ModelEntry]:
+def load_entries(
+    config_path: Path, root: Path = REPO_ROOT, models_dir: Path | None = None
+) -> list[ModelEntry]:
     """Parse ``models.yaml``; PyYAML is imported here so ``--help`` works without it."""
     try:
         import yaml
@@ -175,7 +191,7 @@ def load_entries(config_path: Path, root: Path = REPO_ROOT) -> list[ModelEntry]:
         raise ModelConfigError(f"cannot read {config_path}: {exc}") from exc
     if not isinstance(raw, dict) or not isinstance(raw.get("models"), list):
         raise ModelConfigError(f"{config_path}: expected a top-level `models:` list")
-    entries = [parse_entry(item, root) for item in raw["models"]]
+    entries = [parse_entry(item, root, models_dir) for item in raw["models"]]
     seen: set[str] = set()
     for entry in entries:
         if entry.name in seen:
@@ -370,6 +386,30 @@ def download_hf(entry: ModelEntry) -> bool:
     return True
 
 
+def models_location() -> Path | None:
+    """The relocated models directory (``paths.modelsDir``, else ``<data>/models``), or None.
+
+    None means the checkout's ``models/`` and the user's Hugging Face cache, as always.
+    """
+    try:
+        from polder_sdk.platform_config import configured_models_dir
+    except ImportError as exc:
+        raise ModelConfigError(
+            "polder-sdk is missing. Run `uv sync --all-packages`, then "
+            "`uv run python tools/download-models.py ...`."
+        ) from exc
+    try:
+        return configured_models_dir()
+    except ValueError as exc:  # PlatformConfigError, an unset ${VAR} in polder.yaml
+        raise ModelConfigError(str(exc)) from exc
+
+
+def use_models_location(models_dir: Path | None) -> None:
+    """Point ``HF_HOME`` at ``<models>/huggingface`` unless the environment already names one."""
+    if models_dir is not None:
+        os.environ.setdefault("HF_HOME", str(models_dir / "huggingface"))
+
+
 def hf_cache_dir() -> Path:
     """The Hugging Face hub cache, resolved like huggingface_hub does."""
     if os.environ.get("HF_HUB_CACHE"):
@@ -539,10 +579,16 @@ def main(argv: list[str] | None = None) -> int:
 
     profile_id = (args.profile or os.environ.get("POLDER_PROFILE", "")).strip()
     try:
-        entries = select_entries(load_entries(Path(args.config)), profile_id, args.only)
+        models_dir = models_location()
+        entries = select_entries(
+            load_entries(Path(args.config), models_dir=models_dir), profile_id, args.only
+        )
     except ModelConfigError as exc:
         print(f"[models] ERROR: {exc}", file=sys.stderr)
         return 1
+    use_models_location(models_dir)
+    if models_dir is not None:
+        print(f"[models] models directory: {models_dir} (HF_HOME={os.environ['HF_HOME']})")
     if profile_id and not args.only:
         print(f"[models] profile: {profile_id}")
     if not entries:

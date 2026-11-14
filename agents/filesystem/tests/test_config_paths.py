@@ -277,3 +277,82 @@ def test_the_shipped_domains_example_matches_the_schema():
     for domain in data["known"]:
         assert set(domain) == {"key", "name", "keywords", "path_hints"}
         assert all(isinstance(term, str) for term in domain["keywords"] + domain["path_hints"])
+
+
+# --- Per-user data directory (POLDER_DATA_DIR) -----------------------------------------------
+
+#: Spaces and non-ASCII characters, like the AppData folder of a Windows user "Zoë Müller".
+_AWKWARD = Path("Zoë Müller") / "App Data" / "Polder"
+
+
+def test_checkout_mode_keeps_every_example_path_inside_the_agent(example_settings):
+    """Pins today's layout: without POLDER_DATA_DIR nothing moves (docs/what-lives-where.md)."""
+    s = example_settings
+    agent = _AGENT_ROOT.resolve()
+    assert Path(s.embeddings.index_dir) == agent / "data"
+    assert Path(s.storage.database_path) == agent / "data" / "filesystem.db"
+    assert Path(s.media.dir) == agent / "data" / "media"
+    assert Path(s.logging.file) == agent / "logs" / "filesystem.log"
+    assert Path(s.potential_domains.log_file) == agent / "logs" / "potential-domains.log"
+    assert Path(s.potential_domains.summary_file) == agent / "logs" / "potential-domains.csv"
+
+
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch) -> Path:
+    data = tmp_path / _AWKWARD
+    monkeypatch.setenv("POLDER_DATA_DIR", str(data))
+    monkeypatch.setenv(_API_KEY_ENV, "test-key-not-a-secret")
+    monkeypatch.delenv(_ROOT_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+    return data
+
+
+def _assert_state_in_data_dir(s, data: Path) -> None:
+    index = data / "index" / "filesystem"
+    logs = data / "logs" / "filesystem"
+    assert Path(s.embeddings.index_dir) == index
+    assert Path(s.storage.database_path) == index / "filesystem.db"
+    assert Path(s.media.dir) == index / "media"
+    assert Path(s.logging.file) == logs / "filesystem.log"
+    assert Path(s.potential_domains.log_file) == logs / "potential-domains.log"
+    assert Path(s.potential_domains.summary_file) == logs / "potential-domains.csv"
+
+
+def test_a_data_dir_moves_the_state_and_keeps_the_inputs(data_dir):
+    s = load_config(_EXAMPLE)
+    _assert_state_in_data_dir(s, data_dir)
+    # Inputs still come from the installation: the sample corpus and the shipped taxonomy.
+    assert Path(s.sources.roots[0].path) == _REPO_ROOT / "examples" / "corpus"
+    assert len(s.domains.keys()) >= 6
+
+
+def test_the_config_setup_writes_into_the_data_dir_is_found_and_works(data_dir, agent_dir):
+    target = data_dir / "config" / "agents" / "filesystem" / LOCAL_CONFIG_NAME
+    target.parent.mkdir(parents=True)
+    target.write_bytes(_EXAMPLE.read_bytes())
+
+    # It comes before the checkout's own config.yaml ...
+    assert resolve_config_path(directory=agent_dir) == target
+    s = load_config()
+    assert s.source_path == str(target.resolve())
+    # ... and its relative inputs still resolve against the installed agent directory.
+    assert Path(s.sources.roots[0].path) == _REPO_ROOT / "examples" / "corpus"
+    assert len(s.domains.keys()) >= 6
+    _assert_state_in_data_dir(s, data_dir)
+
+
+def test_the_environment_variable_still_wins_over_the_data_dir_config(
+    data_dir, agent_dir, tmp_path, monkeypatch
+):
+    target = data_dir / "config" / "agents" / "filesystem" / LOCAL_CONFIG_NAME
+    target.parent.mkdir(parents=True)
+    target.write_text("language: en\n", encoding="utf-8")
+    from_env = tmp_path / "from-env.yaml"
+    monkeypatch.setenv(ENV_CONFIG, str(from_env))
+    assert resolve_config_path(directory=agent_dir) == from_env
+
+
+def test_absolute_state_paths_never_move(data_dir, tmp_path):
+    absolute = tmp_path / "elsewhere" / "shards"
+    config = _write_minimal_config(tmp_path, absolute.as_posix())
+    assert Path(load_config(config).embeddings.index_dir) == absolute

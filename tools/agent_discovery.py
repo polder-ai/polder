@@ -6,12 +6,15 @@ order the agents use:
 
 1. the file named by the agent's config environment variable (``config_env`` in ``agent.yaml``,
    for example ``POLDER_FILESYSTEM_CONFIG``);
-2. ``agents/<id>/config.yaml``;
-3. ``agents/<id>/config.example.yaml``.
+2. with ``POLDER_DATA_DIR`` set, ``<data>/config/agents/<id>/config.yaml``;
+3. ``agents/<id>/config.yaml``;
+4. ``agents/<id>/config.example.yaml``.
 
 Relative paths inside a configuration resolve against the directory of the configuration file,
-exactly as the agents do. When ``POLDER_PROFILE`` is set, the profile's overlay for the agent is
-applied, so a tool sees the same paths the running agent sees.
+exactly as the agents do; with ``POLDER_DATA_DIR`` set, the state paths the tools ask for (the
+database, the media directory) resolve under ``<data>/index/<id>`` as the agents' do
+(:func:`polder_sdk.paths.relocate`). When ``POLDER_PROFILE`` is set, the profile's overlay for
+the agent is applied, so a tool sees the same paths the running agent sees.
 """
 
 from __future__ import annotations
@@ -101,6 +104,11 @@ def resolve_config_path(root: Path, agent: str) -> Path | None:
     from_env = os.environ.get(_config_env_name(agent_dir, agent), "").strip()
     if from_env:
         return Path(from_env)
+    from polder_sdk.paths import agent_config_file
+
+    in_data_dir = agent_config_file(agent)
+    if in_data_dir is not None and in_data_dir.is_file():
+        return in_data_dir
     for name in (LOCAL_CONFIG_NAME, EXAMPLE_CONFIG_NAME):
         candidate = agent_dir / name
         if candidate.is_file():
@@ -144,16 +152,22 @@ def load_agent_config(root: Path, agent: str, *, profile: Any = None) -> AgentCo
 
 
 def configured_path(config: AgentConfig, section: str, key: str) -> Path | None:
-    """A path setting such as ``storage.database_path``, resolved against the config directory.
+    """A state path such as ``storage.database_path``, resolved as the agent resolves it.
 
-    Returns None when the configuration does not set it.
+    Against the config directory in a checkout; under ``<data>/index/<agent>`` with
+    ``POLDER_DATA_DIR`` set. Returns None when the configuration does not set it.
     """
+    from polder_sdk.paths import agent_index_dir, relocate
+
     section_data = config.data.get(section)
     value = section_data.get(key) if isinstance(section_data, dict) else None
     if not value or config.base_dir is None:
         return None
     path = Path(str(value)).expanduser()
-    return path if path.is_absolute() else config.base_dir / path
+    if path.is_absolute():
+        return path
+    target = agent_index_dir(config.agent)
+    return Path(relocate(str(path), checkout_base=config.base_dir, target=target, folder="data"))
 
 
 def warn(message: str) -> None:

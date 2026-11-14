@@ -7,8 +7,10 @@ Which file is loaded (the first match wins):
 
 1. the path passed to :func:`load_config` (the ``--config`` option of every command);
 2. the file named by the ``POLDER_CONFLUENCE_CONFIG`` environment variable;
-3. ``config.yaml`` in the agent directory (a local, gitignored copy of the example);
-4. ``config.example.yaml`` in the agent directory, with a warning.
+3. with ``POLDER_DATA_DIR`` set, ``<data>/config/agents/confluence/config.yaml`` (see
+   :mod:`polder_sdk.paths`);
+4. ``config.yaml`` in the agent directory (a local, gitignored copy of the example);
+5. ``config.example.yaml`` in the agent directory, with a warning.
 
 ``${VAR}`` references are resolved with :func:`polder_sdk.env.resolve_env_refs`, so an unset
 variable without a default stops the process. The active system profile is then applied with
@@ -17,8 +19,16 @@ variable without a default stops the process. The active system profile is then 
 Relative paths in the file (exports, database, index and media directories, the GGUF model, the
 log file) resolve against the directory that holds the configuration file, so the server, the
 pipeline, and the index rebuild see the same files regardless of their working directory.
+
 ``research.qa_model_path`` is the one exception: it is kept as written, because answers report
 it as the model name, and it is resolved against the same directory when the model is loaded.
+
+With ``POLDER_DATA_DIR`` set, the state the agent writes moves into the data directory instead:
+exports, database, index shards and media under ``<data>/index/confluence`` and the log file
+under ``<data>/logs/confluence`` (a leading ``data/`` or ``logs/`` in the configured path is
+dropped, so ``data/confluence.db`` becomes ``<data>/index/confluence/confluence.db``). A relative
+GGUF model path then resolves against the agent directory of the installation. Absolute paths
+never move.
 
 Usage:
     from polder_agent_confluence.config import load_config
@@ -36,6 +46,7 @@ from typing import Any
 
 import yaml
 
+from polder_sdk import paths
 from polder_sdk.env import resolve_env_refs
 from polder_sdk.locale import Catalog, load_catalog
 from polder_sdk.net import require_loopback
@@ -369,6 +380,9 @@ def resolve_config_path(
     from_env = os.environ.get(ENV_CONFIG, "").strip()
     if from_env:
         return Path(from_env)
+    in_data_dir = paths.agent_config_file(PROFILE_COMPONENT)
+    if in_data_dir is not None and in_data_dir.is_file():
+        return in_data_dir
     base = directory if directory is not None else agent_dir()
     local = base / LOCAL_CONFIG_NAME
     if local.is_file():
@@ -382,7 +396,7 @@ def resolve_config_path(
             base,
             ENV_CONFIG,
             example,
-            local,
+            in_data_dir or local,
         )
         return example
     raise FileNotFoundError(
@@ -457,6 +471,18 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     # returns the mapping unchanged.
     raw: dict[str, Any] = apply_overlay(resolved, PROFILE_COMPONENT) or {}
 
+    # Writable state sits next to the config file in a checkout and under POLDER_DATA_DIR
+    # otherwise; inputs then resolve against the installed agent directory (module docstring).
+    state_dir = paths.agent_index_dir(PROFILE_COMPONENT)
+    log_dir = paths.logs_dir(PROFILE_COMPONENT)
+    inputs = base if paths.data_dir() is None else agent_dir()
+
+    def state(value: str) -> str:
+        return paths.relocate(value, checkout_base=base, target=state_dir, folder="data")
+
+    def log(value: str) -> str:
+        return paths.relocate(value, checkout_base=base, target=log_dir, folder="logs")
+
     spaces_data = raw.get("spaces", {}) or {}
     spaces = SpacesConfig(
         known=[
@@ -475,27 +501,27 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     )
 
     pipeline = _build_dataclass(PipelineConfig, raw.get("pipeline"))
-    pipeline.exports_dir = _anchor(pipeline.exports_dir, base)
+    pipeline.exports_dir = state(pipeline.exports_dir)
 
     storage = _build_dataclass(StorageConfig, raw.get("storage"))
-    storage.database_path = _anchor(storage.database_path, base)
+    storage.database_path = state(storage.database_path)
 
     # Anchoring index_dir matters most: a rebuild started from another working
     # directory would otherwise miss the existing shards, re-embed the whole
     # corpus, and write a stray data/ tree wherever the command happened to run.
     embeddings = _build_dataclass(EmbeddingsConfig, raw.get("embeddings"))
-    embeddings.index_dir = _anchor(embeddings.index_dir, base)
+    embeddings.index_dir = state(embeddings.index_dir)
 
     # The media store is written by the pipeline and read by the server: two
     # entrypoints that may run with different working directories.
     media = _build_dataclass(MediaConfig, raw.get("media"))
-    media.dir = _anchor(media.dir, base)
+    media.dir = state(media.dir)
 
     research = _build_dataclass(ResearchConfig, raw.get("research"))
-    research.qa_model_gguf_path = _anchor(research.qa_model_gguf_path, base)
+    research.qa_model_gguf_path = _anchor(research.qa_model_gguf_path, inputs)
 
     logging_cfg = _build_dataclass(LoggingConfig, raw.get("logging"))
-    logging_cfg.file = _anchor(logging_cfg.file, base)
+    logging_cfg.file = log(logging_cfg.file)
 
     server = _build_dataclass(ServerConfig, raw.get("server"))
     require_loopback(str(server.host), SERVICE_NAME)

@@ -55,6 +55,12 @@ Examples:
     python tools/run-all.py --prod
     python tools/run-all.py --prod --skip-build
 
+Data directory: with POLDER_DATA_DIR set (the launcher sets it), every child inherits it,
+the llama-server models come from <data>/models (or paths.modelsDir in polder.yaml), HF_HOME
+defaults to <models>/huggingface, an agent also counts as configured when its config sits in
+<data>/config/agents/<id>/, and the daily log goes to <data>/logs/run-all unless --log-dir or
+logging.dir says otherwise. Without the variable nothing changes (docs/what-lives-where.md).
+
 run-all does not order services: everything starts in parallel and every consumer
 retries a dependency that comes up late. Run it under systemd, launchd or the
 Windows Task Scheduler to keep it running across reboots (see
@@ -143,7 +149,12 @@ _ensure_dependencies()
 
 import yaml  # noqa: E402
 
-from polder_sdk.platform_config import load_section, platform_config_path  # noqa: E402
+from polder_sdk.paths import config_file_for, data_dir, logs_dir, model_path  # noqa: E402
+from polder_sdk.platform_config import (  # noqa: E402
+    configured_models_dir,
+    load_section,
+    platform_config_path,
+)
 from polder_sdk.profile import (  # noqa: E402
     ENV_PROFILE,
     VALID_ROLES,
@@ -201,6 +212,10 @@ FORCED_EXIT_WINDOW_S = 2.0
 # Set by main() from --profile / POLDER_PROFILE. Read by the llama-server resolver so
 # a machine can point at a build outside the repository.
 ACTIVE_PROFILE: Profile | None = None
+
+# Set by main() from POLDER_DATA_DIR and paths.modelsDir: where the llama-server models live
+# when not in the checkout's models/ (None = the checkout, as always).
+MODELS_DIR: Path | None = None
 
 # Force UTF-8 on stdout/stderr so the prefixed output (`[svc]`, `→`) does not crash on
 # Windows cp1252 consoles.
@@ -685,9 +700,14 @@ def gpu_layer_args(spec: dict[str, Any], profile: Profile | None) -> list[str]:
     return ["--n-gpu-layers", str(layers)]
 
 
+def model_file(model: str) -> Path:
+    """A service's `model:` path: repository-relative, or under the relocated models directory."""
+    return model_path(model, root=REPO_ROOT, models=MODELS_DIR)
+
+
 def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     bin_path = find_llama_server()
-    model = REPO_ROOT / spec["model"]
+    model = model_file(spec["model"])
     if not model.is_file():
         raise FileNotFoundError(
             f"{name}: model not found at {model}. Run "
@@ -724,7 +744,7 @@ def _llama_server_prereqs(name: str, spec: dict[str, Any]) -> list[str]:
         find_llama_server()
     except FileNotFoundError as exc:
         missing.append(f"llama.cpp server: {exc}")
-    if not (REPO_ROOT / spec["model"]).is_file():
+    if not model_file(spec["model"]).is_file():
         missing.append(
             f"model missing ({spec['model']}): run `python tools/download-models.py download`"
         )
@@ -1181,15 +1201,18 @@ def expand_vars(text: str) -> tuple[str, list[str]]:
     return _VAR_RE.sub(lookup, text), missing
 
 
-def resolve_log_dir(cli_value: str, config_value: str) -> tuple[Path | None, str | None]:
-    """Pick the log directory: --log-dir wins over logging.dir.
+def resolve_log_dir(
+    cli_value: str, config_value: str, fallback: Path | None = None
+) -> tuple[Path | None, str | None]:
+    """Pick the log directory: --log-dir wins over logging.dir, which wins over `fallback`.
 
-    Returns (directory, None), (None, None) when file logging is simply off, or
-    (None, problem) when a ${VAR} could not be resolved.
+    `fallback` is <data>/logs/run-all with POLDER_DATA_DIR set, else None. Returns
+    (directory, None), (None, None) when file logging is simply off, or (None, problem)
+    when a ${VAR} could not be resolved.
     """
     raw = (cli_value or "").strip() or (config_value or "").strip()
     if not raw:
-        return None, None
+        return fallback, None
     expanded, missing = expand_vars(raw)
     if missing:
         return None, (
@@ -1203,12 +1226,13 @@ def start_file_log(
     cli_dir: str,
     config: LoggingConfig,
     banner: str,
+    fallback: Path | None = None,
 ) -> DailyFileSink | None:
     """Open the daily log (if configured), write the banner and replay early lines.
 
     Never fatal: a problem is a WARN and run-all carries on on the console.
     """
-    directory, problem = resolve_log_dir(cli_dir, config.dir)
+    directory, problem = resolve_log_dir(cli_dir, config.dir, fallback)
     if problem:
         warn(problem)
     sink: DailyFileSink | None = None
@@ -1411,7 +1435,8 @@ def missing_config_file(
     An agent must not start on its `config.example.yaml`: its paths and sources are
     placeholders, and the first start would fail or index nothing. A service with a
     `requires_config` path (relative to the repository root) starts only when that file
-    exists, or when its `config_env` variable names a configuration of its own, as it
+    exists, or its counterpart under <data>/config/ with POLDER_DATA_DIR set (where setup
+    writes it), or when its `config_env` variable names a configuration of its own, as it
     does for the agent itself. Services without the key are never held back.
     """
     required = str(spec.get("requires_config") or "").strip()
@@ -1419,8 +1444,11 @@ def missing_config_file(
         return None
     if (root or REPO_ROOT).joinpath(required).is_file():
         return None
-    env_name = str(spec.get("config_env") or "").strip()
     env = os.environ if environ is None else environ
+    in_data_dir = config_file_for(required, env)
+    if in_data_dir is not None and in_data_dir.is_file():
+        return None
+    env_name = str(spec.get("config_env") or "").strip()
     if env_name and str(env.get(env_name, "")).strip():
         return None
     return required
@@ -1940,6 +1968,29 @@ def _resolve_config_path(explicit: str | None, profile_id: str) -> Path:
     return DEFAULT_CONFIG
 
 
+def apply_data_layout() -> list[str]:
+    """Read POLDER_DATA_DIR and paths.modelsDir; point HF_HOME at the models; say what changed.
+
+    Sets MODELS_DIR. Every child inherits os.environ, so POLDER_DATA_DIR reaches each service
+    as it is, and HF_HOME (unless the environment already names one) sends the Hugging Face
+    cache to <models>/huggingface, where download-models.py put the snapshots. In a checkout
+    without paths.modelsDir this changes nothing and returns no lines.
+
+    Raises:
+        ValueError: POLDER_DATA_DIR is relative, or paths.modelsDir is not usable.
+    """
+    global MODELS_DIR
+    data = data_dir()
+    MODELS_DIR = configured_models_dir()
+    lines: list[str] = []
+    if data is not None:
+        lines.append(f"data directory: {data} (POLDER_DATA_DIR)")
+    if MODELS_DIR is not None:
+        os.environ.setdefault("HF_HOME", str(MODELS_DIR / "huggingface"))
+        lines.append(f"models: {MODELS_DIR} (HF_HOME={os.environ['HF_HOME']})")
+    return lines
+
+
 def profile_mismatch_warning(cli_profile: str, machine_profile: str) -> str | None:
     """Warning text when --profile differs from the machine's POLDER_PROFILE."""
     if cli_profile and machine_profile and cli_profile != machine_profile:
@@ -2099,6 +2150,14 @@ def main() -> int:
         if env_file.is_file():
             load_env_file(env_file)
 
+    # After the .env file, which may set POLDER_DATA_DIR itself.
+    try:
+        for line in apply_data_layout():
+            info(line)
+    except ValueError as exc:
+        err(str(exc))
+        return 1
+
     mode = "prod" if args.prod else "dev" if args.dev else ""
     if args.skip_build and args.dev:
         warn("--skip-build has no effect together with --dev; ignored")
@@ -2122,6 +2181,7 @@ def main() -> int:
         logging_config,
         f"run-all started (pid={os.getpid()}, profile={profile_id or '-'}, "
         f"mode={mode or 'default'}, inventory={config_path.name})",
+        fallback=logs_dir("run-all"),
     )
     enable_crash_diagnostics(sink)
 

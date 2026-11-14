@@ -8,7 +8,8 @@ import os
 
 import pytest
 
-_MACHINE_ENV = ("POLDER_PROFILE", "POLDER_FILESYSTEM_CONFIG")
+# POLDER_DATA_DIR would move every state path into a per-user data directory.
+_MACHINE_ENV = ("POLDER_PROFILE", "POLDER_FILESYSTEM_CONFIG", "POLDER_DATA_DIR")
 
 
 @pytest.fixture(autouse=True)

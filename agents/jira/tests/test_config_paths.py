@@ -287,3 +287,47 @@ def test_the_example_binds_and_talks_to_loopback_only(example_settings):
 def test_the_example_links_to_a_reserved_test_domain(example_settings):
     for url in (example_settings.deeplink.base_url, example_settings.deeplink.attachment_base_url):
         assert (urlparse(url).hostname or "").endswith(".example.test"), url
+
+
+# --- Per-user data directory (POLDER_DATA_DIR) -----------------------------------------------
+
+
+def test_checkout_mode_keeps_the_example_state_inside_the_agent(example_settings):
+    """Pins today's layout: without POLDER_DATA_DIR nothing moves."""
+    s = example_settings
+    agent = _AGENT_ROOT.resolve()
+    assert Path(s.pipeline.exports_dir) == agent / "exports"
+    assert Path(s.storage.database_path) == agent / "data" / "jira.db"
+    assert Path(s.embeddings.index_dir) == agent / "data"
+    assert Path(s.media.dir) == agent / "data" / "media"
+    assert Path(s.logging.file) == agent / "logs" / "jira.log"
+
+
+def test_a_data_dir_moves_the_state_and_finds_its_config(agent_dir, tmp_path, monkeypatch):
+    data = tmp_path / "Zoë Müller" / "App Data" / "Polder"
+    monkeypatch.setenv("POLDER_DATA_DIR", str(data))
+    monkeypatch.chdir(tmp_path)
+    target = data / "config" / "agents" / "jira" / LOCAL_CONFIG_NAME
+    target.parent.mkdir(parents=True)
+    _write(
+        target.parent,
+        """
+        pipeline: {exports_dir: "exports"}
+        storage: {database_path: "data/jira.db"}
+        embeddings: {index_dir: "data"}
+        media: {dir: "data/media"}
+        logging: {file: "logs/jira.log"}
+        research: {qa_model_path: "../../models/qa"}
+        """,
+    )
+
+    assert resolve_config_path(directory=agent_dir) == target
+    s = load_config()
+    index = data / "index" / "jira"
+    assert Path(s.pipeline.exports_dir) == index / "exports"
+    assert Path(s.storage.database_path) == index / "jira.db"
+    assert Path(s.embeddings.index_dir) == index
+    assert Path(s.media.dir) == index / "media"
+    assert Path(s.logging.file) == data / "logs" / "jira" / "jira.log"
+    # An input resolves against the installed agent directory, not the data directory.
+    assert Path(s.research.qa_model_path) == config_mod.agent_dir() / "../../models/qa"

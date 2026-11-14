@@ -4,37 +4,118 @@ This page lists what setup and the first run put on your machine, where each par
 to remove everything again. Sizes are in one table: see
 [What it costs](first-answer.md#what-it-costs). The kind names below match that table.
 
-Polder keeps every file it creates inside the repository folder, except two model stores and the
-package caches of the tools it uses. Everything inside the repository is ignored by Git, so none of
-it can end up in a commit.
+Polder runs in one of two modes, and one environment variable, `POLDER_DATA_DIR`, picks the mode:
 
-## Inside the repository
+- **Checkout mode**: `POLDER_DATA_DIR` is not set. This is how a Git checkout runs, including the
+  [quickstart](first-answer.md). Polder keeps every file it creates inside the repository folder,
+  except two model stores and the package caches of the tools it uses. Git ignores everything
+  Polder creates inside the repository, so none of it can end up in a commit.
+- **Data-directory mode**: `POLDER_DATA_DIR` names a folder. Everything Polder writes while it
+  runs (configuration, models, indices, databases, logs) goes into that one folder. The
+  installation itself (the code, `.venv/`, `node_modules/`, the web build, llama.cpp) stays where
+  it is. The launcher always sets the variable.
 
-| Path | Created by | Holds | Kind in the cost table |
-|---|---|---|---|
-| `.venv/` | `tools/setup.py` (`uv sync --all-packages`) | The Python environment | Python and Node packages |
-| `node_modules/` | `tools/setup.py` (`pnpm install`) | The Node.js packages | Python and Node packages |
-| `apps/web/dist/` | `tools/run-all.py`, on the first start and after the web app's sources change (`pnpm --filter @polder-ai/web build`) | The built web app, which the API gateway serves on <http://127.0.0.1:3000> | none (about 1 MB) |
-| `models/` | `tools/setup.py` (`tools/download-models.py`) | `bge-m3-f16.gguf` and `Qwen3.5-4B-Q4_K_M.gguf` | GGUF models |
-| `runtime/llama.cpp/` | `tools/setup.py` (`tools/setup-llama.py`) | The llama.cpp build for your OS, and `active.json`, which records the active install | llama.cpp |
-| `agents/filesystem/config.yaml` | `tools/setup.py` | A copy of `config.example.yaml`; edit it to change what the agent indexes | none (a few kilobytes) |
-| `agents/filesystem/data/` | `uv run polder-filesystem-pipeline` | `filesystem.db` (extracted text), one `fsdocs_<DOMAIN>.faiss` index file per topic with a metadata file beside it, and `media/` for images | grows with your corpus |
-| `agents/filesystem/logs/` | the filesystem agent | `filesystem.log` and the `potential-domains` files | grows with use |
-| `data/` | the API gateway, on first start | `threads.db` (chat threads, roles, audit log) | grows with use |
+## The data directory
 
-The agent paths come from `agents/filesystem/config.yaml`: relative paths resolve against the
-folder of that file. The gateway path comes from `polder.example.yaml` (`threads.databasePath`) and resolves against
-the repository root. The gateway writes `data/api.log` only after you set
-`observability.logRotation.enabled` to `true` in your `polder.yaml`.
+The launcher uses the per-user folder your operating system intends for application data:
 
-run-all writes no log file unless you pass `--log-dir <dir>` (see
-[Running the platform](operations/run-all.md#logs)).
+| OS | Data directory |
+|---|---|
+| macOS | `~/Library/Application Support/Polder` |
+| Windows | `%LOCALAPPDATA%\Polder`, which is `AppData\Local\Polder` in your user folder |
+| Linux | `$XDG_DATA_HOME/polder`, or `~/.local/share/polder` when `XDG_DATA_HOME` is not set |
+
+The folder name stays `Polder` (`polder` on Linux) whatever the product is called. You can point
+`POLDER_DATA_DIR` at any other folder; the value must be an absolute path, and a relative one
+stops setup, run-all, the services, and the gateway with an error. Spaces and non-ASCII
+characters in the path are fine. Set the variable in every terminal that runs Polder: a process
+without it reads and writes the checkout.
+
+## Where each part lands
+
+| Part | Created by | Checkout mode | Data-directory mode | Kind in the cost table |
+|---|---|---|---|---|
+| The Python environment | `tools/setup.py` (`uv sync --all-packages`) | `.venv/` | `.venv/` in the installation | Python and Node packages |
+| The Node.js packages | `tools/setup.py` (`pnpm install`) | `node_modules/` | `node_modules/` in the installation | Python and Node packages |
+| The built web app, which the API gateway serves on <http://127.0.0.1:3000> | `tools/run-all.py`, on the first start and after the web app's sources change | `apps/web/dist/` | `apps/web/dist/` in the installation | none (about 1 MB) |
+| The llama.cpp build for your OS, and `active.json`, which records the active install | `tools/setup.py` (`tools/setup-llama.py`) | `runtime/llama.cpp/` | `runtime/llama.cpp/` in the installation | llama.cpp |
+| `bge-m3-f16.gguf` and `Qwen3.5-4B-Q4_K_M.gguf` | `tools/setup.py` (`tools/download-models.py`) | `models/` | `<data>/models/` | GGUF models |
+| `models--BAAI--bge-m3` (tokenizer files only) and `models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1` (the reranker) | `tools/setup.py` (`tools/download-models.py`) | the Hugging Face cache (see [outside the repository](#outside-the-repository)) | `<data>/models/huggingface/hub/` | Hugging Face snapshots |
+| The platform configuration, `polder.yaml` | you, optionally | `polder.yaml` | `<data>/config/polder.yaml` | none |
+| The filesystem agent's configuration, a copy of `config.example.yaml`; edit it to change what the agent indexes | `tools/setup.py` | `agents/filesystem/config.yaml` | `<data>/config/agents/filesystem/config.yaml` | none (a few kilobytes) |
+| `filesystem.db` (extracted text), one `fsdocs_<DOMAIN>.faiss` index file per topic with a metadata file beside it, and `media/` for images | `uv run polder-filesystem-pipeline` | `agents/filesystem/data/` | `<data>/index/filesystem/` | grows with your corpus |
+| `filesystem.log` and the `potential-domains` files | the filesystem agent | `agents/filesystem/logs/` | `<data>/logs/filesystem/` | grows with use |
+| The Confluence and Jira agents' database, index files, media, and exports, once you configure them | their pipelines | `agents/<id>/data/` and `agents/<id>/exports/` | `<data>/index/<id>/` | grows with your corpus |
+| Their log files | the agents | `agents/<id>/logs/` | `<data>/logs/<id>/` | grows with use |
+| `threads.db` (chat threads, roles, audit log) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
+| `api.log`, only after you set `observability.logRotation.enabled` to `true` | the API gateway | `data/` | `<data>/logs/api/` | grows with use |
+| run-all's daily log | `tools/run-all.py` | none, unless you pass `--log-dir <dir>` (see [Running the platform](operations/run-all.md#logs)) | `<data>/logs/run-all/`, unless you pass `--log-dir` or set `logging.dir` | grows with use |
+
+`<data>` is the data directory and `<id>` an agent: `confluence` or `jira`. Nothing writes to
+`<data>/branding/` yet; that folder is reserved.
+
+In checkout mode the paths come from the files that configure them. The agent paths come from
+`agents/<id>/config.yaml`: relative paths resolve against the folder of that file. The gateway
+paths come from `polder.example.yaml` (`threads.databasePath`, `observability.logRotation.file`)
+and resolve against the repository root. The models come from `target_path` in
+`tools/models.yaml` and `model` in `tools/run-all.yaml`, relative to the repository root.
+
+## How data-directory mode finds and moves files
+
+**Configuration.** Each component looks for its configuration in the data directory before the
+repository, and an explicit choice still wins:
+
+- `polder.yaml`: `POLDER_CONFIG`, then `<data>/config/polder.yaml`, then `polder.yaml` in the
+  repository, then `polder.example.yaml` there.
+- An agent: its `--config` option, then its variable (for example `POLDER_FILESYSTEM_CONFIG`),
+  then `<data>/config/agents/<id>/config.yaml`, then `agents/<id>/config.yaml`, then the
+  example. run-all starts an agent when either `config.yaml` exists.
+
+**Relative paths of writable files.** The same configuration files work in both modes. In
+data-directory mode a relative path to something Polder writes moves into the data directory,
+and its first folder names the checkout folder it replaces:
+
+| Configured path | Checkout mode | Data-directory mode |
+|---|---|---|
+| `data/filesystem.db` in an agent configuration | `agents/filesystem/data/filesystem.db` | `<data>/index/filesystem/filesystem.db` |
+| `data` (an agent's `embeddings.index_dir`) | `agents/filesystem/data/` | `<data>/index/filesystem/` |
+| `exports` in an agent configuration | `agents/jira/exports/` | `<data>/index/jira/exports/` |
+| `logs/filesystem.log` in an agent configuration | `agents/filesystem/logs/filesystem.log` | `<data>/logs/filesystem/filesystem.log` |
+| `data/threads.db` (`threads.databasePath`) | `data/threads.db` | `<data>/db/threads.db` |
+| `data/api.log` (`observability.logRotation.file`) | `data/api.log` | `<data>/logs/api/api.log` |
+| `models/Qwen3.5-4B-Q4_K_M.gguf` (`tools/models.yaml`, `tools/run-all.yaml`) | `models/Qwen3.5-4B-Q4_K_M.gguf` | `<data>/models/Qwen3.5-4B-Q4_K_M.gguf` |
+
+Absolute paths never move. Relative paths to files Polder only reads, such as an agent's source
+folders, its taxonomy file, or a local model of the research mode, resolve against the agent's
+folder in the installation, where the example configuration and `domains.example.yaml` are. That
+is why the copied example still indexes `examples/corpus`. Use absolute paths for folders of your
+own.
+
+**Hugging Face cache.** run-all and `tools/download-models.py` set `HF_HOME` to
+`<data>/models/huggingface`, so the reranker and the tokenizer load from the data directory. An
+`HF_HOME` that is already set in your environment wins, and `HF_HUB_CACHE` overrides both, as
+Hugging Face documents.
+
+## Moving the models to another disk
+
+The models take most of the space. To keep them elsewhere, in either mode, set an absolute path in
+your `polder.yaml`:
+
+```yaml
+paths:
+  modelsDir: /Volumes/Models/polder
+```
+
+On Windows use a full path that starts with a drive letter. The GGUF files then live in that
+folder and the Hugging Face files in its `huggingface/` subfolder. Download them there with
+`tools/setup.py` (or `tools/download-models.py download`), or move the existing files yourself. A
+relative value is an error.
 
 ## Outside the repository
 
 | Where | Holds | Kind in the cost table |
 |---|---|---|
-| The Hugging Face cache: `~/.cache/huggingface/hub`, or the folder `HF_HUB_CACHE` names, or `HF_HOME/hub` | `models--BAAI--bge-m3` (tokenizer files only) and `models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1` (the reranker) | Hugging Face snapshots |
+| The Hugging Face cache: `~/.cache/huggingface/hub`, or the folder `HF_HUB_CACHE` names, or `HF_HOME/hub`. In data-directory mode, or with `paths.modelsDir`, the cache is in the models folder instead (see above). | `models--BAAI--bge-m3` (tokenizer files only) and `models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1` (the reranker) | Hugging Face snapshots |
 | The Ollama model store | The `qwen3:4b` model that setup pulled | Ollama model |
 | The uv and pnpm caches | Downloaded packages | Python and Node packages |
 
@@ -59,6 +140,20 @@ git clean -fdX    # deletes them
 This also deletes ignored files you made yourself, such as `.env`, `polder.yaml`, or an edited
 `agents/filesystem/config.yaml`. Read the dry-run list before you run the second command.
 
+**The data directory.** In data-directory mode, delete the folder `POLDER_DATA_DIR` names. That
+removes your configuration, the models (unless `paths.modelsDir` put them elsewhere), the
+indices, the chat threads, and the logs at once. On macOS and Linux:
+
+```bash
+rm -rf "${POLDER_DATA_DIR:?}"    # stops with an error when the variable is not set
+```
+
+In Windows PowerShell:
+
+```powershell
+Remove-Item -Recurse -Force "$env:POLDER_DATA_DIR"
+```
+
 **Outside the repository.** Remove the models Polder downloaded:
 
 ```bash
@@ -74,10 +169,11 @@ Remove-Item -Recurse -Force "$HOME\.cache\huggingface\hub\models--BAAI--bge-m3",
 ```
 
 If you set `HF_HUB_CACHE` or `HF_HOME`, use that folder in place of `~/.cache/huggingface/hub`.
-Other programs may share the Hugging Face cache, so remove only these two folders. To clear the
-package caches, run `uv cache clean`. The pnpm store keeps packages for other projects too, so
-`pnpm store prune` removes only packages no project uses.
+In data-directory mode the two Hugging Face folders went with the data directory, so only
+`ollama rm` is left. Other programs may share the Hugging Face cache, so remove only these two
+folders. To clear the package caches, run `uv cache clean`. The pnpm store keeps packages for
+other projects too, so `pnpm store prune` removes only packages no project uses.
 
 To find model files Polder no longer references after an upgrade, run
 `uv run python tools/cleanup-models.py`. It reports them and deletes nothing unless you add
-`--apply`.
+`--apply`. It looks in the models folder of the active mode.

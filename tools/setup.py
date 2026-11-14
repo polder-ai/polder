@@ -28,8 +28,14 @@ The services themselves never download anything at runtime.
 Without ``--profile`` (or ``POLDER_PROFILE``) the models phase is skipped,
 because it would otherwise fetch the weights of every profile.
 
+With ``POLDER_DATA_DIR`` set (the launcher sets it), the filesystem agent's
+``config.yaml`` is written to ``<data>/config/agents/filesystem/`` and the models
+phase downloads into ``<data>/models`` (see docs/what-lives-where.md). Without it,
+everything lands in the checkout, as it always has.
+
 This script uses the standard library only, so it runs with any Python 3.12+
-before the workspace environment exists.
+before the workspace environment exists. The data-directory rules come from
+``polder_sdk/paths.py``, which is stdlib-only too and is loaded by file path.
 """
 
 from __future__ import annotations
@@ -42,7 +48,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 
@@ -50,6 +56,8 @@ from bootstrap_helpers import resolve_uv
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
+# The SDK's data-directory resolver; standard library only, so it loads before the venv exists.
+SDK_PATHS_FILE = REPO_ROOT / "packages" / "sdk" / "src" / "polder_sdk" / "paths.py"
 ENV_PROFILE = "POLDER_PROFILE"
 ENV_PROFILES_DIR = "POLDER_PROFILES_DIR"
 OLLAMA_INSTALL_URL = "https://ollama.com"
@@ -171,6 +179,38 @@ def _load_tool(filename: str, module_name: str) -> ModuleType:
     sys.modules.setdefault(module_name, module)  # dataclasses resolve annotations through it
     spec.loader.exec_module(module)
     return module
+
+
+def load_sdk_paths() -> ModuleType:
+    """``polder_sdk.paths`` loaded by file path: the one resolver for the data directory."""
+    name = "polder_sdk_paths_for_setup"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, SDK_PATHS_FILE)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {SDK_PATHS_FILE}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def filesystem_config_target(root: Path = REPO_ROOT, env: Mapping[str, str] | None = None) -> Path:
+    """Where the filesystem agent's ``config.yaml`` belongs.
+
+    ``<data>/config/agents/filesystem/config.yaml`` with ``POLDER_DATA_DIR`` set, else
+    ``agents/filesystem/config.yaml`` in the checkout.
+    """
+    in_data_dir = load_sdk_paths().config_file_for(FILESYSTEM_CONFIG, env)
+    return in_data_dir if in_data_dir is not None else root / FILESYSTEM_CONFIG
+
+
+def _shown(path: Path, root: Path) -> str:
+    """A path for the console: repository-relative in a checkout, else absolute and quoted."""
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return f'"{path}"'
 
 
 def ollama_problem(host: str, *, binary: str | None, reachable: bool) -> str | None:
@@ -461,37 +501,40 @@ def selected_phases(args: argparse.Namespace) -> list[str]:
     ]
 
 
-def ensure_filesystem_config(*, dry_run: bool = False, root: Path = REPO_ROOT) -> bool:
+def ensure_filesystem_config(
+    *, dry_run: bool = False, root: Path = REPO_ROOT, env: Mapping[str, str] | None = None
+) -> bool:
     """Create the filesystem agent's ``config.yaml`` from the example; True when it was created.
 
     The example indexes the sample corpus, so the agent can start without any editing.
     An existing file is never touched, and neither is any other agent's configuration:
     the Confluence and Jira agents need credentials and stay unconfigured (run-all skips
     them). With ``dry_run`` the file is not written and the line says what would happen.
+    The file goes where :func:`filesystem_config_target` says: the data directory when
+    ``POLDER_DATA_DIR`` is set, else the checkout.
     """
-    target = root / FILESYSTEM_CONFIG
+    target = filesystem_config_target(root, env)
+    shown = _shown(target, root)
     example = root / FILESYSTEM_CONFIG_EXAMPLE
     if target.exists():
-        info(f"{FILESYSTEM_CONFIG.as_posix()} already exists; left as it is")
+        info(f"{shown} already exists; left as it is")
         return False
     if not example.is_file():
         warn(f"{FILESYSTEM_CONFIG_EXAMPLE.as_posix()} not found; no filesystem config created")
         return False
     if dry_run:
-        info(
-            f"dry run: would create {FILESYSTEM_CONFIG.as_posix()} "
-            f"from {FILESYSTEM_CONFIG_EXAMPLE.as_posix()}"
-        )
+        info(f"dry run: would create {shown} from {FILESYSTEM_CONFIG_EXAMPLE.as_posix()}")
         return False
     try:
+        target.parent.mkdir(parents=True, exist_ok=True)
         # "x": fail instead of overwriting when the file appears between the check and now.
         with open(target, "xb") as out:
             out.write(example.read_bytes())
     except OSError as exc:
-        warn(f"could not create {FILESYSTEM_CONFIG.as_posix()}: {exc}")
+        warn(f"could not create {shown}: {exc}")
         return False
     info(
-        f"created {FILESYSTEM_CONFIG.as_posix()} from {FILESYSTEM_CONFIG_EXAMPLE.as_posix()} "
+        f"created {shown} from {FILESYSTEM_CONFIG_EXAMPLE.as_posix()} "
         "(indexes the sample corpus in examples/corpus)"
     )
     return True
@@ -503,6 +546,7 @@ def closing_lines(
     dry_run: bool = False,
     root: Path = REPO_ROOT,
     config_created: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> list[str]:
     """What to run next, as literal commands for the profile that was chosen.
 
@@ -521,9 +565,10 @@ def closing_lines(
         index = f"POLDER_PROFILE={profile} uv run polder-filesystem-pipeline"
     index_line = f"  then, in a second terminal: {index}   (indexes the documents)"
     lines = ["dry run: nothing was changed. After a real run, next:" if dry_run else "done. Next:"]
-    if not dry_run and not (root / FILESYSTEM_CONFIG).is_file():
+    target = filesystem_config_target(root, env)
+    if not dry_run and not target.is_file():
         lines.append(
-            f"  1. cp {FILESYSTEM_CONFIG_EXAMPLE.as_posix()} {FILESYSTEM_CONFIG.as_posix()}"
+            f"  1. cp {FILESYSTEM_CONFIG_EXAMPLE.as_posix()} {_shown(target, root)}"
             "   (then point sources.roots at your documents)"
         )
         lines.append(f"  2. {run_all}   (starts every service; keep it running)")
@@ -536,6 +581,12 @@ def closing_lines(
                 "  The filesystem agent indexes the sample corpus in examples/corpus; set "
                 "POLDER_FILESYSTEM_ROOT to a folder of your own to index that instead."
             )
+    data = load_sdk_paths().data_dir(env)
+    if data is not None:
+        lines.append(
+            f"  Keep POLDER_DATA_DIR={data} set in every terminal that runs Polder: "
+            "without it the services read and write the checkout instead."
+        )
     return lines
 
 
@@ -567,6 +618,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         os.environ[ENV_PROFILE] = profile_id
         info(f"profile: {profile_id}")
+
+    try:
+        data = load_sdk_paths().data_dir()
+    except ValueError as exc:
+        err(str(exc))
+        return 1
+    if data is not None:
+        info(f"data directory: {data} (POLDER_DATA_DIR)")
 
     setup = Setup(args, profile_id, phases)
     info(f"phases: {', '.join(phases) or '(none)'}")

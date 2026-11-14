@@ -28,6 +28,17 @@ def _load():
 
 dm = _load()
 
+
+@pytest.fixture(autouse=True)
+def _checkout_mode(monkeypatch, tmp_path):
+    """No data directory, no platform config of the developer's, no Hugging Face home."""
+    for name in ("POLDER_DATA_DIR", "POLDER_CONFIG", "HF_HOME"):
+        # setenv first: delenv of an absent variable records no undo, and main() sets HF_HOME.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("POLDER_ROOT", str(tmp_path / "no-polder-root"))
+
+
 # Only used to resolve relative target paths; never written to.
 ROOT = Path("/nonexistent-polder-root")
 PAYLOAD = b"GGUF test payload"
@@ -380,3 +391,86 @@ def test_the_reranker_download_is_one_weight_format_and_the_tokenizer_files():
     assert "model.safetensors" in reranker.allow_patterns
     assert "pytorch_model.bin" not in reranker.allow_patterns
     assert not any(p.startswith(("onnx", "openvino")) or "*" in p for p in reranker.allow_patterns)
+
+
+# ---------------------------------------------------------------------------
+# Where models land: the checkout, the data directory, or paths.modelsDir
+# ---------------------------------------------------------------------------
+
+_AWKWARD = Path("Zoë Müller") / "App Data" / "Polder"
+
+
+def _inventory(tmp_path: Path) -> Path:
+    config = tmp_path / "models.yaml"
+    config.write_text(
+        textwrap.dedent(
+            f"""
+            models:
+              - name: tiny
+                kind: gguf
+                repo_id: example/tiny-gguf
+                filename: tiny.gguf
+                target_path: models/tiny.gguf
+                sha256: "{PAYLOAD_SHA}"
+                license: Apache-2.0
+            """
+        ),
+        encoding="utf-8",
+    )
+    return config
+
+
+def _targets_of_a_download(monkeypatch, tmp_path) -> list[Path]:
+    targets: list[Path] = []
+    monkeypatch.setattr(
+        dm, "download_gguf", lambda entry, **_: targets.append(entry.target_path) or True
+    )
+    assert dm.main(["download", "--config", str(_inventory(tmp_path))]) == 0
+    return targets
+
+
+def test_checkout_mode_downloads_into_the_repository_models_folder(tmp_path, monkeypatch):
+    assert _targets_of_a_download(monkeypatch, tmp_path) == [
+        (dm.REPO_ROOT / "models" / "tiny.gguf").resolve()
+    ]
+    assert "HF_HOME" not in dm.os.environ
+
+
+def test_a_data_dir_moves_the_models_and_the_hugging_face_home(tmp_path, monkeypatch):
+    data = tmp_path / _AWKWARD
+    monkeypatch.setenv("POLDER_DATA_DIR", str(data))
+
+    assert _targets_of_a_download(monkeypatch, tmp_path) == [
+        (data / "models" / "tiny.gguf").resolve()
+    ]
+    assert dm.os.environ["HF_HOME"] == str(data / "models" / "huggingface")
+    assert dm.hf_cache_dir() == data / "models" / "huggingface" / "hub"
+
+
+def test_an_hf_home_from_the_environment_wins(tmp_path, monkeypatch):
+    monkeypatch.setenv("POLDER_DATA_DIR", str(tmp_path / _AWKWARD))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "own-hf"))
+    _targets_of_a_download(monkeypatch, tmp_path)
+    assert dm.os.environ["HF_HOME"] == str(tmp_path / "own-hf")
+
+
+def test_paths_models_dir_relocates_the_models_of_a_checkout(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    big_disk = tmp_path / "Große Platte" / "models"
+    (root / "polder.yaml").write_text(f"paths:\n  modelsDir: '{big_disk}'\n", encoding="utf-8")
+    monkeypatch.setenv("POLDER_ROOT", str(root))
+
+    assert _targets_of_a_download(monkeypatch, tmp_path) == [(big_disk / "tiny.gguf").resolve()]
+    assert dm.os.environ["HF_HOME"] == str(big_disk / "huggingface")
+
+
+def test_a_relative_models_dir_stops_the_download(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "polder.yaml").write_text("paths:\n  modelsDir: models\n", encoding="utf-8")
+    monkeypatch.setenv("POLDER_ROOT", str(root))
+    monkeypatch.setattr(dm, "download_gguf", lambda entry, **_: pytest.fail("downloaded"))
+
+    assert dm.main(["download", "--config", str(_inventory(tmp_path))]) == 1
+    assert "modelsDir" in capsys.readouterr().err

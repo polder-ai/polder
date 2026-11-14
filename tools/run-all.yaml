@@ -15,7 +15,9 @@
 #   pnpm          `pnpm --filter <filter> run <script>` from the repository root; an empty
 #                 filter runs a root script. Binary: pnpm on PATH, then corepack.
 #   llama-server  llama.cpp's server: `--model <model> --host 127.0.0.1 --port <port>` plus
-#                 `extra_args`. Binary: the active profile's llama.dir, else the install that
+#                 `extra_args`. `model` is relative to the repository root; a leading models/
+#                 follows <data>/models (POLDER_DATA_DIR) or paths.modelsDir in polder.yaml.
+#                 Binary: the active profile's llama.dir, else the install that
 #                 `python tools/setup-llama.py` recorded in runtime/llama.cpp/active.json
 #                 (install_dir in tools/llama.yaml), else runtime/llama.cpp/current/, else
 #                 `llama-server` on PATH. The active profile's `llama.gpu_layers` adds
@@ -62,7 +64,8 @@
 #                                  # TCP address already accepts connections
 #   requires_config: agents/<id>/config.yaml
 #                                  # start the service only when this file (relative to the
-#                                  # repository root) exists; otherwise run-all prints one
+#                                  # repository root, or under <data>/config/ with
+#                                  # POLDER_DATA_DIR set) exists; otherwise run-all prints one
 #                                  # notice naming the file and skips it. For agents, so that
 #                                  # none starts on its config.example.yaml.
 #   config_env: POLDER_<ID>_CONFIG # an agent configured through this environment variable
@@ -78,7 +81,8 @@
 # a boolean. An invalid value stops run-all before anything starts.
 
 # Daily log file of run-all itself (all output, including the services').
-# Active only with a log directory: `--log-dir <dir>` (wins) or `logging.dir` below.
+# Active only with a log directory: `--log-dir <dir>` (wins) or `logging.dir` below, or,
+# when neither is set and POLDER_DATA_DIR is, <data>/logs/run-all.
 # The Windows scheduled task (deploy/windows/install-run-all-task.ps1) passes --log-dir.
 #   - file:     <file_prefix>-YYYY-MM-DD.log (local date); a new file after midnight, and
 #               above max_file_mb the day continues in <...>.1.log, .2, ...
@@ -86,7 +90,7 @@
 #   - pruning:  only files with this name pattern, on the date in the name
 #   - ${VAR} in dir is expanded; an unset variable means no file log (WARN)
 logging:
-  dir: ""                    # empty = only via --log-dir
+  dir: ""                    # empty = only via --log-dir (or the data directory, see above)
   file_prefix: "run-all"
   retention_days: 10         # today + 9 earlier days; 0 = never prune
   max_file_mb: 200           # per day, then run-all-DATE.1.log; 0 = no limit

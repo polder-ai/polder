@@ -41,6 +41,7 @@ def _no_process(monkeypatch):
 
     monkeypatch.setattr(setup.subprocess, "run", refuse)
     monkeypatch.delenv(setup.ENV_PROFILE, raising=False)
+    monkeypatch.delenv("POLDER_DATA_DIR", raising=False)
 
 
 # ---------------------------------------------------------------------------
@@ -347,3 +348,63 @@ def test_the_closing_lines_on_windows_set_the_profile_the_powershell_way(tmp_pat
     monkeypatch.setattr(setup.os, "name", "nt")
     text = "\n".join(setup.closing_lines("cpu-16gb", root=tmp_path))
     assert '$env:POLDER_PROFILE = "cpu-16gb"; uv run polder-filesystem-pipeline' in text
+
+
+# ---------------------------------------------------------------------------
+# The per-user data directory (POLDER_DATA_DIR)
+# ---------------------------------------------------------------------------
+
+
+def _data_env(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    data = tmp_path / "Zoë Müller" / "App Data" / "Polder"
+    return data, {"POLDER_DATA_DIR": str(data)}
+
+
+def test_checkout_mode_writes_the_config_where_it_always_did(tmp_path):
+    root = _checkout_with_example(tmp_path / "repo")
+    assert setup.filesystem_config_target(root, {}) == root / "agents/filesystem/config.yaml"
+
+
+def test_with_a_data_dir_the_config_goes_there_and_the_checkout_stays_clean(tmp_path, capsys):
+    root = _checkout_with_example(tmp_path / "repo")
+    data, env = _data_env(tmp_path)
+
+    assert setup.ensure_filesystem_config(root=root, env=env) is True
+
+    target = data / "config" / "agents" / "filesystem" / "config.yaml"
+    assert target.read_text(encoding="utf-8") == "language: en\n"
+    assert not (root / setup.FILESYSTEM_CONFIG).exists()
+    assert str(target) in capsys.readouterr().out
+    # A second run leaves it alone.
+    target.write_text("language: nl\n", encoding="utf-8")
+    assert setup.ensure_filesystem_config(root=root, env=env) is False
+    assert target.read_text(encoding="utf-8") == "language: nl\n"
+
+
+def test_a_checkout_config_does_not_count_in_data_dir_mode(tmp_path):
+    root = _checkout_with_example(tmp_path / "repo")
+    (root / setup.FILESYSTEM_CONFIG).write_text("language: en\n", encoding="utf-8")
+    data, env = _data_env(tmp_path)
+
+    text = "\n".join(setup.closing_lines("cpu-16gb", root=root, env=env))
+
+    assert f'"{data / "config" / "agents" / "filesystem" / "config.yaml"}"' in text
+    assert f"POLDER_DATA_DIR={data}" in text
+
+
+def test_the_setup_loader_and_the_sdk_agree_on_the_layout(tmp_path):
+    """setup.py loads polder_sdk/paths.py by path; it must be the very same resolver."""
+    from polder_sdk import paths as sdk_paths
+
+    loaded = setup.load_sdk_paths()
+    assert Path(loaded.__file__).resolve() == Path(sdk_paths.__file__).resolve()
+    _, env = _data_env(tmp_path)
+    assert loaded.agent_config_file("filesystem", env) == sdk_paths.agent_config_file(
+        "filesystem", env
+    )
+
+
+def test_a_relative_data_dir_stops_setup_before_any_phase(monkeypatch, capsys):
+    monkeypatch.setenv("POLDER_DATA_DIR", "relative/polder")
+    assert setup.main(["--only", "prereqs"]) == 1
+    assert "absolute" in capsys.readouterr().err
