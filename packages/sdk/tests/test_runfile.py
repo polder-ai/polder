@@ -100,9 +100,11 @@ def test_a_missing_run_file_reads_as_none(tmp_path):
 def test_an_invalid_run_file_is_an_error(tmp_path, content):
     path = tmp_path / "run.json"
     path.write_text(content, encoding="utf-8")
+    os.chmod(path, 0o600)  # owner-only, so the content is what is refused
 
-    with pytest.raises(RunFileError):
+    with pytest.raises(RunFileError) as refused:
         runfile.read_run_file(path)
+    assert not isinstance(refused.value, runfile.RunFileUnsafe)
 
 
 def test_a_supervisor_removes_only_its_own_run_file(tmp_path):
@@ -111,7 +113,9 @@ def test_a_supervisor_removes_only_its_own_run_file(tmp_path):
 
     assert runfile.remove_run_file(path, pid=1234) is False
     assert path.exists(), "a newer supervisor's file stays"
-    assert runfile.remove_run_file(path, pid=4242) is True
+    assert runfile.remove_run_file(path, pid=4242, token="another run") is False
+    assert path.exists(), "same pid, other token: a newer run that reused the pid"
+    assert runfile.remove_run_file(path, pid=4242, token="t" * 43) is True
     assert not path.exists()
     assert runfile.remove_run_file(path) is False
 
@@ -142,3 +146,145 @@ def test_a_run_file_of_a_process_that_is_gone_is_stale(monkeypatch):
     monkeypatch.setattr(runfile, "pid_alive", lambda pid: False)
 
     assert runfile.supervisor_reachable(_info()) is False
+
+
+# ---------------------------------------------------------------------------
+# A planted or foreign run file is refused
+# ---------------------------------------------------------------------------
+
+
+@posix_only
+def test_a_run_file_others_can_read_is_refused_as_unsafe(tmp_path):
+    path = tmp_path / "run.json"
+    runfile.write_run_file(path, _info())
+    os.chmod(path, 0o640)
+
+    with pytest.raises(runfile.RunFileUnsafe, match="mode 640"):
+        runfile.read_run_file(path)
+    assert runfile.remove_run_file(path, pid=os.getpid()) is False
+    assert path.exists(), "an unsafe file is left for the user to inspect"
+
+
+@posix_only
+def test_a_run_file_of_another_user_is_refused(tmp_path, monkeypatch):
+    path = tmp_path / "run.json"
+    runfile.write_run_file(path, _info())
+    other_user = os.getuid() + 1
+    monkeypatch.setattr(runfile.os, "getuid", lambda: other_user)
+
+    with pytest.raises(runfile.RunFileUnsafe, match="not owned by you"):
+        runfile.read_run_file(path)
+
+
+@posix_only
+def test_a_symlinked_run_file_is_refused(tmp_path):
+    target = tmp_path / "elsewhere.json"
+    runfile.write_run_file(target, _info())
+    link = tmp_path / "run.json"
+    link.symlink_to(target)
+
+    with pytest.raises(runfile.RunFileUnsafe):
+        runfile.read_run_file(link)
+
+
+@pytest.mark.parametrize(
+    "gateway",
+    [
+        "file:///C:/Windows/System32/calc.exe",
+        "http://example.com:3000/",
+        "http://127.0.0.1/",
+        "http://127.0.0.1:3000/elsewhere",
+        "http://user@127.0.0.1:3000/",
+        "http://127.0.0.1:3000/?next=x",
+        "javascript:alert(1)",
+        "http://127.0.0.1:3000/\x1b[2J",
+    ],
+)
+def test_a_gateway_address_off_loopback_makes_the_file_unsafe(tmp_path, gateway):
+    path = tmp_path / "run.json"
+    raw = _info().to_dict() | {"gateway_url": gateway}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    os.chmod(path, 0o600)
+
+    with pytest.raises(runfile.RunFileUnsafe, match="gateway_url"):
+        runfile.read_run_file(path)
+
+
+@pytest.mark.parametrize(
+    ("url", "canonical"),
+    [
+        ("http://127.0.0.1:3000/", "http://127.0.0.1:3000/"),
+        ("http://127.0.0.1:3000", "http://127.0.0.1:3000/"),
+        ("HTTPS://LOCALHOST:3443/", "https://localhost:3443/"),
+        ("http://[::1]:3000/", "http://[::1]:3000/"),
+        ("http://127.0.0.1:99999/", ""),
+        ("ftp://127.0.0.1:21/", ""),
+    ],
+)
+def test_loopback_url_accepts_only_loopback_http_with_a_port(url, canonical):
+    assert runfile.loopback_url(url) == canonical
+
+
+def test_the_temporary_file_has_a_random_name_and_is_never_reused(tmp_path, monkeypatch):
+    path = tmp_path / "run.json"
+    # A planted link at the old, predictable temporary name is ignored.
+    predictable = tmp_path / f".run.json.{os.getpid()}.tmp"
+    victim = tmp_path / "victim"
+    victim.write_text("keep\n", encoding="utf-8")
+    if os.name != "nt":
+        predictable.symlink_to(victim)
+
+    runfile.write_run_file(path, _info())
+
+    assert victim.read_text(encoding="utf-8") == "keep\n"
+    assert runfile.read_run_file(path) == _info()
+
+
+def test_on_windows_the_run_file_gets_an_owner_only_access_list():
+    calls: list[list[str]] = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    problem = runfile.restrict_to_owner(
+        Path("C:/Users/x/AppData/Local/Polder/run.json"), windows=True, sid="S-1-5-21-1", run=run
+    )
+
+    assert problem == ""
+    assert calls == [
+        [
+            "icacls",
+            str(Path("C:/Users/x/AppData/Local/Polder/run.json")),
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-21-1:F",
+        ]
+    ]
+    assert runfile.icacls_owner_only(Path("d"), "S-1-5-21-1", folder=True)[-1] == (
+        "*S-1-5-21-1:(OI)(CI)F"
+    )
+
+
+def test_a_failing_icacls_is_reported_not_raised():
+    def run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 5, "", "denied")
+
+    problem = runfile.restrict_to_owner(Path("run.json"), windows=True, sid="S-1", run=run)
+
+    assert "icacls exit code 5" in problem
+
+
+def test_outside_windows_no_access_list_is_set():
+    assert runfile.restrict_to_owner(Path("run.json"), windows=False, run=None) == ""
+
+
+def test_the_proof_depends_on_token_and_nonce():
+    nonce = "ab" * 16
+    proof = runfile.channel_proof("token", nonce)
+
+    assert proof == runfile.channel_proof("token", nonce)
+    assert proof != runfile.channel_proof("other", nonce)
+    assert runfile.valid_nonce(nonce)
+    assert not runfile.valid_nonce("zz" * 16)
+    assert not runfile.valid_nonce("ab")

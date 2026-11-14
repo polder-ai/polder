@@ -184,6 +184,22 @@ Polder ended without removing its run file `run.json`, for example after a crash
 or a restart of the computer. Nothing is wrong: `uv run polder start` and `uv run polder stop`
 remove it. You can also delete the file yourself; the message names where it is.
 
+### Polder does not use …/run.json: … refusing it
+
+`polder` found a run file it did not write, or one that other users can read: its owner is someone
+else, its mode is not 600, it is a link, or the gateway address in it is not on `127.0.0.1`.
+Somebody may have put it there to make `polder` open something else, so `polder` neither uses nor
+removes it. Look at the file named in the message. If Polder is not running and you did not
+expect it, delete it, then run `uv run polder start` again. If it is Polder's own file with a
+loosened mode (for example after copying the data directory), `chmod 600` it on macOS and Linux.
+
+### Warning: Polder could not be started outside this window's job; it may stop when this window closes.
+
+Windows only. The window `polder start` runs in keeps its programs in a job that ends them when
+the window closes, and does not let Polder leave it. Keep the window open while you use Polder,
+or start Polder from a PowerShell window you keep open, and report it: this is not verified on
+every Windows setup yet.
+
 ### Polder stopped while starting (exit code 1). The last lines it wrote:
 
 The supervisor ended before the gateway answered. The lines below the message are its own

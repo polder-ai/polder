@@ -3,10 +3,16 @@
 When ``tools/run-all.py`` opens its control channel, it writes ``run.json`` next to
 ``state.json``: ``<data>/run.json`` with ``POLDER_DATA_DIR`` set, else ``<checkout>/data/run.json``.
 The file names the supervisor's process id, the loopback port of the control channel, and the
-random token every request must carry, so only the current user may read it (mode 0600 on POSIX;
-on Windows the folder's per-user ACL applies). The supervisor removes it when it exits. A file
-whose supervisor no longer runs is *stale*: :func:`pid_alive` tells the two apart, and a client
-removes a stale file before it starts a new supervisor.
+random token every request must carry, so only the current user may read it: mode 0600 on POSIX,
+and on Windows a protected access list that grants only the current user (set with ``icacls``).
+The supervisor removes it when it exits. A file whose supervisor no longer runs is *stale*:
+:func:`supervisor_reachable` tells the two apart, and a client removes a stale file before it
+starts a new supervisor.
+
+A run file is trusted only when it is a regular file owned by the current user that nobody else
+can read or change (POSIX), or whose owner is the current user (Windows). Anything else is
+refused as *unsafe* (:class:`RunFileUnsafe`) and never removed automatically: someone may have
+planted it. Its ``gateway_url`` must be an http(s) address on loopback with a port and no path.
 
 Standard library only (plus :mod:`polder_sdk.paths` and :mod:`polder_sdk.profile` for the
 location): the supervisor and the ``polder`` command both read and write it through here.
@@ -14,15 +20,19 @@ location): the supervisor and the ``polder`` command both read and write it thro
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import socket
 import stat
+import subprocess
 import sys
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from polder_sdk import paths
 from polder_sdk.profile import state_file
@@ -32,10 +42,55 @@ RUN_FILE_VERSION = 1
 #: ``Authorization: Bearer <token>`` on every control-channel request.
 AUTH_SCHEME = "Bearer"
 PRIVATE_FILE_MODE = 0o600
+#: A run file is a few hundred bytes; anything much larger is not one.
+MAX_RUN_FILE_BYTES = 64 * 1024
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+#: The client's challenge and the supervisor's answer: proof that the listener knows the token,
+#: asked for before the token is ever sent (a program squatting on a stale port does not).
+NONCE_HEADER = "X-Polder-Nonce"
+PROOF_HEADER = "X-Polder-Proof"
+
+
+def channel_proof(token: str, nonce: str) -> str:
+    """HMAC-SHA256 of the client's nonce under the run's token, as hex."""
+    return hmac.new(token.encode("utf-8"), f"polder-control:{nonce}".encode(), "sha256").hexdigest()
+
+
+def valid_nonce(nonce: str) -> bool:
+    """A nonce is 32 to 128 hex digits."""
+    return 32 <= len(nonce) <= 128 and all(c in "0123456789abcdef" for c in nonce)
 
 
 class RunFileError(ValueError):
     """``run.json`` exists but cannot be used (not JSON, wrong shape, unknown version)."""
+
+
+class RunFileUnsafe(RunFileError):
+    """``run.json`` is not one this user wrote: wrong owner, readable by others, not a regular
+    file, or an address off loopback. It is refused and left in place for the user to inspect."""
+
+
+def loopback_url(url: str) -> str:
+    """``url`` in canonical form when it is ``http(s)://<loopback>:<port>/``; else ``""``.
+
+    Only these addresses are ever opened in a browser or used as a prefix: a run file could
+    otherwise make the launcher open any URL or file.
+    """
+    if not url or not url.isprintable() or any(c.isspace() for c in url):
+        return ""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or port is None:
+        return ""
+    if parts.username or parts.password or parts.query or parts.fragment:
+        return ""
+    if parts.path not in ("", "/") or parts.hostname not in LOOPBACK_HOSTS:
+        return ""
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    return f"{parts.scheme}://{host}:{port}/"
 
 
 @dataclass(frozen=True)
@@ -71,6 +126,9 @@ class RunInfo:
             or not token
         ):
             raise RunFileError(f"{source}: `pid`, `port` and `token` are missing or invalid")
+        gateway = str(raw.get("gateway_url") or "")
+        if gateway and not loopback_url(gateway):
+            raise RunFileUnsafe(f"{source}: `gateway_url` is not a loopback address; refusing it")
         grace = raw.get("grace_s", 20.0)
         return cls(
             pid=pid,
@@ -78,7 +136,7 @@ class RunInfo:
             token=token,
             started_at=str(raw.get("started_at") or ""),
             profile=str(raw.get("profile") or ""),
-            gateway_url=str(raw.get("gateway_url") or ""),
+            gateway_url=loopback_url(gateway),
             detached=bool(raw.get("detached", False)),
             grace_s=float(grace) if isinstance(grace, int | float) else 20.0,
             log_dir=str(raw.get("log_dir") or ""),
@@ -94,22 +152,83 @@ def run_file(env: Mapping[str, str] | None = None, root: Path | None = None) -> 
     return state_file(env, root).parent / RUN_FILE_NAME
 
 
-def write_run_file(path: Path, info: RunInfo) -> Path:
+# ---------------------------------------------------------------------------
+# Owner-only on Windows
+# ---------------------------------------------------------------------------
+
+
+def icacls_owner_only(path: Path, sid: str, *, folder: bool = False) -> list[str]:
+    """The ``icacls`` argv that leaves ``path`` to the user ``sid`` alone (protected DACL)."""
+    grant = f"*{sid}:(OI)(CI)F" if folder else f"*{sid}:F"
+    return ["icacls", str(path), "/inheritance:r", "/grant:r", grant]
+
+
+def restrict_to_owner(
+    path: Path,
+    *,
+    folder: bool = False,
+    windows: bool | None = None,
+    sid: str | None = None,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> str:
+    """On Windows, give ``path`` an access list that grants only the current user.
+
+    Returns ``""`` on success and outside Windows (POSIX uses the file mode), else why it failed,
+    for the caller to warn about. No shell: the argv is a list.
+    """
+    if not (sys.platform == "win32" if windows is None else windows):
+        return ""
+    try:
+        user = sid or current_user_sid()
+        done = run(
+            icacls_owner_only(path, user, folder=folder),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"could not make {path} private to you ({type(exc).__name__}: {exc})"
+    if done.returncode != 0:
+        return f"could not make {path} private to you (icacls exit code {done.returncode})"
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Writing, reading, removing
+# ---------------------------------------------------------------------------
+
+
+def write_run_file(
+    path: Path, info: RunInfo, on_problem: Callable[[str], None] | None = None
+) -> Path:
     """Write ``run.json`` owner-only and atomically (a temporary file, then a rename).
 
-    The folder is created owner-only when it does not exist. The temporary file is created with
-    mode 0600 from the start, so the token is never readable by others, not even briefly.
+    The folder is created owner-only when it does not exist. The temporary file has a random name
+    and is created exclusively with mode 0600 (``mkstemp``); on Windows it gets an owner-only
+    access list before the token is written. ``on_problem`` hears about an access list that could
+    not be set (a warning: the per-user folder still protects it).
     """
+    report = on_problem or (lambda _message: None)
+    created = not path.parent.exists()
     paths.ensure_private_dir(path.parent)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
-    fd = os.open(temporary, flags, PRIVATE_FILE_MODE)
+    if created:
+        problem = restrict_to_owner(path.parent, folder=True)
+        if problem:
+            report(problem)
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary = Path(name)
     try:
+        if sys.platform != "win32":
+            os.fchmod(fd, PRIVATE_FILE_MODE)
+        else:
+            problem = restrict_to_owner(temporary)
+            if problem:
+                report(problem)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
             json.dump(info.to_dict(), out, indent=2)
             out.write("\n")
-        if sys.platform != "win32":
-            os.chmod(temporary, PRIVATE_FILE_MODE)  # an existing temporary kept its old mode
         os.replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)
@@ -117,37 +236,62 @@ def write_run_file(path: Path, info: RunInfo) -> Path:
     return path
 
 
+def _ownership_problem(path: Path, info: os.stat_result) -> str:
+    if not stat.S_ISREG(info.st_mode):
+        return f"{path} is not a regular file; refusing it"
+    if sys.platform == "win32":
+        return _windows_owner_problem(path)
+    if info.st_uid != os.getuid():
+        return f"{path} is not owned by you (uid {info.st_uid}); refusing it"
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o077:
+        return f"{path} can be read or changed by other users (mode {mode:o}); refusing it"
+    return ""
+
+
 def read_run_file(path: Path) -> RunInfo | None:
     """The run file's contents, or None when there is none.
 
     Raises:
+        RunFileUnsafe: the file is not a regular file this user owns and alone can read, or it
+            names an address off loopback.
         RunFileError: the file exists but is not a valid run file.
     """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
-        text = path.read_text(encoding="utf-8")
+        fd = os.open(path, flags)
     except FileNotFoundError:
         return None
-    except OSError as exc:
-        raise RunFileError(f"{path} cannot be read ({exc})") from exc
+    except OSError as exc:  # also a symbolic link (O_NOFOLLOW)
+        raise RunFileUnsafe(f"{path} cannot be opened safely ({exc}); refusing it") from exc
+    with os.fdopen(fd, "rb") as handle:
+        problem = _ownership_problem(path, os.fstat(handle.fileno()))
+        if problem:
+            raise RunFileUnsafe(problem)
+        data = handle.read(MAX_RUN_FILE_BYTES + 1)
+    if len(data) > MAX_RUN_FILE_BYTES:
+        raise RunFileError(f"{path} is too large to be a run file")
     try:
-        raw = json.loads(text)
+        raw = json.loads(data.decode("utf-8"))
     except ValueError as exc:
         raise RunFileError(f"{path} is not JSON ({exc})") from exc
     return RunInfo.from_dict(raw, path)
 
 
-def remove_run_file(path: Path, pid: int | None = None) -> bool:
-    """Remove ``run.json``; with ``pid``, only when it still names that supervisor.
+def remove_run_file(path: Path, pid: int | None = None, token: str | None = None) -> bool:
+    """Remove ``run.json``; with ``pid`` (and ``token``), only when it still names that run.
 
-    A supervisor passes its own pid, so it never removes the file of a newer one. Returns True
-    when a file was removed.
+    A supervisor passes its own pid and token, so it never removes the file of a newer one. A
+    file that is unsafe to read is never removed here. Returns True when a file was removed.
     """
-    if pid is not None:
+    if pid is not None or token is not None:
         try:
             current = read_run_file(path)
         except RunFileError:
-            current = None
-        if current is None or current.pid != pid:
+            return False
+        if current is None or (pid is not None and current.pid != pid):
+            return False
+        if token is not None and not hmac.compare_digest(current.token, token):
             return False
     try:
         path.unlink()
@@ -157,20 +301,17 @@ def remove_run_file(path: Path, pid: int | None = None) -> bool:
 
 
 def private_file_problems(path: Path) -> list[str]:
-    """Why others could read ``path`` (POSIX only; an empty list on Windows or when absent)."""
-    if sys.platform == "win32":
-        return []
+    """Why ``path`` is not a run file only this user owns and reads (empty when absent)."""
     try:
-        mode = stat.S_IMODE(path.lstat().st_mode)
+        info = path.lstat()
     except OSError:
         return []
-    if mode & 0o077:
-        return [f"{path} is readable or writable by other users (mode {mode:o}); expected 600"]
-    return []
+    problem = _ownership_problem(path, info)
+    return [problem] if problem else []
 
 
 # ---------------------------------------------------------------------------
-# Is a process still running?
+# Windows: processes, owners, SIDs
 # ---------------------------------------------------------------------------
 
 if sys.platform == "win32":
@@ -178,16 +319,62 @@ if sys.platform == "win32":
     from ctypes import wintypes
 
     _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    _SYNCHRONIZE = 0x00100000
     _STILL_ACTIVE = 259
+    _WAIT_TIMEOUT = 0x102
     _ERROR_ACCESS_DENIED = 5
+    _SE_FILE_OBJECT = 1
+    _OWNER_SECURITY_INFORMATION = 0x1
+    _TOKEN_QUERY = 0x0008
+    _TOKEN_USER = 1
+    _TOKEN_OWNER = 4
 
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     _kernel32.OpenProcess.restype = wintypes.HANDLE
     _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _kernel32.GetExitCodeProcess.restype = wintypes.BOOL
     _kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    _kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    _kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     _kernel32.CloseHandle.restype = wintypes.BOOL
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _kernel32.LocalFree.restype = ctypes.c_void_p
+    _kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    _advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    _advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    _advapi32.OpenProcessToken.restype = wintypes.BOOL
+    _advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    _advapi32.GetTokenInformation.restype = wintypes.BOOL
+    _advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _advapi32.EqualSid.restype = wintypes.BOOL
+    _advapi32.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    _advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    _advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+
+    def _win_error(what: str) -> OSError:
+        code = ctypes.get_last_error()
+        return OSError(f"{what} failed (win32 error {code})")
 
     def _windows_pid_alive(pid: int) -> bool:
         handle = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
@@ -202,12 +389,97 @@ if sys.platform == "win32":
         finally:
             _kernel32.CloseHandle(handle)
 
+    def _windows_process_watch(pid: int) -> Callable[[], bool]:
+        # The handle pins this very process: a later process with the same id is not it.
+        handle = _kernel32.OpenProcess(_SYNCHRONIZE, False, pid)
+        if not handle:
+            return lambda: False
+
+        def alive() -> bool:
+            return bool(_kernel32.WaitForSingleObject(handle, 0) == _WAIT_TIMEOUT)
+
+        return alive
+
+    def _token_sids() -> list[tuple[Any, Any]]:
+        """(buffer, SID pointer) of this process's user and default owner."""
+        token = wintypes.HANDLE()
+        if not _advapi32.OpenProcessToken(
+            _kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)
+        ):
+            raise _win_error("OpenProcessToken")
+        try:
+            sids: list[tuple[Any, Any]] = []
+            for kind in (_TOKEN_USER, _TOKEN_OWNER):
+                size = wintypes.DWORD()
+                _advapi32.GetTokenInformation(token, kind, None, 0, ctypes.byref(size))
+                buffer = ctypes.create_string_buffer(size.value)
+                if not _advapi32.GetTokenInformation(token, kind, buffer, size, ctypes.byref(size)):
+                    raise _win_error("GetTokenInformation")
+                sids.append((buffer, ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]))
+            return sids
+        finally:
+            _kernel32.CloseHandle(token)
+
+    def _windows_owner_problem(path: Path) -> str:
+        owner = ctypes.c_void_p()
+        descriptor = ctypes.c_void_p()
+        code = _advapi32.GetNamedSecurityInfoW(
+            str(path),
+            _SE_FILE_OBJECT,
+            _OWNER_SECURITY_INFORMATION,
+            ctypes.byref(owner),
+            None,
+            None,
+            None,
+            ctypes.byref(descriptor),
+        )
+        if code != 0:
+            return f"{path}: its owner cannot be read (win32 error {code}); refusing it"
+        try:
+            try:
+                sids = _token_sids()
+            except OSError as exc:
+                return f"{path}: your account cannot be read ({exc}); refusing it"
+            # The user, or the token's default owner (an elevated administrator's files are
+            # owned by the Administrators group).
+            if any(_advapi32.EqualSid(owner, sid) for _buffer, sid in sids):
+                return ""
+            return f"{path} is not owned by you; refusing it"
+        finally:
+            _kernel32.LocalFree(descriptor)
+
+    def current_user_sid() -> str:
+        """The current user's SID as a string (``S-1-5-21-…``)."""
+        _buffer, sid = _token_sids()[0]
+        text = wintypes.LPWSTR()
+        if not _advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            raise _win_error("ConvertSidToStringSid")
+        try:
+            return str(text.value)
+        finally:
+            _kernel32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+
+else:
+
+    def current_user_sid() -> str:
+        """Windows only."""
+        raise OSError("SIDs exist on Windows only")
+
+    def _windows_owner_problem(path: Path) -> str:
+        return ""
+
+
+# ---------------------------------------------------------------------------
+# Is a process still running?
+# ---------------------------------------------------------------------------
+
 
 def supervisor_reachable(info: RunInfo, timeout_s: float = 0.5) -> bool:
-    """True when the run file's supervisor still runs and its control port accepts a connection.
+    """True when the run file's process still runs and its control port accepts a connection.
 
     A run file whose process is gone, or whose pid now belongs to an unrelated process that
-    does not listen on the port, is stale.
+    does not listen on the port, is stale. Whether the listener really is that supervisor is
+    proven over the channel (the client's challenge), not here.
     """
     if not pid_alive(info.pid):
         return False
@@ -231,3 +503,14 @@ def pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def process_watch(pid: int) -> Callable[[], bool]:
+    """A check that stays True while that one process runs.
+
+    On Windows it holds a handle to the process from now on, so a new process that reuses the id
+    later does not count. On POSIX it probes the pid.
+    """
+    if sys.platform == "win32":
+        return _windows_process_watch(pid)
+    return lambda: pid_alive(pid)

@@ -293,6 +293,19 @@ _console_timestamps = False
 # replayed into the file once it is open; None = no longer collecting.
 _EARLY_LINE_CAP = 200
 _early_lines: list[str] | None = []
+# --detached: nobody reads the console (polder start sends it to run-all.console.log). Once the
+# daily log is open nothing more goes there, and before that, or while the log is paused, at most
+# CONSOLE_CAP_BYTES, so the console file stays small and holds no service output.
+CONSOLE_CAP_BYTES = 1_000_000
+_console_detached = False
+_console_bytes = 0
+
+
+def set_detached_console(detached: bool) -> None:
+    """Quiet, capped console output for --detached (see CONSOLE_CAP_BYTES)."""
+    global _console_detached, _console_bytes
+    with _print_lock:
+        _console_detached, _console_bytes = detached, 0
 
 
 def emit(text: str, *, is_error: bool = False) -> None:
@@ -303,6 +316,7 @@ def emit(text: str, *, is_error: bool = False) -> None:
     catches real start-up crashes; a sink that paused after an I/O error hands
     errors back to stderr.
     """
+    global _console_bytes
     with _print_lock:
         sink = _log_sink
         if sink is not None and sink.active:
@@ -312,7 +326,13 @@ def emit(text: str, *, is_error: bool = False) -> None:
         shown = text
         if _console_timestamps:
             shown = f"{datetime.now().astimezone().isoformat(timespec='seconds')} {text}"
-        print(shown, file=stream, flush=True)
+        if not _console_detached:
+            print(shown, file=stream, flush=True)
+        elif not (sink is not None and sink.active) and _console_bytes < CONSOLE_CAP_BYTES:
+            _console_bytes += len(shown.encode("utf-8", "replace")) + 1
+            print(shown, file=stream, flush=True)
+            if _console_bytes >= CONSOLE_CAP_BYTES:
+                print("[run-all] console output capped; see the daily log", file=stream, flush=True)
         if sink is not None:
             sink.write(text)
         elif _early_lines is not None and len(_early_lines) < _EARLY_LINE_CAP:
@@ -2075,12 +2095,19 @@ def index_block(name: str, spec: dict[str, Any]) -> dict[str, str] | None:
     return block
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A request that carries a secret never follows a redirect: a 3xx is an HTTP error."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 def _post_loopback(
     url: str, headers: dict[str, str], timeout_s: float = 5.0
 ) -> tuple[int, dict[str, Any]]:
     """POST to a loopback URL without any proxy; (status, JSON body or {})."""
     request = urllib.request.Request(url, data=b"", method="POST", headers=headers)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
         with opener.open(request, timeout=timeout_s) as response:
             status, raw = int(response.status), response.read(65536)
@@ -2131,7 +2158,7 @@ class SupervisorControl:
         self.started_at = datetime.now().astimezone().isoformat(timespec="seconds")
         self.index_runs: dict[str, Service] = {}
         self._index_via_agent: dict[str, str] = {}
-        self._reported: set[int] = set()
+        self._index_rc: dict[str, int | None] = {}
         self._lock = threading.Lock()
         self._stopping = False
         self._report: StopReport | None = None
@@ -2177,6 +2204,7 @@ class SupervisorControl:
                     grace_s=self.grace_s,
                     log_dir=self.options.log_dir,
                 ),
+                on_problem=warn,
             )
         except OSError:
             channel.close()
@@ -2194,12 +2222,18 @@ class SupervisorControl:
         return True
 
     def tick(self) -> None:
-        """Report index runs that finished (called from the supervisor loop)."""
-        for name, run in list(self.index_runs.items()):
-            proc = run.proc
-            if proc is not None and proc.poll() is not None and id(proc) not in self._reported:
-                self._reported.add(id(proc))
-                info(f"index run of {name} finished (rc={proc.returncode})")
+        """Report index runs that finished, and forget their process (supervisor loop).
+
+        A finished run's process is reaped; its pid may be reused, so it is never signalled
+        again (it leaves `stoppable`).
+        """
+        with self._lock:
+            for name, run in self.index_runs.items():
+                proc = run.proc
+                if proc is not None and proc.poll() is not None:
+                    self._index_rc[name] = proc.returncode
+                    run.proc = None
+                    info(f"index run of {name} finished (rc={proc.returncode})")
 
     def finish(self, report: StopReport) -> None:
         """Hand the report to a waiting stop request, close the channel, remove run.json."""
@@ -2209,15 +2243,22 @@ class SupervisorControl:
             self._watch.close()
         if self.channel is not None:
             self.channel.wait_idle(5.0)
+        token = self.channel.token if self.channel is not None else None
+        if self.channel is not None:
             self.channel.close()
             self.channel = None
-        if self.path is not None and remove_run_file(self.path, os.getpid()):
+        # Only while the file still names this run: its pid and its token.
+        if self.path is not None and remove_run_file(self.path, os.getpid(), token):
             info(f"removed {self.path}")
 
     @property
     def stoppable(self) -> list[Service]:
-        """Everything the stop protocol stops: services, then index runs (stopped first)."""
-        return [*self.runners, *self.index_runs.values()]
+        """Everything the stop protocol stops: services, then index runs that still run (those
+        are stopped first). A finished index run is left out: its pid may belong to another
+        process by now."""
+        with self._lock:
+            running = [run for run in self.index_runs.values() if run.proc is not None]
+        return [*self.runners, *running]
 
     # --- routes (channel threads) ----------------------------------------------------------
 
@@ -2259,7 +2300,7 @@ class SupervisorControl:
             )
         index = [
             {"service": name, "via": "pipeline", "state": "running" if run.running else "done"}
-            | ({"rc": run.proc.returncode} if run.proc is not None and not run.running else {})
+            | ({"rc": self._index_rc.get(name)} if not run.running else {})
             for name, run in self.index_runs.items()
         ] + [
             {"service": name, "via": "agent", "state": "started", "at": at}
@@ -2564,6 +2605,7 @@ def run(
         if supervisor is not None:
             supervisor.begin_stop()
         everything = supervisor.stoppable if supervisor is not None else runners
+        alive_at_stop = [r for r in everything if r.running]
         if ordered_stop.is_set() and not interrupted.is_set():
             report = stop_in_order(
                 everything,
@@ -2581,7 +2623,10 @@ def run(
             report = stop_after_console(
                 everything, interrupted.is_set(), shutdown_grace_s, force_stop, _stop_reason
             )
-        for r in everything:
+        # Only groups whose leader ran when the stop began: the leader was reaped during the
+        # stop, seconds ago. A process forgotten earlier is never signalled (its pid may be
+        # reused).
+        for r in alive_at_stop:
             r.sweep_group()
         info(f"stop report: {report.summary()}")
         if supervisor is not None:
@@ -3126,6 +3171,8 @@ def main() -> int:
         return 1
     grace_s = shutdown.grace_s if args.shutdown_grace is None else args.shutdown_grace
     sink: DailyFileSink | None = None
+    if args.detached:
+        set_detached_console(True)
     if not args.preflight:
         sink = start_file_log(
             args.log_dir,
@@ -3135,6 +3182,8 @@ def main() -> int:
             fallback=logs_dir("run-all"),
         )
         enable_crash_diagnostics(sink)
+        if args.detached and sink is not None:
+            print(f"[run-all] output continues in {sink.config.directory}", flush=True)
 
     only_set = {s.strip() for s in args.only.split(",") if s.strip()} or None
     skip_set = {s.strip() for s in args.skip.split(",") if s.strip()}

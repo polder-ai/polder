@@ -90,13 +90,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   <http://127.0.0.1:3000>; `polder status`, `polder index` (indexing without a second terminal),
   `polder logs [--follow]`, `polder stop`, and `polder doctor` (uv, Node.js, pnpm, profile, data
   directory, models, llama.cpp, ports; a plain-language fix for each problem). Double-click
-  `Polder.command` (macOS), `Polder.cmd` or `polder.ps1` (Windows) to start; the docs show a
-  Linux desktop entry. Setup now ends with these commands; the run-all commands stay for
+  `Polder.command` (macOS), `Polder.cmd` or `polder.ps1` (Windows) to start; they run offline and
+  never download anything. The docs show a Linux desktop entry. Setup now ends with these commands; the run-all commands stay for
   developers.
 - run-all's control channel (ADR 0015): it listens on a free port on `127.0.0.1` and writes the
   port and a random token to an owner-only `run.json` next to `state.json`, which it removes on
   exit. `GET /status`, `POST /stop`, and `POST /index` need the token and refuse non-loopback
-  clients, foreign `Host` headers, and browser requests. A stop asks the services one by one, the
+  clients, foreign `Host` headers, browser requests, and slow or malformed requests. `polder`
+  uses only a run file that you own and nobody else can read (on Windows an owner-only access
+  list), opens only a loopback gateway address, proves the supervisor knows the token before it
+  sends it, never follows redirects, and strips terminal escapes from what it prints. A stop asks the services one by one, the
   last of the inventory first (`SIGTERM` to each service's process group, `CTRL_BREAK` on
   Windows), waits up to the grace period, kills what still runs, and reports which services
   stopped cleanly. `SIGTERM` to run-all and the exit of a `--parent-pid` process stop it the same

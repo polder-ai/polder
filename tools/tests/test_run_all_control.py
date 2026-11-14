@@ -867,3 +867,143 @@ def test_port_owner_on_windows_reads_netstat_and_tasklist_in_any_language():
 
     assert run_all.port_owner(3000, windows=True, run=run) == "node.exe (pid 4242)"
     assert calls[1] == ["tasklist", "/FI", "PID eq 4242", "/FO", "CSV", "/NH"]
+
+
+# ---------------------------------------------------------------------------
+# Security review follow-ups
+# ---------------------------------------------------------------------------
+
+
+def test_a_finished_index_run_is_forgotten_and_never_signalled(children, monkeypatch):
+    monkeypatch.delenv("POLDER_EXAMPLE_API_KEY", raising=False)
+    _pipeline(monkeypatch, [])
+    started, _events, _honors = children
+    control = _control(children, [_spec(AGENT, 7777, index=INDEX)])
+    control.index()
+    run = control.index_runs[AGENT]
+    started[-1].rc = 0  # the pipeline finished; its pid may be reused from now on
+
+    control.tick()
+
+    assert run.proc is None
+    assert run not in control.stoppable
+    status = control.status()[1]["index"][0]
+    assert (status["state"], status["rc"]) == ("done", 0)
+
+
+@posix_only
+def test_only_groups_alive_when_the_stop_began_are_swept(tmp_path, monkeypatch, children):
+    _free_ports(monkeypatch)
+    started, _events, _honors = children
+    swept: list[int] = []
+    monkeypatch.setattr(run_all.os, "killpg", lambda pgid, sig: swept.append(pgid))
+    run_file = tmp_path / "run.json"
+
+    def stop():
+        _wait_for(run_file)
+        crashed = started[0]
+        crashed.rc = 1  # crashed earlier: the supervisor loop forgets it
+        time.sleep(0.8)
+        return _call(json.loads(run_file.read_text(encoding="utf-8")), "POST", "/stop")
+
+    def clean_exit(self):
+        os.killpg(self.proc.pid, signal.SIGTERM)
+        self.proc.rc = 0
+
+    monkeypatch.setattr(run_all.Service, "request_clean_stop", clean_exit)
+    thread, _result = _in_background(stop)
+    run_all.run(
+        [_spec("fusion", 8001, restart="no"), _spec("api", 3000)],
+        control=run_all.ControlOptions(detached=True, step_s=0.1, run_file=run_file),
+    )
+    thread.join(10)
+
+    fusion, api = started
+    # api: its stop signal, then the sweep of its group. fusion: never, its pid was reaped.
+    assert swept == [api.pid, api.pid]
+    assert fusion.pid not in swept
+
+
+class _Redirect(http.server.BaseHTTPRequestHandler):
+    target = ""
+
+    def do_POST(self):
+        self.send_response(307)
+        self.send_header("Location", _Redirect.target)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        return
+
+
+class _Collect(http.server.BaseHTTPRequestHandler):
+    seen: ClassVar[list[dict[str, str]]] = []
+
+    def do_POST(self):
+        _Collect.seen.append(dict(self.headers))
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    do_GET = do_POST
+
+    def log_message(self, *args):
+        return
+
+
+@pytest.fixture
+def redirect_pair():
+    servers = [http.server.ThreadingHTTPServer(("127.0.0.1", 0), h) for h in (_Redirect, _Collect)]
+    for server in servers:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    _Collect.seen = []
+    _Redirect.target = f"http://127.0.0.1:{servers[1].server_address[1]}/api/run"
+    yield servers[0].server_address[1]
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_api_key_never_follows_a_redirect(redirect_pair):
+    status, _body = run_all._post_loopback(
+        f"http://127.0.0.1:{redirect_pair}/api/run", {"X-API-Key": "k-123"}
+    )
+
+    assert status == 307
+    assert _Collect.seen == [], "nothing, and so no key, reached the redirect target"
+
+
+def test_a_detached_console_is_quiet_once_the_daily_log_is_open(tmp_path, capsys):
+    run_all.set_detached_console(True)
+    try:
+        run_all.emit("[run-all] before the log")
+        sink = run_all.start_file_log(str(tmp_path), run_all.LoggingConfig(), "banner")
+        run_all.emit("[fusion] a service line with document text")
+    finally:
+        run_all.set_log_sink(None)
+        run_all.set_detached_console(False)
+        run_all._early_lines = []
+
+    out = capsys.readouterr().out
+    assert "before the log" in out
+    assert "document text" not in out
+    assert sink is not None
+    assert "document text" in "".join(p.read_text(encoding="utf-8") for p in tmp_path.glob("*.log"))
+
+
+def test_a_detached_console_without_a_log_is_capped(capsys, monkeypatch):
+    monkeypatch.setattr(run_all, "CONSOLE_CAP_BYTES", 100)
+    run_all.set_detached_console(True)
+    try:
+        for n in range(50):
+            run_all.emit(f"[svc] line {n:02d}")
+    finally:
+        run_all.set_detached_console(False)
+        run_all._early_lines = []
+
+    out = capsys.readouterr().out
+    assert "line 00" in out
+    assert "line 49" not in out
+    assert out.count("console output capped") == 1

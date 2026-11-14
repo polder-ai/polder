@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
+import time
 from typing import Any
 
 import pytest
 
 import control_channel
 from control_channel import ControlChannel, ParentWatch, StopReport, stop_in_order
+from polder_sdk.runfile import channel_proof
 
 
 class FakeController:
@@ -343,11 +346,88 @@ def test_on_posix_the_parent_is_gone_once_this_process_is_re_parented(monkeypatc
     assert control_channel.parent_alive_check(1)() is True
 
 
-def test_on_windows_the_parent_pid_is_probed(monkeypatch):
-    import polder_sdk.runfile as runfile
+def test_on_windows_a_handle_to_the_parent_is_opened_at_start(monkeypatch):
+    opened: list[int] = []
+
+    def watch(pid):
+        opened.append(pid)  # at start, not at the first check
+        return lambda: pid == 77
 
     monkeypatch.setattr(control_channel.os, "name", "nt")
-    monkeypatch.setattr(runfile, "pid_alive", lambda pid: pid == 77)
+    monkeypatch.setattr(control_channel, "process_watch", watch)
 
-    assert control_channel.parent_alive_check(77)() is True
+    alive = control_channel.parent_alive_check(77)
+    assert opened == [77]
+    assert alive() is True
     assert control_channel.parent_alive_check(78)() is False
+
+
+# ---------------------------------------------------------------------------
+# Proof of the token, request hygiene
+# ---------------------------------------------------------------------------
+
+
+def _raw(channel, request: bytes) -> bytes:
+    with socket.create_connection(("127.0.0.1", channel.port), timeout=5) as conn:
+        conn.sendall(request)
+        chunks = []
+        while chunk := conn.recv(4096):
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def test_every_answer_proves_the_token_even_a_refusal(channel):
+    nonce = "0123456789abcdef" * 2
+    expected = channel_proof("secret-token-123", nonce)
+
+    connection = http.client.HTTPConnection("127.0.0.1", channel.port, timeout=5)
+    connection.request("GET", "/status", headers={"X-Polder-Nonce": nonce})
+    refused = connection.getresponse()
+    refused.read()
+    connection.close()
+
+    assert refused.status == 401
+    assert refused.getheader("X-Polder-Proof") == expected
+    assert channel.controller.calls == []
+
+
+def test_an_invalid_nonce_gets_no_proof(channel):
+    connection = http.client.HTTPConnection("127.0.0.1", channel.port, timeout=5)
+    connection.request("GET", "/status", headers={"X-Polder-Nonce": "not hex"})
+    response = connection.getresponse()
+    response.read()
+    connection.close()
+
+    assert response.getheader("X-Polder-Proof") is None
+
+
+@pytest.mark.parametrize("length", ["\u0661\u0662", "-1", "1e3"])
+def test_a_content_length_that_is_not_ascii_digits_is_a_bad_request(channel, length):
+    answer = _raw(
+        channel,
+        (
+            f"POST /stop HTTP/1.1\r\nHost: 127.0.0.1:{channel.port}\r\n"
+            f"Authorization: Bearer secret-token-123\r\nContent-Length: {length}\r\n\r\n"
+        ).encode(),
+    )
+
+    assert answer.startswith(b"HTTP/1.0 400") or answer.startswith(b"HTTP/1.1 400")
+    assert channel.controller.calls == []
+
+
+def test_a_slow_client_is_cut_off_at_the_deadline(monkeypatch):
+    monkeypatch.setattr(control_channel._Handler, "deadline_s", 0.3)
+    opened = ControlChannel(FakeController(), token="secret-token-123")
+    opened.start()
+    try:
+        with socket.create_connection(("127.0.0.1", opened.port), timeout=5) as conn:
+            conn.sendall(b"GET /status HTTP/1.1\r\n")  # and then nothing more
+            started = time.monotonic()
+            closed = conn.recv(4096)
+            waited = time.monotonic() - started
+    finally:
+        opened.close()
+
+    assert closed == b"", "the server closed the connection"
+    assert waited < 3
+    assert opened.controller.calls == []

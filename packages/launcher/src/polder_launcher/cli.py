@@ -16,12 +16,13 @@ loopback control channel; it never starts a service itself. Exit codes: 0 done, 
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 import time
 import webbrowser
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,7 @@ from polder_launcher.runall import (
     spawn_detached,
     tail_lines,
 )
-from polder_sdk.runfile import RunFileError, pid_alive, read_run_file
+from polder_sdk.runfile import RunFileError, loopback_url, pid_alive, read_run_file
 
 EXIT_OK, EXIT_FAILED, EXIT_NOT_RUNNING = 0, 1, 3
 DEFAULT_START_TIMEOUT_S = 600.0
@@ -72,8 +73,28 @@ class Context:
     detect: Callable[[], Any] | None = None
 
 
+# C0 and C1 control characters (escape sequences included), except tab: text from the supervisor,
+# its logs, or a run file is data and must not drive the terminal.
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+
+
+def printable(text: str) -> str:
+    """``text`` without control characters, so it cannot move the cursor or recolor the terminal."""
+    return _CONTROL.sub("", text)
+
+
+def _say_unsafe(ctx: Context, installation: Installation, found: Supervisor) -> None:
+    ctx.out(
+        f"Polder does not use {installation.run_file}: {found.problem}. Somebody else may have "
+        "put it there. Look at it, and delete it if you did not expect it; `polder` never "
+        "removes it for you."
+    )
+
+
 def _say_not_running(ctx: Context, installation: Installation, found: Supervisor) -> None:
-    if found.state is SupervisorState.STALE and found.info is not None:
+    if found.state is SupervisorState.UNSAFE:
+        _say_unsafe(ctx, installation, found)
+    elif found.state is SupervisorState.STALE and found.info is not None:
         ctx.out(
             f"Polder is not running. A run file from an earlier run (pid {found.info.pid}) was "
             f"left behind at {installation.run_file}; `{START_CMD}` removes it."
@@ -101,9 +122,13 @@ def _run_all_args(args: argparse.Namespace, installation: Installation) -> list[
 
 
 def _open(ctx: Context, installation: Installation, url: str, no_browser: bool) -> None:
+    """Open the gateway: only a loopback http(s) address, never what a file says as such."""
     if no_browser or not url:
         return
     target = browser_target(installation, url, ctx.run)
+    if not target:
+        ctx.out("The gateway address is not a loopback address; not opening it.")
+        return
     try:
         opened = ctx.open_browser(target)
     except Exception:  # webbrowser raises when no browser can be found
@@ -114,7 +139,11 @@ def _open(ctx: Context, installation: Installation, url: str, no_browser: bool) 
 
 def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
     installation = ctx.load()
+    ctx.out(f"Polder in {installation.root}")
     found = find_supervisor(installation.run_file)
+    if found.state is SupervisorState.UNSAFE:
+        _say_unsafe(ctx, installation, found)
+        return EXIT_FAILED
     if found.state is SupervisorState.RUNNING and found.info is not None:
         url = found.info.gateway_url
         ctx.out(f"Polder already runs (pid {found.info.pid}){f': {url}' if url else ''}.")
@@ -145,8 +174,10 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         for hint in service.get("prereqs") or []:
             ctx.out(f"Note: {service.get('name')} may not start: {hint}")
 
-    proc, console = spawn_detached(installation, run_all_args, ctx.popen)
-    url = check.gateway_url
+    proc, console = spawn_detached(
+        installation, run_all_args, ctx.popen, warn=lambda text: ctx.out(f"Warning: {text}")
+    )
+    url = loopback_url(check.gateway_url)
     ctx.out(
         "Starting Polder in the background. The first start builds the web app and loads the "
         "models; that can take a few minutes."
@@ -263,6 +294,9 @@ def cmd_status(args: argparse.Namespace, ctx: Context) -> int:
 def cmd_stop(args: argparse.Namespace, ctx: Context) -> int:
     installation = ctx.load()
     found = find_supervisor(installation.run_file)
+    if found.state is SupervisorState.UNSAFE:
+        _say_unsafe(ctx, installation, found)
+        return EXIT_FAILED
     if found.state is not SupervisorState.RUNNING or found.info is None:
         if clear_stale(installation.run_file, found):
             ctx.out(
@@ -462,8 +496,11 @@ def main(argv: Sequence[str] | None = None, ctx: Context | None = None) -> int:
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
+    context = ctx or Context()
+    shown = context.out
+    context = replace(context, out=lambda text: shown(printable(text)))
     try:
-        code: int = args.handler(args, ctx or Context())
+        code: int = args.handler(args, context)
     except LauncherError as exc:
         print(f"polder: {exc}", file=sys.stderr, flush=True)
         return EXIT_FAILED

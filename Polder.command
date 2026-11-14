@@ -3,6 +3,9 @@
 # Terminal opens for a moment; Polder keeps running in the background after it closes.
 # Stop Polder with `uv run polder stop` (or `polder stop` from this folder).
 cd "$(dirname "$0")" || exit 1
+# Never download anything from here: no Python, no packages (setup does that).
+UV_PYTHON_DOWNLOADS=never
+export UV_PYTHON_DOWNLOADS
 
 uv_bin=$(command -v uv 2>/dev/null)
 for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv" /opt/homebrew/bin/uv /usr/local/bin/uv; do
@@ -17,7 +20,7 @@ if [ -z "$uv_bin" ]; then
   exit 1
 fi
 
-"$uv_bin" run --no-sync polder start "$@"
+"$uv_bin" run --no-sync --offline polder start "$@"
 status=$?
 if [ "$status" -ne 0 ]; then
   printf 'Press Return to close this window. '

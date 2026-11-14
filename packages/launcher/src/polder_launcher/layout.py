@@ -1,25 +1,26 @@
 """Where the Polder installation is, and where the supervisor keeps its run file and logs.
 
 The ``polder`` command drives ``tools/run-all.py`` of one installation. It finds that
-installation in this order: ``POLDER_ROOT``; the working directory or one of its parents; the
-folders above this module (an editable install in the checkout). The installation is the first
-folder that holds ``tools/run-all.py``.
+installation in this order: ``POLDER_ROOT``; the installation this package lives in (the folders
+above this module, as in a checkout's editable install); only when there is none, the working
+directory or one of its parents. The installation is the first folder that holds
+``tools/run-all.py``. So ``polder`` run inside another folder never runs that folder's code by
+accident, and the commands that start something say which installation they use.
 
 ``POLDER_DATA_DIR`` decides where the run file and the logs are, as for every other component
 (ADR 0007). run-all also reads the variable from the checkout's ``.env``, so the launcher does the
-same; the shell's value always wins. Without it, the files stay in the checkout's ``data/``
-folder, next to ``state.json``.
+same, with a parser of its own (nothing from the installation is executed for it); the shell's
+value always wins. Without it, the files stay in the checkout's ``data/`` folder, next to
+``state.json``.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import ModuleType
 
 from polder_sdk import paths
 from polder_sdk.profile import state_file
@@ -27,7 +28,6 @@ from polder_sdk.runfile import run_file
 
 ENV_ROOT = "POLDER_ROOT"
 RUN_ALL = Path("tools") / "run-all.py"
-BOOTSTRAP_HELPERS = Path("tools") / "bootstrap_helpers.py"
 ENV_FILE = ".env"
 #: The supervisor's daily logs (run-all's own `logging.file_prefix` default).
 LOG_COMPONENT = "run-all"
@@ -45,10 +45,10 @@ def _candidates(env: Mapping[str, str], cwd: Path, module_file: Path) -> Iterabl
     if override:
         yield Path(override).expanduser()
         return
-    origin = cwd.resolve()
-    yield from (origin, *origin.parents)
     here = module_file.resolve().parent
     yield from (here, *here.parents)
+    origin = cwd.resolve()
+    yield from (origin, *origin.parents)
 
 
 def find_root(
@@ -73,14 +73,33 @@ def find_root(
     )
 
 
-def load_tools_module(root: Path, relative: Path, name: str) -> ModuleType:
-    """Load one of the standard-library-only helpers in ``tools/`` by path."""
-    spec = importlib.util.spec_from_file_location(name, root / relative)
-    if spec is None or spec.loader is None:
-        raise LauncherError(f"cannot load {relative} from {root}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def env_file_value(path: Path, key: str) -> str:
+    """The first value of ``key`` in a KEY=VALUE ``.env`` file, as run-all reads it ("" if none).
+
+    The rules of ``tools/bootstrap_helpers.parse_env_file``: comments and blank lines are
+    skipped, an ``export `` or ``$env:`` prefix is dropped, one layer of matching quotes is
+    stripped, and the first occurrence wins. Parsed here, so nothing in the file's installation
+    is executed.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        for prefix in ("export ", "$env:"):
+            if line.startswith(prefix):
+                line = line[len(prefix) :].lstrip()
+        name, sep, value = line.partition("=")
+        if not sep or name.strip() != key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        return value
+    return ""
 
 
 @dataclass(frozen=True)
@@ -117,10 +136,6 @@ class Installation:
         """The interpreter that runs run-all: this one, the workspace's."""
         return sys.executable
 
-    def helpers(self) -> ModuleType:
-        """``tools/bootstrap_helpers.py`` (uv, pnpm, .env parsing), loaded by path."""
-        return load_tools_module(self.root, BOOTSTRAP_HELPERS, "polder_bootstrap_helpers")
-
 
 def load_installation(
     env: Mapping[str, str] | None = None,
@@ -137,14 +152,8 @@ def load_installation(
     """
     environ = dict(os.environ if env is None else env)
     root = find_root(environ, cwd, module_file)
-    if not environ.get(paths.ENV_DATA_DIR, "").strip() and (root / ENV_FILE).is_file():
-        try:
-            pairs, _malformed = load_tools_module(
-                root, BOOTSTRAP_HELPERS, "polder_bootstrap_helpers"
-            ).parse_env_file(root / ENV_FILE)
-        except (OSError, LauncherError):
-            pairs = {}
-        value = str(pairs.get(paths.ENV_DATA_DIR, "")).strip()
+    if not environ.get(paths.ENV_DATA_DIR, "").strip():
+        value = env_file_value(root / ENV_FILE, paths.ENV_DATA_DIR).strip()
         if value:
             environ[paths.ENV_DATA_DIR] = value
     try:

@@ -7,8 +7,12 @@ reach the supervisor through this channel instead:
   carry ``Authorization: Bearer <token>``; the token is random per run and is written, with the
   port, to the owner-only run file (:mod:`polder_sdk.runfile`). The channel refuses a peer that
   is not loopback, a ``Host`` header other than the loopback address it listens on (DNS
-  rebinding), and any request with an ``Origin`` header (a web page). It never logs a request
-  line, a header, or the token. Routes: ``GET /status``, ``POST /stop``, ``POST /index``.
+  rebinding), and any request with an ``Origin`` header (a web page). A client's
+  ``X-Polder-Nonce`` gets an ``X-Polder-Proof`` (HMAC of the nonce under the token) on every
+  answer, refusals included, so a client can check it talks to this run before it sends the
+  token. A connection must deliver its request within a deadline. The channel never logs a
+  request line, a header, or the token. Routes: ``GET /status``, ``POST /stop``,
+  ``POST /index``.
 * **stop_in_order**: the stop protocol. It asks each service to shut down cleanly, the last
   service of the inventory first, gives each a few seconds before it moves on, waits for all of
   them up to the grace period, and then stops what still runs. It returns a report of which
@@ -25,6 +29,7 @@ import hmac
 import json
 import os
 import secrets
+import socket
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -34,13 +39,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Protocol
 
 from polder_sdk.net import is_loopback, require_loopback
-from polder_sdk.runfile import AUTH_SCHEME
+from polder_sdk.runfile import (
+    AUTH_SCHEME,
+    NONCE_HEADER,
+    PROOF_HEADER,
+    channel_proof,
+    process_watch,
+    valid_nonce,
+)
 
 CONTROL_HOST = "127.0.0.1"
 # Request bodies are not used; anything larger than this is refused unread.
 MAX_BODY_BYTES = 4096
 # A client that sends nothing for this long is disconnected.
 REQUEST_TIMEOUT_S = 10.0
+# A client must have sent its whole request (line, headers, body) within this long.
+REQUEST_DEADLINE_S = 15.0
 
 
 class Controller(Protocol):
@@ -81,8 +95,25 @@ class _Server(ThreadingHTTPServer):
 class _Handler(BaseHTTPRequestHandler):
     server: _Server
     timeout = REQUEST_TIMEOUT_S
+    deadline_s = REQUEST_DEADLINE_S
     server_version = "polder-run-all"
     sys_version = ""
+
+    def setup(self) -> None:
+        super().setup()
+        # A slow client that sends a byte now and then never hits the socket timeout; the
+        # deadline closes it anyway. Cancelled once the request is read.
+        self._deadline = threading.Timer(self.deadline_s, self._expire)
+        self._deadline.daemon = True
+        self._deadline.start()
+
+    def _expire(self) -> None:
+        with contextlib.suppress(OSError):
+            self.connection.shutdown(socket.SHUT_RDWR)
+
+    def finish(self) -> None:
+        self._deadline.cancel()
+        super().finish()
 
     # Never log a request line or a header: the Authorization header carries the token.
     def log_message(self, format: str, *args: Any) -> None:
@@ -96,6 +127,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Connection", "close")
+        nonce = self.headers.get(NONCE_HEADER, "") if self.headers else ""
+        if valid_nonce(nonce):
+            self.send_header(PROOF_HEADER, channel_proof(self.server.channel.token, nonce))
         self.end_headers()
         with contextlib.suppress(OSError):
             self.wfile.write(payload)
@@ -110,7 +144,9 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host", "") not in channel.allowed_hosts:
             return HTTPStatus.FORBIDDEN, "unexpected Host header"
         length = self.headers.get("Content-Length", "0")
-        if not length.isdigit() or int(length) > MAX_BODY_BYTES:
+        if not (length.isascii() and length.isdigit()):
+            return HTTPStatus.BAD_REQUEST, "invalid Content-Length"
+        if int(length) > MAX_BODY_BYTES:
             return HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request body too large"
         if not token_matches(self.headers.get("Authorization"), channel.token):
             return HTTPStatus.UNAUTHORIZED, "missing or wrong token"
@@ -133,6 +169,7 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length:
             self.rfile.read(length)  # drained, never used
+        self._deadline.cancel()  # the request is read; a stop may take its time to answer
         routes: dict[tuple[str, str], Callable[[], tuple[int, dict[str, Any]]]] = {
             ("GET", "/status"): self.server.channel.controller.status,
             ("POST", "/stop"): lambda: self.server.channel.controller.stop("polder stop"),
@@ -322,12 +359,12 @@ def parent_alive_check(parent_pid: int) -> Callable[[], bool]:
     """A check that is True while ``parent_pid`` still runs.
 
     POSIX: the parent is gone once this process has another parent (it was re-parented), which
-    also holds when the old pid is reused. Windows has no re-parenting, so the pid is probed.
+    also holds when the old pid is reused. Windows has no re-parenting: a handle to the parent,
+    opened at start, is waited on.
     """
     if os.name == "nt":
-        from polder_sdk.runfile import pid_alive
-
-        return lambda: pid_alive(parent_pid)
+        # A handle opened now pins that process; a later one with the same id does not count.
+        return process_watch(parent_pid)
     return lambda: os.getppid() == parent_pid
 
 

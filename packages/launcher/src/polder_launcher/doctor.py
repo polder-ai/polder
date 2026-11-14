@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
-from collections.abc import Callable, Sequence
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from polder_launcher.client import SupervisorState, find_supervisor
@@ -27,14 +30,35 @@ class Check:
     fix: str = ""
 
 
+def find_uv(env: Mapping[str, str], which: Callable[[str], str | None]) -> list[str] | None:
+    """uv as run-all finds it: ``POLDER_UV_BIN``, ``uv`` on PATH, ``~/.local/bin/uv``."""
+    configured = env.get("POLDER_UV_BIN", "").strip()
+    if configured:
+        path = Path(configured).expanduser()
+        return [str(path)] if path.is_file() else None
+    found = which("uv")
+    if found:
+        return [found]
+    fallback = Path.home() / ".local" / "bin" / ("uv.exe" if os.name == "nt" else "uv")
+    return [str(fallback)] if fallback.is_file() else None
+
+
+def find_pnpm(which: Callable[[str], str | None]) -> list[str] | None:
+    """pnpm on PATH, else Corepack's ``corepack pnpm``."""
+    for name in ("pnpm", "pnpm.cmd"):
+        found = which(name)
+        if found:
+            return [found]
+    corepack = which("corepack") or which("corepack.cmd")
+    return [corepack, "pnpm"] if corepack else None
+
+
 def _tools(installation: Installation, which: Callable[[str], str | None]) -> list[Check]:
+    # Resolved here, not by loading tools/bootstrap_helpers.py: the doctor runs no code of the
+    # installation it checks.
     checks: list[Check] = []
-    try:
-        helpers = installation.helpers()
-        uv = helpers.resolve_uv()
-        pnpm = helpers.resolve_pnpm()
-    except Exception:  # a broken checkout: report it, keep checking
-        uv = pnpm = None
+    uv = find_uv(installation.env, which)
+    pnpm = find_pnpm(which)
     if uv:
         checks.append(Check(OK, f"uv found: {uv[0]}"))
     else:
@@ -125,6 +149,11 @@ def _data_dir(installation: Installation) -> list[Check]:
     for folder in (data, *(data / name for name in paths.TOP_LEVEL_DIRS)):
         problems.extend(paths.private_dir_problems(folder))
     if not problems:
+        if sys.platform == "win32":
+            # The folder's access list is not inspected here.
+            return [
+                Check(OK, f"data directory {data} (its permissions are not checked on Windows)")
+            ]
         return [Check(OK, f"data directory {data}: only you can change it")]
     return [
         Check(
@@ -146,6 +175,16 @@ def _supervisor(installation: Installation) -> tuple[list[Check], bool]:
     elif running and found.info is not None:
         where = found.info.gateway_url or "no gateway on this machine"
         checks.append(Check(OK, f"Polder is running (pid {found.info.pid}): {where}"))
+    elif found.state is SupervisorState.UNSAFE:
+        checks.append(
+            Check(
+                PROBLEM,
+                f"{found.problem}. Polder does not use it.",
+                f"Look at {path}; delete it if you did not expect it. Polder never removes it "
+                "for you.",
+            )
+        )
+        return checks, False
     elif found.state is SupervisorState.STALE and found.info is not None:
         checks.append(
             Check(

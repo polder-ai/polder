@@ -1,9 +1,15 @@
 # Polder for Windows PowerShell: start Polder and open it in your browser.
-#   powershell -ExecutionPolicy Bypass -File polder.ps1            (or right-click > Run with PowerShell)
-#   powershell -ExecutionPolicy Bypass -File polder.ps1 stop       (any `polder` command works)
+#   .\polder.ps1            (or right-click > Run with PowerShell)
+#   .\polder.ps1 stop       (any `polder` command works)
+# When Windows refuses to run it because it came from the internet, allow it once with
+#   Unblock-File .\polder.ps1
+# or for this PowerShell window only with
+#   Set-ExecutionPolicy -Scope Process RemoteSigned
 # Polder keeps running in the background after this window closes.
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
+# Never download anything from here: no Python, no packages (setup does that).
+$env:UV_PYTHON_DOWNLOADS = 'never'
 
 $uv = (Get-Command uv -ErrorAction SilentlyContinue).Source
 if (-not $uv) {
@@ -18,7 +24,7 @@ if (-not $uv) {
 }
 
 $command = if ($args.Count -gt 0) { $args } else { @('start') }
-& $uv run --no-sync polder @command
+& $uv run --no-sync --offline polder @command
 $status = $LASTEXITCODE
 if ($status -ne 0) { Read-Host 'Press Enter to close this window' | Out-Null }
 exit $status

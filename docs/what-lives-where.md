@@ -58,8 +58,8 @@ write to it.
 | `threads.db` (chat threads, roles, audit log) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
 | `api.log`, only after you set `observability.logRotation.enabled` to `true` | the API gateway | `data/` | `<data>/logs/api/` | grows with use |
 | run-all's daily log | `tools/run-all.py` | none, unless you pass `--log-dir <dir>` (see [Running the platform](operations/run-all.md#logs)); under `polder start`, `data/logs/run-all/` | `<data>/logs/run-all/`, unless you pass `--log-dir` or set `logging.dir` | grows with use |
-| `run-all.console.log`: what run-all prints before its daily log is open, overwritten on every start | `uv run polder start` | `data/logs/run-all/` | `<data>/logs/run-all/` | none (a few kilobytes) |
-| `run.json`: the port and token of run-all's control channel, readable only by you (mode 600 on Linux and macOS); removed when run-all exits, and a leftover is removed by the next `polder start` or `polder stop` | `tools/run-all.py`, while it runs | `data/run.json`, next to `state.json` | `<data>/run.json` | none (under a kilobyte) |
+| `run-all.console.log`: what run-all prints before its daily log is open (at most 1 MB, readable only by you), overwritten on every start | `uv run polder start` | `data/logs/run-all/` | `<data>/logs/run-all/` | none (a few kilobytes) |
+| `run.json`: the port and token of run-all's control channel, readable only by you (mode 600 on Linux and macOS, an owner-only access list on Windows); removed when run-all exits, and a leftover is removed by the next `polder start` or `polder stop` | `tools/run-all.py`, while it runs | `data/run.json`, next to `state.json` | `<data>/run.json` | none (under a kilobyte) |
 
 `<data>` is the data directory and `<id>` an agent: `confluence` or `jira`. Nothing writes to
 `<data>/branding/` yet; that folder is reserved.

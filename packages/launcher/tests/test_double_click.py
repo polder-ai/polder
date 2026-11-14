@@ -20,7 +20,10 @@ REPO = Path(__file__).resolve().parents[3]
 def test_each_entry_runs_polder_without_installing_anything(name):
     text = (REPO / name).read_text(encoding="utf-8")
 
-    assert "run --no-sync polder" in text, "a double-click must never sync or download"
+    assert "run --no-sync --offline polder" in text, "a double-click must never download"
+    assert "UV_PYTHON_DOWNLOADS" in text
+    assert "never" in text
+    assert "Bypass" not in text
     assert "start" in text
 
 

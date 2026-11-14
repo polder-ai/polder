@@ -9,14 +9,17 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
+from urllib.parse import urlsplit
 
 from polder_launcher.layout import CONSOLE_LOG_NAME, Installation
 from polder_sdk import paths
 from polder_sdk.profile import AUTO_PROFILE, ProfileError, read_profile_state
+from polder_sdk.runfile import PRIVATE_FILE_MODE, loopback_url, restrict_to_owner
 
 #: Optional hook of the local-administrator work (ADR 0011): when the installation has this
 #: tool, `polder start` opens the one-time link it prints instead of the plain address.
@@ -98,20 +101,42 @@ def preflight(
     return Preflight(None, errors or [f"run-all --preflight failed (exit code {done.returncode})"])
 
 
+def _open_private(path: Path, windows: bool, warn: Callable[[str], None]) -> IO[bytes]:
+    """Open ``path`` for writing, truncated, readable only by this user, never via a link."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags | getattr(os, "O_BINARY", 0), PRIVATE_FILE_MODE)
+    if sys.platform != "win32":
+        os.fchmod(fd, PRIVATE_FILE_MODE)  # a file from an earlier run kept its old mode
+    elif windows:
+        problem = restrict_to_owner(path)
+        if problem:
+            warn(problem)
+    return os.fdopen(fd, "wb")
+
+
 def spawn_detached(
     installation: Installation,
     args: Sequence[str],
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
     windows: bool | None = None,
+    warn: Callable[[str], None] | None = None,
 ) -> tuple[subprocess.Popen[bytes], Path]:
     """Start run-all in the background, without a console; returns it and its console log.
 
     POSIX: a new session, so closing the terminal does not reach it. Windows: a console
     without a window (the services need one for CTRL_BREAK), outside the caller's job object
-    when that is allowed, so it outlives ``uv run``.
+    when that is allowed, so it outlives ``uv run``. The console log (what run-all prints before
+    its daily log is open; run-all caps it) is owner-only. ``warn`` hears what could not be made
+    private, and a start that may not outlive the caller.
     """
+    tell = warn or (lambda _message: None)
     is_windows = os.name == "nt" if windows is None else windows
+    created = not installation.log_dir.exists()
     log_dir = paths.ensure_private_dir(installation.log_dir)
+    if created:
+        problem = restrict_to_owner(log_dir, folder=True, windows=is_windows)
+        if problem:
+            tell(problem)
     console_path = log_dir / CONSOLE_LOG_NAME
     cmd = [
         installation.python,
@@ -121,7 +146,7 @@ def spawn_detached(
         str(log_dir),
         *args,
     ]
-    console: IO[bytes] = open(console_path, "wb")  # noqa: SIM115 - handed to the child
+    console = _open_private(console_path, is_windows, tell)
     try:
         common: dict[str, Any] = {
             "cwd": str(installation.root),
@@ -136,8 +161,12 @@ def spawn_detached(
         try:
             proc = popen(cmd, creationflags=CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB, **common)
         except PermissionError:
-            # The caller's job object does not allow breakaway; run-all then stops when the
-            # job closes, which `polder start` reports.
+            # The caller's job object does not allow breakaway: run-all may then stop when the
+            # caller (uv) exits and its job closes.
+            tell(
+                "Polder could not be started outside this window's job; it may stop when this "
+                "window closes. Keep the window open, or see Troubleshooting."
+            )
             proc = popen(cmd, creationflags=CREATE_NO_WINDOW, **common)
         return proc, console_path
     finally:
@@ -149,13 +178,17 @@ def browser_target(
 ) -> str:
     """What `polder start` opens: the one-time admin link when the hook offers one, else the URL.
 
-    The hook (``tools/admin-url.py --launcher``) prints a URL on stdout. Only a link on the
-    gateway's own address is accepted, and it is opened, never printed: it may carry a
-    one-time token. Without the tool, or on any failure, the plain address is opened.
+    ``gateway_url`` must be a loopback http(s) address (else ``""``: nothing is opened). The hook
+    (``tools/admin-url.py --launcher``) prints a URL on stdout. Only a link on the gateway's own
+    address is accepted, and it is opened, never printed: it may carry a one-time token.
+    Without the tool, or on any failure, the plain address is opened.
     """
+    safe = loopback_url(gateway_url)
+    if not safe:
+        return ""
     tool = installation.root / ADMIN_URL_TOOL
-    if not gateway_url or not tool.is_file():
-        return gateway_url
+    if not tool.is_file():
+        return safe
     try:
         done = run(
             [installation.python, str(tool), *ADMIN_URL_ARGS],
@@ -169,14 +202,23 @@ def browser_target(
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return gateway_url
+        return safe
     if done.returncode != 0:
-        return gateway_url
+        return safe
+    origin = urlsplit(safe)
     for line in (done.stdout or "").splitlines():
         candidate = line.strip()
-        if candidate.startswith(gateway_url):
+        if not candidate.startswith(safe) or not candidate.isprintable():
+            continue
+        if any(c.isspace() for c in candidate):
+            continue
+        try:
+            parts = urlsplit(candidate)
+        except ValueError:
+            continue
+        if (parts.scheme, parts.netloc) == (origin.scheme, origin.netloc):
             return candidate
-    return gateway_url
+    return safe
 
 
 def tail_lines(path: Path, count: int) -> list[str]:

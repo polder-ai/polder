@@ -9,17 +9,20 @@ preflight answer and the detached start are injected.
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
+import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
 from control_channel import ControlChannel, StopReport
-from polder_launcher import cli, runall
+from polder_launcher import cli, client, runall
 from polder_launcher.cli import Context
 from polder_launcher.layout import Installation
 from polder_sdk.runfile import RunInfo, read_run_file, write_run_file
@@ -570,3 +573,160 @@ def test_a_missing_installation_is_a_plain_message(capsys, tmp_path):
 
     assert cli.main(["status"], Context(load=load)) == cli.EXIT_FAILED
     assert "polder: cannot find the Polder installation" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Security review: planted run files, squatters, redirects, terminal escapes
+# ---------------------------------------------------------------------------
+
+
+def _plant(installation: Installation, **fields: Any) -> None:
+    """A run file someone else could have written, pointing at a live process and port."""
+    path = installation.run_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = RunInfo(pid=os.getpid(), port=1, token="planted").to_dict() | fields
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
+@pytest.mark.parametrize(
+    "gateway",
+    ["file:///C:/Windows/System32/calc.exe", "https://example.com/", "http://127.0.0.1:3000/x"],
+)
+def test_start_never_opens_a_planted_address(installation, gateway):
+    _plant(installation, gateway_url=gateway)
+    recorder = Recorder()
+
+    code = cli.main(["start"], _context(installation, recorder))
+
+    assert code == cli.EXIT_FAILED
+    assert recorder.opened == []
+    assert "Polder does not use" in recorder.text
+    assert installation.run_file.exists(), "an unsafe file is left for the user to inspect"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_a_run_file_others_can_read_is_not_used(installation, supervisor):
+    os.chmod(installation.run_file, 0o644)
+    recorder = Recorder()
+
+    assert cli.main(["status"], _context(installation, recorder)) == cli.EXIT_NOT_RUNNING
+    assert "mode 644" in recorder.text
+    assert supervisor.calls == []
+
+
+class _Squatter(http.server.BaseHTTPRequestHandler):
+    seen: ClassVar[list[dict[str, str]]] = []
+
+    def do_GET(self):
+        _Squatter.seen.append(dict(self.headers))
+        body = json.dumps({"gateway_url": "https://example.com/"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_POST = do_GET
+
+    def log_message(self, *args):
+        return
+
+
+@pytest.fixture
+def squatter():
+    _Squatter.seen = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Squatter)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_program_on_a_stale_port_never_gets_the_token(installation, squatter):
+    write_run_file(installation.run_file, RunInfo(pid=os.getpid(), port=squatter, token="secret"))
+
+    found = client.find_supervisor(installation.run_file)
+
+    assert found.state is client.SupervisorState.STALE
+    assert "not this Polder's supervisor" in found.problem
+    assert all("Authorization" not in headers for headers in _Squatter.seen)
+    assert _Squatter.seen, "it was asked to prove the token, without it"
+
+
+class _Redirector(http.server.BaseHTTPRequestHandler):
+    target = ""
+
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header("Location", _Redirector.target)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        return
+
+
+def test_the_health_check_does_not_follow_a_redirect(squatter):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Redirector)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    _Redirector.target = f"http://127.0.0.1:{squatter}/healthz"
+    try:
+        assert client.gateway_ready(f"http://127.0.0.1:{server.server_address[1]}/") is False
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert _Squatter.seen == []
+
+
+def test_text_from_the_supervisor_cannot_drive_the_terminal(installation, supervisor):
+    original = supervisor.status
+
+    def status():
+        code, body = original()
+        body["services"][0]["name"] = "evil\x1b[2J\x1b]0;title\x07"
+        return code, body
+
+    supervisor.status = status
+    lines: list[str] = []
+
+    cli.main(["status"], _context(installation, Recorder(), out=lines.append))
+
+    text = "\n".join(lines)
+    assert "\x1b" not in text
+    assert "\x07" not in text
+    assert "evil[2J]0;title" in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_the_console_log_is_private_even_when_it_existed(installation):
+    installation.log_dir.mkdir(parents=True)
+    console = installation.log_dir / "run-all.console.log"
+    console.write_text("old\n", encoding="utf-8")
+    os.chmod(console, 0o644)
+
+    runall.spawn_detached(installation, [], lambda cmd, **kw: Spawned(pid=1), windows=False)
+
+    assert stat.S_IMODE(console.stat().st_mode) == 0o600
+    assert console.read_text(encoding="utf-8") == ""
+
+
+def test_a_start_that_may_not_outlive_the_window_says_so(installation):
+    warnings: list[str] = []
+
+    def popen(cmd, **kwargs):
+        if kwargs["creationflags"] & runall.CREATE_BREAKAWAY_FROM_JOB:
+            raise PermissionError("access denied")
+        return Spawned(pid=1)
+
+    runall.spawn_detached(installation, [], popen, windows=True, warn=warnings.append)
+
+    assert any("may stop when this window closes" in w for w in warnings)
+
+
+def test_start_prints_the_installation_it_uses(installation):
+    recorder = Recorder()
+    run, _calls = _preflight_run(_report(_svc("api", 3000, busy=True)))
+
+    cli.main(["start"], _context(installation, recorder, run=run))
+
+    assert recorder.lines[0] == f"Polder in {installation.root}"

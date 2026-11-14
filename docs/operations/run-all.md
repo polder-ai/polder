@@ -62,13 +62,16 @@ Type=Application
 Name=Polder
 Comment=Start Polder and open it in the browser
 Path=/home/you/polder
-Exec=sh -c 'cd /home/you/polder && uv run --no-sync polder start'
+Exec=sh -c 'cd /home/you/polder && UV_PYTHON_DOWNLOADS=never uv run --no-sync --offline polder start'
 Terminal=true
 Categories=Office;
 ```
 
-The double-click files run `uv run --no-sync polder start`, so they never install anything. After
-an update, run setup again before you double-click.
+The double-click files run `uv run --no-sync --offline polder start` with
+`UV_PYTHON_DOWNLOADS=never`, so they never install or download anything. After an update, run
+setup again before you double-click. When Windows refuses to run `polder.ps1` because it came from
+the internet, allow it once with `Unblock-File .\polder.ps1`, or for one PowerShell window with
+`Set-ExecutionPolicy -Scope Process RemoteSigned`; do not turn the execution policy off.
 
 ## Start the platform
 
@@ -275,9 +278,11 @@ Without a log directory run-all writes to the console only. With `--log-dir <dir
 When run-all has started its services, it opens a small HTTP endpoint on `127.0.0.1` on a free
 port, creates a random token, and writes both to `run.json` next to `state.json`:
 `<data>/run.json` with `POLDER_DATA_DIR`, else `data/run.json` in the checkout. The file is
-created owner-only (mode 600 on Linux and macOS; on Windows the folder's per-user permissions
-apply) and holds the pid, the port, the token, the profile, the gateway address, the grace period,
-and the log folder. run-all removes it when it exits. `polder` reads it; nothing else needs to.
+created owner-only, under a random temporary name and then renamed: mode 600 on Linux and macOS;
+on Windows `icacls` gives it an access list that grants only you (run-all warns when that fails).
+It holds the pid, the port, the token, the profile, the gateway address, the grace period, and
+the log folder. run-all removes it when it exits, and only while it still holds this run's pid and
+token. `polder` reads it; nothing else needs to.
 
 | Route | Effect |
 |---|---|
@@ -287,8 +292,33 @@ and the log folder. run-all removes it when it exits. `polder` reads it; nothing
 
 Every request needs `Authorization: Bearer <token>`; the token is compared in constant time and
 never logged. The channel also refuses a client that is not on loopback, a `Host` header other
-than its own loopback address (DNS rebinding), and any request with an `Origin` header, so a web
-page cannot reach it.
+than its own loopback address (DNS rebinding), any request with an `Origin` header (so a web page
+cannot reach it), a `Content-Length` that is not plain digits, a body over 4 KB, and a connection
+that has not sent its whole request within 15 seconds.
+
+What `polder` trusts:
+
+- **Only a run file you wrote.** `polder` uses `run.json` only when it is a regular file (not a
+  link) that you own and that nobody else can read or change (mode 600; on Windows, owned by you).
+  Its `gateway_url` must be `http://` or `https://` on `127.0.0.1`, `localhost`, or `::1`, with a
+  port and no path. Anything else is refused as unsafe, is never used to open a browser, and is
+  never removed for you: look at it, and delete it if you did not expect it.
+- **Only the supervisor that knows the token.** Before `polder` sends the token, it sends a
+  random nonce without it; the channel answers every request with an HMAC of that nonce under the
+  token. A program that took over the port of a supervisor that is gone cannot give that proof,
+  so it never sees the token and is treated as a stale run.
+- **No redirects.** Requests that carry the token, the agent's `X-API-Key` (`polder index`), and
+  the gateway health check never follow a redirect, and never use a proxy.
+- **Plain text only.** `polder` removes control characters (terminal escape sequences) from
+  everything it prints that comes from the supervisor, a log, or a run file, and reads at most
+  1 MB of an answer.
+- **The installation it belongs to.** `polder` drives the installation it is installed in (the
+  checkout of `uv run polder`); only `POLDER_ROOT`, or an install outside any checkout, makes it
+  use another folder or the working directory. `polder start` prints which one it uses. It reads
+  `.env` itself and runs no code of that installation except `tools/run-all.py`.
+
+Under `--detached`, run-all writes to its console (`run-all.console.log`, owner-only) only until
+its daily log is open, and at most 1 MB: service output goes only to the daily log.
 
 A `run.json` whose run-all no longer runs, or whose port no longer answers, is stale (after a
 crash or a hard kill). `polder start` and `polder stop` remove it, `polder status` and

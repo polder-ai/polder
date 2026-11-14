@@ -27,9 +27,6 @@ def installation(tmp_path) -> Installation:
     root = tmp_path / "polder"
     (root / "tools").mkdir(parents=True)
     (root / "tools" / "run-all.py").write_text("# stub\n", encoding="utf-8")
-    (root / "tools" / "bootstrap_helpers.py").write_bytes(
-        (REPO / "tools" / "bootstrap_helpers.py").read_bytes()
-    )
     (root / ".venv").mkdir()
     data = tmp_path / "data"
     data.mkdir(mode=0o700)
@@ -77,23 +74,11 @@ def _levels(checks: list[doctor.Check]) -> dict[str, str]:
     return {c.text: c.level for c in checks}
 
 
-class AllTools:
-    @staticmethod
-    def resolve_uv():
-        return ["/opt/uv"]
-
-    @staticmethod
-    def resolve_pnpm():
-        return ["/opt/pnpm"]
-
-
 def test_a_healthy_installation_has_no_problems(installation, monkeypatch):
     _record_profile(installation)
-    monkeypatch.setattr(Installation, "helpers", lambda self: AllTools)
+    tools = {"uv": "/opt/uv", "pnpm": "/opt/pnpm", "node": "/bin/node"}
 
-    checks = doctor.run_checks(
-        installation, [], run=_preflight(_svc("api")), which=_which({"node": "/bin/node"})
-    )
+    checks = doctor.run_checks(installation, [], run=_preflight(_svc("api")), which=_which(tools))
     lines, code = doctor.render(checks)
 
     assert code == 0
@@ -105,17 +90,9 @@ def test_a_healthy_installation_has_no_problems(installation, monkeypatch):
     assert "Polder is not running." in texts
 
 
-def test_missing_tools_are_problems_with_a_fix(installation, monkeypatch):
-    class NoTools:
-        @staticmethod
-        def resolve_uv():
-            return None
-
-        @staticmethod
-        def resolve_pnpm():
-            return None
-
-    monkeypatch.setattr(Installation, "helpers", lambda self: NoTools)
+def test_missing_tools_are_problems_with_a_fix(installation):
+    # A POLDER_UV_BIN that does not exist: uv is missing whatever this machine has.
+    installation.env["POLDER_UV_BIN"] = str(installation.root / "no-such-uv")
     (installation.root / ".venv").rmdir()
 
     checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
@@ -201,6 +178,29 @@ def test_a_data_dir_others_can_write_is_a_problem(installation):
     [problem] = [c for c in checks if "writable by other users" in c.text]
     assert problem.level == doctor.PROBLEM
     assert "chmod 700" in problem.fix
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_a_run_file_others_can_read_is_refused_and_left_in_place(installation):
+    write_run_file(installation.run_file, RunInfo(pid=os.getpid(), port=1, token="x"))
+    os.chmod(installation.run_file, 0o644)
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+
+    [check] = [c for c in checks if "Polder does not use it" in c.text]
+    assert check.level == doctor.PROBLEM
+    assert "mode 644" in check.text
+    assert installation.run_file.exists()
+
+
+def test_the_doctor_runs_no_code_of_the_installation(installation):
+    planted = installation.root / "tools" / "bootstrap_helpers.py"
+    marker = installation.root / "executed"
+    planted.write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+
+    doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+
+    assert not marker.exists()
 
 
 def test_a_stale_run_file_is_a_warning(installation):
