@@ -14,6 +14,7 @@ it can end up in a commit.
 |---|---|---|---|
 | `.venv/` | `tools/setup.py` (`uv sync --all-packages`) | The Python environment | Python and Node packages |
 | `node_modules/` | `tools/setup.py` (`pnpm install`) | The Node.js packages | Python and Node packages |
+| `apps/web/dist/` | `tools/run-all.py`, on the first start and after the web app's sources change (`pnpm --filter @polder-ai/web build`) | The built web app, which the API gateway serves on <http://127.0.0.1:3000> | none (about 1 MB) |
 | `models/` | `tools/setup.py` (`tools/download-models.py`) | `bge-m3-f16.gguf` and `Qwen3.5-4B-Q4_K_M.gguf` | GGUF models |
 | `runtime/llama.cpp/` | `tools/setup.py` (`tools/setup-llama.py`) | The llama.cpp build for your OS, and `active.json`, which records the active install | llama.cpp |
 | `agents/filesystem/config.yaml` | `tools/setup.py` | A copy of `config.example.yaml`; edit it to change what the agent indexes | none (a few kilobytes) |

@@ -42,10 +42,15 @@
 #                 overriding variables the shell already set (`--no-env-file` skips it).
 #                 Typical entries: POLDER_FILESYSTEM_API_KEY, POLDER_KEYCLOAK_CLIENT_SECRET,
 #                 POLDER_CONFIG, POLDER_PROFILE; see docs/operations/run-all.md.
-#   prod: {...}   applied only with `--prod`: its keys replace the service's keys of the same
-#                 name (shallow merge, `enabled` included). Without `--prod` the block is
+#   dev: {...}    applied only with `--dev`, and
+#   prod: {...}   only with `--prod`: its keys replace the service's keys of the same name
+#                 (shallow merge, `enabled` included). In the default mode both blocks are
 #                 ignored. `--prod` first runs `pnpm build` once at the repository root;
 #                 `--skip-build` uses the existing build output.
+#   web_build: true
+#                 the service serves the built web app (apps/web/dist/web/browser). In the
+#                 default mode run-all builds it once before starting anything when the
+#                 build is missing or older than its sources (`--skip-build` skips that).
 #
 # Restart policy per service (optional; absent means "no"):
 #   restart: "no" | "on-failure"   # on-failure: restart on rc != 0, never on rc 0 and
@@ -222,8 +227,10 @@ services:
     restart: on-failure
 
   # --- API gateway and web app (apps/*) ---------------------------------------------------
-  # Development: `nest start --watch`. With --prod: the built gateway (`node dist/main.js`)
-  # with POLDER_MODE=prod, which applies identity.keycloakProd and api.publicUrl.
+  # The gateway serves the built web app on its own origin, http://127.0.0.1:3000/ (api.webRoot
+  # in polder.yaml). Default and --dev: `nest start --watch`. With --prod: the built gateway
+  # (`node dist/main.js`) with POLDER_MODE=prod, which applies identity.keycloakProd and
+  # api.publicUrl.
   api:
     enabled: true
     roles: [serving]
@@ -232,27 +239,31 @@ services:
     script: dev
     port: 3000
     restart: on-failure
+    web_build: true
+    dev:
+      # The dev server serves the app with live reload; no build needed.
+      web_build: false
     prod:
       script: start
       env:
         POLDER_MODE: prod
 
-  # Development server only (`ng serve`). In production a reverse proxy serves the build
-  # output (apps/web/dist/web/browser) on the gateway's origin; see `proxy` below.
+  # The `ng serve` dev server with live reload on http://127.0.0.1:4200, for work on the web
+  # app: only with --dev. It talks to the gateway on :3000 (CORS: api.corsOrigins).
   web:
-    enabled: true
+    enabled: false
     roles: [serving]
     type: pnpm
     filter: "@polder-ai/web"
     script: dev
     port: 4200
-    prod:
-      enabled: false
+    dev:
+      enabled: true
 
   # --- Optional reverse proxy (off by default) --------------------------------------------
-  # Serves the static web build and forwards /api/* and /healthz to the gateway over HTTPS,
-  # on api.publicUrl. You provide the Caddyfile (docs/operations/run-all.md has a minimal
-  # one). To use it with --prod, add `prod: {enabled: true}` here.
+  # Terminates TLS on :443 for api.publicUrl and forwards to the gateway over HTTPS (which
+  # serves the web app and the API). You provide the Caddyfile (docs/operations/run-all.md
+  # has a minimal one). To use it with --prod, add `prod: {enabled: true}` here.
   proxy:
     enabled: false
     roles: [serving]

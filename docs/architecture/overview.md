@@ -26,7 +26,7 @@
 
 ```
                 ┌──────────────────────────────────────────────────────────────┐
-  browser ──────┤ web :4200 (Angular) ──> api gateway :3000 (NestJS)            │
+  browser ──────┤ web app (Angular build) served by api gateway :3000 (NestJS)  │
                 │                          │  sessions, roles, audit, threads   │
                 │                          ▼                                    │
                 │                 fan-out to agents ──> rerank :8004 ──> fusion │

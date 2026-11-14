@@ -22,8 +22,8 @@ Examples:
     # Start everything that has `enabled: true` in run-all.yaml:
     python tools/run-all.py
 
-    # Only a subset (UI work, debugging one agent):
-    python tools/run-all.py --only web,api,fusion
+    # Only a subset (debugging one agent, or the gateway alone):
+    python tools/run-all.py --only api,fusion
 
     # Everything except some services (for example an inference server you run
     # elsewhere):
@@ -39,9 +39,19 @@ Examples:
     # llama.gpu_layers reaches every llama-server service:
     python tools/run-all.py --profile <profile>
 
+    # By default the gateway serves the built web app on http://127.0.0.1:3000/. run-all
+    # builds it first when the build is missing or older than its sources;
+    # `--skip-build` uses whatever build is there:
+    python tools/run-all.py --skip-build
+
+    # Development mode: each service's `dev:` overrides, which add the `ng serve` dev
+    # server with live reload on http://127.0.0.1:4200 (and skip the web build):
+    python tools/run-all.py --dev
+    python tools/run-all.py --dev --only web,api,fusion
+
     # Production mode: one `pnpm build` at the repository root, then each service's
-    # `prod:` overrides (the built API via `node dist/main.js` with POLDER_MODE=prod,
-    # no `ng serve`). `--skip-build` skips the build and runs the existing output:
+    # `prod:` overrides (the built API via `node dist/main.js` with POLDER_MODE=prod).
+    # `--skip-build` skips the build and runs the existing output:
     python tools/run-all.py --prod
     python tools/run-all.py --prod --skip-build
 
@@ -148,6 +158,21 @@ from polder_sdk.profile import (  # noqa: E402
 # Angular outputPath (`dist/web`, browser bundle in `browser/`); the API path is what
 # `nest build` emits and `pnpm --filter @polder-ai/api start` runs.
 WEB_BUILD_ROOT = Path("apps/web/dist/web/browser")
+# The workspace package of the web app, and what its build reads (its sources, the shared
+# types, and the lockfile for dependency upgrades). A file newer than the build's index.html
+# means the build is out of date (spec files do not count). Paths relative to the
+# repository root.
+WEB_PACKAGE = "@polder-ai/web"
+WEB_BUILD_SOURCES = (
+    Path("apps/web/src"),
+    Path("apps/web/public"),
+    Path("apps/web/angular.json"),
+    Path("apps/web/package.json"),
+    Path("apps/web/tsconfig.json"),
+    Path("apps/web/tsconfig.app.json"),
+    Path("packages/shared-types/src"),
+    Path("pnpm-lock.yaml"),
+)
 PROD_BUILD_OUTPUTS = (
     WEB_BUILD_ROOT / "index.html",
     Path("apps/api/dist/main.js"),
@@ -1326,28 +1351,34 @@ def warn_busy_ports(services_to_run: list[tuple[str, dict[str, Any]]]) -> list[s
     return busy
 
 
-def apply_prod_overrides(
-    services: dict[str, dict[str, Any]],
-    prod: bool,
-) -> dict[str, dict[str, Any]]:
-    """Resolve each service's optional `prod:` block for this run.
+# Run modes besides the default. Each is a flag (--dev, --prod) and a per-service block of
+# the same name in the inventory.
+RUN_MODES = ("dev", "prod")
 
-    Without --prod the inventory is returned untouched: the `prod:` key is never
-    read by anything that starts a service. With --prod every `prod:` key overrides
-    the same key of the service (shallow merge, `enabled` included) and the `prod:`
-    block itself is dropped from the result.
+
+def apply_mode_overrides(
+    services: dict[str, dict[str, Any]],
+    mode: str,
+) -> dict[str, dict[str, Any]]:
+    """Resolve each service's optional `dev:` or `prod:` block for this run.
+
+    Without a mode ("", the default) the inventory is returned untouched: no mode block
+    is read by anything that starts a service. With a mode, every key of that block
+    overrides the same key of the service (shallow merge, `enabled` included), and the
+    mode blocks themselves are dropped from the result.
     """
-    if not prod:
+    if not mode:
         return services
+    if mode not in RUN_MODES:
+        raise ValueError(f"unknown run mode {mode!r} (known: {', '.join(RUN_MODES)})")
     merged: dict[str, dict[str, Any]] = {}
     for name, spec in services.items():
-        overrides = spec.get("prod")
+        overrides = spec.get(mode)
         if overrides is None:
-            merged[name] = spec
-            continue
+            overrides = {}
         if not isinstance(overrides, dict):
-            raise ValueError(f"{name}: `prod:` must be a mapping")
-        base = {k: v for k, v in spec.items() if k != "prod"}
+            raise ValueError(f"{name}: `{mode}:` must be a mapping")
+        base = {k: v for k, v in spec.items() if k not in RUN_MODES}
         merged[name] = {**base, **overrides}
     return merged
 
@@ -1674,18 +1705,19 @@ def describe_service(spec: dict[str, Any]) -> str:
 
 def cmd_list(
     services: dict[str, dict[str, Any]],
-    prod: bool = False,
+    mode: str = "",
     profile: Profile | None = None,
 ) -> int:
     """Print the inventory without starting anything.
 
-    With --prod the list shows the merged prod view (see apply_prod_overrides);
-    without it, a service's `prod:` block is shown as a trailing note so the
-    difference is visible from the development listing too. With a profile, a
-    service its role does not run is marked as such.
+    With --dev or --prod the list shows the merged view of that mode (see
+    apply_mode_overrides); in the default mode, a service's `dev:` and `prod:` blocks
+    are shown as trailing notes so the difference is visible there too. A service that
+    serves the web build says so. With a profile, a service its role does not run is
+    marked as such.
     """
-    if prod:
-        print("(--prod: prod overrides applied)", flush=True)
+    if mode:
+        print(f"(--{mode}: {mode} overrides applied)", flush=True)
     print(
         f"{'service':<22}  {'enabled':<8}  {'restart':<10}  {'type':<13}  binding/command",
         flush=True,
@@ -1695,12 +1727,16 @@ def cmd_list(
         enabled = "yes" if spec.get("enabled", True) else "no"
         spec_type = spec.get("type", "?")
         bind = describe_service(spec)
-        overrides = spec.get("prod")
-        if isinstance(overrides, dict) and overrides:
-            shown = ", ".join(
-                f"{k}={str(v).lower() if isinstance(v, bool) else v}" for k, v in overrides.items()
-            )
-            bind += f"  [prod: {shown}]"
+        if spec.get("web_build"):
+            bind += f"  [serves the web build: {WEB_BUILD_ROOT.as_posix()}]"
+        for block in RUN_MODES:
+            overrides = spec.get(block)
+            if isinstance(overrides, dict) and overrides:
+                shown = ", ".join(
+                    f"{k}={str(v).lower() if isinstance(v, bool) else v}"
+                    for k, v in overrides.items()
+                )
+                bind += f"  [{block}: {shown}]"
         listening = spec.get("skip_if_listening")
         if listening:
             bind += f"  [skip if listening: {listening}]"
@@ -1819,6 +1855,74 @@ def prepare_prod_build(
     return 0
 
 
+def _source_files(path: Path) -> list[Path]:
+    """The files under a web build source (a file or a directory), spec files excluded."""
+    if path.is_file():
+        return [path]
+    files: list[Path] = []
+    for folder, _dirs, names in os.walk(path):
+        files.extend(Path(folder) / name for name in names if not name.endswith(".spec.ts"))
+    return files
+
+
+def web_build_problem(workspace: Path | None = None) -> str | None:
+    """Why the web build cannot be served as it is, or None when it is current.
+
+    The build is missing when its index.html is, and out of date when a source file
+    (WEB_BUILD_SOURCES) changed after it was written: after a `git pull`, or an edit.
+    Without apps/web in the checkout there is nothing to build.
+    """
+    root = workspace if workspace is not None else REPO_ROOT
+    if not (root / "apps" / "web").is_dir():
+        return None
+    index = root / WEB_BUILD_ROOT / "index.html"
+    if not index.is_file():
+        return f"{index.relative_to(root).as_posix()} is missing"
+    built = index.stat().st_mtime
+    for source in WEB_BUILD_SOURCES:
+        for file in _source_files(root / source):
+            if file.stat().st_mtime > built:
+                return f"the web build is older than {file.relative_to(root).as_posix()}"
+    return None
+
+
+def prepare_web_build(
+    selected: list[tuple[str, dict[str, Any]]],
+    skip_build: bool,
+) -> int:
+    """Build the web app once when a selected service serves it (`web_build: true`).
+
+    The gateway serves the build in the default mode, so a non-developer gets the app at
+    http://127.0.0.1:3000/ without a separate step. The build runs only when it is
+    missing or older than its sources; with --skip-build a stale or missing build only
+    warns (the gateway then serves what is there, or the API only). Returns the exit
+    code to abort with (0 = go on).
+    """
+    if not any(spec.get("web_build") for _name, spec in selected):
+        return 0
+    problem = web_build_problem()
+    if problem is None:
+        info(f"web app: the build in {WEB_BUILD_ROOT.as_posix()} is up to date")
+        return 0
+    if skip_build:
+        warn(f"--skip-build: {problem}; the gateway serves what is there, or the API only")
+        return 0
+
+    pnpm = resolve_pnpm()
+    if pnpm is None:
+        err(f"web app: cannot build: {_PNPM_MISSING_HINT}")
+        return 1
+    cmd = [*pnpm, "--filter", WEB_PACKAGE, "run", "build"]
+    info(f"web app: {problem}; building: {' '.join(cmd)}")
+    # Inherited stdio: the build streams its own progress to this console.
+    rc = stream_run(cmd, cwd=REPO_ROOT)
+    if rc != 0:
+        err(f"web app: the build failed (rc={rc}); nothing is started")
+        return rc
+    info("web app: build done")
+    return 0
+
+
 def _resolve_config_path(explicit: str | None, profile_id: str) -> Path:
     """Pick the service inventory: explicit --config, else per-profile, else shared.
 
@@ -1913,18 +2017,30 @@ def main() -> int:
             "reported as a hint."
         ),
     )
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--dev",
+        action="store_true",
+        help=(
+            "development mode: apply each service's `dev:` overrides (the `ng serve` dev "
+            "server with live reload on :4200; no web build)"
+        ),
+    )
+    modes.add_argument(
         "--prod",
         action="store_true",
         help=(
             "production mode: apply each service's `prod:` overrides (the built API with "
-            "POLDER_MODE=prod, no `ng serve`) after one `pnpm build` at the repository root"
+            "POLDER_MODE=prod) after one `pnpm build` at the repository root"
         ),
     )
     parser.add_argument(
         "--skip-build",
         action="store_true",
-        help="with --prod: skip `pnpm build` and use the existing build output",
+        help=(
+            "use the existing build output: no web build in the default mode, no "
+            "`pnpm build` with --prod"
+        ),
     )
     parser.add_argument(
         "--shutdown-grace",
@@ -1983,17 +2099,18 @@ def main() -> int:
         if env_file.is_file():
             load_env_file(env_file)
 
-    if args.skip_build and not args.prod:
-        warn("--skip-build only has an effect together with --prod; ignored")
+    mode = "prod" if args.prod else "dev" if args.dev else ""
+    if args.skip_build and args.dev:
+        warn("--skip-build has no effect together with --dev; ignored")
 
     try:
-        services = apply_prod_overrides(load_services(config_path), args.prod)
+        services = apply_mode_overrides(load_services(config_path), mode)
     except ValueError as exc:
         err(str(exc))
         return 1
 
     if args.list:
-        return cmd_list(services, prod=args.prod, profile=ACTIVE_PROFILE)
+        return cmd_list(services, mode=mode, profile=ACTIVE_PROFILE)
 
     try:
         logging_config = load_logging_config(config_path, DEFAULT_CONFIG)
@@ -2004,7 +2121,7 @@ def main() -> int:
         args.log_dir,
         logging_config,
         f"run-all started (pid={os.getpid()}, profile={profile_id or '-'}, "
-        f"--prod={'yes' if args.prod else 'no'}, inventory={config_path.name})",
+        f"mode={mode or 'default'}, inventory={config_path.name})",
     )
     enable_crash_diagnostics(sink)
 
@@ -2078,6 +2195,11 @@ def main() -> int:
             err(f"--prod: {problem}")
             return 1
         rc = prepare_prod_build(selected, skip_build=args.skip_build)
+        if rc != 0:
+            return rc
+    else:
+        # The full `pnpm build` of --prod includes the web app; otherwise build it alone.
+        rc = prepare_web_build(selected, skip_build=args.skip_build)
         if rc != 0:
             return rc
 

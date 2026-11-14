@@ -290,7 +290,16 @@ export interface ApiConfig {
    * origin, without a trailing slash.
    */
   publicUrl?: string;
+  /**
+   * The built web app the gateway serves on its own origin (absolute; a relative path in the
+   * file starts at the project root). Default: the Angular build output in the repository.
+   * Without an index.html in it the gateway serves the API only (see web-app/).
+   */
+  webRoot: string;
 }
+
+/** Where `pnpm --filter @polder-ai/web build` writes the web app (angular.json outputPath). */
+export const DEFAULT_WEB_ROOT = 'apps/web/dist/web/browser';
 
 export interface PolderConfig {
   /** From POLDER_MODE at boot, not a file key. */
@@ -362,6 +371,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     logLevel: 'string',
     corsOrigins: 'strings',
     publicUrl: 'string',
+    webRoot: 'string',
     tls: { certPath: 'string', keyPath: 'string' },
     services: {
       fusion: { timeoutMs: 'number', streamTimeoutMs: 'number', streamIdleTimeoutMs: 'number' },
@@ -999,6 +1009,7 @@ export function validate(
     port: api.num('port', 3000, PORT),
     logLevel: api.str('logLevel', 'info'),
     corsOrigins: api.strs('corsOrigins', ['http://127.0.0.1:4200']),
+    webRoot: fromRoot(root, api.str('webRoot', DEFAULT_WEB_ROOT)),
     ...(tls ? { tls } : {}),
   };
   const publicUrl = validatePublicUrl(api.raw['publicUrl']);

@@ -2,7 +2,7 @@
  * Unit tests for `ThemeService`.
  *
  * Covers:
- *   - adopting the `data-theme` the inline index.html script set before
+ *   - adopting the `data-theme` bootstrap script (public/theme-init.js) set before
  *     first paint (it wins over localStorage, so both always agree).
  *   - the fallback chain when no (valid) attribute is present:
  *     localStorage, then `prefers-color-scheme` (stubbed: jsdom has no
@@ -74,7 +74,7 @@ describe('ThemeService', () => {
     }
   });
 
-  it('adopts the data-theme set by the inline bootstrap script', () => {
+  it('adopts the data-theme set by the bootstrap script', () => {
     root.dataset['theme'] = 'dark';
 
     const theme = TestBed.inject(ThemeService);

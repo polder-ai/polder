@@ -92,7 +92,7 @@ export POLDER_PROFILE=cpu-16gb
 uv run polder-filesystem-pipeline
 ```
 
-Open <http://127.0.0.1:4200> and ask: *How quickly must the on-call engineer acknowledge a SEV1
+Open <http://127.0.0.1:3000> and ask: *How quickly must the on-call engineer acknowledge a SEV1
 page?* The answer cites `oncall-runbook.md`. Press Ctrl+C in the first terminal to stop. Platform
 settings live in [`polder.example.yaml`](polder.example.yaml); copy it to `polder.yaml` to change
 them. See [what lives where](docs/what-lives-where.md), [troubleshooting](docs/troubleshooting.md),

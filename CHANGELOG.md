@@ -7,6 +7,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The API gateway serves the web app: open <http://127.0.0.1:3000>, one address for the app and
+  its API, instead of the `ng serve` development server on :4200. The gateway serves the build
+  from `api.webRoot` (default `apps/web/dist/web/browser`, override `POLDER_API_WEB_ROOT`) with a
+  strict Content-Security-Policy (`script-src 'self'`), `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, and `X-Frame-Options: DENY`; hashed bundles are cached for a
+  year and `index.html` is revalidated on every load. Deep links fall back to `index.html`;
+  `/api/*` and `/healthz` are never shadowed. Without a build the gateway serves its API only,
+  as before.
+- `tools/run-all.py` builds the web app before it starts the services when the build is missing
+  or older than its sources, and no longer starts `ng serve`. The new `--dev` flag starts the
+  development server on :4200 (the `dev:` block in `tools/run-all.yaml`); `--skip-build` now
+  also skips the web build in the default mode.
+- The web app's theme bootstrap moved from an inline script in `index.html` to
+  `public/theme-init.js`, and the production build no longer inlines critical CSS (which added
+  an inline `onload` handler), so the app runs under `script-src 'self'`.
+- The web app calls the API on its own origin whenever the gateway (or a reverse proxy in front of
+  it) served the page, on any port; only a page from the development server on :4200 calls the
+  gateway on :3000.
+
 ## [0.1.0-alpha.3] - 2026-11-13
 
 The first round of beta feedback, tested on Windows 11 with an AMD Ryzen AI Max: answers cite more

@@ -2,7 +2,7 @@
  * Polder design tokens.
  *
  * Light is the default; dark applies with [data-theme="dark"] on <html>
- * (set before first paint by the inline script in index.html, then by
+ * (set before first paint by public/theme-init.js, then by
  * ThemeService). Components only use the semantic tokens below, never
  * colour values of their own.
  *

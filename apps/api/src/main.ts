@@ -7,8 +7,10 @@
  *
  *   - cookie-parser is registered globally so IdentityMiddleware and the auth routes can read
  *     their cookies via `req.cookies`.
- *   - CORS: the web app and the API are different origins for the browser (e.g. :4200 and
- *     :3000), so custom headers (X-Request-ID, X-User-Id, Content-Type: application/json)
+ *   - The gateway serves the built web app itself (api.webRoot, see web-app/), so the app and
+ *     the API share one origin and need no CORS.
+ *   - CORS: for the web app on another origin, such as the `ng serve` dev server (:4200 next
+ *     to :3000), custom headers (X-Request-ID, X-User-Id, Content-Type: application/json)
  *     trigger a preflight. Origins come from api.corsOrigins; credentials:true cannot be
  *     combined with origin '*', so the list is always explicit.
  *   - Logging goes through the pino-backed Nest Logger, so the startup lines land in the

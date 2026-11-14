@@ -19,7 +19,7 @@ export const DEFAULT_LANG: AppLang = 'en';
 export const I18N_AREAS = ['common', 'shell', 'chat', 'admin', 'auth', 'errors'] as const;
 export type I18nArea = (typeof I18N_AREAS)[number];
 
-/** Where the user's explicit choice is kept; the inline script in index.html reads it too. */
+/** Where the user's explicit choice is kept; public/theme-init.js reads it too. */
 export const LANG_STORAGE_KEY = 'polder.lang';
 
 /** Each language named in itself, so a reader always finds their own. Never translated. */

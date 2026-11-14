@@ -22,7 +22,7 @@ Ollama).
 | Rerank | `127.0.0.1:8004` | cross-encoder, needs the `model` extra |
 | Document tools | `127.0.0.1:8007` | |
 | API gateway | `127.0.0.1:3000` | the only process that may bind elsewhere, and then only with TLS |
-| Web app | `127.0.0.1:4200` | |
+| Web app | served by the API gateway on `127.0.0.1:3000` | `127.0.0.1:4200` only with `run-all.py --dev` (Angular dev server) |
 | Strict inference tier | `127.0.0.1:8005` | `llama-server`, offline consumers |
 | General inference tier | `127.0.0.1:8006` | `llama-server`, consumers with network access |
 | Shared embedding server | `127.0.0.1:8010` | `llama-server` with bge-m3 (`embeddings.service_url`) |

@@ -1,4 +1,4 @@
-"""Tests for run-all: inventory, service types, supervision, Ctrl+C shutdown, --prod, logs.
+"""Tests for run-all: inventory, service types, supervision, Ctrl+C shutdown, modes, logs.
 
 Offline: no service is started, every child process is a fake.
 
@@ -513,8 +513,22 @@ def test_list_shows_port_type_and_command(capsys):
     assert re.search(
         r"fusion\s+yes\s+on-failure\s+uv\s+127\.0\.0\.1:8001  uv run polder-fusion", out
     )
-    assert "pnpm @polder-ai/api → dev  [prod: script=start" in out
+    assert "pnpm @polder-ai/api → dev  [serves the web build: apps/web/dist/web/browser]" in out
+    assert "[dev: web_build=false]  [prod: script=start" in out
+    assert re.search(r"web\s+no\s+.*:4200  pnpm @polder-ai/web → dev  \[dev: enabled=true\]", out)
     assert re.search(r"proxy\s+no\s+", out)
+
+
+def test_list_in_dev_mode_shows_the_merged_view(capsys):
+    services = run_all.apply_mode_overrides(_shipped(), "dev")
+
+    run_all.cmd_list(services, mode="dev")
+
+    out = capsys.readouterr().out
+    assert out.startswith("(--dev: dev overrides applied)")
+    assert re.search(r"web\s+yes\s+", out)
+    assert "serves the web build" not in out
+    assert "[dev:" not in out
 
 
 # ---------------------------------------------------------------------------
@@ -585,7 +599,7 @@ def _inventory() -> dict:
 def test_without_prod_the_inventory_is_left_exactly_as_it_is():
     services = _inventory()
 
-    result = run_all.apply_prod_overrides(services, prod=False)
+    result = run_all.apply_mode_overrides(services, "")
 
     assert result is services
     assert result == _inventory()
@@ -595,7 +609,7 @@ def test_without_prod_the_inventory_is_left_exactly_as_it_is():
 
 
 def test_prod_overrides_keys_and_drops_the_prod_block():
-    result = run_all.apply_prod_overrides(_inventory(), prod=True)
+    result = run_all.apply_mode_overrides(_inventory(), "prod")
 
     api = result["api"]
     assert api["script"] == "start"
@@ -605,7 +619,7 @@ def test_prod_overrides_keys_and_drops_the_prod_block():
 
 
 def test_prod_toggles_enabled_both_ways():
-    result = run_all.apply_prod_overrides(_inventory(), prod=True)
+    result = run_all.apply_mode_overrides(_inventory(), "prod")
 
     names = [n for n, _ in run_all.filter_services(result, None, set())]
 
@@ -616,7 +630,7 @@ def test_a_prod_block_that_is_no_mapping_is_rejected():
     services = {"x": {"type": "command", "prod": ["start"]}}
 
     with pytest.raises(ValueError, match="prod"):
-        run_all.apply_prod_overrides(services, prod=True)
+        run_all.apply_mode_overrides(services, "prod")
 
 
 def _write_config(directory: Path, api_yaml: str) -> Path:
@@ -768,7 +782,7 @@ class _BuildRecorder:
 
 
 def _prod_selection(*names: str) -> list:
-    services = run_all.apply_prod_overrides(_inventory(), prod=True)
+    services = run_all.apply_mode_overrides(_inventory(), "prod")
     return [(n, services[n]) for n in names]
 
 
@@ -858,12 +872,11 @@ def test_prod_proxy_check_reports_a_bad_config_before_any_build(monkeypatch, tmp
 def test_the_shipped_inventory_wires_prod_as_intended():
     services = _shipped()
 
-    dev = [n for n, _ in run_all.filter_services(services, None, set())]
-    prod_services = run_all.apply_prod_overrides(services, prod=True)
+    default = [n for n, _ in run_all.filter_services(services, None, set())]
+    prod_services = run_all.apply_mode_overrides(services, "prod")
     prod = [n for n, _ in run_all.filter_services(prod_services, None, set())]
 
-    assert "web" in dev
-    assert "proxy" not in dev
+    assert "proxy" not in default
     # The web dev server never runs in production; the reverse proxy stays opt-in.
     assert "web" not in prod
     assert "proxy" not in prod
@@ -873,6 +886,236 @@ def test_the_shipped_inventory_wires_prod_as_intended():
     assert prod_services["api"]["env"] == {"POLDER_MODE": "prod"}
     assert "env" not in services["api"]
     assert prod_services["proxy"]["type"] == "caddy"
+
+
+# ---------------------------------------------------------------------------
+# Default mode (the gateway serves the web build) and --dev (the ng serve dev server)
+# ---------------------------------------------------------------------------
+
+
+def test_by_default_the_gateway_serves_the_build_and_no_dev_server_runs():
+    services = _shipped()
+
+    default = [n for n, _ in run_all.filter_services(services, None, set())]
+
+    assert "web" not in default
+    assert "api" in default
+    assert services["api"]["web_build"] is True
+
+
+def test_dev_starts_the_dev_server_and_skips_the_web_build():
+    services = run_all.apply_mode_overrides(_shipped(), "dev")
+
+    dev = [n for n, _ in run_all.filter_services(services, None, set())]
+
+    assert "web" in dev
+    assert services["web"]["script"] == "dev"
+    assert run_all.service_port(services["web"]) == 4200
+    assert services["api"]["web_build"] is False
+    # The gateway itself runs as in the default mode.
+    assert services["api"]["script"] == "dev"
+    assert "proxy" not in dev
+    assert all(mode not in spec for spec in services.values() for mode in run_all.RUN_MODES)
+
+
+def test_prod_drops_the_dev_block_too():
+    services = run_all.apply_mode_overrides(_shipped(), "prod")
+
+    assert "dev" not in services["api"]
+    assert services["api"]["web_build"] is True  # the full `pnpm build` covers it
+
+
+def test_an_unknown_mode_is_rejected():
+    with pytest.raises(ValueError, match="unknown run mode 'staging'"):
+        run_all.apply_mode_overrides(_shipped(), "staging")
+
+
+def test_a_dev_block_that_is_no_mapping_is_rejected():
+    with pytest.raises(ValueError, match="`dev:` must be a mapping"):
+        run_all.apply_mode_overrides({"x": {"type": "command", "dev": True}}, "dev")
+
+
+def _web_checkout(root: Path, *, built: bool) -> Path:
+    """A synthetic apps/web with one source file and, optionally, a build that is newer."""
+    source = root / "apps" / "web" / "src" / "main.ts"
+    source.parent.mkdir(parents=True)
+    source.write_text("bootstrap();", encoding="utf-8")
+    run_all.os.utime(source, (1_000, 1_000))
+    index = root / run_all.WEB_BUILD_ROOT / "index.html"
+    if built:
+        index.parent.mkdir(parents=True)
+        index.write_text("<!doctype html>", encoding="utf-8")
+        run_all.os.utime(index, (2_000, 2_000))
+    return index
+
+
+def test_a_missing_web_build_is_reported(tmp_path):
+    _web_checkout(tmp_path, built=False)
+
+    assert run_all.web_build_problem(tmp_path) == "apps/web/dist/web/browser/index.html is missing"
+
+
+def test_a_current_web_build_needs_nothing(tmp_path):
+    _web_checkout(tmp_path, built=True)
+
+    assert run_all.web_build_problem(tmp_path) is None
+
+
+def test_a_source_newer_than_the_build_makes_it_stale(tmp_path):
+    _web_checkout(tmp_path, built=True)
+    shared = tmp_path / "packages" / "shared-types" / "src" / "index.ts"
+    shared.parent.mkdir(parents=True)
+    shared.write_text("export {};", encoding="utf-8")
+    run_all.os.utime(shared, (3_000, 3_000))
+
+    problem = run_all.web_build_problem(tmp_path)
+
+    assert problem == "the web build is older than packages/shared-types/src/index.ts"
+
+
+def test_a_newer_spec_file_does_not_make_the_build_stale(tmp_path):
+    _web_checkout(tmp_path, built=True)
+    spec = tmp_path / "apps" / "web" / "src" / "app.spec.ts"
+    spec.write_text("it();", encoding="utf-8")
+    run_all.os.utime(spec, (3_000, 3_000))
+
+    assert run_all.web_build_problem(tmp_path) is None
+
+
+def test_without_a_web_app_in_the_checkout_nothing_is_built(tmp_path):
+    assert run_all.web_build_problem(tmp_path) is None
+
+
+def _default_selection(*names: str) -> list:
+    services = _shipped()
+    return [(n, services[n]) for n in names]
+
+
+def test_the_default_mode_builds_a_missing_web_app_once_with_the_web_filter(monkeypatch, tmp_path):
+    recorder = _BuildRecorder()
+    monkeypatch.setattr(run_all, "stream_run", recorder)
+    monkeypatch.setattr(run_all, "resolve_pnpm", lambda: ["pnpm"])
+    monkeypatch.setattr(run_all, "web_build_problem", lambda: "index.html is missing")
+
+    rc = run_all.prepare_web_build(_default_selection("api", "fusion"), skip_build=False)
+
+    assert rc == 0
+    assert recorder.calls == [
+        (["pnpm", "--filter", "@polder-ai/web", "run", "build"], run_all.REPO_ROOT)
+    ]
+
+
+def test_a_current_web_build_is_not_rebuilt(monkeypatch, capsys):
+    recorder = _BuildRecorder()
+    monkeypatch.setattr(run_all, "stream_run", recorder)
+    monkeypatch.setattr(run_all, "web_build_problem", lambda: None)
+
+    assert run_all.prepare_web_build(_default_selection("api"), skip_build=False) == 0
+    assert recorder.calls == []
+    assert "up to date" in capsys.readouterr().out
+
+
+def test_no_web_build_without_a_service_that_serves_it(monkeypatch):
+    recorder = _BuildRecorder()
+    monkeypatch.setattr(run_all, "stream_run", recorder)
+    monkeypatch.setattr(run_all, "web_build_problem", lambda: "index.html is missing")
+    dev = run_all.apply_mode_overrides(_shipped(), "dev")
+
+    assert run_all.prepare_web_build([("fusion", dev["fusion"])], skip_build=False) == 0
+    assert run_all.prepare_web_build([("api", dev["api"])], skip_build=False) == 0
+    assert recorder.calls == []
+
+
+def test_skip_build_only_warns_about_a_stale_web_build(monkeypatch, capsys):
+    recorder = _BuildRecorder()
+    monkeypatch.setattr(run_all, "stream_run", recorder)
+    monkeypatch.setattr(run_all, "web_build_problem", lambda: "the web build is older than x")
+
+    assert run_all.prepare_web_build(_default_selection("api"), skip_build=True) == 0
+    assert recorder.calls == []
+    assert "--skip-build: the web build is older than x" in capsys.readouterr().err
+
+
+def test_a_failed_web_build_stops_run_all_with_its_exit_code(monkeypatch):
+    monkeypatch.setattr(run_all, "stream_run", _BuildRecorder(rc=3))
+    monkeypatch.setattr(run_all, "resolve_pnpm", lambda: ["pnpm"])
+    monkeypatch.setattr(run_all, "web_build_problem", lambda: "index.html is missing")
+
+    assert run_all.prepare_web_build(_default_selection("api"), skip_build=False) == 3
+
+
+def test_no_pnpm_means_no_web_build_and_a_non_zero_exit(monkeypatch):
+    recorder = _BuildRecorder()
+    monkeypatch.setattr(run_all, "stream_run", recorder)
+    monkeypatch.setattr(run_all, "resolve_pnpm", lambda: None)
+    monkeypatch.setattr(run_all, "web_build_problem", lambda: "index.html is missing")
+
+    assert run_all.prepare_web_build(_default_selection("api"), skip_build=False) == 1
+    assert recorder.calls == []
+
+
+def _web_inventory_file(tmp_path: Path) -> Path:
+    config = tmp_path / "inventory.yaml"
+    config.write_text(
+        "services:\n"
+        "  gateway:\n"
+        "    type: command\n"
+        "    argv: [x]\n"
+        "    web_build: true\n"
+        "    dev: {web_build: false}\n"
+        "  devserver:\n"
+        "    enabled: false\n"
+        "    type: command\n"
+        "    argv: [y]\n"
+        "    dev: {enabled: true}\n",
+        encoding="utf-8",
+    )
+    return config
+
+
+@pytest.mark.parametrize(
+    ("flags", "builds", "started"),
+    [
+        ([], 1, ["gateway"]),
+        (["--dev"], 0, ["gateway", "devserver"]),
+    ],
+)
+def test_main_builds_the_web_app_by_default_and_starts_the_dev_server_with_dev(
+    tmp_path, monkeypatch, flags, builds, started
+):
+    recorder = _BuildRecorder()
+    runs: list[list[str]] = []
+    monkeypatch.setattr(run_all, "stream_run", recorder)
+    monkeypatch.setattr(run_all, "resolve_pnpm", lambda: ["pnpm"])
+    monkeypatch.setattr(run_all, "web_build_problem", lambda: "index.html is missing")
+    monkeypatch.setattr(
+        run_all, "run", lambda selected, **k: runs.append([n for n, _ in selected]) or 0
+    )
+    monkeypatch.delenv("POLDER_PROFILE", raising=False)
+    config = _web_inventory_file(tmp_path)
+    monkeypatch.setattr(
+        sys, "argv", ["run-all.py", "--config", str(config), "--no-env-file", *flags]
+    )
+
+    assert run_all.main() == 0
+
+    assert len(recorder.calls) == builds
+    assert runs == [started]
+
+
+def test_dev_and_prod_cannot_be_combined(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("POLDER_PROFILE", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run-all.py", "--config", str(_inventory_file(tmp_path)), "--dev", "--prod"],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        run_all.main()
+
+    assert exc.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -1639,7 +1882,7 @@ def test_main_with_log_dir_writes_the_banner_first(tmp_path, monkeypatch, capsys
     lines = [ln.split(" ", 1)[1] for ln in _read_log(logs)]
     assert lines[0].startswith("[run-all] run-all started (pid=")
     assert "profile=-" in lines[0]
-    assert "--prod=yes" in lines[0]
+    assert "mode=prod" in lines[0]
     assert "inventory=inventory.yaml" in lines[0]
     assert lines[-1] == "[run-all] run-all stopped (done, rc=0)"
     assert capsys.readouterr().err == ""
