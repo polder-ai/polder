@@ -1,8 +1,13 @@
 /**
  * Capabilities controller — exposes GET /api/config/capabilities.
  *
- * `assistantName`: the configured `assistant.name`, always present, so the
+ * `assistantName`: the effective assistant name (runtime setting ??
+ * `assistant.name`), read per request, always present, so the
  * web app can name the assistant in its own texts.
+ *
+ * `admin`: true only in single-user mode for a browser holding a valid
+ * `polder_admin` cookie (AdminSessionService), for the web app's admin entry
+ * and route guard; RoleGuard decides.
  *
  * `access`: the effective access of
  * THIS user — exactly what enforcement resolves for the session — and only
@@ -13,14 +18,16 @@
  * cached: `Cache-Control: no-store`, on the 403 too.
  */
 
-import { Controller, Get, Header, Inject, Logger, Req } from '@nestjs/common';
+import { Controller, Get, Header, Inject, Logger, Optional, Req } from '@nestjs/common';
 import type { CapabilitiesResponse } from '@polder-ai/shared-types';
 import type { Request } from 'express';
 
 import { AccessPolicyService } from '../access/access-policy.service';
 import { AccessDeniedException } from '../access/access.errors';
 import type { AccessRequest } from '../access/access.types';
+import { AdminSessionService } from '../admin/admin-session.service';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
+import { readSetting, type SettingSource } from '../common/setting-source';
 
 @Controller('api/config')
 export class CapabilitiesController {
@@ -28,14 +35,20 @@ export class CapabilitiesController {
 
   constructor(
     private readonly policy: AccessPolicyService,
-    /** The validated `assistant` section; the default serves specs that build the controller by hand. */
-    @Inject(GATEWAY_ASSISTANT) private readonly assistant: AssistantConfig = DEFAULT_ASSISTANT,
+    /** The effective assistant, read per request; the default serves hand-built specs. */
+    @Inject(GATEWAY_ASSISTANT)
+    private readonly assistant: SettingSource<AssistantConfig> = DEFAULT_ASSISTANT,
+    /** Single-user admin; absent in specs that build the controller by hand. */
+    @Optional() private readonly adminSessions?: AdminSessionService,
   ) {}
 
   @Get('capabilities')
   @Header('Cache-Control', 'no-store')
   async capabilities(@Req() req: Request): Promise<CapabilitiesResponse> {
-    const response: CapabilitiesResponse = { assistantName: this.assistant.name };
+    const response: CapabilitiesResponse = {
+      assistantName: readSetting(this.assistant).name,
+    };
+    if (this.adminSessions?.isAdmin(req)) response.admin = true;
     if (!this.policy.enabled) return response;
 
     const access = await this.policy.forRequest(req);

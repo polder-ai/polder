@@ -7,13 +7,16 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { ANSWER_CODES } from '@polder-ai/shared-types';
 import * as yaml from 'js-yaml';
 
-import { answerText, GATEWAY_LANGUAGE, isLanguage, LANGUAGES } from './answer-texts';
+import { SettingsService } from '../settings/settings.service';
+import { settingsHarness, TEST_ACTOR } from '../settings/settings.test-utils';
+
+import { answerText, GATEWAY_LANGUAGE, isLanguage, type Language, LANGUAGES } from './answer-texts';
 import { gatewayLanguageProvider } from './gateway-language.provider';
+import { readSetting, type SettingSource } from './setting-source';
 
 const FUSION_LOCALES = resolve(
   __dirname,
@@ -101,11 +104,19 @@ describe('isLanguage()', () => {
 });
 
 describe('gatewayLanguageProvider', () => {
-  it('provides the top-level language of the config', async () => {
-    const moduleRef = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ ignoreEnvFile: true, load: [() => ({ language: 'nl' })] })],
-      providers: [gatewayLanguageProvider],
-    }).compile();
-    expect(moduleRef.get(GATEWAY_LANGUAGE)).toBe('nl');
+  it('reads the effective language per call: polder.yaml, then a runtime override', async () => {
+    const h = await settingsHarness({ language: 'nl' });
+    try {
+      const moduleRef = await Test.createTestingModule({
+        providers: [{ provide: SettingsService, useValue: h.service }, gatewayLanguageProvider],
+      }).compile();
+      const language = moduleRef.get<SettingSource<Language>>(GATEWAY_LANGUAGE);
+      expect(readSetting(language)).toBe('nl');
+
+      await h.service.update({ language: 'en' }, TEST_ACTOR);
+      expect(readSetting(language)).toBe('en');
+    } finally {
+      await h.ds.destroy();
+    }
   });
 });

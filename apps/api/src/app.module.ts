@@ -14,6 +14,8 @@
  *   - IdentityMiddleware (cookie + UUID + req.userId for downstream use)
  *   - HealthController (/healthz)
  *   - AccessModule (roles and permissions: policy, enforcement helpers, seed)
+ *   - SettingsModule (runtime settings, /api/branding, /api/settings, the single-user admin
+ *     claim; ADR 0011)
  */
 
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
@@ -25,7 +27,13 @@ import type { Request } from 'express';
 
 import { loadConfig, PolderConfig } from './config/configuration';
 import { CorrelationIdMiddleware } from './common/correlation-id.middleware';
-import { LOG_REDACT_CENSOR, LOG_REDACT_PATHS, logLevelFromEnv } from './common/log-redact';
+import {
+  LOG_REDACT_CENSOR,
+  LOG_REDACT_PATHS,
+  logLevelFromEnv,
+  redactRequestForLog,
+  redactResponseForLog,
+} from './common/log-redact';
 import { SlowRequestInterceptor } from './common/slow-request.interceptor';
 import { UserThrottlerGuard } from './common/user-throttler.guard';
 import { HealthController } from './health/health.controller';
@@ -42,6 +50,7 @@ import { DocumentsModule } from './documents/documents.module';
 import { MediaModule } from './media/media.module';
 import { AccessModule } from './access/access.module';
 import { WebAppMiddleware } from './web-app/web-app.middleware';
+import { SettingsModule } from './settings/settings.module';
 
 // OIDC sign-in is opt-in via identity.keycloak.enabled. When disabled the AuthModule is not
 // imported, so the /api/auth/* routes do not exist, no client secret is required, and the
@@ -93,6 +102,12 @@ const authModules = _bootCfg.identity.keycloak?.enabled ? [AuthModule.forRoot()]
               paths: [...LOG_REDACT_PATHS],
               censor: LOG_REDACT_CENSOR,
             },
+            // The admin sign-in link and OIDC callbacks carry codes in their query, and a redirect
+            // repeats a URL in Location: never log them (see log-redact.ts).
+            serializers: {
+              req: redactRequestForLog,
+              res: redactResponseForLog,
+            },
             transport: transport as undefined,
           },
         };
@@ -107,6 +122,7 @@ const authModules = _bootCfg.identity.keycloak?.enabled ? [AuthModule.forRoot()]
     }),
     PersistenceModule.forRoot(),
     AccessModule,
+    SettingsModule,
     IdentityModule,
     ThreadsModule,
     AskModule,

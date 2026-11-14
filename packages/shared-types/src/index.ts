@@ -169,6 +169,14 @@ export interface CapabilitiesResponse {
    * predates it omits it.
    */
   assistantName?: string;
+  /**
+   * True only in single-user mode (sign-in off) when this browser holds a
+   * valid `polder_admin` cookie, set by opening the admin claim URL the
+   * gateway logs at startup. Absent otherwise; with sign-in on, the admin
+   * flag of GET /api/auth/me applies. A UX hint: the gateway's RoleGuard
+   * decides.
+   */
+  admin?: boolean;
 }
 
 export interface HealthResponse {
@@ -264,9 +272,18 @@ export type SessionErrorCode = (typeof SESSION_ERROR_CODES)[number];
  * Codes on the 403 of the auth guards: signed in, but no access.
  *   - `group_required`: not a member of a group this route requires;
  *   - `admin_not_configured`: an admin-only route while no admin group is
- *     configured.
+ *     configured;
+ *   - `admin_required`: an admin-only route in single-user mode (sign-in
+ *     off) without a valid admin cookie (claimed through the admin token);
+ *   - `untrusted_request`: a settings route reached through a Host header or
+ *     an Origin the gateway does not serve (DNS rebinding, cross-site form).
  */
-export const AUTH_FORBIDDEN_CODES = ['group_required', 'admin_not_configured'] as const;
+export const AUTH_FORBIDDEN_CODES = [
+  'group_required',
+  'admin_not_configured',
+  'admin_required',
+  'untrusted_request',
+] as const;
 export type AuthForbiddenCode = (typeof AUTH_FORBIDDEN_CODES)[number];
 
 /** Every code an auth guard puts on its 401 or 403. */
@@ -1136,6 +1153,92 @@ export interface ApiErrorBody {
   message: string;
   /** The offending request field, when one is to blame. */
   field?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Runtime settings (ADR 0011): values an admin changes in the web app without
+// a restart. Stored in the gateway database as overrides; the effective value
+// is the override, else polder.yaml, else the code default. `settings.locked`
+// in polder.yaml makes them read-only (409 `locked`).
+// ---------------------------------------------------------------------------
+
+/** Every key GET/PUT /api/settings knows, as stored in the `app_settings` table. */
+export const APP_SETTING_KEYS = [
+  'branding.productName',
+  'branding.colors.light.accent',
+  'branding.colors.light.secondary',
+  'branding.colors.dark.accent',
+  'branding.colors.dark.secondary',
+  'assistant.name',
+  'assistant.gender',
+  'language',
+] as const;
+export type AppSettingKey = (typeof APP_SETTING_KEYS)[number];
+
+/** Languages of the gateway's own answers. */
+export const APP_LANGUAGES = ['en', 'nl'] as const;
+export type AppLanguage = (typeof APP_LANGUAGES)[number];
+
+/** The assistant's gender; never part of a prompt, texts use the name. */
+export const ASSISTANT_GENDERS = ['female', 'male', 'neutral'] as const;
+export type AssistantGender = (typeof ASSISTANT_GENDERS)[number];
+
+/** Brand colors of one theme, each `#rrggbb`. */
+export interface BrandingColors {
+  accent: string;
+  secondary: string;
+}
+
+/** The effective runtime settings, nested by key. */
+export interface AppSettings {
+  branding: {
+    productName: string;
+    colors: { light: BrandingColors; dark: BrandingColors };
+  };
+  assistant: { name: string; gender: AssistantGender };
+  language: AppLanguage;
+}
+
+/** Answer of GET and PUT /api/settings (admin only). */
+export interface AppSettingsResponse {
+  /** The effective values. */
+  settings: AppSettings;
+  /** Keys with a stored override; the rest comes from polder.yaml or the code default. */
+  overridden: AppSettingKey[];
+  /** `settings.locked` in polder.yaml: every PUT answers 409 `locked`. */
+  locked: boolean;
+}
+
+/**
+ * Body of PUT /api/settings: a partial update by key. A string sets the
+ * override, `null` removes it (back to polder.yaml). Keys not in the body
+ * stay as they are; an unknown key is a 400.
+ */
+export type AppSettingsUpdate = Partial<Record<AppSettingKey, string | null>>;
+
+/** Codes of the settings API's own errors. */
+export const SETTINGS_ERROR_CODES = ['invalid', 'locked'] as const;
+export type SettingsErrorCode = (typeof SETTINGS_ERROR_CODES)[number];
+
+/** Error body of PUT /api/settings: 400 `invalid` (with `fieldErrors`) or 409 `locked`. */
+export interface SettingsErrorBody {
+  statusCode: 400 | 409;
+  error: string;
+  code: SettingsErrorCode;
+  /** English fallback text. */
+  message: string;
+  /** Per key, an English reason; present on `invalid`. */
+  fieldErrors?: Record<string, string>;
+}
+
+/**
+ * Answer of the public GET /api/branding: only what any visitor may see,
+ * for the web app's start-up (product name, colors, the assistant's name).
+ */
+export interface BrandingResponse {
+  productName: string;
+  colors: { light: BrandingColors; dark: BrandingColors };
+  assistantName: string;
 }
 
 // --- Agent HTTP contract v1 (draft) -------------------------------------------------------

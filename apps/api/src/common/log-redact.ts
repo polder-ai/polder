@@ -41,6 +41,11 @@ export function truncateForLog(
  * `x-api-key` / `authorization` header (e.g. an agent's API key), so those
  * paths are covered too.
  *
+ * The admin sign-in link (GET /admin/claim?code=…) carries a claim code, and an OIDC callback
+ * an authorization code: pino-http logs the parsed query as `req.query`, so `req.query.token`
+ * and `req.query.code` are redacted here, and the `url` strings go through redactUrlSecrets()
+ * (the `req` and `res` serializers in app.module.ts: the request URL and a redirect's Location).
+ *
  * NOTE: `redact` only reaches structured object paths. A secret interpolated
  * into a message STRING is invisible to it, so never interpolate one.
  */
@@ -50,10 +55,107 @@ export const LOG_REDACT_PATHS: readonly string[] = [
   'req.headers.cookie',
   'req.headers.authorization',
   'req.headers["x-api-key"]',
+  'req.query.token',
+  'req.query.code',
   'res.headers["set-cookie"]',
   'err.config.headers',
   'err.request.headers',
 ];
+
+/** Query parameter names whose values never reach a log, compared after decoding, exactly. */
+export const SECRET_QUERY_NAMES: ReadonlySet<string> = new Set(['token', 'code']);
+
+/** The admin sign-in path: its whole query is dropped from logs and never echoed. */
+export const ADMIN_CLAIM_PATH = '/admin/claim';
+
+/** `value` percent-decoded until it stops changing (at most 3 rounds); the raw value if broken. */
+function fullyDecoded(value: string): string {
+  let current = value.replace(/\+/g, ' ');
+  for (let i = 0; i < 3; i++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return current;
+    }
+    if (next === current) return current;
+    current = next;
+  }
+  return current;
+}
+
+/** The path of `url` (absolute or path-only), decoded and lower-cased, without the query. */
+function decodedPath(url: string): string {
+  const beforeQuery = url.split(/[?#]/, 1)[0] ?? '';
+  const path = beforeQuery.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '');
+  return fullyDecoded(path).toLowerCase();
+}
+
+/** True for the admin sign-in path in any spelling Express would route to it. */
+export function isAdminClaimUrl(url: string): boolean {
+  const path = decodedPath(url).replace(/\/+$/, '');
+  return path === ADMIN_CLAIM_PATH;
+}
+
+/** True when `url` has a query parameter whose decoded name is a secret one (SECRET_QUERY_NAMES). */
+export function hasSecretQuery(url: string): boolean {
+  const query = url.split('#', 1)[0]?.split('?').slice(1).join('?') ?? '';
+  return query
+    .split('&')
+    .some((pair) => SECRET_QUERY_NAMES.has(fullyDecoded(pair.split('=', 1)[0] ?? '')));
+}
+
+/**
+ * `url` safe for a log line. For the admin sign-in path the whole query is replaced by
+ * LOG_REDACT_CENSOR; elsewhere the value of every parameter whose decoded name is in
+ * SECRET_QUERY_NAMES is (so `%74oken` and a double-encoded `%2574oken` count as `token`; the
+ * comparison is case-sensitive, as Express's is). Works on paths and absolute URLs (Location).
+ */
+export function redactUrlSecrets(url: string | undefined): string | undefined {
+  if (url === undefined) return undefined;
+  const queryAt = url.indexOf('?');
+  if (queryAt < 0) return url;
+  const base = url.slice(0, queryAt);
+  if (isAdminClaimUrl(base)) return `${base}?${LOG_REDACT_CENSOR}`;
+  const hashAt = url.indexOf('#', queryAt);
+  const query = url.slice(queryAt + 1, hashAt < 0 ? undefined : hashAt);
+  const fragment = hashAt < 0 ? '' : url.slice(hashAt);
+  const cleaned = query
+    .split('&')
+    .map((pair) => {
+      const name = pair.split('=', 1)[0] ?? '';
+      return SECRET_QUERY_NAMES.has(fullyDecoded(name)) ? `${name}=${LOG_REDACT_CENSOR}` : pair;
+    })
+    .join('&');
+  return `${base}?${cleaned}${fragment}`;
+}
+
+/** The pino-http `req` serializer's input/output: what the logger keeps of a request. */
+interface LoggedRequest {
+  url?: string;
+  query?: unknown;
+  [key: string]: unknown;
+}
+
+/** The request as logged: secrets out of `url`, and no `query` at all for the sign-in path. */
+export function redactRequestForLog(req: LoggedRequest): LoggedRequest {
+  const claim = typeof req.url === 'string' && isAdminClaimUrl(req.url);
+  return {
+    ...req,
+    url: redactUrlSecrets(req.url),
+    ...(claim ? { query: LOG_REDACT_CENSOR } : {}),
+  };
+}
+
+/** The response as logged: a redirect's Location with its secrets censored. */
+export function redactResponseForLog(res: {
+  headers?: Record<string, unknown>;
+  [key: string]: unknown;
+}): Record<string, unknown> {
+  const location = res.headers?.['location'];
+  if (typeof location !== 'string') return res;
+  return { ...res, headers: { ...res.headers, location: redactUrlSecrets(location) } };
+}
 
 /** POLDER_LOG_LEVEL, lower-cased; undefined when unset or empty. It wins over api.logLevel. */
 export function logLevelFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {

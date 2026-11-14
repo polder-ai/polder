@@ -257,7 +257,7 @@ describe('LoginRequiredOverlayComponent', () => {
       {
         name: 'no access (auth_error=forbidden)',
         before: () => (pageUrl = 'https://127.0.0.1:4200/?auth_error=forbidden'),
-        title: 'You have no access to Polder',
+        title: 'You have no access to Polder AI',
         action: 'Try again',
       },
       {
@@ -266,7 +266,7 @@ describe('LoginRequiredOverlayComponent', () => {
           { statusCode: 403, error: 'Forbidden', message: 'x', code: 'group_required' },
           { status: 403, statusText: 'Forbidden' },
         ],
-        title: 'You have no access to Polder',
+        title: 'You have no access to Polder AI',
         action: 'Try again',
       },
       {

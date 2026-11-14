@@ -17,7 +17,12 @@ export type AccessRequest = Request & {
   session?: SessionPayload;
   userId?: string;
   access?: EffectiveAccess;
+  /** Set by RoleGuard when the single-user admin cookie admitted the request. */
+  localAdmin?: boolean;
 };
+
+/** The audit actor of the single-user admin: a fixed label, never the client-chosen user id. */
+export const LOCAL_ADMIN_ACTOR = 'local-admin';
 
 /** Who made a policy change, as the audit log records it. */
 export interface AccessActor {
@@ -39,6 +44,13 @@ export const SYSTEM_ACTOR: Readonly<AccessActor> = Object.freeze({
 /** The actor of an admin request, from its session (behind AuthGuard + RoleGuard). */
 export function accessActorFrom(req: Request): AccessActor {
   const r = req as AccessRequest;
+  if (r.localAdmin === true) {
+    return {
+      sub: LOCAL_ADMIN_ACTOR,
+      name: LOCAL_ADMIN_ACTOR,
+      requestId: requestIdFromHeaders(req),
+    };
+  }
   return {
     sub: r.session?.sub ?? r.userId ?? 'anonymous',
     name: r.session?.username ?? '',
