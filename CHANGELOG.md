@@ -97,6 +97,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The web app moves from Angular 22.1 to 22.2, which fixes three denial-of-service advisories in
   `@angular/router`.
 
+### Fixed
+
+- `tools/eval_citations.py` scores every 2xx answer of `POST /api/ask`: the gateway answers
+  `201 Created`, which counted every real answer as an error (#36).
+- `tools/third_party_licenses.py` starts pnpm (or `corepack pnpm`) by the path `shutil.which`
+  found, so the `.cmd` shims on Windows no longer fail with `FileNotFoundError` (#37).
+- A `polder.yaml` with only the key you meant to change is no longer suggested: it replaces
+  `polder.example.yaml` as a whole, and without `identity.allowAnonymousIdentity` the gateway
+  refuses to start. The docs now say to start from a copy of the example, and in data-directory
+  mode `tools/setup.py` creates that copy as `<data>/config/polder.yaml` when it is missing,
+  unless `POLDER_CONFIG` is set or the checkout has a `polder.yaml` (#38).
+- The filesystem classifier's `openai` backend asks the server for its model
+  (`GET /v1/models`) on start and uses that name in its log line, the eval report's Model column,
+  and the classification cache key, so starting llama-server on another model re-classifies; it
+  falls back to `classifier.model`, and says so, when the route fails. Its structured-output log
+  line now comes from the `openai` backend's logger. The Ollama cache key is unchanged; files the
+  `openai` backend cached under a `classifier.model` that the server does not serve are
+  classified again once (#39).
+- Hardware detection infers `unified_memory: true` on Windows, where the pinned llama.cpp builds
+  print no `uma` flag, for an AMD or Intel GPU whose firmware carve-out is its dedicated memory or
+  whose llama.cpp device sees well beyond it, such as the AMD Ryzen AI Max (Radeon 8060S); a
+  new `unified_memory_source` says `reported` or `inferred`. Discrete cards stay `null`
+  (unknown) (#40).
+
 ### Security
 
 - The API gateway's `multer` is now 2.5.0 (was 2.4.0), which fixes a denial of service through a
