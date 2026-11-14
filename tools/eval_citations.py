@@ -387,14 +387,15 @@ def ask(
         "POST", base_url + ASK_PATH, request_headers, json.dumps(payload).encode("utf-8"), timeout
     )
     latency_ms = (time.perf_counter() - start) * 1000.0
-    if http.status != 200:
+    # Any 2xx is an answer: NestJS answers a POST with 201 Created unless the route says otherwise.
+    if http.status is None or not 200 <= http.status < 300:
         if http.status is None:
             error = http.error or "no response"
         else:
             code = http.body.get("code") if isinstance(http.body, dict) else None
             error = f"HTTP {http.status}" + (f" ({code})" if code else "")
         return RunResult(question.id, run, "error", latency_ms, http.status, error)
-    return score_response(
+    result = score_response(
         question,
         http.body,
         run=run,
@@ -402,6 +403,8 @@ def ask(
         abstain_phrases=abstain_phrases,
         show_answers=show_answers,
     )
+    result.http_status = http.status
+    return result
 
 
 # --- Report ---------------------------------------------------------------------------------

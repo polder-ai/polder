@@ -116,26 +116,26 @@ def _answer(
 
 
 def _demo_gateway(body: dict[str, Any], n: int) -> tuple[int, Any]:
-    """Scripted answers for the five demo questions."""
+    """Scripted answers for the five demo questions, with 201 Created like the NestJS gateway."""
     question = body["question"]
     if "SEV1" in question:  # cited from the expected document
-        return 200, _answer(SECRET_ANSWER, [_snippet("fs-1-0", "oncall-runbook.md")], ["fs-1-0"])
+        return 201, _answer(SECRET_ANSWER, [_snippet("fs-1-0", "oncall-runbook.md")], ["fs-1-0"])
     if "maaltijden" in question:  # cited, but from the wrong document; expected one retrieved
         snippets = [
             _snippet("fs-1-0", "werkplek-faq.html"),
             _snippet("fs-2-0", "expense-policy.md"),
         ]
-        return 200, _answer(SECRET_ANSWER, snippets, ["fs-1-0"])
+        return 201, _answer(SECRET_ANSWER, snippets, ["fs-1-0"])
     if "vakantiedagen" in question:  # uncited model answer
-        return 200, _answer(
+        return 201, _answer(
             SECRET_ANSWER, [_snippet("fs-1-0", "verlofregeling.txt")], [], uncited=True
         )
     if "Rotawick" in question:  # the first run fails, later ones are cited
         if n == 1:
             return 500, {"statusCode": 500, "code": "fusion_unavailable", "message": "x"}
-        return 200, _answer(SECRET_ANSWER, [_snippet("fs-1-0", "product-faq.txt")], ["fs-1-0"])
+        return 201, _answer(SECRET_ANSWER, [_snippet("fs-1-0", "product-faq.txt")], ["fs-1-0"])
     # salary: the gateway's fixed answer
-    return 200, _answer("No information found in the sources.", [], [], answerCode="no_results")
+    return 201, _answer("No information found in the sources.", [], [], answerCode="no_results")
 
 
 # --- The default set ---------------------------------------------------------------------------
@@ -241,6 +241,31 @@ def test_percentile_is_nearest_rank():
     assert ec.percentile([], 95) is None
     assert ec.percentile([3.0, 1.0, 2.0], 50) == 2.0
     assert ec.percentile([float(v) for v in range(1, 21)], 95) == 19.0
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [(200, "cited"), (201, "cited"), (302, "error"), (404, "error"), (503, "error")],
+)
+def test_every_2xx_answer_is_scored(status, outcome):
+    """POST /api/ask answers 201 Created (the NestJS default); that is an answer, not an error."""
+    body = _answer("a", [_snippet("fs-1-0", "a.md")], ["fs-1-0"])
+
+    def transport(method, url, headers, data, timeout):
+        return ec.HttpResult(status, body)
+
+    r = ec.ask(
+        _q(),
+        run=1,
+        base_url="http://127.0.0.1:3000",
+        headers={},
+        timeout=1.0,
+        transport=transport,
+        abstain_phrases=ec.ABSTAIN_PHRASES,
+        show_answers=False,
+        sources=None,
+    )
+    assert (r.outcome, r.http_status) == (outcome, status)
 
 
 # --- Question sets -----------------------------------------------------------------------------
