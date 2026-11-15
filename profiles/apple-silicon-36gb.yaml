@@ -23,6 +23,7 @@ profile:
   id: apple-silicon-36gb
   role: ingest
   description: "Apple Silicon (M-series Pro or Max), 36 GB unified memory, macOS"
+  reason: "it builds indexes on the graphics processor through Metal; it answers no questions."
   match:
     platform: Darwin
     cpu_contains: "Apple"

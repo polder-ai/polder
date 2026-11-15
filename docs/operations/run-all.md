@@ -65,7 +65,7 @@ Each entry under `services:` has a `type`, which selects one handler in `SERVICE
 |---|---|---|
 | `uv` | `uv run --no-sync <command> <args>` | `command`, `args` |
 | `pnpm` | `pnpm --filter <filter> run <script>` | `filter` (empty = root script), `script` |
-| `llama-server` | `llama-server --model … --host 127.0.0.1 --port …` | `model`, `port`, `extra_args` |
+| `llama-server` | `llama-server --model … --host 127.0.0.1 --port …` | `model`, `port`, `ctx_size`, `from_profile`, `extra_args` |
 | `ollama` | `ollama <args>` | `args` (default `serve`) |
 | `caddy` | `caddy run --config <caddyfile>` | `caddyfile` |
 | `command` | an explicit argv | `argv` |
@@ -74,7 +74,12 @@ Each entry under `services:` has a `type`, which selects one handler in `SERVICE
 in this order: the active profile's `llama.dir`; the install `tools/setup-llama.py` recorded in
 `runtime/llama.cpp/active.json` (the directory is `install_dir` in `tools/llama.yaml`);
 `runtime/llama.cpp/current/llama-server`; `llama-server` on `PATH`. An `active.json` that points
-at a missing binary is an error, never a silent fallback. Every type also accepts:
+at a missing binary is an error, never a silent fallback. `ctx_size: N` adds `--ctx-size N`
+unless `extra_args` already pass `-c` or `--ctx-size`. `from_profile: <block>` takes `model` (the
+name of a GGUF in `tools/models.yaml`) and `ctx_size` from that block of the active profile when
+the profile sets them; the service's own `model` and `ctx_size` are the fallback. The shipped
+`inference` service uses `from_profile: inference`, with Qwen3.5-4B Q4_K_M and 8192 tokens as the
+fallback; `--list` names the values that came from the profile. Every type also accepts:
 
 - `enabled`: `false` keeps the entry without starting it.
 - `port`: the port the service listens on. `llama-server` passes it on; for the other types the
@@ -102,7 +107,7 @@ their manifests instead of this static list is planned for a later release.
 |---|---|
 | `--list` | print the inventory and exit |
 | `--only a,b` / `--skip a,b` | start a subset |
-| `--profile <id>` | machine profile (see below) |
+| `--profile <id>` | machine profile (see below); `auto` for the one `tools/setup.py` recorded |
 | `--config <file>` | a different inventory |
 | `--dev` | development mode: the `ng serve` dev server on :4200 (see below) |
 | `--prod` | production mode (see below) |
@@ -120,8 +125,17 @@ exports `POLDER_PROFILE` to every child, so each component applies its overlay, 
 `tools/run-all.<id>.yaml` as the inventory when that file exists (an ingest machine runs a
 different set of services than a serving machine). A profile's `llama.dir` points the
 `llama-server` type at a build outside the repository; its `llama.backend` is what
-`tools/setup-llama.py` installs. When `--profile` differs from
+`tools/setup-llama.py` installs. A profile's `inference` block sets the inference server's model
+and context size (see `from_profile` above). When `--profile` differs from
 `POLDER_PROFILE`, run-all warns and the flag wins for that run.
+
+`--profile auto` (or `POLDER_PROFILE=auto`) starts the profile that `tools/setup.py` recorded in
+`state.json` (`<data>/state.json` with `POLDER_DATA_DIR`, else `data/state.json` in the
+checkout). run-all detects the hardware and compares it with the fingerprint recorded there: after
+a change it warns and keeps the recorded profile; it never switches on its own. Without a record it
+stops and asks for `python3 tools/setup.py --profile auto` or an explicit `--profile <id>`. run-all
+reads `state.json` before it loads `.env`, so a `POLDER_DATA_DIR` set only in `.env` is not used to
+find it. See [System profiles](https://github.com/polder-ai/polder/blob/main/profiles/README.md#automatic-selection).
 
 ## Environment and `.env`
 

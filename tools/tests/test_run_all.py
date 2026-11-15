@@ -2643,3 +2643,209 @@ def test_run_all_warns_about_a_models_dir_others_can_write(tmp_path, monkeypatch
     run_all.apply_data_layout()
 
     assert "writable by other users" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Profile contract v2: the inference block, ctx_size, and --profile auto
+# ---------------------------------------------------------------------------
+
+
+def _inference_cmd(monkeypatch, tmp_path, profile, spec=None):
+    monkeypatch.setattr(run_all, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(run_all, "find_llama_server", lambda: Path("/llama/llama-server"))
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", profile)
+    (tmp_path / "models").mkdir(exist_ok=True)
+    for name in ("Qwen3.5-4B-Q4_K_M.gguf", "bge-m3-f16.gguf"):
+        (tmp_path / "models" / name).write_bytes(b"")
+    spec = spec or dict(_shipped()["inference"])
+    return run_all.resolve_command("inference", spec).cmd
+
+
+def _flag_value(cmd: list[str], flag: str) -> str:
+    assert cmd.count(flag) == 1, cmd
+    return cmd[cmd.index(flag) + 1]
+
+
+def test_the_shipped_inference_service_takes_model_and_context_from_the_profile():
+    spec = _shipped()["inference"]
+
+    assert spec["from_profile"] == "inference"
+    assert spec["model"] == "models/Qwen3.5-4B-Q4_K_M.gguf"
+    assert spec["ctx_size"] == 8192
+    assert "--ctx-size" not in spec["extra_args"]
+    assert "from_profile" not in _shipped()["embedding-shared"]
+
+
+def test_without_a_profile_the_inference_server_keeps_todays_model_and_context(
+    monkeypatch, tmp_path
+):
+    cmd = _inference_cmd(monkeypatch, tmp_path, None)
+
+    assert _flag_value(cmd, "--model") == str(tmp_path / "models" / "Qwen3.5-4B-Q4_K_M.gguf")
+    assert _flag_value(cmd, "--ctx-size") == "8192"
+    assert cmd[cmd.index("--ctx-size") + 2] == "--n-predict"
+
+
+def test_the_profile_inference_block_sets_model_and_context(monkeypatch, tmp_path):
+    profile = _profile("serving", inference={"model": "bge-m3-f16", "ctx_size": 4096})
+
+    cmd = _inference_cmd(monkeypatch, tmp_path, profile)
+
+    assert _flag_value(cmd, "--model") == str(tmp_path / "models" / "bge-m3-f16.gguf")
+    assert _flag_value(cmd, "--ctx-size") == "4096"
+
+
+def test_a_profile_with_only_a_context_keeps_the_inventory_model(monkeypatch, tmp_path):
+    cmd = _inference_cmd(monkeypatch, tmp_path, _profile("serving", inference={"ctx_size": 16384}))
+
+    assert _flag_value(cmd, "--model").endswith("Qwen3.5-4B-Q4_K_M.gguf")
+    assert _flag_value(cmd, "--ctx-size") == "16384"
+
+
+def test_cpu_16gb_gives_exactly_todays_inference_command(monkeypatch, tmp_path):
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(REPO_ROOT / "profiles"))
+    shipped_profile = run_all.load_profile("cpu-16gb")
+    without = _inference_cmd(monkeypatch, tmp_path, None)
+
+    assert _inference_cmd(monkeypatch, tmp_path, shipped_profile) == without
+
+
+@pytest.mark.parametrize("own", [["--ctx-size", "2048"], ["-c", "2048"], ["--ctx-size=2048"]])
+def test_a_context_in_extra_args_wins(monkeypatch, tmp_path, own):
+    spec = {**_shipped()["inference"], "extra_args": own}
+    profile = _profile("serving", inference={"ctx_size": 4096})
+
+    cmd = _inference_cmd(monkeypatch, tmp_path, profile, spec)
+
+    assert "4096" not in cmd
+    assert cmd[-len(own) :] == own
+
+
+def test_an_unknown_inference_model_is_refused(monkeypatch, tmp_path):
+    profile = _profile("serving", inference={"model": "no-such-model"})
+
+    with pytest.raises(ValueError, match="no model named 'no-such-model'"):
+        _inference_cmd(monkeypatch, tmp_path, profile)
+
+
+def test_a_model_that_is_not_a_gguf_is_refused():
+    with pytest.raises(ValueError, match="not a GGUF model"):
+        run_all.llama_settings(
+            {"model": "models/x.gguf", "from_profile": "inference"},
+            _profile("serving", inference={"model": "qwen3-14b"}),
+        )
+
+
+def test_main_refuses_a_profile_with_an_unknown_inference_model(tmp_path, monkeypatch, capsys):
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "example-gpu.yaml").write_text(
+        "profile:\n  id: example-gpu\n  role: serving\n  inference:\n    model: nope\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(profiles))
+    # main() exports the profile; setenv first so the test restores the variable.
+    monkeypatch.setenv("POLDER_PROFILE", "")
+    monkeypatch.delenv("POLDER_PROFILE")
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", None)
+    monkeypatch.setattr(run_all, "run", lambda *a, **k: 0)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run-all.py", "--profile", "example-gpu", "--only", "inference", "--no-env-file"],
+    )
+
+    assert run_all.main() == 1
+    assert "inference: tools/models.yaml has no model named 'nope'" in capsys.readouterr().err
+
+
+def test_list_names_the_profile_as_the_source_of_model_and_context(monkeypatch, capsys):
+    profile = _profile("serving", inference={"model": "qwen3.5-4b-q4_k_m", "ctx_size": 4096})
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", profile)
+
+    run_all.cmd_list(_shipped())
+
+    out = capsys.readouterr().out
+    assert re.search(
+        r"inference .*Qwen3\.5-4B-Q4_K_M\.gguf  --ctx-size 4096  "
+        r"\(model and ctx_size from profile inference\)",
+        out,
+    )
+
+
+def _example_report(memory_gb: int):
+    from polder_sdk.hardware import CpuInfo, HardwareReport, MemoryInfo
+
+    return HardwareReport(
+        os="linux",
+        platform="Linux",
+        arch="x86_64",
+        cpu=CpuInfo(name="Example CPU"),
+        memory=MemoryInfo(visible_bytes=memory_gb * 1024**3),
+    )
+
+
+def _auto_main(monkeypatch, tmp_path, report, extra=()):
+    from polder_sdk import hardware
+
+    profiles = tmp_path / "profiles"
+    _write_profile(profiles, "example-serving")
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(profiles))
+    # main() exports the profile; setenv first so the test restores the variable.
+    monkeypatch.setenv("POLDER_PROFILE", "")
+    monkeypatch.delenv("POLDER_PROFILE")
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", None)
+    monkeypatch.setattr(run_all, "run", lambda *a, **k: 0)
+    monkeypatch.setattr(hardware, "detect_hardware", lambda **_k: report)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run-all.py",
+            "--profile",
+            "auto",
+            "--config",
+            str(_inventory_file(tmp_path)),
+            "--no-env-file",
+            *extra,
+        ],
+    )
+    return run_all.main()
+
+
+def test_profile_auto_without_a_record_asks_for_setup(data_dir, tmp_path, monkeypatch, capsys):
+    assert _auto_main(monkeypatch, tmp_path, _example_report(16)) == 1
+
+    err = capsys.readouterr().err
+    assert "--profile auto: no profile recorded in" in err
+    assert "tools/setup.py --profile auto" in err
+
+
+def test_profile_auto_uses_the_recorded_profile(data_dir, tmp_path, monkeypatch, capsys):
+    from polder_sdk.profile import record_profile_state
+
+    record_profile_state("example-serving", _example_report(16))
+
+    assert _auto_main(monkeypatch, tmp_path, _example_report(16)) == 0
+
+    captured = capsys.readouterr()
+    assert "profile example-serving from" in captured.out
+    assert "profile: example-serving (role=serving)" in captured.out
+    assert "hardware changed" not in captured.err
+    assert run_all.os.environ["POLDER_PROFILE"] == "example-serving"
+
+
+def test_profile_auto_keeps_the_profile_when_the_hardware_changed(
+    data_dir, tmp_path, monkeypatch, capsys
+):
+    from polder_sdk.profile import record_profile_state
+
+    record_profile_state("example-serving", _example_report(16))
+
+    assert _auto_main(monkeypatch, tmp_path, _example_report(64)) == 0
+
+    captured = capsys.readouterr()
+    assert "hardware changed since profile example-serving was chosen (memory 16 GB -> 64 GB)" in (
+        captured.err
+    )
+    assert run_all.os.environ["POLDER_PROFILE"] == "example-serving"
