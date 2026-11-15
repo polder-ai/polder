@@ -7,11 +7,16 @@ runnable on its own; a profile changes only what it names.
 
 | Profile | Role | Hardware class |
 |---|---|---|
-| [`cpu-16gb`](cpu-16gb.yaml) | serving | any x86-64 or ARM64 machine, 6 or more cores, 16 GB RAM, no GPU needed; verified on Apple Silicon |
+| [`cpu-16gb`](cpu-16gb.yaml) | serving | any x86-64 or ARM64 machine, 6 or more cores, 16 GB RAM, no GPU needed; verified on Apple Silicon. The fallback for every machine. |
+| [`amd-unified-64gb`](amd-unified-64gb.yaml) | serving | AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan, Windows or Linux |
+| [`apple-silicon-32gb`](apple-silicon-32gb.yaml) | serving | Apple Silicon, 32 GB unified memory or more, Metal |
 | [`strix-halo-128gb`](strix-halo-128gb.yaml) | ingest | AMD Ryzen AI Max (Strix Halo), 128 GB unified memory, Vulkan |
 | [`apple-silicon-36gb`](apple-silicon-36gb.yaml) | ingest | Apple Silicon, 36 GB unified memory, Metal |
 
-**Which one?** One laptop, any platform: `cpu-16gb`. The other two are ingest machines for larger
+**Which one?** Let Polder choose: `python3 tools/setup.py --profile auto` detects the hardware and
+picks the serving profile that fits (see [Automatic selection](#automatic-selection)). By hand:
+one laptop, any platform: `cpu-16gb`; an AMD Ryzen AI Max or an Apple Silicon Mac with enough
+memory: the serving profile for that class. The two ingest profiles build indexes for larger
 corpora.
 
 Community-contributed profiles live in [`community/`](community/), for example
@@ -35,6 +40,8 @@ Set `POLDER_PROFILE` for every Polder process on the machine, or pass `--profile
 single run:
 
 ```bash
+python3 tools/setup.py --profile auto                           # detect, choose, and record
+python3 tools/run-all.py --profile auto                         # the profile setup recorded
 python3 tools/setup.py --profile strix-halo-128gb               # bootstrap for this profile
 uv run python tools/download-models.py download --profile cpu-16gb
 POLDER_PROFILE=apple-silicon-36gb uv run polder-filesystem-pipeline
@@ -83,17 +90,29 @@ The rules keep the effective configuration explicit:
 
 ## Schema
 
+[`schema.json`](schema.json) is the JSON Schema of a profile (contract v2), and the profile tests
+validate every file here and in `community/` against it. A profile without the v2 keys still
+loads.
+
 ```yaml
 profile:
-  id: strix-halo-128gb        # must equal the file name
-  role: ingest                # serving | ingest
+  id: amd-unified-64gb        # must equal the file name
+  role: serving               # serving | ingest
   description: "..."          # shown in the startup banner
-  match:                      # optional fingerprint, see below
-    platform: Linux           # Linux | Darwin | Windows
-    cpu_contains: "AMD"
+  reason: "it runs the language model ... through Vulkan."   # ends the recommendation sentence
+  match:                      # selection rules, see "Automatic selection"
+    os: [windows, linux]
+    cpu_contains: "Ryzen AI Max"
+    gpu_vendor: amd
+    unified_memory: true
+    backends: [vulkan]
+    memory_gb: { min: 64, max: 128 }
   expect:
-    unified_memory_gb_min: 96
+    unified_memory_gb_min: 64
   # Runtime blocks, read by tools/ rather than merged into a component:
+  inference:
+    model: qwen3.5-4b-q4_k_m  # a tools/models.yaml name (a GGUF)
+    ctx_size: 8192            # context size in tokens
   llama:
     backend: vulkan           # selects the llama.cpp release asset (tools/llama.yaml)
     gpu_layers: 99            # run-all adds --n-gpu-layers 99 to every llama-server
@@ -113,9 +132,16 @@ measured:                     # observations, kept apart from the settings
   tools: { ollama: "..." }
 ```
 
-Everything under `profile:` other than `id`, `role`, `description`, `match`, and `expect`, plus
-every top-level key other than `profile` and `components`, is a runtime block. The loader keeps
+Everything under `profile:` other than `id`, `role`, `description`, `reason`, `match`, and
+`expect`, plus every top-level key other than `profile` and `components`, is a runtime block. The loader keeps
 those blocks as they are in `Profile.runtime`, for tools such as `tools/setup-llama.py`.
+
+`inference` sets the model and context size of the inference server (`llama-server` on
+127.0.0.1:8005). `model` is the `name` of a GGUF entry in [`tools/models.yaml`](../tools/models.yaml),
+whose `profiles:` must list the profile so the model download fetches it; `ctx_size` is passed as
+`--ctx-size`. `tools/run-all.py` reads both for the services marked `from_profile: inference` in
+`tools/run-all.yaml`. Without the block (or one of its keys) the values there apply: Qwen3.5-4B
+Q4_K_M with 8192 tokens, the same as `cpu-16gb`.
 
 `llama.gpu_layers` (a whole number, 0 or more) is the number of model layers llama.cpp offloads to
 the GPU. `tools/run-all.py` passes it as `--n-gpu-layers <value>` to every `llama-server` service it
@@ -123,18 +149,92 @@ starts, unless that service's `extra_args` in `tools/run-all.yaml` already pass 
 `--gpu-layers`, or `--n-gpu-layers`. Without the key the command line is unchanged, and `--list`
 shows the flag where it applies.
 
+## Automatic selection
+
+`python -m polder_sdk.profile select` detects the hardware with
+[`polder_sdk.hardware`](../docs/operations/hardware-detection.md) and recommends a profile:
+
+```text
+$ uv run python -m polder_sdk.profile select
+Recommended: apple-silicon-32gb. This computer has 36 GB of memory and a graphics processor that shares that memory (Apple M3 Pro), so it runs the language model and the embeddings on the graphics processor through Metal.
+Matching profiles: apple-silicon-32gb (6 rules), cpu-16gb (0 rules)
+```
+
+`--with-llama <path to llama-server>` also asks the installed llama.cpp which devices it can use;
+without it, the backends are inferred from the GPUs. `--json` prints the result as one JSON
+object, and `--role ingest` chooses among the ingest profiles. The exit code is 0 when a profile
+can be used, 2 when the user must choose (see below), and 1 on an error.
+
+The rules are data in the profiles, never code:
+
+1. Only profiles of the requested role (default `serving`) take part.
+2. A profile matches when every rule in its `match` holds. The **most specific match wins**: the
+   one with the most rules (`memory_gb.min` and `memory_gb.max` count as two).
+3. Two profiles that match equally well are a tie. The tests run every shipped profile (and the
+   community ones) against a set of synthetic hardware reports and fail on a tie, so a new
+   profile must be more or less specific than the ones it overlaps.
+4. `cpu-16gb` has no rules, so it matches every machine. If it is the best match, or nothing
+   matches, it is recommended; below its 16 GB the recommendation carries a warning. It is the
+   only profile id code refers to (`FALLBACK_PROFILE_ID`).
+5. The GPU rules (`gpu_vendor`, `gpu_memory_gb_min`, `unified_memory`) must all hold for one and
+   the same GPU.
+
+| `match` key | Holds when |
+|---|---|
+| `platform` | `Linux`, `Darwin`, or `Windows` equals the platform |
+| `cpu_contains` | the CPU name contains the text (case-insensitive) |
+| `os` | the OS is `macos`, `windows`, or `linux`; one name or a list |
+| `arch` | the architecture is `x86_64` or `arm64`; one name or a list |
+| `gpu_vendor` | a GPU is from `apple`, `amd`, `nvidia`, or `intel`; `none` holds when there is no such GPU. One name or a list. |
+| `backends` | llama.cpp offers every listed backend: `metal`, `vulkan`, `cuda`, `cpu` (from `--list-devices`, else inferred from the GPUs) |
+| `memory_gb` | `min` and/or `max`: the memory the OS shows, in GB, with 2 GB of slack below `min`. On a machine with a firmware GPU carve-out, that is what remains after it. |
+| `gpu_memory_gb_min` | the GPU can use at least this much memory: llama.cpp's figure, else dedicated memory (plus shared memory with unified memory) |
+| `unified_memory` | the GPU shares system memory (`true`) or not (`false`), as the hardware report says: reported on Apple Silicon and by llama.cpp's Vulkan backend, inferred on Windows (see [Unified memory](../docs/operations/hardware-detection.md#unified-memory)). Unknown satisfies neither, and a discrete card is usually unknown, so do not rely on `false`. |
+
+### Never switching silently
+
+The choice is recorded in `state.json`: in the data directory (`<data>/state.json`) when
+`POLDER_DATA_DIR` is set, else in `data/state.json` of the checkout. Next to the profile id it
+holds a fingerprint of the hardware (OS, architecture, CPU name, memory in whole GB, and the GPUs)
+and those facts themselves, so a change can be named:
+
+```json
+{
+  "profile": {
+    "id": "amd-unified-64gb",
+    "chosen": "auto",
+    "recorded_at": "2026-11-14T09:30:00+00:00",
+    "hardware_fingerprint": "sha256:0123456789abcdef",
+    "hardware": { "os": "windows", "arch": "x86_64", "cpu": "...", "memory_gb": 96, "gpus": ["amd: ..."] }
+  }
+}
+```
+
+- `tools/setup.py --profile auto` detects the hardware after the python phase and uses the
+  recommendation. A successful setup run records the profile it used, from `auto`, `--profile`,
+  or `POLDER_PROFILE` (`python -m polder_sdk.profile record <id>` does the same by hand).
+- On the same hardware, a recorded profile stays, even when the recommendation differs; `select`
+  says so in a warning.
+- When the fingerprint changed, `select` proposes a profile but does not switch (exit code 2), and
+  `setup --profile auto` stops before it installs anything and asks for an explicit
+  `--profile <id>`: the recommendation, or the recorded one to keep it.
+- `tools/run-all.py --profile auto` starts the recorded profile. When the hardware changed since,
+  it warns and keeps that profile.
+- An explicit `--profile <id>` or `POLDER_PROFILE` always wins over detection.
+
 ## Fingerprints: `match` and `expect`
 
-`match` and `expect` describe the machine a profile is meant for. They never block anything,
-because running a profile elsewhere is sometimes legitimate (rebuilding a shard on a spare
-machine, for example). A mismatch is logged as a warning at startup:
+`match` and `expect` describe the machine a profile is meant for. Outside automatic selection they
+never block anything, because running a profile elsewhere is sometimes legitimate (rebuilding a
+shard on a spare machine, for example). A mismatch of `platform`, `cpu_contains`, or `expect` is
+logged as a warning at startup:
 
 ```
 profile 'strix-halo-128gb': CPU 'Apple M3 Max' does not contain 'AMD'
 profile 'strix-halo-128gb': profile expects >= 96 GB of memory, measured 36 GB; models from this profile may not fit
 ```
 
-| Key | Checked against |
+| Key | Checked at startup against |
 |---|---|
 | `match.platform` | `Linux`, `Darwin`, or `Windows` |
 | `match.cpu_contains` | case-insensitive substring of the CPU name (`/proc/cpuinfo`, `sysctl`, or `PROCESSOR_IDENTIFIER` on Windows) |
@@ -154,18 +254,21 @@ request:
 
 1. Adds `profiles/community/<id>.yaml`. Name it after the hardware class, not after a machine:
    vendor or platform, then the memory size (`intel-arc-32gb`, `rtx4090-64gb`).
-2. Sets `role`, a `description` with CPU, memory, GPU or accelerator, and OS, and `match` /
-   `expect` so a mismatch is noticed.
+2. Sets `role`, a `description` with CPU, memory, GPU or accelerator, and OS, a `reason`, and
+   `match` / `expect` rules that select the class without tying with an existing profile.
 3. Overrides only keys that exist in the agents' `config.example.yaml`, each with a one-line
    reason in a comment.
 4. Puts measurements in `measured:` with the date, the tool versions, and the method.
 5. Uses only models whose license allows the intended use, and adds any new model to
-   `tools/models.yaml` with its `license` (and a `license_warning` for restricted terms).
-6. Passes the profile tests, which merge every committed profile (including `community/`)
-   against the agents' base configs and fail on unknown components or keys:
+   `tools/models.yaml` with its `license` (and a `license_warning` for restricted terms). The
+   profile's id goes into the `profiles:` of every model it needs, its `inference.model` included.
+6. Passes the profile tests, which validate every committed profile (including `community/`)
+   against `schema.json`, merge it against the agents' base configs, fail on unknown components
+   or keys, and fail when two profiles tie on a synthetic hardware report:
 
    ```bash
-   uv run pytest packages/sdk/tests/test_profile.py -q
+   uv run pytest packages/sdk/tests/test_profile.py packages/sdk/tests/test_profile_schema.py \
+     packages/sdk/tests/test_profile_selection.py -q
    ```
 
 Open the [new system profile](https://github.com/polder-ai/polder/issues/new?template=new_profile.yml)

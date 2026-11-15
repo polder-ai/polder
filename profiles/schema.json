@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/polder-ai/polder/blob/main/profiles/schema.json",
+  "title": "Polder system profile",
+  "description": "A system profile (contract v2): a hardware class, the rules that select it, its runtime settings, and sparse overlays on the agents' base configuration. See profiles/README.md.",
+  "type": "object",
+  "required": ["profile"],
+  "properties": {
+    "profile": { "$ref": "#/$defs/header" },
+    "components": {
+      "description": "Sparse overlays keyed by agent plugin id. Only keys that exist in agents/<id>/config.example.yaml.",
+      "type": "object",
+      "additionalProperties": { "type": "object" }
+    },
+    "measured": {
+      "description": "Observations (numbers, dates, tool versions), kept apart from the settings. {} means not measured.",
+      "type": "object"
+    }
+  },
+  "additionalProperties": {
+    "description": "Any other top-level key is a runtime block kept in Profile.runtime.",
+    "type": "object"
+  },
+  "$defs": {
+    "header": {
+      "type": "object",
+      "required": ["id", "role"],
+      "properties": {
+        "id": {
+          "description": "Equals the file name without .yaml.",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$"
+        },
+        "role": { "enum": ["serving", "ingest"] },
+        "description": { "type": "string" },
+        "reason": {
+          "description": "The end of the recommendation sentence: 'This computer has ..., so <reason>'.",
+          "type": "string",
+          "minLength": 1
+        },
+        "match": { "$ref": "#/$defs/match" },
+        "expect": {
+          "type": "object",
+          "properties": {
+            "unified_memory_gb_min": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        "inference": { "$ref": "#/$defs/inference" },
+        "llama": {
+          "type": "object",
+          "properties": {
+            "backend": { "type": "string", "minLength": 1 },
+            "gpu_layers": { "type": "integer", "minimum": 0 },
+            "dir": { "type": "string" }
+          }
+        },
+        "ollama": {
+          "type": "object",
+          "properties": {
+            "host": { "type": "string", "pattern": "^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:|/|$)" },
+            "num_parallel_hint": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "setup": {
+          "type": "object",
+          "properties": {
+            "extras": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          }
+        }
+      },
+      "additionalProperties": {
+        "description": "Any other key under profile: is a runtime block for tools/.",
+        "type": "object"
+      }
+    },
+    "match": {
+      "description": "Selection rules. Every rule must hold; the profile with the most rules wins. No rules: matches every machine.",
+      "type": "object",
+      "properties": {
+        "platform": { "enum": ["Linux", "Darwin", "Windows"] },
+        "cpu_contains": {
+          "description": "Case-insensitive substring of the CPU name.",
+          "type": "string",
+          "minLength": 1
+        },
+        "os": { "$ref": "#/$defs/osNames" },
+        "arch": { "$ref": "#/$defs/archNames" },
+        "gpu_vendor": { "$ref": "#/$defs/gpuVendors" },
+        "backends": {
+          "description": "llama.cpp backends the machine must offer, all of them.",
+          "type": "array",
+          "items": { "enum": ["metal", "vulkan", "cuda", "cpu"] },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "memory_gb": {
+          "description": "Memory the OS shows (after a firmware GPU carve-out), in GB.",
+          "type": "object",
+          "properties": {
+            "min": { "type": "number", "minimum": 0 },
+            "max": { "type": "number", "minimum": 0 }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        },
+        "gpu_memory_gb_min": { "type": "number", "minimum": 0 },
+        "unified_memory": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "inference": {
+      "description": "The inference server run-all starts: a tools/models.yaml name and the context size in tokens.",
+      "type": "object",
+      "properties": {
+        "model": { "type": "string", "minLength": 1 },
+        "ctx_size": { "type": "integer", "minimum": 1 }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "osNames": {
+      "anyOf": [
+        { "enum": ["macos", "windows", "linux"] },
+        {
+          "type": "array",
+          "items": { "enum": ["macos", "windows", "linux"] },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      ]
+    },
+    "archNames": {
+      "anyOf": [
+        { "enum": ["x86_64", "arm64"] },
+        {
+          "type": "array",
+          "items": { "enum": ["x86_64", "arm64"] },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      ]
+    },
+    "gpuVendors": {
+      "anyOf": [
+        { "enum": ["apple", "amd", "nvidia", "intel", "none"] },
+        {
+          "type": "array",
+          "items": { "enum": ["apple", "amd", "nvidia", "intel", "none"] },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      ]
+    }
+  }
+}

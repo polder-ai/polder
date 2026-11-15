@@ -36,8 +36,13 @@ Examples:
     # (when it exists), POLDER_PROFILE is passed to every child so each component
     # applies its overlay from profiles/<profile>.yaml, services whose `roles:` do
     # not include the profile's role are skipped with a notice, and the profile's
-    # llama.gpu_layers reaches every llama-server service:
+    # llama.gpu_layers reaches every llama-server service, and its `inference` block sets
+    # the inference server's model and context size:
     python tools/run-all.py --profile <profile>
+
+    # The profile tools/setup.py recorded for this computer (state.json); a hardware change
+    # since then is reported, never acted on:
+    python tools/run-all.py --profile auto
 
     # By default the gateway serves the built web app on http://127.0.0.1:3000/. run-all
     # builds it first when the build is missing or older than its sources;
@@ -114,6 +119,7 @@ from win_supervision import enable_kill_on_close_job, install_console_event_logg
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "tools" / "run-all.yaml"
+MODELS_INVENTORY = REPO_ROOT / "tools" / "models.yaml"
 DEFAULT_ENV_FILE = REPO_ROOT / ".env"
 WORKSPACE_VENV = REPO_ROOT / ".venv"
 SDK_SRC = REPO_ROOT / "packages" / "sdk" / "src"
@@ -164,12 +170,16 @@ from polder_sdk.platform_config import (  # noqa: E402
     platform_config_path,
 )
 from polder_sdk.profile import (  # noqa: E402
+    AUTO_PROFILE,
     ENV_PROFILE,
     VALID_ROLES,
     Profile,
     ProfileError,
     available_profiles,
+    check_recorded_profile,
     load_profile,
+    read_profile_state,
+    state_file,
     summary_lines,
 )
 
@@ -713,9 +723,89 @@ def model_file(model: str) -> Path:
     return model_path(model, root=REPO_ROOT, models=MODELS_DIR)
 
 
+# The spellings llama-server accepts for the context size.
+_CTX_FLAGS = ("-c", "--ctx-size")
+
+
+@dataclass(frozen=True)
+class LlamaSettings:
+    """The model and context size a llama-server service runs with, and where they came from."""
+
+    model: str  # repository-relative path, as `model:` in run-all.yaml
+    ctx_size: int | None
+    source: (
+        str  # "" (all from the inventory), else e.g. "model and ctx_size from profile inference"
+    )
+
+
+def models_inventory_path(name: str, inventory: Path | None = None) -> str:
+    """`target_path` of the GGUF entry `name` in tools/models.yaml.
+
+    Raises ValueError when there is no such entry or it is not a single GGUF file.
+    """
+    inventory = inventory or MODELS_INVENTORY
+    raw = yaml.safe_load(inventory.read_text(encoding="utf-8")) or {}
+    for entry in raw.get("models") or []:
+        if isinstance(entry, dict) and entry.get("name") == name:
+            target = entry.get("target_path")
+            if entry.get("kind") != "gguf" or not isinstance(target, str) or not target:
+                raise ValueError(
+                    f"tools/models.yaml: {name} is not a GGUF model with a target_path"
+                )
+            return target
+    raise ValueError(f"tools/models.yaml has no model named {name!r}")
+
+
+def llama_settings(spec: dict[str, Any], profile: Profile | None) -> LlamaSettings:
+    """Model and context size for a llama-server service.
+
+    `model:` and `ctx_size:` in the service spec are the defaults. A service with
+    `from_profile: <block>` takes `model` (a tools/models.yaml name) and `ctx_size` from that
+    block of the active profile when the profile sets them. Raises ValueError for an
+    invalid value or an unknown model name.
+    """
+    model = str(spec.get("model") or "")
+    ctx = spec.get("ctx_size")
+    taken: list[str] = []
+    block_name = spec.get("from_profile")
+    if block_name is not None and not isinstance(block_name, str):
+        raise ValueError(f"from_profile must be the name of a profile block, not {block_name!r}")
+    if block_name and profile is not None:
+        block = profile.runtime.get(block_name) or {}
+        if not isinstance(block, dict):
+            raise ValueError(f"profile '{profile.id}': {block_name} must be a mapping")
+        if block.get("model"):
+            model = models_inventory_path(str(block["model"]))
+            taken.append("model")
+        if block.get("ctx_size") is not None:
+            ctx = block["ctx_size"]
+            taken.append("ctx_size")
+    if ctx is not None and (isinstance(ctx, bool) or not isinstance(ctx, int) or ctx <= 0):
+        raise ValueError(f"ctx_size must be a whole number > 0, not {ctx!r}")
+    if not model:
+        raise ValueError("a llama-server service needs a `model`")
+    source = f"{' and '.join(taken)} from profile {block_name}" if taken else ""
+    return LlamaSettings(model=model, ctx_size=ctx, source=source)
+
+
+def ctx_size_args(spec: dict[str, Any], ctx_size: int | None) -> list[str]:
+    """`--ctx-size <n>`, unless the service's `extra_args` already pass -c or --ctx-size."""
+    if ctx_size is None:
+        return []
+    with_value = tuple(f"{flag}=" for flag in _CTX_FLAGS)
+    for arg in _str_args(spec, "extra_args"):
+        if arg in _CTX_FLAGS or arg.startswith(with_value):
+            return []
+    return ["--ctx-size", str(ctx_size)]
+
+
 def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     bin_path = find_llama_server()
-    model = model_file(spec["model"])
+    try:
+        settings = llama_settings(spec, ACTIVE_PROFILE)
+    except ValueError as exc:
+        raise ValueError(f"{name}: {exc}") from exc
+    model = model_file(settings.model)
     if not model.is_file():
         raise FileNotFoundError(
             f"{name}: model not found at {model}. Run "
@@ -729,6 +819,7 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
         "127.0.0.1",
         "--port",
         str(spec["port"]),
+        *ctx_size_args(spec, settings.ctx_size),
         *_str_args(spec, "extra_args"),
         *gpu_layer_args(spec, ACTIVE_PROFILE),
     ]
@@ -736,13 +827,24 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
 
 
 def _describe_llama_server(spec: dict[str, Any]) -> str:
-    text = f"llama-server {spec.get('model', '?')}"
+    try:
+        settings = llama_settings(spec, ACTIVE_PROFILE)
+    except (ValueError, OSError):
+        return (
+            f"llama-server {spec.get('model', '?')}  [profile {spec.get('from_profile')} invalid]"
+        )
+    text = f"llama-server {settings.model}"
     try:
         offload = gpu_layer_args(spec, ACTIVE_PROFILE)
     except ValueError:
         return f"{text}  [llama.gpu_layers invalid]"
     if offload:
         text += f"  {' '.join(offload)} (profile llama.gpu_layers)"
+    ctx = ctx_size_args(spec, settings.ctx_size)
+    if ctx:
+        text += f"  {' '.join(ctx)}"
+    if settings.source:
+        text += f"  ({settings.source})"
     return text
 
 
@@ -752,10 +854,12 @@ def _llama_server_prereqs(name: str, spec: dict[str, Any]) -> list[str]:
         find_llama_server()
     except FileNotFoundError as exc:
         missing.append(f"llama.cpp server: {exc}")
-    if not model_file(spec["model"]).is_file():
-        missing.append(
-            f"model missing ({spec['model']}): run `python tools/download-models.py download`"
-        )
+    try:
+        model = llama_settings(spec, ACTIVE_PROFILE).model
+    except (ValueError, OSError) as exc:
+        return [*missing, f"{name}: {exc}"]
+    if not model_file(model).is_file():
+        missing.append(f"model missing ({model}): run `python tools/download-models.py download`")
     return missing
 
 
@@ -2005,6 +2109,31 @@ def apply_data_layout() -> list[str]:
     return lines
 
 
+def recorded_profile_id(detect: Callable[[], Any] | None = None) -> str:
+    """`--profile auto`: the profile tools/setup.py recorded in state.json for this computer.
+
+    The recorded profile always applies: when the hardware changed since it was chosen,
+    run-all says so and keeps it (it never switches on its own). Raises ProfileError when
+    nothing is recorded yet.
+    """
+    path = state_file()
+    state = read_profile_state(path)
+    if state is None:
+        raise ProfileError(
+            f"--profile auto: no profile recorded in {path}. Run "
+            "`python3 tools/setup.py --profile auto` once, or pass --profile <id>."
+        )
+    if detect is None:
+        from polder_sdk.hardware import detect_hardware
+
+        detect = detect_hardware
+    warning = check_recorded_profile(state.profile_id, detect(), state)
+    if warning:
+        warn(warning)
+    info(f"profile {state.profile_id} from {path} (--profile auto)")
+    return state.profile_id
+
+
 def profile_mismatch_warning(cli_profile: str, machine_profile: str) -> str | None:
     """Warning text when --profile differs from the machine's POLDER_PROFILE."""
     if cli_profile and machine_profile and cli_profile != machine_profile:
@@ -2027,7 +2156,9 @@ def main() -> int:
             + ", ".join(available_profiles() or ["none found"])
             + "). Selects tools/run-all.<profile>.yaml when it exists and sets "
             f"{ENV_PROFILE} for every child, so each component applies its overlay from "
-            f"profiles/<profile>.yaml. Without this flag an already set {ENV_PROFILE} applies."
+            f"profiles/<profile>.yaml. Without this flag an already set {ENV_PROFILE} applies. "
+            f"`{AUTO_PROFILE}` uses the profile tools/setup.py recorded for this computer in "
+            "state.json."
         ),
     )
     parser.add_argument(
@@ -2131,11 +2262,20 @@ def main() -> int:
     args = parser.parse_args()
 
     machine_profile = os.environ.get(ENV_PROFILE, "").strip()
-    mismatch = profile_mismatch_warning((args.profile or "").strip(), machine_profile)
+    profile_id = (args.profile or machine_profile).strip()
+    if profile_id == AUTO_PROFILE:
+        try:
+            profile_id = recorded_profile_id()
+        except (ProfileError, ValueError) as exc:
+            err(str(exc))
+            return 1
+    cli_profile = profile_id if (args.profile or "").strip() else ""
+    mismatch = profile_mismatch_warning(
+        cli_profile, "" if machine_profile == AUTO_PROFILE else machine_profile
+    )
     if mismatch:
         warn(mismatch)
 
-    profile_id = (args.profile or machine_profile).strip()
     if profile_id:
         try:
             ACTIVE_PROFILE = load_profile(profile_id)
@@ -2217,6 +2357,11 @@ def main() -> int:
         for _name, _spec in selected:
             parse_restart_policy(_name, _spec)
             service_roles(_name, _spec)
+            if _spec.get("type") == "llama-server":
+                try:
+                    llama_settings(_spec, ACTIVE_PROFILE)
+                except ValueError as exc:
+                    raise ValueError(f"{_name}: {exc}") from exc
     except ValueError as exc:
         err(f"{config_path.name}: {exc}")
         return 1

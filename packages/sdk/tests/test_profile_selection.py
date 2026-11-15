@@ -1,0 +1,796 @@
+"""Tests for profile contract v2: match rules, selection, state.json, and the CLI.
+
+Every hardware report here is synthetic (no probe runs). The shipped-profile tests load
+profiles/ (and profiles/community/) from the repository; everything else writes its own
+profiles or state files to tmp_path. Run with:
+
+    uv run pytest packages/sdk/tests/test_profile_selection.py -q
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+import yaml
+
+from polder_sdk import profile as profile_mod
+from polder_sdk.hardware import (
+    CpuInfo,
+    GpuInfo,
+    HardwareReport,
+    LlamaDevice,
+    LlamaProbe,
+    MemoryInfo,
+)
+from polder_sdk.profile import (
+    FALLBACK_PROFILE_ID,
+    Profile,
+    ProfileError,
+    ProfileState,
+    check_recorded_profile,
+    evaluate_match,
+    hardware_fingerprint,
+    load_all_profiles,
+    load_profile,
+    machine_facts,
+    read_profile_state,
+    record_profile_state,
+    select_profile,
+    state_file,
+)
+
+GIB = 1024**3
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SHIPPED_DIR = REPO_ROOT / "profiles"
+COMMUNITY_DIR = SHIPPED_DIR / "community"
+
+
+@pytest.fixture(autouse=True)
+def _isolate(monkeypatch, tmp_path):
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(SHIPPED_DIR))
+    monkeypatch.setenv("POLDER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("POLDER_PROFILE", raising=False)
+
+
+# ---------------------------------------------------------------------------
+# Fixture reports (synthetic)
+# ---------------------------------------------------------------------------
+
+
+def _gb(value: float) -> int:
+    return int(value * GIB)
+
+
+def mac(chip: str, memory_gb: int) -> HardwareReport:
+    return HardwareReport(
+        os="macos",
+        platform="Darwin",
+        arch="arm64",
+        cpu=CpuInfo(name=chip, neon=True),
+        memory=MemoryInfo(visible_bytes=_gb(memory_gb), installed_bytes=_gb(memory_gb)),
+        gpus=[
+            GpuInfo(
+                source="system_profiler",
+                name=chip,
+                vendor="apple",
+                shared_memory_bytes=_gb(memory_gb),
+                unified_memory=True,
+            )
+        ],
+    )
+
+
+def ryzen_ai_max_windows(carve_out_gb: float = 32, installed_gb: float = 128) -> HardwareReport:
+    """DXGI reports the carve-out as dedicated memory; nothing says "unified" directly."""
+    visible = installed_gb - carve_out_gb - 0.4
+    return HardwareReport(
+        os="windows",
+        platform="Windows",
+        arch="x86_64",
+        cpu=CpuInfo(name="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"),
+        memory=MemoryInfo(visible_bytes=_gb(visible), installed_bytes=_gb(installed_gb)),
+        gpus=[
+            GpuInfo(
+                source="dxgi",
+                name="AMD Radeon(TM) 8060S Graphics",
+                vendor="amd",
+                vendor_id="0x1002",
+                dedicated_memory_bytes=_gb(carve_out_gb),
+                shared_memory_bytes=_gb(visible / 2),
+            )
+        ],
+    )
+
+
+def ryzen_ai_max_linux_with_llama() -> HardwareReport:
+    """Linux knows no installed memory and drm no GPU name; llama.cpp's Vulkan says uma: 1."""
+    return HardwareReport(
+        os="linux",
+        platform="Linux",
+        arch="x86_64",
+        cpu=CpuInfo(name="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"),
+        memory=MemoryInfo(visible_bytes=_gb(95.5)),
+        gpus=[
+            GpuInfo(
+                source="drm",
+                vendor="amd",
+                vendor_id="0x1002",
+                dedicated_memory_bytes=_gb(32),
+                shared_memory_bytes=_gb(47),
+            )
+        ],
+        llama=LlamaProbe(
+            server_path="llama-server",
+            returncode=0,
+            devices=[
+                LlamaDevice(
+                    id="Vulkan0",
+                    backend="vulkan",
+                    name="AMD Radeon(TM) 8060S Graphics",
+                    total_bytes=_gb(108.6),
+                    free_bytes=_gb(103),
+                    unified_memory=True,
+                )
+            ],
+        ),
+    )
+
+
+def nvidia_8gb_box() -> HardwareReport:
+    return HardwareReport(
+        os="windows",
+        platform="Windows",
+        arch="x86_64",
+        cpu=CpuInfo(name="Intel(R) Core(TM) i7-12700"),
+        memory=MemoryInfo(visible_bytes=_gb(31.8), installed_bytes=_gb(32)),
+        gpus=[
+            GpuInfo(
+                source="dxgi",
+                name="NVIDIA GeForce RTX 4060",
+                vendor="nvidia",
+                vendor_id="0x10de",
+                dedicated_memory_bytes=_gb(8),
+                shared_memory_bytes=_gb(15.9),
+            )
+        ],
+    )
+
+
+def cpu_only_laptop_12gb() -> HardwareReport:
+    return HardwareReport(
+        os="linux",
+        platform="Linux",
+        arch="x86_64",
+        cpu=CpuInfo(name="Intel(R) Core(TM) Example Laptop CPU @ 1.60GHz"),
+        memory=MemoryInfo(visible_bytes=_gb(11.6)),
+    )
+
+
+def vm_without_gpu() -> HardwareReport:
+    """A virtual display adapter (virtio) is no GPU a profile can target."""
+    return HardwareReport(
+        os="linux",
+        platform="Linux",
+        arch="x86_64",
+        cpu=CpuInfo(name="QEMU Virtual CPU version 2.5+"),
+        memory=MemoryInfo(visible_bytes=_gb(15.6)),
+        gpus=[GpuInfo(source="drm", vendor="unknown", vendor_id="0x1af4")],
+    )
+
+
+def ryzen_desktop_with_small_igpu() -> HardwareReport:
+    """AMD unified memory in the 64 GB range, but a desktop CPU with a 2-CU iGPU."""
+    return HardwareReport(
+        os="windows",
+        platform="Windows",
+        arch="x86_64",
+        cpu=CpuInfo(name="AMD Ryzen 9 7950X 16-Core Processor"),
+        memory=MemoryInfo(visible_bytes=_gb(63.2), installed_bytes=_gb(64)),
+        gpus=[
+            GpuInfo(
+                source="dxgi",
+                name="AMD Radeon(TM) Graphics",
+                vendor="amd",
+                dedicated_memory_bytes=_gb(0.5),
+                shared_memory_bytes=_gb(31.6),
+            )
+        ],
+    )
+
+
+def ryzen_ai_max_windows_with_llama() -> HardwareReport:
+    """The Windows Vulkan build prints no `uma` flag; its device heap exceeds the carve-out."""
+    report = ryzen_ai_max_windows()
+    report.llama = LlamaProbe(
+        server_path="llama-server",
+        returncode=0,
+        devices=[
+            LlamaDevice(
+                id="Vulkan0",
+                backend="vulkan",
+                name="AMD Radeon(TM) 8060S Graphics",
+                total_bytes=_gb(108.6),
+                free_bytes=_gb(103),
+            )
+        ],
+    )
+    return report
+
+
+def discrete_radeon_box(with_llama: bool = False) -> HardwareReport:
+    """An AMD card with 24 GB of its own VRAM: not unified, with or without llama.cpp."""
+    report = HardwareReport(
+        os="windows",
+        platform="Windows",
+        arch="x86_64",
+        cpu=CpuInfo(name="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"),  # isolates the GPU rules
+        memory=MemoryInfo(visible_bytes=_gb(95.8), installed_bytes=_gb(96)),
+        gpus=[
+            GpuInfo(
+                source="dxgi",
+                name="AMD Radeon RX 7900 XTX",
+                vendor="amd",
+                dedicated_memory_bytes=_gb(24),
+                shared_memory_bytes=_gb(47.9),
+            )
+        ],
+    )
+    if with_llama:
+        report.llama = LlamaProbe(
+            server_path="llama-server",
+            returncode=0,
+            devices=[
+                LlamaDevice(
+                    id="Vulkan0",
+                    backend="vulkan",
+                    name="AMD Radeon RX 7900 XTX",
+                    total_bytes=_gb(24),
+                    free_bytes=_gb(23),
+                )
+            ],
+        )
+    return report
+
+
+FIXTURES = {
+    "m-series-16gb": mac("Apple M2", 16),
+    "m-series-36gb": mac("Apple M3 Pro", 36),
+    "ryzen-ai-max-windows": ryzen_ai_max_windows(),
+    "ryzen-ai-max-linux-llama": ryzen_ai_max_linux_with_llama(),
+    "ryzen-ai-max-windows-llama": ryzen_ai_max_windows_with_llama(),
+    "discrete-radeon": discrete_radeon_box(),
+    "discrete-radeon-llama": discrete_radeon_box(with_llama=True),
+    "ryzen-ai-max-96gb-carve-out": ryzen_ai_max_windows(carve_out_gb=96),
+    "nvidia-8gb": nvidia_8gb_box(),
+    "cpu-only-12gb": cpu_only_laptop_12gb(),
+    "vm-no-gpu": vm_without_gpu(),
+    "ryzen-desktop-igpu": ryzen_desktop_with_small_igpu(),
+}
+
+
+def shipped() -> list[Profile]:
+    return load_all_profiles()
+
+
+def with_community(monkeypatch) -> list[Profile]:
+    profiles = shipped()
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(COMMUNITY_DIR))
+    profiles += load_all_profiles()
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(SHIPPED_DIR))
+    return profiles
+
+
+# ---------------------------------------------------------------------------
+# Selection on the fixture reports
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fixture", "expected"),
+    [
+        ("m-series-16gb", "cpu-16gb"),
+        ("m-series-36gb", "apple-silicon-32gb"),
+        ("ryzen-ai-max-windows", "amd-unified-64gb"),
+        ("ryzen-ai-max-linux-llama", "amd-unified-64gb"),
+        ("ryzen-ai-max-windows-llama", "amd-unified-64gb"),
+        ("discrete-radeon", "cpu-16gb"),
+        ("discrete-radeon-llama", "cpu-16gb"),
+        ("ryzen-ai-max-96gb-carve-out", "cpu-16gb"),
+        ("nvidia-8gb", "cpu-16gb"),
+        ("cpu-only-12gb", "cpu-16gb"),
+        ("vm-no-gpu", "cpu-16gb"),
+        ("ryzen-desktop-igpu", "cpu-16gb"),
+    ],
+)
+def test_the_shipped_profiles_pick_the_expected_class(fixture, expected):
+    selection = select_profile(FIXTURES[fixture], shipped())
+
+    assert selection.profile_id == expected
+    assert selection.profile_to_use == expected
+    assert not selection.needs_confirmation
+    assert selection.reason.startswith(f"Recommended: {expected}. This computer has ")
+    assert ", so " in selection.reason
+
+
+def test_the_reason_names_memory_and_the_gpu_for_a_unified_amd_machine():
+    selection = select_profile(FIXTURES["ryzen-ai-max-windows"], shipped())
+
+    assert selection.reason.startswith(
+        "Recommended: amd-unified-64gb. This computer has 96 GB of memory and a graphics "
+        "processor that shares that memory (AMD Radeon(TM) 8060S Graphics), so it runs the "
+        "language model"
+    )
+    assert any("--with-llama" in warning for warning in selection.warnings)
+
+
+def test_the_reason_names_a_discrete_gpu_with_its_own_memory():
+    selection = select_profile(FIXTURES["nvidia-8gb"], shipped())
+
+    assert (
+        "This computer has 32 GB of memory and a graphics processor with 8 GB of its own "
+        "memory (NVIDIA GeForce RTX 4060), so it runs the language model on the processor"
+    ) in selection.reason
+
+
+def test_a_machine_without_a_gpu_is_told_so():
+    selection = select_profile(FIXTURES["vm-no-gpu"], shipped())
+
+    assert "and no graphics processor Polder can use, so" in selection.reason
+
+
+def test_below_the_fallback_memory_there_is_a_warning():
+    selection = select_profile(FIXTURES["cpu-only-12gb"], shipped())
+
+    assert selection.profile_id == FALLBACK_PROFILE_ID
+    assert "This computer has 12 GB of memory" in selection.reason
+    assert any(
+        "cpu-16gb is meant for at least 16 GB of memory and this computer shows 12 GB" in warning
+        for warning in selection.warnings
+    )
+
+
+def test_enough_memory_gives_no_memory_warning():
+    selection = select_profile(FIXTURES["nvidia-8gb"], shipped())
+
+    assert not any("meant for at least" in warning for warning in selection.warnings)
+
+
+def test_a_large_carve_out_names_the_profile_it_almost_matched():
+    selection = select_profile(FIXTURES["ryzen-ai-max-96gb-carve-out"], shipped())
+
+    assert any(
+        warning.startswith(
+            "amd-unified-64gb fits this computer except for its memory: it is for 64-128 GB"
+        )
+        for warning in selection.warnings
+    )
+
+
+def test_a_desktop_ryzen_igpu_does_not_count_as_the_unified_class():
+    facts = machine_facts(FIXTURES["ryzen-desktop-igpu"])
+    amd = load_profile("amd-unified-64gb")
+
+    matched, failed = evaluate_match(amd.match, facts)
+
+    assert facts.gpus[0].unified is True  # the carve-out rule sees the iGPU
+    assert failed == ["cpu_contains"]
+    assert "unified_memory" in matched
+
+
+def test_ingest_selection_only_considers_ingest_profiles():
+    on_mac = select_profile(FIXTURES["m-series-36gb"], shipped(), role="ingest")
+    on_vm = select_profile(FIXTURES["vm-no-gpu"], shipped(), role="ingest")
+
+    assert on_mac.profile_id == "apple-silicon-36gb"
+    assert on_vm.profile_id is None
+    assert on_vm.profile_to_use is None
+    assert "Choose one with --profile <id>" in on_vm.reason
+
+
+def test_without_any_matching_profile_the_fallback_is_used_with_a_warning():
+    picky = Profile(id="picky", role="serving", match={"os": "windows"})
+    fallback = Profile(id=FALLBACK_PROFILE_ID, role="serving", match={"os": "linux"})
+
+    selection = select_profile(FIXTURES["m-series-16gb"], [picky, fallback])
+
+    assert selection.profile_id == FALLBACK_PROFILE_ID
+    assert selection.fallback
+    assert any("no profile matches" in warning for warning in selection.warnings)
+
+
+# ---------------------------------------------------------------------------
+# Specificity and ties
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("role", ["serving", "ingest"])
+@pytest.mark.parametrize("fixture", sorted(FIXTURES))
+def test_no_two_shipped_profiles_tie(monkeypatch, fixture, role):
+    """CI guard: a new profile must not match a hardware class as well as an existing one."""
+    for profiles in (shipped(), with_community(monkeypatch)):
+        selection = select_profile(FIXTURES[fixture], profiles, role=role)
+
+        assert selection.ties == [], f"{fixture} ({role}): {selection.warnings}"
+
+
+def test_a_tie_is_reported_and_the_first_id_wins():
+    first = Profile(id="b-profile", role="serving", match={"os": "macos"})
+    second = Profile(id="a-profile", role="serving", match={"arch": "arm64"})
+
+    selection = select_profile(FIXTURES["m-series-16gb"], [first, second])
+
+    assert selection.ties == ["a-profile", "b-profile"]
+    assert selection.profile_id == "a-profile"
+    assert any("match this computer equally well" in warning for warning in selection.warnings)
+
+
+def test_the_most_specific_profile_wins():
+    broad = Profile(id="broad", role="serving", match={"os": "macos"})
+    narrow = Profile(
+        id="narrow", role="serving", match={"os": "macos", "memory_gb": {"min": 8, "max": 24}}
+    )
+
+    selection = select_profile(FIXTURES["m-series-16gb"], [broad, narrow])
+
+    assert selection.profile_id == "narrow"
+    assert [(c.profile_id, c.score) for c in selection.candidates] == [("narrow", 3), ("broad", 1)]
+
+
+# ---------------------------------------------------------------------------
+# Match rules
+# ---------------------------------------------------------------------------
+
+
+def test_gpu_rules_must_hold_for_one_and_the_same_gpu():
+    report = nvidia_8gb_box()
+    report.gpus.append(
+        GpuInfo(
+            source="dxgi",
+            name="Intel(R) UHD Graphics",
+            vendor="intel",
+            dedicated_memory_bytes=_gb(0.1),
+            shared_memory_bytes=_gb(15.8),
+        )
+    )
+    report.memory.installed_bytes = _gb(32)
+    report.memory.visible_bytes = _gb(31.7)
+    facts = machine_facts(report)
+
+    matched, failed = evaluate_match({"gpu_vendor": "nvidia", "unified_memory": True}, facts)
+
+    assert matched == ["gpu_vendor", "unified_memory"]  # nvidia exists, a unified GPU exists
+    assert failed == ["gpu"]  # but they are not the same GPU
+
+
+def test_gpu_vendor_none_matches_only_without_a_usable_gpu():
+    rule = {"gpu_vendor": "none"}
+
+    assert evaluate_match(rule, machine_facts(vm_without_gpu())) == (["gpu_vendor"], [])
+    assert evaluate_match(rule, machine_facts(nvidia_8gb_box())) == ([], ["gpu_vendor"])
+
+
+def test_backends_come_from_llama_cpp_when_it_was_probed():
+    report = nvidia_8gb_box()
+    report.llama = LlamaProbe(server_path="llama-server", returncode=0, devices=[])
+
+    facts = machine_facts(report)
+    selection = select_profile(report, shipped())
+
+    assert facts.backends == {"cpu"}
+    assert facts.backends_probed
+    assert any("lists no graphics device" in warning for warning in selection.warnings)
+
+
+def test_backends_are_inferred_without_llama_cpp():
+    assert machine_facts(mac("Apple M3 Pro", 36)).backends == {"cpu", "metal"}
+    assert machine_facts(nvidia_8gb_box()).backends == {"cpu", "vulkan", "cuda"}
+    assert machine_facts(vm_without_gpu()).backends == {"cpu"}
+
+
+def test_memory_bounds_have_slack_below_and_none_above():
+    facts = machine_facts(cpu_only_laptop_12gb())  # 11.6 GB visible
+
+    assert evaluate_match({"memory_gb": {"min": 13}}, facts)[1] == []
+    assert evaluate_match({"memory_gb": {"min": 14}}, facts)[1] == ["memory_gb.min"]
+    assert evaluate_match({"memory_gb": {"max": 11}}, facts)[1] == ["memory_gb.max"]
+
+
+@pytest.mark.parametrize(
+    ("match", "message"),
+    [
+        ({"gpu": "amd"}, "unknown key match.gpu"),
+        ({"os": "darwin"}, "match.os must be a name or a list"),
+        ({"gpu_vendor": ["amd", "matrox"]}, "match.gpu_vendor"),
+        ({"backends": "vulkan"}, "match.backends must be a list"),
+        ({"memory_gb": {"min": 64, "max": 32}}, "min is larger than max"),
+        ({"memory_gb": {"minimum": 64}}, "mapping with min and/or max"),
+        ({"unified_memory": "yes"}, "true or false"),
+        ({"platform": "macOS"}, "match.platform"),
+    ],
+)
+def test_an_invalid_match_block_stops_the_profile_from_loading(
+    tmp_path, monkeypatch, match, message
+):
+    document = {"profile": {"id": "example-v2", "role": "serving", "match": match}}
+    (tmp_path / "example-v2.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(tmp_path))
+
+    with pytest.raises(ProfileError, match=message):
+        load_profile("example-v2")
+
+
+@pytest.mark.parametrize(
+    ("block", "message"),
+    [
+        ({"model": ""}, "inference.model"),
+        ({"ctx_size": 0}, "inference.ctx_size"),
+        ({"ctx_size": "8192"}, "inference.ctx_size"),
+        ({"context": 8192}, "unknown key inference.context"),
+        ({}, "inference"),
+    ],
+)
+def test_an_invalid_inference_block_stops_the_profile_from_loading(
+    tmp_path, monkeypatch, block, message
+):
+    document = {"profile": {"id": "example-v2", "role": "serving", "inference": block}}
+    (tmp_path / "example-v2.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(tmp_path))
+
+    with pytest.raises(ProfileError, match=message):
+        load_profile("example-v2")
+
+
+def test_a_v1_profile_still_loads_and_keeps_its_runtime_blocks(tmp_path, monkeypatch):
+    document = {
+        "profile": {
+            "id": "example-v1",
+            "role": "ingest",
+            "match": {"platform": "Linux", "cpu_contains": "AMD"},
+            "expect": {"unified_memory_gb_min": 96},
+            "llama": {"backend": "vulkan"},
+        }
+    }
+    (tmp_path / "example-v1.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(tmp_path))
+
+    loaded = load_profile("example-v1")
+
+    assert loaded.match == {"platform": "Linux", "cpu_contains": "AMD"}
+    assert loaded.runtime["llama"] == {"backend": "vulkan"}
+    assert loaded.reason == ""
+    assert "reason" not in loaded.runtime
+
+
+def test_the_inference_block_is_a_runtime_block():
+    loaded = load_profile("cpu-16gb")
+
+    assert loaded.runtime["inference"] == {"model": "qwen3.5-4b-q4_k_m", "ctx_size": 8192}
+    assert loaded.reason
+
+
+# ---------------------------------------------------------------------------
+# Fingerprint and state.json
+# ---------------------------------------------------------------------------
+
+
+def test_the_fingerprint_ignores_memory_noise_and_follows_real_changes():
+    base = cpu_only_laptop_12gb()
+    noisy = cpu_only_laptop_12gb()
+    noisy.memory.visible_bytes = _gb(11.7)
+    upgraded = cpu_only_laptop_12gb()
+    upgraded.memory.visible_bytes = _gb(31.4)
+
+    assert hardware_fingerprint(base) == hardware_fingerprint(noisy)
+    assert hardware_fingerprint(base) != hardware_fingerprint(upgraded)
+    assert hardware_fingerprint(base).startswith("sha256:")
+
+
+def test_the_state_file_lives_in_the_data_dir_or_the_checkout(tmp_path):
+    assert state_file({"POLDER_DATA_DIR": str(tmp_path / "d")}) == tmp_path / "d" / "state.json"
+    assert state_file({}, root=tmp_path) == tmp_path / "data" / "state.json"
+
+
+def test_recording_keeps_other_entries_and_writes_the_fingerprint(tmp_path):
+    path = tmp_path / "data" / "state.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"ports": {"api": 3000}}), encoding="utf-8")
+    report = mac("Apple M3 Pro", 36)
+
+    record_profile_state(
+        "apple-silicon-32gb",
+        report,
+        chosen="auto",
+        path=path,
+        now=datetime(2026, 11, 14, 9, 30, tzinfo=UTC),
+    )
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert document["ports"] == {"api": 3000}
+    assert document["profile"]["id"] == "apple-silicon-32gb"
+    assert document["profile"]["chosen"] == "auto"
+    assert document["profile"]["recorded_at"] == "2026-11-14T09:30:00+00:00"
+    assert document["profile"]["hardware_fingerprint"] == hardware_fingerprint(report)
+    assert document["profile"]["hardware"]["memory_gb"] == 36
+    state = read_profile_state(path)
+    assert state is not None
+    assert state.profile_id == "apple-silicon-32gb"
+    assert not list(path.parent.glob("*.tmp"))
+
+
+def test_a_corrupt_state_file_is_reported_and_left_alone(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(ProfileError, match="not readable JSON"):
+        read_profile_state(path)
+    with pytest.raises(ProfileError, match="not readable JSON"):
+        record_profile_state("cpu-16gb", mac("Apple M2", 16), path=path)
+    assert path.read_text(encoding="utf-8") == "{not json"
+
+
+def test_no_state_file_means_nothing_recorded(tmp_path):
+    assert read_profile_state(tmp_path / "missing.json") is None
+
+
+def _state_for(report: HardwareReport, profile_id: str, tmp_path: Path) -> ProfileState:
+    path = tmp_path / "state.json"
+    record_profile_state(profile_id, report, path=path)
+    state = read_profile_state(path)
+    assert state is not None
+    return state
+
+
+def test_a_hardware_change_proposes_but_does_not_switch(tmp_path):
+    state = _state_for(mac("Apple M2", 16), "cpu-16gb", tmp_path)
+
+    selection = select_profile(mac("Apple M2", 36), shipped(), state=state)
+
+    assert selection.profile_id == "apple-silicon-32gb"  # the proposal
+    assert selection.current_profile_id == "cpu-16gb"
+    assert selection.needs_confirmation
+    assert selection.profile_to_use is None
+    assert selection.hardware_changes == ["memory 16 GB -> 36 GB"]
+    assert any("Polder keeps cpu-16gb" in warning for warning in selection.warnings)
+
+
+def test_the_same_hardware_keeps_the_recorded_choice(tmp_path):
+    report = mac("Apple M3 Pro", 36)
+    state = _state_for(report, "cpu-16gb", tmp_path)
+
+    selection = select_profile(report, shipped(), state=state)
+
+    assert not selection.needs_confirmation
+    assert selection.profile_id == "apple-silicon-32gb"
+    assert selection.profile_to_use == "cpu-16gb"
+    assert any("Choose it explicitly to switch" in warning for warning in selection.warnings)
+
+
+def test_a_recorded_profile_that_no_longer_exists_needs_a_choice(tmp_path):
+    report = mac("Apple M3 Pro", 36)
+    state = _state_for(report, "removed-profile", tmp_path)
+
+    selection = select_profile(report, shipped(), state=state)
+
+    assert selection.needs_confirmation
+    assert selection.profile_to_use is None
+
+
+def test_a_recorded_ingest_profile_is_kept_on_the_same_hardware(tmp_path):
+    report = mac("Apple M3 Pro", 36)
+    state = _state_for(report, "apple-silicon-36gb", tmp_path)
+
+    selection = select_profile(report, shipped(), state=state)
+
+    assert selection.profile_to_use == "apple-silicon-36gb"
+
+
+def test_check_recorded_profile_warns_only_on_a_change(tmp_path):
+    state = _state_for(ryzen_ai_max_windows(), "amd-unified-64gb", tmp_path)
+
+    assert check_recorded_profile("amd-unified-64gb", ryzen_ai_max_windows(), state) is None
+    warning = check_recorded_profile(
+        "amd-unified-64gb", ryzen_ai_max_windows(carve_out_gb=64), state
+    )
+    assert warning is not None
+    assert "memory 96 GB -> 64 GB" in warning
+    assert "it stays active" in warning
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def _fake_detect(report: HardwareReport):
+    calls: list[object] = []
+
+    def detect(*, llama_server=None):
+        calls.append(llama_server)
+        return report
+
+    return detect, calls
+
+
+def test_cli_select_prints_the_recommendation(capsys):
+    detect, calls = _fake_detect(ryzen_ai_max_windows())
+
+    rc = profile_mod.main(["select"], detect=detect)
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert out.startswith("Recommended: amd-unified-64gb. This computer has 96 GB")
+    assert "Matching profiles: amd-unified-64gb" in out
+    assert calls == [None]
+
+
+def test_cli_select_json_and_with_llama(capsys, tmp_path):
+    detect, calls = _fake_detect(mac("Apple M3 Pro", 36))
+
+    rc = profile_mod.main(
+        ["select", "--json", "--with-llama", str(tmp_path / "llama-server")], detect=detect
+    )
+
+    data = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert data["profile_id"] == "apple-silicon-32gb"
+    assert data["profile_to_use"] == "apple-silicon-32gb"
+    assert data["needs_confirmation"] is False
+    assert data["state_file"] == str(tmp_path / "data" / "state.json")
+    assert calls == [tmp_path / "llama-server"]
+
+
+def test_cli_record_then_select_after_a_hardware_change_exits_2(capsys, tmp_path):
+    detect_old, _ = _fake_detect(mac("Apple M2", 16))
+    detect_new, _ = _fake_detect(mac("Apple M2", 36))
+
+    assert profile_mod.main(["record", "cpu-16gb", "--chosen", "auto"], detect=detect_old) == 0
+    assert (tmp_path / "data" / "state.json").is_file()
+    capsys.readouterr()
+
+    rc = profile_mod.main(["select"], detect=detect_new)
+
+    out = capsys.readouterr().out
+    assert rc == 2
+    assert "Current: cpu-16gb" in out
+    assert "Not switched. To use the recommendation: python3 tools/setup.py --profile" in out
+
+
+def test_cli_record_refuses_an_unknown_profile(capsys):
+    detect, _ = _fake_detect(mac("Apple M2", 16))
+
+    assert profile_mod.main(["record", "no-such-profile"], detect=detect) == 1
+    assert "unknown profile 'no-such-profile'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fixture", ["discrete-radeon", "discrete-radeon-llama"])
+def test_a_discrete_card_fails_only_the_unified_memory_rule(fixture):
+    facts = machine_facts(FIXTURES[fixture])
+
+    _, failed = evaluate_match(load_profile("amd-unified-64gb").match, facts)
+
+    assert facts.gpus[0].unified is None
+    assert failed == ["unified_memory"]
+
+
+def test_unified_memory_comes_from_the_hardware_module_and_the_report_is_left_alone():
+    report = ryzen_ai_max_windows()
+    assert report.gpus[0].unified_memory is None
+
+    facts = machine_facts(report)
+
+    assert facts.gpus[0].unified is True  # hardware.infer_unified_memory, on a copy
+    assert report.gpus[0].unified_memory is None
+    assert report.gpus[0].unified_memory_source is None
+
+
+def test_a_uma_0_from_llama_cpp_outranks_the_carve_out_inference():
+    report = ryzen_ai_max_windows_with_llama()
+    assert report.llama is not None
+    report.llama.devices[0].unified_memory = False
+
+    # The inference is undone, and the device's reported value applies to its GPU.
+    assert machine_facts(report).gpus[0].unified is False
+    assert select_profile(report, shipped()).profile_id == "cpu-16gb"

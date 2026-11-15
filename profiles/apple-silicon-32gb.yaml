@@ -1,0 +1,68 @@
+# apple-silicon-32gb: an Apple Silicon Mac with 32 GB of unified memory or more, as one serving
+# machine.
+#
+# Role: serving. This machine answers questions: the agents' HTTP APIs, fusion, rerank, the API
+# gateway, the shared embedding server (llama-server with bge-m3 on 127.0.0.1:8010), and the
+# inference server (llama-server on 127.0.0.1:8005). Like cpu-16gb it also indexes its own
+# corpora, through the shared embedding server (embeddings.service_for_rebuild below). For an
+# Apple Silicon machine that only builds indexes, see apple-silicon-36gb.
+#
+# GPU work runs on Metal:
+#   * llama.cpp (the macOS arm64 build, Metal) runs both llama-server instances with every layer
+#     on the GPU: run-all adds --n-gpu-layers from llama.gpu_layers.
+#   * Ollama (Metal) runs the filesystem classifier, the base model qwen3:14b (about 9 GB),
+#     which fits next to the serving stack in 32 GB.
+#
+# Unified memory is shared with macOS and the apps you run; leave room for them.
+
+profile:
+  id: apple-silicon-32gb
+  role: serving
+  description: "Apple Silicon (M-series), 32 GB unified memory or more, Metal, macOS"
+  reason: "it runs the language model and the embeddings on the graphics processor through Metal."
+  match:
+    os: macos
+    arch: arm64
+    gpu_vendor: apple
+    unified_memory: true
+    backends: [metal]
+    memory_gb: { min: 32 }
+  expect:
+    unified_memory_gb_min: 32
+
+  inference:
+    # The same model and context as cpu-16gb until a larger one is measured here.
+    model: qwen3.5-4b-q4_k_m
+    ctx_size: 8192
+  llama:
+    backend: metal
+    # Layers offloaded to the GPU by every llama-server run-all starts.
+    gpu_layers: 99
+  ollama:
+    host: "http://127.0.0.1:11434"
+    # Keep Ollama's parallelism conservative on unified memory: the base
+    # filesystem.classifier.max_concurrent_classify (2) needs OLLAMA_NUM_PARALLEL >= 2.
+    num_parallel_hint: 2
+  setup:
+    # classifier = the Ollama client for the filesystem agent,
+    # model = torch and sentence-transformers for the rerank service.
+    extras: [classifier, model]
+
+components:
+  filesystem:
+    embeddings:
+      # Index rebuilds use the shared embedding server on Metal, so the machine needs the GGUF
+      # embedding model plus the bge-m3 tokenizer files, and no in-process bge-m3 weights.
+      service_for_rebuild: true
+
+  confluence:
+    embeddings:
+      service_for_rebuild: true
+
+  jira:
+    embeddings:
+      service_for_rebuild: true
+
+# Not measured yet: no published numbers for this hardware class. See profiles/README.md to
+# contribute yours.
+measured: {}

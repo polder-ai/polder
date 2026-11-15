@@ -4,6 +4,7 @@
 Runs the setup steps in order; each one can be skipped, and re-running is cheap
 because every step reuses what is already in place::
 
+    python3 tools/setup.py --profile auto              # detect the hardware, pick a profile
     python3 tools/setup.py --profile cpu-16gb          # full bootstrap for a profile
     python3 tools/setup.py --extra model --extra ocr   # add optional Python extras
     python3 tools/setup.py --only python,node          # just the toolchains
@@ -28,6 +29,14 @@ The services themselves never download anything at runtime.
 Without ``--profile`` (or ``POLDER_PROFILE``) the models phase is skipped,
 because it would otherwise fetch the weights of every profile.
 
+``--profile auto`` detects the hardware after the python phase (it runs
+``python -m polder_sdk.profile select`` in the workspace environment) and uses
+the recommended profile. It never switches on its own: when ``state.json``
+records a profile chosen on different hardware, or no profile matches, setup
+stops before the profile phase and asks for an explicit ``--profile <id>``.
+A successful run records the profile and a hardware fingerprint in
+``state.json`` (``<data>/state.json``, or ``data/state.json`` in a checkout).
+
 With ``POLDER_DATA_DIR`` set (the launcher sets it), the filesystem agent's
 ``config.yaml`` is written to ``<data>/config/agents/filesystem/``, a copy of
 ``polder.example.yaml`` to ``<data>/config/polder.yaml`` (the file to edit), and the
@@ -43,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import re
 import shlex
@@ -61,6 +71,8 @@ TOOLS_DIR = REPO_ROOT / "tools"
 SDK_PATHS_FILE = REPO_ROOT / "packages" / "sdk" / "src" / "polder_sdk" / "paths.py"
 ENV_PROFILE = "POLDER_PROFILE"
 ENV_PROFILES_DIR = "POLDER_PROFILES_DIR"
+# `--profile auto`: detect the hardware and use the recommended profile (polder_sdk.profile).
+AUTO_PROFILE = "auto"
 OLLAMA_INSTALL_URL = "https://ollama.com"
 FILESYSTEM_CONFIG = Path("agents") / "filesystem" / "config.yaml"
 FILESYSTEM_CONFIG_EXAMPLE = Path("agents") / "filesystem" / "config.example.yaml"
@@ -69,6 +81,8 @@ PLATFORM_CONFIG_EXAMPLE = Path("polder.example.yaml")
 ENV_PLATFORM_CONFIG = "POLDER_CONFIG"
 
 PHASES = ("prereqs", "python", "profile", "node", "llama", "models", "ollama")
+# The phases that need to know the profile; `--profile auto` is resolved before the first.
+PROFILE_PHASES = ("profile", "llama", "models", "ollama")
 UV_MIN = (0, 9)
 NODE_MIN = (22, 22)
 
@@ -272,6 +286,59 @@ def available_profiles() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# --profile auto (pure, unit-testable)
+# ---------------------------------------------------------------------------
+
+
+def parse_selection(output: str) -> dict[str, object] | None:
+    """The JSON object ``python -m polder_sdk.profile select --json`` printed, or None.
+
+    The output may hold log lines as well; the selection is the last line that is a JSON
+    object.
+    """
+    for line in reversed(output.splitlines()):
+        text = line.strip()
+        if not text.startswith("{"):
+            continue
+        try:
+            value = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def auto_profile_choice(selection: Mapping[str, object]) -> tuple[str | None, list[str]]:
+    """The profile ``--profile auto`` uses, and the lines to show; None means: ask.
+
+    Returns the recorded or recommended profile, unless the hardware changed since a profile
+    was recorded or nothing matches: then None, and the lines say which ``--profile`` to pass.
+    """
+    lines = [str(selection.get("reason") or "")]
+    warnings = selection.get("warnings")
+    if isinstance(warnings, list):
+        lines += [f"WARNING: {w}" for w in warnings if isinstance(w, str)]
+    chosen = selection.get("profile_to_use")
+    if isinstance(chosen, str) and chosen:
+        return chosen, lines
+    recommended = selection.get("profile_id")
+    current = selection.get("current_profile_id")
+    if selection.get("needs_confirmation") and isinstance(recommended, str) and recommended:
+        keep = f", or --profile {current} to keep it" if current and current != recommended else ""
+        lines.append(
+            "--profile auto does not switch profiles on its own. Pass "
+            f"--profile {recommended} to use the recommendation{keep}."
+        )
+    else:
+        lines.append(
+            "--profile auto found no profile for this computer. Pass --profile <id>; known: "
+            f"{', '.join(available_profiles()) or '(none)'}."
+        )
+    return None, lines
+
+
+# ---------------------------------------------------------------------------
 # Phases
 # ---------------------------------------------------------------------------
 
@@ -290,6 +357,54 @@ class Setup:
     def uv_python(self, script: str, *script_args: str) -> list[str]:
         assert self.uv is not None
         return [self.uv, "run", "--no-sync", "python", str(TOOLS_DIR / script), *script_args]
+
+    def profile_cli(self, *cli_args: str) -> list[str]:
+        """``python -m polder_sdk.profile <args>`` in the workspace environment."""
+        assert self.uv is not None
+        return [self.uv, "run", "--no-sync", "python", "-m", "polder_sdk.profile", *cli_args]
+
+    def choose_auto_profile(self) -> bool:
+        """Resolve ``--profile auto`` into ``self.profile_id``; False when the user must choose.
+
+        Detection runs in the workspace environment, so it needs the python phase (or an
+        earlier ``uv sync``). It reads only: even a dry run detects.
+        """
+        if self.uv is None:
+            err("--profile auto needs uv to detect the hardware; pass --profile <id> instead")
+            return False
+        cmd = self.profile_cli("select", "--json")
+        info("detecting the hardware: " + shlex.join(cmd))
+        rc, output = self.runner.capture(cmd)
+        selection = parse_selection(output)
+        if selection is None:
+            err(
+                f"hardware detection failed (rc={rc}); run without --skip-python first, or "
+                f"pass --profile <id>:\n{output.strip()}"
+            )
+            return False
+        chosen, lines = auto_profile_choice(selection)
+        for line in lines:
+            (info if chosen else err)(line)
+        if chosen is None:
+            return False
+        self.profile_id = chosen
+        os.environ[ENV_PROFILE] = chosen
+        info(f"profile: {chosen} (--profile auto)")
+        return True
+
+    def record_profile(self, *, chosen: str) -> None:
+        """Record the profile and this computer's hardware fingerprint in state.json.
+
+        Never fails the run: without a record, ``--profile auto`` simply asks again later.
+        """
+        if not self.profile_id or self.args.dry_run:
+            return
+        if self.uv is None:
+            warn(f"uv not found; profile {self.profile_id} is not recorded in state.json")
+            return
+        cmd = self.profile_cli("record", self.profile_id, "--chosen", chosen)
+        if self.runner.run(cmd) != 0:
+            warn(f"could not record profile {self.profile_id} in state.json")
 
     def phase_prereqs(self) -> bool:
         ok = True
@@ -463,7 +578,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="Bootstrap a Polder checkout: toolchains, dependencies, llama.cpp, models.",
     )
     parser.add_argument(
-        "--profile", default=None, help="system profile id (default: POLDER_PROFILE)"
+        "--profile",
+        default=None,
+        help=(
+            "system profile id (default: POLDER_PROFILE), or `auto` to detect the hardware "
+            "and use the recommended profile"
+        ),
     )
     parser.add_argument(
         "--extra",
@@ -667,6 +787,15 @@ def closing_lines(
     return lines
 
 
+def warn_profile_differs(machine_profile: str, chosen: str) -> None:
+    """``--profile auto`` chose another profile than the machine's ``POLDER_PROFILE``."""
+    if machine_profile and machine_profile not in (AUTO_PROFILE, chosen):
+        warn(
+            f"{ENV_PROFILE} is {machine_profile}; --profile auto chose {chosen} for this setup "
+            f"run only. Set {ENV_PROFILE}={chosen} for the services (see profiles/README.md)."
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -682,6 +811,10 @@ def main(argv: list[str] | None = None) -> int:
 
     machine_profile = os.environ.get(ENV_PROFILE, "").strip()
     profile_id = (args.profile or machine_profile).strip()
+    auto = profile_id == AUTO_PROFILE
+    if auto:
+        profile_id = ""  # resolved before the first phase that needs it
+        info("profile: auto (chosen from the hardware before the profile phase)")
     if profile_id:
         if profile_id not in available_profiles():
             known = ", ".join(available_profiles()) or "(none)"
@@ -711,14 +844,24 @@ def main(argv: list[str] | None = None) -> int:
     if not setup.preflight_ollama():
         return 1
     for phase in phases:
+        if auto and not setup.profile_id and phase in PROFILE_PHASES:
+            if not setup.choose_auto_profile():
+                return 1
+            warn_profile_differs(machine_profile, setup.profile_id)
         info(f"--- {phase}")
         if not getattr(setup, f"phase_{phase}")():
             err(f"phase {phase} failed; stopping")
             return 1
     ensure_platform_config(dry_run=args.dry_run, root=REPO_ROOT)
+
+    if auto and not setup.profile_id:
+        if not setup.choose_auto_profile():
+            return 1
+        warn_profile_differs(machine_profile, setup.profile_id)
+    setup.record_profile(chosen="auto" if auto else "explicit")
     config_created = ensure_filesystem_config(dry_run=args.dry_run, root=REPO_ROOT)
     for line in closing_lines(
-        profile_id, dry_run=args.dry_run, root=REPO_ROOT, config_created=config_created
+        setup.profile_id, dry_run=args.dry_run, root=REPO_ROOT, config_created=config_created
     ):
         info(line)
     return 0

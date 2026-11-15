@@ -516,3 +516,175 @@ def test_main_in_data_dir_mode_creates_both_configs(tmp_path, monkeypatch, capsy
     assert (data / "config" / "polder.yaml").is_file()
     assert (data / "config" / "agents" / "filesystem" / "config.yaml").is_file()
     assert "created" in capsys.readouterr().out
+
+
+# --profile auto and the state.json record
+# ---------------------------------------------------------------------------
+
+
+def _selection(**overrides) -> dict:
+    values = {
+        "profile_id": "amd-unified-64gb",
+        "reason": "Recommended: amd-unified-64gb. This computer has 96 GB of memory and ...",
+        "warnings": [],
+        "needs_confirmation": False,
+        "current_profile_id": None,
+        "profile_to_use": "amd-unified-64gb",
+    }
+    values.update(overrides)
+    return values
+
+
+def test_the_selection_is_the_last_json_line_of_the_output():
+    output = 'warning: something\n{"not": "this"}\n' + setup.json.dumps(_selection()) + "\nbye\n"
+
+    assert setup.parse_selection(output)["profile_id"] == "amd-unified-64gb"
+    assert setup.parse_selection("Traceback ...\nModuleNotFoundError: yaml\n") is None
+
+
+def test_auto_uses_the_profile_to_use():
+    chosen, lines = setup.auto_profile_choice(_selection(warnings=["memory is tight"]))
+
+    assert chosen == "amd-unified-64gb"
+    assert lines[0].startswith("Recommended: amd-unified-64gb.")
+    assert "WARNING: memory is tight" in lines
+
+
+def test_auto_never_switches_after_a_hardware_change():
+    chosen, lines = setup.auto_profile_choice(
+        _selection(needs_confirmation=True, current_profile_id="cpu-16gb", profile_to_use=None)
+    )
+
+    assert chosen is None
+    assert lines[-1] == (
+        "--profile auto does not switch profiles on its own. Pass --profile amd-unified-64gb "
+        "to use the recommendation, or --profile cpu-16gb to keep it."
+    )
+
+
+def test_auto_without_a_match_asks_for_a_profile():
+    chosen, lines = setup.auto_profile_choice(_selection(profile_id=None, profile_to_use=None))
+
+    assert chosen is None
+    assert "found no profile for this computer. Pass --profile <id>" in lines[-1]
+
+
+def _auto_checkout(tmp_path: Path, monkeypatch) -> Path:
+    root = _checkout_with_example(tmp_path)
+    (root / "profiles").mkdir()
+    for name in ("cpu-16gb", "amd-unified-64gb"):
+        (root / "profiles" / f"{name}.yaml").write_text(
+            f"profile:\n  id: {name}\n  role: serving\n", encoding="utf-8"
+        )
+    monkeypatch.setattr(setup, "REPO_ROOT", root)
+    monkeypatch.delenv(setup.ENV_PROFILES_DIR, raising=False)
+    # main() exports the chosen profile; setenv first so the test restores the variable.
+    monkeypatch.setenv(setup.ENV_PROFILE, "")
+    monkeypatch.delenv(setup.ENV_PROFILE)
+    monkeypatch.setattr(setup, "find_uv", lambda: "/usr/bin/uv")
+    return root
+
+
+def _fake_commands(monkeypatch, selection_output: str):
+    """Runner.capture answers the hardware detection and the profile probe; run records."""
+    captured: list[list[str]] = []
+    ran: list[list[str]] = []
+
+    def capture(self, cmd):
+        captured.append(list(cmd))
+        if "select" in cmd:
+            return 0, selection_output
+        return 0, "profile: example\n@@extras@@\n"
+
+    monkeypatch.setattr(setup.Runner, "capture", capture)
+    monkeypatch.setattr(setup.Runner, "run", lambda self, cmd, env=None: ran.append(cmd) or 0)
+    return captured, ran
+
+
+def test_main_with_auto_detects_runs_the_phases_and_records_the_choice(
+    tmp_path, monkeypatch, capsys
+):
+    _auto_checkout(tmp_path, monkeypatch)
+    captured, ran = _fake_commands(monkeypatch, setup.json.dumps(_selection()))
+
+    rc = setup.main(["--profile", "auto", "--only", "profile"])
+
+    assert rc == 0
+    assert captured[0] == [
+        "/usr/bin/uv",
+        "run",
+        "--no-sync",
+        "python",
+        "-m",
+        "polder_sdk.profile",
+        "select",
+        "--json",
+    ]
+    assert captured[1][-1] == "amd-unified-64gb"  # the profile phase validates the choice
+    assert ran == [
+        [
+            "/usr/bin/uv",
+            "run",
+            "--no-sync",
+            "python",
+            "-m",
+            "polder_sdk.profile",
+            "record",
+            "amd-unified-64gb",
+            "--chosen",
+            "auto",
+        ]
+    ]
+    out = capsys.readouterr().out
+    assert "profile: amd-unified-64gb (--profile auto)" in out
+    assert "tools/run-all.py --profile amd-unified-64gb" in out
+    assert setup.os.environ[setup.ENV_PROFILE] == "amd-unified-64gb"
+
+
+def test_main_with_auto_stops_before_any_phase_on_a_hardware_change(tmp_path, monkeypatch, capsys):
+    _auto_checkout(tmp_path, monkeypatch)
+    selection = _selection(
+        needs_confirmation=True, current_profile_id="cpu-16gb", profile_to_use=None
+    )
+    captured, ran = _fake_commands(monkeypatch, setup.json.dumps(selection))
+
+    rc = setup.main(["--profile", "auto", "--only", "profile,llama,models"])
+
+    assert rc == 1
+    assert len(captured) == 1  # the detection only: no profile probe
+    assert ran == []  # nothing installed or downloaded, nothing recorded
+    assert "Pass --profile amd-unified-64gb to use the recommendation" in capsys.readouterr().err
+
+
+def test_main_with_auto_explains_a_failed_detection(tmp_path, monkeypatch, capsys):
+    _auto_checkout(tmp_path, monkeypatch)
+    _fake_commands(monkeypatch, "error: No module named 'polder_sdk'\n")
+
+    assert setup.main(["--profile", "auto", "--only", "profile"]) == 1
+    assert "hardware detection failed" in capsys.readouterr().err
+
+
+def test_main_with_auto_needs_uv(tmp_path, monkeypatch, capsys):
+    _auto_checkout(tmp_path, monkeypatch)
+    monkeypatch.setattr(setup, "find_uv", lambda: None)
+
+    assert setup.main(["--profile", "auto", "--only", "profile"]) == 1
+    assert "pass --profile <id> instead" in capsys.readouterr().err
+
+
+def test_a_dry_run_with_auto_detects_but_records_nothing(tmp_path, monkeypatch, capsys):
+    _auto_checkout(tmp_path, monkeypatch)
+    captured, ran = _fake_commands(monkeypatch, setup.json.dumps(_selection()))
+
+    assert setup.main(["--dry-run", "--profile", "auto", "--only", "profile"]) == 0
+    assert any("select" in cmd for cmd in captured)
+    assert not any("record" in cmd for cmd in ran)
+
+
+def test_an_explicit_profile_is_recorded_as_explicit(tmp_path, monkeypatch):
+    _auto_checkout(tmp_path, monkeypatch)
+    captured, ran = _fake_commands(monkeypatch, "")
+
+    assert setup.main(["--profile", "cpu-16gb", "--only", "profile"]) == 0
+    assert not any("select" in cmd for cmd in captured)
+    assert ran[-1][-4:] == ["record", "cpu-16gb", "--chosen", "explicit"]
