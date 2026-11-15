@@ -30,6 +30,8 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { REQUIRE_ADMIN_KEY } from '../auth/required-group.decorator';
+import { JsonBodyGuard } from '../admin/json-body.guard';
+import { TrustedRequestGuard } from '../admin/trusted-request.guard';
 import { RoleGuard } from '../auth/role.guard';
 import { validateAccess } from '../config/configuration';
 import { PersistenceModule } from '../persistence/persistence.module';
@@ -76,8 +78,13 @@ function config(enabled: boolean) {
       keycloak: { enabled: true, requiredGroup: REQUIRED_GROUP, adminGroup: ADMIN_GROUP },
     },
     agents: { confluence: agent, jira: agent, filesystem: agent },
+    // TrustedRequestGuard: the gateway's port, no dev-server origin, no web build served.
+    api: { port: 3000, corsOrigins: [], webRoot: '' },
   });
 }
+
+/** The Host every request sends: the gateway on loopback (TrustedRequestGuard). */
+const HOST = '127.0.0.1:3000';
 
 /** Stands in for the AuthGuard: the session comes from test headers. */
 function fakeSession(req: Request, _res: Response, next: NextFunction): void {
@@ -147,7 +154,8 @@ describe('AccessAdminController (HTTP)', () => {
     if (ds.isInitialized) await ds.destroy();
   }
 
-  const http = () => request(app.getHttpServer());
+  // Every request names the gateway as its Host, as a browser on the gateway's origin does.
+  const http = () => request.agent(app.getHttpServer()).set('Host', HOST);
   const asAdmin = (req: request.Test): request.Test =>
     req
       .set('x-test-groups', `${ADMIN_GROUP},${REQUIRED_GROUP}`)
@@ -178,7 +186,11 @@ describe('AccessAdminController (HTTP)', () => {
     afterAll(() => shutdown());
 
     it('sits on the controller class, not on the access policy', () => {
-      expect(Reflect.getMetadata(GUARDS_METADATA, AccessAdminController)).toEqual([RoleGuard]);
+      expect(Reflect.getMetadata(GUARDS_METADATA, AccessAdminController)).toEqual([
+        TrustedRequestGuard,
+        RoleGuard,
+        JsonBodyGuard,
+      ]);
       expect(Reflect.getMetadata(REQUIRE_ADMIN_KEY, AccessAdminController)).toBe(true);
     });
 
@@ -971,6 +983,33 @@ describe('AccessAdminController (HTTP)', () => {
     it('an empty body is a user in no group', async () => {
       const res = await asAdmin(http().post(`${BASE}/preview`)).expect(200);
       expect(res.body.admitted).toBe(false);
+    });
+  });
+
+  describe('request checks (TrustedRequestGuard, JsonBodyGuard)', () => {
+    beforeEach(() => boot());
+    afterEach(() => shutdown());
+
+    it('refuses a foreign Host or Origin with 403 untrusted_request, also for the admin', async () => {
+      const foreignHost = await asAdmin(request(app.getHttpServer()).get(`${BASE}/status`)).set(
+        'Host',
+        'evil.example.test:3000',
+      );
+      expect(foreignHost.status).toBe(403);
+      expect(foreignHost.body.code).toBe('untrusted_request');
+
+      const foreignOrigin = await asAdmin(http().post(`${BASE}/preview`))
+        .set('Origin', 'https://evil.example.test')
+        .send({ groups: [] });
+      expect(foreignOrigin.status).toBe(403);
+      expect(foreignOrigin.body.code).toBe('untrusted_request');
+    });
+
+    it('refuses an admin write whose body is not JSON with 415', async () => {
+      const res = await asAdmin(http().post(`${BASE}/preview`))
+        .set('Content-Type', 'text/plain')
+        .send('{"groups":[]}');
+      expect(res.status).toBe(415);
     });
   });
 });

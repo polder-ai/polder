@@ -100,6 +100,27 @@ describe('AskService', () => {
       return { svc, gateway, fusion, rerank, persistMessage };
     }
 
+    it('reads the name and the language per request (runtime settings)', async () => {
+      let language: 'en' | 'nl' = 'en';
+      let name = 'Fien';
+      const svc = new AskService(
+        { fanOut: jest.fn() } as unknown as GatewayService,
+        { synthesize: jest.fn() } as unknown as FusionService,
+        { rerank: jest.fn() } as unknown as RerankService,
+        noopThreads,
+        () => language,
+        () => ({ name, gender: 'neutral' }),
+      );
+      expect((await svc.ask({ question: 'What is your name?' }, 'r1')).answer).toMatch(
+        /^My name is Fien\./,
+      );
+      language = 'nl';
+      name = 'Bram';
+      expect((await svc.ask({ question: 'What is your name?' }, 'r2')).answer).toMatch(
+        /^Ik heet Bram\./,
+      );
+    });
+
     it('answers with the configured name, without retrieval, rerank or fusion', async () => {
       const { svc, gateway, fusion, rerank } = setup();
 

@@ -3,8 +3,11 @@
  * /api/access-admin/**.
  *
  * Authorization: the global AuthGuard proves the session; the class-level
- * RoleGuard + @RequireAdmin() admits only identity.keycloak.adminGroup from
- * the configuration (plain 403 otherwise). Deliberately NOT the access
+ * TrustedRequestGuard refuses a foreign Host or Origin (403
+ * `untrusted_request`), RoleGuard + @RequireAdmin() admits only
+ * identity.keycloak.adminGroup from the configuration, or in single-user mode
+ * the local admin's cookie (plain 403 otherwise), and JsonBodyGuard refuses a
+ * write whose body is not JSON (415). Deliberately NOT the access
  * policy: no role edit can lock an admin out of this API.
  *
  * Thin by design. access-admin.dto.ts parses the request shapes; every rule
@@ -41,6 +44,8 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { RequireAdmin } from '../auth/required-group.decorator';
+import { JsonBodyGuard } from '../admin/json-body.guard';
+import { TrustedRequestGuard } from '../admin/trusted-request.guard';
 import { RoleGuard } from '../auth/role.guard';
 
 import {
@@ -54,7 +59,7 @@ import { AccessPolicyService } from './access-policy.service';
 import { accessActorFrom } from './access.types';
 
 @Controller('api/access-admin')
-@UseGuards(RoleGuard)
+@UseGuards(TrustedRequestGuard, RoleGuard, JsonBodyGuard)
 @RequireAdmin()
 export class AccessAdminController {
   constructor(

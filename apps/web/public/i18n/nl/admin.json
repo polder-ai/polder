@@ -213,5 +213,37 @@
       "no_sources": "geen geconfigureerde bron",
       "no_chat": "vereist lokale vragen"
     }
+  },
+  "settings": {
+    "title": "Instellingen",
+    "locked": "Deze instellingen zijn vergrendeld in de serverconfiguratie (settings.locked in polder.yaml) en kunnen hier niet worden gewijzigd.",
+    "branding": "Huisstijl",
+    "productName": "Productnaam",
+    "colors": {
+      "lightAccent": "Accentkleur, licht thema",
+      "lightSecondary": "Secundaire kleur, licht thema",
+      "darkAccent": "Accentkleur, donker thema",
+      "darkSecondary": "Secundaire kleur, donker thema"
+    },
+    "assistant": "Assistent",
+    "assistantName": "Naam van de assistent",
+    "assistantGender": "Gender van de assistent",
+    "genderHint": "Teksten gebruiken de naam van de assistent, nooit een voornaamwoord.",
+    "genders": {
+      "female": "Vrouwelijk",
+      "male": "Mannelijk",
+      "neutral": "Neutraal"
+    },
+    "languageGroup": "Taal",
+    "language": "Taal van de antwoorden",
+    "languageHint": "De taal van de antwoorden die de server zelf schrijft, zoals \"niets gevonden\".",
+    "languages": {
+      "en": "Engels",
+      "nl": "Nederlands"
+    },
+    "save": "Opslaan",
+    "saved": "Opgeslagen.",
+    "signOut": "Afmelden bij beheer",
+    "signOutHint": "Beëindigt de beheersessie in elke browser. Voer tools/admin-url.py opnieuw uit voor een nieuwe aanmeldlink."
   }
 }

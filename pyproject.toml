@@ -50,6 +50,7 @@ files = [
   "packages/launcher/src",
   "agents/*/src",
   "services/*/src",
+  "tools/admin-url.py",
   "tools/agent_discovery.py",
   "tools/check_public_hygiene.py",
   "tools/control_channel.py",

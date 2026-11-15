@@ -57,4 +57,25 @@ describe('HttpsEnforceMiddleware', () => {
     expect(next).toHaveBeenCalled();
     expect(r.redirect).not.toHaveBeenCalled();
   });
+
+  it.each([
+    '/admin/claim?code=v1.1.nonce.mac',
+    '/admin/%63laim?x=1',
+    '/api/auth/callback?code=AUTHCODE&state=s',
+    '/api/x?%74oken=SECRET',
+  ])('answers %s over http with a 400 that repeats nothing, never a redirect', (url) => {
+    const mw = new HttpsEnforceMiddleware(cfg(true));
+    const next = jest.fn();
+    const redirect = jest.fn();
+    const json = jest.fn();
+    const status = jest.fn(() => ({ json }));
+    mw.use(req({ proto: 'http', url }), { redirect, status } as unknown as Response, next);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+    expect(status).toHaveBeenCalledWith(400);
+    const body = JSON.stringify(json.mock.calls[0]);
+    for (const secret of ['nonce', 'AUTHCODE', 'SECRET', 'claim']) {
+      expect(body).not.toContain(secret);
+    }
+  });
 });

@@ -26,7 +26,9 @@ export function corsOptions(origins: string[]): CorsOptions {
   return {
     origin: origins,
     credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    // PUT: the settings and role edits of the admin pages (PUT /api/settings,
+    // PUT /api/access-admin/roles/:id).
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'X-Request-ID', 'X-User-Id', 'Accept'],
     exposedHeaders: ['X-Request-ID', 'Retry-After'],
     maxAge: 86400,

@@ -27,7 +27,8 @@ The gateway reads the shared platform file with the same rules as the Python SDK
 3. otherwise `polder.example.yaml` there, with a warning.
 
 It owns the sections `api`, `agents`, `threads`, `identity`, `rateLimit`, `observability`,
-`persistence`, `media` and `access`; in them an unknown key or an invalid value stops the boot.
+`persistence`, `media`, `access`, `branding` and `settings`; in them an unknown key or an invalid
+value stops the boot.
 From `web`, `fusion`, `rerank` and `documentTools` it reads only the address and shared limits
 (the owners validate the rest). It also reads the top-level `language` (`en` or `nl`, default
 `en`), which it shares with fusion: the gateway writes its fixed answers in it, such as the
@@ -53,6 +54,80 @@ instead of using a pronoun.
 - Every fusion request carries the name as `persona`, so fusion's prompt introduces the assistant
   by it; `GET /api/config/capabilities` returns it as `assistantName` for the web app.
 
+### Runtime settings
+
+An admin can change some settings in the web app (Administration → Settings) without a restart
+(ADR 0011). The gateway stores them as overrides in the `app_settings` table of its database
+(migration 000010); the effective value of a key is its override, else `polder.yaml`, else the
+code default:
+
+| Key                                               | `polder.yaml` default             | Rule                         |
+| ------------------------------------------------- | --------------------------------- | ---------------------------- |
+| `branding.productName`                            | `branding.productName`, Polder AI | 1 to 60 characters, one line |
+| `branding.colors.{light,dark}.{accent,secondary}` | `branding.colors.*`               | `#rrggbb`                    |
+| `assistant.name`, `assistant.gender`              | the `assistant` section           | as in the section            |
+| `language`                                        | top-level `language`              | `en` or `nl`                 |
+
+- The gateway reads the effective language and assistant per request, so the identity answer, the
+  fixed answers and fusion's `persona` follow a change at once. Fusion's own `language` is read at
+  its start, so its prompt follows a changed language after a fusion restart.
+- `GET /api/branding` is public: the product name, the colors and the assistant's name, nothing
+  else. The web app loads it at startup, with `public/branding.json` as the fallback.
+- `GET /api/settings` and `PUT /api/settings` are for admins. `PUT` takes a partial update by
+  key (`{"branding.productName": "Acme Docs", "language": null}`; `null` removes the override).
+  An invalid value is a 400 `invalid` with `fieldErrors` per key, and nothing is written. Every
+  change writes an audit row (`access_audit_log`, `target_type` `settings`) in the same
+  transaction; the access change log does not list these rows.
+- `settings.locked: true` in `polder.yaml` makes every `PUT` a 409 `locked` and the web form
+  read-only, for installations whose configuration is managed elsewhere.
+- These routes, `/api/access-admin/*`, `/admin/claim` and `/admin/logout` accept only a `Host`
+  of `127.0.0.1`, `localhost` or `[::1]` with `api.port` (with sign-in on and `api.publicUrl`
+  set, that host too), and an `Origin`, when sent, that is the gateway's own. The origins of
+  `api.corsOrigins` count only while the gateway does not serve the web app (dev mode). Anything
+  else is a 403 `untrusted_request`. Admin writes take JSON only (415 otherwise).
+- `api.corsOrigins` is empty by default: the gateway serves the web app on its own origin.
+  `run-all --dev` sets `POLDER_API_CORS_ORIGINS` for the `ng serve` dev server on :4200 and
+  points `POLDER_API_WEB_ROOT` at a folder without a build, so the gateway is an API only.
+
+### Admin in single-user mode
+
+With sign-in off there is no admin group, so the gateway makes its own proof: a per-installation
+admin token, 32 random bytes (base64url). Single-user mode is for a single-user machine: whoever
+can read the token is the admin, of these settings and of roles and permissions alike.
+
+- It lives in the file `admin-token` in `POLDER_DATA_DIR` when that is set, else next to the
+  threads database (`threads.databasePath`, so `data/admin-token` by default; `data/` is
+  gitignored). The gateway creates it at the first start with mode 0600, on Windows with an
+  owner-only ACL (`icacls`, without a shell; a failure is a warning). It opens an existing file
+  with `O_NOFOLLOW` and refuses one owned by another user. `POLDER_ADMIN_TOKEN` replaces the
+  file: at least 32 characters, each a letter, a digit, `_` or `-`.
+- The token never leaves the file: not in a URL, not in a log. On a loopback bind the gateway
+  logs where it lives, once at startup: "admin token: _path_; run `python3 tools/admin-url.py`
+  for a sign-in link". That stdlib-only tool reads the token with the same rule and prints
+  `http(s)://127.0.0.1:<api.port>/admin/claim?code=…` to stdout: a claim code
+  `v1.<iat>.<nonce>.<HMAC-SHA256(token, "claim|iat|nonce")>`, valid for five minutes
+  (`CLAIM_CODE_TTL_S`) and once (the gateway remembers used nonces until they expire).
+  `https` when `api.tls` is set or `identity.requireHttps` is on.
+- Opening that link (in the browser that runs the web app) sets the `polder_admin` cookie
+  (HttpOnly, SameSite=Strict, Secure on HTTPS; an HMAC-signed epoch and issue time, valid for
+  `settings.adminSessionMaxAgeMs`, default 12 hours) and redirects (303) to the web app: `/` on
+  the gateway's own origin when it serves the built app (`api.webRoot`), else the dev server on
+  `web.port`. `/admin/claim` is a gateway path, so the app's fallback never shadows it. An
+  invalid, expired or used code is a 403 `admin_required` that says which.
+- `POST /admin/logout` (the Settings page's "Sign out") raises the revocation epoch, stored as
+  the internal `app_settings` row `admin.sessionEpoch`, which ends every admin session also
+  across restarts, and clears the cookie.
+- The `RoleGuard` treats a valid cookie as admin for `@RequireAdmin()` routes, and
+  `GET /api/config/capabilities` says `admin: true`, which shows the web app's admin entry. The
+  audit records this admin as `local-admin`, never by the client's user id.
+- The request log censors claim codes, `token` and `code` query parameters (by their decoded
+  name) and a redirect's Location. With `identity.requireHttps`, a request over http that carries
+  such a parameter, or the claim path, gets a 400 instead of a redirect.
+- Rotate the token by deleting the file and restarting the gateway: every admin cookie becomes
+  invalid with it.
+- With sign-in on, the admin group decides as before: no token is created, the claim route
+  answers 404, and the cookie is ignored.
+
 - `${VAR}` and `${VAR:-default}` references are resolved per section; an unset variable without
   a default is a startup error.
 - Environment variables win over the file: `POLDER_<SECTION>_<KEY>`, with one more `_<KEY>` per
@@ -66,6 +141,8 @@ instead of using a pronoun.
 | `POLDER_MODE`                   | `dev` (default) or `prod`: the `identity.keycloakProd` overlay and `api.publicUrl` |
 | `POLDER_LOG_LEVEL`              | Log level; wins over `api.logLevel`                                                |
 | `POLDER_SESSION_SECRET`         | Session signing key, at least 32 characters; required in prod mode                 |
+| `POLDER_DATA_DIR`               | Directory of the single-user admin token file (default: next to the threads DB)    |
+| `POLDER_ADMIN_TOKEN`            | Single-user admin token instead of the file, at least 32 characters                |
 | `POLDER_KEYCLOAK_CLIENT_SECRET` | OIDC client secret (the name is `identity.keycloak.clientSecretEnv`)               |
 
 ## Security defaults
@@ -76,7 +153,11 @@ instead of using a pronoun.
   state, PKCE and the id_token nonce, and verifies tokens against the provider's JWKS.
 - Group names for the sign-in gate, admin access and custom roles come from config
   (`identity.keycloak.requiredGroup`, `adminGroup`, `access.roleGroupPrefixes`).
-- Cookies and authorization headers are redacted from the request log.
+- Cookies and authorization headers are redacted from the request log, and so are `token` and
+  `code` query parameters and the whole query of the admin sign-in link.
+- Single-user mode has no admin until someone opens a one-time sign-in link made from the admin
+  token; the admin routes check the `Host` and `Origin` headers against DNS rebinding and
+  cross-site requests.
 
 ## Errors the web app shows
 
@@ -85,6 +166,9 @@ instead of using a pronoun.
 | 302 to `/?auth_error=` | `forbidden`, `failed`, `cancelled`                       | Sign-in callback outcome                         |
 | 401                    | `session_missing`, `session_invalid`, `session_outdated` | Sign in (again); `/api/auth/me` adds `autoLogin` |
 | 403                    | `group_required`, `admin_not_configured`                 | Signed in, but no access                         |
+| 403                    | `admin_required`                                         | Single-user mode without the admin cookie        |
+| 403                    | `untrusted_request`                                      | Settings route with a foreign `Host` or `Origin` |
+| 400, 409               | `invalid` (with `fieldErrors`), `locked`                 | `PUT /api/settings` refused                      |
 | 429                    | `rate_limited`                                           | Too many requests; honor `Retry-After`           |
 
 ## Endpoints (summary)
@@ -97,6 +181,10 @@ instead of using a pronoun.
 | `GET`, `POST`                    | `/api/documents/*`            | Document tools (local service)                           |
 | `GET`                            | `/api/media/:source/:mediaId` | Images referenced by hits, proxied from the owning agent |
 | `GET`                            | `/api/config/capabilities`    | The assistant's name and the current user's access       |
+| `GET`                            | `/api/branding`               | Product name, colors and assistant name (public)         |
+| `GET`, `PUT`                     | `/api/settings`               | Runtime settings (admins only)                           |
+| `GET`                            | `/admin/claim?code=…`         | Single-user admin sign-in: sets `polder_admin`           |
+| `POST`                           | `/admin/logout`               | Single-user admin sign-out: ends every admin session     |
 | `GET`                            | `/api/whoami`                 | The current user id (anonymous single-user identity)     |
 | `*`                              | `/api/access-admin/*`         | Roles and permissions (admin group only)                 |
 | `*`                              | `/api/auth/*`                 | OIDC sign-in, BFF pattern (when enabled)                 |
@@ -116,4 +204,5 @@ exist: existing databases upgrade without losing rows, and a fresh install gets 
 Migration 000008 renames the system roles that earlier releases seeded with Dutch labels to
 "Administrator" and "Standard"; the seed is keyed by role kind, so no duplicate roles appear.
 Migration 000009 adds `messages.uncited` (default 0), so an answer fusion could not link to a
-source keeps its note after a reload; existing answers stay unmarked.
+source keeps its note after a reload; existing answers stay unmarked. Migration 000010 adds the
+empty `app_settings` table of the runtime settings; its `down` drops the table and every override.

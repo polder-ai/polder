@@ -514,7 +514,8 @@ def test_list_shows_port_type_and_command(capsys):
         r"fusion\s+yes\s+on-failure\s+uv\s+127\.0\.0\.1:8001  uv run polder-fusion", out
     )
     assert "pnpm @polder-ai/api → dev  [serves the web build: apps/web/dist/web/browser]" in out
-    assert "[dev: web_build=false]  [prod: script=start" in out
+    assert "[dev: web_build=false, env={'POLDER_API_CORS_ORIGINS'" in out
+    assert "]  [prod: script=start" in out
     assert re.search(r"web\s+no\s+.*:4200  pnpm @polder-ai/web → dev  \[dev: enabled=true\]", out)
     assert re.search(r"proxy\s+no\s+", out)
 
@@ -912,6 +913,13 @@ def test_dev_starts_the_dev_server_and_skips_the_web_build():
     assert services["web"]["script"] == "dev"
     assert run_all.service_port(services["web"]) == 4200
     assert services["api"]["web_build"] is False
+    # The gateway accepts the dev server's origin and serves no build of its own, so the admin
+    # routes' Origin check lets the dev server through (it refuses api.corsOrigins while the
+    # gateway serves the app).
+    assert services["api"]["env"] == {
+        "POLDER_API_CORS_ORIGINS": '["http://127.0.0.1:4200"]',
+        "POLDER_API_WEB_ROOT": "apps/web/dist/dev-mode-serves-no-build",
+    }
     # The gateway itself runs as in the default mode.
     assert services["api"]["script"] == "dev"
     assert "proxy" not in dev

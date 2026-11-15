@@ -54,14 +54,18 @@ export const WEB_APP_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'X-Frame-Options': 'DENY',
 };
 
-/** Path prefixes the gateway answers itself; the web app never serves anything under them. */
-export const GATEWAY_PATHS: readonly string[] = ['/api', '/healthz'];
+/**
+ * Path prefixes the gateway answers itself; the web app never serves anything under them.
+ * `/admin/claim` is the single-user admin claim (admin/admin.controller.ts): without it, the
+ * SPA fallback would answer a browser's GET with `index.html`.
+ */
+export const GATEWAY_PATHS: readonly string[] = ['/api', '/healthz', '/admin/claim'];
 
 const INDEX = 'index.html';
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const REVALIDATE = 'no-cache';
 
-/** True for `/api`, `/api/...`, `/healthz`, `/healthz/...`: the gateway's own routes. */
+/** True for `/api`, `/api/...`, `/healthz`, `/admin/claim` and below: the gateway's own routes. */
 export function isGatewayPath(pathname: string): boolean {
   return GATEWAY_PATHS.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
@@ -107,6 +111,15 @@ function isMissing(err: Error & { status?: number; code?: string }): boolean {
 export function webRootProblem(dir: string): string | null {
   const index = join(dir, INDEX);
   return existsSync(index) && statSync(index).isFile() ? null : `${index} does not exist`;
+}
+
+/**
+ * True when the gateway serves the built web app from `webRoot` (`api.webRoot`): the rule of
+ * WebAppMiddleware, for the routes that behave differently then (the admin claim's redirect,
+ * the Origin allow-list of TrustedRequestGuard).
+ */
+export function servesWebApp(webRoot: string | undefined): boolean {
+  return typeof webRoot === 'string' && webRoot !== '' && webRootProblem(webRoot) === null;
 }
 
 export type WebAppHandler = (req: Request, res: Response, next: NextFunction) => void;

@@ -138,6 +138,11 @@ rules are implemented in `polder_sdk.profile` and documented in
   it, and the web app shows it. Texts use the name, never a pronoun, and the gender never reaches
   a prompt. The name is limited to letters, digits, spaces, and `. ' -` (at most 24 characters),
   because it is part of the system prompt.
+- Runtime settings (ADR 0011): the product name and colors (`branding`), the assistant, and
+  `language` can be overridden by an admin in the web app; the gateway stores the overrides in
+  its database, reads them per request, and audits each change. `settings.locked: true` keeps
+  them file-only. In single-user mode the admin is whoever opens the claim URL with the
+  per-installation admin token (see [Settings and the admin token](../operations/settings.md)).
 - Configuration is validated at startup; unknown keys stop the process.
 - Secrets and host-specific values are `${ENV_VAR}` references. An unset variable without a
   default (`${NAME:-default}`) is a startup error.
