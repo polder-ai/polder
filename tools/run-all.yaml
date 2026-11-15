@@ -245,15 +245,22 @@ services:
     restart: on-failure
     web_build: true
     dev:
-      # The dev server serves the app with live reload; no build needed.
+      # The dev server serves the app with live reload; no build needed. The gateway accepts
+      # the dev server's origin (CORS, and the admin routes' Origin check), and serves no web
+      # build of its own: a webRoot without an index.html keeps it an API only, so an older
+      # build cannot shadow the dev server.
       web_build: false
+      env:
+        POLDER_API_CORS_ORIGINS: '["http://127.0.0.1:4200"]'
+        POLDER_API_WEB_ROOT: apps/web/dist/dev-mode-serves-no-build
     prod:
       script: start
       env:
         POLDER_MODE: prod
 
   # The `ng serve` dev server with live reload on http://127.0.0.1:4200, for work on the web
-  # app: only with --dev. It talks to the gateway on :3000 (CORS: api.corsOrigins).
+  # app: only with --dev. It talks to the gateway on :3000 (CORS: POLDER_API_CORS_ORIGINS, set
+  # by the api service's `dev:` block above).
   web:
     enabled: false
     roles: [serving]

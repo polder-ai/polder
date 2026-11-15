@@ -63,7 +63,9 @@
     },
     "forbidden": {
       "group_required": "Je account is geen lid van de groep die hiervoor nodig is. Vraag de beheerder om toegang.",
-      "admin_not_configured": "Beheer is op deze server niet ingericht."
+      "admin_not_configured": "Beheer is op deze server niet ingericht.",
+      "admin_required": "Voor beheer is de beheerderslink uit het opstartlog van de server nodig. Open die link in deze browser.",
+      "untrusted_request": "De server heeft dit verzoek geweigerd omdat het niet van zijn eigen adres kwam."
     }
   },
   "stream": {
@@ -86,6 +88,10 @@
     "too_many_roles": "Er kunnen maximaal {{ max }} eigen rollen zijn.",
     "too_large": "Het importbestand is te groot (maximaal {{ maxKb }} kB).",
     "field": "{{ message }} (veld: {{ field }})"
+  },
+  "settings": {
+    "invalid": "Sommige waarden zijn niet geldig. Controleer de gemarkeerde velden.",
+    "locked": "Deze instellingen zijn vergrendeld in de serverconfiguratie."
   },
   "chat": {
     "agentSkipped": "Bron {{ source }} overgeslagen.",

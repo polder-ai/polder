@@ -15,6 +15,10 @@ import {
   LOG_TRUNCATION_SUFFIX,
   isDebugEnabled,
   logLevelFromEnv,
+  hasSecretQuery,
+  redactRequestForLog,
+  redactResponseForLog,
+  redactUrlSecrets,
   truncateForLog,
 } from './log-redact';
 
@@ -90,6 +94,66 @@ describe('isDebugEnabled / logLevelFromEnv', () => {
  * the logger, which is exactly the regression worth catching: the leak is the
  * absence of the `redact` option, not the absence of the constant.
  */
+describe('redactUrlSecrets', () => {
+  it('drops the whole query of the admin sign-in path, in any spelling', () => {
+    for (const url of [
+      '/admin/claim?code=v1.1.n.mac',
+      '/admin/claim/?token=x&other=1',
+      '/ADMIN/Claim?code=x',
+      '/admin/%63laim?code=x',
+      'https://127.0.0.1:3000/admin/claim?code=x',
+    ]) {
+      const out = redactUrlSecrets(url) ?? '';
+      expect(out.endsWith('?[redacted]')).toBe(true);
+      expect(out).not.toMatch(/code=|token=|v1\./);
+    }
+  });
+
+  it('censors token and code by their decoded name elsewhere, keeps the rest', () => {
+    expect(redactUrlSecrets('/api/x?a=1&token=s3cret&b=2#f')).toBe(
+      '/api/x?a=1&token=[redacted]&b=2#f',
+    );
+    expect(redactUrlSecrets('/api/auth/callback?code=AUTHCODE&state=s')).toBe(
+      '/api/auth/callback?code=[redacted]&state=s',
+    );
+    expect(redactUrlSecrets('/x?%74oken=s3cret')).toBe('/x?%74oken=[redacted]');
+    expect(redactUrlSecrets('/x?%2574oken=s3cret')).toBe('/x?%2574oken=[redacted]');
+    expect(redactUrlSecrets('https://h.example.test/x?code=c#y')).toBe(
+      'https://h.example.test/x?code=[redacted]#y',
+    );
+  });
+
+  it('compares names exactly: other names and cases stay', () => {
+    expect(redactUrlSecrets('/api/threads?limit=20')).toBe('/api/threads?limit=20');
+    expect(redactUrlSecrets('/api/x?mytoken=1&TOKEN=2&codes=3')).toBe(
+      '/api/x?mytoken=1&TOKEN=2&codes=3',
+    );
+    expect(redactUrlSecrets('/api/x')).toBe('/api/x');
+    expect(redactUrlSecrets(undefined)).toBeUndefined();
+  });
+});
+
+describe('hasSecretQuery / redactRequestForLog / redactResponseForLog', () => {
+  it('finds a secret parameter by its decoded name', () => {
+    expect(hasSecretQuery('/x?a=1&%63ode=2')).toBe(true);
+    expect(hasSecretQuery('/x?a=1')).toBe(false);
+  });
+
+  it('drops the parsed query of the sign-in path and censors a Location', () => {
+    const req = redactRequestForLog({
+      url: '/admin/claim?code=SECRETCODE',
+      query: { code: 'SECRETCODE' },
+    });
+    expect(JSON.stringify(req)).not.toContain('SECRETCODE');
+    const res = redactResponseForLog({
+      statusCode: 301,
+      headers: { location: 'https://127.0.0.1:3000/admin/claim?code=SECRETCODE' },
+    });
+    expect(JSON.stringify(res)).not.toContain('SECRETCODE');
+    expect(redactResponseForLog({ statusCode: 200 })).toEqual({ statusCode: 200 });
+  });
+});
+
 describe('LOG_REDACT_PATHS wired into a real pino instance', () => {
   function capture(obj: Record<string, unknown>): string {
     const lines: string[] = [];
@@ -122,6 +186,18 @@ describe('LOG_REDACT_PATHS wired into a real pino instance', () => {
     // Redaction must not blind the log: non-secret fields still have to land.
     expect(out).toContain('/api/chat/stream');
     expect(out).toContain('jest-agent');
+  });
+
+  it('keeps codes and tokens out of the request log line', () => {
+    const out = capture({
+      req: {
+        method: 'GET',
+        url: redactUrlSecrets('/api/auth/callback?code=AUTHCODEVALUE'),
+        query: { code: 'AUTHCODEVALUE', token: 'TOKENVALUE' },
+      },
+    });
+    expect(out).not.toContain('AUTHCODEVALUE');
+    expect(out).not.toContain('TOKENVALUE');
   });
 
   it('keeps the Set-Cookie session header out of the login response log line', () => {

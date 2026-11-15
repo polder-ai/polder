@@ -213,5 +213,37 @@
       "no_sources": "no configured source",
       "no_chat": "requires local chat"
     }
+  },
+  "settings": {
+    "title": "Settings",
+    "locked": "These settings are locked in the server configuration (settings.locked in polder.yaml) and cannot be changed here.",
+    "branding": "Branding",
+    "productName": "Product name",
+    "colors": {
+      "lightAccent": "Accent color, light theme",
+      "lightSecondary": "Secondary color, light theme",
+      "darkAccent": "Accent color, dark theme",
+      "darkSecondary": "Secondary color, dark theme"
+    },
+    "assistant": "Assistant",
+    "assistantName": "Assistant name",
+    "assistantGender": "Gender of the assistant",
+    "genderHint": "Texts use the assistant's name, never a pronoun.",
+    "genders": {
+      "female": "Female",
+      "male": "Male",
+      "neutral": "Neutral"
+    },
+    "languageGroup": "Language",
+    "language": "Language of the answers",
+    "languageHint": "The language of the answers the server writes itself, such as \"nothing found\".",
+    "languages": {
+      "en": "English",
+      "nl": "Dutch"
+    },
+    "save": "Save",
+    "saved": "Saved.",
+    "signOut": "Sign out of administration",
+    "signOutHint": "Ends the administrator session in every browser. Run tools/admin-url.py again for a new sign-in link."
   }
 }

@@ -136,6 +136,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and hash checks as GGUF files. They land in the same cache layout; without the right to create
   links (Windows without Developer Mode) each file is moved into the snapshot folder.
 
+### Fixed
+
+- `tools/eval_citations.py` scores every 2xx answer of `POST /api/ask`: the gateway answers
+  `201 Created`, which counted every real answer as an error (#36).
+- `tools/third_party_licenses.py` starts pnpm (or `corepack pnpm`) by the path `shutil.which`
+  found, so the `.cmd` shims on Windows no longer fail with `FileNotFoundError` (#37).
+- A `polder.yaml` with only the key you meant to change is no longer suggested: it replaces
+  `polder.example.yaml` as a whole, and without `identity.allowAnonymousIdentity` the gateway
+  refuses to start. The docs now say to start from a copy of the example, and in data-directory
+  mode `tools/setup.py` creates that copy as `<data>/config/polder.yaml` when it is missing,
+  unless `POLDER_CONFIG` is set or the checkout has a `polder.yaml` (#38).
+- The filesystem classifier's `openai` backend asks the server for its model
+  (`GET /v1/models`) on start and uses that name in its log line, the eval report's Model column,
+  and the classification cache key, so starting llama-server on another model re-classifies; it
+  falls back to `classifier.model`, and says so, when the route fails. Its structured-output log
+  line now comes from the `openai` backend's logger. The Ollama cache key is unchanged; files the
+  `openai` backend cached under a `classifier.model` that the server does not serve are
+  classified again once (#39).
+- Hardware detection infers `unified_memory: true` on Windows, where the pinned llama.cpp builds
+  print no `uma` flag, for an AMD or Intel GPU whose firmware carve-out is its dedicated memory or
+  whose llama.cpp device sees well beyond it, such as the AMD Ryzen AI Max (Radeon 8060S); a
+  new `unified_memory_source` says `reported` or `inferred`. Discrete cards stay `null`
+  (unknown) (#40).
+- The gateway's CORS policy allows `PUT`, so the web app on its own port (development, the
+  quickstart) can save a role edit and the settings.
+
 ### Security
 
 - The API gateway's `multer` is now 2.5.0 (was 2.4.0), which fixes a denial of service through a
@@ -143,6 +169,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unbounded memory use on oversized input (GHSA-mrhx-c7xc-m3w5). Both are pinned through
   `overrides` in `pnpm-workspace.yaml`. `pnpm audit --prod` still reports two moderate advisories
   in `glob` and `minimatch` through `typeorm`; their fix is a major upgrade.
+- Runtime settings (ADR 0011): an admin changes the product name, the four brand colors (accent
+  and secondary, light and dark), the assistant's name and gender, and the language in the web
+  app under Administration > Settings, without a restart. The gateway stores them as overrides in
+  the new `app_settings` table (migration 000010) over the new `branding` section of
+  `polder.yaml`, the `assistant` section, and `language`, and audits every change. It reads the
+  language and the assistant per request, for its own answers and fusion's `persona`. New
+  endpoints: the public `GET /api/branding` (product name, colors, assistant name) and the admin
+  `GET`/`PUT /api/settings` (partial update; 400 `invalid` with `fieldErrors`). With
+  `settings.locked: true` the settings are read-only (409 `locked`). The settings routes refuse a
+  foreign `Host` or `Origin` (403 `untrusted_request`).
+- Single-user admin, for a single-user machine: with sign-in off, the gateway creates a
+  per-installation admin token (`data/admin-token`, mode 0600 or an owner-only ACL on Windows, or
+  `POLDER_DATA_DIR`, or `POLDER_ADMIN_TOKEN`) and logs where it lives, never the token.
+  `python3 tools/admin-url.py` (standard library only) prints a sign-in link
+  `http(s)://127.0.0.1:<api.port>/admin/claim?code=…` whose claim code is derived from the token,
+  works once and expires after five minutes. Opening it sets the `polder_admin` cookie (12 hours)
+  that makes this browser the admin of the settings and of roles and permissions (403
+  `admin_required` without it) and returns to the web app, on the gateway's own origin when it
+  serves the app. "Sign out of administration" on the Settings page (`POST /admin/logout`) ends
+  every admin session. `GET /api/config/capabilities` reports the admin as `admin`; the audit
+  records `local-admin`. Delete the file and restart to rotate the token. See
+  [Settings and the admin token](docs/operations/settings.md).
+- The admin routes (settings, roles and permissions, sign-in, sign-out) refuse a foreign `Host` or
+  `Origin` (403 `untrusted_request`) and a write whose body is not JSON (415). `api.corsOrigins`
+  is empty by default and counts only while the gateway does not serve the web app; `run-all
+  --dev` sets it for the `ng serve` dev server.
+- The default product name is now "Polder AI". The web app takes the product name and colors from
+  `GET /api/branding` at startup and keeps `branding.json` (now with an optional
+  `secondaryColor`) as the fallback while the gateway is unreachable.
 
 ## [0.1.0-alpha.3] - 2026-11-13
 

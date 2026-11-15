@@ -138,7 +138,8 @@ describe('validate()', () => {
         host: '127.0.0.1',
         port: 3000,
         logLevel: 'info',
-        corsOrigins: ['http://127.0.0.1:4200'],
+        // No cross-origin caller by default: dev mode sets POLDER_API_CORS_ORIGINS.
+        corsOrigins: [],
         webRoot: resolve(ROOT, 'apps/web/dist/web/browser'),
       });
       expect(cfg.web).toEqual({ host: '127.0.0.1', port: 4200 });
@@ -271,6 +272,59 @@ describe('validate()', () => {
       ).toThrow('assistant.pronoun is not a known key (allowed: name, gender)');
       expect(() => validate({ ...MINIMAL, assistant: 'Berta' }, 'dev', ROOT)).toThrow(
         'assistant must be a mapping',
+      );
+    });
+  });
+
+  describe('branding and settings (runtime-settings defaults)', () => {
+    it('defaults to "Polder AI", the built-in palette, unlocked, a 12-hour admin cookie', () => {
+      const cfg = validate(MINIMAL, 'dev', ROOT);
+      expect(cfg.branding).toEqual({
+        productName: 'Polder AI',
+        colors: {
+          light: { accent: '#2a7354', secondary: '#a87a12' },
+          dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+        },
+      });
+      expect(cfg.settings).toEqual({ locked: false, adminSessionMaxAgeMs: 43_200_000 });
+    });
+
+    it('reads a product name, colors (lower-cased) and the lock', () => {
+      const cfg = validate(
+        {
+          ...MINIMAL,
+          branding: { productName: '  Acme Docs ', colors: { dark: { accent: '#ABCDEF' } } },
+          settings: { locked: true },
+        },
+        'dev',
+        ROOT,
+      );
+      expect(cfg.branding.productName).toBe('Acme Docs');
+      expect(cfg.branding.colors.dark).toEqual({ accent: '#abcdef', secondary: '#e3c26b' });
+      expect(cfg.branding.colors.light.accent).toBe('#2a7354');
+      expect(cfg.settings.locked).toBe(true);
+    });
+
+    it.each([
+      [{ productName: '' }, 'branding.productName must be 1 to 60 characters'],
+      [{ productName: 'a\nb' }, 'branding.productName must not contain control'],
+      [{ productName: '<b>x</b>' }, 'branding.productName must not contain'],
+      [{ colors: { light: { accent: 'green' } } }, 'branding.colors.light.accent must be a color'],
+      [
+        { colors: { dark: { secondary: '#abc' } } },
+        'branding.colors.dark.secondary must be a color',
+      ],
+      [{ logo: 'x.svg' }, 'branding.logo is not a known key'],
+    ])('rejects branding %j', (branding, why) => {
+      expect(() => validate({ ...MINIMAL, branding }, 'dev', ROOT)).toThrow(why);
+    });
+
+    it('rejects a quoted lock and an unknown settings key', () => {
+      expect(() => validate({ ...MINIMAL, settings: { locked: 'yes' } }, 'dev', ROOT)).toThrow(
+        'settings.locked must be true or false',
+      );
+      expect(() => validate({ ...MINIMAL, settings: { lock: true } }, 'dev', ROOT)).toThrow(
+        'settings.lock is not a known key',
       );
     });
   });
@@ -902,10 +956,14 @@ describe('environment overrides (POLDER_<SECTION>_<KEY>)', () => {
         'POLDER_LANGUAGE',
         'POLDER_ASSISTANT_NAME',
         'POLDER_ASSISTANT_GENDER',
+        'POLDER_BRANDING_PRODUCT_NAME',
+        'POLDER_BRANDING_COLORS_LIGHT_ACCENT',
+        'POLDER_SETTINGS_LOCKED',
+        'POLDER_SETTINGS_ADMIN_SESSION_MAX_AGE_MS',
       ]),
     );
     expect(names.every((n) => /^POLDER_[A-Z0-9_]+$/.test(n))).toBe(true);
-    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(14);
+    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(16);
   });
 
   it('parses values by the type of the key and creates missing mappings', () => {

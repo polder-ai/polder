@@ -428,3 +428,91 @@ def test_the_cp_hint_quotes_a_data_dir_path_for_the_shell(tmp_path, monkeypatch)
     monkeypatch.setattr(setup.os, "name", "posix")
     path = tmp_path / "Zoë Müller" / "it's here" / "config.yaml"
     assert setup._shown(path, tmp_path / "repo") == setup.shlex.quote(str(path))
+
+
+# ---------------------------------------------------------------------------
+# The platform configuration in the data directory (<data>/config/polder.yaml)
+# ---------------------------------------------------------------------------
+
+
+def _checkout_with_platform_example(tmp_path: Path) -> Path:
+    root = _checkout_with_example(tmp_path)
+    (root / setup.PLATFORM_CONFIG_EXAMPLE).write_text(
+        "identity:\n  allowAnonymousIdentity: true\n", encoding="utf-8"
+    )
+    return root
+
+
+def test_with_a_data_dir_setup_copies_the_whole_platform_example(tmp_path, capsys):
+    """A copy, not a stub: a polder.yaml with one key leaves the gateway fail-closed."""
+    root = _checkout_with_platform_example(tmp_path / "repo")
+    data, env = _data_env(tmp_path)
+
+    assert setup.ensure_platform_config(root=root, env=env) is True
+
+    target = data / "config" / "polder.yaml"
+    assert target.read_bytes() == (root / setup.PLATFORM_CONFIG_EXAMPLE).read_bytes()
+    assert not (root / setup.PLATFORM_CONFIG).exists()
+    out = capsys.readouterr().out
+    assert str(target) in out
+    assert "polder.example.yaml" in out
+    # A second run leaves an edited file alone.
+    target.write_text("paths:\n  modelsDir: /srv/models\n", encoding="utf-8")
+    assert setup.ensure_platform_config(root=root, env=env) is False
+    assert target.read_text(encoding="utf-8") == "paths:\n  modelsDir: /srv/models\n"
+    assert "left as it is" in capsys.readouterr().out
+
+
+def test_checkout_mode_creates_no_platform_config(tmp_path):
+    root = _checkout_with_platform_example(tmp_path)
+    assert setup.ensure_platform_config(root=root, env={}) is False
+    assert not (root / setup.PLATFORM_CONFIG).exists()
+
+
+@pytest.mark.parametrize("where", ["POLDER_CONFIG", "checkout"])
+def test_an_explicit_or_checkout_platform_config_is_not_hidden(tmp_path, where, capsys):
+    root = _checkout_with_platform_example(tmp_path / "repo")
+    data, env = _data_env(tmp_path)
+    if where == "checkout":
+        (root / setup.PLATFORM_CONFIG).write_text("language: nl\n", encoding="utf-8")
+    else:
+        env = {**env, "POLDER_CONFIG": str(tmp_path / "mine.yaml")}
+
+    assert setup.ensure_platform_config(root=root, env=env) is False
+
+    assert not (data / "config" / "polder.yaml").exists()
+    assert "not created" in capsys.readouterr().out
+
+
+def test_a_dry_run_creates_no_platform_config(tmp_path, capsys):
+    root = _checkout_with_platform_example(tmp_path / "repo")
+    data, env = _data_env(tmp_path)
+    assert setup.ensure_platform_config(dry_run=True, root=root, env=env) is False
+    assert not (data / "config").exists()
+    assert "would create" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_the_platform_config_folder_is_owner_only(tmp_path):
+    import stat
+
+    root = _checkout_with_platform_example(tmp_path / "repo")
+    data, env = _data_env(tmp_path)
+    assert setup.ensure_platform_config(root=root, env=env) is True
+    for folder in (data, data / "config"):
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700, folder
+
+
+def test_main_in_data_dir_mode_creates_both_configs(tmp_path, monkeypatch, capsys):
+    root = _checkout_with_platform_example(tmp_path / "repo")
+    data, env = _data_env(tmp_path)
+    monkeypatch.setenv("POLDER_DATA_DIR", env["POLDER_DATA_DIR"])
+    monkeypatch.delenv("POLDER_CONFIG", raising=False)
+    monkeypatch.setattr(setup, "REPO_ROOT", root)
+    monkeypatch.setattr(setup, "find_uv", lambda: None)
+
+    assert setup.main(["--only", "profile"]) == 0
+
+    assert (data / "config" / "polder.yaml").is_file()
+    assert (data / "config" / "agents" / "filesystem" / "config.yaml").is_file()
+    assert "created" in capsys.readouterr().out

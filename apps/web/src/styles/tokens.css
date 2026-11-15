@@ -18,10 +18,13 @@
  *     --pl-accent-special-on) clears 4.5:1 on that fill;
  *   - graphic tokens (--pl-focus-ring, --pl-accent-special) clear 3:1.
  *
- * Operators can override the primary colour at runtime (public/branding.json,
+ * Operators can override the primary colour at runtime (Administration →
+ * Settings or polder.yaml `branding`, with public/branding.json as fallback;
  * see BrandingService): it sets --pl-brand-accent-light/-dark and the
  * matching --pl-brand-on-accent-light/-dark on <html>, which the accent
- * tokens below prefer over their defaults.
+ * tokens below prefer over their defaults. The secondary colour sets
+ * --pl-brand-secondary-light/-dark, which --pl-accent-special prefers; its
+ * contrast is not checked yet.
  */
 
 :root {
@@ -81,7 +84,7 @@
    *     amber text 5.9:1);
    *   --pl-accent-special-border: a decorative hairline, never the only cue.
    */
-  --pl-accent-special: #a87a12;
+  --pl-accent-special: var(--pl-brand-secondary-light, #a87a12);
   --pl-accent-special-text: #7a5810;
   --pl-accent-special-on: #1a1307;
   --pl-accent-special-bg: #fbf3dc;
@@ -125,7 +128,7 @@
   --pl-info-bg: #1b2e33;
 
   /* Light sand-amber on dark (8.5-10.3:1); fills carry dark text (10.3:1). */
-  --pl-accent-special: #e3c26b;
+  --pl-accent-special: var(--pl-brand-secondary-dark, #e3c26b);
   --pl-accent-special-text: #e3c26b;
   --pl-accent-special-on: #111a16;
   --pl-accent-special-bg: #29261a;

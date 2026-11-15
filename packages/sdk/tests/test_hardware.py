@@ -217,6 +217,7 @@ def test_system_profiler_apple_silicon_shares_unified_memory(chip, cores, memory
     assert gpu.name == chip
     assert gpu.vendor == "apple"
     assert gpu.unified_memory is True
+    assert gpu.unified_memory_source == "reported"
     assert gpu.shared_memory_bytes == memory_gb * GIB
     assert gpu.dedicated_memory_bytes is None
     assert gpu.cores == cores
@@ -620,6 +621,7 @@ def test_llama_devices_vulkan_with_uma():
     assert device.total_bytes == 111227 * MIB
     assert device.free_bytes == 105666 * MIB
     assert device.unified_memory is True
+    assert device.unified_memory_source == "reported"
 
 
 @pytest.mark.parametrize(
@@ -634,6 +636,7 @@ def test_llama_devices_metal(text, device_id, name, total_mib):
     assert (device.id, device.backend, device.name) == (device_id, "metal", name)
     assert device.total_bytes == total_mib * MIB
     assert device.unified_memory is None
+    assert device.unified_memory_source is None
 
 
 def test_llama_devices_cpu_only_is_empty():
@@ -709,6 +712,178 @@ def test_detect_with_llama_adds_stage_two(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Unified memory on Windows (inferred where nothing reports it)
+# ---------------------------------------------------------------------------
+
+# From a beta report: AMD Ryzen AI Max (Radeon 8060S) on Windows. The pinned Vulkan build prints
+# its device list without any "uma" flag.
+STRIX_DXGI = DxgiAdapterDesc(
+    description="AMD Radeon(TM) 8060S Graphics",
+    vendor_id=0x1002,
+    device_id=0x1586,
+    dedicated_video_memory=34172461056,
+    dedicated_system_memory=0,
+    shared_system_memory=82270751948,
+)
+STRIX_LLAMA_WINDOWS = """\
+load_backend: loaded Vulkan backend from .\\ggml-vulkan.dll
+Available devices:
+  Vulkan0: AMD Radeon(TM) 8060S Graphics (111227 MiB, 105665 MiB free)
+"""
+RTX_4090_DXGI = DxgiAdapterDesc(
+    description="NVIDIA GeForce RTX 4090",
+    vendor_id=0x10DE,
+    device_id=0x2684,
+    dedicated_video_memory=25393692672,
+    dedicated_system_memory=0,
+    shared_system_memory=34282305536,
+)
+RX_7900_DXGI = DxgiAdapterDesc(
+    description="AMD Radeon RX 7900 XTX",
+    vendor_id=0x1002,
+    device_id=0x744C,
+    dedicated_video_memory=25753026560,
+    dedicated_system_memory=0,
+    # More than its VRAM: Windows grants every adapter half of a large RAM.
+    shared_system_memory=68564779008,
+)
+DESKTOP_IGPU_DXGI = DxgiAdapterDesc(
+    description="AMD Radeon(TM) Graphics",
+    vendor_id=0x1002,
+    device_id=0x164E,
+    dedicated_video_memory=512 * MIB,
+    dedicated_system_memory=0,
+    shared_system_memory=63 * GIB,
+)
+DISCRETE_LLAMA = """\
+Available devices:
+  CUDA0: NVIDIA GeForce RTX 4090 (24076 MiB, 22528 MiB free)
+  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 24000 MiB free)
+"""
+
+
+def _windows_report(adapters, *, visible, installed, llama=None):
+    runner = FakeRunner({"llama-server": ok(llama)} if llama is not None else {})
+    return hardware.detect_hardware(
+        platform="win32",
+        machine="win-amd64",
+        environ={"PROCESSOR_ARCHITECTURE": "AMD64"},
+        windows=fake_windows(
+            dxgi_adapters=lambda: adapters,
+            visible_memory=lambda: visible,
+            installed_memory=lambda: installed,
+        ),
+        runner=runner,
+        which=lambda _: None,
+        llama_server=None if llama is None else "llama-server",
+    )
+
+
+def test_the_windows_vulkan_list_has_no_uma_flag():
+    (device,) = hardware.parse_llama_devices(STRIX_LLAMA_WINDOWS)
+    assert device.total_bytes == 116629962752
+    assert (device.unified_memory, device.unified_memory_source) == (None, None)
+
+
+def test_an_8060s_without_a_uma_flag_is_inferred_unified_through_llama():
+    # Visible RAM leaves the carve-out rule out of it: only llama.cpp's total can tell.
+    report = _windows_report(
+        [STRIX_DXGI, BASIC_RENDER],
+        visible=128 * GIB,
+        installed=128 * GIB,
+        llama=STRIX_LLAMA_WINDOWS,
+    )
+    assert report.llama is not None
+    (device,) = report.llama.devices
+    (gpu,) = report.gpus
+    assert device.total_bytes == 116629962752
+    assert device.free_bytes == 105665 * MIB
+    assert (device.unified_memory, device.unified_memory_source) == (True, "inferred")
+    assert (gpu.unified_memory, gpu.unified_memory_source) == (True, "inferred")
+
+
+def test_an_8060s_is_inferred_unified_from_the_carve_out_alone():
+    """Installed minus visible RAM is the adapter's dedicated memory: a firmware carve-out."""
+    visible = 128 * GIB - 34172461056 - 300 * MIB
+    report = _windows_report([STRIX_DXGI], visible=visible, installed=128 * GIB)
+    (gpu,) = report.gpus
+    assert (gpu.unified_memory, gpu.unified_memory_source) == (True, "inferred")
+
+
+def test_a_large_carve_out_with_little_shared_memory_is_still_unified():
+    """A 96 GB carve-out leaves less shared than dedicated memory; it is unified all the same."""
+    report = _windows_report([AMD_APU], visible=31 * GIB, installed=128 * GIB)
+    assert report.gpus[0].unified_memory is True
+
+
+@pytest.mark.parametrize("llama", [None, DISCRETE_LLAMA])
+def test_discrete_cards_are_never_inferred_unified(llama):
+    # 128 GiB, nothing carved out: shared exceeds dedicated for both cards.
+    report = _windows_report(
+        [RTX_4090_DXGI, RX_7900_DXGI], visible=127 * GIB, installed=128 * GIB, llama=llama
+    )
+    assert [(g.vendor, g.unified_memory, g.unified_memory_source) for g in report.gpus] == [
+        ("nvidia", None, None),
+        ("amd", None, None),
+    ]
+    for device in report.llama.devices if report.llama else []:
+        assert (device.unified_memory, device.unified_memory_source) == (None, None)
+
+
+def test_an_igpu_next_to_a_discrete_card_is_told_apart():
+    report = _windows_report(
+        [DESKTOP_IGPU_DXGI, RX_7900_DXGI], visible=127 * GIB + 200 * MIB, installed=128 * GIB
+    )
+    assert [(g.name, g.unified_memory) for g in report.gpus] == [
+        ("AMD Radeon(TM) Graphics", True),
+        ("AMD Radeon RX 7900 XTX", None),
+    ]
+
+
+def test_a_carve_out_of_another_adapter_does_not_count():
+    """An external 8 GB card next to a 32 GB carve-out: the carve-out is not its memory."""
+    egpu = DxgiAdapterDesc("AMD Radeon RX 7600", 0x1002, 0x7480, 8 * GIB, 0, 48 * GIB)
+    report = _windows_report(
+        [STRIX_DXGI, egpu], visible=128 * GIB - 34172461056, installed=128 * GIB
+    )
+    assert [g.unified_memory for g in report.gpus] == [True, None]
+
+
+def test_a_reported_uma_flag_wins_and_names_the_adapter():
+    reported_on = LLAMA_VULKAN
+    report = _windows_report(
+        [STRIX_DXGI], visible=128 * GIB, installed=128 * GIB, llama=reported_on
+    )
+    assert report.llama is not None
+    assert report.llama.devices[0].unified_memory_source == "reported"
+    assert (report.gpus[0].unified_memory, report.gpus[0].unified_memory_source) == (
+        True,
+        "inferred",
+    )
+
+    reported_off = LLAMA_VULKAN.replace("uma: 1", "uma: 0")
+    visible = 128 * GIB - 34172461056
+    report = _windows_report([STRIX_DXGI], visible=visible, installed=128 * GIB, llama=reported_off)
+    assert report.llama is not None
+    assert (report.llama.devices[0].unified_memory, report.gpus[0].unified_memory) == (False, None)
+
+
+def test_without_memory_figures_nothing_is_inferred():
+    report = _windows_report([STRIX_DXGI], visible=None, installed=None)
+    assert report.gpus[0].unified_memory is None
+
+
+def test_only_windows_adapters_are_inferred():
+    report = HardwareReport(os="linux", platform="Linux")
+    report.memory = hardware.MemoryInfo(visible_bytes=96 * GIB, installed_bytes=128 * GIB)
+    report.gpus.append(
+        GpuInfo(source="drm", vendor="amd", dedicated_memory_bytes=32 * GIB, shared_memory_bytes=1)
+    )
+    hardware.infer_unified_memory(report)
+    assert report.gpus[0].unified_memory is None
+
+
+# ---------------------------------------------------------------------------
 # Subprocess timeouts (real processes, any OS)
 # ---------------------------------------------------------------------------
 
@@ -781,6 +956,7 @@ def test_report_json_shape():
         "dedicated_memory_bytes",
         "shared_memory_bytes",
         "unified_memory",
+        "unified_memory_source",
         "driver",
         "pci_slot",
         "cores",

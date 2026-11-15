@@ -22,7 +22,10 @@ export const LANGUAGES = ['en', 'nl'] as const;
 export type Language = (typeof LANGUAGES)[number];
 export const DEFAULT_LANGUAGE: Language = 'en';
 
-/** DI token holding the configured `Language` (the top-level `language` key). */
+/**
+ * DI token holding a reader (SettingSource) of the effective `Language`: the runtime setting,
+ * else the top-level `language` key.
+ */
 export const GATEWAY_LANGUAGE = Symbol('GATEWAY_LANGUAGE');
 
 const ANSWER_TEXTS: Readonly<Record<Language, Readonly<Record<AnswerCode, string>>>> = {

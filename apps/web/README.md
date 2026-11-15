@@ -90,22 +90,34 @@ components only use the semantic tokens (`--pl-bg`, `--pl-fg`, `--pl-accent`, `-
 tokens 3:1; the comments in `tokens.css` list the ratios. Links are underlined, and every control
 shares one focus ring (`global.css`).
 
-Operators rebrand a deployment without rebuilding by replacing `branding.json` next to
-`index.html` (`public/branding.json` in the source tree) and the images it points to:
+The product name and the brand colors come from the gateway: `GET /api/branding` answers what an
+admin saved under Administration > Settings, else the `branding` section of `polder.yaml` (see
+the API README). Operators rebrand the logos without rebuilding by replacing `branding.json` next
+to `index.html` (`public/branding.json` in the source tree) and the images it points to; its
+name and colors are the fallback while the gateway is unreachable:
 
 ```json
 {
-  "name": "Polder",
+  "name": "Polder AI",
   "logo": { "light": "images/polder-logo.svg", "dark": "images/polder-logo-dark.svg" },
   "mark": "images/polder-mark.svg",
-  "primaryColor": { "light": "#2A7354", "dark": "#9AD3A9" }
+  "primaryColor": { "light": "#2A7354", "dark": "#9AD3A9" },
+  "secondaryColor": { "light": "#A87A12", "dark": "#E3C26B" }
 }
 ```
 
-`BrandingService` loads it before the first screen renders. Every field is optional; an invalid
-one keeps the default. Logo paths must be on the web app's own origin. The primary color sets
-`--pl-accent` per theme, with white or ink text on it, whichever contrasts more; a color below
-4.5:1 is applied with a console warning. The start-up splash in `src/index.html` shows
+`BrandingService` loads both before the first screen renders (the gateway gets three seconds).
+Every field is optional; an invalid one keeps the next source's value, down to the default. Logo
+paths must be on the web app's own origin. The primary color sets `--pl-accent` per theme, with
+white or ink text on it, whichever contrasts more; a color below 4.5:1 is applied with a console
+warning. The secondary color sets the amber accent fills (`--pl-accent-special`); its contrast is
+not checked yet. After a save on the settings page the new branding applies at once.
+
+The administration (`/admin`) opens for members of the admin group with sign-in on, and in
+single-user mode for the browser that opened the gateway's admin claim URL
+(`GET /api/config/capabilities` then says `admin: true`). There the Settings page edits the
+runtime settings (`GET`/`PUT /api/settings`), read-only when `settings.locked` is set. The
+gateway decides; the route guard only spares others the download. The start-up splash in `src/index.html` shows
 `images/polder-mark.svg` before any script runs.
 
 Inter and JetBrains Mono are self-hosted (`src/styles/fonts/`, SIL Open Font License; the build

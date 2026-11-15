@@ -48,13 +48,14 @@ write to it.
 | The llama.cpp build for your OS, and `active.json`, which records the active install | `tools/setup.py` (`tools/setup-llama.py`) | `runtime/llama.cpp/` | `runtime/llama.cpp/` in the installation | llama.cpp |
 | `bge-m3-f16.gguf` and `Qwen3.5-4B-Q4_K_M.gguf` | `tools/setup.py` (`tools/download-models.py`), or `tools/model-pack.py import` | `models/` | `<data>/models/` | GGUF models |
 | `models--BAAI--bge-m3` (tokenizer files only) and `models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1` (the reranker) | `tools/setup.py` (`tools/download-models.py`), or `tools/model-pack.py import` | the Hugging Face cache (see [outside the repository](#outside-the-repository)) | `<data>/models/huggingface/hub/` | Hugging Face snapshots |
-| The platform configuration, `polder.yaml` | you, optionally | `polder.yaml` | `<data>/config/polder.yaml` | none |
+| The platform configuration, `polder.yaml`, a copy of `polder.example.yaml`; edit it to change the platform settings | you, optionally, in checkout mode; `tools/setup.py` in data-directory mode, unless `POLDER_CONFIG` is set or the checkout has a `polder.yaml` | `polder.yaml` | `<data>/config/polder.yaml` | none |
 | The filesystem agent's configuration, a copy of `config.example.yaml`; edit it to change what the agent indexes | `tools/setup.py` | `agents/filesystem/config.yaml` | `<data>/config/agents/filesystem/config.yaml` | none (a few kilobytes) |
 | `filesystem.db` (extracted text), one `fsdocs_<DOMAIN>.faiss` index file per topic with a metadata file beside it, and `media/` for images | `uv run polder-filesystem-pipeline` | `agents/filesystem/data/` | `<data>/index/filesystem/` | grows with your corpus |
 | `filesystem.log` and the `potential-domains` files | the filesystem agent | `agents/filesystem/logs/` | `<data>/logs/filesystem/` | grows with use |
 | The Confluence and Jira agents' database, index files, media, and exports, once you configure them | their pipelines | `agents/<id>/data/` and `agents/<id>/exports/` | `<data>/index/<id>/` | grows with your corpus |
 | Their log files | the agents | `agents/<id>/logs/` | `<data>/logs/<id>/` | grows with use |
-| `threads.db` (chat threads, roles, audit log) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
+| `threads.db` (chat threads, roles, saved settings, audit log) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
+| `admin-token` (single-user mode only; see [Settings and the admin token](operations/settings.md)) | the API gateway, on first start | `data/` | `<data>/admin-token` | none (a few bytes) |
 | `api.log`, only after you set `observability.logRotation.enabled` to `true` | the API gateway | `data/` | `<data>/logs/api/` | grows with use |
 | run-all's daily log | `tools/run-all.py` | none, unless you pass `--log-dir <dir>` (see [Running the platform](operations/run-all.md#logs)) | `<data>/logs/run-all/`, unless you pass `--log-dir` or set `logging.dir` | grows with use |
 
@@ -113,10 +114,19 @@ offline model pack in the same places as a download. See
 
 ## Moving the models to another disk
 
-The models take most of the space. To keep them elsewhere, in either mode, set an absolute path in
-your `polder.yaml`:
+The models take most of the space. To keep them elsewhere, in either mode, set an absolute path
+as `paths.modelsDir` in your `polder.yaml`.
+
+Start from a copy of `polder.example.yaml`, never from an empty file. Once a `polder.yaml`
+exists, the services read it instead of the example, without merging the two, and every setting
+it leaves out falls back to the default in the code. Some of those defaults are closed: without
+`identity.allowAnonymousIdentity: true` the gateway refuses to start until you configure sign-in.
+In data-directory mode `tools/setup.py` creates the copy for you as
+`<data>/config/polder.yaml`; in checkout mode copy `polder.example.yaml` to `polder.yaml`
+yourself. Then change the one key in that copy, and leave the rest as it is:
 
 ```yaml
+# In your copy of polder.example.yaml: only this value changes (it was "").
 paths:
   modelsDir: /Volumes/Models/polder
 ```

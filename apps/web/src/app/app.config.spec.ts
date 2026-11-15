@@ -9,7 +9,8 @@
  * HttpTestingController. With a bare `provideHttpClient()` in
  * `app.config.ts` it fails. It also checks the start-up loads: the
  * translations of the start language (one file per area, without gateway
- * headers) and the runtime branding.
+ * headers) and the runtime branding (the file without gateway headers, the
+ * gateway's public branding with them).
  *
  * Portable on purpose: plain describe/it/expect, no runner-specific spies.
  */
@@ -25,7 +26,7 @@ import { TestBed } from '@angular/core/testing';
 import { environment } from '../environments/environment';
 import { appConfig } from './app.config';
 import { I18N_AREAS } from './i18n/i18n.config';
-import { BRANDING_URL } from './services/branding.service';
+import { BRANDING_API_URL, BRANDING_URL } from './services/branding.service';
 
 const API = environment.apiBaseUrl;
 const STORAGE_KEY = 'polder.uid';
@@ -40,6 +41,7 @@ describe('appConfig', () => {
   /** The translation files of the start language, one per area. */
   let translationLoads: TestRequest[];
   let brandingLoad: TestRequest;
+  let gatewayBrandingLoad: TestRequest;
 
   beforeEach(() => {
     localStorage.setItem(STORAGE_KEY, 'uid-config');
@@ -54,7 +56,9 @@ describe('appConfig', () => {
       req.flush({});
     }
     brandingLoad = backend.expectOne(BRANDING_URL);
-    brandingLoad.flush({ name: 'Polder' });
+    brandingLoad.flush({ name: 'Polder AI' });
+    gatewayBrandingLoad = backend.expectOne(BRANDING_API_URL);
+    gatewayBrandingLoad.flush({ productName: 'Polder AI' });
     sessionProbe = backend.expectOne(`${API}/api/auth/me`);
     // Sign-in off: no retries, nothing else in flight.
     sessionProbe.flush(null, { status: 404, statusText: 'Not Found' });
@@ -82,6 +86,10 @@ describe('appConfig', () => {
 
   it('does the same for the session probe at start-up', () => {
     expectGatewayHeaders(sessionProbe);
+  });
+
+  it('does the same for the gateway branding at start-up', () => {
+    expectGatewayHeaders(gatewayBrandingLoad);
   });
 
   it('loads the translations and the branding from the web app itself, without gateway headers', () => {
