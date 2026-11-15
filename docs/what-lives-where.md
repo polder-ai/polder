@@ -46,8 +46,8 @@ write to it.
 | The Node.js packages | `tools/setup.py` (`pnpm install`) | `node_modules/` | `node_modules/` in the installation | Python and Node packages |
 | The built web app, which the API gateway serves on <http://127.0.0.1:3000> | `tools/run-all.py`, on the first start and after the web app's sources change | `apps/web/dist/` | `apps/web/dist/` in the installation | none (about 1 MB) |
 | The llama.cpp build for your OS, and `active.json`, which records the active install | `tools/setup.py` (`tools/setup-llama.py`) | `runtime/llama.cpp/` | `runtime/llama.cpp/` in the installation | llama.cpp |
-| `bge-m3-f16.gguf` and `Qwen3.5-4B-Q4_K_M.gguf` | `tools/setup.py` (`tools/download-models.py`) | `models/` | `<data>/models/` | GGUF models |
-| `models--BAAI--bge-m3` (tokenizer files only) and `models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1` (the reranker) | `tools/setup.py` (`tools/download-models.py`) | the Hugging Face cache (see [outside the repository](#outside-the-repository)) | `<data>/models/huggingface/hub/` | Hugging Face snapshots |
+| `bge-m3-f16.gguf` and `Qwen3.5-4B-Q4_K_M.gguf` | `tools/setup.py` (`tools/download-models.py`), or `tools/model-pack.py import` | `models/` | `<data>/models/` | GGUF models |
+| `models--BAAI--bge-m3` (tokenizer files only) and `models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1` (the reranker) | `tools/setup.py` (`tools/download-models.py`), or `tools/model-pack.py import` | the Hugging Face cache (see [outside the repository](#outside-the-repository)) | `<data>/models/huggingface/hub/` | Hugging Face snapshots |
 | The platform configuration, `polder.yaml`, a copy of `polder.example.yaml`; edit it to change the platform settings | you, optionally, in checkout mode; `tools/setup.py` in data-directory mode, unless `POLDER_CONFIG` is set or the checkout has a `polder.yaml` | `polder.yaml` | `<data>/config/polder.yaml` | none |
 | The filesystem agent's configuration, a copy of `config.example.yaml`; edit it to change what the agent indexes | `tools/setup.py` | `agents/filesystem/config.yaml` | `<data>/config/agents/filesystem/config.yaml` | none (a few kilobytes) |
 | `filesystem.db` (extracted text), one `fsdocs_<DOMAIN>.faiss` index file per topic with a metadata file beside it, and `media/` for images | `uv run polder-filesystem-pipeline` | `agents/filesystem/data/` | `<data>/index/filesystem/` | grows with your corpus |
@@ -108,6 +108,12 @@ own.
 `<data>/models/huggingface`, so the reranker and the tokenizer load from the data directory. An
 `HF_HOME` that is already set in your environment wins, and `HF_HUB_CACHE` overrides both, as
 Hugging Face documents.
+
+**Unfinished downloads and model packs.** An interrupted download leaves `<file>.part` and a small
+`<file>.part.json` record next to the GGUF file, or in the `blobs/` folder of the Hugging Face
+cache; the next download continues from there. `tools/model-pack.py import` puts the files of an
+offline model pack in the same places as a download. See
+[Model downloads and packs](operations/model-downloads.md).
 
 ## Moving the models to another disk
 

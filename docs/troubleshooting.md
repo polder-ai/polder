@@ -9,7 +9,9 @@ On Windows, use `py -3` in place of `python3` for setup and the other tools, but
 with `uv run python tools/run-all.py`: on Windows run-all does not switch to the project's own
 Python by itself.
 
-For the steps these messages come from, see the [first-answer tutorial](first-answer.md).
+For the steps these messages come from, see the [first-answer tutorial](first-answer.md). If your
+message is not here, [report the problem](operations/reporting-a-problem.md) with a diagnostics
+report: `uv run python tools/diagnostics.py`.
 
 ## Setup
 
@@ -67,12 +69,12 @@ If Corepack is present, `corepack enable` is the other fix.
 
 ### `huggingface_hub` cache-system uses symlinks by default (Windows)
 
-On Windows with Developer Mode off, the Hugging Face library prints this warning while setup
-downloads the reranker and tokenizer files. It is harmless. The library copies the files instead of
-linking them, which costs some extra disk space in the Hugging Face cache. To hide the warning, set
-`HF_HUB_DISABLE_SYMLINKS_WARNING` to `1` in the terminal you run setup from (PowerShell:
-`$env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"`). Turning on Developer Mode in Windows settings
-lets the library link the files and avoids the copies.
+Setup up to 0.1.0-alpha.3 printed this warning on Windows with Developer Mode off, while it
+downloaded the reranker and tokenizer files through the Hugging Face library. It is harmless: the
+library copies the files into the snapshot folder instead of linking them. Setup now downloads
+these files itself; where it cannot create links, it moves each file into the snapshot folder,
+without a warning and without a second copy. On an older release, set `HF_HUB_DISABLE_SYMLINKS_WARNING` to `1` in the terminal you run setup from
+(PowerShell: `$env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"`) to hide it.
 
 ## Starting Polder
 

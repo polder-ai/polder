@@ -1,0 +1,35 @@
+# Settings for tools/diagnostics.py (see docs/operations/reporting-a-problem.md).
+#
+# The report is printed on stdout or written with --out; nothing here sends it anywhere.
+
+# Version commands (uv, node, pnpm, llama-server) are killed after this many seconds.
+command_timeout_s: 10
+
+# Health checks of the services listed in tools/run-all.yaml. Every probe is one GET without a
+# request body to 127.0.0.1 (loopback, never another host); a redirect is reported, never
+# followed. `paths_by_service` wins over `paths_by_type`; a service with neither is listed but
+# not probed. Only the keys in `reported_keys` are copied from a JSON answer, and only when the
+# value is a short plain word or version number.
+health:
+  timeout_s: 2
+  paths_by_type:
+    uv: /healthz
+    llama-server: /health
+    ollama: /api/version
+    pnpm: /healthz
+  paths_by_service:
+    web: /
+  # Types whose services have no `port:` in run-all.yaml (Ollama listens on OLLAMA_HOST).
+  default_ports_by_type:
+    ollama: 11434
+  reported_keys: [status, version]
+
+# The last lines of the daily run-all log (tools/run-all.yaml `logging`, or --log-dir, or
+# <data>/logs/run-all). Lines are redacted first; a line that may carry a question, an answer, or
+# document text is replaced by a placeholder instead of being shown.
+logs:
+  tail_lines: 50
+  default_prefix: run-all
+  max_files: 3
+  read_kb: 512
+  max_line_chars: 300

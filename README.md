@@ -34,7 +34,7 @@ gap.
 | Principle | Today | Goal |
 |---|---|---|
 | **Local-first** | Inference, embeddings, and retrieval run on your machine. Agents and internal services refuse to bind anywhere but loopback. | Unchanged. |
-| **Offline-capable** | No telemetry. Services never download models at runtime. Setup downloads pinned, checksum-verified files once, so it needs a network. | Documented air-gapped deployments. |
+| **Offline-capable** | No telemetry. Services never download models at runtime. Setup downloads pinned, checksum-verified files once from an allow-list of Hugging Face hosts, or imports them from an [offline model pack](docs/operations/model-downloads.md). | Documented air-gapped deployments. |
 | **Pluggable** | Data sources are *agents* and hardware setups are *system profiles*. Three agents ship in the repository. Adding an agent means editing platform files as well ([CONTRIBUTING](CONTRIBUTING.md#adding-an-agent)). | Agents and profiles as plugins with a documented contract, added without touching the core. |
 | **Hardware-aware** | Three profiles: `cpu-16gb` (any x86-64 or ARM64 machine, no GPU needed), `apple-silicon-36gb`, and `strix-halo-128gb` (AMD, Vulkan). Only `cpu-16gb` has been verified end to end, on macOS and on Windows 11. | A profile for NVIDIA GPUs. |
 | **Vendor-neutral** | The inference and embedding clients speak the OpenAI-compatible API. Setup installs llama.cpp for that, and the file-share agent uses Ollama to classify documents. | More runtimes (vLLM, MLX, LM Studio) as plugins. They are not supported today. |
@@ -100,7 +100,8 @@ service's output in their terminal still run `python3 tools/run-all.py --profile
 `uv run python tools/run-all.py --profile auto`) and stop it with Ctrl+C. Platform settings live
 in [`polder.example.yaml`](polder.example.yaml); copy it to `polder.yaml` to change them. See
 [what lives where](docs/what-lives-where.md), [troubleshooting](docs/troubleshooting.md),
-[deployment](docs/deployment.md), and the [process supervisor](docs/operations/run-all.md).
+[deployment](docs/deployment.md), the [process supervisor](docs/operations/run-all.md), and
+[how to report a problem](docs/operations/reporting-a-problem.md).
 
 ## Development
 
