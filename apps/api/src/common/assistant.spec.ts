@@ -3,10 +3,13 @@
  * services/fusion/tests/test_persona.py), the gender check, and the DI provider.
  */
 
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 
+import { SettingsService } from '../settings/settings.service';
+import { settingsHarness, TEST_ACTOR } from '../settings/settings.test-utils';
+
 import {
+  type AssistantConfig,
   ASSISTANT_NAME_MAX_LENGTH,
   DEFAULT_ASSISTANT,
   GATEWAY_ASSISTANT,
@@ -14,6 +17,7 @@ import {
   normalizeAssistantName,
 } from './assistant';
 import { gatewayAssistantProvider } from './gateway-assistant.provider';
+import { readSetting, type SettingSource } from './setting-source';
 
 describe('normalizeAssistantName()', () => {
   it.each([
@@ -71,13 +75,20 @@ describe('isAssistantGender()', () => {
 });
 
 describe('gatewayAssistantProvider', () => {
-  it('provides the assistant section of the config', async () => {
-    const assistant = { name: 'Fien', gender: 'neutral' };
-    const moduleRef = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ ignoreEnvFile: true, load: [() => ({ assistant })] })],
-      providers: [gatewayAssistantProvider],
-    }).compile();
-    expect(moduleRef.get(GATEWAY_ASSISTANT)).toEqual(assistant);
+  it('reads the effective assistant per call: polder.yaml, then a runtime override', async () => {
+    const h = await settingsHarness({ assistant: { name: 'Fien', gender: 'neutral' } });
+    try {
+      const moduleRef = await Test.createTestingModule({
+        providers: [{ provide: SettingsService, useValue: h.service }, gatewayAssistantProvider],
+      }).compile();
+      const assistant = moduleRef.get<SettingSource<AssistantConfig>>(GATEWAY_ASSISTANT);
+      expect(readSetting(assistant)).toEqual({ name: 'Fien', gender: 'neutral' });
+
+      await h.service.update({ 'assistant.name': 'Bram', 'assistant.gender': 'male' }, TEST_ACTOR);
+      expect(readSetting(assistant)).toEqual({ name: 'Bram', gender: 'male' });
+    } finally {
+      await h.ds.destroy();
+    }
   });
 
   it('has Berta, female as the default', () => {

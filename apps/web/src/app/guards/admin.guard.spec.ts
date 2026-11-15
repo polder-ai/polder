@@ -1,6 +1,7 @@
 /**
- * Spec for `adminGuard`: only members of the admin group get into /admin; everybody
- * else is sent back to the chat.
+ * Spec for `adminGuard`: only members of the admin group get into /admin (with
+ * sign-in off: the single-user admin the capabilities name); everybody else
+ * is sent back to the chat.
  *
  * The router runs the guard on every /admin/* navigation, and the gateway
  * throttles /api/auth/me per user, so the guard reuses a session answer
@@ -19,8 +20,11 @@ import { Component, provideZonelessChangeDetection, signal } from '@angular/core
 import { TestBed } from '@angular/core/testing';
 import { Router, UrlTree, provideRouter, type Routes } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
+import type { CapabilitiesResponse } from '@polder-ai/shared-types';
+import { type Observable, of, throwError } from 'rxjs';
 
 import { environment } from '../../environments/environment';
+import { ApiService } from '../services/api.service';
 import { AuthService, type RefreshOptions, type SessionUser } from '../services/auth.service';
 import { ConnectivityService } from '../services/connectivity.service';
 import { ADMIN_GUARD_REUSE_MS, adminGuard } from './admin.guard';
@@ -39,14 +43,33 @@ describe('adminGuard', () => {
   let probes: number;
   let asked: RefreshOptions | undefined;
 
-  function setup(user: SessionUser | null): void {
+  let capabilityCalls: number;
+
+  /**
+   * `signIn`: what /me said (on, off = 404, or no usable answer); `caps`: what
+   * GET /api/config/capabilities answers in single-user mode.
+   */
+  function setup(
+    user: SessionUser | null,
+    signIn: 'on' | 'off' | 'unknown' = 'on',
+    caps: Observable<CapabilitiesResponse> = of({}),
+  ): void {
     probes = 0;
     asked = undefined;
-    const auth: Pick<AuthService, 'refresh'> = {
+    capabilityCalls = 0;
+    const auth: Pick<AuthService, 'refresh' | 'enabled' | 'reachable'> = {
       refresh: async (options?: RefreshOptions) => {
         probes++;
         asked = options;
         return user;
+      },
+      enabled: signal(signIn === 'on').asReadonly(),
+      reachable: signal(signIn !== 'unknown').asReadonly(),
+    };
+    const api: Pick<ApiService, 'getCapabilities'> = {
+      getCapabilities: () => {
+        capabilityCalls++;
+        return caps;
       },
     };
     TestBed.configureTestingModule({
@@ -54,6 +77,7 @@ describe('adminGuard', () => {
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: AuthService, useValue: auth },
+        { provide: ApiService, useValue: api },
       ],
     });
   }
@@ -81,6 +105,37 @@ describe('adminGuard', () => {
   it('sends a signed-out visitor back to the chat', async () => {
     setup(null);
     expect(redirect(await run())).toBe('/');
+  });
+
+  describe('single-user mode (sign-in off)', () => {
+    it('lets in the browser the capabilities call an admin', async () => {
+      setup(null, 'off', of({ admin: true }));
+      expect(await run()).toBe(true);
+      expect(capabilityCalls).toBe(1);
+    });
+
+    it('sends everybody else back to the chat', async () => {
+      setup(null, 'off', of({}));
+      expect(redirect(await run())).toBe('/');
+    });
+
+    it('sends the visitor to the chat when the capabilities fail', async () => {
+      setup(
+        null,
+        'off',
+        throwError(() => new Error('down')),
+      );
+      expect(redirect(await run())).toBe('/');
+    });
+
+    it('does not ask the capabilities without a usable /me answer, nor with sign-in on', async () => {
+      setup(null, 'unknown', of({ admin: true }));
+      expect(redirect(await run())).toBe('/');
+      TestBed.resetTestingModule();
+      setup({ ...ADMIN, admin: false }, 'on', of({ admin: true }));
+      expect(redirect(await run())).toBe('/');
+      expect(capabilityCalls).toBe(0);
+    });
   });
 
   it('asks for a session answer at most a minute old', async () => {

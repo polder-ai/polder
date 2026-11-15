@@ -322,6 +322,12 @@ class DomainClassifier:
         and an answer cached from one must not pass for the other. Ollama adds
         nothing, so the keys of existing Ollama installs stay valid.
 
+        For such a backend the model is the one the server reports serving
+        (``OpenAIBackend.model_name``), not ``classifier.model``: llama-server
+        ignores the name in the request, so only the served name changes when
+        someone starts it on another model, and that must re-classify. A backend
+        without the attribute (a test stub) falls back to ``classifier.model``.
+
         This does not change classification OUTPUT: the same question to the
         same model with the same decoder gives the same answer. It only changes
         when the LLM is asked again. The keyword pre-pass is unaffected.
@@ -329,9 +335,13 @@ class DomainClassifier:
         cfg = self.settings.classifier
         structured = "structured" if getattr(cfg, "structured_output", False) else "free"
         backend = getattr(cfg, "backend", "ollama")
-        engine = "" if backend == "ollama" else f"\nbackend={backend}"
+        if backend == "ollama":
+            model, engine = cfg.model, ""
+        else:
+            model = getattr(self.backend, "model_name", None) or cfg.model
+            engine = f"\nbackend={backend}"
         blob = (
-            f"{self._system_prompt}\n{user_message}\n{cfg.model}"
+            f"{self._system_prompt}\n{user_message}\n{model}"
             f"\nformat={structured}\nv{CLASSIFICATION_VERSION}{engine}"
         )
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()

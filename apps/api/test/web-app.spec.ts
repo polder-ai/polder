@@ -273,6 +273,9 @@ describe('path rules', () => {
     ['/healthzz', false],
     ['/', false],
     ['/admin/roles', false],
+    ['/admin/settings', false],
+    ['/admin/claim', true],
+    ['/admin/claims', false],
   ])('isGatewayPath(%p) is %p', (path, expected) => {
     expect(isGatewayPath(path)).toBe(expected);
   });

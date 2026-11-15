@@ -277,7 +277,7 @@ describe('AccessPreviewComponent', () => {
     };
     const h = await setup({ preset: { groups: ['team-none'] }, answer: async () => none });
     const admission = h.el.querySelector('[data-testid="preview-admission"]')!;
-    expect(text(admission)).toBe('No — this combination of groups gives no access to Polder.');
+    expect(text(admission)).toBe('No — this combination of groups gives no access to Polder AI.');
     expect(admission.classList.contains('bad')).toBe(true);
     expect(text(h.el.querySelector('[data-testid="preview-basis"]'))).toBe('None');
     expect(h.el.querySelector('[data-testid="preview-sources"]')).toBeNull();

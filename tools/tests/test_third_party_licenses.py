@@ -283,6 +283,36 @@ def test_generate_combines_lock_environment_and_node(tmp_path, monkeypatch):
     assert "### apps/web" in text
 
 
+def _which(found: dict[str, str]):
+    return lambda name: found.get(name)
+
+
+def test_pnpm_command_uses_the_path_which_found(tmp_path, monkeypatch):
+    """A Windows .cmd shim only starts by its full path; a bare ``pnpm`` is FileNotFoundError."""
+    shim = str(tmp_path / "pnpm.CMD")
+    monkeypatch.setattr(tpl.shutil, "which", _which({"pnpm": shim}))
+    assert tpl.pnpm_command() == [shim]
+
+    (tmp_path / "apps" / "web").mkdir(parents=True)
+    (tmp_path / "apps" / "web" / "package.json").write_text("{}", encoding="utf-8")
+    commands: list[list[str]] = []
+    monkeypatch.setattr(tpl, "_run", lambda command, _cwd: commands.append(command) or "{}")
+    assert tpl.node_licenses(tmp_path) == {"apps/web": []}
+    assert commands[0][0] == shim
+
+
+def test_pnpm_command_falls_back_to_the_corepack_path(tmp_path, monkeypatch):
+    shim = str(tmp_path / "corepack.CMD")
+    monkeypatch.setattr(tpl.shutil, "which", _which({"corepack": shim}))
+    assert tpl.pnpm_command() == [shim, "pnpm"]
+
+
+def test_pnpm_command_without_pnpm_or_corepack_exits(monkeypatch):
+    monkeypatch.setattr(tpl.shutil, "which", _which({}))
+    with pytest.raises(SystemExit, match="neither pnpm nor corepack"):
+        tpl.pnpm_command()
+
+
 def test_main_writes_and_check_detects_drift(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(tpl, "generate", lambda *_a, **_k: "# Third-party licenses\n")
     out = tmp_path / "out.md"

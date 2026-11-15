@@ -14,12 +14,20 @@ import { ThreadEntity } from './entities/thread.entity';
 import { MessageEntity } from './entities/message.entity';
 import { AccessRoleEntity } from './entities/access-role.entity';
 import { AccessAuditEntity } from './entities/access-audit.entity';
+import { AppSettingEntity } from './entities/app-setting.entity';
 
 export async function createInMemoryDataSource(): Promise<DataSource> {
   const ds = new DataSource({
     type: 'better-sqlite3',
     database: ':memory:',
-    entities: [UserEntity, ThreadEntity, MessageEntity, AccessRoleEntity, AccessAuditEntity],
+    entities: [
+      UserEntity,
+      ThreadEntity,
+      MessageEntity,
+      AccessRoleEntity,
+      AccessAuditEntity,
+      AppSettingEntity,
+    ],
     synchronize: true, // tests only — production uses migrations
     logging: false,
   });

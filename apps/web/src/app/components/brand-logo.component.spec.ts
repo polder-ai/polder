@@ -7,7 +7,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 
-import { BRANDING_URL, BrandingService } from '../services/branding.service';
+import { BRANDING_API_URL, BRANDING_URL, BrandingService } from '../services/branding.service';
 import { ThemeService } from '../services/theme.service';
 import { BrandLogoComponent, type BrandLogoVariant } from './brand-logo.component';
 
@@ -32,7 +32,7 @@ describe('BrandLogoComponent', () => {
     TestBed.inject(ThemeService).set('light');
     const img = render().el.querySelector('img');
     expect(img?.getAttribute('src')).toBe('images/polder-logo.svg');
-    expect(img?.getAttribute('alt')).toBe('Polder');
+    expect(img?.getAttribute('alt')).toBe('Polder AI');
   });
 
   it('switches to the dark logo with the theme', () => {
@@ -47,12 +47,13 @@ describe('BrandLogoComponent', () => {
   it('uses the files and name of the operator branding', async () => {
     TestBed.inject(ThemeService).set('light');
     const loading = TestBed.inject(BrandingService).load();
-    TestBed.inject(HttpTestingController)
-      .expectOne(BRANDING_URL)
-      .flush({
-        name: 'Example Works',
-        logo: { light: 'brand/logo.svg', dark: 'javascript:alert(1)' },
-      });
+    const http = TestBed.inject(HttpTestingController);
+    http.expectOne(BRANDING_URL).flush({
+      name: 'Example Works',
+      logo: { light: 'brand/logo.svg', dark: 'javascript:alert(1)' },
+    });
+    // The gateway is down: the file's name stays.
+    http.expectOne(BRANDING_API_URL).error(new ProgressEvent('error'));
     await loading;
     const img = render().el.querySelector('img');
     expect(img?.getAttribute('src')).toBe('brand/logo.svg');

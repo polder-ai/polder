@@ -31,6 +31,8 @@ import { tap } from 'rxjs/operators';
 
 import type { PolderConfig } from '../config/configuration';
 
+import { redactUrlSecrets } from './log-redact';
+
 export const SLOW_REQUEST_LOG_MESSAGE = 'slow request';
 
 interface ResLocalsWithLatencies {
@@ -70,7 +72,7 @@ export class SlowRequestInterceptor implements NestInterceptor {
         requestId: req.id,
         userId: req.userId,
         method: req.method,
-        url: req.originalUrl ?? req.url,
+        url: redactUrlSecrets(req.originalUrl ?? req.url),
         statusCode: res.statusCode,
         durationMs,
       };

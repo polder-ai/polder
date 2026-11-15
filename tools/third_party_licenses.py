@@ -444,12 +444,18 @@ def uv_export(root: Path, *flags: str) -> dict[str, str]:
 
 
 def pnpm_command() -> list[str]:
-    """``pnpm``, or ``corepack pnpm`` when only Corepack is on PATH."""
-    if shutil.which("pnpm"):
-        return ["pnpm"]
-    if shutil.which("corepack"):
-        return ["corepack", "pnpm"]
-    raise SystemExit("error: neither pnpm nor corepack found on PATH")
+    """``pnpm``, or ``corepack pnpm`` when only Corepack is on PATH, as the paths found.
+
+    The full path matters on Windows: there both are ``.cmd`` shims, which ``subprocess`` cannot
+    start by bare name (it does not apply PATHEXT), but can by the path ``shutil.which`` returns.
+    """
+    pnpm = shutil.which("pnpm")
+    if pnpm:
+        return [pnpm]
+    corepack = shutil.which("corepack")
+    if corepack:
+        return [corepack, "pnpm"]
+    raise SystemExit("error: neither pnpm nor corepack found on PATH; install one of them")
 
 
 def node_licenses(root: Path) -> dict[str, list[NodePackage]]:

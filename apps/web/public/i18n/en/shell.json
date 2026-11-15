@@ -2,7 +2,8 @@
   "titles": {
     "chat": "{{ product }}",
     "adminRoles": "Roles · Administration · {{ product }}",
-    "adminAudit": "Change log · Administration · {{ product }}"
+    "adminAudit": "Change log · Administration · {{ product }}",
+    "adminSettings": "Settings · Administration · {{ product }}"
   },
   "skipToConversation": "Skip to conversation",
   "header": {
@@ -39,7 +40,9 @@
     "nav": "Administration sections",
     "access": "Access",
     "roles": "Roles",
-    "audit": "Change log"
+    "audit": "Change log",
+    "platform": "Platform",
+    "settings": "Settings"
   },
   "access": {
     "summary": "Access via: {{ via }} · Sources: {{ sources }} · Documents: {{ documents }}",

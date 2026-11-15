@@ -80,6 +80,8 @@ describe('CORS preflight', () => {
     expect(res.headers['access-control-allow-origin']).toBe(ALLOWED_ORIGIN);
     expect(res.headers['access-control-allow-credentials']).toBe('true');
     expect(res.headers['access-control-allow-methods']).toContain('POST');
+    // The admin pages edit through PUT (settings, roles) from the web app's origin.
+    expect(res.headers['access-control-allow-methods']).toContain('PUT');
     expect(res.headers['access-control-allow-methods']).toContain('OPTIONS');
     const allowedHeaders = (res.headers['access-control-allow-headers'] || '').toLowerCase();
     expect(allowedHeaders).toContain('content-type');

@@ -39,6 +39,30 @@ assistant:
   # name rather than a pronoun, so every value reads right; kept for texts that need it later.
   gender: female
 
+# Product name and brand colors of the web app, read by the API gateway (POLDER_BRANDING_*). They
+# are the defaults of the runtime settings: an admin can change them, and the assistant and the
+# language above, in the web app under Administration > Settings, unless settings.locked is true.
+branding:
+  # Page titles, the logo's text alternative, and sign-in texts. 1 to 60 characters on one line.
+  productName: Polder AI
+  # Colors as #rrggbb, per theme: accent for buttons and links, secondary for highlights.
+  colors:
+    light:
+      accent: "#2a7354"
+      secondary: "#a87a12"
+    dark:
+      accent: "#9ad3a9"
+      secondary: "#e3c26b"
+
+# Runtime settings and the single-user admin, read by the API gateway (POLDER_SETTINGS_*).
+settings:
+  # true: the settings above can only be changed in this file; the web form is read-only.
+  locked: false
+  # How long the admin cookie of single-user mode stays valid, in milliseconds (12 hours).
+  # `python3 tools/admin-url.py` prints a one-time admin sign-in link; see
+  # docs/operations/settings.md.
+  adminSessionMaxAgeMs: 43200000
+
 # --- Fusion: grounded answers with validated citations ------------------------------------
 fusion:
   # Bind address. Loopback only (127.0.0.1, ::1, or localhost); anything else stops the service.
@@ -126,9 +150,11 @@ api:
   # Log level: trace, debug, info, warn, error, or fatal. POLDER_LOG_LEVEL wins.
   logLevel: info
   # Browser origins that may call the API with cookies: the web app on another origin, such as
-  # the `ng serve` dev server. The app the gateway serves itself (webRoot) needs no entry.
-  corsOrigins:
-    - http://127.0.0.1:4200
+  # the `ng serve` dev server. Not a default (empty): the app the gateway serves itself
+  # (webRoot) needs no entry, and `run-all --dev` sets POLDER_API_CORS_ORIGINS for the dev
+  # server. They count for the admin routes only while the gateway does not serve the app.
+  # corsOrigins:
+  #   - http://127.0.0.1:4200
   # The built web app the gateway serves on its own origin (http://127.0.0.1:3000/); relative
   # paths start at the project root. Without an index.html there it serves the API only.
   webRoot: apps/web/dist/web/browser

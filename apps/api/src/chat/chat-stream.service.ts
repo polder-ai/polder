@@ -53,6 +53,7 @@ import {
   type Language,
 } from '../common/answer-texts';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
+import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { GatewayService } from '../gateway/gateway.service';
 import { FusionService } from '../fusion/fusion.service';
@@ -82,10 +83,11 @@ export class ChatStreamService {
     private readonly rerank: RerankService,
     private readonly threads: ThreadsService,
     private readonly threadRelevance: ThreadRelevanceService,
-    /** Language of the fixed answers; the default serves specs that build the service by hand. */
-    @Inject(GATEWAY_LANGUAGE) private readonly language: Language = DEFAULT_LANGUAGE,
-    /** The assistant's name for identity answers; the default serves specs as above. */
-    @Inject(GATEWAY_ASSISTANT) private readonly assistant: AssistantConfig = DEFAULT_ASSISTANT,
+    /** Language of the fixed answers, read per request; the default serves hand-built specs. */
+    @Inject(GATEWAY_LANGUAGE) private readonly language: SettingSource<Language> = DEFAULT_LANGUAGE,
+    /** The assistant for identity answers, read per request; the default serves specs as above. */
+    @Inject(GATEWAY_ASSISTANT)
+    private readonly assistant: SettingSource<AssistantConfig> = DEFAULT_ASSISTANT,
   ) {}
 
   stream(req: AskRequest, requestId: string, ctx: ChatStreamContext = {}): Observable<StreamEvent> {
@@ -168,8 +170,8 @@ export class ChatStreamService {
         // 1a) A question about the assistant itself: answer with its name,
         // without retrieval or fusion.
         if (isAssistantIdentityQuestion(req.question)) {
-          const identity = answerText(IDENTITY_ANSWER_CODE, this.language, {
-            name: this.assistant.name,
+          const identity = answerText(IDENTITY_ANSWER_CODE, readSetting(this.language), {
+            name: readSetting(this.assistant).name,
           });
           subscriber.next({ type: 'token', text: identity });
           void persistAssistantOnce(identity, [], []).then((messageId) => {
@@ -277,7 +279,7 @@ export class ChatStreamService {
               code: 'no_sources_reached',
               message: 'No sources reached: every agent failed or returned nothing.',
             });
-            const noResults = answerText(NO_RESULTS_ANSWER_CODE, this.language);
+            const noResults = answerText(NO_RESULTS_ANSWER_CODE, readSetting(this.language));
             subscriber.next({ type: 'token', text: noResults });
             void persistAssistantOnce(noResults, [], []).then((messageId) => {
               const done: DoneEvent = {

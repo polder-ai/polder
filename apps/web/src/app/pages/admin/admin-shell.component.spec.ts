@@ -94,7 +94,7 @@ describe('AdminShellComponent', () => {
     return { fixture, el, connectivity, banner, askedAtOpen };
   }
 
-  it('is titled Administration and groups its navigation under Access', async () => {
+  it('is titled Administration and groups its navigation under Access and Platform', async () => {
     const { el } = await open();
     expect(el.querySelector('.admin-title')?.textContent?.trim()).toBe('Administration');
     const nav = el.querySelector('nav.admin-nav')!;
@@ -121,6 +121,7 @@ describe('AdminShellComponent', () => {
           ['Change log', '/audit'],
         ],
       },
+      { role: 'group', heading: 'Platform', links: [['Settings', '/settings']] },
     ]);
   });
 

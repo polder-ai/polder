@@ -29,9 +29,10 @@ Without ``--profile`` (or ``POLDER_PROFILE``) the models phase is skipped,
 because it would otherwise fetch the weights of every profile.
 
 With ``POLDER_DATA_DIR`` set (the launcher sets it), the filesystem agent's
-``config.yaml`` is written to ``<data>/config/agents/filesystem/`` and the models
-phase downloads into ``<data>/models`` (see docs/what-lives-where.md). Without it,
-everything lands in the checkout, as it always has.
+``config.yaml`` is written to ``<data>/config/agents/filesystem/``, a copy of
+``polder.example.yaml`` to ``<data>/config/polder.yaml`` (the file to edit), and the
+models phase downloads into ``<data>/models`` (see docs/what-lives-where.md). Without
+it, everything lands in the checkout, as it always has.
 
 This script uses the standard library only, so it runs with any Python 3.12+
 before the workspace environment exists. The data-directory rules come from
@@ -63,6 +64,9 @@ ENV_PROFILES_DIR = "POLDER_PROFILES_DIR"
 OLLAMA_INSTALL_URL = "https://ollama.com"
 FILESYSTEM_CONFIG = Path("agents") / "filesystem" / "config.yaml"
 FILESYSTEM_CONFIG_EXAMPLE = Path("agents") / "filesystem" / "config.example.yaml"
+PLATFORM_CONFIG = Path("polder.yaml")
+PLATFORM_CONFIG_EXAMPLE = Path("polder.example.yaml")
+ENV_PLATFORM_CONFIG = "POLDER_CONFIG"
 
 PHASES = ("prereqs", "python", "profile", "node", "llama", "models", "ollama")
 UV_MIN = (0, 9)
@@ -540,20 +544,75 @@ def ensure_filesystem_config(
         info(f"dry run: would create {shown} from {FILESYSTEM_CONFIG_EXAMPLE.as_posix()}")
         return False
     try:
-        if target.is_relative_to(root):
-            target.parent.mkdir(parents=True, exist_ok=True)
-        else:
-            # In the data directory: owner-only, like every folder Polder creates there.
-            load_sdk_paths().ensure_private_dir(target.parent)
-        # "x": fail instead of overwriting when the file appears between the check and now.
-        with open(target, "xb") as out:
-            out.write(example.read_bytes())
+        _create_copy(example, target, root)
     except OSError as exc:
         warn(f"could not create {shown}: {exc}")
         return False
     info(
         f"created {shown} from {FILESYSTEM_CONFIG_EXAMPLE.as_posix()} "
         "(indexes the sample corpus in examples/corpus)"
+    )
+    return True
+
+
+def _create_copy(example: Path, target: Path, root: Path) -> None:
+    """Copy ``example`` to a new ``target``; raises OSError, also when ``target`` exists."""
+    if target.is_relative_to(root):
+        target.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        # In the data directory: owner-only, like every folder Polder creates there.
+        load_sdk_paths().ensure_private_dir(target.parent)
+    # "x": fail instead of overwriting when the file appears between the check and now.
+    with open(target, "xb") as out:
+        out.write(example.read_bytes())
+
+
+def ensure_platform_config(
+    *, dry_run: bool = False, root: Path = REPO_ROOT, env: Mapping[str, str] | None = None
+) -> bool:
+    """In data-directory mode, create ``<data>/config/polder.yaml`` from the example.
+
+    True when it was created. ``polder.yaml`` replaces ``polder.example.yaml`` as a whole (the
+    two are not merged), so the file to edit starts as a full copy: a file with only the one key
+    you meant to change would leave the rest at the code defaults, and some of those are
+    fail-closed (``identity.allowAnonymousIdentity`` is false, so the gateway refuses to start).
+
+    Nothing happens in checkout mode, where the services read the example until you copy it
+    yourself. An existing file is never touched. ``POLDER_CONFIG`` or a ``polder.yaml`` in the
+    checkout is left in charge: a new data-directory copy would hide the checkout file.
+    """
+    environ = os.environ if env is None else env
+    target = load_sdk_paths().platform_config_file(env)
+    if target is None:
+        return False
+    shown = _shown(target, root)
+    if target.exists():
+        info(f"{shown} already exists; left as it is")
+        return False
+    if environ.get(ENV_PLATFORM_CONFIG, "").strip():
+        info(f"{ENV_PLATFORM_CONFIG} is set and names the platform config; {shown} not created")
+        return False
+    if (root / PLATFORM_CONFIG).is_file():
+        info(
+            f"{PLATFORM_CONFIG.as_posix()} in the checkout stays in use; {shown} not created "
+            "(move the file there to keep it in the data directory)"
+        )
+        return False
+    example = root / PLATFORM_CONFIG_EXAMPLE
+    if not example.is_file():
+        warn(f"{PLATFORM_CONFIG_EXAMPLE.as_posix()} not found; no platform config created")
+        return False
+    if dry_run:
+        info(f"dry run: would create {shown} from {PLATFORM_CONFIG_EXAMPLE.as_posix()}")
+        return False
+    try:
+        _create_copy(example, target, root)
+    except OSError as exc:
+        warn(f"could not create {shown}: {exc}")
+        return False
+    info(
+        f"created {shown} from {PLATFORM_CONFIG_EXAMPLE.as_posix()} "
+        "(edit this copy to change the platform settings)"
     )
     return True
 
@@ -656,6 +715,7 @@ def main(argv: list[str] | None = None) -> int:
         if not getattr(setup, f"phase_{phase}")():
             err(f"phase {phase} failed; stopping")
             return 1
+    ensure_platform_config(dry_run=args.dry_run, root=REPO_ROOT)
     config_created = ensure_filesystem_config(dry_run=args.dry_run, root=REPO_ROOT)
     for line in closing_lines(
         profile_id, dry_run=args.dry_run, root=REPO_ROOT, config_created=config_created

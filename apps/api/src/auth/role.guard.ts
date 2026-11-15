@@ -10,17 +10,24 @@
  * Group names compare case-insensitively, as directory services and the
  * access resolver do.
  *
- * Fail-closed: no session (e.g. sign-in disabled), no `groups` (a session
- * minted before this feature) or `@RequireAdmin()` without a configured
- * adminGroup → access denied.
+ * Single-user mode (sign-in off, ADR 0011): `@RequireAdmin()` passes on a
+ * valid `polder_admin` cookie (AdminSessionService, set by the claim URL) and
+ * nothing else: 403 `admin_required` without one. A route that also names a
+ * `@RequiredGroup` stays closed, as there are no groups in this mode. With
+ * sign-in on the cookie is ignored and the admin group decides.
+ *
+ * Fail-closed: no session, no `groups` (a session minted before this
+ * feature) or `@RequireAdmin()` without a configured adminGroup → access
+ * denied.
  */
 
-import { CanActivate, ExecutionContext, Injectable, Logger } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 
 import { normaliseGroup } from '../access/access-resolver';
+import { AdminSessionService } from '../admin/admin-session.service';
 import type { PolderConfig } from '../config/configuration';
 
 import { forbidden } from './auth-errors';
@@ -34,6 +41,9 @@ export class RoleGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly config: ConfigService<PolderConfig>,
+    // Optional: specs that build the guard by hand, and apps without the SettingsModule, keep
+    // the group-only behavior.
+    @Optional() private readonly adminSessions?: AdminSessionService,
   ) {}
 
   canActivate(context: ExecutionContext): boolean {
@@ -46,6 +56,15 @@ export class RoleGuard implements CanActivate {
     const req = context.switchToHttp().getRequest<Request & { session?: SessionPayload }>();
     const route = `${req.method} ${req.originalUrl}`;
     const required = group ? [group] : [];
+    if (admin && this.adminSessions?.mode === 'single-user') {
+      if (!group && this.adminSessions.isAdmin(req)) {
+        // The audit records this admin as `local-admin`, not by a client-chosen user id.
+        (req as Request & { localAdmin?: boolean }).localAdmin = true;
+        return true;
+      }
+      this.logger.warn(`${route} refused: no valid admin cookie (single-user mode)`);
+      throw forbidden('admin_required', 'Admin access requires the admin claim URL');
+    }
     if (admin) {
       const adminGroup = this.adminGroup();
       if (!adminGroup) {

@@ -22,6 +22,7 @@ import { ThreadEntity } from './entities/thread.entity';
 import { MessageEntity } from './entities/message.entity';
 import { AccessRoleEntity } from './entities/access-role.entity';
 import { AccessAuditEntity } from './entities/access-audit.entity';
+import { AppSettingEntity } from './entities/app-setting.entity';
 import { Initial0000011700000000000 } from './migrations/000001-initial';
 import { Specials0000021700000000000 } from './migrations/000002-specials';
 import { PepperVersioning0000031700000000000 } from './migrations/000003-pepper-versioning';
@@ -31,6 +32,7 @@ import { AccessControl0000061700000000000 } from './migrations/000006-access-con
 import { ModelCatalog0000071700000000000 } from './migrations/000007-model-catalog';
 import { EnglishRoleLabels0000081700000000000 } from './migrations/000008-english-role-labels';
 import { MessageUncited0000091700000000000 } from './migrations/000009-message-uncited';
+import { AppSettings0000101700000000000 } from './migrations/000010-app-settings';
 
 /**
  * Resolve a database path against the project root (the same root the config loader uses:
@@ -57,6 +59,7 @@ export const MIGRATIONS = [
   ModelCatalog0000071700000000000,
   EnglishRoleLabels0000081700000000000,
   MessageUncited0000091700000000000,
+  AppSettings0000101700000000000,
 ] as const;
 
 export function buildDataSourceOptions(overrides?: Partial<DataSourceOptions>): DataSourceOptions {
@@ -65,7 +68,14 @@ export function buildDataSourceOptions(overrides?: Partial<DataSourceOptions>): 
   return {
     type: 'better-sqlite3',
     database: dbPath,
-    entities: [UserEntity, ThreadEntity, MessageEntity, AccessRoleEntity, AccessAuditEntity],
+    entities: [
+      UserEntity,
+      ThreadEntity,
+      MessageEntity,
+      AccessRoleEntity,
+      AccessAuditEntity,
+      AppSettingEntity,
+    ],
     migrations: [...MIGRATIONS],
     migrationsRun: false,
     synchronize: false,

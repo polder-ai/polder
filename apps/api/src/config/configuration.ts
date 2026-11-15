@@ -17,6 +17,11 @@
  *   `male` or `neutral`, default `female`), which fusion reads and validates too. It is listed
  *   with the API's sections: an unknown key or an invalid value stops the boot (see
  *   common/assistant.ts for the name rule).
+ * - It owns the platform-wide `branding` section (`productName`, default "Polder AI", and the
+ *   brand colors, see common/branding.ts) and the `settings` section (`locked`,
+ *   `adminSessionMaxAgeMs`). `branding`, `assistant` and `language` are the defaults of the
+ *   runtime settings an admin can change in the web app (settings/settings.service.ts); with
+ *   `settings.locked: true` they cannot be changed there.
  * - `${VAR}` references are resolved per section, and only in the keys the API reads. In a
  *   number, boolean or list key the resolved text is parsed by the key's type.
  * - Environment variables win over the file: `POLDER_<SECTION>_<KEY>`, with camelCase keys in
@@ -44,6 +49,12 @@ import {
   isAssistantGender,
   normalizeAssistantName,
 } from '../common/assistant';
+import {
+  type BrandingConfig,
+  DEFAULT_BRANDING,
+  normalizeHexColor,
+  normalizeProductName,
+} from '../common/branding';
 
 import { dataDir, dbDir, logsDir, relocate } from './data-dir';
 import {
@@ -280,6 +291,14 @@ export interface AccessConfig {
   sessionsNotBefore: number | null;
 }
 
+/** The `settings` section: how the runtime settings and the single-user admin behave. */
+export interface SettingsConfig {
+  /** true: GET /api/settings still answers, every PUT gets a 409 and the web form is read-only. */
+  locked: boolean;
+  /** Lifetime of the `polder_admin` cookie set by the claim URL (single-user mode), in ms. */
+  adminSessionMaxAgeMs: number;
+}
+
 export interface ApiConfig {
   host: string;
   port: number;
@@ -330,6 +349,13 @@ export interface PolderConfig {
    * common/assistant.ts).
    */
   assistant: AssistantConfig;
+  /**
+   * Top-level `branding` section: product name and brand colors, the defaults of the runtime
+   * settings (see common/branding.ts).
+   */
+  branding: BrandingConfig;
+  /** Top-level `settings` section, see SettingsConfig. */
+  settings: SettingsConfig;
   api: ApiConfig;
   web: { host: string; port: number };
   fusion: FusionConfig;
@@ -434,6 +460,14 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
   // Shared with fusion, which validates it the same way; listed here so the gateway rejects an
   // unknown key too.
   assistant: { name: 'string', gender: 'string' },
+  branding: {
+    productName: 'string',
+    colors: {
+      light: { accent: 'string', secondary: 'string' },
+      dark: { accent: 'string', secondary: 'string' },
+    },
+  },
+  settings: { locked: 'boolean', adminSessionMaxAgeMs: 'number' },
 };
 
 /** Platform-wide top-level keys the API reads (single values, not sections). */
@@ -1006,6 +1040,14 @@ export function validate(
   // ---- assistant (top-level section, shared with fusion) ----
   const assistant = validateAssistant(cfg['assistant']);
 
+  // ---- branding and settings (runtime-settings defaults, see settings/settings.service.ts) ----
+  const branding = validateBranding(cfg['branding']);
+  const settingsRaw = new Section('settings', cfg['settings']);
+  const settings: SettingsConfig = {
+    locked: settingsRaw.bool('locked', false),
+    adminSessionMaxAgeMs: settingsRaw.num('adminSessionMaxAgeMs', 43_200_000, POSITIVE_INT),
+  };
+
   // ---- api ----
   const api = new Section('api', cfg['api']);
   const host = api.str('host', '127.0.0.1');
@@ -1033,7 +1075,9 @@ export function validate(
     host,
     port: api.num('port', 3000, PORT),
     logLevel: api.str('logLevel', 'info'),
-    corsOrigins: api.strs('corsOrigins', ['http://127.0.0.1:4200']),
+    // No cross-origin caller by default: the gateway serves the web app on its own origin. Dev
+    // mode (`ng serve` on :4200) sets POLDER_API_CORS_ORIGINS (run-all --dev does).
+    corsOrigins: api.strs('corsOrigins', []),
     webRoot: fromRoot(root, api.str('webRoot', DEFAULT_WEB_ROOT)),
     ...(tls ? { tls } : {}),
   };
@@ -1189,6 +1233,8 @@ export function validate(
     configPath,
     language,
     assistant,
+    branding,
+    settings,
     api: apiConfig,
     web,
     fusion,
@@ -1225,6 +1271,33 @@ export function validateAssistant(raw: unknown): AssistantConfig {
     );
   }
   return { name, gender };
+}
+
+/** The `branding` section: a valid product name and `#rrggbb` colors, else the defaults. */
+export function validateBranding(raw: unknown): BrandingConfig {
+  const section = new Section('branding', raw);
+  let productName = DEFAULT_BRANDING.productName;
+  if (section.has('productName')) {
+    try {
+      productName = normalizeProductName(section.raw['productName']);
+    } catch (err) {
+      return section.fail('productName', err instanceof Error ? err.message : String(err));
+    }
+  }
+  const colors = section.sub('colors');
+  const theme = (name: 'light' | 'dark'): BrandingConfig['colors']['light'] => {
+    const t = colors.sub(name);
+    const color = (key: 'accent' | 'secondary'): string => {
+      if (!t.has(key)) return DEFAULT_BRANDING.colors[name][key];
+      try {
+        return normalizeHexColor(t.raw[key]);
+      } catch (err) {
+        return t.fail(key, err instanceof Error ? err.message : String(err));
+      }
+    };
+    return { accent: color('accent'), secondary: color('secondary') };
+  };
+  return { productName, colors: { light: theme('light'), dark: theme('dark') } };
 }
 
 /** Picks the keys of `section` that `schema` names, recursively; the rest is not ours to read. */
