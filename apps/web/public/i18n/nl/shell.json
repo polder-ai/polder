@@ -2,7 +2,8 @@
   "titles": {
     "chat": "{{ product }}",
     "adminRoles": "Rollen · Beheer · {{ product }}",
-    "adminAudit": "Wijzigingslog · Beheer · {{ product }}"
+    "adminAudit": "Wijzigingslog · Beheer · {{ product }}",
+    "adminSettings": "Instellingen · Beheer · {{ product }}"
   },
   "skipToConversation": "Spring naar het gesprek",
   "header": {
@@ -39,7 +40,9 @@
     "nav": "Beheersecties",
     "access": "Toegang",
     "roles": "Rollen",
-    "audit": "Wijzigingslog"
+    "audit": "Wijzigingslog",
+    "platform": "Platform",
+    "settings": "Instellingen"
   },
   "access": {
     "summary": "Toegang via: {{ via }} · Bronnen: {{ sources }} · Documenten: {{ documents }}",

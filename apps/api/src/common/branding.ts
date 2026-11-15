@@ -1,0 +1,67 @@
+/**
+ * Branding: the top-level `branding` section of `polder.yaml` and the runtime settings that
+ * override it (settings/settings.service.ts).
+ *
+ * - `productName` (default "Polder AI"): page titles, the logo's alt text, the sign-in texts.
+ *   After NFC normalization and trimming, 1 to 60 characters, without control, format or
+ *   separator characters (newlines, zero-width, bidi overrides) and without `<` and `>`. The
+ *   web app renders it as text, never as HTML; the rule keeps it on one visible line.
+ * - `colors.{light,dark}.{accent,secondary}`: `#rrggbb`. Only the format is checked here;
+ *   contrast is the web app's concern (B13a adds a WCAG gate).
+ *
+ * No runtime imports: configuration.ts imports this file, and the TypeORM CLI loads that.
+ */
+
+export interface BrandingColorsConfig {
+  accent: string;
+  secondary: string;
+}
+
+export interface BrandingConfig {
+  productName: string;
+  colors: { light: BrandingColorsConfig; dark: BrandingColorsConfig };
+}
+
+/** The web app's built-in palette (tokens.css): accent = brand green, secondary = amber. */
+export const DEFAULT_BRANDING: Readonly<BrandingConfig> = Object.freeze({
+  productName: 'Polder AI',
+  colors: {
+    light: { accent: '#2a7354', secondary: '#a87a12' },
+    dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+  },
+});
+
+/** Longest product name, in code points after NFC normalization and trimming. */
+export const PRODUCT_NAME_MAX_LENGTH = 60;
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const INVISIBLE_OR_MARKUP = /[\p{C}\p{Zl}\p{Zp}<>]/u;
+
+/**
+ * Returns `raw` NFC-normalized and trimmed, or throws an Error saying why it is not a valid
+ * product name. The message starts with what is wrong, so callers can prefix the key.
+ */
+export function normalizeProductName(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new Error(`must be a string, got ${typeof raw}`);
+  }
+  const name = raw.normalize('NFC').trim();
+  const length = [...name].length;
+  if (length < 1 || length > PRODUCT_NAME_MAX_LENGTH) {
+    throw new Error(`must be 1 to ${PRODUCT_NAME_MAX_LENGTH} characters, got ${length}`);
+  }
+  if (INVISIBLE_OR_MARKUP.test(name)) {
+    throw new Error('must not contain control, invisible or line-break characters, or < >');
+  }
+  return name;
+}
+
+/** Returns `raw` as a lower-case `#rrggbb`, or throws an Error saying why it is not one. */
+export function normalizeHexColor(raw: unknown): string {
+  if (typeof raw !== 'string' || !HEX_COLOR.test(raw.trim())) {
+    throw new Error(
+      `must be a color in the form #rrggbb, got ${typeof raw === 'string' ? JSON.stringify(raw.slice(0, 20)) : typeof raw}`,
+    );
+  }
+  return raw.trim().toLowerCase();
+}

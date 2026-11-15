@@ -9,6 +9,7 @@ import type { ConfigService } from '@nestjs/config';
 import type { Reflector } from '@nestjs/core';
 
 import { AccessAdminController } from '../access/access-admin.controller';
+import type { AdminSessionService } from '../admin/admin-session.service';
 import type { PolderConfig } from '../config/configuration';
 
 import { REQUIRE_ADMIN_KEY, REQUIRED_GROUP_KEY } from './required-group.decorator';
@@ -176,5 +177,58 @@ describe('RoleGuard', () => {
       expect(Reflect.getMetadata(REQUIRE_ADMIN_KEY, AccessAdminController)).toBe(true);
       expect(Reflect.getMetadata(REQUIRED_GROUP_KEY, AccessAdminController)).toBeUndefined();
     });
+  });
+});
+
+describe('RoleGuard in single-user mode (admin cookie, ADR 0011)', () => {
+  function singleUser(isAdmin: boolean, markers: Markers) {
+    const reflector = {
+      getAllAndOverride: (key: string) =>
+        key === REQUIRED_GROUP_KEY
+          ? markers.group
+          : key === REQUIRE_ADMIN_KEY
+            ? markers.admin
+            : undefined,
+    } as unknown as Reflector;
+    const config = { get: () => ({}) } as unknown as ConfigService<PolderConfig>;
+    const sessions = {
+      mode: 'single-user',
+      isAdmin: () => isAdmin,
+    } as unknown as AdminSessionService;
+    const guard = new RoleGuard(reflector, config, sessions);
+    const request = { method: 'PUT', originalUrl: '/api/settings' };
+    const context = {
+      switchToHttp: () => ({
+        getRequest: () => request,
+      }),
+      getHandler: () => undefined,
+      getClass: () => undefined,
+    } as unknown as ExecutionContext;
+    return { guard, context };
+  }
+
+  it('lets @RequireAdmin() through with a valid admin cookie, marked as the local admin', () => {
+    const { guard, context } = singleUser(true, { admin: true });
+    expect(guard.canActivate(context)).toBe(true);
+    const req = context.switchToHttp().getRequest<{ localAdmin?: boolean }>();
+    expect(req.localAdmin).toBe(true);
+  });
+
+  it('refuses @RequireAdmin() without one: 403 admin_required', () => {
+    const { guard, context } = singleUser(false, { admin: true });
+    expect(forbiddenBody(() => guard.canActivate(context))).toMatchObject({
+      statusCode: 403,
+      code: 'admin_required',
+    });
+  });
+
+  it('keeps a route that also needs a group closed: there are no groups in this mode', () => {
+    const { guard, context } = singleUser(true, { admin: true, group: 'Polder_Users' });
+    expect(() => guard.canActivate(context)).toThrow(ForbiddenException);
+  });
+
+  it('leaves routes without markers alone', () => {
+    const { guard, context } = singleUser(false, {});
+    expect(guard.canActivate(context)).toBe(true);
   });
 });

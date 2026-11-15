@@ -52,6 +52,21 @@ describe('FusionService', () => {
     );
   });
 
+  it('reads the name per request, so a settings change applies without a restart', async () => {
+    const c = client();
+    let assistant = { name: 'Fien', gender: 'neutral' as const };
+    const svc = new FusionService(c, () => assistant);
+    await svc.synthesize('q', snippets);
+    assistant = { name: 'Bram', gender: 'neutral' };
+    await svc.synthesize('q', snippets);
+    svc.synthesizeStream('q', snippets);
+    const personas = [
+      ...c.synthesize.mock.calls.map((call) => (call[0] as { persona: unknown }).persona),
+      (c.synthesizeStream.mock.calls[0]![0] as { persona: unknown }).persona,
+    ];
+    expect(personas).toEqual([{ name: 'Fien' }, { name: 'Bram' }, { name: 'Bram' }]);
+  });
+
   it('never sends the gender, and defaults to Berta', async () => {
     const c = client();
     await new FusionService(c).synthesize('q', snippets);

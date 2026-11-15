@@ -1,21 +1,24 @@
 /**
  * Spec for the top-level routes: the admin section only matches for members
- * of the admin group, so nobody else downloads its chunk, and every page has
+ * of the admin group (or, with sign-in off, for the single-user admin the
+ * capabilities name), so nobody else downloads its chunk, and every page has
  * a translated document title (English in tests).
  */
 
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { Component, provideZonelessChangeDetection } from '@angular/core';
+import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Title } from '@angular/platform-browser';
 import { Router, RouterOutlet, TitleStrategy, provideRouter, type Routes } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
+import { of } from 'rxjs';
 
 import { routes } from './app.routes';
 import { I18nTitleStrategy } from './i18n/i18n-title.strategy';
 import { adminGuard } from './guards/admin.guard';
 import { ADMIN_ROUTES } from './pages/admin/admin.routes';
+import { ApiService } from './services/api.service';
 import { AuthService, type SessionUser } from './services/auth.service';
 
 @Component({ template: '' })
@@ -46,6 +49,7 @@ describe('app routes', () => {
     expect(pages.map((r) => [r.path, r.title])).toEqual([
       ['roles', 'shell.titles.adminRoles'],
       ['audit', 'shell.titles.adminAudit'],
+      ['settings', 'shell.titles.adminSettings'],
     ]);
   });
 
@@ -60,6 +64,7 @@ describe('app routes', () => {
     async function visit(
       user: SessionUser | null,
       url: string,
+      singleUser: { admin: boolean } | null = null,
     ): Promise<{ url: string; title: string }> {
       adminLoads = 0;
       const [shell] = ADMIN_ROUTES;
@@ -86,7 +91,14 @@ describe('app routes', () => {
           ? { ...r, loadChildren: () => [{ path: '', component: BlankPage }] }
           : r;
       });
-      const auth: Pick<AuthService, 'refresh'> = { refresh: async () => user };
+      const auth: Pick<AuthService, 'refresh' | 'enabled' | 'reachable'> = {
+        refresh: async () => user,
+        enabled: signal(singleUser === null).asReadonly(),
+        reachable: signal(true).asReadonly(),
+      };
+      const api: Pick<ApiService, 'getCapabilities'> = {
+        getCapabilities: () => of(singleUser?.admin ? { admin: true } : {}),
+      };
       TestBed.configureTestingModule({
         providers: [
           provideZonelessChangeDetection(),
@@ -95,6 +107,7 @@ describe('app routes', () => {
           provideHttpClientTesting(),
           { provide: TitleStrategy, useClass: I18nTitleStrategy },
           { provide: AuthService, useValue: auth },
+          { provide: ApiService, useValue: api },
         ],
       });
       const harness = await RouterTestingHarness.create();
@@ -109,22 +122,38 @@ describe('app routes', () => {
     it('sends a signed-in user without admin access to the chat, without loading the admin routes', async () => {
       expect(await visit({ ...ADMIN, admin: false }, '/admin/roles')).toEqual({
         url: '/',
-        title: 'Polder',
+        title: 'Polder AI',
       });
       expect(adminLoads).toBe(0);
     });
 
     it('does the same for a signed-out visitor', async () => {
-      expect(await visit(null, '/admin/audit')).toEqual({ url: '/', title: 'Polder' });
+      expect(await visit(null, '/admin/audit')).toEqual({ url: '/', title: 'Polder AI' });
       expect(adminLoads).toBe(0);
     });
 
     it('loads the admin routes for an admin and titles the page', async () => {
       expect(await visit(ADMIN, '/admin')).toEqual({
         url: '/admin/roles',
-        title: 'Roles · Administration · Polder',
+        title: 'Roles · Administration · Polder AI',
       });
       expect(adminLoads).toBe(1);
+    });
+
+    it('single-user mode: lets the claimed admin in, on the settings', async () => {
+      expect(await visit(null, '/admin', { admin: true })).toEqual({
+        url: '/admin/settings',
+        title: 'Settings · Administration · Polder AI',
+      });
+      expect(adminLoads).toBe(1);
+    });
+
+    it('single-user mode: sends everybody else to the chat', async () => {
+      expect(await visit(null, '/admin/settings', { admin: false })).toEqual({
+        url: '/',
+        title: 'Polder AI',
+      });
+      expect(adminLoads).toBe(0);
     });
   });
 });

@@ -3,19 +3,23 @@
  * Written in the same transaction as the change it records, with full
  * before/after snapshots as JSON. There is no API to change or delete a row.
  *
- * Holds admin identities and policy snapshots only — never question or
- * answer text. Denials are not stored here; they go to the log as a warning.
+ * Holds admin identities and policy (or runtime-settings) snapshots only —
+ * never question or answer text. Denials are not stored here; they go to the log as a warning.
  */
 
 import { Column, Entity, Index, PrimaryColumn } from 'typeorm';
 import type { AccessAuditAction } from '@polder-ai/shared-types';
 
 /**
- * What a row is about. Databases upgraded from an older release may also
- * hold rows with target_type 'model' (the removed external-model catalog);
- * those stay in the table but are not listed (AccessAuditService.page).
+ * What a row is about. `settings` rows record runtime-settings changes
+ * (SettingsService). Databases upgraded from an older release may also
+ * hold rows with target_type 'model' (the removed external-model catalog).
+ * Both stay in the table but are not listed (AccessAuditService.page).
  */
-export type AccessAuditTargetType = 'role' | 'import';
+export type AccessAuditTargetType = 'role' | 'import' | 'settings';
+
+/** Actions of the rows the access change log does not list. */
+export type SettingsAuditAction = 'settings.updated';
 
 @Entity({ name: 'access_audit_log' })
 @Index('idx_access_audit_created', ['createdAt'])
@@ -38,16 +42,16 @@ export class AccessAuditEntity {
   actorName!: string;
 
   @Column({ type: 'text' })
-  action!: AccessAuditAction;
+  action!: AccessAuditAction | SettingsAuditAction;
 
   @Column({ type: 'text', name: 'target_type' })
   targetType!: AccessAuditTargetType;
 
-  /** Role id; '' for an import. */
+  /** Role id; '' for an import and for settings. */
   @Column({ type: 'text', name: 'target_id', default: '' })
   targetId!: string;
 
-  /** Role label at the time; '' for an import. */
+  /** Role label at the time; '' for an import; the changed keys for settings. */
   @Column({ type: 'text', name: 'target_label', default: '' })
   targetLabel!: string;
 

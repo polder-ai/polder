@@ -1,13 +1,14 @@
 /**
- * Spec for the /admin child routes: Roles and Change log, with translated
- * page titles, and /admin itself landing on Roles.
+ * Spec for the /admin child routes: Roles, Change log and Settings, with
+ * translated page titles, and /admin itself landing on Roles with sign-in on
+ * and on Settings in single-user mode.
  *
  * The real ADMIN_ROUTES under /admin, with the shell and pages swapped for
  * blank components so nothing loads data; the app's title strategy
  * translates the titles with the English catalog.
  */
 
-import { Component } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Title } from '@angular/platform-browser';
 import { Router, RouterOutlet, TitleStrategy, provideRouter, type Routes } from '@angular/router';
@@ -16,6 +17,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 
 import { I18nTitleStrategy } from '../../i18n/i18n-title.strategy';
+import { AuthService } from '../../services/auth.service';
 import { ADMIN_ROUTES } from './admin.routes';
 
 @Component({ template: '' })
@@ -24,7 +26,7 @@ class BlankPage {}
 @Component({ imports: [RouterOutlet], template: '<router-outlet />' })
 class BlankShell {}
 
-async function visit(url: string): Promise<{ url: string; title: string }> {
+async function visit(url: string, signIn = true): Promise<{ url: string; title: string }> {
   const [shell] = ADMIN_ROUTES;
   const routes: Routes = [
     {
@@ -46,6 +48,7 @@ async function visit(url: string): Promise<{ url: string; title: string }> {
       provideHttpClient(),
       provideHttpClientTesting(),
       { provide: TitleStrategy, useClass: I18nTitleStrategy },
+      { provide: AuthService, useValue: { enabled: signal(signIn).asReadonly() } },
     ],
   });
   const harness = await RouterTestingHarness.create();
@@ -54,19 +57,24 @@ async function visit(url: string): Promise<{ url: string; title: string }> {
 }
 
 describe('admin routes', () => {
-  it('has exactly the Roles and Change log pages', () => {
+  it('has exactly the Roles, Change log and Settings pages', () => {
     const [shell] = ADMIN_ROUTES;
     const paths = (shell?.children ?? []).filter((r) => r.component).map((r) => r.path);
-    expect(paths).toEqual(['roles', 'audit']);
+    expect(paths).toEqual(['roles', 'audit', 'settings']);
   });
 
-  it('lands /admin on Roles', async () => {
+  it('lands /admin on Roles with sign-in on', async () => {
     expect((await visit('/admin')).url).toBe('/admin/roles');
   });
 
+  it('lands /admin on Settings in single-user mode (no groups to bind roles to)', async () => {
+    expect((await visit('/admin', false)).url).toBe('/admin/settings');
+  });
+
   for (const [path, title] of [
-    ['roles', 'Roles · Administration · Polder'],
-    ['audit', 'Change log · Administration · Polder'],
+    ['roles', 'Roles · Administration · Polder AI'],
+    ['audit', 'Change log · Administration · Polder AI'],
+    ['settings', 'Settings · Administration · Polder AI'],
   ] as const) {
     it(`/admin/${path} has a translated title`, async () => {
       expect(await visit(`/admin/${path}`)).toEqual({ url: `/admin/${path}`, title });

@@ -405,5 +405,30 @@ describe('ChatStreamService threads integration', () => {
       expect(done?.answerCode).toBe('identity');
       expect(done?.thread).toBeUndefined();
     });
+
+    it('reads the name and the language per request (runtime settings)', async () => {
+      let language: 'en' | 'nl' = 'en';
+      let name = 'Fien';
+      const svc = new ChatStreamService(
+        { fanOutObservable: jest.fn() } as unknown as GatewayService,
+        { synthesizeStream: jest.fn() } as unknown as FusionService,
+        { rerank: jest.fn() } as unknown as RerankService,
+        buildThreadsSvc(ds),
+        {
+          filter: jest.fn(),
+        } as unknown as import('../threads/thread-relevance.service').ThreadRelevanceService,
+        () => language,
+        () => ({ name, gender: 'neutral' }),
+      );
+      const token = async (): Promise<string | undefined> => {
+        const events = await collect(svc.stream({ question: 'what is your name' }, 'req'));
+        return events.find((e): e is Extract<StreamEvent, { type: 'token' }> => e.type === 'token')
+          ?.text;
+      };
+      expect(await token()).toMatch(/^My name is Fien\./);
+      language = 'nl';
+      name = 'Bram';
+      expect(await token()).toMatch(/^Ik heet Bram\./);
+    });
   });
 });

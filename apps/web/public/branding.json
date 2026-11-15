@@ -1,5 +1,5 @@
 {
-  "name": "Polder",
+  "name": "Polder AI",
   "logo": {
     "light": "images/polder-logo.svg",
     "dark": "images/polder-logo-dark.svg"
@@ -8,5 +8,9 @@
   "primaryColor": {
     "light": "#2A7354",
     "dark": "#9AD3A9"
+  },
+  "secondaryColor": {
+    "light": "#A87A12",
+    "dark": "#E3C26B"
   }
 }
