@@ -22,6 +22,7 @@ git diff --stat main...HEAD   # in a fork: upstream/main...HEAD
 | Any `*.py` (`packages/`, `agents/`, `services/`, `tools/`) | A |
 | `apps/`, `packages/shared-types/` | B |
 | `profiles/`, or an agent's `config.example.yaml` | A, plus `uv run pytest packages/sdk/tests/test_profile.py -q` |
+| `packages/launcher/`, `tools/run-all.py`, `tools/control_channel.py`, `tools/run-all.yaml` | A, plus `uv run pytest packages/launcher tools/tests/test_run_all_control.py tools/tests/test_control_channel.py -q` |
 | `docs/`, `mkdocs.yml` | D |
 | Anything | C |
 

@@ -273,7 +273,9 @@ notations are the same. Leave the workspace root `pyproject.toml` (`0.0.0`, not 
    git grep -n -E '^version|"version"' -- '*/pyproject.toml' '*/*/pyproject.toml' '*/package.json' '*/*/package.json' 'agents/*/agent.yaml'
    ```
 
-   Then run `uv lock` and check that the diff only changes Polder package versions.
+   The list includes `packages/sdk/pyproject.toml` and `packages/launcher/pyproject.toml` (the
+   `polder` command) next to the agents, services, and apps. Then run `uv lock` and check that the
+   diff only changes Polder package versions.
 4. In [CHANGELOG.md](CHANGELOG.md), move **Unreleased** to `## [X.Y.Z] - YYYY-MM-DD`, leave an
    empty **Unreleased** heading above it, and update the compare links at the bottom.
 5. Run the [checks](#running-the-checks-locally), commit with `git commit -s -m "chore(release): X.Y.Z"`,

@@ -350,6 +350,46 @@ def test_the_closing_lines_on_windows_set_the_profile_the_powershell_way(tmp_pat
     assert '$env:POLDER_PROFILE = "cpu-16gb"; uv run polder-filesystem-pipeline' in text
 
 
+@pytest.mark.parametrize("os_name", ["posix", "nt"])
+def test_the_closing_lines_start_index_and_stop_with_the_polder_command(
+    tmp_path, monkeypatch, os_name
+):
+    # A non-developer needs no second terminal: one command starts, one indexes, one stops,
+    # spelled the same in every shell.
+    monkeypatch.setattr(setup.os, "name", os_name)
+    config = tmp_path / "agents" / "filesystem" / "config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("sources: {}\n", encoding="utf-8")
+    lines = setup.closing_lines("cpu-16gb", root=tmp_path)
+    text = "\n".join(lines)
+
+    steps = [line.strip().split("   ")[0] for line in lines[1:4]]
+    assert steps == ["uv run polder start", "uv run polder index", "uv run polder stop"]
+    assert "second terminal" not in text
+    assert "then, in a second terminal" not in text
+    # The developer path is still there, on one line of its own.
+    developer = [line for line in lines if "Developers:" in line]
+    assert len(developer) == 1
+    assert "tools/run-all.py --profile cpu-16gb" in developer[0]
+
+
+@pytest.mark.parametrize(
+    ("os_name", "platform", "shown"),
+    [("nt", "win32", "Polder.cmd"), ("posix", "darwin", "Polder.command"), ("posix", "linux", "")],
+)
+def test_the_closing_lines_name_the_double_click_file_of_this_os(
+    tmp_path, monkeypatch, os_name, platform, shown
+):
+    monkeypatch.setattr(setup.os, "name", os_name)
+    monkeypatch.setattr(setup.sys, "platform", platform)
+    text = "\n".join(setup.closing_lines("cpu-16gb", root=tmp_path))
+
+    if shown:
+        assert f"double-click {shown}" in text
+    else:
+        assert "double-click" not in text
+
+
 # ---------------------------------------------------------------------------
 # The per-user data directory (POLDER_DATA_DIR)
 # ---------------------------------------------------------------------------

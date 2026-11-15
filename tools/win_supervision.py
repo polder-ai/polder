@@ -16,6 +16,10 @@ Two things the plain subprocess module cannot give run-all on Windows:
   The logger records which event arrived and then lets the normal handling
   continue, so a silent stop leaves at least one line in the daily log.
 
+* **A console Ctrl+C on request.** In a console, the control channel's stop has the same
+  effect as pressing Ctrl+C once: ``send_console_ctrl_c`` raises the event for every process
+  on run-all's console, as ``deploy/windows/stop-run-all.ps1`` does from outside.
+
 On other platforms every function is a no-op that reports why.
 """
 
@@ -32,6 +36,7 @@ JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 PROCESS_SET_QUOTA = 0x0100
 PROCESS_TERMINATE = 0x0001
+CTRL_C_EVENT = 0
 
 CONSOLE_EVENTS = {
     0: "CTRL_C",
@@ -118,6 +123,8 @@ if IS_WINDOWS:
     _HandlerRoutine = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
     _kernel32.SetConsoleCtrlHandler.restype = wintypes.BOOL
     _kernel32.SetConsoleCtrlHandler.argtypes = [_HandlerRoutine, wintypes.BOOL]
+    _kernel32.GenerateConsoleCtrlEvent.restype = wintypes.BOOL
+    _kernel32.GenerateConsoleCtrlEvent.argtypes = [wintypes.DWORD, wintypes.DWORD]
 
     def _last_error() -> str:
         code = ctypes.get_last_error()
@@ -227,4 +234,18 @@ def install_console_event_logger(log: Callable[[str], None]) -> tuple[bool, str]
     if not _kernel32.SetConsoleCtrlHandler(routine, True):
         return False, f"SetConsoleCtrlHandler failed ({_last_error()})"
     _console_handler = routine
+    return True, ""
+
+
+def send_console_ctrl_c() -> tuple[bool, str]:
+    """Raise Ctrl+C for every process attached to this console, run-all included.
+
+    The same event a key press raises: the services run their clean shutdown and run-all's own
+    Ctrl+C handling takes over. Fails without a console (for example under the Task Scheduler);
+    returns ``(True, "")`` or ``(False, reason)``.
+    """
+    if not IS_WINDOWS:
+        return False, "Windows only"
+    if not _kernel32.GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0):
+        return False, f"GenerateConsoleCtrlEvent failed ({_last_error()})"
     return True, ""

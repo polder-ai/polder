@@ -1,0 +1,732 @@
+"""Tests for the `polder` command against a fake supervisor.
+
+The fake supervisor is run-all's real control channel (tools/control_channel.py) with a fake
+controller behind it, and a run file in a temporary data directory. Nothing is started: run-all's
+preflight answer and the detached start are injected.
+
+    uv run pytest packages/launcher/tests/test_cli.py -q
+"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+
+from control_channel import ControlChannel, StopReport
+from polder_launcher import cli, client, runall
+from polder_launcher.cli import Context
+from polder_launcher.layout import Installation
+from polder_sdk.runfile import RunInfo, read_run_file, write_run_file
+
+GATEWAY = "http://127.0.0.1:3000/"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def installation(tmp_path) -> Installation:
+    root = tmp_path / "polder"
+    (root / "tools").mkdir(parents=True)
+    (root / "tools" / "run-all.py").write_text("# stub\n", encoding="utf-8")
+    return Installation(root=root, env={"POLDER_DATA_DIR": str(tmp_path / "data")})
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+        self.opened: list[str] = []
+
+    def out(self, text: str) -> None:
+        self.lines.append(text)
+
+    @property
+    def text(self) -> str:
+        return "\n".join(self.lines)
+
+
+def _context(installation: Installation, recorder: Recorder, **overrides: Any) -> Context:
+    clock = Clock()
+    values: dict[str, Any] = {
+        "load": lambda: installation,
+        "run": _fail_run,
+        "popen": _fail_popen,
+        "open_browser": lambda url: recorder.opened.append(url) or True,
+        "clock": clock,
+        "sleep": clock.sleep,
+        "out": recorder.out,
+    }
+    values.update(overrides)
+    return Context(**values)
+
+
+def _fail_run(*args: Any, **kwargs: Any) -> Any:
+    raise AssertionError(f"unexpected subprocess.run {args}")
+
+
+def _fail_popen(*args: Any, **kwargs: Any) -> Any:
+    raise AssertionError(f"unexpected Popen {args}")
+
+
+class FakeSupervisor:
+    """The controller behind a real control channel."""
+
+    def __init__(self, run_file: Path, log_dir: str = "") -> None:
+        self.run_file = run_file
+        self.calls: list[str] = []
+        self.index_answer: tuple[int, dict[str, Any]] = (
+            202,
+            {"results": [{"service": "filesystem-agent", "status": "started", "via": "agent"}]},
+        )
+        self.channel = ControlChannel(self)
+        write_run_file(
+            run_file,
+            RunInfo(
+                pid=os.getpid(),
+                port=self.channel.port,
+                token=self.channel.token,
+                started_at="2026-11-14T10:00:00+01:00",
+                profile="cpu-16gb",
+                gateway_url=GATEWAY,
+                detached=True,
+                grace_s=2.0,
+                log_dir=log_dir,
+            ),
+        )
+        self.channel.start()
+
+    def status(self) -> tuple[int, dict[str, Any]]:
+        self.calls.append("status")
+        return 200, {
+            "supervisor": {
+                "pid": os.getpid(),
+                "started_at": "2026-11-14T10:00:00+01:00",
+                "profile": "cpu-16gb",
+                "state": "running",
+                "log_dir": "/logs",
+            },
+            "gateway_url": GATEWAY,
+            "services": [
+                {"name": "inference", "state": "running", "health": "down", "port": 8005},
+                {"name": "api", "state": "running", "health": "ok", "port": 3000},
+            ],
+            "skipped": [{"name": "jira-agent", "reason": "agents/jira/config.yaml does not exist"}],
+            "index": [{"service": "filesystem-agent", "via": "pipeline", "state": "done", "rc": 0}],
+        }
+
+    def stop(self, reason: str) -> tuple[int, dict[str, Any]]:
+        self.calls.append(f"stop:{reason}")
+        self.run_file.unlink()
+        report = StopReport(reason=reason, clean=["api", "inference"], killed=["rerank"])
+        return 200, {"status": "stopped", "report": report.to_dict()}
+
+    def index(self) -> tuple[int, dict[str, Any]]:
+        self.calls.append("index")
+        return self.index_answer
+
+    def close(self) -> None:
+        self.channel.close()
+
+
+@pytest.fixture
+def supervisor(installation):
+    fake = FakeSupervisor(installation.run_file)
+    yield fake
+    fake.close()
+
+
+# ---------------------------------------------------------------------------
+# status, stop, index
+# ---------------------------------------------------------------------------
+
+
+def test_status_shows_services_skips_and_index_runs(installation, supervisor):
+    recorder = Recorder()
+
+    code = cli.main(["status"], _context(installation, recorder))
+
+    assert code == cli.EXIT_OK
+    assert supervisor.calls == ["status"]
+    text = recorder.text
+    assert f"Polder is running (pid {os.getpid()}, profile cpu-16gb" in text
+    assert f"Address: {GATEWAY}" in text
+    assert "inference            running     no       8005" in text
+    assert "api                  running     yes      3000" in text
+    assert "jira-agent does not run: agents/jira/config.yaml does not exist" in text
+    assert "Indexing filesystem-agent (as a pipeline run): done, exit code 0" in text
+    assert supervisor.channel.token not in text
+
+
+def test_status_when_nothing_runs_exits_3(installation):
+    recorder = Recorder()
+
+    assert cli.main(["status"], _context(installation, recorder)) == cli.EXIT_NOT_RUNNING
+    assert recorder.lines == ["Polder is not running."]
+
+
+def test_status_names_a_stale_run_file(installation):
+    write_run_file(installation.run_file, RunInfo(pid=_finished_pid(), port=1, token="x"))
+    recorder = Recorder()
+
+    assert cli.main(["status"], _context(installation, recorder)) == cli.EXIT_NOT_RUNNING
+    assert "left behind" in recorder.text
+    assert "uv run polder start` removes it" in recorder.text
+
+
+def _finished_pid() -> int:
+    done = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.getpid())"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return int(done.stdout)
+
+
+def test_stop_reports_what_stopped_cleanly_and_what_was_killed(
+    installation, supervisor, monkeypatch
+):
+    monkeypatch.setattr(cli, "pid_alive", lambda pid: False)  # the supervisor has exited
+    recorder = Recorder()
+
+    code = cli.main(["stop"], _context(installation, recorder))
+
+    assert code == cli.EXIT_OK
+    assert supervisor.calls == ["stop:polder stop"]
+    assert "Stopped cleanly: api, inference" in recorder.text
+    assert "Had to be stopped hard after the grace period: rerank" in recorder.text
+    assert recorder.lines[-1] == "Polder has stopped."
+
+
+def test_stop_says_so_when_the_supervisor_does_not_exit(installation, supervisor, monkeypatch):
+    monkeypatch.setattr(cli, "pid_alive", lambda pid: True)
+    recorder = Recorder()
+
+    assert cli.main(["stop"], _context(installation, recorder)) == cli.EXIT_FAILED
+    assert "is still running" in recorder.text
+
+
+def test_stop_without_polder_removes_a_stale_run_file(installation):
+    write_run_file(installation.run_file, RunInfo(pid=_finished_pid(), port=1, token="x"))
+    recorder = Recorder()
+
+    assert cli.main(["stop"], _context(installation, recorder)) == cli.EXIT_OK
+    assert not installation.run_file.exists()
+    assert "removed a leftover run file" in recorder.text
+
+
+def test_index_reports_the_started_run(installation, supervisor):
+    recorder = Recorder()
+
+    assert cli.main(["index"], _context(installation, recorder)) == cli.EXIT_OK
+    assert "Indexing filesystem-agent started (through the running agent)." in recorder.text
+
+
+def test_index_explains_why_it_cannot_run(installation, supervisor):
+    supervisor.index_answer = (409, {"error": "no agent that can index runs in this Polder"})
+    recorder = Recorder()
+
+    assert cli.main(["index"], _context(installation, recorder)) == cli.EXIT_FAILED
+    assert recorder.lines == ["Cannot index: no agent that can index runs in this Polder"]
+
+
+def test_index_names_an_agent_that_does_not_run(installation, supervisor):
+    supervisor.index_answer = (
+        409,
+        {"results": [{"service": "filesystem-agent", "status": "not-running", "error": "why"}]},
+    )
+    recorder = Recorder()
+
+    assert cli.main(["index"], _context(installation, recorder)) == cli.EXIT_FAILED
+    assert "Cannot index filesystem-agent: why" in recorder.text
+
+
+def test_index_without_polder_says_to_start_it(installation):
+    recorder = Recorder()
+
+    assert cli.main(["index"], _context(installation, recorder)) == cli.EXIT_NOT_RUNNING
+    assert "Start it first with `uv run polder start`." in recorder.text
+
+
+# ---------------------------------------------------------------------------
+# start
+# ---------------------------------------------------------------------------
+
+
+def _preflight_run(report: dict[str, Any] | None, rc: int = 0, stderr: str = ""):
+    calls: list[list[str]] = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        stdout = "[run-all] profile: cpu-16gb\n" + (json.dumps(report) if report else "")
+        return subprocess.CompletedProcess(cmd, rc, stdout=stdout, stderr=stderr)
+
+    return run, calls
+
+
+def _report(*services: dict[str, Any]) -> dict[str, Any]:
+    return {"profile": "cpu-16gb", "gateway_url": GATEWAY, "services": list(services)}
+
+
+def _svc(name: str, port: int, **extra: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "port": port,
+        "skipped": "",
+        "prereqs": [],
+        "busy": False,
+        "owner": None,
+        **extra,
+    }
+
+
+class Spawned:
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.rc: int | None = None
+
+    def poll(self) -> int | None:
+        return self.rc
+
+
+def test_start_runs_run_all_detached_waits_for_the_gateway_and_opens_it(installation, monkeypatch):
+    recorder = Recorder()
+    run, calls = _preflight_run(_report(_svc("api", 3000)))
+    spawned: list[tuple[list[str], dict[str, Any]]] = []
+
+    def popen(cmd, **kwargs):
+        spawned.append((cmd, kwargs))
+        child = Spawned(pid=os.getpid())
+        # What run-all does once the channel is open.
+        write_run_file(installation.run_file, RunInfo(pid=child.pid, port=1, token="t"))
+        return child
+
+    ready = iter([False, False, True])
+    monkeypatch.setattr(cli, "gateway_ready", lambda url: next(ready))
+    ctx = _context(installation, recorder, run=run, popen=popen)
+
+    code = cli.main(["start", "--profile", "cpu-16gb"], ctx)
+
+    assert code == cli.EXIT_OK
+    assert calls[0][2:] == ["--preflight", "--profile", "cpu-16gb"]
+    cmd, kwargs = spawned[0]
+    assert cmd[2:] == [
+        "--detached",
+        "--log-dir",
+        str(installation.log_dir),
+        "--profile",
+        "cpu-16gb",
+    ]
+    if os.name != "nt":
+        assert kwargs["start_new_session"] is True
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    assert f"Polder is ready: {GATEWAY}" in recorder.text
+    assert recorder.opened == [GATEWAY]
+
+
+def test_start_uses_the_recorded_profile_by_default(installation):
+    state = installation.state_file
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"profile": {"id": "cpu-16gb"}}), encoding="utf-8")
+
+    assert runall.profile_args(installation, None) == ["--profile", "auto"]
+
+
+def test_without_a_recorded_profile_run_all_chooses(installation):
+    assert runall.profile_args(installation, None) == []
+
+
+def test_start_refuses_when_a_port_is_taken_and_names_the_owner(installation):
+    recorder = Recorder()
+    run, _calls = _preflight_run(
+        _report(_svc("api", 3000, busy=True, owner="node (pid 4242)"), _svc("fusion", 8001))
+    )
+
+    code = cli.main(["start"], _context(installation, recorder, run=run))
+
+    assert code == cli.EXIT_NOT_RUNNING
+    assert "Port 3000 is taken by node (pid 4242); api needs it." in recorder.text
+    assert "uv run polder stop" in recorder.text
+    assert "8001" not in recorder.text
+
+
+def test_start_shows_run_alls_errors_when_the_preflight_fails(installation):
+    recorder = Recorder()
+    run, _calls = _preflight_run(
+        None, rc=1, stderr="[run-all] ERROR: --profile auto: no profile recorded\n"
+    )
+
+    assert cli.main(["start"], _context(installation, recorder, run=run)) == cli.EXIT_FAILED
+    assert "[run-all] ERROR: --profile auto: no profile recorded" in recorder.text
+    assert "uv run polder doctor" in recorder.text
+
+
+def test_start_shows_the_last_lines_when_run_all_stops_early(installation):
+    recorder = Recorder()
+    run, _calls = _preflight_run(_report(_svc("api", 3000)))
+    child = Spawned(pid=1)
+
+    def popen(cmd, **kwargs):
+        kwargs["stdout"].write(b"[run-all] ERROR: web app: the build failed (rc=1)\n")
+        child.rc = 1
+        return child
+
+    code = cli.main(["start"], _context(installation, recorder, run=run, popen=popen))
+
+    assert code == cli.EXIT_FAILED
+    assert "Polder stopped while starting (exit code 1)" in recorder.text
+    assert "  [run-all] ERROR: web app: the build failed (rc=1)" in recorder.lines
+
+
+def test_start_gives_up_waiting_but_leaves_polder_starting(installation, monkeypatch):
+    recorder = Recorder()
+    run, _calls = _preflight_run(_report(_svc("api", 3000)))
+    monkeypatch.setattr(cli, "gateway_ready", lambda url: False)
+
+    code = cli.main(
+        ["start", "--timeout", "20", "--no-browser"],
+        _context(installation, recorder, run=run, popen=lambda cmd, **kw: Spawned(pid=1)),
+    )
+
+    assert code == cli.EXIT_FAILED
+    assert "Still starting (preparing the services)..." in recorder.text
+    assert "keeps going in the background" in recorder.text
+    assert recorder.opened == []
+
+
+def test_start_when_polder_already_runs_only_opens_the_browser(installation, supervisor):
+    recorder = Recorder()
+
+    assert cli.main(["start"], _context(installation, recorder)) == cli.EXIT_OK
+    assert "Polder already runs" in recorder.text
+    assert recorder.opened == [GATEWAY]
+    assert supervisor.calls == []
+
+
+def test_start_removes_a_stale_run_file_first(installation, monkeypatch):
+    write_run_file(installation.run_file, RunInfo(pid=_finished_pid(), port=1, token="x"))
+    recorder = Recorder()
+    run, _calls = _preflight_run(_report(_svc("api", 3000, busy=True)))
+
+    cli.main(["start"], _context(installation, recorder, run=run))
+
+    assert "Removed a run file left behind by an earlier run" in recorder.text
+    assert read_run_file(installation.run_file) is None
+
+
+def test_start_opens_the_admin_link_when_the_hook_offers_one(installation):
+    tool = installation.root / runall.ADMIN_URL_TOOL
+    tool.write_text("# stub\n", encoding="utf-8")
+    claim = f"{GATEWAY}claim#token=one-time"
+
+    def run(cmd, **kwargs):
+        assert cmd[1:] == [str(tool), "--launcher"]
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{claim}\n", stderr="")
+
+    assert runall.browser_target(installation, GATEWAY, run) == claim
+
+
+@pytest.mark.parametrize(
+    "stdout", ["https://example.com/phish\n", "", "not a url\n"], ids=["foreign", "empty", "junk"]
+)
+def test_the_admin_hook_may_only_point_at_the_gateway(installation, stdout):
+    (installation.root / runall.ADMIN_URL_TOOL).write_text("# stub\n", encoding="utf-8")
+
+    def run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    assert runall.browser_target(installation, GATEWAY, run) == GATEWAY
+
+
+def test_without_the_admin_tool_the_plain_address_is_opened(installation):
+    assert runall.browser_target(installation, GATEWAY, _fail_run) == GATEWAY
+
+
+# ---------------------------------------------------------------------------
+# The detached start per OS
+# ---------------------------------------------------------------------------
+
+
+def test_on_posix_run_all_gets_a_session_of_its_own(installation):
+    seen: list[dict[str, Any]] = []
+
+    def popen(cmd, **kwargs):
+        seen.append(kwargs)
+        return Spawned(pid=1)
+
+    _proc, console = runall.spawn_detached(installation, [], popen, windows=False)
+
+    assert seen[0]["start_new_session"] is True
+    assert "creationflags" not in seen[0]
+    assert console == installation.log_dir / "run-all.console.log"
+
+
+def test_on_windows_run_all_gets_a_hidden_console_outside_the_callers_job(installation):
+    seen: list[dict[str, Any]] = []
+
+    def popen(cmd, **kwargs):
+        seen.append(kwargs)
+        return Spawned(pid=1)
+
+    runall.spawn_detached(installation, [], popen, windows=True)
+
+    assert seen[0]["creationflags"] == runall.CREATE_NO_WINDOW | runall.CREATE_BREAKAWAY_FROM_JOB
+    assert "start_new_session" not in seen[0]
+
+
+def test_on_windows_a_job_without_breakaway_still_starts_run_all(installation):
+    seen: list[int] = []
+
+    def popen(cmd, **kwargs):
+        seen.append(kwargs["creationflags"])
+        if kwargs["creationflags"] & runall.CREATE_BREAKAWAY_FROM_JOB:
+            raise PermissionError("access denied")
+        return Spawned(pid=1)
+
+    runall.spawn_detached(installation, [], popen, windows=True)
+
+    assert seen == [
+        runall.CREATE_NO_WINDOW | runall.CREATE_BREAKAWAY_FROM_JOB,
+        runall.CREATE_NO_WINDOW,
+    ]
+
+
+# ---------------------------------------------------------------------------
+# logs
+# ---------------------------------------------------------------------------
+
+
+def test_logs_show_the_end_of_the_newest_daily_log(installation):
+    logs = installation.log_dir
+    logs.mkdir(parents=True)
+    (logs / "run-all-2026-11-13.log").write_text("old\n", encoding="utf-8")
+    newest = logs / "run-all-2026-11-14.log"
+    newest.write_text("".join(f"line {n}\n" for n in range(100)), encoding="utf-8")
+    os.utime(newest, (2_000_000_000, 2_000_000_000))
+    recorder = Recorder()
+
+    assert cli.main(["logs", "-n", "3"], _context(installation, recorder)) == cli.EXIT_OK
+    assert recorder.lines == ["line 97", "line 98", "line 99"]
+
+
+def test_logs_follow_prints_new_lines_until_interrupted(installation):
+    logs = installation.log_dir
+    logs.mkdir(parents=True)
+    log = logs / "run-all-2026-11-14.log"
+    log.write_text("first\n", encoding="utf-8")
+    recorder = Recorder()
+    steps = iter(["second\nthird\n", "fourth (incomplete"])
+
+    def sleep(_seconds: float) -> None:
+        try:
+            with log.open("a", encoding="utf-8") as handle:
+                handle.write(next(steps))
+        except StopIteration:
+            raise KeyboardInterrupt from None
+
+    code = cli.main(["logs", "--follow"], _context(installation, recorder, sleep=sleep))
+
+    assert code == cli.EXIT_OK
+    assert recorder.lines == ["first", "second", "third"]
+
+
+def test_logs_without_files_say_where_they_will_be(installation):
+    recorder = Recorder()
+
+    assert cli.main(["logs"], _context(installation, recorder)) == cli.EXIT_FAILED
+    assert str(installation.log_dir) in recorder.text
+
+
+def test_logs_of_a_running_supervisor_come_from_its_log_dir(installation, tmp_path):
+    elsewhere = tmp_path / "custom-logs"
+    elsewhere.mkdir()
+    (elsewhere / "run-all-2026-11-14.log").write_text("from the run\n", encoding="utf-8")
+    fake = FakeSupervisor(installation.run_file, log_dir=str(elsewhere))
+    try:
+        recorder = Recorder()
+        assert cli.main(["logs"], _context(installation, recorder)) == cli.EXIT_OK
+    finally:
+        fake.close()
+    assert recorder.lines == ["from the run"]
+
+
+def test_a_missing_installation_is_a_plain_message(capsys, tmp_path):
+    def load() -> Installation:
+        raise cli.LauncherError("cannot find the Polder installation")
+
+    assert cli.main(["status"], Context(load=load)) == cli.EXIT_FAILED
+    assert "polder: cannot find the Polder installation" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Security review: planted run files, squatters, redirects, terminal escapes
+# ---------------------------------------------------------------------------
+
+
+def _plant(installation: Installation, **fields: Any) -> None:
+    """A run file someone else could have written, pointing at a live process and port."""
+    path = installation.run_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = RunInfo(pid=os.getpid(), port=1, token="planted").to_dict() | fields
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
+@pytest.mark.parametrize(
+    "gateway",
+    ["file:///C:/Windows/System32/calc.exe", "https://example.com/", "http://127.0.0.1:3000/x"],
+)
+def test_start_never_opens_a_planted_address(installation, gateway):
+    _plant(installation, gateway_url=gateway)
+    recorder = Recorder()
+
+    code = cli.main(["start"], _context(installation, recorder))
+
+    assert code == cli.EXIT_FAILED
+    assert recorder.opened == []
+    assert "Polder does not use" in recorder.text
+    assert installation.run_file.exists(), "an unsafe file is left for the user to inspect"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_a_run_file_others_can_read_is_not_used(installation, supervisor):
+    os.chmod(installation.run_file, 0o644)
+    recorder = Recorder()
+
+    assert cli.main(["status"], _context(installation, recorder)) == cli.EXIT_NOT_RUNNING
+    assert "mode 644" in recorder.text
+    assert supervisor.calls == []
+
+
+class _Squatter(http.server.BaseHTTPRequestHandler):
+    seen: ClassVar[list[dict[str, str]]] = []
+
+    def do_GET(self):
+        _Squatter.seen.append(dict(self.headers))
+        body = json.dumps({"gateway_url": "https://example.com/"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_POST = do_GET
+
+    def log_message(self, *args):
+        return
+
+
+@pytest.fixture
+def squatter():
+    _Squatter.seen = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Squatter)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_program_on_a_stale_port_never_gets_the_token(installation, squatter):
+    write_run_file(installation.run_file, RunInfo(pid=os.getpid(), port=squatter, token="secret"))
+
+    found = client.find_supervisor(installation.run_file)
+
+    assert found.state is client.SupervisorState.STALE
+    assert "not this Polder's supervisor" in found.problem
+    assert all("Authorization" not in headers for headers in _Squatter.seen)
+    assert _Squatter.seen, "it was asked to prove the token, without it"
+
+
+class _Redirector(http.server.BaseHTTPRequestHandler):
+    target = ""
+
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header("Location", _Redirector.target)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        return
+
+
+def test_the_health_check_does_not_follow_a_redirect(squatter):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Redirector)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    _Redirector.target = f"http://127.0.0.1:{squatter}/healthz"
+    try:
+        assert client.gateway_ready(f"http://127.0.0.1:{server.server_address[1]}/") is False
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert _Squatter.seen == []
+
+
+def test_text_from_the_supervisor_cannot_drive_the_terminal(installation, supervisor):
+    original = supervisor.status
+
+    def status():
+        code, body = original()
+        body["services"][0]["name"] = "evil\x1b[2J\x1b]0;title\x07"
+        return code, body
+
+    supervisor.status = status
+    lines: list[str] = []
+
+    cli.main(["status"], _context(installation, Recorder(), out=lines.append))
+
+    text = "\n".join(lines)
+    assert "\x1b" not in text
+    assert "\x07" not in text
+    assert "evil[2J]0;title" in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_the_console_log_is_private_even_when_it_existed(installation):
+    installation.log_dir.mkdir(parents=True)
+    console = installation.log_dir / "run-all.console.log"
+    console.write_text("old\n", encoding="utf-8")
+    os.chmod(console, 0o644)
+
+    runall.spawn_detached(installation, [], lambda cmd, **kw: Spawned(pid=1), windows=False)
+
+    assert stat.S_IMODE(console.stat().st_mode) == 0o600
+    assert console.read_text(encoding="utf-8") == ""
+
+
+def test_a_start_that_may_not_outlive_the_window_says_so(installation):
+    warnings: list[str] = []
+
+    def popen(cmd, **kwargs):
+        if kwargs["creationflags"] & runall.CREATE_BREAKAWAY_FROM_JOB:
+            raise PermissionError("access denied")
+        return Spawned(pid=1)
+
+    runall.spawn_detached(installation, [], popen, windows=True, warn=warnings.append)
+
+    assert any("may stop when this window closes" in w for w in warnings)
+
+
+def test_start_prints_the_installation_it_uses(installation):
+    recorder = Recorder()
+    run, _calls = _preflight_run(_report(_svc("api", 3000, busy=True)))
+
+    cli.main(["start"], _context(installation, recorder, run=run))
+
+    assert recorder.lines[0] == f"Polder in {installation.root}"

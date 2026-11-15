@@ -1,0 +1,513 @@
+"""The `polder` command: start, stop, and check a local Polder (ADR 0006 beta.1, ADR 0015).
+
+    polder start [--profile ID] [--no-browser]   start everything in the background, wait until
+                                                 the gateway answers, open the browser
+    polder status                                what runs, and whether it answers
+    polder index                                 index the documents (no second terminal)
+    polder stop                                  stop cleanly, then report
+    polder logs [--follow]                       the supervisor's log
+    polder doctor                                check what Polder needs; plain-language fixes
+
+`polder` starts one supervisor (``tools/run-all.py --detached``) and talks to it through its
+loopback control channel; it never starts a service itself. Exit codes: 0 done, 1 failed,
+3 Polder is not running (status, index) or a port it needs is taken (start).
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+import time
+import webbrowser
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from polder_launcher import doctor
+from polder_launcher.client import (
+    ChannelError,
+    ControlClient,
+    Supervisor,
+    SupervisorState,
+    clear_stale,
+    find_supervisor,
+    gateway_ready,
+)
+from polder_launcher.layout import (
+    LOG_PATTERN,
+    Installation,
+    LauncherError,
+    load_installation,
+)
+from polder_launcher.runall import (
+    Runner,
+    browser_target,
+    preflight,
+    profile_args,
+    spawn_detached,
+    tail_lines,
+)
+from polder_sdk.runfile import RunFileError, loopback_url, pid_alive, read_run_file
+
+EXIT_OK, EXIT_FAILED, EXIT_NOT_RUNNING = 0, 1, 3
+DEFAULT_START_TIMEOUT_S = 600.0
+PROGRESS_EVERY_S = 15.0
+START_CMD = "uv run polder start"
+STOP_CMD = "uv run polder stop"
+
+
+@dataclass
+class Context:
+    """Everything a command touches outside this process; tests replace parts of it."""
+
+    load: Callable[[], Installation] = load_installation
+    run: Runner = subprocess.run
+    popen: Callable[..., Any] = subprocess.Popen
+    open_browser: Callable[[str], bool] = webbrowser.open
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+    out: Callable[[str], None] = field(default=lambda text: print(text, flush=True))
+    detect: Callable[[], Any] | None = None
+
+
+# C0 and C1 control characters (escape sequences included), except tab: text from the supervisor,
+# its logs, or a run file is data and must not drive the terminal.
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+
+
+def printable(text: str) -> str:
+    """``text`` without control characters, so it cannot move the cursor or recolor the terminal."""
+    return _CONTROL.sub("", text)
+
+
+def _say_unsafe(ctx: Context, installation: Installation, found: Supervisor) -> None:
+    ctx.out(
+        f"Polder does not use {installation.run_file}: {found.problem}. Somebody else may have "
+        "put it there. Look at it, and delete it if you did not expect it; `polder` never "
+        "removes it for you."
+    )
+
+
+def _say_not_running(ctx: Context, installation: Installation, found: Supervisor) -> None:
+    if found.state is SupervisorState.UNSAFE:
+        _say_unsafe(ctx, installation, found)
+    elif found.state is SupervisorState.STALE and found.info is not None:
+        ctx.out(
+            f"Polder is not running. A run file from an earlier run (pid {found.info.pid}) was "
+            f"left behind at {installation.run_file}; `{START_CMD}` removes it."
+        )
+    elif found.state is SupervisorState.UNREADABLE:
+        ctx.out(f"Polder is not running. {found.problem}; `{START_CMD}` replaces it.")
+    else:
+        ctx.out("Polder is not running.")
+
+
+def _run_all_args(args: argparse.Namespace, installation: Installation) -> list[str]:
+    extra = profile_args(installation, getattr(args, "profile", None))
+    for flag in ("only", "skip", "config"):
+        value = getattr(args, flag, None)
+        if value:
+            extra += [f"--{flag}", value]
+    if getattr(args, "skip_build", False):
+        extra.append("--skip-build")
+    return extra
+
+
+# ---------------------------------------------------------------------------
+# start
+# ---------------------------------------------------------------------------
+
+
+def _open(ctx: Context, installation: Installation, url: str, no_browser: bool) -> None:
+    """Open the gateway: only a loopback http(s) address, never what a file says as such."""
+    if no_browser or not url:
+        return
+    target = browser_target(installation, url, ctx.run)
+    if not target:
+        ctx.out("The gateway address is not a loopback address; not opening it.")
+        return
+    try:
+        opened = ctx.open_browser(target)
+    except Exception:  # webbrowser raises when no browser can be found
+        opened = False
+    if not opened:
+        ctx.out(f"Open {url} in your browser.")
+
+
+def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
+    installation = ctx.load()
+    ctx.out(f"Polder in {installation.root}")
+    found = find_supervisor(installation.run_file)
+    if found.state is SupervisorState.UNSAFE:
+        _say_unsafe(ctx, installation, found)
+        return EXIT_FAILED
+    if found.state is SupervisorState.RUNNING and found.info is not None:
+        url = found.info.gateway_url
+        ctx.out(f"Polder already runs (pid {found.info.pid}){f': {url}' if url else ''}.")
+        _open(ctx, installation, url, args.no_browser)
+        return EXIT_OK
+    if clear_stale(installation.run_file, found):
+        ctx.out(f"Removed a run file left behind by an earlier run ({installation.run_file}).")
+
+    run_all_args = _run_all_args(args, installation)
+    check = preflight(installation, run_all_args, ctx.run)
+    if check.report is None:
+        ctx.out("Polder cannot start:")
+        for line in check.errors:
+            ctx.out(f"  {line}")
+        ctx.out("`uv run polder doctor` checks everything and says how to fix it.")
+        return EXIT_FAILED
+    if check.busy:
+        for service in check.busy:
+            owner = service.get("owner")
+            by = f"by {owner}" if owner else "by another program"
+            ctx.out(f"Port {service.get('port')} is taken {by}; {service.get('name')} needs it.")
+        ctx.out(
+            "Polder did not start. Stop that program first. If it is an earlier Polder, run "
+            f"`{STOP_CMD}`; `uv run polder doctor` shows more."
+        )
+        return EXIT_NOT_RUNNING
+    for service in check.services:
+        for hint in service.get("prereqs") or []:
+            ctx.out(f"Note: {service.get('name')} may not start: {hint}")
+
+    proc, console = spawn_detached(
+        installation, run_all_args, ctx.popen, warn=lambda text: ctx.out(f"Warning: {text}")
+    )
+    url = loopback_url(check.gateway_url)
+    ctx.out(
+        "Starting Polder in the background. The first start builds the web app and loads the "
+        "models; that can take a few minutes."
+    )
+    return _wait_until_ready(args, ctx, installation, proc, console, url)
+
+
+def _wait_until_ready(
+    args: argparse.Namespace,
+    ctx: Context,
+    installation: Installation,
+    proc: Any,
+    console: Path,
+    url: str,
+) -> int:
+    deadline = ctx.clock() + args.timeout
+    next_progress = ctx.clock() + PROGRESS_EVERY_S
+    while ctx.clock() < deadline:
+        rc = proc.poll()
+        if rc is not None:
+            ctx.out(f"Polder stopped while starting (exit code {rc}). The last lines it wrote:")
+            for line in tail_lines(console, 25):
+                ctx.out(f"  {line}")
+            ctx.out(f"The whole log: {console}. `uv run polder doctor` checks the setup.")
+            return EXIT_NOT_RUNNING if rc == EXIT_NOT_RUNNING else EXIT_FAILED
+        try:
+            info = read_run_file(installation.run_file)
+        except RunFileError:
+            info = None
+        mine = info is not None and info.pid == proc.pid
+        if mine and (not url or gateway_ready(url)):
+            if url:
+                ctx.out(f"Polder is ready: {url}")
+            else:
+                ctx.out("Polder runs (no gateway on this machine).")
+            _open(ctx, installation, url, args.no_browser)
+            ctx.out(
+                f"Index your documents with `uv run polder index`; stop Polder with `{STOP_CMD}`."
+            )
+            return EXIT_OK
+        if ctx.clock() >= next_progress:
+            next_progress = ctx.clock() + PROGRESS_EVERY_S
+            ctx.out(_progress(info if mine else None))
+        ctx.sleep(1.0)
+    ctx.out(
+        f"Polder is still starting after {args.timeout:.0f} s and keeps going in the background. "
+        "`uv run polder status` shows what is up, `uv run polder logs` what it prints."
+    )
+    return EXIT_FAILED
+
+
+def _progress(info: Any) -> str:
+    if info is None:
+        return "Still starting (preparing the services)..."
+    try:
+        _status, body = ControlClient(info, timeout_s=5).status()
+    except ChannelError:
+        return "Still starting..."
+    services = body.get("services") or []
+    up = sum(1 for s in services if s.get("health") == "ok")
+    with_port = sum(1 for s in services if s.get("health") in ("ok", "down"))
+    return f"Still starting: {up} of {with_port} services answer..."
+
+
+# ---------------------------------------------------------------------------
+# status, stop, index
+# ---------------------------------------------------------------------------
+
+
+def _client(ctx: Context, installation: Installation) -> ControlClient | None:
+    found = find_supervisor(installation.run_file)
+    if found.state is not SupervisorState.RUNNING or found.info is None:
+        _say_not_running(ctx, installation, found)
+        return None
+    return ControlClient(found.info)
+
+
+def cmd_status(args: argparse.Namespace, ctx: Context) -> int:
+    installation = ctx.load()
+    client = _client(ctx, installation)
+    if client is None:
+        return EXIT_NOT_RUNNING
+    try:
+        _code, body = client.status()
+    except ChannelError as exc:
+        ctx.out(f"Polder (pid {client.info.pid}) did not answer: {exc}.")
+        return EXIT_FAILED
+    sup = body.get("supervisor") or {}
+    state = "is stopping" if sup.get("state") == "stopping" else "is running"
+    profile = sup.get("profile") or "none"
+    ctx.out(
+        f"Polder {state} (pid {sup.get('pid')}, profile {profile}, since {sup.get('started_at')})."
+    )
+    if body.get("gateway_url"):
+        ctx.out(f"Address: {body['gateway_url']}")
+    services = body.get("services") or []
+    if services:
+        ctx.out(f"  {'service':<20} {'state':<11} {'answers':<8} port")
+        for s in services:
+            answers = {"ok": "yes", "down": "no"}.get(str(s.get("health")), "-")
+            port = s.get("port") if s.get("port") is not None else "-"
+            ctx.out(f"  {s.get('name', '?'):<20} {s.get('state', '?'):<11} {answers:<8} {port}")
+    for s in body.get("skipped") or []:
+        ctx.out(f"  {s.get('name')} does not run: {s.get('reason')}")
+    for run in body.get("index") or []:
+        how = "through the agent" if run.get("via") == "agent" else "as a pipeline run"
+        rc = f", exit code {run['rc']}" if "rc" in run else ""
+        ctx.out(f"Indexing {run.get('service')} ({how}): {run.get('state')}{rc}")
+    if sup.get("log_dir"):
+        ctx.out(f"Logs: {sup['log_dir']}")
+    return EXIT_OK
+
+
+def cmd_stop(args: argparse.Namespace, ctx: Context) -> int:
+    installation = ctx.load()
+    found = find_supervisor(installation.run_file)
+    if found.state is SupervisorState.UNSAFE:
+        _say_unsafe(ctx, installation, found)
+        return EXIT_FAILED
+    if found.state is not SupervisorState.RUNNING or found.info is None:
+        if clear_stale(installation.run_file, found):
+            ctx.out(
+                f"Polder was not running; removed a leftover run file ({installation.run_file})."
+            )
+        else:
+            ctx.out("Polder is not running.")
+        return EXIT_OK
+    info = found.info
+    ctx.out(f"Stopping Polder (pid {info.pid}); this takes up to {info.grace_s:.0f} seconds...")
+    budget = info.grace_s + 120.0
+    try:
+        code, body = ControlClient(info).stop(timeout_s=budget)
+    except ChannelError as exc:
+        code, body = 0, {"error": str(exc)}
+    report = body.get("report") if code == 200 else None
+    if isinstance(report, dict):
+        if report.get("clean"):
+            ctx.out(f"Stopped cleanly: {', '.join(report['clean'])}")
+        if report.get("killed"):
+            ctx.out("Had to be stopped hard after the grace period: " + ", ".join(report["killed"]))
+    deadline = ctx.clock() + 30.0
+    while pid_alive(info.pid) and ctx.clock() < deadline:
+        ctx.sleep(0.25)
+    if pid_alive(info.pid):
+        ctx.out(f"The supervisor (pid {info.pid}) is still running; `polder status` shows why.")
+        return EXIT_FAILED
+    if installation.run_file.exists():
+        try:
+            leftover = read_run_file(installation.run_file)
+        except RunFileError:
+            leftover = None
+        if leftover is not None and leftover.pid == info.pid:
+            clear_stale(installation.run_file, Supervisor(SupervisorState.STALE, leftover))
+    ctx.out("Polder has stopped.")
+    return EXIT_OK
+
+
+def cmd_index(args: argparse.Namespace, ctx: Context) -> int:
+    installation = ctx.load()
+    client = _client(ctx, installation)
+    if client is None:
+        ctx.out(f"Start it first with `{START_CMD}`.")
+        return EXIT_NOT_RUNNING
+    try:
+        code, body = client.index()
+    except ChannelError as exc:
+        ctx.out(f"Polder did not answer: {exc}.")
+        return EXIT_FAILED
+    if "error" in body:
+        ctx.out(f"Cannot index: {body['error']}")
+        return EXIT_FAILED
+    for result in body.get("results") or []:
+        name, status = result.get("service"), result.get("status")
+        how = "through the running agent" if result.get("via") == "agent" else "as a pipeline run"
+        if status == "started":
+            ctx.out(f"Indexing {name} started ({how}).")
+        elif status == "already-running":
+            ctx.out(f"{name} is already indexing.")
+        else:
+            ctx.out(f"Cannot index {name}: {result.get('error') or status}")
+    if code in (200, 202):
+        ctx.out(
+            "`uv run polder logs --follow` shows the progress; `uv run polder status` shows "
+            "when it is done."
+        )
+        return EXIT_OK
+    return EXIT_FAILED
+
+
+# ---------------------------------------------------------------------------
+# logs, doctor
+# ---------------------------------------------------------------------------
+
+
+def _log_dir(installation: Installation) -> Path:
+    found = find_supervisor(installation.run_file)
+    if found.state is SupervisorState.RUNNING and found.info is not None and found.info.log_dir:
+        return Path(found.info.log_dir)
+    return installation.log_dir
+
+
+def _newest_log(directory: Path) -> Path | None:
+    files = [p for p in directory.glob(LOG_PATTERN) if p.is_file()]
+    return max(files, key=lambda p: (p.stat().st_mtime, p.name)) if files else None
+
+
+def cmd_logs(args: argparse.Namespace, ctx: Context) -> int:
+    installation = ctx.load()
+    directory = _log_dir(installation)
+    current = _newest_log(directory)
+    if current is None:
+        ctx.out(f"No log files in {directory} yet; `{START_CMD}` writes them there.")
+        return EXIT_FAILED
+    for line in tail_lines(current, args.lines):
+        ctx.out(line)
+    if not args.follow:
+        return EXIT_OK
+    position = current.stat().st_size
+    try:
+        while True:
+            ctx.sleep(0.5)
+            newest = _newest_log(directory)
+            if newest is not None and newest != current:
+                current, position = newest, 0
+                ctx.out(f"--- {current.name}")
+            try:
+                with current.open("rb") as handle:
+                    handle.seek(position)
+                    chunk = handle.read()
+            except OSError:
+                continue
+            if chunk:
+                complete, _, _rest = chunk.rpartition(b"\n")
+                if complete:
+                    position += len(complete) + 1
+                    for line in complete.decode("utf-8", errors="replace").splitlines():
+                        ctx.out(line)
+    except KeyboardInterrupt:
+        return EXIT_OK
+
+
+def cmd_doctor(args: argparse.Namespace, ctx: Context) -> int:
+    installation = ctx.load()
+    detect = ctx.detect
+    if detect is None and not args.no_hardware:
+        from polder_sdk.hardware import detect_hardware
+
+        detect = detect_hardware
+    ctx.out(f"Polder doctor ({installation.root})")
+    checks = doctor.run_checks(
+        installation, _run_all_args(args, installation), run=ctx.run, detect=detect
+    )
+    lines, code = doctor.render(checks)
+    for line in lines:
+        ctx.out(line)
+    return code
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="polder", description="Start, stop, and check Polder on this computer."
+    )
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def profile_option(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--profile",
+            default=None,
+            metavar="ID",
+            help="system profile (default: the one setup recorded for this computer, `auto`)",
+        )
+
+    start = sub.add_parser("start", help="start Polder in the background and open the browser")
+    profile_option(start)
+    start.add_argument("--no-browser", action="store_true", help="do not open the browser")
+    start.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_START_TIMEOUT_S,
+        metavar="SECONDS",
+        help=f"how long to wait for the gateway (default {DEFAULT_START_TIMEOUT_S:.0f})",
+    )
+    start.add_argument("--only", default="", help="(developers) start only these services")
+    start.add_argument("--skip", default="", help="(developers) do not start these services")
+    start.add_argument("--config", default="", help="(developers) another service inventory")
+    start.add_argument("--skip-build", action="store_true", help="(developers) no web build")
+    start.set_defaults(handler=cmd_start)
+
+    sub.add_parser("status", help="show what runs").set_defaults(handler=cmd_status)
+    sub.add_parser("stop", help="stop Polder cleanly").set_defaults(handler=cmd_stop)
+    sub.add_parser("index", help="index the documents").set_defaults(handler=cmd_index)
+
+    logs = sub.add_parser("logs", help="show the log")
+    logs.add_argument("--follow", "-f", action="store_true", help="keep showing new lines")
+    logs.add_argument("--lines", "-n", type=int, default=50, help="how many lines (default 50)")
+    logs.set_defaults(handler=cmd_logs)
+
+    check = sub.add_parser("doctor", help="check what Polder needs and how to fix it")
+    profile_option(check)
+    check.add_argument("--config", default="", help="(developers) another service inventory")
+    check.add_argument(
+        "--no-hardware", action="store_true", help="skip the hardware check of the profile"
+    )
+    check.set_defaults(handler=cmd_doctor)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None, ctx: Context | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+    args = build_parser().parse_args(argv)
+    context = ctx or Context()
+    shown = context.out
+    context = replace(context, out=lambda text: shown(printable(text)))
+    try:
+        code: int = args.handler(args, context)
+    except LauncherError as exc:
+        print(f"polder: {exc}", file=sys.stderr, flush=True)
+        return EXIT_FAILED
+    except KeyboardInterrupt:
+        return EXIT_FAILED
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

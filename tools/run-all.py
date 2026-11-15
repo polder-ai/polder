@@ -11,6 +11,13 @@ process group). run-all then waits up to `--shutdown-grace` seconds (default 20)
 for them to finish their own shutdown and only then stops what still runs. Usually
 everything is gone within a few seconds.
 
+Without a console, stop through the control channel (ADR 0015): run-all listens on a
+free loopback port and writes the port and a random token to run.json next to
+state.json (owner-only). `polder stop` (packages/launcher) uses it; so do
+`polder status` and `polder index`. Such a stop asks the services to shut down one by
+one, the last of the inventory first, and kills what still runs after the grace
+period. `polder start` runs run-all with --detached, without a console.
+
 A second Ctrl+C is a hard stop. It reaches the services as well, and uvicorn then
 skips its clean shutdown: tracebacks with `CancelledError`, and SQLite may leave
 its -wal/-shm files behind. run-all gives them two more seconds to exit on their
@@ -31,6 +38,10 @@ Examples:
 
     # Print the inventory without starting anything:
     python tools/run-all.py --list
+
+    # Check ports, prerequisites and configuration of what would start, as JSON
+    # (what `polder start` and `polder doctor` read); starts nothing:
+    python tools/run-all.py --preflight
 
     # Pick the machine profile. tools/run-all.<profile>.yaml becomes the inventory
     # (when it exists), POLDER_PROFILE is passed to every child so each component
@@ -94,6 +105,8 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -115,7 +128,11 @@ from bootstrap_helpers import (
     venv_python,
 )
 from log_sink import DailyFileSink, SinkConfig
-from win_supervision import enable_kill_on_close_job, install_console_event_logger
+from win_supervision import (
+    enable_kill_on_close_job,
+    install_console_event_logger,
+    send_console_ctrl_c,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "tools" / "run-all.yaml"
@@ -155,6 +172,13 @@ _ensure_dependencies()
 
 import yaml  # noqa: E402
 
+from control_channel import (  # noqa: E402 - imports polder_sdk, importable only from here
+    ControlChannel,
+    ParentWatch,
+    StopReport,
+    parent_alive_check,
+    stop_in_order,
+)
 from polder_sdk.paths import (  # noqa: E402
     config_dir,
     config_file_for,
@@ -181,6 +205,15 @@ from polder_sdk.profile import (  # noqa: E402
     read_profile_state,
     state_file,
     summary_lines,
+)
+from polder_sdk.runfile import (  # noqa: E402
+    RunFileError,
+    RunInfo,
+    read_run_file,
+    remove_run_file,
+    run_file,
+    supervisor_reachable,
+    write_run_file,
 )
 
 # Production build output, relative to the repository root. The web path mirrors the
@@ -222,6 +255,14 @@ _LOOPBACK_REACHABLE_HOSTS = {"", "0.0.0.0", "::", "127.0.0.1"}
 # A kill skips all of that and leaves the WAL next to the database.
 DEFAULT_SHUTDOWN_GRACE_S = 20.0
 
+# A stop without a console (control channel, parent exit, SIGTERM) asks the services one
+# by one, the last of the inventory first; each gets this long to exit before the next one
+# is asked. Every service is asked within the grace period.
+DEFAULT_STOP_STEP_S = 5.0
+
+# Exit code of run-all when a port a service needs is already taken (--detached).
+EXIT_PORTS_BUSY = 3
+
 # A second Ctrl+C reaches the services as well, so they are already on their way
 # out (uvicorn force-exits). This window lets them finish that exit instead of being
 # killed halfway; whatever still runs after it is stopped.
@@ -252,6 +293,19 @@ _console_timestamps = False
 # replayed into the file once it is open; None = no longer collecting.
 _EARLY_LINE_CAP = 200
 _early_lines: list[str] | None = []
+# --detached: nobody reads the console (polder start sends it to run-all.console.log). Once the
+# daily log is open nothing more goes there, and before that, or while the log is paused, at most
+# CONSOLE_CAP_BYTES, so the console file stays small and holds no service output.
+CONSOLE_CAP_BYTES = 1_000_000
+_console_detached = False
+_console_bytes = 0
+
+
+def set_detached_console(detached: bool) -> None:
+    """Quiet, capped console output for --detached (see CONSOLE_CAP_BYTES)."""
+    global _console_detached, _console_bytes
+    with _print_lock:
+        _console_detached, _console_bytes = detached, 0
 
 
 def emit(text: str, *, is_error: bool = False) -> None:
@@ -262,6 +316,7 @@ def emit(text: str, *, is_error: bool = False) -> None:
     catches real start-up crashes; a sink that paused after an I/O error hands
     errors back to stderr.
     """
+    global _console_bytes
     with _print_lock:
         sink = _log_sink
         if sink is not None and sink.active:
@@ -271,7 +326,13 @@ def emit(text: str, *, is_error: bool = False) -> None:
         shown = text
         if _console_timestamps:
             shown = f"{datetime.now().astimezone().isoformat(timespec='seconds')} {text}"
-        print(shown, file=stream, flush=True)
+        if not _console_detached:
+            print(shown, file=stream, flush=True)
+        elif not (sink is not None and sink.active) and _console_bytes < CONSOLE_CAP_BYTES:
+            _console_bytes += len(shown.encode("utf-8", "replace")) + 1
+            print(shown, file=stream, flush=True)
+            if _console_bytes >= CONSOLE_CAP_BYTES:
+                print("[run-all] console output capped; see the daily log", file=stream, flush=True)
         if sink is not None:
             sink.write(text)
         elif _early_lines is not None and len(_early_lines) < _EARLY_LINE_CAP:
@@ -1114,9 +1175,13 @@ class Service:
         resolved: ResolvedCommand,
         policy: RestartPolicy | None = None,
         clock: Callable[[], float] = time.monotonic,
+        new_group: bool = False,
     ) -> None:
         self.name = name
         self.resolved = resolved
+        # --detached: the service runs in a process group of its own, so a clean stop can
+        # reach the whole service (uv and its Python, pnpm and its node) without a console.
+        self.new_group = new_group
         self.proc: subprocess.Popen[str] | None = None
         self.reader: threading.Thread | None = None
         # True when a cmd.exe wrapper runs the service (pnpm on Windows).
@@ -1140,6 +1205,13 @@ class Service:
         # (pnpm.cmd) needs shell=True, so that case is handled explicitly.
         use_shell = needs_shell(self.resolved.cmd)
         self.shell_wrapped = use_shell
+        group: dict[str, Any] = {}
+        if self.new_group:
+            if IS_WINDOWS:
+                # The group receives CTRL_BREAK on a stop (see request_clean_stop).
+                group["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                group["process_group"] = 0
         try:
             self.proc = subprocess.Popen(
                 self.resolved.cmd,
@@ -1155,6 +1227,7 @@ class Service:
                 encoding="utf-8",
                 errors="replace",
                 shell=use_shell,
+                **group,
             )
         except OSError as exc:
             err(f"{self.name}: failed to start: {exc}")
@@ -1181,11 +1254,12 @@ class Service:
             emit(f"{prefix}{stripped}")
         # Child closed stdout: the process has probably exited.
 
-    def stop(self, timeout_s: float = 8.0) -> None:
+    def stop(self, timeout_s: float = 8.0) -> str:
+        """Terminate the child and wait; "" (not running), "stopped" or "killed"."""
         if self.proc is None:
-            return
+            return ""
         if self.proc.poll() is not None:
-            return
+            return ""
         info(f"stopping {self.name} (pid={self.proc.pid})")
         try:
             # A hard stop on Windows: TerminateProcess runs no cleanup at all. On
@@ -1202,6 +1276,61 @@ class Service:
                 self.proc.kill()
             except OSError as exc:
                 warn(f"{self.name}: kill failed: {exc}")
+            return "killed"
+        return "stopped"
+
+    def request_clean_stop(self) -> None:
+        """Ask the service to shut down cleanly, without a console (the stop protocol, step 2).
+
+        In its own process group (--detached): SIGTERM to the group on Linux and macOS, and
+        CTRL_BREAK to the group on Windows; uvicorn treats both like Ctrl+C. Sharing run-all's
+        group (a console run): SIGTERM to the child on Linux and macOS, which uv and pnpm pass
+        on. On Windows such a child cannot be reached alone: the console stop sends Ctrl+C to
+        the whole console instead (see SupervisorControl.request_stop), and this falls back to
+        TerminateProcess.
+        """
+        proc = self.proc
+        if proc is None or proc.poll() is not None:
+            return
+        info(f"asking {self.name} to stop (pid={proc.pid})")
+        if IS_WINDOWS:
+            if self.new_group:
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                proc.terminate()
+        elif self.new_group:
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.send_signal(signal.SIGTERM)
+
+    def hard_stop(self) -> None:
+        """Kill the service (the stop protocol, step 4): its whole process group on POSIX.
+
+        On Windows the child is terminated; whatever it started dies with run-all's
+        kill-on-close job object when run-all exits.
+        """
+        proc = self.proc
+        if proc is None or proc.poll() is not None:
+            return
+        warn(f"{self.name}: still running after the grace period; killing it (pid={proc.pid})")
+        if self.new_group and not IS_WINDOWS:
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+
+    def sweep_group(self) -> None:
+        """Kill what is left in the service's own process group (POSIX, --detached).
+
+        A service whose main process exited can leave a child behind (a node process under
+        pnpm) that keeps holding the port. On Windows the job object does this when run-all
+        exits.
+        """
+        if self.proc is None or not self.new_group or IS_WINDOWS:
+            return
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.proc.pid, signal.SIGKILL)
 
     @property
     def running(self) -> bool:
@@ -1297,6 +1426,50 @@ def load_logging_config(config_path: Path, fallback: Path | None = None) -> Logg
         if isinstance(raw, dict) and "logging" in raw:
             return parse_logging_config(raw["logging"], path.name)
     return LoggingConfig()
+
+
+_SHUTDOWN_KEYS = ("grace_s", "step_s")
+
+
+@dataclass(frozen=True)
+class ShutdownConfig:
+    """The top-level `shutdown:` block: how long a stop may take."""
+
+    grace_s: float = DEFAULT_SHUTDOWN_GRACE_S
+    step_s: float = DEFAULT_STOP_STEP_S
+
+
+def _seconds(source: str, key: str, value: object, minimum: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < minimum:
+        raise ValueError(f"{source}: shutdown.{key} must be a number >= {minimum:g}, not {value!r}")
+    return float(value)
+
+
+def parse_shutdown_config(raw: object, source: str) -> ShutdownConfig:
+    """Validate a `shutdown:` block; absent keys keep their defaults."""
+    if raw is None:
+        return ShutdownConfig()
+    if not isinstance(raw, dict):
+        raise ValueError(f"{source}: `shutdown:` must be a mapping")
+    unknown = sorted(set(raw) - set(_SHUTDOWN_KEYS))
+    if unknown:
+        raise ValueError(f"{source}: unknown key(s) in `shutdown:`: {', '.join(map(str, unknown))}")
+    defaults = ShutdownConfig()
+    return ShutdownConfig(
+        grace_s=_seconds(source, "grace_s", raw.get("grace_s", defaults.grace_s), 1),
+        step_s=_seconds(source, "step_s", raw.get("step_s", defaults.step_s), 0),
+    )
+
+
+def load_shutdown_config(config_path: Path, fallback: Path | None = None) -> ShutdownConfig:
+    """`shutdown:` of the inventory in use, else of the shared run-all.yaml."""
+    for path in (config_path, fallback):
+        if path is None or not path.is_file():
+            continue
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if isinstance(raw, dict) and "shutdown" in raw:
+            return parse_shutdown_config(raw["shutdown"], path.name)
+    return ShutdownConfig()
 
 
 def expand_vars(text: str) -> tuple[str, list[str]]:
@@ -1467,6 +1640,113 @@ def service_port(spec: dict[str, Any]) -> int | None:
         return None
 
 
+def _posix_port_owner(
+    port: int,
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    which: Callable[[str], str | None],
+) -> str | None:
+    lsof = which("lsof")
+    if not lsof:
+        return None
+    out = run(
+        [lsof, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpc"],
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=False,
+    ).stdout
+    pid = name = ""
+    for line in (out or "").splitlines():
+        if line.startswith("p") and not pid:
+            pid = line[1:]
+        elif line.startswith("c") and not name:
+            name = line[1:]
+    return f"{name or '?'} (pid {pid})" if pid.isdigit() else None
+
+
+# A listening socket in `netstat -ano` has no remote end; the state column is localized.
+_NETSTAT_NO_PEER = ("0.0.0.0:0", "[::]:0", "*:*")
+
+
+def _windows_port_owner(
+    port: int,
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    which: Callable[[str], str | None],
+) -> str | None:
+    # The console code page is not the locale's: undecodable bytes must not fail the lookup.
+    out = run(
+        ["netstat", "-ano", "-p", "TCP"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=5,
+        check=False,
+    ).stdout
+    pid = ""
+    for line in (out or "").splitlines():
+        parts = line.split()
+        if (
+            len(parts) >= 5
+            and parts[0].upper() == "TCP"
+            and parts[1].rsplit(":", 1)[-1] == str(port)
+            and parts[2] in _NETSTAT_NO_PEER
+        ):
+            pid = parts[-1]
+            break
+    if not pid.isdigit():
+        return None
+    listing = run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=5,
+        check=False,
+    ).stdout
+    first = (listing or "").strip().splitlines()[0] if (listing or "").strip() else ""
+    name = first.split('","', 1)[0].strip('"') if first.startswith('"') else ""
+    return f"{name or '?'} (pid {pid})"
+
+
+def port_owner(
+    port: int,
+    *,
+    windows: bool | None = None,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    which: Callable[[str], str | None] = shutil.which,
+) -> str | None:
+    """Name and pid of the process that listens on ``port``, when that is cheap to learn.
+
+    `lsof` on Linux and macOS, `netstat -ano` and `tasklist` on Windows, each with a short
+    timeout. None when the tool is missing, fails, or the owner belongs to another user.
+    """
+    lookup = _windows_port_owner if (IS_WINDOWS if windows is None else windows) else None
+    try:
+        if lookup is not None:
+            return lookup(port, run, which)
+        return _posix_port_owner(port, run, which)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def busy_ports(
+    services_to_run: list[tuple[str, dict[str, Any]]],
+    listening: Callable[[str], bool] | None = None,
+    owner: Callable[[int], str | None] | None = None,
+) -> list[tuple[str, int, str | None]]:
+    """(service, port, owner) for every service whose port already accepts connections."""
+    probe = listening or is_listening
+    who = owner or port_owner
+    busy: list[tuple[str, int, str | None]] = []
+    for name, spec in services_to_run:
+        if spec.get("skip_if_listening"):
+            continue  # handled explicitly by skip_if_listening
+        port = service_port(spec)
+        if port is not None and probe(f"127.0.0.1:{port}"):
+            busy.append((name, port, who(port)))
+    return busy
+
+
 def warn_busy_ports(services_to_run: list[tuple[str, dict[str, Any]]]) -> list[str]:
     """Warn for every service whose port already answers before it starts.
 
@@ -1474,16 +1754,13 @@ def warn_busy_ports(services_to_run: list[tuple[str, dict[str, Any]]]) -> list[s
     would then fail to bind and burn its restart budget.
     """
     busy: list[str] = []
-    for name, spec in services_to_run:
-        if spec.get("skip_if_listening"):
-            continue  # handled explicitly by skip_if_listening
-        port = service_port(spec)
-        if port is not None and is_listening(f"127.0.0.1:{port}"):
-            busy.append(name)
-            warn(
-                f"{name}: port {port} is already in use. Is an earlier instance still "
-                "running? See docs/operations/run-all.md (leftover processes)"
-            )
+    for name, port, owner in busy_ports(services_to_run):
+        busy.append(name)
+        by = f" by {owner}" if owner else ""
+        warn(
+            f"{name}: port {port} is already in use{by}. Is an earlier instance still "
+            "running? See docs/operations/run-all.md (leftover processes)"
+        )
     return busy
 
 
@@ -1718,10 +1995,452 @@ def any_alive(runners: list[Service]) -> bool:
     return any(r.running or r.restart_pending for r in runners)
 
 
+# ---------------------------------------------------------------------------
+# Control channel (ADR 0015): status, stop and index without a console
+# ---------------------------------------------------------------------------
+
+
+def gateway_url(selected: list[tuple[str, dict[str, Any]]]) -> str:
+    """The address of the API gateway among ``selected`` (its spec has `gateway: true`).
+
+    http, or https when polder.yaml gives the gateway a certificate (api.tls). Empty when the
+    gateway is not part of this run (an ingest machine, or --only without it).
+    """
+    for _name, spec in selected:
+        if not spec.get("gateway"):
+            continue
+        port = service_port(spec)
+        if port is None:
+            return ""
+        scheme = "http"
+        with contextlib.suppress(Exception):  # an unreadable polder.yaml: the gateway reports it
+            tls = load_section("api").get("tls")
+            if isinstance(tls, dict) and tls.get("certPath") and tls.get("keyPath"):
+                scheme = "https"
+        return f"{scheme}://127.0.0.1:{port}/"
+    return ""
+
+
+def preflight_report(
+    selected: list[tuple[str, dict[str, Any]]],
+    profile_id: str,
+    listening: Callable[[str], bool] | None = None,
+    owner: Callable[[int], str | None] | None = None,
+) -> dict[str, Any]:
+    """What would happen to each selected service, without starting anything.
+
+    Per service: why it would be skipped (no configuration of its own, or another program
+    already serves it), the hints for missing prerequisites (binaries, models, packages), and
+    whether its port is already taken and by which process. `polder start` and `polder doctor`
+    read this.
+    """
+    probe = listening or is_listening
+    services: list[dict[str, Any]] = []
+    for name, spec in selected:
+        entry: dict[str, Any] = {
+            "name": name,
+            "port": service_port(spec),
+            "skipped": "",
+            "prereqs": [],
+            "busy": False,
+            "owner": None,
+        }
+        services.append(entry)
+        needed = missing_config_file(spec, environ={**os.environ, **(spec.get("env") or {})})
+        if needed:
+            entry["skipped"] = f"{needed} does not exist"
+            continue
+        address = str(spec.get("skip_if_listening") or "")
+        if address and probe(address):
+            entry["skipped"] = f"{address} is already listening (another instance serves it)"
+            continue
+        handler = SERVICE_TYPES.get(str(spec.get("type")))
+        if handler is None:
+            entry["prereqs"] = [f"unknown service type {spec.get('type')!r}"]
+        else:
+            try:
+                entry["prereqs"] = handler.prereqs(name, spec)
+            except KeyError as exc:
+                entry["prereqs"] = [f"{name}: missing key {exc}"]
+        for _name, _port, who in busy_ports([(name, spec)], probe, owner):
+            entry["busy"], entry["owner"] = True, who
+    return {
+        "profile": profile_id,
+        "gateway_url": gateway_url(selected),
+        "services": services,
+    }
+
+
+INDEX_KEYS = ("run_path", "api_key_env", "pipeline")
+
+
+def index_block(name: str, spec: dict[str, Any]) -> dict[str, str] | None:
+    """A service's `index:` block, validated; None when the service does not index.
+
+    Raises ValueError for anything but a mapping of the known keys to strings.
+    """
+    raw = spec.get("index")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{name}: `index:` must be a mapping")
+    unknown = sorted(set(raw) - set(INDEX_KEYS))
+    if unknown:
+        raise ValueError(f"{name}: unknown key(s) in `index:`: {', '.join(map(str, unknown))}")
+    block = {key: str(raw.get(key) or "").strip() for key in INDEX_KEYS}
+    if not block["pipeline"] and not block["run_path"]:
+        raise ValueError(f"{name}: `index:` needs a `pipeline` or a `run_path`")
+    if block["run_path"] and not block["run_path"].startswith("/"):
+        raise ValueError(f"{name}: index.run_path must start with /")
+    return block
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A request that carries a secret never follows a redirect: a 3xx is an HTTP error."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _post_loopback(
+    url: str, headers: dict[str, str], timeout_s: float = 5.0
+) -> tuple[int, dict[str, Any]]:
+    """POST to a loopback URL without any proxy; (status, JSON body or {})."""
+    request = urllib.request.Request(url, data=b"", method="POST", headers=headers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(request, timeout=timeout_s) as response:
+            status, raw = int(response.status), response.read(65536)
+    except urllib.error.HTTPError as exc:
+        status, raw = int(exc.code), b""
+    try:
+        body = json.loads(raw.decode("utf-8")) if raw else {}
+    except ValueError:
+        body = {}
+    return status, body if isinstance(body, dict) else {}
+
+
+@dataclass
+class ControlOptions:
+    """How run() offers its control channel (set by main())."""
+
+    detached: bool = False
+    parent_pid: int | None = None
+    profile: str = ""
+    gateway_url: str = ""
+    step_s: float = DEFAULT_STOP_STEP_S
+    log_dir: str = ""
+    run_file: Path | None = None  # default: run.json next to state.json
+
+
+class SupervisorControl:
+    """What the control channel asks of run(): status, stop, index.
+
+    The routes run on the channel's threads; the stop itself runs on run()'s main thread,
+    which hands the report back through :meth:`finish`.
+    """
+
+    def __init__(
+        self,
+        runners: list[Service],
+        selected: list[tuple[str, dict[str, Any]]],
+        skipped: dict[str, str],
+        options: ControlOptions,
+        grace_s: float,
+        request_stop: Callable[[str], None],
+    ) -> None:
+        self.runners = runners
+        self.selected = selected
+        self.skipped = skipped
+        self.options = options
+        self.grace_s = grace_s
+        self._request_stop = request_stop
+        self.started_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        self.index_runs: dict[str, Service] = {}
+        self._index_via_agent: dict[str, str] = {}
+        self._index_rc: dict[str, int | None] = {}
+        self._lock = threading.Lock()
+        self._stopping = False
+        self._report: StopReport | None = None
+        self._report_ready = threading.Event()
+        self.channel: ControlChannel | None = None
+        self.path: Path | None = None
+        self._watch: ParentWatch | None = None
+
+    # --- lifecycle (run()'s thread) ------------------------------------------------------
+
+    def open(self) -> bool:
+        """Start the channel and write run.json; False when it is not opened.
+
+        Not opened when another supervisor that still answers owns run.json (a second run-all
+        for a subset of services, in another terminal): this run then has no channel.
+        """
+        path = self.options.run_file or run_file(root=REPO_ROOT)
+        try:
+            existing = read_run_file(path)
+        except RunFileError as exc:
+            warn(f"{exc}; replacing it")
+            existing = None
+        if existing is not None and existing.pid != os.getpid():
+            if supervisor_reachable(existing):
+                warn(
+                    f"another run-all (pid {existing.pid}) owns {path}; this run opens no "
+                    "control channel, so `polder status`, `stop` and `index` reach that one"
+                )
+                return False
+            info(f"replacing a stale run file (pid {existing.pid} no longer runs): {path}")
+        channel = ControlChannel(self)
+        try:
+            write_run_file(
+                path,
+                RunInfo(
+                    pid=os.getpid(),
+                    port=channel.port,
+                    token=channel.token,
+                    started_at=self.started_at,
+                    profile=self.options.profile,
+                    gateway_url=self.options.gateway_url,
+                    detached=self.options.detached,
+                    grace_s=self.grace_s,
+                    log_dir=self.options.log_dir,
+                ),
+                on_problem=warn,
+            )
+        except OSError:
+            channel.close()
+            raise
+        channel.start()
+        self.channel, self.path = channel, path
+        info(f"control channel on 127.0.0.1:{channel.port} (run file {path})")
+        if self.options.parent_pid:
+            self._watch = ParentWatch(
+                parent_alive_check(self.options.parent_pid),
+                lambda: self.request_stop(f"parent process {self.options.parent_pid} exited"),
+            )
+            self._watch.start()
+            info(f"stops when process {self.options.parent_pid} exits (--parent-pid)")
+        return True
+
+    def tick(self) -> None:
+        """Report index runs that finished, and forget their process (supervisor loop).
+
+        A finished run's process is reaped; its pid may be reused, so it is never signalled
+        again (it leaves `stoppable`).
+        """
+        with self._lock:
+            for name, run in self.index_runs.items():
+                proc = run.proc
+                if proc is not None and proc.poll() is not None:
+                    self._index_rc[name] = proc.returncode
+                    run.proc = None
+                    info(f"index run of {name} finished (rc={proc.returncode})")
+
+    def finish(self, report: StopReport) -> None:
+        """Hand the report to a waiting stop request, close the channel, remove run.json."""
+        self._report = report
+        self._report_ready.set()
+        if self._watch is not None:
+            self._watch.close()
+        if self.channel is not None:
+            self.channel.wait_idle(5.0)
+        token = self.channel.token if self.channel is not None else None
+        if self.channel is not None:
+            self.channel.close()
+            self.channel = None
+        # Only while the file still names this run: its pid and its token.
+        if self.path is not None and remove_run_file(self.path, os.getpid(), token):
+            info(f"removed {self.path}")
+
+    @property
+    def stoppable(self) -> list[Service]:
+        """Everything the stop protocol stops: services, then index runs that still run (those
+        are stopped first). A finished index run is left out: its pid may belong to another
+        process by now."""
+        with self._lock:
+            running = [run for run in self.index_runs.values() if run.proc is not None]
+        return [*self.runners, *running]
+
+    # --- routes (channel threads) ----------------------------------------------------------
+
+    def request_stop(self, reason: str) -> None:
+        with self._lock:
+            if self._stopping:
+                return
+            self._stopping = True
+        self._request_stop(reason)
+
+    def begin_stop(self) -> None:
+        """A stop has begun, however it was asked for: no new index run from here on."""
+        with self._lock:
+            self._stopping = True
+
+    def status(self) -> tuple[int, dict[str, Any]]:
+        services: list[dict[str, Any]] = []
+        for r in self.runners:
+            port = service_port(dict(self.selected).get(r.name, {}))
+            if r.running:
+                state = "running"
+            elif r.gave_up:
+                state = "stays down"
+            elif r.restart_pending:
+                state = "restarting"
+            else:
+                state = "stopped"
+            health = "-"
+            if port is not None:
+                health = "ok" if is_listening(f"127.0.0.1:{port}", timeout_s=0.3) else "down"
+            services.append(
+                {
+                    "name": r.name,
+                    "state": state,
+                    "pid": r.proc.pid if r.running and r.proc is not None else None,
+                    "port": port,
+                    "health": health,
+                }
+            )
+        index = [
+            {"service": name, "via": "pipeline", "state": "running" if run.running else "done"}
+            | ({"rc": self._index_rc.get(name)} if not run.running else {})
+            for name, run in self.index_runs.items()
+        ] + [
+            {"service": name, "via": "agent", "state": "started", "at": at}
+            for name, at in self._index_via_agent.items()
+            if name not in self.index_runs
+        ]
+        return 200, {
+            "supervisor": {
+                "pid": os.getpid(),
+                "started_at": self.started_at,
+                "profile": self.options.profile,
+                "mode": "detached" if self.options.detached else "console",
+                "state": "stopping" if self._stopping else "running",
+                "log_dir": self.options.log_dir,
+            },
+            "gateway_url": self.options.gateway_url,
+            "services": services,
+            "skipped": [{"name": n, "reason": why} for n, why in self.skipped.items()],
+            "index": index,
+        }
+
+    def stop(self, reason: str) -> tuple[int, dict[str, Any]]:
+        self.request_stop(reason)
+        budget = self.grace_s + self.options.step_s * len(self.stoppable) + 15
+        if not self._report_ready.wait(budget) or self._report is None:
+            return 202, {"status": "stopping"}
+        return 200, {"status": "stopped", "report": self._report.to_dict()}
+
+    def index(self) -> tuple[int, dict[str, Any]]:
+        if self._stopping:
+            return 409, {"error": "Polder is stopping"}
+        candidates = [(n, s) for n, s in self.selected if s.get("index")]
+        if not candidates:
+            started = ", ".join(r.name for r in self.runners) or "nothing"
+            return 409, {
+                "error": "no agent that can index runs in this Polder (started: "
+                f"{started}). Start Polder with the filesystem agent; `polder doctor` "
+                "shows why an agent does not start."
+            }
+        by_name = {r.name: r for r in self.runners}
+        results: list[dict[str, Any]] = []
+        for name, spec in candidates:
+            runner = by_name.get(name)
+            if runner is None:
+                why = self.skipped.get(name, "it was not started")
+                results.append({"service": name, "status": "not-running", "error": why})
+            elif not runner.running:
+                results.append(
+                    {"service": name, "status": "not-running", "error": f"{name} is not running"}
+                )
+            else:
+                results.append(self._trigger(name, spec))
+        statuses = {r["status"] for r in results}
+        if "started" in statuses:
+            code = 202
+        elif "already-running" in statuses:
+            code = 200
+        else:
+            code = 409
+        return code, {"results": results}
+
+    def _trigger(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
+        block = index_block(name, spec) or {}
+        port = service_port(spec)
+        env = {**os.environ, **(spec.get("env") or {})}
+        key = str(env.get(block.get("api_key_env") or "", "")).strip()
+        if key and port and block.get("run_path"):
+            url = f"http://127.0.0.1:{port}{block['run_path']}"
+            try:
+                status, body = _post_loopback(url, {"X-API-Key": key})
+            except OSError as exc:
+                warn(f"{name}: {block['run_path']} did not answer ({type(exc).__name__})")
+            else:
+                if 200 <= status < 300:
+                    answer = str(body.get("status") or "started")
+                    self._index_via_agent[name] = (
+                        datetime.now().astimezone().isoformat(timespec="seconds")
+                    )
+                    info(f"index: {name} answered {answer} ({block['run_path']})")
+                    return {"service": name, "status": answer, "via": "agent"}
+                warn(f"{name}: {block['run_path']} answered HTTP {status}")
+        pipeline = block.get("pipeline") or ""
+        if not pipeline:
+            return {"service": name, "status": "failed", "error": "no pipeline configured"}
+        with self._lock:
+            if self._stopping:
+                return {"service": name, "status": "not-running", "error": "Polder is stopping"}
+            current = self.index_runs.get(name)
+            if current is not None and current.running:
+                return {"service": name, "status": "already-running", "via": "pipeline"}
+            try:
+                resolved = _resolve_uv(f"{name}-index", {"command": pipeline, "env": env_of(spec)})
+            except (FileNotFoundError, ValueError) as exc:
+                return {"service": name, "status": "failed", "error": str(exc)}
+            run = Service(f"{name}-index", resolved, new_group=self.options.detached)
+            if not run.start():
+                return {"service": name, "status": "failed", "error": "could not start"}
+            self.index_runs[name] = run
+        info(f"index: started {pipeline} for {name}")
+        return {"service": name, "status": "started", "via": "pipeline"}
+
+
+def env_of(spec: dict[str, Any]) -> dict[str, str]:
+    """A spec's `env:` block as strings."""
+    return {str(k): str(v) for k, v in (spec.get("env") or {}).items()}
+
+
+def stop_after_console(
+    services: list[Service],
+    interrupted: bool,
+    grace_s: float,
+    force: threading.Event,
+    reason: str = "",
+) -> StopReport:
+    """The console stop: let a Ctrl+C finish, then stop what still runs, and report it.
+
+    A service whose process is still known was running when the stop began (the supervisor
+    loop forgets a process only when it noticed the exit, and not while stopping), so one that
+    already exited on the Ctrl+C counts as stopped cleanly, not as already stopped.
+    """
+    report = StopReport(reason=reason)
+    ours = [r for r in services if r.proc is not None]
+    report.not_running = [r.name for r in services if r.proc is None]
+    running = [r for r in ours if r.running]
+    leftovers = let_services_exit(running, grace_s, force) if interrupted else running
+    for r in services:
+        outcome = r.stop()
+        if r in ours:
+            if r in leftovers and (interrupted or outcome == "killed"):
+                report.killed.append(r.name)
+            else:
+                report.clean.append(r.name)
+    return report
+
+
 def run(
     services_to_run: list[tuple[str, dict[str, Any]]],
     shutdown_grace_s: float = DEFAULT_SHUTDOWN_GRACE_S,
     use_job: bool = True,
+    control: ControlOptions | None = None,
 ) -> int:
     if not services_to_run:
         warn("no services to start (filters left the set empty)")
@@ -1729,6 +2448,9 @@ def run(
 
     runners: list[Service] = []
     skipped: list[str] = []
+    # Why each skipped service does not run (for the control channel's status).
+    skip_reasons: dict[str, str] = {}
+    detached = control is not None and control.detached
     for name, spec in services_to_run:
         try:
             policy = parse_restart_policy(name, spec)
@@ -1745,6 +2467,7 @@ def run(
                 "edit it, and restart run-all to start this agent"
             )
             skipped.append(name)
+            skip_reasons[name] = f"{needed} does not exist"
             continue
         # Something else already serves this port (for example the Ollama tray app):
         # leave it alone and do not supervise it either.
@@ -1754,13 +2477,15 @@ def run(
                 "(is another instance or the tray app running?)"
             )
             skipped.append(name)
+            skip_reasons[name] = f"{policy.skip_if_listening} is already served by another program"
             continue
         try:
             resolved = resolve_command(name, spec)
         except (FileNotFoundError, ValueError, KeyError) as exc:
             err(f"{name}: configuration problem: {exc}")
+            skip_reasons[name] = f"configuration problem: {exc}"
             continue
-        runners.append(Service(name, resolved, policy))
+        runners.append(Service(name, resolved, policy, new_group=detached))
 
     if not runners:
         if skipped:
@@ -1774,6 +2499,10 @@ def run(
     interrupted = threading.Event()
     # A second Ctrl+C: stop waiting for the services' own shutdown.
     force_stop = threading.Event()
+    # A stop without a console (control channel, parent exit, SIGTERM): the stop protocol.
+    ordered_stop = threading.Event()
+    # Windows console without a usable console event: the services can only be terminated.
+    terminate_only = threading.Event()
 
     def _request_shutdown(signum: int, frame: object) -> None:
         if force_stop.is_set():
@@ -1788,7 +2517,29 @@ def run(
             info("shutdown requested (Ctrl+C); the services received it too")
         else:
             note_stop_reason("stop signal (SIGTERM)")
-            info("shutdown requested; signaling all children")
+            info("shutdown requested (SIGTERM); stopping the services one by one")
+            ordered_stop.set()
+        shutdown_requested.set()
+
+    def _request_stop(reason: str) -> None:
+        """A stop through the control channel or because the parent exited."""
+        note_stop_reason(reason)
+        if shutdown_requested.is_set():
+            return  # a stop is already under way; the caller waits for its report
+        if IS_WINDOWS and not detached:
+            # The services share this console and cannot be reached one by one: do what a
+            # Ctrl+C does. run-all's own Ctrl+C handling then takes over.
+            ok, why = send_console_ctrl_c()
+            if ok:
+                info(f"stop requested ({reason}); Ctrl+C sent to this console")
+                return
+            warn(
+                f"could not send Ctrl+C to this console ({why}); the services are terminated "
+                "without their clean shutdown"
+            )
+            terminate_only.set()
+        info(f"stop requested ({reason}); stopping the services one by one")
+        ordered_stop.set()
         shutdown_requested.set()
 
     # SIGINT works on both Windows and Unix; SIGTERM is Unix-only.
@@ -1797,7 +2548,27 @@ def run(
         signal.signal(signal.SIGTERM, _request_shutdown)
 
     specs = dict(services_to_run)
-    warn_busy_ports([(r.name, specs[r.name]) for r in runners])
+    busy = warn_busy_ports([(r.name, specs[r.name]) for r in runners])
+    if busy and detached:
+        err(
+            f"port(s) already in use for {', '.join(busy)}; nothing is started. Stop the "
+            "program that holds them (an earlier Polder: `polder stop`), then start again."
+        )
+        return EXIT_PORTS_BUSY
+
+    supervisor: SupervisorControl | None = None
+    if control is not None:
+        supervisor = SupervisorControl(
+            runners, services_to_run, skip_reasons, control, shutdown_grace_s, _request_stop
+        )
+        try:
+            opened = supervisor.open()
+        except OSError as exc:
+            opened = False
+            (err if detached else warn)(f"control channel not opened: {exc}")
+        if detached and not opened:
+            err("--detached needs the control channel; nothing is started")
+            return 1
 
     if use_job and IS_WINDOWS:
         # Before the first start: only processes created afterwards inherit it.
@@ -1812,22 +2583,54 @@ def run(
     for r in runners:
         r.start()
 
-    info(f"all {len(runners)} services launched; Ctrl+C to stop (a second Ctrl+C is a hard stop)")
+    if detached:
+        info(f"all {len(runners)} services launched; `polder stop` stops them")
+    else:
+        info(
+            f"all {len(runners)} services launched; Ctrl+C to stop (a second Ctrl+C is a hard stop)"
+        )
 
     # Supervisor loop: poll for early exits and the shutdown flag.
     try:
         while not shutdown_requested.is_set():
             time.sleep(0.5)
             supervise_tick(runners, shutdown_requested.is_set)
+            if supervisor is not None:
+                supervisor.tick()
             if not any_alive(runners):
                 note_stop_reason("all services stopped")
                 err("all services exited; nothing left to supervise")
                 return 1
     finally:
-        if interrupted.is_set():
-            let_services_exit(runners, shutdown_grace_s, force_stop)
-        for r in runners:
-            r.stop()
+        if supervisor is not None:
+            supervisor.begin_stop()
+        everything = supervisor.stoppable if supervisor is not None else runners
+        alive_at_stop = [r for r in everything if r.running]
+        if ordered_stop.is_set() and not interrupted.is_set():
+            report = stop_in_order(
+                everything,
+                grace_s=shutdown_grace_s,
+                step_s=control.step_s if control is not None else DEFAULT_STOP_STEP_S,
+                clean_stop=Service.request_clean_stop,
+                hard_stop=Service.hard_stop,
+                reason=_stop_reason,
+                log=info,
+            )
+            if terminate_only.is_set():
+                # TerminateProcess is no clean stop, however fast the service went away.
+                report.killed[:0], report.clean = report.clean, []
+        else:
+            report = stop_after_console(
+                everything, interrupted.is_set(), shutdown_grace_s, force_stop, _stop_reason
+            )
+        # Only groups whose leader ran when the stop began: the leader was reaped during the
+        # stop, seconds ago. A process forgotten earlier is never signalled (its pid may be
+        # reused).
+        for r in alive_at_stop:
+            r.sweep_group()
+        info(f"stop report: {report.summary()}")
+        if supervisor is not None:
+            supervisor.finish(report)
         info("shutdown complete")
 
     return 0
@@ -2241,12 +3044,47 @@ def main() -> int:
     parser.add_argument(
         "--shutdown-grace",
         type=float,
-        default=DEFAULT_SHUTDOWN_GRACE_S,
+        default=None,
         metavar="SECONDS",
         help=(
-            "after Ctrl+C, how long services may take to shut down on their own "
-            f"before they are killed (default: {DEFAULT_SHUTDOWN_GRACE_S:.0f})"
+            "after Ctrl+C or a stop, how long services may take to shut down on their own "
+            "before they are killed (default: shutdown.grace_s in the inventory, else "
+            f"{DEFAULT_SHUTDOWN_GRACE_S:.0f})"
         ),
+    )
+    parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help=(
+            "check what would start (configuration, prerequisites, ports and who holds them) "
+            "and print it as one line of JSON; starts nothing. `polder start` and "
+            "`polder doctor` use it."
+        ),
+    )
+    control = parser.add_mutually_exclusive_group()
+    control.add_argument(
+        "--detached",
+        action="store_true",
+        help=(
+            "run without a console, as `polder start` does: every service gets a process "
+            "group of its own so a stop reaches it, a port that is already taken stops "
+            f"run-all before anything starts (exit code {EXIT_PORTS_BUSY}), and the control "
+            "channel is required"
+        ),
+    )
+    control.add_argument(
+        "--no-control",
+        action="store_true",
+        help="open no control channel and write no run.json (`polder status` and `stop` "
+        "do not reach this run)",
+    )
+    parser.add_argument(
+        "--parent-pid",
+        type=int,
+        default=None,
+        metavar="PID",
+        help="stop, as `polder stop` does, when process PID exits (for a launcher that owns "
+        "run-all)",
     )
     parser.add_argument(
         "--log-dir",
@@ -2327,17 +3165,25 @@ def main() -> int:
 
     try:
         logging_config = load_logging_config(config_path, DEFAULT_CONFIG)
+        shutdown = load_shutdown_config(config_path, DEFAULT_CONFIG)
     except ValueError as exc:
         err(str(exc))
         return 1
-    sink = start_file_log(
-        args.log_dir,
-        logging_config,
-        f"run-all started (pid={os.getpid()}, profile={profile_id or '-'}, "
-        f"mode={mode or 'default'}, inventory={config_path.name})",
-        fallback=logs_dir("run-all"),
-    )
-    enable_crash_diagnostics(sink)
+    grace_s = shutdown.grace_s if args.shutdown_grace is None else args.shutdown_grace
+    sink: DailyFileSink | None = None
+    if args.detached:
+        set_detached_console(True)
+    if not args.preflight:
+        sink = start_file_log(
+            args.log_dir,
+            logging_config,
+            f"run-all started (pid={os.getpid()}, profile={profile_id or '-'}, "
+            f"mode={mode or 'default'}, inventory={config_path.name})",
+            fallback=logs_dir("run-all"),
+        )
+        enable_crash_diagnostics(sink)
+        if args.detached and sink is not None:
+            print(f"[run-all] output continues in {sink.config.directory}", flush=True)
 
     only_set = {s.strip() for s in args.only.split(",") if s.strip()} or None
     skip_set = {s.strip() for s in args.skip.split(",") if s.strip()}
@@ -2357,6 +3203,7 @@ def main() -> int:
         for _name, _spec in selected:
             parse_restart_policy(_name, _spec)
             service_roles(_name, _spec)
+            index_block(_name, _spec)
             if _spec.get("type") == "llama-server":
                 try:
                     llama_settings(_spec, ACTIVE_PROFILE)
@@ -2372,7 +3219,14 @@ def main() -> int:
         selected = skip_for_role(selected, ACTIVE_PROFILE)
         if not selected:
             info("every selected service was skipped; nothing to start")
+            if args.preflight:
+                print(json.dumps(preflight_report([], profile_id)), flush=True)
             return 0
+
+    if args.preflight:
+        # One line of JSON, last on stdout: what a launcher reads.
+        print(json.dumps(preflight_report(selected, profile_id)), flush=True)
+        return 0
 
     if args.allow_network_bootstrap:
         # One-shot escape hatch for the offline default. Only the in-memory spec
@@ -2422,7 +3276,17 @@ def main() -> int:
         if rc != 0:
             return rc
 
-    return run(selected, shutdown_grace_s=args.shutdown_grace)
+    control_options = None
+    if not args.no_control:
+        control_options = ControlOptions(
+            detached=args.detached,
+            parent_pid=args.parent_pid,
+            profile=profile_id,
+            gateway_url=gateway_url(selected),
+            step_s=shutdown.step_s,
+            log_dir=str(sink.config.directory) if sink is not None else "",
+        )
+    return run(selected, shutdown_grace_s=grace_s, control=control_options)
 
 
 def entrypoint() -> int:
