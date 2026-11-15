@@ -1,0 +1,108 @@
+# The label set of this repository, applied by hand with `python tools/sync-labels.py --apply`
+# (no workflow does it, so it costs no CI minutes). Without --apply the tool only prints what
+# would change. It creates missing labels and updates color and description; it never deletes
+# or renames one.
+#
+# name:        at most 50 characters; GitHub treats names case-insensitively
+# color:       six hex digits, no `#`, always quoted (YAML reads 999999 as a number)
+# description: at most 100 characters, US English
+
+labels:
+  # --- GitHub defaults ------------------------------------------------------------------------
+  - name: bug
+    color: "d73a4a"
+    description: Something does not work as documented
+  - name: documentation
+    color: "0075ca"
+    description: Improvements or additions to the documentation
+  - name: duplicate
+    color: "cfd3d7"
+    description: This issue or pull request already exists
+  - name: enhancement
+    color: "a2eeef"
+    description: New feature or request
+  - name: good first issue
+    color: "7057ff"
+    description: Good for newcomers
+  - name: help wanted
+    color: "008672"
+    description: Extra attention is needed
+  - name: invalid
+    color: "e4e669"
+    description: This does not seem right
+  - name: question
+    color: "d876e3"
+    description: Further information is requested
+  - name: wontfix
+    color: "ffffff"
+    description: This will not be worked on
+
+  # --- Workflow -------------------------------------------------------------------------------
+  - name: needs-triage
+    color: "ededed"
+    description: Not looked at yet; a maintainer sets kind, area, and severity
+  - name: needs-info
+    color: "fbca04"
+    description: Waiting for details from the reporter
+  - name: ready
+    color: "0e8a16"
+    description: Understood and ready to be picked up
+  - name: in-progress
+    color: "5319e7"
+    description: Someone is working on it
+  - name: pr-open
+    color: "0052cc"
+    description: A pull request for this is open
+  - name: beta-test
+    color: "1d76db"
+    description: Reported by a beta tester
+
+  # --- Kind and area --------------------------------------------------------------------------
+  - name: kind/bug
+    color: "b60205"
+    description: Behavior that differs from what the documentation promises
+  - name: kind/feature
+    color: "84b6eb"
+    description: A new capability or an improvement
+  - name: area/agents
+    color: "c5def5"
+    description: Data-source agents
+  - name: area/profiles
+    color: "bfdadc"
+    description: System profiles and hardware detection
+
+  # --- Severity -------------------------------------------------------------------------------
+  - name: sev/blocker
+    color: "b60205"
+    description: Polder cannot be used and there is no workaround
+  - name: sev/major
+    color: "d93f0b"
+    description: A main function fails or is badly degraded; a workaround exists
+  - name: sev/minor
+    color: "fbca04"
+    description: A small defect or a rough edge
+
+  # --- Operating system -----------------------------------------------------------------------
+  - name: os/windows
+    color: "0078d6"
+    description: Happens on Windows
+  - name: os/macos
+    color: "6e7781"
+    description: Happens on macOS
+  - name: os/linux
+    color: "e8b923"
+    description: Happens on Linux
+
+  # --- Hardware -------------------------------------------------------------------------------
+  - name: hw/amd-unified
+    color: "ed1c24"
+    description: AMD machine with unified memory (Ryzen AI Max)
+  - name: hw/apple
+    color: "999999"
+    description: Apple silicon
+  - name: hw/cpu
+    color: "bfd4f2"
+    description: CPU-only machine
+  - name: hw/gpu
+    color: "76b900"
+    description: Machine with a discrete GPU

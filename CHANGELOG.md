@@ -104,6 +104,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   title, the start-up screen's label and background, and the colors from it. Page titles follow a
   saved product name at once. `index.html` names "Polder AI" by default, and its no-script note
   names no product.
+- A feedback channel for beta testers. `uv run python tools/diagnostics.py` (`--markdown` for a
+  code fence, `--out FILE`) prints a redacted JSON report to paste into an issue: version and git
+  commit, operating system and Python, the hardware report, the active profile, whether the
+  models of that profile are on disk, the uv, node, pnpm, and llama.cpp versions, the health of
+  every `tools/run-all.yaml` service on `127.0.0.1` (no redirect is followed), and the last lines
+  of the run-all log. The home folder, user name, URL query strings, tokens, and long key-like
+  strings are masked, log lines that may hold a question, answer, or document text are withheld,
+  and nothing is sent anywhere. The new "Beta test report" issue form asks for it, with the
+  hardware, the BIOS video memory setting of AMD Ryzen AI Max machines, and a privacy check.
+  `.github/labels.yml` lists every label, with new `sev/*`, `os/*`, and `hw/*` triage labels, and
+  `tools/sync-labels.py` applies it with the `gh` CLI (dry run unless `--apply`). See
+  `docs/operations/reporting-a-problem.md`.
 - Model downloads follow ADR 0008. `tools/download-models.py` contacts only an allow-list of
   hosts in code (`huggingface.co` and its LFS and Xet download hosts), checks every redirect hop
   against it, and stops at any other host. An interrupted download resumes with an HTTP range

@@ -52,6 +52,8 @@ files = [
   "tools/admin-url.py",
   "tools/agent_discovery.py",
   "tools/check_public_hygiene.py",
+  "tools/diagnostics.py",
+  "tools/sync-labels.py",
   "tools/third_party_licenses.py",
 ]
 

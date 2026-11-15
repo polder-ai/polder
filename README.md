@@ -96,7 +96,8 @@ Open <http://127.0.0.1:3000> and ask: *How quickly must the on-call engineer ack
 page?* The answer cites `oncall-runbook.md`. Press Ctrl+C in the first terminal to stop. Platform
 settings live in [`polder.example.yaml`](polder.example.yaml); copy it to `polder.yaml` to change
 them. See [what lives where](docs/what-lives-where.md), [troubleshooting](docs/troubleshooting.md),
-[deployment](docs/deployment.md), and the [process supervisor](docs/operations/run-all.md).
+[deployment](docs/deployment.md), the [process supervisor](docs/operations/run-all.md), and
+[how to report a problem](docs/operations/reporting-a-problem.md).
 
 ## Development
 
