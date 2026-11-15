@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import re
 import threading
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -26,7 +29,7 @@ from polder_agent_filesystem.config import (
     message_catalog,
 )
 from polder_agent_filesystem.pipeline.versioning import CLASSIFICATION_VERSION
-from polder_sdk.inference_client import InferenceError
+from polder_sdk.inference_client import DEFAULT_HEALTH_TIMEOUT_S, InferenceError
 
 BASE = "http://127.0.0.1:8005"
 CHAT = f"{BASE}/v1/chat/completions"
@@ -48,6 +51,20 @@ def _sent(request: httpx.Request) -> dict[str, Any]:
     return body
 
 
+@pytest.fixture(autouse=True)
+def _no_models_route(httpx_mock: HTTPXMock):
+    """Every backend asks ``GET /v1/models`` once on start; here the route is absent (404).
+
+    The tests of that lookup use :data:`SERVED`, a base URL this response does not match.
+    """
+    httpx_mock.add_response(
+        url=re.compile(r"http://(127\.0\.0\.1|\[::1\]|localhost|192\.0\.2\.10):8005/v1/models"),
+        status_code=404,
+        is_optional=True,
+        is_reusable=True,
+    )
+
+
 @pytest.fixture
 def no_backoff(monkeypatch):
     """Drop the outer tenacity backoff, so exhausting the retries takes no time."""
@@ -63,7 +80,7 @@ def test_the_request_carries_the_schema_and_turns_thinking_off(httpx_mock: HTTPX
         "confidence": 0.9,
     }
 
-    body = _sent(httpx_mock.get_requests()[0])
+    body = _sent(httpx_mock.get_requests(url=CHAT)[0])
     assert body["model"] == "test-model"
     assert body["messages"] == [
         {"role": "system", "content": "system prompt"},
@@ -89,7 +106,7 @@ def test_the_schema_is_the_one_the_ollama_backend_sends(httpx_mock: HTTPXMock):
     config = _config()
     OpenAIBackend(config, KEYS).classify("s", "u")
 
-    sent = _sent(httpx_mock.get_requests()[0])["response_format"]["json_schema"]["schema"]
+    sent = _sent(httpx_mock.get_requests(url=CHAT)[0])["response_format"]["json_schema"]["schema"]
     assert sent == OllamaBackend._build_format(config, KEYS)
 
 
@@ -97,7 +114,7 @@ def test_without_structured_output_it_asks_for_plain_json(httpx_mock: HTTPXMock)
     httpx_mock.add_response(url=CHAT, json=_completion('{"domain": "LEGAL", "confidence": 0.9}'))
     OpenAIBackend(_config(structured_output=False), KEYS).classify("s", "u")
 
-    body = _sent(httpx_mock.get_requests()[0])
+    body = _sent(httpx_mock.get_requests(url=CHAT)[0])
     assert body["response_format"] == {"type": "json_object"}
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
 
@@ -120,7 +137,7 @@ def test_an_empty_answer_is_retried_once_with_the_catalog_correction(httpx_mock:
     result = OpenAIBackend(_config(), KEYS, catalog).classify("s", "user message")
 
     assert result == {"domain": "LEGAL", "confidence": 0.9}
-    requests = httpx_mock.get_requests()
+    requests = httpx_mock.get_requests(url=CHAT)
     assert len(requests) == 2
     corrected = _sent(requests[1])["messages"][-1]["content"]
     assert corrected.startswith("user message")
@@ -136,7 +153,7 @@ def test_invalid_json_raises_without_quoting_the_answer(httpx_mock: HTTPXMock, n
 
     assert leaked not in str(excinfo.value)
     # 4 tenacity attempts, each with the corrective retry.
-    assert len(httpx_mock.get_requests()) == 8
+    assert len(httpx_mock.get_requests(url=CHAT)) == 8
 
 
 def test_a_server_error_is_retried_then_raised(httpx_mock: HTTPXMock, no_backoff):
@@ -146,7 +163,7 @@ def test_a_server_error_is_retried_then_raised(httpx_mock: HTTPXMock, no_backoff
         OpenAIBackend(_config(), KEYS).classify("s", "u")
 
     assert excinfo.value.status == 500
-    assert len(httpx_mock.get_requests()) == 4
+    assert len(httpx_mock.get_requests(url=CHAT)) == 4
 
 
 def test_a_transient_failure_recovers(httpx_mock: HTTPXMock, no_backoff):
@@ -168,7 +185,7 @@ def test_is_available_probes_the_health_route(httpx_mock: HTTPXMock):
 def test_a_trailing_slash_in_the_base_url_is_harmless(httpx_mock: HTTPXMock):
     httpx_mock.add_response(url=CHAT, json=_completion('{"domain": "LEGAL", "confidence": 0.9}'))
     OpenAIBackend(_config(openai_base_url=f"{BASE}/"), KEYS).classify("s", "u")
-    assert str(httpx_mock.get_requests()[0].url) == CHAT
+    assert str(httpx_mock.get_requests(url=CHAT)[0].url) == CHAT
 
 
 # --- Loopback guard ---------------------------------------------------------
@@ -230,9 +247,10 @@ def test_the_factory_still_refuses_an_unknown_backend():
         create_backend(_settings("vllm"))
 
 
-def _hasher(settings: Settings) -> DomainClassifier:
+def _hasher(settings: Settings, backend: Any = None) -> DomainClassifier:
     dc = DomainClassifier.__new__(DomainClassifier)
     dc.settings = settings
+    dc.backend = backend
     dc._system_prompt = build_system_prompt(settings.domains, message_catalog("en"))
     dc._resolve_lock = threading.Lock()
     dc._resolve_stats = {}
@@ -251,3 +269,119 @@ def test_the_same_model_name_on_another_backend_is_another_cache_key():
     ollama = _hasher(_settings("ollama"))._compute_input_hash("same question")
     openai = _hasher(_settings("openai"))._compute_input_hash("same question")
     assert ollama != openai
+
+
+# --- The model the server serves (GET /v1/models) ----------------------------------------
+
+SERVED = "http://127.0.0.1:8006"
+GGUF = "Qwen3.5-4B-Q4_K_M.gguf"
+
+
+def _models(*ids: str) -> dict[str, Any]:
+    return {"object": "list", "data": [{"id": i, "object": "model"} for i in ids]}
+
+
+def test_the_served_model_names_the_backend(httpx_mock: HTTPXMock, caplog):
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models(GGUF))
+    caplog.set_level(logging.INFO)
+
+    backend = OpenAIBackend(_config(openai_base_url=SERVED, model="qwen3:14b"), KEYS)
+
+    assert backend.model_name == GGUF
+    [request] = httpx_mock.get_requests()
+    assert request.method == "GET"
+    assert request.extensions["timeout"]["read"] == DEFAULT_HEALTH_TIMEOUT_S
+    [line] = [r for r in caplog.records if "Classifier backend" in r.getMessage()]
+    assert line.name == "filesystem.classifier.openai"
+    assert GGUF in line.getMessage()
+    assert "qwen3:14b" not in line.getMessage()
+
+
+def test_a_server_that_lists_the_configured_model_keeps_it(httpx_mock: HTTPXMock):
+    """LM Studio, vLLM, and Ollama host several models and select one by the request's name."""
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models("other:7b", "qwen3:14b"))
+    backend = OpenAIBackend(_config(openai_base_url=SERVED, model="qwen3:14b"), KEYS)
+    assert backend.model_name == "qwen3:14b"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"status_code": 404},
+        {"status_code": 500, "text": "boom"},
+        {"text": "not json"},
+        {"json": {"object": "list", "data": []}},
+        {"json": {"data": [{"id": ""}, {"object": "model"}]}},
+        {"json": ["unexpected"]},
+    ],
+)
+def test_without_a_usable_models_route_the_configured_model_is_used(
+    httpx_mock: HTTPXMock, caplog, answer
+):
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", **answer)
+
+    backend = OpenAIBackend(_config(openai_base_url=SERVED, model="qwen3:14b"), KEYS)
+
+    assert backend.model_name == "qwen3:14b"
+    [line] = [r for r in caplog.records if "Classifier backend" in r.getMessage()]
+    assert line.levelno == logging.WARNING
+    assert "classifier.model" in line.getMessage()
+
+
+def test_an_unreachable_server_falls_back_to_the_configured_model(httpx_mock: HTTPXMock):
+    httpx_mock.add_exception(httpx.ConnectError("refused"), url=f"{SERVED}/v1/models")
+    backend = OpenAIBackend(_config(openai_base_url=SERVED, model="qwen3:14b"), KEYS)
+    assert backend.model_name == "qwen3:14b"
+
+
+def test_the_request_still_names_the_configured_model(httpx_mock: HTTPXMock):
+    """The served name is for logs and the cache; a multi-model server selects by the request."""
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models(GGUF))
+    httpx_mock.add_response(
+        url=f"{SERVED}/v1/chat/completions",
+        json=_completion('{"domain": "LEGAL", "confidence": 0.9}'),
+    )
+    OpenAIBackend(_config(openai_base_url=SERVED, model="qwen3:14b"), KEYS).classify("s", "u")
+    assert _sent(httpx_mock.get_requests()[1])["model"] == "qwen3:14b"
+
+
+def test_the_structured_output_line_comes_from_the_openai_logger(caplog):
+    caplog.set_level(logging.INFO)
+    OpenAIBackend(_config(structured_output=True), KEYS)
+    [line] = [r for r in caplog.records if "Structured output" in r.getMessage()]
+    assert line.name == "filesystem.classifier.openai"
+
+
+def test_the_cache_key_follows_the_served_model(httpx_mock: HTTPXMock):
+    """Starting llama-server on another model must re-classify, whatever classifier.model says."""
+    settings = _settings("openai")
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models(GGUF))
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models("Qwen3-8B-Q4_K_M.gguf"))
+    settings.classifier.openai_base_url = SERVED
+
+    first = _hasher(settings, create_backend(settings))._compute_input_hash("same question")
+    second = _hasher(settings, create_backend(settings))._compute_input_hash("same question")
+
+    assert first != second
+    dc = _hasher(settings, SimpleNamespace(model_name=GGUF))
+    assert dc._compute_input_hash("same question") == first
+
+
+def test_the_cache_key_without_a_served_name_is_the_one_from_before():
+    """The fallback (and a backend without model_name) keeps the key of earlier releases."""
+    settings = _settings("openai")
+    dc = _hasher(settings, SimpleNamespace(model_name="qwen3:14b"))
+    blob = (
+        f"{dc._system_prompt}\nsame question\nqwen3:14b\nformat=free"
+        f"\nv{CLASSIFICATION_VERSION}\nbackend=openai"
+    )
+    expected = hashlib.sha256(blob.encode()).hexdigest()
+    assert dc._compute_input_hash("same question") == expected
+    assert _hasher(settings)._compute_input_hash("same question") == expected
+
+
+def test_the_ollama_cache_key_ignores_a_served_name():
+    settings = _settings("ollama")
+    plain = _hasher(settings)._compute_input_hash("same question")
+    named = _hasher(settings, SimpleNamespace(model_name=GGUF))._compute_input_hash("same question")
+    assert named == plain

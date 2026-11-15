@@ -24,7 +24,7 @@ out does not stop the report: it adds a line to `errors`, and the fields it woul
 | `cpu` | Name, logical and physical cores, and `avx2`, `avx512f`, `neon` (`null` when unknown) |
 | `memory.visible_bytes` | Memory the operating system can use |
 | `memory.installed_bytes` | Physical memory, where it is cheaply known (Windows and macOS). On a machine with a firmware GPU carve-out it is larger than `visible_bytes`. |
-| `gpus[]` | One entry per GPU: `source`, `name`, `vendor`, PCI `vendor_id` and `device_id`, `dedicated_memory_bytes`, `shared_memory_bytes`, `unified_memory`, and where known `driver`, `pci_slot`, and `cores` |
+| `gpus[]` | One entry per GPU: `source`, `name`, `vendor`, PCI `vendor_id` and `device_id`, `dedicated_memory_bytes`, `shared_memory_bytes`, `unified_memory` with `unified_memory_source` (see [unified memory](#unified-memory)), and where known `driver`, `pci_slot`, and `cores` |
 | `llama` | With `--with-llama`: the devices llama.cpp sees, with total and free memory |
 | `errors` | Probes that failed, as `probe: reason` |
 | `schema_version` | Raised when a field changes meaning or disappears |
@@ -71,6 +71,38 @@ Each device gets an `id` (`Vulkan0`, `MTL0`, `CUDA0`), a `backend` (`vulkan`, `m
 memory and get `unified_memory: true`. A CPU-only build lists no devices, so its `devices` list is
 empty. This is not an error. This stage shows what the installed llama.cpp build can actually use,
 which the system probes alone cannot.
+
+## Unified memory
+
+`unified_memory` is `true` for a GPU that uses system memory as its own, as an Apple Silicon GPU
+or an AMD Ryzen AI Max (Radeon 8060S) does. `null` means unknown: no source says so either way.
+That is not the same as `false`, and a discrete card normally stays `null`.
+`unified_memory_source` says how the value is known:
+
+| `unified_memory_source` | Meaning |
+|---|---|
+| `reported` | A source states it: the Vulkan backend's `uma: 1` (or `uma: 0`) log flag, or an Apple Silicon GPU in `system_profiler` |
+| `inferred` | Derived from memory figures on Windows, by the rules below |
+| `null` | `unified_memory` is unknown |
+
+On Windows, `llama-server --list-devices` from the pinned llama.cpp builds prints no `uma` flag,
+and DXGI has no field for it, so the value is inferred for the DXGI entries in `gpus[]` and the
+llama.cpp devices with the same name. An AMD or Intel adapter with shared system memory counts as
+unified when either of these holds:
+
+- **The firmware carve-out is its dedicated memory.** On an integrated GPU, `DedicatedVideoMemory`
+  is system RAM that the firmware sets aside, so installed RAM minus visible RAM is about that
+  amount (at least 90% of it, at most 2 GB more). A discrete card's memory is its own and leaves
+  the visible RAM alone.
+- **llama.cpp sees more than the dedicated memory.** A llama.cpp device with the adapter's name
+  has a total memory more than 1.1 times the adapter's dedicated memory. A discrete card's device
+  memory is its VRAM, about the dedicated memory.
+
+A llama.cpp device then gets `true` as well, and an adapter gets `true` when its device reports
+`uma: 1`. A reported value always wins over an inference. A larger `SharedSystemMemory` than
+dedicated memory alone proves nothing: Windows lets every adapter, discrete cards included, borrow
+a share of the RAM, often half. NVIDIA cards stay `null`, and a llama.cpp device whose name
+matches more than one adapter is left as it is.
 
 ## Privacy
 

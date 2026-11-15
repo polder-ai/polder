@@ -12,6 +12,12 @@ Selected with ``classifier.backend: openai``. It asks the same question as the O
   budget on ``<think>`` tokens and return no JSON at all. Servers whose template has no such
   switch ignore it.
 * There is no ``num_ctx``: llama-server fixes its context window at startup (``--ctx-size``).
+* The model name: llama-server serves the one model it was started with and ignores the name in
+  the request, so ``classifier.model`` may name another model altogether. On start the backend
+  asks ``GET /v1/models`` once and uses the model the server names (:attr:`model_name`) in its
+  log line, in the classification cache key, and in the eval report. A server that hosts
+  several models and lists ``classifier.model`` selects that one by name, so it stays. When the
+  route fails or lists nothing, ``classifier.model`` is used and the log line says so.
 
 The request goes through ``polder_sdk.inference_client.InferenceClient``, the platform's shared
 client for these servers. Classification excerpts are document content, so the base URL must
@@ -29,7 +35,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from polder_agent_filesystem.classifier.ollama_backend import OllamaBackend
 from polder_agent_filesystem.config import ClassifierConfig, message_catalog
-from polder_sdk.inference_client import InferenceClient
+from polder_sdk.inference_client import DEFAULT_HEALTH_TIMEOUT_S, InferenceClient
 from polder_sdk.locale import Catalog
 from polder_sdk.net import is_loopback
 
@@ -80,6 +86,22 @@ class _ExtraBodyClient(InferenceClient):
     def _named(self, body: dict[str, Any]) -> dict[str, Any]:
         return {**super()._named(body), **self._extra_body}
 
+    def served_models(self) -> list[str]:
+        """The model ids of ``GET /v1/models``, in the server's order (the health timeout).
+
+        Raises:
+            httpx.HTTPError: the server could not be reached or answered with an error.
+            ValueError: the answer is not JSON.
+        """
+        r = self._client.get(f"{self._base_url}/v1/models", timeout=DEFAULT_HEALTH_TIMEOUT_S)
+        r.raise_for_status()
+        data = r.json()
+        entries = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            return []
+        ids = (e.get("id") for e in entries if isinstance(e, dict))
+        return [i for i in ids if isinstance(i, str) and i.strip()]
+
 
 class OpenAIBackend:
     """Classification backend for an OpenAI-compatible chat completions server.
@@ -101,12 +123,9 @@ class OpenAIBackend:
         self._base_url = check_base_url(
             config.openai_base_url, allow_remote=config.openai_allow_remote
         )
-        logger.info(
-            "Classifier backend: OpenAI-compatible server at %s (model %s)",
-            self._base_url,
-            config.model,
+        self._response_format = response_format(
+            OllamaBackend._build_format(config, known_keys, log=logger)
         )
-        self._response_format = response_format(OllamaBackend._build_format(config, known_keys))
         self._client = _ExtraBodyClient(
             self._base_url,
             timeout=config.openai_timeout_s,
@@ -119,6 +138,44 @@ class OpenAIBackend:
         )
         catalog = catalog if catalog is not None else message_catalog()
         self._retry_instruction = catalog.get("classifier.invalid_json_retry")
+        #: The model this backend classifies with: the one the server names, else
+        #: ``classifier.model``. Part of the classification cache key.
+        self.model_name = self._served_model_name()
+
+    def _served_model_name(self) -> str:
+        """Ask the server once which model it serves; log the outcome. Never raises."""
+        configured = self.config.model
+        route = f"{self._base_url.rstrip('/')}/v1/models"
+        try:
+            served = self._client.served_models()
+        except (httpx.HTTPError, ValueError) as exc:
+            reason = f"{route} failed ({type(exc).__name__})"
+        else:
+            if configured in served:
+                # A server with several models (LM Studio, vLLM, Ollama) selects one by name.
+                name = configured
+            elif served:
+                # llama-server: one model, whatever the request names.
+                name = served[0]
+            else:
+                name = ""
+            if name:
+                logger.info(
+                    "Classifier backend: OpenAI-compatible server at %s (model %s, as the "
+                    "server reports)",
+                    self._base_url,
+                    name,
+                )
+                return name
+            reason = f"{route} lists no model"
+        logger.warning(
+            "Classifier backend: OpenAI-compatible server at %s (model %s from classifier.model: "
+            "%s, so a model change on the server goes unnoticed by the classification cache)",
+            self._base_url,
+            configured,
+            reason,
+        )
+        return configured
 
     def close(self) -> None:
         """Close the HTTP client when this backend created it."""

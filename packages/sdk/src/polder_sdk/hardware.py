@@ -15,6 +15,12 @@ Two stages:
    ``llama-server --list-devices`` from an installed llama.cpp and parses the
    devices its backends see, with their total and free memory.
 
+``unified_memory`` is True for a GPU that shares system memory, and None when
+nothing says so either way. ``unified_memory_source`` tells how it is known:
+``"reported"`` (Vulkan's ``uma`` flag; Apple Silicon) or ``"inferred"`` from
+memory figures on Windows, where the pinned llama.cpp builds print no ``uma``
+flag (see :func:`infer_unified_memory`).
+
 Every probe is best-effort: a probe that fails or times out adds a line to
 ``HardwareReport.errors`` and the report carries on with what it has. Nothing
 here raises on a machine it does not understand, and every subprocess runs
@@ -94,6 +100,21 @@ _WINDOWS_MACHINES: dict[int, str] = {0x8664: "x86_64", 0xAA64: "arm64", 0x014C: 
 
 DXGI_ADAPTER_FLAG_SOFTWARE = 0x2
 
+# Unified-memory inference on Windows (infer_unified_memory). Only these vendors make integrated
+# GPUs whose DXGI memory figures the rules below understand; NVIDIA and others stay unknown.
+INTEGRATED_GPU_VENDORS = frozenset({"amd", "intel"})
+# A llama.cpp device that can address this much more than the adapter's dedicated memory is
+# using system memory: a discrete card's device heap is its own VRAM.
+LLAMA_TOTAL_OVER_DEDICATED = 1.1
+# The firmware carve-out (installed minus visible RAM) is the adapter's dedicated memory when it
+# lies between this share of it and the dedicated memory plus the slack (other firmware
+# reservations).
+CARVE_OUT_MIN_SHARE = 0.9
+CARVE_OUT_SLACK_BYTES = 2 * 1024 * MIB
+
+UNIFIED_REPORTED = "reported"
+UNIFIED_INFERRED = "inferred"
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
@@ -137,6 +158,8 @@ class GpuInfo:
     dedicated_memory_bytes: int | None = None
     shared_memory_bytes: int | None = None
     unified_memory: bool | None = None
+    # "reported", "inferred", or None while unified_memory is unknown.
+    unified_memory_source: str | None = None
     driver: str | None = None
     pci_slot: str | None = None
     cores: int | None = None
@@ -152,6 +175,8 @@ class LlamaDevice:
     total_bytes: int | None = None
     free_bytes: int | None = None
     unified_memory: bool | None = None
+    # "reported", "inferred", or None while unified_memory is unknown.
+    unified_memory_source: str | None = None
 
 
 @dataclass
@@ -553,6 +578,7 @@ def parse_system_profiler(text: str, unified_memory_bytes: int | None = None) ->
                 dedicated_memory_bytes=dedicated,
                 shared_memory_bytes=shared,
                 unified_memory=True if apple else None,
+                unified_memory_source=UNIFIED_REPORTED if apple else None,
                 cores=_parse_int(str(entry.get("sppci_cores") or "") or None),
             )
         )
@@ -940,6 +966,8 @@ def parse_llama_devices(text: str) -> list[LlamaDevice]:
         )
     for device in devices:
         device.unified_memory = uma.get(device.id.lower())
+        if device.unified_memory is not None:
+            device.unified_memory_source = UNIFIED_REPORTED
     return devices
 
 
@@ -960,6 +988,83 @@ def probe_llama_devices(
     if result.returncode != 0:
         probe.errors.append(f"llama: --list-devices exited with {result.returncode}")
     return probe
+
+
+# ---------------------------------------------------------------------------
+# Unified memory on Windows
+# ---------------------------------------------------------------------------
+
+
+def _device_name_key(name: str | None) -> str:
+    """A GPU name for matching across sources: case, trademarks, and spacing ignored."""
+    text = re.sub(r"\((?:tm|r)\)", "", (name or "").casefold())
+    return " ".join(text.split())
+
+
+def _carve_out_is_dedicated(gpu: GpuInfo, memory: MemoryInfo) -> bool:
+    """Whether the firmware carve-out is this AMD/Intel adapter's dedicated memory."""
+    dedicated, shared = gpu.dedicated_memory_bytes, gpu.shared_memory_bytes
+    installed, visible = memory.installed_bytes, memory.visible_bytes
+    if gpu.vendor not in INTEGRATED_GPU_VENDORS or dedicated is None or not shared:
+        return False
+    if installed is None or visible is None:
+        return False
+    carve_out = installed - visible
+    return dedicated * CARVE_OUT_MIN_SHARE <= carve_out <= dedicated + CARVE_OUT_SLACK_BYTES
+
+
+def _llama_sees_shared_memory(gpu: GpuInfo, device: LlamaDevice) -> bool:
+    """Whether llama.cpp sees well beyond this AMD/Intel adapter's dedicated memory."""
+    dedicated, shared = gpu.dedicated_memory_bytes, gpu.shared_memory_bytes
+    if gpu.vendor not in INTEGRATED_GPU_VENDORS or dedicated is None or not shared:
+        return False
+    total = device.total_bytes
+    return total is not None and total > dedicated * LLAMA_TOTAL_OVER_DEDICATED
+
+
+def infer_unified_memory(report: HardwareReport) -> None:
+    """Fill in ``unified_memory`` that no source reports, for the DXGI GPUs of a Windows report.
+
+    DXGI has no unified-memory field, and on Windows the pinned Vulkan builds of llama.cpp print
+    no ``uma`` flag, so an AMD Ryzen AI Max (Radeon 8060S) would stay unknown. An AMD or Intel
+    adapter with shared system memory counts as unified (``unified_memory_source:
+    "inferred"``) when either:
+
+    * the firmware carve-out, installed minus visible RAM, is its dedicated memory: an
+      integrated GPU's "dedicated" memory is system RAM set aside by the firmware, a discrete
+      card's is its own VRAM and leaves the visible RAM alone; or
+    * a llama.cpp device with the same name has a total over ``LLAMA_TOTAL_OVER_DEDICATED``
+      times the dedicated memory: a discrete card's device heap is its VRAM.
+
+    A llama.cpp device takes the value of the adapter with its name (only when exactly one has
+    it), and the adapter that of a device reporting ``uma: 1``; a device reporting ``uma: 0``
+    undoes an inference for its adapter. A reported value is never changed, and nothing here
+    sets False: a GPU that matches neither rule, which includes every discrete card, stays None
+    (unknown). ``SharedSystemMemory`` alone proves nothing, as Windows grants every adapter,
+    discrete ones too, a share of system RAM.
+    """
+    gpus = [g for g in report.gpus if g.source == "dxgi"]
+    for gpu in gpus:
+        if gpu.unified_memory is None and _carve_out_is_dedicated(gpu, report.memory):
+            gpu.unified_memory, gpu.unified_memory_source = True, UNIFIED_INFERRED
+    if report.llama is None:
+        return
+    for device in report.llama.devices:
+        key = _device_name_key(device.name)
+        named = [g for g in gpus if key and _device_name_key(g.name) == key]
+        if len(named) != 1:
+            continue
+        gpu = named[0]
+        if device.unified_memory is False:
+            # Reported by llama.cpp for this very device: it outranks an inference.
+            if gpu.unified_memory_source == UNIFIED_INFERRED:
+                gpu.unified_memory, gpu.unified_memory_source = None, None
+            continue
+        shared = _llama_sees_shared_memory(gpu, device)
+        if device.unified_memory is None and (shared or gpu.unified_memory is True):
+            device.unified_memory, device.unified_memory_source = True, UNIFIED_INFERRED
+        if gpu.unified_memory is None and (shared or device.unified_memory is True):
+            gpu.unified_memory, gpu.unified_memory_source = True, UNIFIED_INFERRED
 
 
 # ---------------------------------------------------------------------------
@@ -1183,6 +1288,7 @@ def detect_hardware(
 
     if llama_server is not None:
         report.llama = probe_llama_devices(llama_server, runner=runner)
+    infer_unified_memory(report)
     return report
 
 
