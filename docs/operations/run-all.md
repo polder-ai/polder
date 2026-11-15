@@ -196,8 +196,11 @@ console window kills the services without cleanup. `SIGTERM` stops every service
 
 `--dev` applies the `dev:` blocks: the `web` service starts the `ng serve` dev server on
 <http://127.0.0.1:4200>, which rebuilds and reloads the page on every change, and run-all skips
-the web build. The dev server's page calls the gateway on port 3000 of the same host, which allows
-it through `api.corsOrigins`. Combine it with `--only` for UI work:
+the web build. The dev server's page calls the gateway on port 3000 of the same host: the `api`
+service's `dev:` block sets `POLDER_API_CORS_ORIGINS` to the dev server's origin and points
+`POLDER_API_WEB_ROOT` at a folder without a build, so the gateway serves the API only and
+accepts the dev server's requests, including the admin pages'. Combine it with `--only` for UI
+work:
 `--dev --only web,api,fusion`. `--dev` and `--prod` exclude each other.
 
 The gateway serves the web app on its own address and port, and the browser returns to `web.port`

@@ -61,9 +61,11 @@ describe('migration 000009 message-uncited', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('is the last migration of the chain the app runs', () => {
-    expect(MIGRATIONS[MIGRATIONS.length - 1]).toBe(MessageUncited0000091700000000000);
-    expect(MIGRATIONS.slice(0, -1)).toEqual(BEFORE);
+  it('follows 000008 in the chain the app runs', () => {
+    expect(MIGRATIONS.slice(0, BEFORE.length + 1)).toEqual([
+      ...BEFORE,
+      MessageUncited0000091700000000000,
+    ]);
   });
 
   it('keeps every message, leaves them unmarked, and stores the flag of new rows', async () => {

@@ -31,7 +31,10 @@ export const ASSISTANT_NAME_MAX_LENGTH = 24;
 
 const ASSISTANT_NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N} .'-]*$/u;
 
-/** DI token holding the validated `AssistantConfig`. */
+/**
+ * DI token holding a reader (SettingSource) of the effective `AssistantConfig`: the runtime
+ * setting, else polder.yaml.
+ */
 export const GATEWAY_ASSISTANT = Symbol('GATEWAY_ASSISTANT');
 
 /**

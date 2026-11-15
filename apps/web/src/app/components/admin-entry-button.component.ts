@@ -1,7 +1,9 @@
 /**
  * Admin entry button — a gear icon in the chat header that opens the
  * administration (/admin). Rendered ONLY for members of the configured admin
- * group (a UX gate; the API's RoleGuard is authoritative). Ghost-button
+ * group, or, with sign-in off, for the browser that claimed the single-user
+ * admin (`admin` in the capabilities); a UX gate, the API's RoleGuard is
+ * authoritative. Ghost-button
  * styling mirrors
  * pl-theme-toggle / pl-auth-status, including their 40 px compact size up to
  * 800 px.
@@ -12,12 +14,13 @@ import { RouterLink } from '@angular/router';
 import { TranslocoPipe } from '@jsverse/transloco';
 
 import { AuthService } from '../services/auth.service';
+import { CapabilitiesService } from '../services/capabilities.service';
 
 @Component({
   selector: 'pl-admin-entry-button',
   imports: [RouterLink, TranslocoPipe],
   template: `
-    @if (auth.user()?.admin) {
+    @if (auth.user()?.admin || capabilities.capabilities().admin) {
       <a
         routerLink="/admin"
         class="admin-btn"
@@ -87,4 +90,5 @@ import { AuthService } from '../services/auth.service';
 })
 export class AdminEntryButtonComponent {
   protected readonly auth = inject(AuthService);
+  protected readonly capabilities = inject(CapabilitiesService);
 }

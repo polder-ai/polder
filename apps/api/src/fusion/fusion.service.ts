@@ -3,9 +3,10 @@
  * measurement. Kept separate from the client itself so unit tests can
  * stub the HTTP layer without going through the timing logic.
  *
- * Every request carries the configured assistant name as `persona`, so
- * fusion's prompt introduces the assistant by the name the gateway answers
- * with. Only the name: the gender never reaches fusion.
+ * Every request carries the effective assistant name (runtime setting ??
+ * polder.yaml, read per request) as `persona`, so fusion's prompt introduces
+ * the assistant by the name the gateway answers with. Only the name: the
+ * gender never reaches fusion.
  */
 
 import { Inject, Injectable } from '@nestjs/common';
@@ -18,6 +19,7 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
+import { readSetting, type SettingSource } from '../common/setting-source';
 
 import { FusionClient } from './fusion.client';
 
@@ -28,14 +30,16 @@ export interface FusionResult {
 
 @Injectable()
 export class FusionService {
-  private readonly persona: FusionPersona;
-
   constructor(
     private readonly client: FusionClient,
-    /** The validated `assistant` section; the default serves specs that build the service by hand. */
-    @Inject(GATEWAY_ASSISTANT) assistant: AssistantConfig = DEFAULT_ASSISTANT,
-  ) {
-    this.persona = { name: assistant.name };
+    /** The effective assistant, read per request; the default serves hand-built specs. */
+    @Inject(GATEWAY_ASSISTANT)
+    private readonly assistant: SettingSource<AssistantConfig> = DEFAULT_ASSISTANT,
+  ) {}
+
+  /** The persona of this request: the assistant's name as it is now. */
+  private persona(): FusionPersona {
+    return { name: readSetting(this.assistant).name };
   }
 
   async synthesize(
@@ -46,7 +50,7 @@ export class FusionService {
   ): Promise<FusionResult> {
     const start = Date.now();
     const response = await this.client.synthesize(
-      { question, snippets, threadSummary, persona: this.persona },
+      { question, snippets, threadSummary, persona: this.persona() },
       requestId,
     );
     return { response, fusionLatencyMs: Date.now() - start };
@@ -61,7 +65,7 @@ export class FusionService {
     upstreamSignal?: AbortSignal,
   ): Observable<FusionStreamChunk> {
     return this.client.synthesizeStream(
-      { question, snippets, threadSummary, persona: this.persona },
+      { question, snippets, threadSummary, persona: this.persona() },
       requestId,
       upstreamSignal,
     );

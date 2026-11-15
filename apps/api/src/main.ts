@@ -17,6 +17,8 @@
  *     structured log stream.
  *   - Express `trust proxy` is limited to loopback, so req.ip / req.hostname / req.secure
  *     reflect the real client when a local reverse proxy forwards the request.
+ *   - In single-user mode the gateway logs where the admin token lives (never the token) on a
+ *     loopback bind; `tools/admin-url.py` prints the sign-in link. See admin/admin-token.ts.
  */
 
 import { readFileSync } from 'node:fs';
@@ -28,9 +30,10 @@ import cookieParser from 'cookie-parser';
 
 import { ACCESS_ADMIN_IMPORT_PATH, accessImportBodyParser } from './access/access-admin.dto';
 import { AccessPolicyService } from './access/access-policy.service';
+import { AdminSessionService } from './admin/admin-session.service';
 import { AppModule } from './app.module';
 import { corsOptions } from './common/cors-options';
-import { loadConfig } from './config/configuration';
+import { isLoopbackHost, loadConfig } from './config/configuration';
 
 async function bootstrap(): Promise<void> {
   const cfg = loadConfig();
@@ -79,6 +82,10 @@ async function bootstrap(): Promise<void> {
   );
   // Roles and permissions: switch, admission rule and stored roles, never group names.
   logger.log(app.get(AccessPolicyService).statusLine(), 'Bootstrap');
+  // Single-user admin (ADR 0011): where the token lives and how to get the sign-in link, on a
+  // loopback bind only. Never the token: tools/admin-url.py prints the link on demand.
+  const adminNotice = app.get(AdminSessionService).startupNotice();
+  if (adminNotice !== null && isLoopbackHost(host)) logger.log(adminNotice, 'Bootstrap');
 }
 
 void bootstrap();

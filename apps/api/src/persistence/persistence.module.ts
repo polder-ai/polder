@@ -23,6 +23,7 @@ import { ThreadEntity } from './entities/thread.entity';
 import { MessageEntity } from './entities/message.entity';
 import { AccessRoleEntity } from './entities/access-role.entity';
 import { AccessAuditEntity } from './entities/access-audit.entity';
+import { AppSettingEntity } from './entities/app-setting.entity';
 
 export const DATA_SOURCE = Symbol('POLDER_DATA_SOURCE');
 export const USER_REPOSITORY = Symbol('POLDER_USER_REPOSITORY');
@@ -31,6 +32,8 @@ export const MESSAGE_REPOSITORY = Symbol('POLDER_MESSAGE_REPOSITORY');
 /** Roles and permissions. */
 export const ACCESS_ROLE_REPOSITORY = Symbol('POLDER_ACCESS_ROLE_REPOSITORY');
 export const ACCESS_AUDIT_REPOSITORY = Symbol('POLDER_ACCESS_AUDIT_REPOSITORY');
+/** Runtime settings (ADR 0011). */
+export const APP_SETTING_REPOSITORY = Symbol('POLDER_APP_SETTING_REPOSITORY');
 
 const logger = new Logger('Persistence');
 
@@ -94,6 +97,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         repositoryProvider(MESSAGE_REPOSITORY, MessageEntity),
         repositoryProvider(ACCESS_ROLE_REPOSITORY, AccessRoleEntity),
         repositoryProvider(ACCESS_AUDIT_REPOSITORY, AccessAuditEntity),
+        repositoryProvider(APP_SETTING_REPOSITORY, AppSettingEntity),
       ],
       exports: [
         DATA_SOURCE,
@@ -102,6 +106,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         MESSAGE_REPOSITORY,
         ACCESS_ROLE_REPOSITORY,
         ACCESS_AUDIT_REPOSITORY,
+        APP_SETTING_REPOSITORY,
       ],
     };
   }
@@ -121,6 +126,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         repositoryProvider(MESSAGE_REPOSITORY, MessageEntity),
         repositoryProvider(ACCESS_ROLE_REPOSITORY, AccessRoleEntity),
         repositoryProvider(ACCESS_AUDIT_REPOSITORY, AccessAuditEntity),
+        repositoryProvider(APP_SETTING_REPOSITORY, AppSettingEntity),
       ],
       exports: [
         DATA_SOURCE,
@@ -129,6 +135,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         MESSAGE_REPOSITORY,
         ACCESS_ROLE_REPOSITORY,
         ACCESS_AUDIT_REPOSITORY,
+        APP_SETTING_REPOSITORY,
       ],
     };
   }

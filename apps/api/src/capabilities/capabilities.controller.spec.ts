@@ -30,6 +30,7 @@ import {
   type AccessHarness,
 } from '../access/access.test-utils';
 
+import type { AdminSessionService } from '../admin/admin-session.service';
 import { GATEWAY_ASSISTANT } from '../common/assistant';
 
 import { CapabilitiesController } from './capabilities.controller';
@@ -65,6 +66,25 @@ describe('CapabilitiesController', () => {
     it('returns the configured assistant name', async () => {
       const controller = new CapabilitiesController(flagOff(), { name: 'Fien', gender: 'neutral' });
       expect(await controller.capabilities(requestAs([]))).toEqual({ assistantName: 'Fien' });
+    });
+
+    it('says admin: true only for a single-user admin (valid admin cookie)', async () => {
+      const sessions = (admin: boolean) =>
+        ({ isAdmin: () => admin }) as unknown as AdminSessionService;
+      const as = (admin: boolean) =>
+        new CapabilitiesController(flagOff(), undefined, sessions(admin)).capabilities(
+          requestAs([]),
+        );
+      expect(await as(true)).toEqual({ assistantName: 'Berta', admin: true });
+      expect(await as(false)).toEqual({ assistantName: 'Berta' });
+    });
+
+    it('reads the assistant name per request (runtime settings)', async () => {
+      let name = 'Fien';
+      const controller = new CapabilitiesController(flagOff(), () => ({ name, gender: 'neutral' }));
+      expect((await controller.capabilities(requestAs([]))).assistantName).toBe('Fien');
+      name = 'Bram';
+      expect((await controller.capabilities(requestAs([]))).assistantName).toBe('Bram');
     });
   });
 

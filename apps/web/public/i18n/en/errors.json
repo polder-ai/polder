@@ -63,7 +63,9 @@
     },
     "forbidden": {
       "group_required": "Your account is not a member of the group this requires. Ask an administrator for access.",
-      "admin_not_configured": "Administration is not set up on this server."
+      "admin_not_configured": "Administration is not set up on this server.",
+      "admin_required": "Administration needs the admin link from the server's startup log. Open that link in this browser.",
+      "untrusted_request": "The server refused this request because it did not come from its own address."
     }
   },
   "stream": {
@@ -86,6 +88,10 @@
     "too_many_roles": "There can be at most {{ max }} custom roles.",
     "too_large": "The import file is too large (at most {{ maxKb }} kB).",
     "field": "{{ message }} (field: {{ field }})"
+  },
+  "settings": {
+    "invalid": "Some values are not valid. Check the marked fields.",
+    "locked": "These settings are locked in the server configuration."
   },
   "chat": {
     "agentSkipped": "Source {{ source }} was skipped.",

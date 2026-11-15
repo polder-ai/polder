@@ -42,6 +42,8 @@ agents/*/exports/
 logs/
 
 # Secrets and local config
+# The API gateway's single-user admin token (normally under data/, which is ignored too).
+admin-token
 .env
 .env.*
 !.env.example

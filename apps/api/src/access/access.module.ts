@@ -12,12 +12,15 @@
  *   - AccessSeedService: the two system roles at boot
  *
  * The admin HTTP API (/api/access-admin/**) is AccessAdminController, behind
- * RoleGuard + @RequireAdmin() (provided here so @UseGuards can resolve it).
+ * TrustedRequestGuard, RoleGuard + @RequireAdmin() and JsonBodyGuard (provided
+ * here so @UseGuards can resolve them).
  */
 
 import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
+import { JsonBodyGuard } from '../admin/json-body.guard';
+import { TrustedRequestGuard } from '../admin/trusted-request.guard';
 import { RoleGuard } from '../auth/role.guard';
 import type { PolderConfig } from '../config/configuration';
 
@@ -45,6 +48,8 @@ import { ACCESS_SETTINGS, accessSettingsFrom } from './access.settings';
     AccessPolicyService,
     AccessSeedService,
     RoleGuard,
+    TrustedRequestGuard,
+    JsonBodyGuard,
   ],
   exports: [ACCESS_SETTINGS, AccessAuditService, AccessPolicyService],
 })

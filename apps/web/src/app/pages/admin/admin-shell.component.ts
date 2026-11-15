@@ -2,7 +2,8 @@
  * AdminShellComponent — layout for the /admin section: a top bar (back to
  * chat, language switch, theme toggle, sign-in status) and a left
  * sub-sidebar hosting a router-outlet, with the access pages (Roles, Change
- * log). Gated on the configured admin group at the route level (adminGuard).
+ * log) and the platform settings (Settings). Gated on the configured admin
+ * group, or the single-user admin, at the route level (adminGuard).
  *
  * Like the chat page, the shell runs the connectivity poll and shows the
  * offline banner above its top bar. An admin page can be the first page
@@ -90,6 +91,14 @@ import { ConnectivityService } from '../../services/connectivity.service';
             </a>
             <a routerLink="audit" routerLinkActive="active" class="nav-item">
               {{ 'shell.admin.audit' | transloco }}
+            </a>
+          </div>
+          <div class="nav-group" role="group" aria-labelledby="admin-nav-platform">
+            <span class="nav-heading" id="admin-nav-platform">{{
+              'shell.admin.platform' | transloco
+            }}</span>
+            <a routerLink="settings" routerLinkActive="active" class="nav-item">
+              {{ 'shell.admin.settings' | transloco }}
             </a>
           </div>
         </nav>
