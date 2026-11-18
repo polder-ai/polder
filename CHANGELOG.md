@@ -9,6 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Setup wizard in the browser (`/setup`): a fresh single-user install goes from `polder start` to
+  the first cited answer without a typed command. It detects the hardware and the profile,
+  installs the models (a download only after confirming the hosts it contacts, or an offline model
+  pack), sets the optional branding (name, colors, assistant name, logo) and the documents folder,
+  starts the services and waits until they answer, and starts indexing; it resumes after a page
+  reload or a restart. In an installed Polder, `polder doctor` points to the wizard instead of
+  `tools/setup.py` (#48).
 - Setup from the browser, supervisor part: on a fresh install `polder start` starts only the
   gateway (setup mode) and opens the admin sign-in with `next=/setup`. run-all's control channel
   runs allow-listed setup jobs (hardware detection, model download or model pack import, the

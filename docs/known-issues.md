@@ -39,9 +39,9 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 - **There is no installer yet.** You still need Git, Python 3.12, uv, Node.js 24 LTS with
   Corepack, and a C/C++ toolchain for one native Node module. A bundle per operating system is
   tracked in [#49](https://github.com/polder-ai/polder/issues/49).
-- **A terminal is still needed for setup.** The setup wizard in the web app is tracked in
-  [#48](https://github.com/polder-ai/polder/issues/48). `polder start` and the double-click
-  launchers cover running Polder, not installing it.
+- **After setup, the profile and the models cannot be changed in the browser.** Stop Polder,
+  remove `state.json` in the data folder and start again; the [setup wizard](operations/setup-wizard.md)
+  opens. A profile change does not warn that the index must be rebuilt.
 
 ## Answers and sources
 

@@ -67,7 +67,7 @@ Merged:
 
 Open:
 
-- [ ] A setup wizard in the web app ([#48](https://github.com/polder-ai/polder/issues/48))
+- [x] A setup wizard in the web app ([#48](https://github.com/polder-ai/polder/issues/48))
 - [ ] One bundle per operating system, without a preinstalled Python, Node.js, or C toolchain
       ([#49](https://github.com/polder-ai/polder/issues/49))
 - [x] Logo upload, a favicon set, and a palette proposal
