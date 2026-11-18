@@ -72,7 +72,7 @@ Open:
       ([#49](https://github.com/polder-ai/polder/issues/49))
 - [ ] Logo upload, a favicon set, and a palette proposal
       ([#50](https://github.com/polder-ai/polder/issues/50))
-- [ ] Classify documents without Ollama by default
+- [x] Classify documents without Ollama by default
       ([#51](https://github.com/polder-ai/polder/issues/51))
 - [ ] Verify the beta.1 features on real hardware
       ([#52](https://github.com/polder-ai/polder/issues/52))

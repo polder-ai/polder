@@ -42,12 +42,6 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 - **A terminal is still needed for setup.** The setup wizard in the web app is tracked in
   [#48](https://github.com/polder-ai/polder/issues/48). `polder start` and the double-click
   launchers cover running Polder, not installing it.
-- **The filesystem agent classifies documents with Ollama by default.** Ollama must be installed
-  and running, and its model is not part of an offline model pack. Classifying through the
-  `openai` backend on the llama-server that already runs is possible
-  (`classifier.backend: openai`), but not the default. Making it the default waits on a
-  measurement, tracked in [#51](https://github.com/polder-ai/polder/issues/51). See
-  [Model downloads and packs](operations/model-downloads.md).
 
 ## Answers and sources
 

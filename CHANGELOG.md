@@ -43,8 +43,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Filesystem classifier backend `openai` (`classifier.backend: openai`): the same prompt and
   JSON schema as the Ollama backend, sent to an OpenAI-compatible `/v1/chat/completions` server
   such as llama-server (`classifier.openai_base_url`, loopback only unless
-  `classifier.openai_allow_remote`), with thinking turned off. Ollama stays the default. Its
-  answers are cached under their own key, so switching backends re-classifies.
+  `classifier.openai_allow_remote`), with thinking turned off. Its answers are cached under their own key, so switching backends
+  re-classifies. It is the default since #51 (see Changed).
 - Classifier eval `agents/filesystem/eval/classifier_eval.py`: classifies a labeled set with two
   or more backends and reports per-file domains, accuracy, agreement, per-domain confusion,
   latency p50/p95, and failures as JSON and Markdown. It ships with a labeled set for the sample
@@ -201,6 +201,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The filesystem agent classifies through the inference server that already runs
+  (`classifier.backend: "openai"` in `config.example.yaml`), so a fresh install needs no Ollama.
+  The ingest profiles keep Ollama through their overlay; the serving profiles drop their `ollama:`
+  block and run at most 2 classifications in parallel. The `ollama` service in `run-all.yaml` is
+  `optional`: when it is not installed, run-all skips it with a notice and `polder doctor` reports
+  it as OK. A `config.yaml` without a `backend` key still uses Ollama, and an existing
+  `config.yaml` keeps Ollama until you set `classifier.backend: openai`, which reclassifies every
+  document once (#51).
 - The API gateway serves the web app: open <http://127.0.0.1:3000>, one address for the app and
   its API, instead of the `ng serve` development server on :4200. The gateway serves the build
   from `api.webRoot` (default `apps/web/dist/web/browser`, override `POLDER_API_WEB_ROOT`) with a
