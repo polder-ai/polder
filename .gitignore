@@ -77,5 +77,10 @@ eval/media-questions.yaml
 # Downloaded runtimes (llama.cpp); see tools/setup-llama.py
 runtime/
 
+# Per-OS bundles (tools/build-bundle.py): its output folder (verified downloads, the bundle,
+# its ZIP). A bundle.json at the root would switch a checkout to bundle mode: never commit one.
+/build/bundle/
+/bundle.json
+
 # Angular build cache
 .angular/

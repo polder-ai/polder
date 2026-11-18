@@ -1,0 +1,1104 @@
+"""Tests for tools/build-bundle.py and the ``--bundle`` option of tools/third_party_licenses.py.
+
+Offline: pins are parsed from strings, downloads are replaced by a function that writes bytes,
+and every tree, ZIP, and node_modules folder is built in tmp_path. Nothing is downloaded and no
+runtime is unpacked.
+
+    uv run pytest tools/tests/test_build_bundle.py -q
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from polder_sdk.bundle import detect_bundle
+
+TOOLS_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = TOOLS_DIR.parent
+
+
+def _load(name: str, filename: str) -> Any:
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, TOOLS_DIR / filename)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses resolve annotations through it
+    spec.loader.exec_module(module)
+    return module
+
+
+bb = _load("build_bundle", "build-bundle.py")
+tpl = _load("polder_third_party_licenses", "third_party_licenses.py")
+
+SHA_A = "a" * 64
+
+
+def _config(**overrides: Any) -> dict[str, Any]:
+    """A minimal valid bundle.yaml as a dict."""
+    asset = {"name": "python.tar.gz", "size": 3, "sha256": SHA_A}
+    raw: dict[str, Any] = {
+        "allowed_hosts": ["github.com", "nodejs.org"],
+        "python": {
+            "version": "3.13.1",
+            "release": "20990101",
+            "url_template": "https://github.com/o/r/releases/download/{release}/{name}",
+            "assets": {"windows-x86_64": dict(asset), "macos-arm64": dict(asset)},
+        },
+        "node": {
+            "version": "24.0.0",
+            "url_template": "https://nodejs.org/dist/v{version}/{name}",
+            "assets": {
+                "windows-x86_64": {**asset, "name": "node.zip"},
+                "macos-arm64": {**asset, "name": "node.tar.gz"},
+            },
+        },
+        "targets": {
+            "windows-x86_64": {
+                "os": "win32",
+                "arch": "x86_64",
+                "llama_backends": ["cpu", "vulkan"],
+                "python_extras": ["model"],
+            },
+            "macos-arm64": {
+                "os": "darwin",
+                "arch": "arm64",
+                "llama_backends": ["metal"],
+                "python_extras": [],
+            },
+        },
+    }
+    raw.update(overrides)
+    return raw
+
+
+def _target(key: str = "windows-x86_64") -> Any:
+    return bb.parse_config(_config()).targets[key]
+
+
+def _pin(body: bytes, *, size: int | None = None, name: str = "a.tar.gz") -> Any:
+    return bb.Pin(
+        name=name,
+        url="https://github.com/o/r/releases/download/1/" + name,
+        sha256=hashlib.sha256(body).hexdigest(),
+        size=len(body) if size is None else size,
+    )
+
+
+def _write(path: Path, text: str = "x") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Pins
+# ---------------------------------------------------------------------------
+
+
+def test_the_shipped_pins_parse_and_cover_windows_and_macos() -> None:
+    config = bb.load_config(TOOLS_DIR / "bundle.yaml")
+    assert {"windows-x86_64", "macos-arm64"} <= set(config.targets)
+    assert config.targets["windows-x86_64"].os == "win32"
+    assert config.targets["macos-arm64"].os == "darwin"
+    for runtime in (config.python, config.node):
+        for pin in runtime.assets.values():
+            assert bb.SHA256_RE.match(pin.sha256)
+            assert pin.url.startswith("https://")
+            assert pin.size is not None
+            assert pin.size > 0
+    # The "+" in python-build-standalone names is quoted, as the GitHub asset URL has it.
+    assert "%2B" in config.python.assets["windows-x86_64"].url
+
+
+def test_every_target_names_pinned_llama_builds() -> None:
+    setup_llama = _load("setup_llama_for_bundle", "setup-llama.py")
+    llama = setup_llama.load_config(TOOLS_DIR / "llama.yaml", REPO_ROOT)
+    config = bb.load_config(TOOLS_DIR / "bundle.yaml")
+    for target in config.targets.values():
+        for backend in target.llama_backends:
+            asset = setup_llama.select_asset(llama, target.llama_os, target.arch, backend)
+            assert asset.backend == backend
+            assert asset.sha256, f"{asset.name} is not pinned"
+    assert config.targets["windows-x86_64"].llama_backends[0] == "cpu"
+    assert "vulkan" in config.targets["windows-x86_64"].llama_backends
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda raw: raw["python"]["assets"]["windows-x86_64"].pop("sha256"), "sha256"),
+        (lambda raw: raw["python"]["assets"]["windows-x86_64"].update(sha256="ab12"), "sha256"),
+        (lambda raw: raw["node"].update(url_template="http://nodejs.org/{name}"), "https"),
+        (
+            lambda raw: raw["node"].update(url_template="https://mirror.example.com/{name}"),
+            "only https",
+        ),
+        (lambda raw: raw["node"]["assets"].pop("macos-arm64"), "no asset for target"),
+        (
+            lambda raw: raw["targets"]["windows-x86_64"].update(
+                python_extras=["pdf-fallback-agpl"]
+            ),
+            "AGPL",
+        ),
+        (lambda raw: raw["targets"]["macos-arm64"].update(os="beos"), "unknown os"),
+        (lambda raw: raw["targets"]["macos-arm64"].update(llama_backends=[]), "llama"),
+        (lambda raw: raw["python"]["assets"]["windows-x86_64"].update(name="a/b"), "plain"),
+    ],
+)
+def test_parse_config_refuses_unsafe_or_incomplete_pins(change: Any, message: str) -> None:
+    raw = _config()
+    change(raw)
+    with pytest.raises(bb.BuildError, match=message):
+        bb.parse_config(raw)
+
+
+def test_the_llama_license_pin_matches_the_llama_cpp_version() -> None:
+    setup_llama = _load("setup_llama_for_bundle", "setup-llama.py")
+    llama = setup_llama.load_config(TOOLS_DIR / "llama.yaml", REPO_ROOT)
+    config = bb.load_config(TOOLS_DIR / "bundle.yaml")
+    assert config.llama.license_pin is not None
+    assert config.llama.license_version == llama.version
+    assert f"/{llama.version}/" in config.llama.license_pin.url
+    assert "LICENSE" in config.llama.license_files
+
+
+def test_a_stale_llama_license_pin_stops_the_build(tmp_path: Path) -> None:
+    license_file = {
+        "version": "b1",
+        "name": "llama.cpp-b1-LICENSE",
+        "url": "https://github.com/ggml-org/llama.cpp/raw/b1/LICENSE",
+        "sha256": SHA_A,
+    }
+    config = bb.parse_config(_config(llama_cpp={"license_file": license_file}))
+    assert config.llama.license_pin is not None
+    assert config.llama.license_pin.sha256 == SHA_A
+    build = bb.Build(REPO_ROOT, config, config.targets["windows-x86_64"], "0", tmp_path)
+    with pytest.raises(bb.BuildError, match=r"update llama_cpp.license_file"):
+        build.llama_license_pin()
+
+
+def test_the_llama_license_pin_needs_a_hash_and_an_allowed_host() -> None:
+    unhashed = {"version": "b1", "name": "L", "url": "https://github.com/x/LICENSE"}
+    with pytest.raises(bb.BuildError, match="sha256"):
+        bb.parse_config(_config(llama_cpp={"license_file": unhashed}))
+    elsewhere = {**unhashed, "sha256": SHA_A, "url": "https://example.com/LICENSE"}
+    with pytest.raises(bb.BuildError, match="only https"):
+        bb.parse_config(_config(llama_cpp={"license_file": elsewhere}))
+
+
+def test_check_url_accepts_only_https_from_the_allowed_hosts() -> None:
+    bb.check_url("https://nodejs.org/dist/v1/node.zip", {"nodejs.org"})
+    for url in (
+        "http://nodejs.org/dist/node.zip",
+        "https://nodejs.org.example.com/node.zip",
+        "file:///etc/passwd",
+    ):
+        with pytest.raises(bb.BuildError):
+            bb.check_url(url, {"nodejs.org"})
+
+
+# ---------------------------------------------------------------------------
+# Downloads: verified before use, fail closed
+# ---------------------------------------------------------------------------
+
+
+def _downloader(body: bytes, calls: list[str]) -> Any:
+    def fake(url: str, dest: Path, _hosts: Any) -> None:
+        calls.append(url)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(body)
+
+    return fake
+
+
+def test_fetch_downloads_and_verifies(tmp_path: Path) -> None:
+    pin, calls = _pin(b"archive"), []
+    path = bb.fetch(pin, tmp_path, {"github.com"}, _downloader(b"archive", calls))
+    assert path.read_bytes() == b"archive"
+    assert calls == [pin.url]
+
+
+def test_fetch_refuses_a_hash_mismatch_and_leaves_no_file(tmp_path: Path) -> None:
+    pin, calls = _pin(b"archive"), []
+    with pytest.raises(bb.ChecksumMismatchError, match="SHA-256 mismatch"):
+        bb.fetch(pin, tmp_path, {"github.com"}, _downloader(b"archivX", calls))
+    assert not (tmp_path / pin.name).exists()
+
+
+def test_fetch_refuses_a_size_mismatch(tmp_path: Path) -> None:
+    pin = _pin(b"archive", size=99)
+    with pytest.raises(bb.ChecksumMismatchError, match="bytes"):
+        bb.fetch(pin, tmp_path, {"github.com"}, _downloader(b"archive", []))
+    assert not (tmp_path / pin.name).exists()
+
+
+def test_fetch_reuses_a_verified_cache_and_replaces_a_corrupt_one(tmp_path: Path) -> None:
+    pin, calls = _pin(b"archive"), []
+    (tmp_path / pin.name).write_bytes(b"archive")
+    bb.fetch(pin, tmp_path, {"github.com"}, _downloader(b"archive", calls))
+    assert calls == []
+    (tmp_path / pin.name).write_bytes(b"corrupt")
+    bb.fetch(pin, tmp_path, {"github.com"}, _downloader(b"archive", calls))
+    assert calls == [pin.url]
+    assert (tmp_path / pin.name).read_bytes() == b"archive"
+
+
+def test_download_refuses_a_host_that_is_not_allowed(tmp_path: Path) -> None:
+    with pytest.raises(bb.BuildError, match="only https"):
+        bb.download("https://example.com/a.zip", tmp_path / "a.zip", {"github.com"})
+    assert not (tmp_path / "a.zip").exists()
+
+
+# ---------------------------------------------------------------------------
+# Layout
+# ---------------------------------------------------------------------------
+
+
+def test_tools_closure_follows_imports_and_named_scripts(tmp_path: Path) -> None:
+    _write(tmp_path / "entry.py", "import helper\nfrom other import x\nRUN = 'run-me.py'\n")
+    _write(tmp_path / "helper.py", "import json\nimport deep\n")
+    _write(tmp_path / "deep.py")
+    _write(tmp_path / "other.py")
+    _write(tmp_path / "run-me.py")
+    _write(tmp_path / "unrelated.py")
+    assert bb.tools_closure(tmp_path, ("entry.py",)) == [
+        "deep.py",
+        "entry.py",
+        "helper.py",
+        "other.py",
+        "run-me.py",
+    ]
+
+
+def test_tools_closure_of_the_real_tools_has_what_run_all_imports() -> None:
+    closure = set(bb.tools_closure(TOOLS_DIR))
+    assert {
+        "run-all.py",
+        "setup.py",
+        "admin-url.py",
+        "bootstrap_helpers.py",
+        "log_sink.py",
+        "win_supervision.py",
+        "control_channel.py",
+    } <= closure
+    assert "build-bundle.py" not in closure
+    assert "check_public_hygiene.py" not in closure
+
+
+@pytest.mark.parametrize(
+    ("key", "launcher", "other"),
+    [("windows-x86_64", "Polder.cmd", "Polder.command"), ("macos-arm64", "Polder.command", "")],
+)
+def test_project_manifest_of_the_repository(key: str, launcher: str, other: str) -> None:
+    dests = [entry.dest for entry in bb.project_manifest(REPO_ROOT, _target(key))]
+    assert dests == sorted(dests)
+    for expected in (
+        launcher,
+        "LICENSE",
+        "NOTICE",
+        "polder.example.yaml",
+        "tools/run-all.py",
+        "tools/run-all.yaml",
+        "tools/llama.yaml",
+        "tools/models.yaml",
+        "tools/setup.py",
+        "tools/control_channel.py",
+        "profiles/cpu-16gb.yaml",
+        "profiles/schema.json",
+        "agents/filesystem/config.example.yaml",
+        "agents/filesystem/domains.example.yaml",
+        "agents/jira/config.example.yaml",
+        "examples/corpus/expense-policy.md",
+    ):
+        assert expected in dests
+    if other:
+        assert other not in dests
+    assert not [d for d in dests if d.startswith("agents/") and d.endswith("/config.yaml")]
+    assert all(bb.forbidden_reason(dest) is None for dest in dests)
+
+
+def _fake_root(root: Path) -> Path:
+    for name in ("LICENSE", "NOTICE", "polder.example.yaml"):
+        _write(root / name)
+    _write(root / "deploy/bundle/Polder.cmd", "@echo off\r\n")
+    _write(root / "deploy/bundle/Polder.command", "#!/bin/sh\n")
+    for name in ("run-all.py", "setup.py", "admin-url.py"):
+        _write(root / "tools" / name)
+    for name in bb.TOOLS_DATA:
+        _write(root / "tools" / name)
+    _write(root / "tools/__pycache__/setup.cpython-313.pyc")
+    _write(root / "profiles/cpu-16gb.yaml")
+    _write(root / "profiles/.env", "SECRET=1")
+    _write(root / "examples/corpus/a.md")
+    _write(root / "examples/corpus/notes.db")
+    _write(root / "agents/filesystem/config.example.yaml")
+    _write(root / "agents/filesystem/domains.example.yaml")
+    _write(root / "agents/filesystem/eval/labels.example.yaml")
+    _write(root / "agents/filesystem/README.md")
+    _write(root / "agents/filesystem/config.yaml", "private")
+    _write(root / "agents/filesystem/data/index.faiss")
+    _write(root / "models/model.gguf")
+    _write(root / "data/state.json")
+    return root
+
+
+def test_project_manifest_leaves_out_local_and_private_files(tmp_path: Path) -> None:
+    root = _fake_root(tmp_path)
+    dests = [entry.dest for entry in bb.project_manifest(root, _target(), tracked=None)]
+    assert dests == [
+        "LICENSE",
+        "NOTICE",
+        "Polder.cmd",
+        "agents/filesystem/config.example.yaml",
+        "agents/filesystem/domains.example.yaml",
+        "examples/corpus/a.md",
+        "polder.example.yaml",
+        "profiles/cpu-16gb.yaml",
+        "tools/admin-url.py",
+        "tools/llama.yaml",
+        "tools/models.yaml",
+        "tools/run-all.py",
+        "tools/run-all.yaml",
+        "tools/setup.py",
+    ]
+
+
+def _tracked(root: Path, *untracked: str) -> set[str]:
+    every = {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+    return every - set(untracked)
+
+
+def test_project_manifest_ships_only_tracked_files(tmp_path: Path) -> None:
+    root = _fake_root(tmp_path)
+    _write(root / "examples/corpus/private-notes.md", "not for a bundle")
+    _write(root / "tools/run-all.workstation.yaml")
+    tracked = _tracked(root, "examples/corpus/private-notes.md", "tools/run-all.workstation.yaml")
+    dests = [entry.dest for entry in bb.project_manifest(root, _target(), tracked=tracked)]
+    assert "examples/corpus/a.md" in dests
+    assert "examples/corpus/private-notes.md" not in dests
+    assert "tools/run-all.workstation.yaml" not in dests
+
+
+def test_project_manifest_refuses_an_untracked_required_file(tmp_path: Path) -> None:
+    root = _fake_root(tmp_path)
+    with pytest.raises(bb.BuildError, match="not tracked by git"):
+        bb.project_manifest(root, _target(), tracked=_tracked(root, "tools/run-all.py"))
+
+
+def test_git_tracked_lists_what_git_tracks(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    assert bb.git_tracked(tmp_path) is None
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    _write(tmp_path / "examples/corpus/a.md")
+    _write(tmp_path / "examples/corpus/untracked.md")
+    subprocess.run(["git", "add", "examples/corpus/a.md"], cwd=tmp_path, check=True)
+    assert bb.git_tracked(tmp_path) == {"examples/corpus/a.md"}
+
+
+def test_project_manifest_fails_on_a_missing_required_file(tmp_path: Path) -> None:
+    root = _fake_root(tmp_path)
+    (root / "tools" / "llama.yaml").unlink()
+    with pytest.raises(bb.BuildError, match=r"llama\.yaml is missing"):
+        bb.project_manifest(root, _target(), tracked=None)
+
+
+# ---------------------------------------------------------------------------
+# The exclude list
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".env",
+        "tools/.env.local",
+        "admin-token",
+        "runtime/python/Lib/site-packages/pkg/.npmrc",
+        "models/qwen.gguf",
+        "data/polder.db",
+        "exports/a.json",
+        "logs/run-all.log",
+        "node_modules/x/index.js",
+        "build/x",
+        "apps/api/data.sqlite",
+        "apps/api/node_modules/x/model.safetensors",
+        "apps/api/node_modules/.cache/x.json",
+        "runtime/python/.git/config",
+        "agents/filesystem/config.yaml",
+        "agents/filesystem/domains.yaml",
+        "agents/filesystem/eval/labels.example.yaml",
+        "agents/filesystem/README.md",
+        "agents/filesystem/data/x.txt",
+        "agents/jira/exports/x.json",
+        "tools/__pycache__/setup.cpython-313.pyc",
+        "tools/key.pem",
+        "profiles/site.local.yaml",
+        "examples/corpus/index.faiss",
+        "polder.yaml",
+        "state.json",
+        "a/b/token",
+        "runtime/llama.cpp/server.log",
+        "exports/chunks.pkl",
+        "tools/cache.pkl",
+        "apps/api/node_modules/pkg/.vscode/settings.json",
+        "apps/api/node_modules/pkg/.claude/settings.local.json",
+        # Polder's own packages inside the bundled Python follow the project rules.
+        "runtime/python/Lib/site-packages/polder_sdk/cache.pkl",
+        "runtime/python/Lib/site-packages/polder_agent_filesystem/dev.key",
+        "runtime/python/Lib/site-packages/polder_sdk-0.1.0.dist-info/cert.pem",
+        "runtime/python/lib/python3.13/site-packages/polder_fusion/site.local.yaml",
+        # Names are compared without regard to case.
+        ".ENV",
+        "tools/.Env.Local",
+        "Admin-Token",
+        "apps/api/node_modules/pkg/.DS_Store",
+        "profiles/State.JSON",
+        "Models/qwen.GGUF",
+        "runtime/python/.GIT/config",
+        "Agents/filesystem/Config.yaml",
+        "tools/Cache.PKL",
+    ],
+)
+def test_forbidden_reason_rejects(path: str) -> None:
+    assert bb.forbidden_reason(path) is not None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "bundle.json",
+        "Polder.cmd",
+        "THIRD-PARTY-LICENSES.md",
+        "tools/.env.example",
+        "agents/filesystem/config.example.yaml",
+        "agents/filesystem/domains.example.yaml",
+        "runtime/python/Lib/site-packages/certifi/cacert.pem",
+        "runtime/python/Lib/site-packages/yaml/__pycache__/x.cpython-313.pyc",
+        "runtime/python/Lib/site-packages/polder_sdk/__pycache__/bundle.cpython-313.pyc",
+        "runtime/python/Lib/site-packages/polder_sdk/bundle.py",
+        "runtime/python/Lib/site-packages/polder_sdk-0.1.0.dist-info/RECORD",
+        "runtime/python/licenses/openssl-3.5.9/LICENSE",
+        "runtime/python/Lib/site-packages/pkg/data/table.json",
+        "runtime/llama.cpp/active.json",
+        "apps/api/node_modules/pkg/data/x.json",
+        "apps/api/dist/main.js",
+        "examples/corpus/product-faq.txt",
+        "runtime/python/Lib/site-packages/joblib/test/data/joblib_pickle_py35.pkl",
+    ],
+)
+def test_forbidden_reason_allows(path: str) -> None:
+    assert bb.forbidden_reason(path) is None
+
+
+def test_verify_tree_reports_everything_forbidden(tmp_path: Path) -> None:
+    _write(tmp_path / "bundle.json", "{}")
+    _write(tmp_path / ".env", "SECRET=1")
+    _write(tmp_path / "models/m.gguf")
+    _write(tmp_path / "apps/api/node_modules/.cache/x")
+    problems = bb.verify_tree(tmp_path)
+    assert [line.split(":", 1)[0] for line in problems] == [
+        ".env",
+        "apps/api/node_modules/.cache/x",
+        "models/m.gguf",
+    ]
+
+
+def test_build_path_leaks_reads_every_file_binary_safe(tmp_path: Path) -> None:
+    bundle, checkout = tmp_path / "bundle", tmp_path / "checkout"
+    checkout.mkdir()
+    _write(bundle / "a.json", json.dumps({"url": checkout.as_uri()}))
+    _write(bundle / "b.json", json.dumps({"path": str(checkout)}))
+    _write(bundle / "c.json", '{"path": "elsewhere"}')
+    (bundle / "d.bin").write_bytes(b"\x00\x01" + str(checkout).upper().encode() + b"\xff")
+    (bundle / "e.dll").write_bytes(b"MZ" + str(checkout).encode("utf-16-le"))
+    (bundle / "big.bin").write_bytes(str(checkout).encode() + b"\x00" * 2048)  # over the limit
+    found = bb.build_path_leaks(bundle, [checkout], max_size=1024)
+    assert found == ["a.json", "b.json", "d.bin", "e.dll"]
+
+
+def _module(directory: Path) -> Path:
+    source = directory / "runtime" / "python" / "Lib" / "site-packages" / "mod.py"
+    _write(source, "def where():\n    return __file__\n")
+    return source
+
+
+def test_bytecode_of_an_install_leaks_the_build_folder(tmp_path: Path) -> None:
+    import py_compile
+
+    bundle = tmp_path / "bundle"
+    py_compile.compile(str(_module(bundle)), doraise=True)
+    assert [p.suffix for p in (bundle / "runtime").rglob("*.pyc")] == [".pyc"]
+    assert any(leak.endswith(".pyc") for leak in bb.build_path_leaks(bundle, [tmp_path]))
+
+
+def test_bytecode_as_the_build_compiles_it_names_no_build_folder(tmp_path: Path) -> None:
+    import compileall
+    import py_compile
+
+    bundle = tmp_path / "bundle"
+    _module(bundle)
+    python_dir = bundle / bb.PYTHON_DIR
+    assert compileall.compile_dir(
+        str(python_dir),
+        quiet=1,
+        force=True,
+        stripdir=str(python_dir),
+        prependdir=bb.PYTHON_DIR,
+        invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+    )
+    pyc = next((bundle / "runtime").rglob("*.pyc"))
+    assert pyc.read_bytes()[4:8] == (1).to_bytes(4, "little")  # hash-based, unchecked
+    assert bb.build_path_leaks(bundle, [tmp_path, bundle]) == []
+
+
+def test_leak_needles_cover_slashes_escapes_and_utf16() -> None:
+    folder = Path("/home/builder/checkout")
+    needles = bb.leak_needles([folder])
+    assert str(folder).lower().encode() in needles
+    assert str(folder).lower().encode("utf-16-le") in needles
+
+
+def test_wheel_requirements_pin_each_wheel_to_its_hash(tmp_path: Path) -> None:
+    wheel = tmp_path / "polder_sdk-1-py3-none-any.whl"
+    wheel.write_bytes(b"wheel")
+    text = bb.wheel_requirements([wheel])
+    digest = hashlib.sha256(b"wheel").hexdigest()
+    assert text == f"{wheel.resolve().as_uri()} --hash=sha256:{digest}\n"
+
+
+def test_scrub_direct_urls_drops_local_file_records_only(tmp_path: Path) -> None:
+    local = tmp_path / "polder_sdk-1.dist-info"
+    remote = tmp_path / "httpx-1.dist-info"
+    for dist, url in ((local, "file:///build/wheels/polder_sdk-1.whl"), (remote, "https://x")):
+        _write(dist / "direct_url.json", json.dumps({"url": url}))
+        _write(
+            dist / "RECORD",
+            f"{dist.name}/METADATA,sha256=x,1\n{dist.name}/direct_url.json,sha256=y,2\n",
+        )
+    assert bb.scrub_direct_urls(tmp_path) == [local.name]
+    assert not (local / "direct_url.json").exists()
+    assert "direct_url.json" not in (local / "RECORD").read_text(encoding="utf-8")
+    assert (remote / "direct_url.json").exists()
+
+
+# ---------------------------------------------------------------------------
+# bundle.json and the license section
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("key", "python", "node"),
+    [
+        ("windows-x86_64", "runtime/python/python.exe", "runtime/node/node.exe"),
+        ("macos-arm64", "runtime/python/bin/python3", "runtime/node/bin/node"),
+    ],
+)
+def test_bundle_marker_validates_with_detect_bundle(
+    tmp_path: Path, key: str, python: str, node: str
+) -> None:
+    target = _target(key)
+    bb.write_json(tmp_path / "bundle.json", bb.bundle_marker("0.1.0b1", target))
+    found = detect_bundle(tmp_path, platform=target.os)
+    assert found.problem == ""
+    assert found.bundle is not None
+    assert found.bundle.release == "0.1.0b1"
+    assert found.bundle.python == tmp_path / python
+    assert found.bundle.node == tmp_path / node
+    assert found.bundle.llama_cpp_dir == tmp_path / "runtime" / "llama.cpp"
+    app = found.bundle.node_app("@polder-ai/api")
+    assert app is not None
+    assert app.main == tmp_path / "apps" / "api" / "dist" / "main.js"
+    # The paths bundle.py derives are the ones the build fills.
+    assert bb.python_executable(tmp_path / bb.PYTHON_DIR, target) == tmp_path / python
+    assert bb.node_executable(tmp_path / bb.NODE_DIR, target) == tmp_path / node
+
+
+def test_runtime_sources_and_the_bundle_license_section(tmp_path: Path) -> None:
+    raw = _config(llama_cpp={"license": "MIT", "license_files": ["LICENSE"]})
+    raw["node"]["license_files"] = ["LICENSE", "README.md"]
+    config = bb.parse_config(raw)
+    target = config.targets["windows-x86_64"]
+    _write(tmp_path / "runtime/node/LICENSE")
+    _write(tmp_path / "runtime/llama.cpp/b1-windows-x86_64-cpu/LICENSE")
+    llama = [("cpu", "b1-windows-x86_64-cpu", _pin(b"llama", name="llama.zip"))]
+    library = bb.LibraryLicense(
+        name="OpenSSL",
+        version="3.5.9",
+        license="Apache-2.0",
+        targets=("windows-x86_64",),
+        file="openssl-3.5.9/LICENSE",
+        source="https://github.com/openssl/openssl/raw/openssl-3.5.9/LICENSE.txt",
+        sha256=SHA_A,
+    )
+    build = {"commit": "abc123", "dirty": True}
+    sources = bb.runtime_sources(tmp_path, config, target, llama, [library], build)
+    assert sources["build"] == build
+    assert sources["cpython_libraries"] == [
+        {
+            "name": "OpenSSL",
+            "version": "3.5.9",
+            "license": "Apache-2.0",
+            "license_file": "runtime/python/licenses/openssl-3.5.9/LICENSE",
+            "source": library.source,
+        }
+    ]
+    assert [c["name"] for c in sources["components"]] == [
+        "CPython (python-build-standalone)",
+        "Node.js",
+        "llama.cpp (cpu)",
+    ]
+    assert sources["components"][1]["license_files"] == ["runtime/node/LICENSE"]
+    assert sources["components"][2]["version"] == "b1"
+
+    data = json.loads(json.dumps(sources))
+    runtimes = tpl.parse_bundle_sources(data)
+    libraries = tpl.parse_bundle_libraries(data)
+    section = tpl.render_bundle_section(runtimes, libraries, tpl.bundle_build_line(data))
+    assert section.startswith("## Bundled runtimes\n")
+    assert "| Node.js | 24.0.0 |" in section
+    assert "`runtime/llama.cpp/b1-windows-x86_64-cpu/LICENSE`" in section
+    assert SHA_A in section
+    assert "### Libraries linked into CPython" in section
+    assert "| OpenSSL | 3.5.9 | Apache-2.0 | `runtime/python/licenses/openssl-3.5.9/LICENSE` |" in (
+        section
+    )
+    assert "Built from commit `abc123` with local changes" in section
+
+
+def test_parse_bundle_sources_refuses_another_shape() -> None:
+    with pytest.raises(ValueError, match="components"):
+        tpl.parse_bundle_sources({"runtimes": []})
+    with pytest.raises(ValueError, match="name"):
+        tpl.parse_bundle_sources({"components": [{"version": "1"}]})
+
+
+def test_licenses_for_a_bundle_append_the_runtimes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle, root = tmp_path / "bundle", tmp_path / "root"
+    _write(root / tpl.OUTPUT_NAME, "committed")
+    site = bundle / "runtime/python/Lib/site-packages"
+    site.mkdir(parents=True)
+    sources = {"components": [{"name": "Node.js", "version": "24", "path": "runtime/node"}]}
+    _write(bundle / "runtime/sources.json", json.dumps(sources))
+    seen: dict[str, Any] = {}
+
+    def fake_generate(root_: Path, paths: Any, *, with_node: bool, previous_text: str) -> str:
+        seen.update(root=root_, paths=paths, with_node=with_node, previous=previous_text)
+        return "# Third-party licenses\n"
+
+    monkeypatch.setattr(tpl, "generate", fake_generate)
+    assert tpl.main(["--root", str(root), "--bundle", str(bundle), "--no-node"]) == 0
+    text = (bundle / tpl.OUTPUT_NAME).read_text(encoding="utf-8")
+    assert text.startswith("# Third-party licenses\n\n## Bundled runtimes\n")
+    assert seen == {
+        "root": root.resolve(),
+        "paths": [str(site.resolve())],
+        "with_node": False,
+        "previous": "committed",
+    }
+    assert (root / tpl.OUTPUT_NAME).read_text(encoding="utf-8") == "committed"
+
+
+def test_licenses_bundle_option_takes_no_check(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as exc:
+        tpl.main(["--bundle", str(tmp_path), "--check"])
+    assert exc.value.code == 2
+
+
+# ---------------------------------------------------------------------------
+# The ZIP
+# ---------------------------------------------------------------------------
+
+
+def _tree(root: Path) -> Path:
+    _write(root / "Polder.command", "#!/bin/sh\n")
+    _write(root / "bundle.json", "{}")
+    _write(root / "tools/run-all.py")
+    _write(root / "a/B.txt")
+    _write(root / "a/a.txt")
+    return root
+
+
+def test_write_zip_is_deterministic_sorted_and_sets_modes(tmp_path: Path) -> None:
+    tree = _tree(tmp_path / "tree")
+    first, second = tmp_path / "1.zip", tmp_path / "2.zip"
+    bb.write_zip(tree, first, epoch=1_700_000_000, executables=("Polder.command",))
+    os.utime(tree / "a/a.txt", (1_000_000_000, 1_000_000_000))
+    bb.write_zip(tree, second, epoch=1_700_000_000, executables=("Polder.command",))
+    assert first.read_bytes() == second.read_bytes()
+    with zipfile.ZipFile(first) as zf:
+        names = zf.namelist()
+        assert names == sorted(names, key=str.encode)
+        assert names == ["Polder.command", "a/B.txt", "a/a.txt", "bundle.json", "tools/run-all.py"]
+        for entry in zf.infolist():
+            assert entry.create_system == 3
+            assert entry.date_time == (2023, 11, 14, 22, 13, 20)
+            mode = entry.external_attr >> 16
+            assert stat.S_ISREG(mode)
+            expected = 0o755 if entry.filename == "Polder.command" else 0o644
+            if os.name == "nt" or entry.filename == "Polder.command":
+                assert stat.S_IMODE(mode) == expected
+    assert bb.write_checksum(first).read_text(encoding="utf-8") == (
+        f"{hashlib.sha256(first.read_bytes()).hexdigest()}  1.zip\n"
+    )
+
+
+def test_zip_timestamp_never_predates_1980() -> None:
+    assert bb.zip_timestamp(0) == (1980, 1, 1, 0, 0, 0)
+
+
+def test_source_date_epoch_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    assert bb.source_date_epoch(REPO_ROOT) == 1_700_000_000
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "soon")
+    with pytest.raises(bb.BuildError):
+        bb.source_date_epoch(REPO_ROOT)
+
+
+def _symlink_or_skip(link: Path, target: str) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("this machine cannot create symlinks")
+
+
+def test_write_zip_keeps_links_inside_and_refuses_links_outside(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    _write(tree / "runtime/python/bin/python3.13", "binary")
+    _symlink_or_skip(tree / "runtime/python/bin/python3", "python3.13")
+    archive = tmp_path / "ok.zip"
+    bb.write_zip(tree, archive, epoch=1_700_000_000)
+    with zipfile.ZipFile(archive) as zf:
+        link = zf.getinfo("runtime/python/bin/python3")
+        assert stat.S_ISLNK(link.external_attr >> 16)
+        assert zf.read(link) == b"python3.13"
+    (tree / "runtime/python/bin/escape").symlink_to("../../../../outside")
+    with pytest.raises(bb.BuildError, match="links outside"):
+        bb.write_zip(tree, tmp_path / "bad.zip", epoch=1_700_000_000)
+    assert not (tmp_path / "bad.zip").exists()
+
+
+def test_long_paths_flags_what_windows_may_not_unpack(tmp_path: Path) -> None:
+    fits = "a/" + "b" * (bb.WINDOWS_MAX_RELATIVE - 2)
+    too_long = "c/" + "d" * (bb.WINDOWS_MAX_RELATIVE - 1)
+    _write(tmp_path / fits)
+    try:
+        _write(tmp_path / too_long)
+    except OSError:
+        pytest.skip("this machine cannot create long paths")
+    assert bb.long_paths(tmp_path) == [too_long]
+
+
+def test_the_longest_allowed_path_unpacks_under_the_reserved_prefix(tmp_path: Path) -> None:
+    # A path of the budget, unpacked into a folder of the reserved length, stays below MAX_PATH
+    # even without long-path support: the arithmetic the Windows check relies on.
+    relative = "runtime/" + "n" * (bb.WINDOWS_MAX_RELATIVE - len("runtime/"))
+    source = tmp_path / "s"
+    _write(source / relative, "x")
+    archive = tmp_path / "z.zip"
+    bb.write_zip(source, archive, epoch=1_700_000_000)
+    base = str(tmp_path / "x")
+    padding = bb.WINDOWS_EXTRACT_PREFIX - len(base) - 1  # the separator after the folder
+    if padding < 1:
+        pytest.skip("the temporary folder is already longer than the reserved prefix")
+    folder = Path(base + "p" * padding)
+    assert len(str(folder)) + 1 == bb.WINDOWS_EXTRACT_PREFIX
+    with zipfile.ZipFile(archive) as zf:
+        zf.extractall(folder)
+    unpacked = folder / relative
+    assert unpacked.read_text(encoding="utf-8") == "x"
+    assert len(str(unpacked)) <= bb.WINDOWS_MAX_PATH - 1
+
+
+# ---------------------------------------------------------------------------
+# node_modules
+# ---------------------------------------------------------------------------
+
+
+def _package(directory: Path, name: str, **fields: Any) -> None:
+    _write(directory / "package.json", json.dumps({"name": name, "version": "1.0.0", **fields}))
+
+
+def test_prune_node_modules_keeps_production_and_drops_the_rest(tmp_path: Path) -> None:
+    app = tmp_path / "api"
+    nm = app / "node_modules"
+    _package(
+        app,
+        "@polder-ai/api",
+        dependencies={"a": "1", "@s/b": "1", "orm": "1"},
+        optionalDependencies={"missing-optional": "1"},
+        devDependencies={"jest": "1", "typescript": "1"},
+    )
+    _package(nm / "a", "a", dependencies={"c": "1"})
+    _package(nm / "c", "c")
+    _package(nm / "@s/b", "@s/b", dependencies={"c": "2"}, peerDependencies={"peer": "1"})
+    _package(nm / "@s/b/node_modules/c", "c")
+    _package(nm / "peer", "peer")
+    _package(
+        nm / "orm",
+        "orm",
+        peerDependencies={"ts-node": "1"},
+        peerDependenciesMeta={"ts-node": {"optional": True}},
+    )
+    _package(nm / "ts-node", "ts-node", dependencies={"acorn": "1"})
+    _package(nm / "acorn", "acorn")
+    _package(nm / "jest", "jest")
+    _package(nm / "typescript", "typescript")
+    _package(nm / "@dev/only", "@dev/only")
+    _write(nm / ".bin/tsc.cmd")
+    _write(nm / ".modules.yaml")
+    _write(nm / "@s/b/node_modules/.bin/x")
+
+    assert bb.dev_only_dependencies(app) == ["jest", "typescript"]
+    removed = bb.prune_node_modules(app)
+
+    assert sorted(removed) == [
+        "node_modules/@dev/only",
+        "node_modules/acorn",
+        "node_modules/jest",
+        "node_modules/ts-node",
+        "node_modules/typescript",
+    ]
+    kept = sorted(p.parent.relative_to(nm).as_posix() for p in nm.rglob("package.json"))
+    assert kept == ["@s/b", "@s/b/node_modules/c", "a", "c", "orm", "peer"]
+    assert not (nm / ".bin").exists()
+    assert not (nm / ".modules.yaml").exists()
+    assert not (nm / "@s/b/node_modules/.bin").exists()
+    assert not (nm / "@dev").exists()
+    assert bb.dev_only_dependencies(app) == []
+
+
+def test_prune_node_modules_fails_on_a_missing_required_package(tmp_path: Path) -> None:
+    _package(tmp_path, "app", dependencies={"absent": "1"})
+    (tmp_path / "node_modules").mkdir()
+    with pytest.raises(bb.BuildError, match="absent"):
+        bb.prune_node_modules(tmp_path)
+
+
+def test_compiled_shared_types_points_at_javascript() -> None:
+    manifest = {
+        "name": "@polder-ai/shared-types",
+        "version": "1",
+        "license": "Apache-2.0",
+        "type": "module",
+        "scripts": {"build": "tsc"},
+        "devDependencies": {"typescript": "1"},
+        "main": "src/index.ts",
+        "types": "src/index.ts",
+    }
+    assert bb.compiled_shared_types(manifest) == {
+        "name": "@polder-ai/shared-types",
+        "version": "1",
+        "license": "Apache-2.0",
+        "type": "module",
+        "main": "dist/index.js",
+    }
+
+
+def test_bundled_app_manifest_names_versions_not_build_machine_paths(tmp_path: Path) -> None:
+    checkout = "file:///" + "build-machine/checkout/packages/shared-types"
+    deployed = {
+        "name": "@polder-ai/api",
+        "version": "0.1.0",
+        "private": True,
+        "scripts": {"dev": "nest start --watch", "start": "node dist/main.js"},
+        "dependencies": {
+            "@polder-ai/shared-types": f"@polder-ai/shared-types@{checkout}",
+            "@polder-ai/other": "workspace:*",
+            "rxjs": "^7.8.1",
+        },
+        "devDependencies": {"typescript": "~6.0.3"},
+    }
+    _package(tmp_path / "node_modules/@polder-ai/shared-types", "@polder-ai/shared-types")
+    _package(tmp_path / "node_modules/@polder-ai/other", "@polder-ai/other", version="2.0.0")
+    manifest = bb.bundled_app_manifest(deployed, tmp_path)
+    assert manifest == {
+        "name": "@polder-ai/api",
+        "version": "0.1.0",
+        "private": True,
+        "dependencies": {
+            "@polder-ai/shared-types": "1.0.0",
+            "@polder-ai/other": "2.0.0",
+            "rxjs": "^7.8.1",
+        },
+    }
+    # The dev check still sees the development dependencies of the deployed manifest.
+    _package(tmp_path / "node_modules/typescript", "typescript")
+    assert bb.dev_only_dependencies(tmp_path, deployed) == ["typescript"]
+
+
+def test_uv_commands_lists_the_services_and_pipelines_of_run_all() -> None:
+    commands = bb.uv_commands(REPO_ROOT)
+    assert {"polder-fusion", "polder-rerank", "polder-filesystem-server"} <= set(commands)
+    assert "polder-filesystem-pipeline" in commands
+
+
+def test_main_refuses_to_build_another_target(capsys: pytest.CaptureFixture[str]) -> None:
+    other = "macos-arm64" if bb.host_target() != "macos-arm64" else "windows-x86_64"
+    assert bb.main(["--target", other]) == 1
+    assert f"build the {other} bundle on {other}" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# License texts of CPython's linked libraries
+# ---------------------------------------------------------------------------
+
+
+def test_every_library_of_the_manifest_has_its_text() -> None:
+    licenses = bb.load_cpython_licenses()
+    assert bb.cpython_license_problems(licenses, bb.CPYTHON_LICENSES.parent) == []
+    assert {"windows-x86_64", "macos-arm64"} <= set(licenses.targets)
+    for key in ("windows-x86_64", "macos-arm64"):
+        names = {library.name for library in licenses.for_target(key)}
+        assert {"OpenSSL", "SQLite", "libffi", "bzip2", "xz (liblzma)", "Expat"} <= names
+        assert {"mpdecimal", "Tcl", "Tk"} <= names
+    for library in licenses.libraries:
+        assert library.source.startswith("https://")
+        assert (bb.CPYTHON_LICENSES.parent / library.file).read_text(encoding="utf-8").strip()
+
+
+def test_the_license_manifest_covers_the_pinned_cpython() -> None:
+    config = bb.load_config(TOOLS_DIR / "bundle.yaml")
+    licenses = bb.load_cpython_licenses()
+    assert (licenses.pbs_release, licenses.cpython) == (
+        config.python.release,
+        config.python.version,
+    )
+    for key in ("windows-x86_64", "macos-arm64"):
+        libraries = bb.checked_cpython_licenses(config, config.targets[key])
+        assert libraries == licenses.for_target(key)
+
+
+def _license_manifest(base: Path, **overrides: Any) -> Path:
+    _write(base / "openssl-3.5.9" / "LICENSE", "Apache License")
+    digest = hashlib.sha256(b"Apache License").hexdigest()
+    raw: dict[str, Any] = {
+        "pbs_release": "20990101",
+        "cpython": "3.13.1",
+        "targets": ["windows-x86_64"],
+        "libraries": [
+            {
+                "name": "OpenSSL",
+                "version": "3.5.9",
+                "license": "Apache-2.0",
+                "targets": ["windows-x86_64"],
+                "file": "openssl-3.5.9/LICENSE",
+                "source": "https://github.com/openssl/openssl/raw/openssl-3.5.9/LICENSE.txt",
+                "sha256": digest,
+            }
+        ],
+    }
+    raw.update(overrides)
+    path = base / "manifest.yaml"
+    _write(path, json.dumps(raw))  # JSON is YAML
+    return path
+
+
+def test_the_build_refuses_a_missing_or_changed_license_text(tmp_path: Path) -> None:
+    config = bb.parse_config(_config())
+    target = config.targets["windows-x86_64"]
+    path = _license_manifest(tmp_path)
+    assert [lib.name for lib in bb.checked_cpython_licenses(config, target, path)] == ["OpenSSL"]
+    (tmp_path / "openssl-3.5.9" / "LICENSE").write_text("changed", encoding="utf-8")
+    with pytest.raises(bb.BuildError, match="differs from its sha256"):
+        bb.checked_cpython_licenses(config, target, path)
+    (tmp_path / "openssl-3.5.9" / "LICENSE").unlink()
+    with pytest.raises(bb.BuildError, match="missing"):
+        bb.checked_cpython_licenses(config, target, path)
+
+
+def test_the_build_refuses_a_target_or_pin_the_licenses_do_not_cover(tmp_path: Path) -> None:
+    config = bb.parse_config(_config())
+    path = _license_manifest(tmp_path)
+    with pytest.raises(bb.BuildError, match="lists no license texts"):
+        bb.checked_cpython_licenses(config, config.targets["macos-arm64"], path)
+    stale = _license_manifest(tmp_path, cpython="3.12.0")
+    with pytest.raises(bb.BuildError, match="collect the license texts"):
+        bb.checked_cpython_licenses(config, config.targets["windows-x86_64"], stale)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda raw: raw["libraries"][0].update(file="../LICENSE"), "file"),
+        (lambda raw: raw["libraries"][0].update(file="openssl/COPYING"), "file"),
+        (lambda raw: raw["libraries"][0].update(targets=["beos"]), "targets"),
+        (lambda raw: raw["libraries"][0].update(sha256="x"), "sha256"),
+        (lambda raw: raw["libraries"][0].pop("source"), "required"),
+        (lambda raw: raw.update(targets=["windows-x86_64", "macos-arm64"]), "no library"),
+    ],
+)
+def test_parse_cpython_licenses_refuses(change: Any, message: str, tmp_path: Path) -> None:
+    raw = json.loads(_license_manifest(tmp_path).read_text(encoding="utf-8"))
+    change(raw)
+    with pytest.raises(bb.BuildError, match=message):
+        bb.parse_cpython_licenses(raw)
+
+
+# ---------------------------------------------------------------------------
+# Build from a commit
+# ---------------------------------------------------------------------------
+
+
+def test_git_state_reports_the_commit_and_local_changes(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    assert bb.git_state(tmp_path) == ("", ["not a git checkout"])
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    _write(tmp_path / "a.txt")
+    subprocess.run(["git", "add", "a.txt"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "a"], cwd=tmp_path, check=True)
+    commit, changes = bb.git_state(tmp_path)
+    assert len(commit) == 40
+    assert changes == []
+    _write(tmp_path / "untracked.txt")
+    assert bb.git_state(tmp_path)[1] == ["?? untracked.txt"]
+
+
+def test_main_refuses_a_checkout_with_local_changes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(bb, "host_target", lambda: "windows-x86_64")
+    monkeypatch.setattr(bb, "git_state", lambda _root: ("abc", [" M tools/run-all.py"]))
+    ran: list[Any] = []
+    monkeypatch.setattr(bb.Build, "run", lambda self: ran.append(self))
+    assert bb.main(["--target", "windows-x86_64"]) == 1
+    err = capsys.readouterr().err
+    assert "--allow-dirty" in err
+    assert "M tools/run-all.py" in err
+    assert ran == []
+
+
+def test_a_dirty_build_says_so_in_its_name(tmp_path: Path) -> None:
+    config = bb.parse_config(_config())
+    target = config.targets["windows-x86_64"]
+    clean = bb.Build(REPO_ROOT, config, target, "0.1", tmp_path, commit="abc")
+    dirty = bb.Build(REPO_ROOT, config, target, "0.1", tmp_path, commit="abc", dirty=True)
+    assert clean.name == "polder-0.1-windows-x86_64"
+    assert dirty.name == "polder-0.1-windows-x86_64-dirty"
+    assert dirty.archive.name == "polder-0.1-windows-x86_64-dirty.zip"
+
+
+def test_the_build_constraints_pin_the_backend_with_hashes() -> None:
+    text = bb.BUILD_CONSTRAINTS.read_text(encoding="utf-8")
+    pins = [line.split()[0] for line in text.splitlines() if line and line[0].isalpha()]
+    assert any(pin.startswith("hatchling==") for pin in pins)
+    assert all("==" in pin for pin in pins)
+    assert text.count("--hash=sha256:") >= len(pins)

@@ -1,0 +1,143 @@
+# License texts of the libraries python-build-standalone links into the CPython of a bundle.
+#
+# tools/build-bundle.py copies the texts of a target's libraries into
+# runtime/python/licenses/ of the bundle, lists them in runtime/sources.json and in the
+# bundle's THIRD-PARTY-LICENSES.md, and stops when one is missing or differs from `sha256`.
+# A target without an entry under `targets` cannot be built (Linux: not collected yet).
+#
+# Scope: python-build-standalone release `pbs_release` with CPython `cpython`, the same pins
+# as tools/bundle.yaml (a test keeps them equal). The library set and versions per target come
+# from python-build-standalone's sources at that tag: pythonbuild/downloads.json (versions and
+# licenses), cpython-windows/build.py (Windows: OpenSSL, libffi from python/cpython-source-deps
+# at commit 16fad48, SQLite, zlib, bzip2, xz, Tcl/Tk 8.6.15 with Tix for CPython < 3.14, and
+# mpdecimal for 3.13+; pyexpat uses the Expat that CPython 3.13.18 vendors, 2.9.0), and
+# cpython-unix/targets.yml for aarch64-apple-darwin (OpenSSL, libffi, SQLite, bzip2, xz, Expat,
+# mpdecimal, Tcl/Tk 9.0.4, libuuid; zlib, libedit, and ncurses come from macOS itself, and zstd
+# is only linked from CPython 3.14).
+#
+# Every text is the upstream file at the matching version (`source`), with line endings
+# normalized to LF; `sha256` is the digest of the file here. mpdecimal and libuuid publish
+# their license only inside the source archive: `source_member` names the file, and the
+# archive's SHA-256 matched the one python-build-standalone pins in downloads.json. libuuid's
+# COPYING only points to a file that its archive lacks, so its text adds the license header of
+# uuid.h from the same archive. SQLite is in the public domain; its text is the dedication.
+#
+# Needs a legal look, not resolved here: CPython's own LICENSE.txt (runtime/python/LICENSE.txt
+# in a Windows bundle) carries "Additional Conditions for this Windows binary build" for the
+# Microsoft Distributable Code (the MSVC runtime) linked into every .exe, .dll and .pyd, which
+# asks distributors to pass Microsoft's distribution restrictions on to end users.
+
+pbs_release: "20261026"
+cpython: "3.13.18"
+targets: [windows-x86_64, macos-arm64]
+
+libraries:
+  - name: OpenSSL
+    version: "3.5.9"
+    license: "Apache-2.0"
+    targets: [windows-x86_64, macos-arm64]
+    file: openssl-3.5.9/LICENSE
+    source: "https://github.com/openssl/openssl/raw/openssl-3.5.9/LICENSE.txt"
+    sha256: "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+  - name: libffi
+    version: "3.4.2 (cpython-source-deps 16fad48)"
+    license: "MIT"
+    targets: [windows-x86_64]
+    file: libffi-3.4.2/LICENSE
+    source: "https://github.com/python/cpython-source-deps/raw/16fad4855b3d8c03b5910e405ff3a04395b39a98/LICENSE"
+    sha256: "a61d06e8f7be57928e71e800eb9273b05cb8868c484108afe41e4305bb320dde"
+  - name: libffi
+    version: "3.8.0"
+    license: "MIT"
+    targets: [macos-arm64]
+    file: libffi-3.8.0/LICENSE
+    source: "https://github.com/libffi/libffi/raw/v3.8.0/LICENSE"
+    sha256: "17b64dc60f3b6897a60f971e288b973f655c2edcdf08b25f3c3dd5549857881c"
+  - name: SQLite
+    version: "3.53.1"
+    license: "blessing (public domain)"
+    targets: [windows-x86_64, macos-arm64]
+    file: sqlite-3.53.1/LICENSE
+    source: "https://github.com/sqlite/sqlite/raw/version-3.53.1/LICENSE.md"
+    sha256: "ee6af51062b30d532991face5164136ae6f84e265ecf8abe89dc69dac45ca1e7"
+  - name: zlib
+    version: "1.3.2"
+    license: "Zlib"
+    targets: [windows-x86_64]
+    file: zlib-1.3.2/LICENSE
+    source: "https://github.com/madler/zlib/raw/v1.3.2/LICENSE"
+    sha256: "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"
+  - name: bzip2
+    version: "1.0.8"
+    license: "bzip2-1.0.6"
+    targets: [windows-x86_64, macos-arm64]
+    file: bzip2-1.0.8/LICENSE
+    source: "https://sourceware.org/git/?p=bzip2.git;a=blob_plain;f=LICENSE;hb=refs/tags/bzip2-1.0.8"
+    sha256: "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3"
+  - name: xz (liblzma)
+    version: "5.8.4"
+    license: "0BSD"
+    targets: [windows-x86_64, macos-arm64]
+    file: xz-5.8.4/LICENSE
+    source: "https://github.com/tukaani-project/xz/raw/v5.8.4/COPYING.0BSD"
+    sha256: "0b01625d853911cd0e2e088dcfb743261034a091bb379246cb25a14cc4c74bf1"
+  - name: Tcl
+    version: "8.6.15"
+    license: "TCL"
+    targets: [windows-x86_64]
+    file: tcl-8.6.15/LICENSE
+    source: "https://github.com/tcltk/tcl/raw/core-8-6-15/license.terms"
+    sha256: "c0a69a2bfd757361ec7e6143973b103c90409316b49e9c88db26ad6388e79f16"
+  - name: Tk
+    version: "8.6.15"
+    license: "TCL"
+    targets: [windows-x86_64]
+    file: tk-8.6.15/LICENSE
+    source: "https://github.com/tcltk/tk/raw/core-8-6-15/license.terms"
+    sha256: "2cde822b93ca16ae535c954b7dfe658b4ad10df2a193628d1b358f1765e8b198"
+  - name: Tix
+    version: "8.4.3.6"
+    license: "TCL"
+    targets: [windows-x86_64]
+    file: tix-8.4.3.6/LICENSE
+    source: "https://github.com/python/cpython-source-deps/raw/tix-8.4.3.6/license.terms"
+    sha256: "91ff35309038fcfab853c8634b7b743a179c211d8ff3cb174b579c8af3c3072d"
+  - name: Tcl
+    version: "9.0.4"
+    license: "TCL"
+    targets: [macos-arm64]
+    file: tcl-9.0.4/LICENSE
+    source: "https://github.com/tcltk/tcl/raw/core-9-0-4/license.terms"
+    sha256: "c0a69a2bfd757361ec7e6143973b103c90409316b49e9c88db26ad6388e79f16"
+  - name: Tk
+    version: "9.0.4"
+    license: "TCL"
+    targets: [macos-arm64]
+    file: tk-9.0.4/LICENSE
+    source: "https://github.com/tcltk/tk/raw/core-9-0-4/license.terms"
+    sha256: "2cde822b93ca16ae535c954b7dfe658b4ad10df2a193628d1b358f1765e8b198"
+  - name: Expat
+    version: "2.9.0"
+    license: "MIT"
+    targets: [windows-x86_64, macos-arm64]
+    file: expat-2.9.0/LICENSE
+    source: "https://github.com/libexpat/libexpat/raw/R_2_9_0/expat/COPYING"
+    sha256: "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87"
+  - name: mpdecimal
+    version: "4.0.0"
+    license: "BSD-2-Clause"
+    targets: [windows-x86_64, macos-arm64]
+    file: mpdecimal-4.0.0/LICENSE
+    source: "https://www.bytereef.org/software/mpdecimal/releases/mpdecimal-4.0.0.tar.gz"
+    source_member: "mpdecimal-4.0.0/COPYRIGHT.txt"
+    source_archive_sha256: "942445c3245b22730fd41a67a7c5c231d11cb1b9936b9c0f76334fb7d0b4468c"
+    sha256: "2713324211652ce4a60e6e21e54f9dc3004299e591b0933a352f1a89c5fb53c2"
+  - name: libuuid
+    version: "1.0.3"
+    license: "BSD-3-Clause"
+    targets: [macos-arm64]
+    file: libuuid-1.0.3/LICENSE
+    source: "https://sourceforge.net/projects/libuuid/files/libuuid-1.0.3.tar.gz/download"
+    source_member: "libuuid-1.0.3/COPYING, plus the license header of libuuid-1.0.3/uuid.h"
+    source_archive_sha256: "46af3275291091009ad7f1b899de3d0cea0252737550e7919d17237997db5644"
+    sha256: "30e7a318a878940b316b2eb6f10927ffd154197df3cb0e21fc79d99a692e0b29"

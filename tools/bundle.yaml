@@ -1,0 +1,143 @@
+# Pinned runtimes for tools/build-bundle.py: the per-OS bundles (ADR 0006, issue #49).
+#
+# A bundle ships its own CPython, Node.js, and llama.cpp, so a user installs nothing else.
+# build-bundle.py downloads each archive below from its official host, checks its size and
+# its `sha256` BEFORE it unpacks anything, and refuses a mismatch. A missing pin is refused
+# too: there is no `--allow-unpinned` here. llama.cpp is pinned in tools/llama.yaml (one pin
+# per asset for setup-llama.py and the bundles alike); this file only says which of its
+# backends each bundle carries.
+#
+# Downloads go to the build machine only, never to a user: the bundle runs offline.
+#
+# Trust anchors (how every hash below was obtained; nothing was computed from a mirror):
+#   - python-build-standalone: the `digest` field of the release asset in the GitHub REST API
+#       GET https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/<release>
+#     cross-checked against the SHA256SUMS file attached to the same release. `size` is the
+#     asset size from the API.
+#   - Node.js: https://nodejs.org/dist/v<version>/SHASUMS256.txt, whose detached signature
+#     (SHASUMS256.txt.sig) was verified with gpg against the releaser's key from
+#     https://github.com/nodejs/release-keys (here: 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356).
+#     `size` is the Content-Length nodejs.org sends for the archive.
+#
+# Upgrading
+#   1. Python: pick a python-build-standalone release that has been out for a while, keep the
+#      CPython minor that CI tests on Windows and macOS (.github/workflows/ci.yml), and read
+#      the `install_only` digests for every target as above.
+#   2. Node.js: stay on the LTS line of .node-version (CI tests that line; package.json
+#      `engines` is the floor). Prefer the newest patch release: Node.js patch releases on an
+#      LTS line are mostly security fixes. Verify SHASUMS256.txt as above.
+#   3. Update `version`, every `name`, `size`, and `sha256`. Remove a target rather than leaving
+#      a stale pin.
+#   4. llama.cpp: after a version change in tools/llama.yaml, update `llama_cpp.license_file`
+#      below for the new tag (the build refuses a mismatch).
+#   5. Build a bundle per target and start it (`Polder.cmd doctor`, `Polder.cmd start`).
+#
+# Licenses: CPython is PSF-2.0 (its LICENSE.txt); Node.js is MIT and lists its bundled
+# dependencies in its LICENSE file; llama.cpp is MIT. `license_files` name where those files
+# are in the unpacked runtime; the bundle keeps them, and its THIRD-PARTY-LICENSES.md points at
+# them. The `install_only` CPython archives do not carry the license texts of the libraries
+# CPython links (OpenSSL, SQLite, libffi, ...); those are in deploy/bundle/licenses/cpython/
+# (manifest.yaml there), and the build refuses a target or a CPython pin they do not cover.
+
+# Only HTTPS downloads from these hosts are accepted (GitHub redirects release downloads to
+# its asset CDN; the pinned hash is what makes that safe).
+allowed_hosts: ["github.com", "nodejs.org"]
+
+python:
+  version: "3.13.18"
+  release: "20261026"
+  published: "2026-10-26"
+  license: "PSF-2.0"
+  homepage: "https://github.com/astral-sh/python-build-standalone"
+  # {release} and {name} are filled in; {name} is URL-quoted ("+" becomes %2B).
+  url_template: "https://github.com/astral-sh/python-build-standalone/releases/download/{release}/{name}"
+  # The libraries CPython links have their texts in deploy/bundle/licenses/cpython/.
+  license_files: ["LICENSE.txt"]
+  assets:
+    windows-x86_64:
+      name: "cpython-3.13.18+20261026-x86_64-pc-windows-msvc-install_only.tar.gz"
+      size: 48077770
+      sha256: "ebe90cc1dce2dd2d7afa1f0aa9b6c269c7c0174aeabdc6a801381602b7283424"
+    macos-arm64:
+      name: "cpython-3.13.18+20261026-aarch64-apple-darwin-install_only.tar.gz"
+      size: 25394044
+      sha256: "e5af2fde6a937a0e0c795a0c595c4efb70578d57463a2657c819992b9b9acbac"
+    linux-x86_64:
+      name: "cpython-3.13.18+20261026-x86_64-unknown-linux-gnu-install_only.tar.gz"
+      size: 76935188
+      sha256: "126343c54daff4068efc1ac269518d0cc202d57857794948103dd1454e8881be"
+    linux-arm64:
+      name: "cpython-3.13.18+20261026-aarch64-unknown-linux-gnu-install_only.tar.gz"
+      size: 58894021
+      sha256: "b48451865bde9a39e2f3e71d7fdcbf1f32615f50f24d78dc50d04ede6501cf81"
+
+node:
+  version: "24.22.3"
+  published: "2026-11-10"
+  license: "MIT"
+  homepage: "https://nodejs.org/"
+  url_template: "https://nodejs.org/dist/v{version}/{name}"
+  license_files: ["LICENSE"]
+  assets:
+    windows-x86_64:
+      name: "node-v24.22.3-win-x64.zip"
+      size: 37762649
+      sha256: "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f"
+    macos-arm64:
+      name: "node-v24.22.3-darwin-arm64.tar.gz"
+      size: 53084299
+      sha256: "ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd"
+    linux-x86_64:
+      name: "node-v24.22.3-linux-x64.tar.xz"
+      size: 32064292
+      sha256: "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"
+    linux-arm64:
+      name: "node-v24.22.3-linux-arm64.tar.xz"
+      size: 30991864
+      sha256: "6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c"
+
+llama_cpp:
+  license: "MIT"
+  homepage: "https://github.com/ggml-org/llama.cpp"
+  license_files: ["LICENSE", "LICENSE-LLVM-OpenMP"]
+  # The Windows release archives carry no llama.cpp LICENSE (only LICENSE-LLVM-OpenMP), and
+  # MIT asks for the notice in every copy, so the bundle puts upstream's LICENSE, from the same
+  # tag as tools/llama.yaml, into each llama.cpp folder. `version` must equal the `version` of
+  # llama.yaml (the build refuses a stale pin). Trust anchor: the file at the tag; its git blob
+  # (e7dca554bcb802f98408383a864404e3aa4eacca, from the GitHub contents API for LICENSE at the
+  # tag) matched `git hash-object` of the download, whose SHA-256 is pinned here.
+  license_file:
+    version: "b11803"
+    name: "llama.cpp-b11803-LICENSE"
+    url: "https://github.com/ggml-org/llama.cpp/raw/b11803/LICENSE"
+    size: 1078
+    sha256: "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+
+# One bundle per target. `os` is the sys.platform the bundle runs on (bundle.json), `arch` the
+# CPU architecture. `llama_backends` are tools/llama.yaml backends; the first one is the default
+# that runtime/llama.cpp/active.json names, the others sit next to it for a profile that picks
+# them. `python_extras` are the optional extras of the workspace packages that the bundle
+# installs: what the shipped profiles for that machine recommend (`setup.extras`), because a
+# bundle has no setup step that could add them later. An extra ending in -agpl is refused.
+# Linux is best effort: PyPI's Linux torch wheels pull in the CUDA libraries (several GB).
+targets:
+  windows-x86_64:
+    os: win32
+    arch: x86_64
+    llama_backends: [cpu, vulkan]
+    python_extras: [classifier, model]
+  macos-arm64:
+    os: darwin
+    arch: arm64
+    llama_backends: [metal]
+    python_extras: [classifier, model, local-models, local-embeddings]
+  linux-x86_64:
+    os: linux
+    arch: x86_64
+    llama_backends: [cpu, vulkan]
+    python_extras: [classifier, model]
+  linux-arm64:
+    os: linux
+    arch: arm64
+    llama_backends: [cpu, vulkan]
+    python_extras: [classifier, model]

@@ -23,6 +23,11 @@ guessed.
 ``--check`` exits 1 when the committed file differs from what would be written, and prints a
 unified diff to stderr.
 
+``--bundle <dir>`` writes the file into a built bundle (``tools/build-bundle.py`` runs it): the
+Python metadata comes from the bundle's own ``site-packages``, the committed file still fills
+in what the bundle does not install, and a section on the bundled runtimes (CPython, Node.js,
+llama.cpp) is added from ``<dir>/runtime/sources.json``. That file is never committed.
+
 Standard library only; it runs ``uv`` and ``pnpm`` as subprocesses and never uses the network.
 """
 
@@ -50,6 +55,9 @@ WORKSPACE_GLOBS = ("packages/*", "agents/*", "services/*")
 APPS_GLOB = "apps/*"
 FIRST_PARTY_NODE_SCOPE = "@polder-ai/"
 AGPL_EXTRA_SUFFIX = "-agpl"
+#: Written by tools/build-bundle.py: where each bundled runtime came from.
+BUNDLE_SOURCES = Path("runtime") / "sources.json"
+BUNDLE_PYTHON = Path("runtime") / "python"
 
 # A license field longer than this is license text, not an identifier.
 _MAX_LICENSE_FIELD = 80
@@ -83,6 +91,31 @@ class NodePackage:
     versions: str
     license: str
     homepage: str
+
+
+@dataclass(frozen=True)
+class BundledLibrary:
+    """A library linked into a bundle's CPython, with the bundle path of its license text."""
+
+    name: str
+    version: str
+    license: str
+    license_file: str
+    source: str
+
+
+@dataclass(frozen=True)
+class BundledRuntime:
+    """A runtime a bundle carries (CPython, Node.js, a llama.cpp build), from sources.json."""
+
+    name: str
+    version: str
+    license: str
+    homepage: str
+    path: str
+    license_files: tuple[str, ...]
+    source: str
+    sha256: str
 
 
 # ---------------------------------------------------------------------------------------------
@@ -465,6 +498,152 @@ def render(
 
 
 # ---------------------------------------------------------------------------------------------
+# Bundles
+
+
+def parse_bundle_sources(data: object) -> list[BundledRuntime]:
+    """The runtimes listed in a bundle's ``runtime/sources.json``, in file order.
+
+    Raises:
+        ValueError: the file is not the shape build-bundle.py writes.
+    """
+    if not isinstance(data, Mapping) or not isinstance(data.get("components"), list):
+        raise ValueError("expected an object with a `components` list")
+    runtimes = []
+    for index, entry in enumerate(data["components"]):
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"components[{index}] is not an object")
+        text = {
+            key: str(entry.get(key) or "").strip()
+            for key in ("name", "version", "license", "homepage", "path", "source", "sha256")
+        }
+        if not text["name"] or not text["path"]:
+            raise ValueError(f"components[{index}] needs a `name` and a `path`")
+        files = entry.get("license_files") or []
+        if not isinstance(files, list):
+            raise ValueError(f"components[{index}].license_files is not a list")
+        runtimes.append(
+            BundledRuntime(
+                **text,
+                license_files=tuple(str(item) for item in files),
+            )
+        )
+    return runtimes
+
+
+def parse_bundle_libraries(data: object) -> list[BundledLibrary]:
+    """The libraries linked into the bundle's CPython (``cpython_libraries`` of sources.json).
+
+    Raises:
+        ValueError: an entry is not the shape build-bundle.py writes.
+    """
+    entries = data.get("cpython_libraries") if isinstance(data, Mapping) else None
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        raise ValueError("`cpython_libraries` is not a list")
+    libraries = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"cpython_libraries[{index}] is not an object")
+        text = {
+            key: str(entry.get(key) or "").strip()
+            for key in ("name", "version", "license", "license_file", "source")
+        }
+        if not text["name"] or not text["license_file"]:
+            raise ValueError(f"cpython_libraries[{index}] needs a `name` and a `license_file`")
+        libraries.append(BundledLibrary(**text))
+    return libraries
+
+
+def bundle_build_line(data: object) -> str:
+    """One sentence on what the bundle was built from (``build`` of sources.json), or ""."""
+    build = data.get("build") if isinstance(data, Mapping) else None
+    if not isinstance(build, Mapping):
+        return ""
+    commit = str(build.get("commit") or "").strip() or "an unknown commit"
+    dirty = " with local changes (not a release build)" if build.get("dirty") else ""
+    return f"Built from commit `{commit}`{dirty}."
+
+
+def render_bundle_section(
+    runtimes: Sequence[BundledRuntime],
+    libraries: Sequence[BundledLibrary] = (),
+    build_line: str = "",
+) -> str:
+    """The section a bundle's license file adds: its runtimes, their sources and licenses."""
+    out = [
+        "## Bundled runtimes",
+        "",
+        "This bundle carries its own runtimes, so the computer needs no Python or Node.js. The "
+        "build checked each archive against the SHA-256 below before unpacking it. Each runtime "
+        "keeps its upstream license files in the folder named here.",
+        "",
+        *_table(
+            ((r.name, r.version, r.license or UNKNOWN, r.homepage) for r in runtimes),
+            ("Component", "Version", "License", "Homepage"),
+        ),
+        "",
+    ]
+    for runtime in runtimes:
+        files = ", ".join(f"`{name}`" for name in runtime.license_files) or "none found"
+        out += [
+            f"- **{runtime.name}** in `{runtime.path}`: from {runtime.source or 'unknown'}, "
+            f"SHA-256 `{runtime.sha256 or 'unknown'}`; license files: {files}.",
+        ]
+    libs = list(libraries)
+    if libs:
+        out += [
+            "",
+            "### Libraries linked into CPython",
+            "",
+            "python-build-standalone links these libraries into the bundled CPython. Their "
+            "upstream license texts, at the versions below, are in the files named here.",
+            "",
+            *_table(
+                ((lib.name, lib.version, lib.license, f"`{lib.license_file}`") for lib in libs),
+                ("Library", "Version", "License", "License text"),
+            ),
+        ]
+    if build_line:
+        out += ["", build_line]
+    return "\n".join(out).rstrip() + "\n"
+
+
+def bundle_metadata_paths(bundle: Path) -> list[str]:
+    """``site-packages`` of a bundle's Python (Windows and POSIX layouts)."""
+    python = bundle / BUNDLE_PYTHON
+    found = [python / "Lib" / "site-packages", *sorted(python.glob("lib/python3.*/site-packages"))]
+    return [str(path) for path in found if path.is_dir()]
+
+
+def generate_for_bundle(
+    root: Path,
+    bundle: Path,
+    metadata_paths: Sequence[str] | None = None,
+    *,
+    with_node: bool = True,
+) -> str:
+    """The license file of a built bundle: the repository's document plus its runtimes.
+
+    Python metadata comes from the bundle's ``site-packages`` unless ``metadata_paths`` names
+    other folders; the committed file fills in what the bundle does not install.
+    """
+    sources = bundle / BUNDLE_SOURCES
+    try:
+        data = json.loads(sources.read_text(encoding="utf-8"))
+        runtimes = parse_bundle_sources(data)
+        libraries = parse_bundle_libraries(data)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"error: cannot read {sources}: {exc}") from exc
+    committed = root / OUTPUT_NAME
+    previous = committed.read_text(encoding="utf-8") if committed.exists() else ""
+    paths = list(metadata_paths or bundle_metadata_paths(bundle)) or None
+    text = generate(root, paths, with_node=with_node, previous_text=previous)
+    return text + "\n" + render_bundle_section(runtimes, libraries, bundle_build_line(data))
+
+
+# ---------------------------------------------------------------------------------------------
 # Running the tools
 
 
@@ -588,9 +767,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--no-node", action="store_true", help="skip the Node dependencies")
     parser.add_argument("--check", action="store_true", help="exit 1 if the file is out of date")
+    parser.add_argument(
+        "--bundle",
+        type=Path,
+        help=f"write BUNDLE/{OUTPUT_NAME} for a built bundle, with a section on its runtimes",
+    )
     args = parser.parse_args(argv)
+    if args.bundle is not None and (args.check or args.output):
+        parser.error("--bundle writes BUNDLE/" + OUTPUT_NAME + "; it takes no --check or --output")
 
     root: Path = args.root.resolve()
+    if args.bundle is not None:
+        bundle: Path = args.bundle.resolve()
+        text = generate_for_bundle(root, bundle, args.metadata_paths, with_node=not args.no_node)
+        target = bundle / OUTPUT_NAME
+        target.write_text(text, encoding="utf-8", newline="\n")
+        print(f"wrote {target}")
+        return 0
     output: Path = args.output or root / OUTPUT_NAME
     current = output.read_text(encoding="utf-8") if output.exists() else ""
     text = generate(root, args.metadata_paths, with_node=not args.no_node, previous_text=current)
