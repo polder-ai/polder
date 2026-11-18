@@ -412,6 +412,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   write from a foreign `Origin`, with 403 `untrusted_request`; the agents and the fusion, rerank
   and document-tools services answer only loopback `Host` names (400 otherwise). A web page can no
   longer reach answers, media or searches through a rebound name (#53).
+- llama-server no longer answers any web page: run-all starts every llama-server with a random
+  per-run API key (passed through the environment, kept in the owner-only run file, never logged)
+  plus `--no-slots`, `--no-webui` and `--no-cors-credentials`. Without the key it answers only
+  `/health`. The SDK inference and embedding clients send the key to loopback servers only, and
+  programs started outside run-all read it from the run file (#53).
 - Internal HTTP clients (inference, embeddings, vision OCR, the Ollama classifier) ignore proxy
   settings for local (loopback) servers, and run-all adds the loopback addresses to `NO_PROXY` for
   every child, so document text never goes to a system proxy; a remote server you opted in to

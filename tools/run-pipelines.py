@@ -82,6 +82,11 @@ def _endpoint_ok(url: str, timeout: float = 3.0) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=timeout):
             return True
+    except urllib.error.HTTPError as exc:
+        # An error status is an answer too: a llama-server that run-all started with an API key
+        # answers /v1/models with 401 to a request without it.
+        exc.close()
+        return True
     except (urllib.error.URLError, OSError, ValueError):
         return False
 

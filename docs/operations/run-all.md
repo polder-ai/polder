@@ -124,6 +124,45 @@ Everything binds to `127.0.0.1`. Services start without ordering; each consumer 
 dependency that comes up late. Ingestion is not a service: run `uv run polder index` (the
 filesystem agent) or `uv run polder-<agent>-pipeline` when a source changed.
 
+### The llama-server API key
+
+llama-server answers any web page open in your browser: it reflects every `Origin` with
+credentials and does not check the `Host` header. run-all therefore starts every `llama-server`
+service with an API key:
+
+- One random key per run, the same after a service restarts or a reload. The next run makes a
+  new one.
+- llama-server gets the key in `LLAMA_API_KEY`, and the `uv` services (the agents, the Python
+  services, and the pipeline runs of `polder index`) get it in `POLDER_LLAMA_API_KEY`. It is
+  passed in the environment only, never on the command line, and it is never logged. The `pnpm`
+  services (the gateway and the web dev server), Ollama, Caddy, and `command` services do not
+  get it: none of them calls a llama-server. run-all drops a `POLDER_LLAMA_API_KEY` it
+  inherited, and does not take it, or the control channel's variables, from `.env`.
+- The run file holds the key as `llama_api_key`, next to the control token and protected the
+  same way (see [Control channel](#control-channel)). A program you start outside run-all, such
+  as `uv run polder-<agent>-pipeline` in a second terminal, `tools/run-pipelines.py`, or a
+  classifier eval, reads it from there when `POLDER_LLAMA_API_KEY` is not set. It looks for the
+  run file where run-all writes it, so set the same `POLDER_DATA_DIR`, or none, in that terminal.
+  A run file that is not yours alone, or that cannot be read, gives no key, and the server then
+  answers 401. With `--no-control` there is no run file, so only run-all's own services have
+  the key.
+- The SDK's inference and embedding clients send `Authorization: Bearer <key>` to a loopback
+  URL only. A remote server you opted in to never gets the key, from the environment or from the
+  run file.
+- The key goes to every loopback URL a client is configured for, also to another local server
+  (for example one you set as `classifier.openai_base_url`); a non-loopback URL never gets it.
+- Without the key llama-server answers only `/health` and `/v1/health`; every other route,
+  `/v1/models` and `/props` included, answers 401.
+- run-all also passes `--no-slots` (no `/slots` endpoint, which shows the prompts in progress),
+  `--no-webui`, and `--no-cors-credentials` (llama-server then no longer reflects a page's
+  `Origin`), before `extra_args`, so the opposite flag in `extra_args` turns each back on.
+- A key of your own: `--api-key-file <path>` in `extra_args` adds the keys in that file, and
+  llama-server accepts them as well as run-all's key. `--api-key <key>` does the same, but puts
+  the key on the command line, where every process list shows it (run-all hides the value in its
+  own log line), so prefer the file.
+- A llama-server you start by hand without a key works as before: with `POLDER_LLAMA_API_KEY`
+  unset and no running Polder, the clients send no key.
+
 ## Configuration file
 
 Each entry under `services:` has a `type`, which selects one handler in `SERVICE_TYPES` in
@@ -133,7 +172,7 @@ Each entry under `services:` has a `type`, which selects one handler in `SERVICE
 |---|---|---|
 | `uv` | `uv run --no-sync <command> <args>` | `command`, `args` |
 | `pnpm` | `pnpm --filter <filter> run <script>` | `filter` (empty = root script), `script` |
-| `llama-server` | `llama-server --model … --host 127.0.0.1 --port …` | `model`, `port`, `ctx_size`, `from_profile`, `extra_args` |
+| `llama-server` | `llama-server --model … --host 127.0.0.1 --port … --no-slots --no-webui --no-cors-credentials` | `model`, `port`, `ctx_size`, `from_profile`, `extra_args` |
 | `ollama` | `ollama <args>` | `args` (default `serve`) |
 | `caddy` | `caddy run --config <caddyfile>` | `caddyfile` |
 | `command` | an explicit argv | `argv` |
@@ -297,12 +336,15 @@ port, creates a random token, and writes both to `run.json` next to `state.json`
 `<data>/run.json` with `POLDER_DATA_DIR`, else `data/run.json` in the checkout. The file is
 created owner-only, under a random temporary name and then renamed: mode 600 on Linux and macOS;
 on Windows `icacls` gives it an access list that grants only you (run-all warns when that fails).
-It holds the pid, the port, the token, the profile, the gateway address, the grace period, and
-the log folder. When `polder start` started the run, it also holds `launch_id`, the id that
-`polder start` passed with `--launch-id`. The id identifies the run; it is not a secret and grants
-nothing, and the token does. The file stays at version 1, and a reader ignores keys it does not
-know. run-all removes the file when it exits, and only while it still holds this run's pid and
-token. `polder` reads it; nothing else needs to.
+It holds the pid, the port, the token, the API key of the llama-servers (`llama_api_key`, see
+[The llama-server API key](#the-llama-server-api-key)), the profile, the gateway address, the
+grace period, and the log folder. When `polder start` started the run, it also holds
+`launch_id`, the id that `polder start` passed with `--launch-id`. The id identifies the run; it
+is not a secret and grants nothing, and the token and the key do. The file stays at version 1,
+and a reader ignores keys it does not know. run-all removes the file when it exits, and only
+while it still holds this run's pid and token. `polder` reads it, and so do the SDK's inference
+and embedding clients for the key when `POLDER_LLAMA_API_KEY` is not set. Both refuse a file
+that is not yours alone, and neither prints the token or the key.
 
 | Route | Effect |
 |---|---|

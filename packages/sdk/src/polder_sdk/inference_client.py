@@ -41,6 +41,16 @@ No proxies for a local server
     carry document text, and a request to the local server must never be handed
     to a proxy. A remote server the user opted in to is reached through the
     environment's proxy, as before.
+
+API key
+    run-all starts its llama-servers with a random API key per run and gives
+    the services it starts that key in ``POLDER_LLAMA_API_KEY``. For a
+    loopback base URL every request carries ``Authorization: Bearer <key>``,
+    on an injected ``client`` too. With the variable unset (a program run-all
+    did not start) the key comes from run-all's owner-only run file, read once
+    when the client is built; without either (a server started by hand without
+    a key) no header is sent. The key never goes to a remote server. See
+    ``polder_sdk.net.llama_auth_headers``.
 """
 
 from __future__ import annotations
@@ -53,7 +63,7 @@ from typing import Any
 
 import httpx
 
-from polder_sdk.net import is_loopback_url
+from polder_sdk.net import is_loopback_url, llama_auth_headers
 
 # Default generation caps. The server enforces its own limits too, but
 # consumers should not rely on the server enforcing them silently.
@@ -205,6 +215,8 @@ class InferenceClient:
         self._client = client or httpx.Client(
             timeout=timeout, trust_env=not is_loopback_url(self._base_url)
         )
+        # The local llama-server's API key, for a loopback base URL only (see "API key").
+        self._headers = llama_auth_headers(self._base_url)
 
     def close(self) -> None:
         if self._owns_client:
@@ -231,7 +243,11 @@ class InferenceClient:
         """True when the server reports ready. Never raises — used by
         consumers that want to fall back gracefully on a degraded server."""
         try:
-            r = self._client.get(f"{self._base_url}/health", timeout=DEFAULT_HEALTH_TIMEOUT_S)
+            r = self._client.get(
+                f"{self._base_url}/health",
+                timeout=DEFAULT_HEALTH_TIMEOUT_S,
+                headers=self._headers,
+            )
             return r.status_code == 200
         except httpx.HTTPError:
             return False
@@ -255,7 +271,9 @@ class InferenceClient:
             seed=seed,
             stream=False,
         )
-        r = self._client.post(f"{self._base_url}/v1/chat/completions", json=self._named(body))
+        r = self._client.post(
+            f"{self._base_url}/v1/chat/completions", json=self._named(body), headers=self._headers
+        )
         if r.status_code >= 400:
             raise InferenceError(
                 f"inference {r.status_code}: {r.text[:400]}",
@@ -293,6 +311,7 @@ class InferenceClient:
             "POST",
             f"{self._base_url}/v1/chat/completions",
             json=self._named(body),
+            headers=self._headers,
         ) as r:
             if r.status_code >= 400:
                 detail = r.read().decode("utf-8", errors="replace")
@@ -330,7 +349,9 @@ class InferenceClient:
             seed=seed,
             stream=False,
         )
-        r = self._client.post(f"{self._base_url}/v1/completions", json=self._named(body))
+        r = self._client.post(
+            f"{self._base_url}/v1/completions", json=self._named(body), headers=self._headers
+        )
         if r.status_code >= 400:
             raise InferenceError(
                 f"inference {r.status_code}: {r.text[:400]}",
@@ -372,6 +393,7 @@ class InferenceClient:
             "POST",
             f"{self._base_url}/v1/completions",
             json=self._named(body),
+            headers=self._headers,
         ) as r:
             if r.status_code >= 400:
                 detail = r.read().decode("utf-8", errors="replace")
@@ -414,6 +436,8 @@ class AsyncInferenceClient:
         self._client = client or httpx.AsyncClient(
             timeout=timeout, trust_env=not is_loopback_url(self._base_url)
         )
+        # The local llama-server's API key, for a loopback base URL only (see "API key").
+        self._headers = llama_auth_headers(self._base_url)
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -441,6 +465,7 @@ class AsyncInferenceClient:
             r = await self._client.get(
                 f"{self._base_url}/health",
                 timeout=DEFAULT_HEALTH_TIMEOUT_S,
+                headers=self._headers,
             )
             return r.status_code == 200
         except httpx.HTTPError:
@@ -463,7 +488,9 @@ class AsyncInferenceClient:
             seed=seed,
             stream=False,
         )
-        r = await self._client.post(f"{self._base_url}/v1/chat/completions", json=self._named(body))
+        r = await self._client.post(
+            f"{self._base_url}/v1/chat/completions", json=self._named(body), headers=self._headers
+        )
         if r.status_code >= 400:
             raise InferenceError(
                 f"inference {r.status_code}: {r.text[:400]}",
@@ -498,6 +525,7 @@ class AsyncInferenceClient:
             "POST",
             f"{self._base_url}/v1/chat/completions",
             json=self._named(body),
+            headers=self._headers,
         ) as r:
             if r.status_code >= 400:
                 detail = (await r.aread()).decode("utf-8", errors="replace")
@@ -533,7 +561,9 @@ class AsyncInferenceClient:
             seed=seed,
             stream=False,
         )
-        r = await self._client.post(f"{self._base_url}/v1/completions", json=self._named(body))
+        r = await self._client.post(
+            f"{self._base_url}/v1/completions", json=self._named(body), headers=self._headers
+        )
         if r.status_code >= 400:
             raise InferenceError(
                 f"inference {r.status_code}: {r.text[:400]}",
@@ -575,6 +605,7 @@ class AsyncInferenceClient:
             "POST",
             f"{self._base_url}/v1/completions",
             json=self._named(body),
+            headers=self._headers,
         ) as r:
             if r.status_code >= 400:
                 detail = (await r.aread()).decode("utf-8", errors="replace")

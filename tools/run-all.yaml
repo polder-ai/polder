@@ -19,9 +19,13 @@
 #                 Binary: $POLDER_UV_BIN, then `uv` on PATH, then ~/.local/bin/uv.
 #   pnpm          `pnpm --filter <filter> run <script>` from the repository root; an empty
 #                 filter runs a root script. Binary: pnpm on PATH, then corepack.
-#   llama-server  llama.cpp's server: `--model <model> --host 127.0.0.1 --port <port>` plus
-#                 `extra_args`. `model` is relative to the repository root; a leading models/
-#                 follows <data>/models (POLDER_DATA_DIR) or paths.modelsDir in polder.yaml.
+#   llama-server  llama.cpp's server: `--model <model> --host 127.0.0.1 --port <port>
+#                 --no-slots --no-webui --no-cors-credentials` plus `extra_args`, and this
+#                 run's random API key in LLAMA_API_KEY (environment, never argv; the `uv`
+#                 services get it as POLDER_LLAMA_API_KEY; run.json holds it like the control
+#                 token). `model` is relative to the repository root; a
+#                 leading models/ follows <data>/models (POLDER_DATA_DIR) or
+#                 paths.modelsDir in polder.yaml.
 #                 Binary: the active profile's llama.dir, else the build for the profile's
 #                 llama.backend in runtime/llama.cpp/<version>-<os>-<arch>-<backend>/ (with
 #                 the marker setup-llama.py writes), else the install that

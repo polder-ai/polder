@@ -24,7 +24,9 @@ Selected with ``classifier.backend: openai``. It asks the same question as the O
 
 The request goes through ``polder_sdk.inference_client.InferenceClient``, the platform's shared
 client for these servers. Classification excerpts are document content, so the base URL must
-be on a loopback host unless ``classifier.openai_allow_remote`` says otherwise.
+be on a loopback host unless ``classifier.openai_allow_remote`` says otherwise. The client
+also sends the API key run-all gives its local llama-servers (``POLDER_LLAMA_API_KEY``) to a
+loopback base URL, ``GET /v1/models`` included; a remote server never gets it.
 """
 
 from __future__ import annotations
@@ -117,7 +119,12 @@ class _ExtraBodyClient(InferenceClient):
             httpx.HTTPError: the server could not be reached or answered with an error.
             ValueError: the answer is not JSON.
         """
-        r = self._client.get(f"{self._base_url}/v1/models", timeout=DEFAULT_HEALTH_TIMEOUT_S)
+        # llama-server asks for its API key on /v1/models as well (only /health is public).
+        r = self._client.get(
+            f"{self._base_url}/v1/models",
+            timeout=DEFAULT_HEALTH_TIMEOUT_S,
+            headers=self._headers,
+        )
         r.raise_for_status()
         data = r.json()
         entries = data.get("data") if isinstance(data, dict) else None

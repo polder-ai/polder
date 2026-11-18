@@ -2,12 +2,13 @@
 
 When ``tools/run-all.py`` opens its control channel, it writes ``run.json`` next to
 ``state.json``: ``<data>/run.json`` with ``POLDER_DATA_DIR`` set, else ``<checkout>/data/run.json``.
-The file names the supervisor's process id, the loopback port of the control channel, and the
-random token every request must carry, so only the current user may read it: mode 0600 on POSIX,
-and on Windows a protected access list that grants only the current user (set with ``icacls``).
-The supervisor removes it when it exits. A file whose supervisor no longer runs is *stale*:
-:func:`supervisor_reachable` tells the two apart, and a client removes a stale file before it
-starts a new supervisor.
+The file names the supervisor's process id, the loopback port of the control channel, the
+random token every request must carry, and the API key of the run's local llama-servers
+(``llama_api_key``, see :mod:`polder_sdk.net`), so only the current user may read it: mode 0600
+on POSIX, and on Windows a protected access list that grants only the current user (set with
+``icacls``). The supervisor removes it when it exits. A file whose supervisor no longer runs is
+*stale*: :func:`supervisor_reachable` tells the two apart, and a client removes a stale file
+before it starts a new supervisor.
 
 A run file is trusted only when it is a regular file owned by the current user that nobody else
 can read or change (POSIX), or whose owner is the current user (Windows). Anything else is
@@ -41,6 +42,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from polder_sdk import paths
+from polder_sdk.net import valid_llama_key
 from polder_sdk.profile import state_file
 
 RUN_FILE_NAME = "run.json"
@@ -60,6 +62,11 @@ PROOF_HEADER = "X-Polder-Proof"
 def channel_proof(token: str, nonce: str) -> str:
     """HMAC-SHA256 of the client's nonce under the run's token, as hex."""
     return hmac.new(token.encode("utf-8"), f"polder-control:{nonce}".encode(), "sha256").hexdigest()
+
+
+def valid_key(key: str) -> bool:
+    """A llama-server key in the one format :func:`polder_sdk.net.valid_llama_key` accepts."""
+    return valid_llama_key(key)
 
 
 def valid_nonce(nonce: str) -> bool:
@@ -114,6 +121,9 @@ class RunInfo:
     log_dir: str = ""
     #: The id of the `polder start` that started this supervisor ("" when none, or invalid).
     launch_id: str = ""
+    #: The API key of this run's llama-servers ("" when none, or invalid). A secret like
+    #: ``token``: never in a repr, never printed.
+    llama_api_key: str = field(default="", repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": RUN_FILE_VERSION, **asdict(self)}
@@ -139,6 +149,7 @@ class RunInfo:
             raise RunFileUnsafe(f"{source}: `gateway_url` is not a loopback address; refusing it")
         grace = raw.get("grace_s", 20.0)
         launch_id = raw.get("launch_id")
+        llama_key = raw.get("llama_api_key")
         return cls(
             pid=pid,
             port=port,
@@ -150,6 +161,7 @@ class RunInfo:
             grace_s=float(grace) if isinstance(grace, int | float) else 20.0,
             log_dir=str(raw.get("log_dir") or ""),
             launch_id=launch_id if isinstance(launch_id, str) and valid_nonce(launch_id) else "",
+            llama_api_key=llama_key if isinstance(llama_key, str) and valid_key(llama_key) else "",
         )
 
 

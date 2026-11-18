@@ -104,6 +104,7 @@ import itertools
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -116,7 +117,7 @@ import urllib.error
 import urllib.request
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -191,6 +192,7 @@ from control_channel import (  # noqa: E402 - imports polder_sdk, importable onl
     stop_in_order,
 )
 from polder_sdk.bundle import console_script, detect_bundle, runner_args  # noqa: E402
+from polder_sdk.net import ENV_LLAMA_API_KEY  # noqa: E402
 from polder_sdk.paths import (  # noqa: E402
     config_dir,
     config_file_for,
@@ -267,6 +269,29 @@ _LOOPBACK_REACHABLE_HOSTS = {"", "0.0.0.0", "::", "127.0.0.1"}
 # clients already ignore proxies (httpx trust_env=False, urllib ProxyHandler({})); this covers
 # any other client a service or tool uses.
 LOOPBACK_NO_PROXY = ("127.0.0.1", "localhost", "::1")
+
+# The API key of this run's llama-servers (#53). Without one, llama-server answers every web page
+# in the browser (it reflects any Origin with credentials and does not check the Host header), so
+# a page could use the local models and read their paths from /props. run-all creates one random
+# key per run (llama_api_key()) and hands it to the children through their environment only:
+# argv is in run-all's log and in every process list. It is never logged. The llama-server
+# children get it as LLAMA_SERVER_KEY_ENV, the `uv` children (agents, Python services, index
+# runs) as ENV_LLAMA_API_KEY, which the SDK's inference and embedding clients send to a loopback
+# server only. The owner-only run.json holds it next to the control token, so a program started
+# outside run-all (a pipeline in a second terminal) finds it there. A restart or a reload keeps
+# the key of the run.
+LLAMA_SERVER_KEY_ENV = "LLAMA_API_KEY"
+# Added to every llama-server's argv before `extra_args` (so an operator can turn them back on
+# there): no /slots monitoring endpoint (it shows the prompts being processed), no web UI, and
+# no CORS credentials (llama-server then stops reflecting the request's Origin).
+LLAMA_SERVER_HARDENING_ARGS = ("--no-slots", "--no-webui", "--no-cors-credentials")
+# llama-server flags whose value is a secret; run-all's "starting" line shows `<redacted>`.
+_SECRET_ARG_FLAGS = ("--api-key",)
+# Variables run-all sets for each run itself; main() drops inherited ones and the .env file
+# cannot set them.
+RUN_OWNED_ENV = frozenset({ENV_CONTROL_URL, ENV_CONTROL_TOKEN, ENV_LLAMA_API_KEY})
+_llama_key_lock = threading.Lock()
+_llama_key = ""
 
 # After Ctrl+C a service gets this long to finish its own shutdown before it is
 # killed: uvicorn drains requests and runs its lifespan shutdown, and SQLite
@@ -402,6 +427,10 @@ def load_env_file(path: Path) -> int:
 
     Returns the number of new variables added (for logging only; values are never
     logged).
+
+    The variables run-all hands out itself for this run (RUN_OWNED_ENV: the control
+    channel's address and token, the llama-server key) are never taken from the file: a
+    stale value there would otherwise reach every child.
     """
     if not path.is_file():
         return 0
@@ -412,7 +441,12 @@ def load_env_file(path: Path) -> int:
         warn(f"{path.name}: skipping malformed line (no =): {line[:40]}...")
     added_keys: list[str] = []
     skipped_keys: list[str] = []
+    ignored = sorted(key for key in pairs if key in RUN_OWNED_ENV)
+    if ignored:
+        warn(f"{path.name}: ignoring {', '.join(ignored)}: run-all sets it for each run")
     for key, value in pairs.items():
+        if key in RUN_OWNED_ENV:
+            continue
         if key in os.environ:
             skipped_keys.append(key)
             continue
@@ -439,6 +473,9 @@ class ResolvedCommand:
     cmd: list[str]
     cwd: Path
     env: dict[str, str]
+    # The variable under which the child gets this run's llama-server API key (see
+    # llama_api_key()); "" = none. Added when the child starts, so the key stays out of `env`.
+    llama_key_env: str = ""
 
 
 # tools/setup-llama.py installs llama.cpp under install_dir (tools/llama.yaml) and records the
@@ -828,14 +865,21 @@ def _resolve_uv(name: str, spec: dict[str, Any]) -> ResolvedCommand:
         # A bundle (bundle.json) has no uv: its packages are installed into the bundled
         # Python, which runs this script, and the runner calls the entry point there.
         cmd = [sys.executable, *runner_args(command, _str_args(spec))]
-        return ResolvedCommand(cmd=cmd, cwd=_service_cwd(spec), env=spec.get("env") or {})
+        return ResolvedCommand(
+            cmd=cmd,
+            cwd=_service_cwd(spec),
+            env=spec.get("env") or {},
+            llama_key_env=ENV_LLAMA_API_KEY,
+        )
     uv = resolve_uv()
     if uv is None:
         problem = f"; {detection.problem}" if detection.problem else ""
         raise FileNotFoundError(f"{name}: {_uv_missing_hint()}{problem}")
     # --no-sync: run in the existing workspace venv; never install or download at runtime.
     cmd = [*uv, "run", "--no-sync", command, *_str_args(spec)]
-    return ResolvedCommand(cmd=cmd, cwd=_service_cwd(spec), env=spec.get("env") or {})
+    return ResolvedCommand(
+        cmd=cmd, cwd=_service_cwd(spec), env=spec.get("env") or {}, llama_key_env=ENV_LLAMA_API_KEY
+    )
 
 
 def _describe_uv(spec: dict[str, Any]) -> str:
@@ -1061,11 +1105,17 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
         "127.0.0.1",
         "--port",
         str(spec["port"]),
+        *LLAMA_SERVER_HARDENING_ARGS,
         *ctx_size_args(spec, settings.ctx_size),
         *_str_args(spec, "extra_args"),
         *gpu_layer_args(spec, ACTIVE_PROFILE),
     ]
-    return ResolvedCommand(cmd=cmd, cwd=REPO_ROOT, env=spec.get("env") or {})
+    # The API key goes through the environment (LLAMA_API_KEY), never argv. An `--api-key` or
+    # `--api-key-file` in extra_args adds keys of the operator's own: llama-server accepts those
+    # and this one (b11803), so they cannot lock the platform's own services out.
+    return ResolvedCommand(
+        cmd=cmd, cwd=REPO_ROOT, env=spec.get("env") or {}, llama_key_env=LLAMA_SERVER_KEY_ENV
+    )
 
 
 def _describe_llama_server(spec: dict[str, Any]) -> str:
@@ -1347,6 +1397,48 @@ class RestartBudget:
 # ---------------------------------------------------------------------------
 
 
+def llama_api_key() -> str:
+    """This run's llama-server API key: random (``secrets.token_urlsafe(32)``), made once.
+
+    Every llama-server and every `uv` child of the run gets the same key, after a restart and
+    a reload too. Never log it.
+    """
+    global _llama_key
+    with _llama_key_lock:
+        if not _llama_key:
+            _llama_key = secrets.token_urlsafe(32)
+        return _llama_key
+
+
+def loggable_cmd(cmd: list[str]) -> str:
+    """``cmd`` as one line for the log, with the value of a secret flag (`--api-key`) hidden."""
+    parts: list[str] = []
+    hide_next = False
+    for part in (str(c) for c in cmd):
+        if hide_next:
+            parts.append("<redacted>")
+            hide_next = False
+            continue
+        flag, sep, _value = part.partition("=")
+        if flag in _SECRET_ARG_FLAGS:
+            if sep:
+                part = f"{flag}=<redacted>"
+            else:
+                hide_next = True
+        parts.append(part)
+    return " ".join(parts)
+
+
+def child_env(resolved: ResolvedCommand) -> dict[str, str]:
+    """The environment a child starts with: run-all's own, the service's `env`, the loopback
+    names in NO_PROXY, and this run's llama-server API key under ``resolved.llama_key_env``
+    (last, so a service's `env` cannot replace it)."""
+    env = {**os.environ, **resolved.env}
+    if resolved.llama_key_env:
+        env[resolved.llama_key_env] = llama_api_key()
+    return with_loopback_no_proxy(env)
+
+
 def with_loopback_no_proxy(env: dict[str, str]) -> dict[str, str]:
     """A copy of ``env`` whose NO_PROXY and no_proxy also name the loopback addresses.
 
@@ -1404,8 +1496,8 @@ class Service:
 
     def start(self) -> bool:
         """Start the child; False when it could not be started at all."""
-        full_env = with_loopback_no_proxy({**os.environ, **self.resolved.env})
-        info(f"starting {self.name}: {' '.join(str(c) for c in self.resolved.cmd)}")
+        full_env = child_env(self.resolved)
+        info(f"starting {self.name}: {loggable_cmd(self.resolved.cmd)}")
         # shell=False everywhere: argv is already a list. On Windows a `.cmd` shim
         # (pnpm.cmd) needs shell=True, so that case is handled explicitly.
         use_shell = needs_shell(self.resolved.cmd)
@@ -2493,6 +2585,7 @@ class SupervisorControl:
             grace_s=self.grace_s,
             log_dir=self.options.log_dir,
             launch_id=self.options.launch_id,
+            llama_api_key=llama_api_key(),
         )
 
     def open(self) -> bool:
@@ -2608,7 +2701,7 @@ class SupervisorControl:
                 ENV_CONTROL_URL: f"http://{channel.host}:{channel.port}",
                 ENV_CONTROL_TOKEN: channel.token,
             }
-            runner.resolved = ResolvedCommand(cmd=resolved.cmd, cwd=resolved.cwd, env=env)
+            runner.resolved = replace(resolved, env=env)
             info(f"{runner.name} gets the control channel's address ({ENV_CONTROL_URL})")
 
     def status(self) -> tuple[int, dict[str, Any]]:
@@ -3695,6 +3788,9 @@ def main() -> int:
     # inherited pair would otherwise reach every service and job.
     for name in (ENV_CONTROL_URL, ENV_CONTROL_TOKEN):
         os.environ.pop(name, None)
+    # Likewise the llama-server API key: the children get this run's key (#53), made here.
+    os.environ.pop(ENV_LLAMA_API_KEY, None)
+    llama_api_key()
     # Loopback is never proxied, for every child: services, setup jobs and builds (#53).
     no_proxy = with_loopback_no_proxy(dict(os.environ))
     for name in ("NO_PROXY", "no_proxy"):
