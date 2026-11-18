@@ -352,7 +352,10 @@ class ParsersConfig:
 @dataclass
 class ClassifierConfig:
     # "ollama" (the Ollama chat API) or "openai" (an OpenAI-compatible
-    # /v1/chat/completions server such as llama-server).
+    # /v1/chat/completions server such as llama-server). config.example.yaml,
+    # and so a fresh install, sets "openai" (#51). This default stays "ollama"
+    # so a config.yaml written before that, without a `backend` key, keeps
+    # classifying as it did.
     backend: str = "ollama"
     ollama_host: str = "http://127.0.0.1:11434"
     # The model the backend selects. llama-server serves one model and ignores

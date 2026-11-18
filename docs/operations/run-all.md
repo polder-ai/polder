@@ -107,7 +107,7 @@ The inventory is `tools/run-all.yaml`. As shipped:
 
 | Service | Type | Port | Runs |
 |---|---|---|---|
-| `ollama` | `ollama` | 11434 | `ollama serve` (skipped when something already listens) |
+| `ollama` | `ollama` | 11434 | `ollama serve`, optional: skipped when something already listens or the binary is not installed |
 | `inference` | `llama-server` | 8005 | OpenAI-compatible inference server |
 | `embedding-shared` | `llama-server` | 8010 | shared query-embedding server |
 | `filesystem-agent` | `uv` | 7777 | `uv run polder-filesystem-server` |
@@ -162,6 +162,13 @@ fallback; `--list` names the values that came from the profile. Every type also 
 - `restart: "on-failure"`, `restart_max` (default 5), `restart_window_s` (default 3600): restart
   after a non-zero exit, after 5 s doubling to at most 300 s, until the budget for the sliding
   window is spent. A clean exit (rc 0) and a shutdown never restart. Quote `"no"`.
+- `optional: true`, or a short reason text: a missing prerequisite, such as an `ollama` binary
+  that is not installed, skips the service with a notice instead of reporting an error; a reason
+  text is shown in that notice and in `polder doctor`. The shipped `ollama` entry has one,
+  because the default classifier runs on the inference server. Without `optional`, a missing
+  binary is an error for that service, as before. `polder doctor` reports an
+  optional service that is not installed as OK: for Ollama, "not installed; only needed for
+  `classifier.backend: ollama` or vision OCR".
 - `skip_if_listening: "host:port"`: skip the service, and do not supervise it, when that address
   already accepts connections (for example an Ollama started by its tray app).
 - `gateway: true`: the API gateway. `http://127.0.0.1:<port>/` (https when `api.tls` is set in
@@ -431,7 +438,7 @@ WantedBy=multi-user.target
 Run it from a terminal, or as a launchd agent with `ProgramArguments` set to
 `.venv/bin/python tools/run-all.py --log-dir …`, `WorkingDirectory` set to the repository, and
 `RunAtLoad` set to true. When Ollama already runs as an app or a Homebrew service,
-`skip_if_listening` leaves it alone.
+`skip_if_listening` leaves it alone, and when it is not installed, `optional` skips it.
 
 ### Windows
 

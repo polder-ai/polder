@@ -39,11 +39,6 @@ profile:
     ctx_size: 8192
   llama:
     backend: cpu
-  ollama:
-    host: "http://127.0.0.1:11434"
-    # Set OLLAMA_NUM_PARALLEL on the Ollama service to at least
-    # filesystem.classifier.max_concurrent_classify below.
-    num_parallel_hint: 1
   setup:
     # Optional Python extras tools/setup.py adds for this profile:
     # classifier = the Ollama client for the filesystem agent,
@@ -53,10 +48,10 @@ profile:
 components:
   filesystem:
     classifier:
-      # The base model (qwen3:14b, about 9 GB) does not fit next to the serving
-      # stack in 16 GB. The 4B model of the same family does; treat its
-      # classifications as provisional and re-classify on an ingest machine if
-      # quality matters.
+      # With classifier.backend ollama: the base model (qwen3:14b, about 9 GB) does
+      # not fit next to the serving stack in 16 GB. The 4B model of the same family
+      # does; treat its classifications as provisional and re-classify on an ingest
+      # machine if quality matters.
       model: "qwen3:4b"
       # Parallel requests only compete for the same CPU cores here.
       max_concurrent_classify: 1

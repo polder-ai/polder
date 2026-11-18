@@ -10,8 +10,8 @@ To start and supervise the whole platform on one machine after setup, see
 
 Polder is local-first. Every service binds to loopback, the services never download anything at
 runtime, and the only network access happens when you run the setup tools, which fetch pinned,
-checksum-verified files from github.com and huggingface.co (and the Ollama registry, if you use
-Ollama).
+checksum-verified files from github.com and huggingface.co (and the Ollama registry, if you
+choose the optional Ollama backend).
 
 ## Processes and ports
 
@@ -26,9 +26,12 @@ Ollama).
 | Strict inference tier | `127.0.0.1:8005` | `llama-server`, offline consumers |
 | General inference tier | `127.0.0.1:8006` | `llama-server`, consumers with network access |
 | Shared embedding server | `127.0.0.1:8010` | `llama-server` with bge-m3 (`embeddings.service_url`) |
-| Ollama | `127.0.0.1:11434` | filesystem classifier, optional vision OCR |
+| Ollama (optional) | `127.0.0.1:11434` | filesystem classifier with `classifier.backend: ollama`, optional vision OCR |
 
-Keep Ollama on loopback too: set `OLLAMA_HOST=127.0.0.1:11434` for its service.
+The filesystem classifier calls the strict inference tier on `:8005` by default. Run Ollama only
+for `classifier.backend: ollama` (the `apple-silicon-36gb` and `strix-halo-128gb` profiles set it)
+or for vision OCR, and keep it on loopback too: set `OLLAMA_HOST=127.0.0.1:11434` for its
+service.
 
 ## 1. Bootstrap
 
@@ -50,13 +53,13 @@ phases, each skippable with `--skip-<phase>` or selectable with `--only`:
 | `node` | `pnpm install` (through `corepack pnpm` if pnpm is not on PATH) |
 | `llama` | `tools/setup-llama.py`: download, verify, and unpack llama.cpp |
 | `models` | `tools/download-models.py download --profile <id>` |
-| `ollama` | `tools/setup-ollama.py`, only with `--with-ollama` and a running Ollama daemon |
+| `ollama` | `tools/setup-ollama.py`, only with `--with-ollama` and a running Ollama daemon; optional, and not needed for the default classifier |
 
 Useful flags: `--dry-run` prints the commands without running them; `--locked` fails when
 `uv.lock` or `pnpm-lock.yaml` is out of date; `--accept-license` and `--allow-unpinned` are passed
 on to the download tools. Without a profile, the models phase is skipped.
 
-Optional extras (`--extra`): `classifier` (Ollama client for the filesystem agent), `ocr`
+Optional extras (`--extra`): `classifier` (Ollama client for the filesystem agent; only the `ollama` backend uses it), `ocr`
 (Tesseract bindings; also install the Tesseract binary), `local-models` and `local-embeddings`
 (torch and sentence-transformers for in-process models), and `model` (the rerank service's
 cross-encoder). The `pdf-fallback-agpl` extra installs PyMuPDF, which is AGPL-3.0 licensed, so it
@@ -107,13 +110,13 @@ that holds `llama-server`.
 | `bge-m3` | `hf` | in-process embeddings | MIT |
 | `qwen3.5-4b-q4_k_m` (GGUF) | `gguf` | inference tiers (answer synthesis) | Apache-2.0 |
 | `mmarco-mminilmv2-l12-h384` | `hf` | rerank service | Apache-2.0 (see the training-data note) |
-| `qwen3:14b`, `qwen3:4b` | `ollama` | filesystem classifier | Apache-2.0 |
+| `qwen3:14b`, `qwen3:4b` | `ollama` | filesystem classifier, only with the `ollama` backend | Apache-2.0 |
 
 ```bash
 uv run python tools/download-models.py list                         # inventory and licenses
 uv run python tools/download-models.py download --profile cpu-16gb  # fetch what the profile needs
 uv run python tools/download-models.py verify                       # check the pinned files
-uv run python tools/setup-ollama.py --profile cpu-16gb              # pull the Ollama models
+uv run python tools/setup-ollama.py --profile cpu-16gb              # optional: pull the Ollama models
 ```
 
 - `gguf` files are fetched at a pinned repository revision and checked against their SHA256 pin;
@@ -123,7 +126,9 @@ uv run python tools/setup-ollama.py --profile cpu-16gb              # pull the O
   Face hosts and resume after an interruption; a machine without internet imports an offline
   model pack instead ([Model downloads and packs](operations/model-downloads.md)).
 - `ollama` tags are pulled by `tools/setup-ollama.py`, which reads the agents' effective
-  configuration (base config plus profile overlay) to find the models in use.
+  configuration (base config plus profile overlay) to find the models in use. The default
+  classifier uses the GGUF model of the inference tier instead, so a default setup pulls no
+  Ollama model.
 - **License gating:** both tools print each model's license. A model with a `license_warning`
   (non-commercial or otherwise restricted terms) is refused unless you pass
   `--accept-license <license-id or model name>` after reading the terms. If you change a model in

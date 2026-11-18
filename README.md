@@ -37,7 +37,7 @@ gap.
 | **Offline-capable** | No telemetry. Services never download models at runtime. Setup downloads pinned, checksum-verified files once from an allow-list of Hugging Face hosts, or imports them from an [offline model pack](docs/operations/model-downloads.md). | Documented air-gapped deployments. |
 | **Pluggable** | Data sources are *agents* and hardware setups are *system profiles*. Three agents ship in the repository. Adding an agent means editing platform files as well ([CONTRIBUTING](CONTRIBUTING.md#adding-an-agent)). | Agents and profiles as plugins with a documented contract, added without touching the core. |
 | **Hardware-aware** | Three profiles: `cpu-16gb` (any x86-64 or ARM64 machine, no GPU needed), `apple-silicon-36gb`, and `strix-halo-128gb` (AMD, Vulkan). Only `cpu-16gb` has been verified end to end, on macOS and on Windows 11. | A profile for NVIDIA GPUs. |
-| **Vendor-neutral** | The inference and embedding clients speak the OpenAI-compatible API. Setup installs llama.cpp for that, and the file-share agent uses Ollama to classify documents. | More runtimes (vLLM, MLX, LM Studio) as plugins. They are not supported today. |
+| **Vendor-neutral** | The inference and embedding clients speak the OpenAI-compatible API. Setup installs llama.cpp for that, and the file-share agent classifies documents on the same llama.cpp inference server. Ollama is an optional classifier backend. | More runtimes (vLLM, MLX, LM Studio) as plugins. They are not supported today. |
 
 ## Architecture (today)
 
@@ -72,9 +72,10 @@ This is the short version of the [first-answer tutorial](docs/first-answer.md), 
 step and what to do when one fails.
 
 1. **Install the prerequisites:** Git, Python 3.12 (to run the setup script),
-   [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 24 LTS with Corepack, a C/C++ toolchain
-   for one native Node module, and [Ollama](https://ollama.com), installed and running. The
-   tutorial lists the checks, the Windows commands, and what the download and the disk space cost.
+   [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 24 LTS with Corepack, and a C/C++
+   toolchain for one native Node module. [Ollama](https://ollama.com) is optional: you need it only for the
+   `ollama` classifier backend or for vision OCR. The tutorial lists the checks, the Windows
+   commands, and what the download and the disk space cost.
 2. **Set up** (on Windows, `py -3` in place of `python3`):
 
    ```bash
@@ -82,8 +83,12 @@ step and what to do when one fails.
    cd polder
    git checkout "$(git describe --tags --abbrev=0)"
    corepack enable
-   python3 tools/setup.py --profile auto --with-ollama
+   python3 tools/setup.py --profile auto
    ```
+
+   The profiles `apple-silicon-36gb` and `strix-halo-128gb` run no inference server, so they keep
+   Ollama as the classifier. If `auto` picks one of them, install Ollama, start it, and add
+   `--with-ollama`.
 
 3. **Start Polder** with `uv run polder start`, or double-click `Polder.command` (macOS) or
    `Polder.cmd` (Windows). It starts everything in the background and opens

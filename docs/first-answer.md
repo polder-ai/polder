@@ -5,8 +5,10 @@ question about them, and see which document the answer cites. You follow one pat
 command as shown.
 
 Polder is in alpha. The path below has been verified on macOS with Apple Silicon and on
-Windows 11 (x86-64, AMD Ryzen AI Max, from a partly warm install). Linux has not been verified
-yet. The page shows the Windows form where it differs and [Troubleshooting](troubleshooting.md)
+Windows 11 (x86-64, AMD Ryzen AI Max, from a partly warm install), with Ollama as the document
+classifier. Since then the classifier runs on the inference server by default, and no Ollama is
+needed. That change is not yet verified end to end on a fresh install. Linux has not been
+verified yet. The page shows the Windows form where it differs and [Troubleshooting](troubleshooting.md)
 lists the messages you may meet.
 
 Four terms you will see:
@@ -19,8 +21,10 @@ Four terms you will see:
 - An **index** is a searchable copy of your documents. Polder cuts each document into chunks and
   stores an **embedding** for each chunk: a list of numbers that represents the meaning of the
   text, so Polder can find passages by meaning and not only by exact words.
-- **Ollama** is a program that runs language models on your machine. While indexing, Polder uses
-  it to sort files into topics.
+- A **classifier** sorts each file into a topic while Polder indexes. By default it runs on the
+  same local inference server that writes the answers, so you install nothing extra for it.
+  [Ollama](https://ollama.com), a program that runs language models on your machine, is an
+  optional replacement for it.
 
 ## Before you start
 
@@ -34,14 +38,14 @@ Install these first. Each check command prints a version.
 | [Node.js](https://nodejs.org) | 24 LTS (22.22 works) | `node --version` |
 | Corepack | ships with Node.js 24 LTS | `corepack --version` |
 | A C/C++ toolchain | for one native Node module (`better-sqlite3`) | see below |
-| [Ollama](https://ollama.com) | installed **and running** | `ollama --version` |
 
 Toolchain: Xcode Command Line Tools on macOS, `build-essential` and Python 3 on Debian and
 Ubuntu, Visual Studio Build Tools on Windows.
 
-Start Ollama before you continue: open the Ollama app, or run `ollama serve` in a terminal and
-leave it open. Setup checks that Ollama answers on `http://127.0.0.1:11434` before it downloads
-anything.
+You do not need Ollama for this tutorial. Two cases still need it: the `apple-silicon-36gb` and
+`strix-halo-128gb` profiles, which run no inference server and so keep Ollama as the classifier,
+and the optional vision OCR. For those, install Ollama, start it, and add `--with-ollama` to the
+setup command in step 2.
 
 You also need an internet connection for step 2. Polder never downloads anything after setup.
 
@@ -49,22 +53,26 @@ You also need an internet connection for step 2. Polder never downloads anything
 
 Measured on 2026-11-13 on a fresh clone with empty model caches (macOS, Apple Silicon, profile
 `cpu-16gb`). Python and Node packages came from warm caches in that run; their sizes are what the
-packages take on disk.
+packages take on disk. That run also pulled the Ollama classifier model (`qwen3:4b`, 2.5 GB
+download, 2.3 GB in the Ollama model store). The table leaves it out, because the default no longer
+needs it. The totals are the measured totals minus that row; nobody has measured a setup without
+it yet.
 
 | Kind | What | Download | Disk in the repository | Disk outside the repository |
 |---|---|---|---|---|
 | GGUF models | `bge-m3-f16` and `Qwen3.5-4B-Q4_K_M` | 3.9 GB | 3.6 GB (`models/`) | none |
 | Hugging Face files | reranker (6 files) and the bge-m3 tokenizer (5 files) | 0.5 GB | none | 0.5 GB (Hugging Face cache) |
-| Ollama model | `qwen3:4b`, the document classifier | 2.5 GB | none | 2.3 GB (Ollama model store) |
 | llama.cpp | one archive for your platform | 16 MB | 39 MB (`runtime/`) | none |
 | Python and Node packages | `.venv/` and `node_modules/` | not measured (the caches were warm) | 1.7 GB | uv and pnpm caches, about 1.9 GB |
-| **Total** | | **6.9 GB** of models, plus the packages | **about 5.5 GB** | **about 4.7 GB** |
+| **Total** | | **4.4 GB** of models, plus the packages | **about 5.5 GB** | **about 2.4 GB** |
 
 Memory: with every service running the stack uses about 8 GB, and up to about 13.6 GB while the
 classifier model is loaded during indexing (sum of resident memory, which counts shared model
-pages more than once). On a machine with exactly 16 GB that is tight; it has not been measured on
+pages more than once). Both figures were measured with Ollama and are not re-measured: the
+default classifier shares the model that already runs, so the indexing peak should be lower, but
+nobody has measured it. On a machine with exactly 16 GB that is tight; it has not been measured on
 one yet. Time: about 14 minutes from clone to first answer on a fast connection, of which about
-10 minutes is downloading.
+10 minutes is downloading. That time included the Ollama model, and it is also not re-measured.
 
 GB is 10^9 bytes. Close other heavy programs while Polder runs. For where each part lands, see
 [What lives where](what-lives-where.md).
@@ -87,16 +95,16 @@ Make `pnpm` available at the version the repository pins, then run setup:
 
 ```bash
 corepack enable
-python3 tools/setup.py --profile cpu-16gb --with-ollama
+python3 tools/setup.py --profile cpu-16gb
 ```
 
 On Windows, use `py -3` in place of `python3`.
 
-Setup checks uv, Node.js, pnpm, and that Ollama answers. If a check fails, it stops before it
-downloads anything. Then it installs the Python and Node packages, downloads llama.cpp and the
-models for `cpu-16gb` (checked against pinned checksums), pulls the Ollama model, and creates
-`agents/filesystem/config.yaml` from `agents/filesystem/config.example.yaml`. That file points the
-agent at the sample corpus in `examples/corpus/`.
+Setup checks uv, Node.js, and pnpm. If a check fails, it stops before it downloads anything.
+Then it installs the Python and Node packages, downloads llama.cpp and the models for `cpu-16gb`
+(checked against pinned checksums), and creates `agents/filesystem/config.yaml` from
+`agents/filesystem/config.example.yaml`. That file points the agent at the sample corpus in
+`examples/corpus/` and sets the classifier to the local inference server.
 
 Setup ends with `done. Next:` and the commands for steps 3, 4, and 6. A failed setup is safe to
 run again: each step reuses what is already in place. When something does not work,
@@ -133,7 +141,7 @@ uv run polder index
 ```
 
 This starts the indexing in the background: Polder reads the files, sorts them into topics with
-Ollama, and builds the index. It is the slowest step. Follow it with:
+the local inference server, and builds the index. It is the slowest step. Follow it with:
 
 ```bash
 uv run polder logs --follow
@@ -188,6 +196,9 @@ services stopped cleanly and which it had to stop hard.
   `uv run polder index`. The agent
   indexes the file types enabled under `parsers.extensions` in
   `agents/filesystem/config.yaml`, which includes `.txt` and `.md`.
+- If you set Polder up before the classifier moved to the inference server, your
+  `agents/filesystem/config.yaml` still uses Ollama. See
+  [After an upgrade](troubleshooting.md#after-an-upgrade).
 - To find out what Polder put on your disk, and how to remove it, read
   [What lives where](what-lives-where.md).
 - If something went wrong, read [Troubleshooting](troubleshooting.md).

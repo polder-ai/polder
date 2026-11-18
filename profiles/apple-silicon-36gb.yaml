@@ -43,6 +43,10 @@ profile:
 
 components:
   filesystem:
+    classifier:
+      # No inference server runs on an ingest machine (run-all starts it on
+      # serving machines only), so the classifier stays on Ollama.
+      backend: "ollama"
     embeddings:
       # In-process on MPS instead of the shared embedding server.
       service_url: ""

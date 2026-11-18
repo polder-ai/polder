@@ -184,15 +184,15 @@ def test_a_bad_backend_spec_is_refused(ev, text, message):
 
 
 def test_backend_settings_leave_the_loaded_settings_alone(ev, settings):
-    spec = ev.parse_backend_spec("openai,model=m")
+    spec = ev.parse_backend_spec("ollama,model=m")
     s = ev.backend_settings(settings, spec, keyword_pre_pass=False)
     assert (s.classifier.backend, s.classifier.model, s.classifier.keyword_pre_pass) == (
-        "openai",
+        "ollama",
         "m",
         False,
     )
     assert s.potential_domains.enabled is False
-    assert settings.classifier.backend == "ollama"
+    assert settings.classifier.backend == "openai"
     assert settings.classifier.keyword_pre_pass is True
     assert settings.potential_domains.enabled is True
 

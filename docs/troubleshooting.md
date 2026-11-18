@@ -15,6 +15,10 @@ report: `uv run python tools/diagnostics.py`.
 
 ## Setup
 
+The two Ollama messages below appear only when you start setup with `--with-ollama`, which you
+need only for the Ollama classifier backend or for a profile that keeps Ollama (see
+[After an upgrade](#after-an-upgrade)). The default setup does not look for Ollama.
+
 ### Ollama is installed but not running (nothing answers at http://127.0.0.1:11434)
 
 Setup was started with `--with-ollama`, and Ollama is installed, but its background service is
@@ -29,8 +33,11 @@ Then run setup again.
 
 ### Ollama is not installed and nothing answers at http://127.0.0.1:11434
 
-Ollama is missing. Install it from <https://ollama.com>, start it, and run setup again. The
-file-share agent uses Ollama to sort files into topics, and the tutorial needs it.
+Ollama is missing, and you asked for it with `--with-ollama`. The file-share agent needs Ollama
+only when `classifier.backend` is `ollama`, which is the case for the `apple-silicon-36gb` and
+`strix-halo-128gb` profiles and for a `config.yaml` made before the default changed. If you need
+it, install it from <https://ollama.com>, start it, and run setup again. If you do not, run setup
+again without `--with-ollama`: the tutorial does not need Ollama.
 
 ### uv not found (POLDER_UV_BIN, PATH, ~/.local/bin)
 
@@ -104,7 +111,7 @@ run-all lists what it cannot find, such as `node_modules missing`, a missing lla
 `model missing (models/...)`. Setup has not finished. Run it again; it reuses what is in place:
 
 ```bash
-python3 tools/setup.py --profile cpu-16gb --with-ollama
+python3 tools/setup.py --profile cpu-16gb
 ```
 
 ### web app: the build failed (rc=1); nothing is started
@@ -152,6 +159,14 @@ skipped" while it answers.
 ### ollama skipped: 127.0.0.1:11434 is already listening
 
 Nothing is wrong. Ollama already runs, from its app or as a service, so run-all leaves it alone.
+
+### ollama skipped: not installed; only needed for `classifier.backend: ollama` or vision OCR (optional)
+
+Nothing is wrong. The `ollama` service in `tools/run-all.yaml` is `optional`: when the
+`ollama` binary is missing, run-all prints this notice, skips the service, and starts the rest. It is
+an error only for a service that is not optional. Install Ollama only if you use
+`classifier.backend: ollama` or vision OCR. `uv run polder doctor` shows the same state as an OK
+line: "not installed; only needed for `classifier.backend: ollama` or vision OCR".
 
 ### filesystem-agent: port 7777 is already in use. Is an earlier instance still running?
 
@@ -266,6 +281,34 @@ uv run polder-filesystem-pipeline
 ```
 
 The sample corpus contains only supported files, so you see this line only with your own folder.
+
+## After an upgrade
+
+### Classification still uses Ollama
+
+New setups classify documents on the local inference server (`classifier.backend: openai`). An
+existing `agents/filesystem/config.yaml` keeps what it has: a file that sets `backend: "ollama"`,
+or that has no `backend` key, keeps using Ollama. Setup copies `config.example.yaml` only when
+`config.yaml` does not exist, so it never rewrites your file.
+
+To switch, open `agents/filesystem/config.yaml` and set the backend under `classifier:`:
+
+```yaml
+classifier:
+  backend: "openai"
+```
+
+Then start Polder and run `uv run polder index`. The inference server must answer while the
+pipeline runs; check it with `curl http://127.0.0.1:8005/health`.
+
+Every document is classified again once, because the classification cache key includes the model
+name. Expect the first run after the switch to take longer than the runs that follow. A different
+classifier can also place a few files in another domain, which moves them to another index shard.
+Compare the two on your own files first with the
+[classifier eval](https://github.com/polder-ai/polder/blob/main/agents/filesystem/eval/README.md).
+
+The `apple-silicon-36gb` and `strix-halo-128gb` profiles run no inference server, so their profile
+overlay keeps `ollama` as the backend. Leave those on Ollama.
 
 ## Asking questions
 

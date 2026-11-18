@@ -6,12 +6,11 @@
 # inference server (llama-server on 127.0.0.1:8005). Like cpu-16gb it also indexes its own
 # corpora, through the shared embedding server (embeddings.service_for_rebuild below).
 #
-# GPU work runs through Vulkan, in two engines:
-#   * llama.cpp (Vulkan build, see llama.backend) runs both llama-server instances with every
-#     layer on the integrated GPU: run-all adds --n-gpu-layers from llama.gpu_layers.
-#     `llama-server --list-devices` should list a Vulkan device for the Radeon iGPU.
-#   * Ollama (its own bundled Vulkan backend) runs the filesystem classifier, the base model
-#     qwen3:14b. Check with `ollama ps` that it runs 100% on the GPU.
+# GPU work runs through Vulkan in llama.cpp (Vulkan build, see llama.backend): both
+# llama-server instances run with every layer on the integrated GPU, as run-all adds
+# --n-gpu-layers from llama.gpu_layers. `llama-server --list-devices` should list a Vulkan device
+# for the Radeon iGPU. The filesystem classifier uses the inference server too (classifier.backend
+# openai in config.example.yaml), so no Ollama is needed.
 #
 # Memory: the iGPU's share is set in firmware (UMA frame buffer size). What the OS reports as
 # system memory is what remains, and `match.memory_gb` checks that visible amount: with 32 GB
@@ -52,11 +51,6 @@ profile:
     # Layers offloaded to the iGPU by every llama-server run-all starts (inference and the
     # shared embedding server).
     gpu_layers: 99
-  ollama:
-    host: "http://127.0.0.1:11434"
-    # Set OLLAMA_NUM_PARALLEL=6 (or more) on the Ollama service, matching
-    # filesystem.classifier.max_concurrent_classify below, and restart it.
-    num_parallel_hint: 6
   setup:
     # classifier = the Ollama client for the filesystem agent,
     # model = torch and sentence-transformers for the rerank service.
@@ -65,9 +59,9 @@ profile:
 components:
   filesystem:
     classifier:
-      # Throughput only: the model (qwen3:14b, the base value) and prompt are unchanged, so
-      # the classifications are the same as with fewer slots. Needs OLLAMA_NUM_PARALLEL >= 6.
-      max_concurrent_classify: 6
+      # The classifier shares the inference server with the answers to questions: more
+      # parallel requests would slow the answers down while an index is built.
+      max_concurrent_classify: 2
     embeddings:
       # Index rebuilds use the shared embedding server on the iGPU, so the machine needs the
       # GGUF embedding model plus the bge-m3 tokenizer files, and no in-process bge-m3 weights.

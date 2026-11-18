@@ -222,7 +222,10 @@ models:
     profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
 
   # --- Domain classifier (filesystem agent, through Ollama) -----------------------
-  # classifier.model in agents/filesystem/config.example.yaml.
+  # Only for classifier.backend ollama (the ingest profiles): by default the
+  # classifier runs on the inference server above. setup-ollama.py pulls these
+  # with `tools/setup.py --with-ollama` only. classifier.model in
+  # agents/filesystem/config.example.yaml.
   - name: qwen3-14b
     kind: ollama
     repo_id: "qwen3:14b"
@@ -231,8 +234,8 @@ models:
     profiles:
       [strix-halo-128gb, apple-silicon-36gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
 
-  # The smaller classifier the cpu-16gb profile selects: the 14B model does not
-  # fit next to the serving stack in 16 GB.
+  # The smaller classifier the cpu-16gb profile selects for classifier.backend
+  # ollama: the 14B model does not fit next to the serving stack in 16 GB.
   - name: qwen3-4b
     kind: ollama
     repo_id: "qwen3:4b"

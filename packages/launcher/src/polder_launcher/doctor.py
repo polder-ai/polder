@@ -217,8 +217,13 @@ def _skipped(name: str, skipped: str, service: Mapping[str, Any]) -> Check:
 
     A served address gets prompts with document contents, so only a program run-all could name
     is OK. One it could not (no lookup tool, or another user's process) is a warning.
+
+    An optional service (``optional:`` in run-all.yaml) that is not installed is OK too: Polder
+    runs without it, and ``skipped`` says what would need it.
     """
     kind = str(service.get("skip_kind") or "")
+    if kind == "optional":
+        return Check(OK, f"{name}: {skipped}.")
     if kind == "served":
         listening = _LISTENING.match(skipped)
         address = listening["address"] if listening else ""

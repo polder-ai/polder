@@ -2022,6 +2022,30 @@ def gateway_url(selected: list[tuple[str, dict[str, Any]]]) -> str:
     return ""
 
 
+def optional_skip(name: str, spec: dict[str, Any]) -> str:
+    """Why an optional service does not start, or "" when it is not optional or can start.
+
+    A service with `optional: true`, or `optional: "<what needs it>"`, is one Polder runs
+    without: when its prerequisites are missing (its program is not installed), it is skipped
+    with a notice instead of being a missing prerequisite or a configuration problem. An
+    unknown type or a missing key stays a configuration problem.
+    """
+    value = spec.get("optional")
+    reason = value.strip() if isinstance(value, str) else ""
+    if value is not True and not reason:
+        return ""
+    handler = SERVICE_TYPES.get(str(spec.get("type")))
+    if handler is None:
+        return ""
+    try:
+        missing = handler.prereqs(name, spec)
+    except KeyError:
+        return ""
+    if not missing:
+        return ""
+    return f"not installed; {reason}" if reason else "not installed"
+
+
 def preflight_report(
     selected: list[tuple[str, dict[str, Any]]],
     profile_id: str,
@@ -2039,7 +2063,9 @@ def preflight_report(
     ``config_path``, relative to the repository root, and ``config_example``, the
     ``config.example.yaml`` next to it when there is one), ``"served"`` (another program already
     listens on its address; ``owner`` names it when that can be learned, as for a taken port),
-    or ``""``. The top-level ``launch_id`` says this run-all accepts ``--launch-id``.
+    ``"optional"`` (an optional service that is not installed; ``skipped`` says what needs it,
+    and no prerequisite hint is given), or ``""``. The top-level ``launch_id`` says this run-all
+    accepts ``--launch-id``.
     """
     probe = listening or is_listening
     who = owner or port_owner
@@ -2074,6 +2100,11 @@ def preflight_report(
                 entry["owner"] = who(parse_listen_address(name, address)[1])
             except ValueError:  # not host:port: no port to look up
                 entry["owner"] = None
+            continue
+        not_installed = optional_skip(name, spec)
+        if not_installed:
+            entry["skipped"] = not_installed
+            entry["skip_kind"] = "optional"
             continue
         handler = SERVICE_TYPES.get(str(spec.get("type")))
         if handler is None:
@@ -2505,6 +2536,13 @@ def run(
             skipped.append(name)
             skip_reasons[name] = f"{policy.skip_if_listening} is already served by another program"
             continue
+        # An optional service that is not installed: Polder runs without it.
+        not_installed = optional_skip(name, spec)
+        if not_installed:
+            info(f"{name} skipped: {not_installed} (optional)")
+            skipped.append(name)
+            skip_reasons[name] = not_installed
+            continue
         try:
             resolved = resolve_command(name, spec)
         except (FileNotFoundError, ValueError, KeyError) as exc:
@@ -2731,7 +2769,8 @@ def _missing_prereqs(
 
     Gives the operator ONE consolidated hint list instead of N scattered resolve-time
     errors. Starts nothing; each type's prereqs() only stats the filesystem and PATH.
-    Identical hints (for example "uv not found" for every agent) are reported once.
+    Identical hints (for example "uv not found" for every agent) are reported once. An
+    optional service that is not installed is left out: run-all skips it with a notice.
     """
     missing: list[str] = []
     seen: set[str] = set()
@@ -2739,6 +2778,8 @@ def _missing_prereqs(
         handler = SERVICE_TYPES.get(str(spec.get("type")))
         if handler is None:
             continue  # resolve_command reports the unknown type
+        if optional_skip(name, spec):
+            continue
         try:
             hints = handler.prereqs(name, spec)
         except KeyError as exc:

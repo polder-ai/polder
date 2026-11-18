@@ -7,11 +7,10 @@
 # corpora, through the shared embedding server (embeddings.service_for_rebuild below). For an
 # Apple Silicon machine that only builds indexes, see apple-silicon-36gb.
 #
-# GPU work runs on Metal:
-#   * llama.cpp (the macOS arm64 build, Metal) runs both llama-server instances with every layer
-#     on the GPU: run-all adds --n-gpu-layers from llama.gpu_layers.
-#   * Ollama (Metal) runs the filesystem classifier, the base model qwen3:14b (about 9 GB),
-#     which fits next to the serving stack in 32 GB.
+# GPU work runs on Metal in llama.cpp (the macOS arm64 build): both llama-server instances run
+# with every layer on the GPU, as run-all adds --n-gpu-layers from llama.gpu_layers. The
+# filesystem classifier uses the inference server too (classifier.backend openai in
+# config.example.yaml), so no Ollama is needed.
 #
 # Unified memory is shared with macOS and the apps you run; leave room for them.
 
@@ -38,11 +37,6 @@ profile:
     backend: metal
     # Layers offloaded to the GPU by every llama-server run-all starts.
     gpu_layers: 99
-  ollama:
-    host: "http://127.0.0.1:11434"
-    # Keep Ollama's parallelism conservative on unified memory: the base
-    # filesystem.classifier.max_concurrent_classify (2) needs OLLAMA_NUM_PARALLEL >= 2.
-    num_parallel_hint: 2
   setup:
     # classifier = the Ollama client for the filesystem agent,
     # model = torch and sentence-transformers for the rerank service.

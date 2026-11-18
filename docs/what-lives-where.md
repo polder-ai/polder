@@ -150,7 +150,7 @@ file in the folder, which marks it as Polder's for the cleanup tool (see below).
 | Where | Holds | Kind in the cost table |
 |---|---|---|
 | The Hugging Face cache: `~/.cache/huggingface/hub`, or the folder `HF_HUB_CACHE` names, or `HF_HOME/hub`. In data-directory mode, or with `paths.modelsDir`, the cache is in the models folder instead (see above). | `models--BAAI--bge-m3` (tokenizer files only) and `models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1` (the reranker) | Hugging Face snapshots |
-| The Ollama model store | The `qwen3:4b` model that setup pulled | Ollama model |
+| The Ollama model store | Only if you use the Ollama backend: the `qwen3:4b` model that `setup.py --with-ollama` pulled. A default setup does not create it. | none (the table lists only what a default setup downloads) |
 | The uv and pnpm caches | Downloaded packages | Python and Node packages |
 
 On Windows, `~` is your user folder (`$HOME` in PowerShell). Ollama decides where its store
@@ -188,7 +188,8 @@ In Windows PowerShell:
 Remove-Item -Recurse -Force "$env:POLDER_DATA_DIR"
 ```
 
-**Outside the repository.** Remove the models Polder downloaded:
+**Outside the repository.** Remove the models Polder downloaded. If you never pulled an Ollama
+model (the default), skip the `ollama rm` line:
 
 ```bash
 ollama rm qwen3:4b

@@ -3,7 +3,9 @@
 `classifier_eval.py` sends one labeled set of files through two (or more) classifier backends and
 compares the results. Use it before you change `classifier.backend` or `classifier.model`: a
 different domain for a file moves it to another index shard, and switching means re-classifying
-the whole corpus.
+the whole corpus. The default backend is `openai` (the inference server that already runs). The
+eval is also how you compare it with Ollama on your own files
+([ADR 0009](https://github.com/polder-ai/polder/blob/main/docs/adr/0009-one-inference-runtime.md)).
 
 Each file is parsed with the agent's own parsers (redaction included) and classified through
 `DomainClassifier.classify_file`, the same code path the pipeline uses. The confidence gate, key
@@ -22,8 +24,12 @@ repair, and fallback domain apply exactly as they do in a pipeline run.
 | `changed_after_model` (JSON) | Files whose final domain differs from the model's answer: the confidence gate, a repaired key, or an unknown key |
 | `key_resolution` (JSON) | The classifier's key-repair tally (see `log_resolve_stats`) |
 
-Agreement does not depend on the labels, so it is the most robust signal on a small set. Read the
-accuracy figures together with the per-file table.
+Agreement does not depend on the labels, but it measures distance to a classifier that is itself
+imperfect, so it is reported and never a pass or fail criterion. Accuracy, failures, and latency
+decide ([ADR 0009](https://github.com/polder-ai/polder/blob/main/docs/adr/0009-one-inference-runtime.md)).
+Read the accuracy figures together with the per-file table. With eight files, one file is
+12.5 points of accuracy: treat a run on the sample corpus as a smoke test, not as a statistical
+test.
 
 Compared with the pipeline, the eval differs on purpose in four ways:
 
@@ -37,10 +43,10 @@ Compared with the pipeline, the eval differs on purpose in four ways:
 
 ## Run it on the quickstart
 
-You need Ollama on `127.0.0.1:11434` with the model from `classifier.model` (`qwen3:14b` in the
-example configuration). You also need llama-server on `127.0.0.1:8005`: the `inference` entry of
-`tools/run-all.yaml`, started with `--jinja` so it honors `enable_thinking: false`. The Ollama
-backend needs the `classifier` extra:
+You need llama-server on `127.0.0.1:8005`: the `inference` entry of `tools/run-all.yaml`, started
+with `--jinja` so it honors `enable_thinking: false`. Ollama is optional. To compare against it you
+also need Ollama on `127.0.0.1:11434` with the model that backend uses (`classifier.model`, or `model=` in its `--backend` option). To run the `openai` backend alone, pass only that `--backend` and skip Ollama and the
+extra below. The Ollama backend needs the `classifier` extra:
 
 ```bash
 uv sync --all-packages --extra classifier

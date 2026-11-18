@@ -168,7 +168,10 @@ def test_every_profile_validates_against_the_schema(path):
         (lambda d: d["profile"].update(role="desktop"), "is not one of"),
         (lambda d: d["profile"].update(id="Bad_Id"), "does not match"),
         (lambda d: d["profile"]["llama"].update(gpu_layers=-1), "below the minimum"),
-        (lambda d: d["profile"]["ollama"].update(host="http://192.0.2.10:11434"), "match"),
+        (
+            lambda d: d["profile"].setdefault("ollama", {}).update(host="http://192.0.2.10:11434"),
+            "match",
+        ),
         (lambda d: d.pop("profile"), "missing required key 'profile'"),
     ],
 )

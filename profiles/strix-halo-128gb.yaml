@@ -46,6 +46,9 @@ profile:
 components:
   filesystem:
     classifier:
+      # No inference server runs on an ingest machine (run-all starts it on
+      # serving machines only), so the classifier stays on Ollama.
+      backend: "ollama"
       # Throughput only: the model and prompt are unchanged, so the
       # classifications are the same as with fewer slots. Needs
       # OLLAMA_NUM_PARALLEL >= 6 and the base num_ctx (8192) per slot.

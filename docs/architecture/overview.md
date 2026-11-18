@@ -49,7 +49,7 @@
 | Document tools | `services/document-tools` | On-demand extraction jobs on uploaded files (first tool: countries of origin and dispatch from PDFs) |
 | Inference | llama.cpp `llama-server` | Any OpenAI-compatible server works; the supervisor starts llama.cpp on :8005 |
 | Embeddings | llama.cpp `llama-server --embedding` | Shared bge-m3 server on :8010 so agents don't each load the model |
-| Ollama | external | Runs the file-share agent's document classifier (and optional VLM OCR) |
+| Ollama | external, optional | Runs the file-share agent's document classifier only with `classifier.backend: ollama`, and the optional VLM OCR |
 | SDK | `packages/sdk` | Shared Python code: config and profiles, device detection, inference and embedding clients, chunking, shard metadata and reuse, media store, locale catalogs |
 | Launcher | `packages/launcher` | The `polder` command: starts the supervisor in the background and talks to it through its loopback control channel (start, stop, status, index, logs, doctor) |
 | Shared types | `packages/shared-types` | TypeScript contracts between the API and the web app, plus the draft agent contract |
@@ -70,7 +70,8 @@
 
 1. `uv run polder-<agent>-pipeline` reads the source (file shares, wiki exports, issue-tracker
    backups), extracts text and images, and stores documents in the agent's SQLite database.
-   The file-share agent also classifies every file into a domain (keyword pre-pass, then Ollama).
+   The file-share agent also classifies every file into a domain (keyword pre-pass, then an LLM
+   call to the inference server on :8005, or to Ollama with `classifier.backend: ollama`).
 2. A separate `rebuild-index` process chunks the text (`polder_sdk.chunking`, with optional
    paragraph packing), embeds the chunks (shared embedding server or in-process), and writes one
    FAISS shard plus a metadata sidecar per source unit (domain, space, or project). Vectors of
@@ -118,7 +119,9 @@ rules are implemented in `polder_sdk.profile` and documented in
 - It may only override keys that already exist. An unknown key is an error, not a no-op.
 - `match` and `expect` describe the hardware; Polder warns when the running machine doesn't fit.
 - Runtime blocks (`llama`, `ollama`, `setup`) configure llama.cpp, Ollama, and the extras that
-  `tools/setup.py` installs. Components are addressed by agent id.
+  `tools/setup.py` installs. Profiles that serve inference need no `ollama` block. The
+  ingest-only profiles `apple-silicon-36gb` and `strix-halo-128gb` run no inference server, so
+  their overlay keeps the `ollama` backend for the classifier. Components are addressed by agent id.
 - Throughput measurements live in a separate `measured:` block, and the active profile and its
   overrides are logged at startup.
 - CI validates every committed profile against the agents' example configurations.

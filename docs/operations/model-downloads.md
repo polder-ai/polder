@@ -8,8 +8,8 @@ with `HF_HUB_OFFLINE=1` and download nothing.
 This page covers the model files only. Setup has other networked steps, each with its own
 rules: `uv sync` and `pnpm install` fetch Python and Node packages from their registries,
 `tools/setup-llama.py` fetches the llama.cpp build from GitHub release URLs (`github.com` only,
-pinned by SHA256 in `tools/llama.yaml`), and `tools/setup-ollama.py` asks a local Ollama daemon
-to pull its models from the Ollama registry. The allow-list below applies to
+pinned by SHA256 in `tools/llama.yaml`), and `tools/setup-ollama.py`, which runs only with `setup.py --with-ollama`, asks a local Ollama
+daemon to pull its models from the Ollama registry. The allow-list below applies to
 `tools/download-models.py` alone.
 
 There are two equal ways to get the models onto a machine:
@@ -189,8 +189,11 @@ local paths. `create` stops when a file is missing, does not match its pin, is n
 you pass `--allow-unpinned`), or is a link that leads out of the Hugging Face cache folder. Use
 `--only <name>` to pack single entries.
 
-Ollama models, such as the `qwen3:4b` classifier of the `cpu-16gb` profile, are not part of the
-pack. Ollama keeps its own model store.
+The pack is complete for the default setup: the classifier runs on the inference model that the
+pack already holds, so an air-gapped machine needs nothing from the Ollama registry. Ollama models
+are not part of the pack. Only the optional `ollama` classifier backend and the profiles that keep
+it (`apple-silicon-36gb`, `strix-halo-128gb`) need them, and Ollama keeps its own model store. This
+repository provides no pack for them.
 
 ### Import it on the target machine
 

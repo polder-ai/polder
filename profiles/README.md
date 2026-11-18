@@ -116,7 +116,7 @@ profile:
   llama:
     backend: vulkan           # selects the llama.cpp release asset (tools/llama.yaml)
     gpu_layers: 99            # run-all adds --n-gpu-layers 99 to every llama-server
-  ollama:
+  ollama:                     # optional: only with classifier.backend ollama
     host: "http://127.0.0.1:11434"
     num_parallel_hint: 6      # what OLLAMA_NUM_PARALLEL should be at least
   setup:
@@ -125,7 +125,7 @@ profile:
 components:                   # sparse overlays, keyed by agent plugin id
   filesystem:
     classifier:
-      max_concurrent_classify: 6
+      max_concurrent_classify: 2
 
 measured:                     # observations, kept apart from the settings
   date: "2026-08"
@@ -148,6 +148,12 @@ the GPU. `tools/run-all.py` passes it as `--n-gpu-layers <value>` to every `llam
 starts, unless that service's `extra_args` in `tools/run-all.yaml` already pass `-ngl`,
 `--gpu-layers`, or `--n-gpu-layers`. Without the key the command line is unchanged, and `--list`
 shows the flag where it applies.
+
+`ollama` is optional. Only a profile whose filesystem classifier runs on Ollama
+(`components.filesystem.classifier.backend: "ollama"`, as on the ingest profiles) needs it:
+`host` is the address `tools/run-pipelines.py` checks before a run, and `num_parallel_hint` the
+`OLLAMA_NUM_PARALLEL` to set. The serving profiles leave it out, because their classifier uses the
+inference server.
 
 ## Automatic selection
 

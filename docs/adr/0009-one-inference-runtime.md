@@ -40,7 +40,8 @@ The inference server of the quickstart already runs a 4B model with thinking tur
   shows that the new backend agrees with the current Ollama classifier on at least an agreed share
   of documents. The threshold is set before the evaluation runs, during the review of this ADR or
   of the implementing pull request, and the results are recorded with the change. If the
-  threshold is not met, Ollama stays the default and this ADR is revisited.
+  threshold is not met, Ollama stays the default and this ADR is revisited. The amendment below
+  replaces the agreement threshold with the gates it lists.
 
 ## Consequences
 
@@ -48,7 +49,7 @@ The inference server of the quickstart already runs a 4B model with thinking tur
   2.5 GB.
 - Classification and answer synthesis share one `llama-server`. Indexing can slow down answers
   while it runs. Concurrency stays bounded by `max_concurrent_classify`, and the evaluation
-  measures latency as well as agreement.
+  measures latency and accuracy as well as agreement.
 - Classification results are cached under a key that includes the model name
   (`domain_classifier.py`). Switching backends therefore reclassifies every document once.
 - Classifier quality depends on the inference model that the profile chooses
@@ -69,3 +70,23 @@ The inference server of the quickstart already runs a 4B model with thinking tur
   machine can still point the classifier at a separate server.
 - **Drop the LLM fallback and keep only keyword rules.** Rejected: it lowers classification quality
   for documents the keyword pre-pass cannot place.
+
+## Amendments
+
+**Amendment (2026-11, issue #51).** The precondition for making the openai backend the default is
+acceptable-accuracy parity on the labeled sample corpus, fixed before the measurement of record:
+
+- **G1:** acceptable accuracy not below Ollama's.
+- **G2:** exact accuracy at most one file lower.
+- **G3:** zero failures (no transport errors, no invalid JSON after the retry).
+- **G4:** p95 latency not slower on the same machine.
+
+Agreement is reported, not gated, because it measures distance to a classifier that is itself
+imperfect. With eight files one file is 12.5 points, so the gate is a smoke test, not a statistical
+test. Ingest profiles without an inference server keep Ollama through their profile overlay.
+
+The measurement of record is in the pull request that made the switch (#51). On the eight sample
+files with the keyword pre-pass off, on an AMD Ryzen AI Max machine (Vulkan): Ollama `qwen3:14b`
+87.5% exact, 100% acceptable, p95 5509 ms; the `openai` backend on llama-server with
+`Qwen3.5-4B-Q4_K_M` 75.0% exact, 100% acceptable, p95 1792 ms; no failures; agreement 62.5%.
+G1 to G4 hold.

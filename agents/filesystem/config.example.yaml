@@ -233,10 +233,12 @@ media:
 
 # --- Domain classification -------------------------------------------------------
 classifier:
-  # ollama, or openai: an OpenAI-compatible /v1/chat/completions server such as
-  # llama-server. Compare the two on your own files first with
-  # agents/filesystem/eval/classifier_eval.py.
-  backend: "ollama"
+  # openai: an OpenAI-compatible /v1/chat/completions server, by default the
+  # inference server (llama-server) run-all starts, so no Ollama is needed.
+  # ollama: the Ollama chat API (the ingest profiles use it). Compare the two
+  # on your own files first with agents/filesystem/eval/classifier_eval.py.
+  backend: "openai"
+  # backend ollama only: the Ollama server and the model it runs.
   ollama_host: "http://127.0.0.1:11434"
   model: "qwen3:14b"                      # pull it once: ollama pull qwen3:14b
   # backend openai only. The server's model is set when it starts (llama-server
@@ -251,10 +253,13 @@ classifier:
   temperature: 0.1
   max_tokens: 384                         # headroom above the JSON answer; thinking is disabled
   confidence_threshold: 0.6               # below -> fallback_domain
-  max_concurrent_classify: 2              # keep <= OLLAMA_NUM_PARALLEL on the Ollama host
+  # Parallel classification requests. backend openai: they share the inference
+  # server with the answers to questions, so keep this low. backend ollama:
+  # keep it <= OLLAMA_NUM_PARALLEL on the Ollama host.
+  max_concurrent_classify: 2
   excerpt_chars: 3000                     # content excerpt sent to the LLM
   keyword_pre_pass: true                  # cheap keyword/path match before any LLM call
-  num_ctx: 8192                           # explicit context window; 0 = Ollama's default
+  num_ctx: 8192                           # backend ollama only; 0 = Ollama's default
   # Pin `domain` to the taxonomy keys with a JSON schema, so the model cannot
   # answer with a key outside the taxonomy. suggested_new_domain stays free.
   structured_output: true

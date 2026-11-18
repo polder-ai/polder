@@ -17,9 +17,10 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
   file (`file://`, UNC, or drive path).
 
 Each file goes through: scan (size/mtime fast path, SHA-256 only on change) → parse → secret
-redaction → domain classification (a keyword pre-pass first, then a local LLM through Ollama
-with an input-hash cache) → per-domain shard rebuild in a subprocess. Version numbers per parser,
-for classification, and for embedding decide what is reprocessed after an upgrade.
+redaction → domain classification (a keyword pre-pass first, then a local LLM, by default the
+inference server that answers questions, with an input-hash cache) → per-domain shard rebuild in a
+subprocess. Version numbers per parser, for classification, and for embedding decide what is
+reprocessed after an upgrade.
 
 ## Install
 
@@ -35,7 +36,7 @@ Optional extras of `polder-agent-filesystem`:
 |---|---|
 | `local-embeddings` | In-process embeddings (sentence-transformers, torch) instead of the shared embedding server |
 | `ocr` | `pytesseract`; also install the Tesseract binary and the language data you need |
-| `classifier` | The Ollama client for LLM domain classification |
+| `classifier` | The Ollama client for LLM domain classification; needed only for `classifier.backend: ollama` |
 | `pdf-fallback-agpl` | PyMuPDF (`>=1.24,<2`) as a fallback PDF extractor; also required for PDF image harvesting and OCR of scanned PDFs |
 
 > [!WARNING]
@@ -46,10 +47,11 @@ Optional extras of `polder-agent-filesystem`:
 > extra and Tesseract installed. OCR of images in Office files and of standalone images does not
 > need it.
 
-Runtime services, all local: [Ollama](https://ollama.com) with the classifier model that the
-profile names (`qwen3:14b` by default, `qwen3:4b` on `cpu-16gb`; `tools/setup.py --with-ollama`
-pulls it), an OpenAI-compatible inference server for `/ask`, and either the
-shared embedding server or the `local-embeddings` extra. Fetch models explicitly; at runtime the
+Runtime services, all local: an OpenAI-compatible inference server, which serves `/ask` and, by
+default, the classifier (`classifier.backend: openai`); and either the shared embedding server or
+the `local-embeddings` extra. [Ollama](https://ollama.com) is optional. You need it for
+`classifier.backend: ollama`, which the profiles without an inference server (`apple-silicon-36gb`,
+`strix-halo-128gb`) set, and for vision OCR; `tools/setup.py --with-ollama` pulls its models. Fetch models explicitly; at runtime the
 agent sets `HF_HUB_OFFLINE=1`.
 
 ## Configure
@@ -79,7 +81,7 @@ Key settings:
 | `sources.exclude_patterns` | File and folder names to skip everywhere (lock files, credential stores) |
 | `domains.known_file` | Taxonomy file: one shard per domain, keywords for classification and routing |
 | `parsers.*` | Per-extension toggles and limits, OCR, redaction, LibreOffice path |
-| `classifier.*` | Ollama host and model, confidence threshold, structured output |
+| `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
 | `server.*` | Host, port, and the API key for the operator endpoints |
@@ -88,6 +90,11 @@ Secrets are `${ENV_VAR}` references; an unset variable stops the process at star
 paths resolve against the configuration file's directory, so all commands find the same database
 and shards from any working directory. A system profile (`POLDER_PROFILE`) can override existing
 keys under the component name `filesystem`.
+
+**Upgrading from the Ollama default.** A `config.yaml` without a `classifier.backend` key, or with
+`backend: "ollama"`, keeps using Ollama. To switch, set `classifier.backend: openai`. Every
+document is then classified once more, because the cache key includes the model. Compare the two
+on your own files first with the [classifier eval](eval/README.md).
 
 ## Run
 
