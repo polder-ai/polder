@@ -289,6 +289,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Indexing and search work again when the data folder path has characters outside the Windows
   code page (for example a user profile named Jörg): FAISS index files are opened through
   Python instead of the ANSI code page (#77).
+- run-all starts the llama.cpp build the profile's `llama.backend` asks for, so a bundle runs its
+  Vulkan build for a GPU profile instead of the CPU build `active.json` names. It uses a build
+  folder only when setup-llama's marker matches it, warns for an unpinned build and whenever it
+  falls back, the setup wizard's hardware job probes the most capable verified build, and
+  `tools/diagnostics.py` reports the binary run-all runs (#78).
+- run-all and `tools/diagnostics.py` check `runtime/llama.cpp/active.json` the way `setup-llama.py`
+  does (one folder name, a path inside the install directory, the `llama-server` binary, only
+  `llama-server.exe` on Windows) and refuse a record that fails instead of starting whatever it
+  points at (#69).
 - The model downloader follows Hugging Face's current download host `us.aws.cdn.hf.co` again,
   so a fresh install can fetch the `hf` snapshots (bge-m3 tokenizer, mmarco reranker) and the GGUF
   files instead of stopping with "redirect refused". The host is allowed by its exact name, and
