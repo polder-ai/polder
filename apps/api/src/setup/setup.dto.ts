@@ -11,44 +11,32 @@
 
 import { isAbsolute } from 'node:path';
 
-import type {
-  SetupFolderRequest,
-  SetupJobKind,
-  SetupJobState,
-  SetupModelsDownloadRequest,
-  SetupModelsImportRequest,
+import {
+  SETUP_JOB_ID_PATTERN,
+  SETUP_JOB_KINDS,
+  SETUP_JOB_STATES,
+  SETUP_LICENSE_TOKEN_PATTERN,
+  SETUP_MAX_LICENSES,
+  SETUP_MAX_PATH_LENGTH,
+  SETUP_PROFILE_ID_PATTERN,
+  type SetupFolderRequest,
+  type SetupModelsDownloadRequest,
+  type SetupModelsImportRequest,
 } from '@polder-ai/shared-types';
 
 import { SetupException } from './setup.errors';
 
-/** Shape of a profile id (profiles/schema.json), capped in length. */
-export const SETUP_PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-
-/** A license id (SPDX) or a model name, as `download-models.py --accept-license` takes it. */
-export const SETUP_LICENSE_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
-
-/** At most this many entries in `acceptLicenses`. */
-export const SETUP_MAX_LICENSES = 32;
-
-/** Longest path a setup request takes, in characters. */
-export const SETUP_MAX_PATH_LENGTH = 1024;
-
-/** Shape of a job id in /api/setup/jobs/:id, and of one run-all hands out. */
-export const SETUP_JOB_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-
-/** The job kinds and states of the control channel's contract (SetupJobKind, SetupJobState). */
-export const SETUP_JOB_KINDS: readonly SetupJobKind[] = [
-  'hardware',
-  'download-models',
-  'import-pack',
-  'filesystem-root',
-];
-export const SETUP_JOB_STATES: readonly SetupJobState[] = [
-  'running',
-  'succeeded',
-  'failed',
-  'cancelled',
-];
+// The rules live in shared-types, so the web app's wizard checks the same; re-exported for the
+// rest of this module (setup.service.ts).
+export {
+  SETUP_JOB_ID_PATTERN,
+  SETUP_JOB_KINDS,
+  SETUP_JOB_STATES,
+  SETUP_LICENSE_TOKEN_PATTERN,
+  SETUP_MAX_LICENSES,
+  SETUP_MAX_PATH_LENGTH,
+  SETUP_PROFILE_ID_PATTERN,
+};
 
 type FieldErrors = Record<string, string>;
 

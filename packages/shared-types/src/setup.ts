@@ -18,8 +18,10 @@
  *
  * Types only: index.ts re-exports this file with `export type *`, which Node's type stripping
  * erases, because the gateway loads this package's sources at runtime and a value re-export of
- * a sibling `.ts` file does not resolve there. The rules the gateway enforces (id patterns,
- * length limits) live in apps/api/src/setup/setup.dto.ts.
+ * a sibling `.ts` file does not resolve there. The runtime values of this contract (the job
+ * kinds and states, the error codes, the id and license patterns, the length limits) live in
+ * index.ts, which the gateway's validation (apps/api/src/setup/setup.dto.ts) and the web app's
+ * setup wizard both import.
  */
 
 /* ---- hardware report (polder_sdk.hardware, schema_version 1) ------- */

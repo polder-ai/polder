@@ -1,0 +1,1268 @@
+/**
+ * SetupPageComponent: the setup wizard at `/setup` (issue #48), for the administrator of a
+ * single-user install (adminGuard; the gateway's admin check is authoritative). It takes a
+ * fresh install from `polder start` to the first cited answer without a typed command:
+ *
+ *   1. hardware   POST /api/setup/hardware; the recommendation, or another serving candidate
+ *   2. models     download (only after a confirmation that names the network hosts) or import
+ *                 a model pack from a path on this computer; the job's progress and errors
+ *   3. branding   optional: names, colors through the contrast gate, the logo
+ *   4. folder     POST /api/setup/folder, or keep the sample documents; its warnings
+ *   5. finish     POST /api/setup/finish, then the reload and the services in the status
+ *   6. index      POST /api/setup/index; then on to the chat
+ *
+ * The step is derived from the status every time (setup.state.ts), so a reload of the page
+ * or a restart of Polder resumes where setup stands; a running job is followed by its id. The
+ * status is polled every 2.5 s and a running job every 1.5 s; both stop when the page goes,
+ * when the admin session ended (401/403: the page says how to sign in again) and on a refused
+ * request (400), and wait longer and longer (up to 30 s) while the gateway throttles or fails.
+ *
+ * Every text from the server (a job's step, file and error, a path, run-all's reasons) is
+ * shown with interpolation, as plain text, never as HTML.
+ */
+
+import {
+  Component,
+  DestroyRef,
+  type ElementRef,
+  afterRenderEffect,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { RouterLink } from '@angular/router';
+import { TranslocoPipe } from '@jsverse/transloco';
+import type { SetupJob, SetupJobRef, SetupStatus } from '@polder-ai/shared-types';
+
+import { LanguageSwitchComponent } from '../../components/language-switch.component';
+import { ThemeToggleComponent } from '../../components/theme-toggle.component';
+import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
+import { type I18nText, i18nText } from '../../i18n/i18n-text';
+import { CodeTextComponent } from '../admin/code-text.component';
+import { SetupApiError, SetupApiService } from './setup-api.service';
+import { SetupBrandingComponent } from './setup-branding.component';
+import { SetupJobComponent } from './setup-job.component';
+import {
+  Poller,
+  SETUP_FLOW,
+  SETUP_POLL_INTERVALS,
+  STATUS_POLL_STOPS,
+  type SetupStep,
+  type WizardMemory,
+  deriveStep,
+  folderWarnings,
+  hardwareResult,
+  initialMemory,
+  modelProfile,
+  pathProblem,
+  type PollResult,
+  pollFailure,
+  profileChoices,
+  readJobId,
+  requiredServices,
+  serviceFailures,
+  storeJobId,
+} from './setup.state';
+
+/** An action's failure as the page shows it. */
+interface ActionError {
+  text: I18nText;
+  /** The server's English reason, as plain text. */
+  message: string | null;
+  code: string | null;
+  fieldErrors: Readonly<Record<string, string>>;
+}
+
+function isAbort(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
+function toActionError(err: unknown): ActionError {
+  if (err instanceof SetupApiError) {
+    return {
+      text: err.text,
+      message: err.serverMessage,
+      code: err.code,
+      fieldErrors: err.fieldErrors,
+    };
+  }
+  return { text: i18nText('errors.unknown'), message: null, code: null, fieldErrors: {} };
+}
+
+/** A started job as a SetupJob without progress yet. */
+function asJob(ref: SetupJobRef | SetupJob): SetupJob {
+  return 'progress' in ref
+    ? ref
+    : { ...ref, progress: null, result: null, error: null, startedAt: null, endedAt: null };
+}
+
+@Component({
+  selector: 'pl-setup',
+  imports: [
+    NgTemplateOutlet,
+    RouterLink,
+    TranslocoPipe,
+    I18nTextPipe,
+    CodeTextComponent,
+    LanguageSwitchComponent,
+    ThemeToggleComponent,
+    SetupBrandingComponent,
+    SetupJobComponent,
+  ],
+  template: `
+    <div class="setup">
+      <header class="setup-header">
+        <span class="setup-title">{{ 'setup.title' | transloco }}</span>
+        <div class="setup-actions">
+          <pl-language-switch />
+          <pl-theme-toggle />
+        </div>
+      </header>
+
+      <main class="setup-body">
+        @if (inFlow()) {
+          <ol class="flow" [attr.aria-label]="'setup.flow.label' | transloco">
+            @for (s of flow; track s; let i = $index) {
+              <li
+                [class.current]="s === step()"
+                [class.past]="i < flowIndex()"
+                [attr.aria-current]="s === step() ? 'step' : null"
+              >
+                {{ 'setup.flow.' + s | transloco }}
+              </li>
+            }
+          </ol>
+        }
+
+        @if (pollStopped() && status()) {
+          <div class="banner error" role="alert" data-testid="poll-stopped">
+            <p>{{ 'setup.pollStopped' | transloco }}</p>
+            <p>{{ statusError() | plText }}</p>
+            <button type="button" data-testid="poll-retry" (click)="retryStatus()">
+              {{ 'setup.retry' | transloco }}
+            </button>
+          </div>
+        }
+
+        @if (status()?.problem; as problem) {
+          <div class="banner warn" data-testid="status-problem">
+            {{ 'setup.statusProblem' | transloco }}
+            <span class="server-text">{{ problem }}</span>
+          </div>
+        }
+
+        <section class="step" [attr.data-step]="step()" aria-labelledby="setup-step-heading">
+          <h1 id="setup-step-heading" tabindex="-1" #stepHeading>
+            {{ 'setup.steps.' + step() + '.title' | transloco }}
+          </h1>
+
+          @switch (step()) {
+            @case ('loading') {
+              <p role="status">{{ 'setup.steps.loading.body' | transloco }}</p>
+            }
+
+            @case ('unreachable') {
+              <div class="banner error" role="alert" data-testid="status-error">
+                {{ statusError() | plText }}
+              </div>
+              <p>{{ 'setup.steps.unreachable.body' | transloco }}</p>
+            }
+
+            @case ('sign-in') {
+              <p data-testid="sign-in">{{ 'setup.steps.sign-in.body' | transloco }}</p>
+              <p>{{ 'setup.steps.sign-in.next' | transloco }}</p>
+              <a routerLink="/" class="button primary">{{ 'setup.toChat' | transloco }}</a>
+            }
+
+            @case ('session-ended') {
+              <p data-testid="session-ended">
+                {{ 'setup.steps.session-ended.body' | transloco }}
+              </p>
+              <ul>
+                <li>
+                  <pl-code-text [text]="'setup.steps.session-ended.launcher' | transloco" />
+                </li>
+                <li>
+                  <pl-code-text [text]="'setup.steps.session-ended.checkout' | transloco" />
+                </li>
+              </ul>
+              <p>{{ 'setup.steps.session-ended.resume' | transloco }}</p>
+              @if (statusError(); as err) {
+                <p class="muted" data-testid="session-ended-reason">{{ err | plText }}</p>
+              }
+            }
+
+            @case ('no-channel') {
+              <p data-testid="no-channel">{{ 'setup.steps.no-channel.body' | transloco }}</p>
+              <ul>
+                <li><pl-code-text [text]="'setup.steps.no-channel.windows' | transloco" /></li>
+                <li><pl-code-text [text]="'setup.steps.no-channel.macos' | transloco" /></li>
+                <li><pl-code-text [text]="'setup.steps.no-channel.checkout' | transloco" /></li>
+              </ul>
+              <p>{{ 'setup.steps.no-channel.after' | transloco }}</p>
+            }
+
+            @case ('hardware') {
+              <p>{{ 'setup.steps.hardware.body' | transloco }}</p>
+              @let hw = hardwareJob();
+              @if (hw && hw.state !== 'succeeded') {
+                <pl-setup-job [job]="hw" />
+              }
+              @if (hardware(); as result) {
+                <div class="recommendation" data-testid="recommendation">
+                  @if (result.profile_id) {
+                    <p>
+                      {{ 'setup.steps.hardware.recommended' | transloco }}
+                      <code data-testid="recommended-profile">{{ result.profile_id }}</code>
+                    </p>
+                  }
+                  <p class="server-text" data-testid="recommendation-reason">
+                    {{ result.reason }}
+                  </p>
+                  @if (hardwareSummary(); as summary) {
+                    <p class="muted" data-testid="hardware-summary">{{ summary }}</p>
+                  }
+                  @for (warning of result.warnings; track $index) {
+                    <p class="warn-text server-text">{{ warning }}</p>
+                  }
+                </div>
+                @if (choices().length > 0) {
+                  <fieldset class="choices">
+                    <legend>{{ 'setup.steps.hardware.choose' | transloco }}</legend>
+                    @for (id of choices(); track id) {
+                      <label class="choice">
+                        <input
+                          type="radio"
+                          name="profile"
+                          [value]="id"
+                          [checked]="choice() === id"
+                          [attr.data-testid]="'profile-' + id"
+                          (change)="choice.set(id)"
+                        />
+                        <code>{{ id }}</code>
+                        @if (id === result.profile_id) {
+                          <span class="muted">{{
+                            'setup.steps.hardware.recommendedTag' | transloco
+                          }}</span>
+                        }
+                      </label>
+                    }
+                  </fieldset>
+                  <div class="actions">
+                    <button
+                      type="button"
+                      class="primary"
+                      data-testid="confirm-profile"
+                      [disabled]="!choice()"
+                      (click)="confirmProfile()"
+                    >
+                      {{ 'setup.steps.hardware.confirm' | transloco }}
+                    </button>
+                  </div>
+                } @else {
+                  <p class="error-text" role="alert">
+                    {{ 'setup.steps.hardware.none' | transloco }}
+                  </p>
+                }
+              }
+              @if (hw?.state === 'failed' || hw?.state === 'cancelled' || actionError()) {
+                <button type="button" data-testid="hardware-retry" (click)="retryHardware()">
+                  {{ 'setup.retry' | transloco }}
+                </button>
+              }
+            }
+
+            @case ('models') {
+              @if (profile(); as id) {
+                <p>
+                  {{ 'setup.steps.models.body' | transloco }}
+                  <code data-testid="models-profile">{{ id }}</code>
+                </p>
+              }
+              @if (status()?.state === 'configs-missing') {
+                <p class="muted">{{ 'setup.steps.models.configsMissing' | transloco }}</p>
+              }
+              @let mj = modelJob();
+              @if (mj) {
+                <pl-setup-job [job]="mj" [cancellable]="true" (cancel)="cancelJob()" />
+              }
+              @if (!jobRunning()) {
+                <div class="options">
+                  <section class="option" aria-labelledby="download-title">
+                    <h2 id="download-title">{{ 'setup.steps.models.download' | transloco }}</h2>
+                    <p>{{ 'setup.steps.models.downloadBody' | transloco }}</p>
+                    @if (!confirmingDownload()) {
+                      <button
+                        type="button"
+                        data-testid="download"
+                        [disabled]="!profile() || acting()"
+                        (click)="confirmingDownload.set(true)"
+                      >
+                        {{ 'setup.steps.models.downloadStart' | transloco }}
+                      </button>
+                    } @else {
+                      <div
+                        class="confirm"
+                        role="group"
+                        aria-labelledby="network-title"
+                        data-testid="network-confirm"
+                      >
+                        <h3 id="network-title">
+                          {{ 'setup.steps.models.network.title' | transloco }}
+                        </h3>
+                        <p>{{ 'setup.steps.models.network.body' | transloco }}</p>
+                        <ul data-testid="network-hosts">
+                          <li><code>huggingface.co</code></li>
+                          <li>
+                            <pl-code-text [text]="'setup.steps.models.network.cdn' | transloco" />
+                          </li>
+                        </ul>
+                        <p>{{ 'setup.steps.models.network.nothingElse' | transloco }}</p>
+                        <p class="muted" data-testid="size-note">
+                          {{ 'setup.steps.models.network.sizes' | transloco }}
+                        </p>
+                        <div class="actions">
+                          <button
+                            type="button"
+                            class="primary"
+                            data-testid="download-confirm"
+                            [disabled]="acting()"
+                            (click)="download()"
+                          >
+                            {{ 'setup.steps.models.network.confirm' | transloco }}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="download-cancel"
+                            (click)="confirmingDownload.set(false)"
+                          >
+                            {{ 'setup.cancel' | transloco }}
+                          </button>
+                        </div>
+                      </div>
+                    }
+                  </section>
+
+                  <section class="option" aria-labelledby="pack-title">
+                    <h2 id="pack-title">{{ 'setup.steps.models.pack' | transloco }}</h2>
+                    <p>{{ 'setup.steps.models.packBody' | transloco }}</p>
+                    <form (submit)="$event.preventDefault(); importPack()" novalidate>
+                      <label class="field">
+                        <span>{{ 'setup.steps.models.packPath' | transloco }}</span>
+                        <input
+                          type="text"
+                          name="packPath"
+                          autocomplete="off"
+                          spellcheck="false"
+                          data-testid="pack-path"
+                          aria-describedby="pack-hint"
+                          [attr.aria-invalid]="packProblem() || pathFieldError() ? 'true' : null"
+                          [value]="packPath()"
+                          (input)="packPath.set(inputValue($event))"
+                        />
+                        <small class="hint" id="pack-hint">
+                          {{ 'setup.steps.models.packHint' | transloco }}
+                        </small>
+                        @if (packProblem(); as problem) {
+                          <small class="field-error" data-testid="pack-error">{{
+                            problem | plText
+                          }}</small>
+                        } @else if (pathFieldError(); as e) {
+                          <small class="field-error" data-testid="pack-error">{{ e }}</small>
+                        }
+                      </label>
+                      <button
+                        type="submit"
+                        data-testid="pack-import"
+                        [disabled]="!profile() || acting()"
+                      >
+                        {{ 'setup.steps.models.packImport' | transloco }}
+                      </button>
+                    </form>
+                  </section>
+                </div>
+                @if (status()?.state !== 'configs-missing') {
+                  <button type="button" class="link" data-testid="models-back" (click)="back()">
+                    {{ 'setup.steps.models.back' | transloco }}
+                  </button>
+                }
+              }
+            }
+
+            @case ('branding') {
+              <p>{{ 'setup.steps.branding.body' | transloco }}</p>
+              <pl-setup-branding (done)="brandingDone()" />
+            }
+
+            @case ('folder') {
+              <p>{{ 'setup.steps.folder.body' | transloco }}</p>
+              <ng-container [ngTemplateOutlet]="folderForm" />
+              @if (status()?.folder?.state === 'set' && !jobRunning()) {
+                <div class="actions">
+                  <button
+                    type="button"
+                    class="primary"
+                    data-testid="folder-continue"
+                    (click)="folderDone()"
+                  >
+                    {{ 'setup.next' | transloco }}
+                  </button>
+                </div>
+              } @else if (!jobRunning()) {
+                <div class="actions">
+                  <button type="button" data-testid="folder-keep" (click)="folderDone()">
+                    {{ 'setup.steps.folder.keep' | transloco }}
+                  </button>
+                </div>
+              }
+            }
+
+            @case ('finish') {
+              @let reload = status()?.reload;
+              @if (status()?.channel?.mode === 'running') {
+                <p>{{ 'setup.steps.finish.waiting' | transloco }}</p>
+                <ul class="services" data-testid="services">
+                  @for (entry of services(); track entry.name) {
+                    <li [attr.data-service]="entry.name">
+                      <code>{{ entry.name }}</code
+                      >:
+                      @if (entry.service?.health === 'ok') {
+                        {{ 'setup.steps.finish.serviceOk' | transloco }}
+                      } @else if (failures().includes(entry.name)) {
+                        <span class="error-text">{{
+                          'setup.steps.finish.serviceFailed' | transloco
+                        }}</span>
+                      } @else {
+                        {{ 'setup.steps.finish.serviceWaiting' | transloco }}
+                      }
+                    </li>
+                  }
+                </ul>
+                <p class="sr-only" role="status" aria-live="polite">
+                  {{
+                    'setup.steps.finish.readyCount'
+                      | transloco: { ready: readyCount(), total: services().length }
+                  }}
+                </p>
+                @if (failures().length > 0) {
+                  <div class="banner error" role="alert" data-testid="service-failures">
+                    <pl-code-text [text]="'setup.steps.finish.failures' | transloco" />
+                  </div>
+                }
+                <button type="button" data-testid="skip-wait" (click)="skipWait()">
+                  {{ 'setup.steps.finish.skipWait' | transloco }}
+                </button>
+              } @else if (reload?.state === 'running') {
+                <p role="status" aria-live="polite" data-testid="reloading">
+                  {{ 'setup.steps.finish.reloading' | transloco }}
+                </p>
+              } @else {
+                @if (reload?.state === 'failed') {
+                  <div class="banner error" role="alert" data-testid="reload-failed">
+                    {{ 'setup.steps.finish.failed' | transloco }}
+                    @if (reload?.error; as error) {
+                      <span class="server-text">{{ error }}</span>
+                    }
+                  </div>
+                }
+                <p>{{ 'setup.steps.finish.body' | transloco }}</p>
+                <dl class="summary">
+                  <dt>{{ 'setup.steps.finish.profile' | transloco }}</dt>
+                  <dd>
+                    <code data-testid="summary-profile">{{ status()?.profile?.id }}</code>
+                  </dd>
+                  <dt>{{ 'setup.steps.finish.folder' | transloco }}</dt>
+                  <dd>
+                    <code data-testid="summary-folder">{{ status()?.folder?.path }}</code>
+                    @if (status()?.folder?.state === 'sample') {
+                      <span class="muted">{{ 'setup.folderSample' | transloco }}</span>
+                    }
+                  </dd>
+                </dl>
+                <div class="actions">
+                  <button
+                    type="button"
+                    class="primary"
+                    data-testid="finish"
+                    [disabled]="acting()"
+                    (click)="finish()"
+                  >
+                    {{
+                      (reload?.state === 'failed' ? 'setup.retry' : 'setup.steps.finish.start')
+                        | transloco
+                    }}
+                  </button>
+                  <button type="button" data-testid="reopen-branding" (click)="reopen('branding')">
+                    {{ 'setup.steps.finish.changeBranding' | transloco }}
+                  </button>
+                  <button type="button" data-testid="reopen-folder" (click)="reopen('folder')">
+                    {{ 'setup.steps.finish.changeFolder' | transloco }}
+                  </button>
+                </div>
+              }
+            }
+
+            @case ('index') {
+              <p>{{ 'setup.steps.index.body' | transloco }}</p>
+              <div class="actions">
+                <button
+                  type="button"
+                  class="primary"
+                  data-testid="index"
+                  [disabled]="acting()"
+                  (click)="index()"
+                >
+                  {{ 'setup.steps.index.start' | transloco }}
+                </button>
+                <a routerLink="/" class="button" data-testid="index-skip">
+                  {{ 'setup.toChat' | transloco }}
+                </a>
+              </div>
+            }
+
+            @case ('done') {
+              <p data-testid="done">
+                {{
+                  (indexAnswer() === 'already-running'
+                    ? 'setup.steps.done.alreadyRunning'
+                    : 'setup.steps.done.started'
+                  ) | transloco
+                }}
+              </p>
+              <p>{{ 'setup.steps.done.grow' | transloco }}</p>
+              <div class="actions">
+                <a routerLink="/" class="button primary" data-testid="to-chat">
+                  {{ 'setup.toChat' | transloco }}
+                </a>
+                <a routerLink="/admin" class="button">{{ 'setup.toAdmin' | transloco }}</a>
+              </div>
+            }
+
+            @case ('finished') {
+              <p data-testid="finished">{{ 'setup.steps.finished.body' | transloco }}</p>
+              <div class="actions">
+                <a routerLink="/" class="button primary" data-testid="to-chat">
+                  {{ 'setup.toChat' | transloco }}
+                </a>
+                <a routerLink="/admin/settings" class="button" data-testid="to-admin">
+                  {{ 'setup.toAdmin' | transloco }}
+                </a>
+              </div>
+              <h2>{{ 'setup.steps.finished.changeTitle' | transloco }}</h2>
+              <ul class="later" data-testid="change-later">
+                <li>{{ 'setup.steps.finished.changeBranding' | transloco }}</li>
+                <li>{{ 'setup.steps.finished.changeFolder' | transloco }}</li>
+                <li>
+                  <pl-code-text [text]="'setup.steps.finished.changeModels' | transloco" />
+                </li>
+              </ul>
+
+              <h2>{{ 'setup.steps.finished.folderTitle' | transloco }}</h2>
+              <ng-container [ngTemplateOutlet]="folderForm" />
+              @if (folderChangedAfterSetup()) {
+                <p class="banner warn" role="status" data-testid="restart-note">
+                  <pl-code-text [text]="'setup.steps.finished.restart' | transloco" />
+                </p>
+              }
+
+              <h2>{{ 'setup.steps.finished.indexTitle' | transloco }}</h2>
+              <button type="button" data-testid="index" [disabled]="acting()" (click)="index()">
+                {{ 'setup.steps.index.start' | transloco }}
+              </button>
+              @if (indexAnswer(); as answer) {
+                <p role="status" data-testid="index-answer">
+                  {{
+                    (answer === 'already-running'
+                      ? 'setup.steps.done.alreadyRunning'
+                      : 'setup.steps.done.started'
+                    ) | transloco
+                  }}
+                </p>
+              }
+            }
+          }
+
+          @if (actionError(); as err) {
+            <div class="banner error" role="alert" data-testid="action-error">
+              <p>{{ err.text | plText }}</p>
+              @if (err.message) {
+                <p class="server-text" data-testid="action-error-message">{{ err.message }}</p>
+              }
+              @if (err.code === 'busy' && status()?.channel?.mode === 'running') {
+                <p data-testid="set-up-already">
+                  <pl-code-text [text]="'setup.setUpAlready' | transloco" />
+                </p>
+              }
+            </div>
+          }
+        </section>
+      </main>
+    </div>
+
+    <ng-template #folderForm>
+      @if (status()?.folder; as folder) {
+        @if (folder.path) {
+          <p data-testid="folder-current">
+            {{ 'setup.steps.folder.current' | transloco }}
+            <code>{{ folder.path }}</code>
+            @if (folder.state === 'sample') {
+              <span class="muted">{{ 'setup.folderSample' | transloco }}</span>
+            }
+          </p>
+        }
+        @if (folder.state === 'edited') {
+          <p class="muted" data-testid="folder-edited">
+            {{ 'setup.steps.folder.edited' | transloco }}
+          </p>
+        }
+      }
+      @let fj = folderJob();
+      @if (fj) {
+        <pl-setup-job [job]="fj" />
+        @for (warning of warnings(); track $index) {
+          <p class="banner warn" role="status" data-testid="folder-warning">
+            <span class="server-text">{{ warning }}</span>
+          </p>
+        }
+      }
+      @if (!jobRunning()) {
+        <form (submit)="$event.preventDefault(); setFolder()" novalidate>
+          <label class="field">
+            <span>{{ 'setup.steps.folder.path' | transloco }}</span>
+            <input
+              type="text"
+              name="folderPath"
+              autocomplete="off"
+              spellcheck="false"
+              data-testid="folder-path"
+              aria-describedby="folder-hint"
+              [attr.aria-invalid]="folderProblem() || pathFieldError() ? 'true' : null"
+              [value]="folderPath()"
+              (input)="folderPath.set(inputValue($event))"
+            />
+            <small class="hint" id="folder-hint">
+              {{ 'setup.steps.folder.hint' | transloco }}
+            </small>
+            @if (folderProblem(); as problem) {
+              <small class="field-error" data-testid="folder-error">{{ problem | plText }}</small>
+            } @else if (pathFieldError(); as e) {
+              <small class="field-error" data-testid="folder-error">{{ e }}</small>
+            }
+          </label>
+          <button type="submit" data-testid="folder-set" [disabled]="acting()">
+            {{ 'setup.steps.folder.use' | transloco }}
+          </button>
+        </form>
+      }
+    </ng-template>
+  `,
+  styles: [
+    `
+      .setup {
+        min-height: 100dvh;
+        background: var(--pl-bg);
+        color: var(--pl-fg);
+      }
+      .setup-header {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 12px 20px;
+        border-bottom: 1px solid var(--pl-border);
+      }
+      .setup-title {
+        font-weight: 600;
+        flex: 1;
+      }
+      .setup-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .setup-body {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 20px;
+      }
+      .flow {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        padding: 0;
+        margin: 0 0 20px;
+        list-style: none;
+        counter-reset: flow;
+        color: var(--pl-fg-muted);
+        font-size: 0.88rem;
+      }
+      .flow li {
+        counter-increment: flow;
+      }
+      .flow li::before {
+        content: counter(flow) '. ';
+      }
+      .flow li.current {
+        color: var(--pl-fg);
+        font-weight: 600;
+      }
+      .flow li.past {
+        color: var(--pl-fg);
+      }
+      h1 {
+        font-size: 1.3rem;
+        margin: 0 0 12px;
+      }
+      h1:focus {
+        outline: none;
+      }
+      h2 {
+        font-size: 1.05rem;
+        margin: 20px 0 8px;
+      }
+      h3 {
+        font-size: 1rem;
+        margin: 0 0 6px;
+      }
+      .options {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 16px;
+        margin: 16px 0;
+      }
+      .option,
+      .recommendation,
+      .confirm {
+        border: 1px solid var(--pl-border);
+        border-radius: var(--pl-radius);
+        padding: 12px 16px;
+      }
+      .option h2 {
+        margin-top: 0;
+      }
+      .confirm {
+        background: var(--pl-bg-muted);
+      }
+      .recommendation {
+        margin: 12px 0;
+      }
+      .choices {
+        border: none;
+        padding: 0;
+        margin: 12px 0;
+      }
+      .choice {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 6px 0;
+      }
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin: 12px 0;
+      }
+      .field input {
+        max-width: 100%;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 12px;
+      }
+      .summary {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 4px 16px;
+      }
+      .summary dd {
+        margin: 0;
+      }
+      code {
+        font-family: var(--pl-font-mono);
+        font-size: 0.85rem;
+        overflow-wrap: anywhere;
+      }
+      .server-text {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .muted,
+      .hint {
+        color: var(--pl-fg-muted);
+      }
+      .field-error,
+      .error-text {
+        color: var(--pl-danger);
+      }
+      .warn-text {
+        color: var(--pl-accent-special-text);
+      }
+      .banner {
+        padding: 10px 12px;
+        border-radius: 6px;
+        margin: 12px 0;
+      }
+      .banner p {
+        margin: 0 0 4px;
+      }
+      .banner.warn {
+        background: var(--pl-accent-special-bg);
+        border: 1px solid var(--pl-accent-special-border);
+      }
+      .banner.error {
+        border: 1px solid var(--pl-danger);
+        color: var(--pl-danger);
+      }
+      .button {
+        display: inline-block;
+        padding: 6px 14px;
+        border: 1px solid var(--pl-border);
+        border-radius: 6px;
+        color: var(--pl-fg);
+        text-decoration: none;
+      }
+      .button.primary,
+      button.primary {
+        background: var(--pl-accent);
+        border-color: var(--pl-accent);
+        color: var(--pl-on-accent);
+      }
+      button.link {
+        background: none;
+        border: none;
+        padding: 0;
+        color: var(--pl-accent);
+        text-decoration: underline;
+        cursor: pointer;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+    `,
+  ],
+})
+export class SetupPageComponent {
+  private readonly api = inject(SetupApiService);
+  private readonly intervals = inject(SETUP_POLL_INTERVALS);
+  private readonly abort = new AbortController();
+
+  protected readonly flow = SETUP_FLOW;
+
+  protected readonly status = signal<SetupStatus | null>(null);
+  private readonly signIn = signal(false);
+  private readonly sessionEnded = signal(false);
+  private readonly statusFailed = signal(false);
+  /** Status polling stopped on a refused request (400); "Try again" starts it again. */
+  protected readonly pollStopped = signal(false);
+  protected readonly statusError = signal<I18nText | null>(null);
+  protected readonly memory = signal<WizardMemory>(initialMemory());
+
+  protected readonly step = computed<SetupStep>(() =>
+    deriveStep(
+      {
+        status: this.status(),
+        signIn: this.signIn(),
+        sessionEnded: this.sessionEnded(),
+        failed: this.statusFailed(),
+      },
+      this.memory(),
+    ),
+  );
+  protected readonly flowIndex = computed(() => SETUP_FLOW.indexOf(this.step()));
+  protected readonly inFlow = computed(() => this.flowIndex() >= 0 || this.step() === 'done');
+
+  /** The last job of each step, so a step still shows why its job failed. */
+  protected readonly hardwareJob = signal<SetupJob | null>(null);
+  protected readonly modelJob = signal<SetupJob | null>(null);
+  protected readonly folderJob = signal<SetupJob | null>(null);
+  protected readonly hardware = computed(() => hardwareResult(this.hardwareJob()));
+  protected readonly choices = computed(() => {
+    const result = this.hardware();
+    return result ? profileChoices(result) : [];
+  });
+  protected readonly choice = signal<string | null>(null);
+  protected readonly hardwareSummary = computed(() => {
+    const hw = this.hardware()?.hardware;
+    if (!hw) return null;
+    const memory = hw.memory.installed_bytes ?? hw.memory.visible_bytes;
+    const parts = [hw.cpu.name];
+    if (memory) parts.push(`${Math.round(memory / 1024 ** 3)} GB RAM`);
+    for (const gpu of hw.gpus) if (gpu.name) parts.push(gpu.name);
+    return parts.filter(Boolean).join(' · ');
+  });
+
+  protected readonly profile = computed(() => modelProfile(this.status(), this.memory()));
+  /** A job runs that this page follows: its step hides the forms that would start another. */
+  protected readonly jobRunning = computed(() => this.memory().runningJob !== null);
+  protected readonly warnings = computed(() => folderWarnings(this.folderJob()));
+
+  protected readonly services = computed(() => {
+    const status = this.status();
+    return status ? requiredServices(status) : [];
+  });
+  protected readonly failures = computed(() => {
+    const status = this.status();
+    return status ? serviceFailures(status) : [];
+  });
+  protected readonly readyCount = computed(
+    () => this.services().filter((s) => s.service?.health === 'ok').length,
+  );
+
+  protected readonly acting = signal(false);
+  protected readonly actionError = signal<ActionError | null>(null);
+  protected readonly confirmingDownload = signal(false);
+  protected readonly packPath = signal('');
+  protected readonly packProblem = signal<I18nText | null>(null);
+  protected readonly folderPath = signal('');
+  protected readonly folderProblem = signal<I18nText | null>(null);
+  protected readonly folderChangedAfterSetup = signal(false);
+  protected readonly indexAnswer = signal<'started' | 'already-running' | null>(null);
+
+  /** The gateway's reason for the path of the last request, as plain text. */
+  protected readonly pathFieldError = computed(
+    () => this.actionError()?.fieldErrors['path'] ?? null,
+  );
+
+  private readonly heading = viewChild<ElementRef<HTMLElement>>('stepHeading');
+
+  private readonly statusPoller: Poller;
+  private readonly jobPoller: Poller;
+  private followedJobId: string | null = null;
+  private hardwareRequested = false;
+
+  constructor() {
+    this.statusPoller = new Poller(() => this.pollStatus(), this.intervals.status);
+    this.jobPoller = new Poller(() => this.pollJob(), this.intervals.job);
+    inject(DestroyRef).onDestroy(() => {
+      this.statusPoller.stop();
+      this.jobPoller.stop();
+      this.abort.abort();
+    });
+
+    // Resume a job a reload interrupted.
+    const resumed = readJobId();
+    if (resumed !== null) {
+      this.followedJobId = resumed;
+      this.jobPoller.start();
+    }
+    this.statusPoller.start();
+
+    // The hardware step starts the detection by itself: it reads this computer only.
+    effect(() => {
+      if (this.step() === 'hardware') untracked(() => this.maybeStartHardware());
+    });
+
+    // Focus the step's heading when the step changes, so keyboard and screen reader users
+    // start at the new step.
+    let shown: SetupStep | null = null;
+    afterRenderEffect(() => {
+      const step = this.step();
+      const heading = this.heading()?.nativeElement;
+      if (!heading || step === shown) return;
+      if (shown !== null) heading.focus();
+      shown = step;
+    });
+  }
+
+  protected inputValue(event: Event): string {
+    return (event.target as HTMLInputElement).value;
+  }
+
+  /* ---- polling ------------------------------------------------------------------------ */
+
+  private async pollStatus(): Promise<PollResult> {
+    try {
+      const status = await this.api.status(this.abort.signal);
+      this.status.set(status);
+      this.statusFailed.set(false);
+      this.statusError.set(null);
+      this.pollStopped.set(false);
+    } catch (err) {
+      if (isAbort(err)) return false;
+      if (err instanceof SetupApiError && err.signIn) {
+        this.signIn.set(true);
+        return false;
+      }
+      this.statusFailed.set(true);
+      this.statusError.set(err instanceof SetupApiError ? err.text : i18nText('errors.unknown'));
+      const failure = err instanceof SetupApiError ? pollFailure(err.status) : 'retry';
+      if (failure === 'session') {
+        this.endSession();
+        return false;
+      }
+      if (failure === 'refused') {
+        this.pollStopped.set(true);
+        return false;
+      }
+      if (failure === 'backoff') return 'backoff';
+    }
+    return !STATUS_POLL_STOPS.has(this.step());
+  }
+
+  protected retryStatus(): void {
+    this.pollStopped.set(false);
+    this.statusPoller.start();
+  }
+
+  /** 401/403: this browser is no longer the administrator; every poll stops. */
+  private endSession(): void {
+    this.sessionEnded.set(true);
+    this.statusPoller.stop();
+    this.jobPoller.stop();
+  }
+
+  private async pollJob(): Promise<PollResult> {
+    const id = this.followedJobId;
+    if (id === null) return false;
+    let job: SetupJob;
+    try {
+      job = await this.api.job(id, this.abort.signal);
+    } catch (err) {
+      if (isAbort(err)) return false;
+      if (!(err instanceof SetupApiError)) return true;
+      if (err.code === 'job_not_found' || err.signIn) {
+        // run-all restarted and forgot it: the status tells where setup stands.
+        this.forgetJob();
+        return false;
+      }
+      switch (pollFailure(err.status)) {
+        case 'session':
+          // The job id stays stored: after a new sign-in the page follows the job again.
+          this.endSession();
+          return false;
+        case 'refused':
+          this.forgetJob();
+          this.actionError.set(toActionError(err));
+          return false;
+        case 'backoff':
+          return 'backoff';
+        default:
+          return true;
+      }
+    }
+    if (id !== this.followedJobId) return false;
+    this.showJob(job);
+    if (job.state === 'running') {
+      if (this.memory().runningJob !== job.kind) {
+        this.memory.update((m) => ({ ...m, runningJob: job.kind }));
+      }
+      return true;
+    }
+    this.jobEnded(job);
+    return false;
+  }
+
+  private showJob(job: SetupJob): void {
+    if (job.kind === 'hardware') this.showHardware(job);
+    else if (job.kind === 'filesystem-root') this.folderJob.set(job);
+    else this.modelJob.set(job);
+  }
+
+  private follow(ref: SetupJobRef | SetupJob): void {
+    const job = asJob(ref);
+    this.showJob(job);
+    if (job.state !== 'running') {
+      this.jobEnded(job);
+      return;
+    }
+    this.followedJobId = job.id;
+    storeJobId(job.id);
+    this.memory.update((m) => ({ ...m, runningJob: job.kind }));
+    this.jobPoller.start();
+  }
+
+  private forgetJob(): void {
+    this.followedJobId = null;
+    storeJobId(null);
+    this.memory.update((m) => ({ ...m, runningJob: null }));
+  }
+
+  private jobEnded(job: SetupJob): void {
+    const runningMode = this.status()?.channel.mode === 'running';
+    this.forgetJob();
+    this.maybeStartHardware();
+    if (job.kind === 'filesystem-root' && job.state === 'succeeded') {
+      if (runningMode) {
+        this.folderChangedAfterSetup.set(true);
+      } else {
+        // Keep the folder step on screen while it has warnings to read.
+        const keep = folderWarnings(job).length > 0;
+        this.memory.update((m) => ({ ...m, folderDone: !keep, reopen: keep ? 'folder' : null }));
+      }
+    }
+    // Read the status now: it says what the job changed. It stops again on its own where
+    // the status no longer matters.
+    this.statusPoller.start();
+  }
+
+  /* ---- hardware ----------------------------------------------------------------------- */
+
+  private showHardware(job: SetupJob): void {
+    this.hardwareJob.set(job);
+    const result = hardwareResult(job);
+    if (result && this.choice() === null) {
+      this.choice.set(profileChoices(result)[0] ?? null);
+    }
+  }
+
+  /** Starts the detection once per page, in the hardware step, unless a job is followed. */
+  private maybeStartHardware(): void {
+    if (this.step() === 'hardware' && !this.hardwareRequested && this.followedJobId === null) {
+      void this.startHardware();
+    }
+  }
+
+  private async startHardware(): Promise<void> {
+    this.hardwareRequested = true;
+    this.actionError.set(null);
+    try {
+      this.follow(await this.api.hardware(this.abort.signal));
+    } catch (err) {
+      if (!isAbort(err)) this.showError(err);
+    }
+  }
+
+  protected retryHardware(): void {
+    this.hardwareJob.set(null);
+    this.choice.set(null);
+    void this.startHardware();
+  }
+
+  protected confirmProfile(): void {
+    const id = this.choice();
+    if (!id) return;
+    this.actionError.set(null);
+    this.memory.update((m) => ({ ...m, profileId: id }));
+  }
+
+  protected back(): void {
+    this.actionError.set(null);
+    this.confirmingDownload.set(false);
+    this.memory.update((m) => ({ ...m, profileId: null }));
+  }
+
+  /* ---- models ------------------------------------------------------------------------- */
+
+  /** Starts the download; the button only exists once the admin saw the network hosts. */
+  protected async download(): Promise<void> {
+    const profile = this.profile();
+    if (!profile || !this.confirmingDownload()) return;
+    await this.act(async () => {
+      this.follow(await this.api.download(profile, this.abort.signal));
+      this.confirmingDownload.set(false);
+    });
+  }
+
+  protected async importPack(): Promise<void> {
+    const profile = this.profile();
+    const path = this.packPath();
+    const problem = pathProblem(path);
+    this.packProblem.set(problem ? i18nText(problem) : null);
+    if (!profile || problem) return;
+    await this.act(async () => {
+      this.follow(await this.api.importPack(profile, path, this.abort.signal));
+    });
+  }
+
+  protected async cancelJob(): Promise<void> {
+    const id = this.followedJobId;
+    if (id === null) return;
+    try {
+      const job = await this.api.cancel(id, this.abort.signal);
+      this.showJob(job);
+      if (job.state !== 'running') {
+        this.jobPoller.stop();
+        this.jobEnded(job);
+      }
+    } catch (err) {
+      if (!isAbort(err)) this.showError(err);
+    }
+  }
+
+  /* ---- branding and folder ------------------------------------------------------------ */
+
+  protected brandingDone(): void {
+    this.memory.update((m) => ({ ...m, brandingDone: true, reopen: null }));
+  }
+
+  protected async setFolder(): Promise<void> {
+    const path = this.folderPath();
+    const problem = pathProblem(path);
+    this.folderProblem.set(problem ? i18nText(problem) : null);
+    if (problem) return;
+    this.folderChangedAfterSetup.set(false);
+    await this.act(async () => {
+      this.follow(await this.api.folder(path, this.abort.signal));
+    });
+  }
+
+  protected folderDone(): void {
+    this.actionError.set(null);
+    this.memory.update((m) => ({ ...m, folderDone: true, reopen: null }));
+  }
+
+  protected reopen(step: 'branding' | 'folder'): void {
+    this.actionError.set(null);
+    this.memory.update((m) => ({ ...m, reopen: step, finishRequested: false }));
+  }
+
+  /* ---- finish and index --------------------------------------------------------------- */
+
+  protected async finish(): Promise<void> {
+    await this.act(async () => {
+      await this.api.finish(this.abort.signal);
+      this.memory.update((m) => ({ ...m, finishRequested: true }));
+    });
+  }
+
+  protected skipWait(): void {
+    this.memory.update((m) => ({ ...m, waitSkipped: true }));
+  }
+
+  protected async index(): Promise<void> {
+    await this.act(async () => {
+      const answer = await this.api.index(this.abort.signal);
+      this.indexAnswer.set(answer.index);
+      this.memory.update((m) => ({ ...m, indexRequested: true }));
+    });
+  }
+
+  /**
+   * Runs one action: clears the last error, shows a refusal with the server's reason, and
+   * reads the status again (a refusal often means the setup moved on elsewhere).
+   */
+  private async act(action: () => Promise<void>): Promise<void> {
+    this.acting.set(true);
+    this.actionError.set(null);
+    try {
+      await action();
+    } catch (err) {
+      if (isAbort(err)) return;
+      this.showError(err);
+    } finally {
+      this.acting.set(false);
+    }
+    if (!this.sessionEnded()) this.statusPoller.start();
+  }
+
+  /** Shows an action's failure; a 401/403 means the admin session ended. */
+  private showError(err: unknown): void {
+    if (err instanceof SetupApiError && pollFailure(err.status) === 'session') {
+      this.statusError.set(err.text);
+      this.endSession();
+      return;
+    }
+    this.actionError.set(toActionError(err));
+  }
+}

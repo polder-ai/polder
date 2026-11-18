@@ -1351,4 +1351,57 @@ export function isSearchHit(value: unknown): value is SearchHit {
     (modifiedAt === undefined || typeof modifiedAt === 'string')
   );
 }
+
+/* ------------------------------------------------------------------ */
+/* Setup wizard (issue #48): the runtime values of setup.ts            */
+/* ------------------------------------------------------------------ */
+
+// setup.ts holds types only (see its header): Node's type stripping erases `export type *` and
+// this `import type`, so the gateway, which loads these sources at runtime, never resolves the
+// sibling `.ts` file. The values the gateway's validation (apps/api/src/setup/setup.dto.ts) and
+// the web app's wizard share live here.
+
+import type { SetupErrorCode, SetupJobKind, SetupJobState } from './setup.js';
+
+/** Shape of a profile id (profiles/schema.json), capped in length. */
+export const SETUP_PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** A license id (SPDX) or a model name, as `download-models.py --accept-license` takes it. */
+export const SETUP_LICENSE_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
+
+/** At most this many entries in `acceptLicenses`. */
+export const SETUP_MAX_LICENSES = 32;
+
+/** Longest path a setup request takes, in characters. */
+export const SETUP_MAX_PATH_LENGTH = 1024;
+
+/** Shape of a job id in /api/setup/jobs/:id, and of one run-all hands out. */
+export const SETUP_JOB_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** The job kinds and states of the control channel's contract (SetupJobKind, SetupJobState). */
+export const SETUP_JOB_KINDS: readonly SetupJobKind[] = [
+  'hardware',
+  'download-models',
+  'import-pack',
+  'filesystem-root',
+];
+export const SETUP_JOB_STATES: readonly SetupJobState[] = [
+  'running',
+  'succeeded',
+  'failed',
+  'cancelled',
+];
+
+/** Every SetupErrorCode, so a client can tell the setup API's own errors from others. */
+export const SETUP_ERROR_CODES: readonly SetupErrorCode[] = [
+  'invalid',
+  'network_not_confirmed',
+  'job_not_found',
+  'busy',
+  'not_ready',
+  'channel_error',
+  'unavailable',
+  'timeout',
+];
+
 export type * from './setup.js';

@@ -1,0 +1,432 @@
+/**
+ * The setup wizard's state machine and polling (issue #48), apart from the page so both are
+ * plain functions to test.
+ *
+ * The step on screen is derived from GET /api/setup/status every time ({@link deriveStep}),
+ * never stored: a reload of the page, or a restart of Polder, resumes where setup stands. The
+ * page keeps only what the status cannot tell ({@link WizardMemory}): the profile the admin
+ * confirmed, the optional steps passed, and a job it follows. The id of that job is kept in
+ * localStorage ({@link storeJobId}), so the progress of a download survives a reload too.
+ *
+ *   no answer yet            loading (unreachable after a failure)
+ *   404 from the setup API   sign-in: sign-in is on, the wizard is for single-user installs
+ *   401 or 403               session-ended: the admin cookie expired or was signed out
+ *   no control channel       no-channel: Polder was not started with the launcher
+ *   setup mode:
+ *     a job runs             the step of that job (hardware, models, folder)
+ *     a reload runs/failed   finish
+ *     models missing         hardware, then models once a profile is confirmed
+ *     configs missing        models (the model step creates the configs)
+ *     ready                  branding, folder, finish (a folder set already skips both)
+ *   running mode:
+ *     finished in this run   finish until the services answer, then index, then done
+ *     otherwise              finished: setup was done before
+ *
+ * Polling ({@link Poller}): the status every {@link STATUS_POLL_MS}, a running job every
+ * {@link JOB_POLL_MS}; together well below the gateway's limit for the polled routes (120 a
+ * minute). Each poll starts after the previous one ended, so a slow answer never piles up and
+ * an older answer never overwrites a newer one. A refusal decides what happens next
+ * ({@link pollFailure}): a lost session or a refused request stops polling, a throttled or
+ * failing gateway is asked again later and later ({@link MAX_POLL_BACKOFF_MS} at most).
+ */
+
+import { InjectionToken } from '@angular/core';
+import {
+  SETUP_JOB_ID_PATTERN,
+  SETUP_MAX_PATH_LENGTH,
+  type SetupHardwareResult,
+  type SetupJob,
+  type SetupJobKind,
+  type SetupServiceStatus,
+  type SetupStatus,
+} from '@polder-ai/shared-types';
+
+/** How often the wizard asks for the status, in ms (2–3 s). */
+export const STATUS_POLL_MS = 2_500;
+
+/** How often the wizard asks for a running job, in ms (1–2 s). */
+export const JOB_POLL_MS = 1_500;
+
+/** The polling intervals; specs make them short. */
+export interface SetupPollIntervals {
+  status: number;
+  job: number;
+}
+
+export const SETUP_POLL_INTERVALS = new InjectionToken<SetupPollIntervals>('SETUP_POLL_INTERVALS', {
+  providedIn: 'root',
+  factory: () => ({ status: STATUS_POLL_MS, job: JOB_POLL_MS }),
+});
+
+/**
+ * The services that must answer before the first question makes sense: the documents agent,
+ * the language model and the embeddings. Names of tools/run-all.yaml.
+ */
+export const SETUP_REQUIRED_SERVICES = ['filesystem-agent', 'inference', 'embedding-shared'];
+
+/** Where the id of the job the wizard follows is kept (an id only; it grants nothing). */
+export const SETUP_JOB_STORAGE_KEY = 'polder.setup.job';
+
+/** The longest wait between two polls while the gateway throttles or fails, in ms. */
+export const MAX_POLL_BACKOFF_MS = 30_000;
+
+export type SetupStep =
+  | 'loading'
+  | 'unreachable'
+  | 'sign-in'
+  | 'session-ended'
+  | 'no-channel'
+  | 'hardware'
+  | 'models'
+  | 'branding'
+  | 'folder'
+  | 'finish'
+  | 'index'
+  | 'done'
+  | 'finished';
+
+/** The steps of the progress list, in order. */
+export const SETUP_FLOW: readonly SetupStep[] = [
+  'hardware',
+  'models',
+  'branding',
+  'folder',
+  'finish',
+  'index',
+];
+
+/** Steps in which the status no longer changes what is shown: polling stops there. */
+export const STATUS_POLL_STOPS: ReadonlySet<SetupStep> = new Set([
+  'sign-in',
+  'session-ended',
+  'done',
+  'finished',
+]);
+
+/** What the page remembers that the status cannot tell. */
+export interface WizardMemory {
+  /** The profile the admin confirmed in the hardware step. */
+  profileId: string | null;
+  /** The branding step was saved or skipped. */
+  brandingDone: boolean;
+  /** The folder step was done or skipped (kept the sample documents). */
+  folderDone: boolean;
+  /** A step the admin went back to from the finish step. */
+  reopen: 'branding' | 'folder' | null;
+  /** This page asked run-all to finish the setup (POST /finish was accepted). */
+  finishRequested: boolean;
+  /** The admin chose to go on while a service still does not answer. */
+  waitSkipped: boolean;
+  /** Indexing was started (or already ran) from this page. */
+  indexRequested: boolean;
+  /** The kind of the job this page follows while it runs. */
+  runningJob: SetupJobKind | null;
+}
+
+export function initialMemory(): WizardMemory {
+  return {
+    profileId: null,
+    brandingDone: false,
+    folderDone: false,
+    reopen: null,
+    finishRequested: false,
+    waitSkipped: false,
+    indexRequested: false,
+    runningJob: null,
+  };
+}
+
+/** What the page knows about the status route. */
+export interface StatusView {
+  status: SetupStatus | null;
+  /** The setup API answered 404: sign-in is on (the routes exist in single-user mode only). */
+  signIn: boolean;
+  /** The setup API answered 401 or 403: this browser is no longer the administrator. */
+  sessionEnded: boolean;
+  /** The last status request failed (network, 5xx); the last status, if any, still counts. */
+  failed: boolean;
+}
+
+/** The step to show: see the table in this file's header. */
+export function deriveStep(view: StatusView, memory: WizardMemory): SetupStep {
+  if (view.signIn) return 'sign-in';
+  if (view.sessionEnded) return 'session-ended';
+  const status = view.status;
+  if (status === null) return view.failed ? 'unreachable' : 'loading';
+  if (!status.channel.available) return 'no-channel';
+  const reload = status.reload?.state ?? null;
+  if (status.channel.mode === 'running') {
+    // Finished by this page, or by this run of Polder (a page opened during the reload).
+    const justFinished = memory.finishRequested || reload === 'succeeded';
+    if (!justFinished || memory.runningJob === 'filesystem-root') return 'finished';
+    if (memory.indexRequested) return 'done';
+    if (!servicesReady(status) && !memory.waitSkipped) return 'finish';
+    // Another page started the reload: once everything answers, this one has nothing to wait for.
+    return memory.finishRequested || memory.waitSkipped ? 'index' : 'finished';
+  }
+  // Setup mode (or a mode run-all did not name).
+  if (memory.runningJob === 'hardware') return 'hardware';
+  if (memory.runningJob === 'download-models' || memory.runningJob === 'import-pack') {
+    return 'models';
+  }
+  if (memory.runningJob === 'filesystem-root') return 'folder';
+  if (reload === 'running') return 'finish';
+  if (status.state === 'ready' && memory.reopen) return memory.reopen;
+  if (reload === 'failed' || memory.finishRequested) return 'finish';
+  if (status.state === 'ready') {
+    const folder = status.folder.state;
+    if (folder === 'set' || folder === 'edited') return 'finish';
+    if (!memory.brandingDone) return 'branding';
+    if (!memory.folderDone) return 'folder';
+    return 'finish';
+  }
+  if (status.state === 'configs-missing') return 'models';
+  return memory.profileId ? 'models' : 'hardware';
+}
+
+/** The profile the model step installs: the confirmed one, else the one recorded already. */
+export function modelProfile(status: SetupStatus | null, memory: WizardMemory): string | null {
+  return memory.profileId ?? status?.profile.id ?? null;
+}
+
+/** The required services as the status lists them; a missing one is null. */
+export function requiredServices(
+  status: SetupStatus,
+): { name: string; service: SetupServiceStatus | null }[] {
+  return SETUP_REQUIRED_SERVICES.map((name) => ({
+    name,
+    service: status.services.find((s) => s.name === name) ?? null,
+  }));
+}
+
+/** True when every required service runs and answers on its port. */
+export function servicesReady(status: SetupStatus): boolean {
+  return requiredServices(status).every(({ service }) => service?.health === 'ok');
+}
+
+/**
+ * The required services that failed once the reload succeeded: run-all gave up on them
+ * (`stays down`), or it does not run them at all.
+ */
+export function serviceFailures(status: SetupStatus): string[] {
+  if (status.reload?.state !== 'succeeded') return [];
+  return requiredServices(status)
+    .filter(({ service }) => service === null || service.state === 'stays down')
+    .map(({ name }) => name);
+}
+
+/** The profiles the admin can choose from: the recommendation first, then every candidate. */
+export function profileChoices(result: SetupHardwareResult): string[] {
+  const ids = [
+    result.profile_to_use,
+    result.profile_id,
+    ...result.candidates.map((c) => c.profile_id),
+  ].filter((id): id is string => typeof id === 'string' && id.length > 0);
+  return [...new Set(ids)];
+}
+
+/** The hardware job's result, when it succeeded and holds one. */
+export function hardwareResult(job: SetupJob | null): SetupHardwareResult | null {
+  if (job?.kind !== 'hardware' || job.state !== 'succeeded' || job.result === null) return null;
+  const result = job.result as Partial<SetupHardwareResult>;
+  return Array.isArray(result.candidates) ? (result as SetupHardwareResult) : null;
+}
+
+/** The folder job's warnings (a network share), as run-all wrote them. */
+export function folderWarnings(job: SetupJob | null): string[] {
+  if (job?.kind !== 'filesystem-root' || job.result === null) return [];
+  const warnings = (job.result as { warnings?: unknown }).warnings;
+  return Array.isArray(warnings) ? warnings.filter((w): w is string => typeof w === 'string') : [];
+}
+
+/**
+ * Why a typed path cannot be sent, as a translation key under `setup.path`, or null. Only what
+ * the browser can tell from the text; the gateway checks the rest (absolute, on this computer).
+ */
+export function pathProblem(value: string): string | null {
+  if (value.trim() === '') return 'setup.path.empty';
+  if (value.length > SETUP_MAX_PATH_LENGTH) return 'setup.path.tooLong';
+  if (/[\u0000-\u001f\u007f]/.test(value)) return 'setup.path.control';
+  return null;
+}
+
+/* ---- job progress --------------------------------------------------------------------- */
+
+/** Bytes as the language writes them, in decimal units (kB, MB, GB). */
+export function formatBytes(bytes: number, lang: string): string {
+  const units = ['B', 'kB', 'MB', 'GB', 'TB'];
+  let value = Math.max(0, bytes);
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit++;
+  }
+  const digits = unit === 0 ? 0 : value < 10 ? 1 : 0;
+  const number = new Intl.NumberFormat(lang, {
+    maximumFractionDigits: digits,
+    minimumFractionDigits: digits,
+  }).format(value);
+  return `${number} ${units[unit]}`;
+}
+
+/** Seconds as h:mm:ss, or m:ss below an hour. */
+export function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+/** Done as a whole percentage, or null when the total is unknown. */
+export function percentDone(bytes: number | null, total: number | null): number | null {
+  if (bytes === null || total === null || total <= 0) return null;
+  return Math.min(100, Math.floor((bytes / total) * 100));
+}
+
+/* ---- the followed job, across reloads ------------------------------------------------- */
+
+/** The id of the job the wizard follows, or null; anything that is not a job id is ignored. */
+export function readJobId(): string | null {
+  try {
+    const id = localStorage.getItem(SETUP_JOB_STORAGE_KEY);
+    return id !== null && SETUP_JOB_ID_PATTERN.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps (or with null forgets) the id of the job the wizard follows. */
+export function storeJobId(id: string | null): void {
+  try {
+    if (id === null) localStorage.removeItem(SETUP_JOB_STORAGE_KEY);
+    else localStorage.setItem(SETUP_JOB_STORAGE_KEY, id);
+  } catch {
+    // Storage unavailable: the progress then lasts for this page load only.
+  }
+}
+
+/* ---- polling -------------------------------------------------------------------------- */
+
+/**
+ * What a failed poll means, by HTTP status (a 404 is decided by the caller: sign-in mode or an
+ * unknown job):
+ *
+ *   - `session`: 401 or 403, the admin session ended (or the request is not trusted); stop;
+ *   - `refused`: 400, asking again gives the same answer; stop;
+ *   - `backoff`: 429 or a 5xx, the gateway throttles or fails; ask again later and later;
+ *   - `retry`: anything else (the gateway cannot be reached); ask again at the usual pace.
+ */
+export type PollFailure = 'session' | 'refused' | 'backoff' | 'retry';
+
+export function pollFailure(status: number): PollFailure {
+  if (status === 401 || status === 403) return 'session';
+  if (status === 400) return 'refused';
+  if (status === 429 || status >= 500) return 'backoff';
+  return 'retry';
+}
+
+/** What a poll asks for next: `true` the usual interval, `false` stop, `backoff` wait longer. */
+export type PollResult = boolean | 'backoff';
+
+/** The timer functions a Poller uses; specs pass fakes. */
+export interface PollTimers {
+  set(fn: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const BROWSER_TIMERS: PollTimers = {
+  set: (fn, ms) => setTimeout(fn, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/**
+ * Runs `task` now and then again `intervalMs` after each run ended, for as long as it answers
+ * true. On `backoff` the wait doubles each time, up to `maxBackoffMs`; the next `true` returns
+ * to `intervalMs`. A task that throws is tried again at the usual interval.
+ *
+ * One run at a time: `start()` while a run is under way runs the task again right after it,
+ * so its answers arrive in order and an older one never overwrites a newer one. `stop()` ends
+ * polling: a run still under way then schedules nothing.
+ */
+export class Poller {
+  private handle: unknown = null;
+  private active = false;
+  private inFlight = false;
+  private rerun = false;
+  private delayMs: number;
+
+  constructor(
+    private readonly task: () => Promise<PollResult>,
+    private readonly intervalMs: number,
+    private readonly timers: PollTimers = BROWSER_TIMERS,
+    private readonly maxBackoffMs: number = MAX_POLL_BACKOFF_MS,
+  ) {
+    this.delayMs = intervalMs;
+  }
+
+  /** True while it polls (a run under way or the next one scheduled). */
+  get running(): boolean {
+    return this.active;
+  }
+
+  /** The wait before the next run, in ms. */
+  get delay(): number {
+    return this.delayMs;
+  }
+
+  /** Runs the task now (or right after the run under way) and goes on polling. */
+  start(): void {
+    this.active = true;
+    this.cancelTimer();
+    if (this.inFlight) {
+      this.rerun = true;
+      return;
+    }
+    void this.run();
+  }
+
+  stop(): void {
+    this.active = false;
+    this.rerun = false;
+    this.cancelTimer();
+  }
+
+  private cancelTimer(): void {
+    if (this.handle !== null) {
+      this.timers.clear(this.handle);
+      this.handle = null;
+    }
+  }
+
+  private async run(): Promise<void> {
+    this.inFlight = true;
+    let result: PollResult;
+    try {
+      result = await this.task();
+    } catch {
+      result = true;
+    } finally {
+      this.inFlight = false;
+    }
+    if (!this.active) return;
+    if (this.rerun) {
+      this.rerun = false;
+      void this.run();
+      return;
+    }
+    if (result === false) {
+      this.active = false;
+      return;
+    }
+    this.delayMs =
+      result === 'backoff'
+        ? Math.min(Math.max(this.delayMs, this.intervalMs) * 2, this.maxBackoffMs)
+        : this.intervalMs;
+    this.handle = this.timers.set(() => {
+      this.handle = null;
+      void this.run();
+    }, this.delayMs);
+  }
+}

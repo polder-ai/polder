@@ -16,7 +16,7 @@ export type AppLang = (typeof AVAILABLE_LANGS)[number];
 export const DEFAULT_LANG: AppLang = 'en';
 
 /** One translation file per area and language. */
-export const I18N_AREAS = ['common', 'shell', 'chat', 'admin', 'auth', 'errors'] as const;
+export const I18N_AREAS = ['common', 'shell', 'chat', 'admin', 'auth', 'errors', 'setup'] as const;
 export type I18nArea = (typeof I18N_AREAS)[number];
 
 /** Where the user's explicit choice is kept; public/theme-init.js reads it too. */

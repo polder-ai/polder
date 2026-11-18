@@ -1,0 +1,185 @@
+/**
+ * Web client for the setup wizard's gateway routes (`/api/setup/*`, issue #48), behind the
+ * gateway's admin check (the `polder_admin` cookie of single-user mode) and its Host/Origin
+ * check. The wizard page is a convenience; the gateway is the boundary.
+ *
+ * A failure becomes a SetupApiError with the text to show (`setup.errors.<code>` for the setup
+ * API's own codes, else the usual HTTP texts), the server's English `message` (shown as plain
+ * text next to it, never as HTML), and for a 404 without a setup code `signIn`: the routes
+ * exist in single-user mode only, so sign-in is on.
+ *
+ * A model download always sends `acceptLicenses: []` and `confirmNetwork: true`: the page
+ * calls it only after the admin confirmed the network use (ADR 0008). No model of the current
+ * profiles carries a license that needs accepting.
+ */
+
+import { Service } from '@angular/core';
+import {
+  SETUP_ERROR_CODES,
+  type SetupErrorCode,
+  type SetupFinishResponse,
+  type SetupIndexResponse,
+  type SetupJob,
+  type SetupJobRef,
+  type SetupModelsDownloadRequest,
+  type SetupStatus,
+} from '@polder-ai/shared-types';
+
+import { environment } from '../../../environments/environment';
+import { injectApiFetch } from '../../http/api-transport';
+import { httpErrorText } from '../../i18n/error-texts';
+import { type I18nText, i18nText } from '../../i18n/i18n-text';
+
+/** Longest server text the wizard shows; run-all's own texts are far shorter. */
+const MAX_SERVER_TEXT = 500;
+
+export class SetupApiError extends Error {
+  constructor(
+    readonly status: number,
+    /** What to show, as a translation key. */
+    readonly text: I18nText,
+    readonly code: SetupErrorCode | null = null,
+    /** The server's English reason, as plain text; null when it gave none. */
+    readonly serverMessage: string | null = null,
+    /** Per rejected field, the API's English reason. */
+    readonly fieldErrors: Readonly<Record<string, string>> = {},
+  ) {
+    super(text.key);
+    this.name = 'SetupApiError';
+  }
+
+  /** The setup routes do not exist here: sign-in is on (they answer 404 then). */
+  get signIn(): boolean {
+    return this.status === 404 && this.code === null;
+  }
+}
+
+/** Answer of POST /api/setup/index with its status: 202 started, 200 already running. */
+export interface SetupIndexAnswer extends SetupIndexResponse {
+  status: number;
+}
+
+@Service()
+export class SetupApiService {
+  private readonly apiFetch = injectApiFetch();
+  private readonly base = `${environment.apiBaseUrl}/api/setup`;
+
+  status(signal?: AbortSignal): Promise<SetupStatus> {
+    return this.json<SetupStatus>('GET', '/status', undefined, signal);
+  }
+
+  /** Starts the hardware detection, or answers the one that runs or succeeded. */
+  hardware(signal?: AbortSignal): Promise<SetupJob> {
+    return this.json<SetupJob>('POST', '/hardware', undefined, signal);
+  }
+
+  /** Downloads the models of `profileId`. Call only after the admin confirmed the network use. */
+  download(profileId: string, signal?: AbortSignal): Promise<SetupJobRef> {
+    const body: SetupModelsDownloadRequest = {
+      profileId,
+      acceptLicenses: [],
+      confirmNetwork: true,
+    };
+    return this.json<SetupJobRef>('POST', '/models/download', body, signal);
+  }
+
+  importPack(profileId: string, path: string, signal?: AbortSignal): Promise<SetupJobRef> {
+    return this.json<SetupJobRef>('POST', '/models/import', { profileId, path }, signal);
+  }
+
+  folder(path: string, signal?: AbortSignal): Promise<SetupJobRef> {
+    return this.json<SetupJobRef>('POST', '/folder', { path }, signal);
+  }
+
+  job(id: string, signal?: AbortSignal): Promise<SetupJob> {
+    return this.json<SetupJob>('GET', `/jobs/${encodeURIComponent(id)}`, undefined, signal);
+  }
+
+  cancel(id: string, signal?: AbortSignal): Promise<SetupJob> {
+    return this.json<SetupJob>('POST', `/jobs/${encodeURIComponent(id)}/cancel`, undefined, signal);
+  }
+
+  finish(signal?: AbortSignal): Promise<SetupFinishResponse> {
+    return this.json<SetupFinishResponse>('POST', '/finish', undefined, signal);
+  }
+
+  async index(signal?: AbortSignal): Promise<SetupIndexAnswer> {
+    const res = await this.send('POST', '/index', undefined, signal);
+    const body = (await res.json()) as SetupIndexResponse;
+    return { ...body, status: res.status };
+  }
+
+  private async json<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    signal: AbortSignal | undefined,
+  ): Promise<T> {
+    const res = await this.send(method, path, body, signal);
+    return (await res.json()) as T;
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    body: unknown,
+    signal: AbortSignal | undefined,
+  ): Promise<Response> {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    let res: Response;
+    try {
+      res = await this.apiFetch(`${this.base}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        cache: 'no-store',
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      throw new SetupApiError(0, i18nText('errors.network'));
+    }
+    if (!res.ok) throw await toError(res);
+    return res;
+  }
+}
+
+/** A server text as plain, printable text of bounded length, or null. */
+export function serverText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  return text ? text.slice(0, MAX_SERVER_TEXT) : null;
+}
+
+async function toError(res: Response): Promise<SetupApiError> {
+  let parsed: unknown = null;
+  try {
+    parsed = await res.json();
+  } catch {
+    // Not JSON: a proxy or error page; the status decides.
+  }
+  const body =
+    parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  const code = SETUP_ERROR_CODES.find((c) => c === body['code']) ?? null;
+  if (code === null) {
+    return new SetupApiError(res.status, httpErrorText(res.status, parsed));
+  }
+  const fields = body['fieldErrors'];
+  const fieldErrors =
+    fields !== null && typeof fields === 'object'
+      ? Object.fromEntries(
+          Object.entries(fields as Record<string, unknown>).flatMap(([key, value]) => {
+            const text = serverText(value);
+            return text === null ? [] : [[key, text] as [string, string]];
+          }),
+        )
+      : {};
+  return new SetupApiError(
+    res.status,
+    i18nText(`setup.errors.${code}`),
+    code,
+    serverText(body['message']),
+    fieldErrors,
+  );
+}

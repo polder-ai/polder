@@ -1,0 +1,96 @@
+# Setup wizard
+
+The setup wizard takes a fresh single-user installation from its first start to the first cited
+answer in the browser, without a typed command. It lives at `/setup` in the web app and does its
+work through the gateway's `/api/setup/*` routes, which ask the process supervisor (run-all) to
+run each step as a job ([Process supervisor](run-all.md#setup-mode-and-setup-jobs)).
+
+## When it opens
+
+On a fresh install no hardware profile is recorded yet. Starting Polder then runs it in setup
+mode: only the gateway starts, and the launcher opens the wizard in your browser with a one-time
+sign-in link, so you are the administrator on that page.
+
+- **Windows:** double-click `Polder.cmd` in the Polder folder.
+- **macOS:** double-click `Polder.command` in the Polder folder.
+- **Developer checkout:** `uv run polder start`.
+
+If you close the tab, start Polder the same way again: Polder keeps running and opens the
+wizard again. The wizard resumes where setup stands, after a reload of the page or a restart of
+Polder: every step is derived from what the supervisor reports, and a download in progress is
+followed again.
+
+The wizard is for single-user installations. With sign-in through an identity provider the setup
+routes do not exist, and the page says that the operators set up such an installation.
+
+## The steps
+
+| Step | What it does | Network |
+|---|---|---|
+| Hardware | Detects the processor, memory, and graphics hardware and recommends a hardware profile ([Hardware detection](hardware-detection.md)). You can confirm it or pick another profile that fits. | none |
+| Models | Installs the profile's models: download them, or import a model pack. See below. | only the download |
+| Branding | Optional: product name, assistant name, logo, and the four brand colors, through the same contrast check as **Administration > Settings** ([Settings](settings.md)). | none |
+| Documents | Points the documents agent at a folder on this computer, or keeps the sample documents for now. | none |
+| Start | Finishes setup: the supervisor starts every service for the chosen profile. The wizard waits until the documents agent, the language model, and the embeddings answer. | none |
+| Indexing | Starts indexing the documents folder. You can ask questions while it runs. | none |
+
+Then the wizard sends you to the chat. Answers grow as documents are indexed: a question asked
+early may find more after indexing has finished.
+
+### Models: download or import
+
+The two ways are equal ([ADR 0008](../adr/0008-network-policy-and-model-provisioning.md)):
+
+- **Download.** The wizard asks first and names the hosts it will contact: `huggingface.co` and
+  a fixed list of Hugging Face download servers that it redirects to, named one by one in
+  [Model downloads](model-downloads.md#the-hosts-it-contacts). Only after you confirm does it
+  start the download. Every file is checked against its pinned SHA-256. The progress shows the step,
+  the file, the bytes so far against the size, the rate, and the time left. You can cancel; a
+  later download resumes the files already started.
+- **Import a model pack.** Type the full path of a pack (`.zip`) on this computer. A pack on a
+  network share is refused: copy it to this computer first. Nothing goes over the network.
+
+Known limitation: the wizard does not show the total size of a download before it starts. The
+size of each file appears in the progress once that file starts.
+
+None of the current models needs a license to be accepted before the download.
+
+## Network use
+
+The download in the models step is the only part of setup that uses the network, and only after
+you confirm it. Hardware detection, the pack import, branding, the documents folder, starting the
+services, indexing, and the status the wizard polls make no network request outside this
+computer. After setup, the services run offline.
+
+## Changing things after setup
+
+Once setup is finished, `/setup` shows that Polder is set up and how to change things:
+
+- **Product name, colors, logo, assistant:** **Administration > Settings**, at any time.
+- **Documents folder:** on the `/setup` page, or by editing the documents agent's configuration.
+  The new folder is used after a restart of Polder: stop it (`Polder.cmd stop`,
+  `./Polder.command stop`, or `polder stop`) and start it again, then index the documents.
+- **Hardware profile or models:** the browser does not change these after setup; the supervisor
+  refuses with "Polder is set up already". In a developer checkout, run
+  `python3 tools/setup.py --profile auto`. In an installed Polder, stop Polder, delete
+  `state.json` in your Polder data folder (`%LOCALAPPDATA%\Polder` on Windows,
+  `~/Library/Application Support/Polder` on macOS), and start Polder again: with no profile
+  recorded, the wizard opens again. Model files that are present and verified are not downloaded
+  again.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| "Start Polder with the launcher" | The gateway was not started by the supervisor, so the wizard cannot run its steps. Stop it and start Polder with `Polder.cmd`, `Polder.command`, or `polder start`. |
+| "Setup is not done in the browser here" | Sign-in through an identity provider is on. Set up the installation as an operator ([Deployment](../deployment.md)). |
+| The page says your administrator session ended, or sends you to the chat | The one-time sign-in expired (the admin session lasts 12 hours). Start Polder again with the launcher; it opens the wizard with a fresh sign-in. |
+| "Polder is busy with another setup step" | One setup job runs at a time. Wait for it to finish, or cancel it in the step that shows its progress. |
+| A download fails | The step shows the reason. A host that is not on the allow-list, a checksum that does not match, or a lost connection stop the download; try again, or import a model pack instead. |
+| A pack is refused | The reason is shown under the path: it must be a full path to a `.zip` on this computer, not on a network share. |
+| The folder step warns about a network share | The folder works, but indexing is slower and stops while the share cannot be reached. |
+| A service does not start after "Finish setup and start" | `polder doctor` (or `Polder.cmd doctor`, `./Polder.command doctor`) says why; `polder logs` shows the log. **Continue anyway** goes on to indexing and the chat. |
+| Indexing says "Polder cannot do this yet" | The reason from the supervisor is shown below it, for example that no service that indexes runs yet. Wait until the services answer and try again. |
+
+`polder doctor` in an installed Polder points to this wizard wherever a checkout would run
+`tools/setup.py`.

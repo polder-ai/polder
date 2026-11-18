@@ -1,0 +1,836 @@
+/**
+ * Behaviour spec for the setup wizard page (SetupPageComponent) against a fake gateway:
+ * `fetch` is replaced by a table of answers per route, polling runs with short intervals, and
+ * nothing leaves the test. Covers the states before the flow (no channel, sign-in mode), the
+ * hardware choice, a download only after the network confirmation, job progress and its end,
+ * a refusal after setup, the finish and indexing, resuming a job after a reload, plain-text
+ * rendering of every server text, focus on step changes, and that polling stops with the page.
+ */
+
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideZonelessChangeDetection } from '@angular/core';
+import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import type {
+  SetupHardwareResult,
+  SetupJob,
+  SetupJobProgress,
+  SetupStatus,
+} from '@polder-ai/shared-types';
+
+import { SetupPageComponent } from './setup.component';
+import { SETUP_JOB_STORAGE_KEY, SETUP_POLL_INTERVALS } from './setup.state';
+
+const STATUS_MS = 40;
+const JOB_MS = 20;
+
+interface Call {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+interface Reply {
+  status: number;
+  body: unknown;
+}
+
+type Route = (call: Call) => Reply;
+
+const HTML = '<img src="x" onerror="alert(1)"><b>bold</b><script>alert(2)</script>';
+
+const HARDWARE: SetupHardwareResult = {
+  profile_id: 'cpu-16gb',
+  reason: 'This computer has 16 GB of memory and no graphics card that llama.cpp can use.',
+  candidates: [
+    { profile_id: 'cpu-16gb', score: 2, matched: ['memory'] },
+    { profile_id: 'cpu-8gb', score: 1, matched: ['memory'] },
+  ],
+  warnings: [],
+  needs_confirmation: false,
+  current_profile_id: null,
+  fingerprint: 'fp',
+  hardware_changes: [],
+  ties: [],
+  fallback: false,
+  hardware_changed: false,
+  notices: [],
+  profile_to_use: 'cpu-16gb',
+  state_file: '/data/state.json',
+  hardware: {
+    os: 'linux',
+    platform: 'Linux',
+    os_version: '6.8',
+    arch: 'x86_64',
+    python_arch: 'x86_64',
+    translated: false,
+    cpu: {
+      name: 'Example CPU',
+      logical_cores: 8,
+      physical_cores: 4,
+      avx2: true,
+      avx512f: false,
+      neon: null,
+    },
+    memory: { visible_bytes: 16 * 1024 ** 3, installed_bytes: 16 * 1024 ** 3 },
+    gpus: [],
+    llama: null,
+    errors: [],
+    schema_version: 1,
+  },
+};
+
+const READY_SERVICES: SetupStatus['services'] = [
+  { name: 'api', state: 'running', health: 'ok' },
+  { name: 'filesystem-agent', state: 'running', health: 'ok' },
+  { name: 'inference', state: 'running', health: 'ok' },
+  { name: 'embedding-shared', state: 'running', health: 'ok' },
+];
+
+function status(over: Partial<SetupStatus> = {}): SetupStatus {
+  return {
+    channel: { available: true, mode: 'setup' },
+    state: 'models-missing',
+    profile: { recorded: false, id: null },
+    models: { verified: false },
+    configs: { present: false },
+    folder: { state: 'sample', path: '/srv/polder/sample' },
+    reload: { state: 'idle', profile: null, error: null, startedAt: null, endedAt: null },
+    services: [{ name: 'api', state: 'running', health: 'ok' }],
+    ...over,
+  };
+}
+
+function ready(over: Partial<SetupStatus> = {}): SetupStatus {
+  return status({
+    state: 'ready',
+    profile: { recorded: true, id: 'cpu-16gb' },
+    models: { verified: true },
+    configs: { present: true },
+    ...over,
+  });
+}
+
+function running(over: Partial<SetupStatus> = {}): SetupStatus {
+  return ready({ channel: { available: true, mode: 'running' }, ...over });
+}
+
+function job(over: Partial<SetupJob> = {}): SetupJob {
+  return {
+    id: 'job-1',
+    kind: 'hardware',
+    state: 'running',
+    progress: null,
+    result: null,
+    error: null,
+    startedAt: null,
+    endedAt: null,
+    ...over,
+  };
+}
+
+function progress(over: Partial<SetupJobProgress> = {}): SetupJobProgress {
+  return {
+    step: 'download the models',
+    step_index: 1,
+    steps: 3,
+    model: 'qwen',
+    file: 'qwen-q4.gguf',
+    phase: 'download',
+    bytes: 1_500_000_000,
+    total: 3_000_000_000,
+    rate: 25_000_000,
+    eta: 60,
+    ...over,
+  };
+}
+
+const ok = (body: unknown, code = 200): Reply => ({ status: code, body });
+
+/** The fake gateway: one answer per `METHOD /path`, every call recorded. */
+class Gateway {
+  readonly calls: Call[] = [];
+  readonly routes = new Map<string, Route>();
+
+  on(key: string, route: Route | Reply): this {
+    this.routes.set(key, typeof route === 'function' ? route : () => route);
+    return this;
+  }
+
+  status(body: SetupStatus | (() => SetupStatus)): this {
+    return this.on('GET /api/setup/status', () => ok(typeof body === 'function' ? body() : body));
+  }
+
+  count(key: string): number {
+    return this.calls.filter((c) => `${c.method} ${c.path}` === key).length;
+  }
+
+  install(): void {
+    globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const method = init.method ?? 'GET';
+      const path = new URL(String(input)).pathname;
+      const call: Call = {
+        method,
+        path,
+        body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+      };
+      this.calls.push(call);
+      const route = this.routes.get(`${method} ${path}`);
+      const reply = route ? route(call) : { status: 404, body: { statusCode: 404 } };
+      return new Response(JSON.stringify(reply.body), {
+        status: reply.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+describe('SetupPageComponent', () => {
+  let originalFetch: typeof fetch;
+  let gateway: Gateway;
+  let fixture: ComponentFixture<SetupPageComponent> | null;
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    gateway = new Gateway();
+    gateway.install();
+    fixture = null;
+    localStorage.removeItem(SETUP_JOB_STORAGE_KEY);
+  });
+
+  afterEach(() => {
+    fixture?.destroy();
+    fixture?.nativeElement.remove();
+    globalThis.fetch = originalFetch;
+    localStorage.removeItem(SETUP_JOB_STORAGE_KEY);
+  });
+
+  function render(): ComponentFixture<SetupPageComponent> {
+    TestBed.configureTestingModule({
+      imports: [SetupPageComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: SETUP_POLL_INTERVALS, useValue: { status: STATUS_MS, job: JOB_MS } },
+      ],
+    });
+    fixture = TestBed.createComponent(SetupPageComponent);
+    document.body.appendChild(fixture.nativeElement);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  function el(): HTMLElement {
+    return fixture!.nativeElement as HTMLElement;
+  }
+
+  function q<T extends HTMLElement = HTMLElement>(testId: string): T | null {
+    return el().querySelector<T>(`[data-testid="${testId}"]`);
+  }
+
+  function step(): string | null {
+    return el().querySelector('section.step')?.getAttribute('data-step') ?? null;
+  }
+
+  /** Lets the page poll and render until `check` holds (or fails after a second). */
+  async function until(check: () => boolean, what: string): Promise<void> {
+    for (let i = 0; i < 200; i++) {
+      fixture!.detectChanges();
+      if (check()) return;
+      await sleep(5);
+    }
+    throw new Error(`timed out waiting for ${what}; step ${step()}`);
+  }
+
+  async function click(testId: string): Promise<void> {
+    await until(() => q(testId) !== null, testId);
+    q(testId)!.click();
+    fixture!.detectChanges();
+    await sleep(0);
+    fixture!.detectChanges();
+  }
+
+  function type(testId: string, value: string): void {
+    const input = q<HTMLInputElement>(testId)!;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    fixture!.detectChanges();
+  }
+
+  /** The hardware step, answered with HARDWARE, up to a confirmed profile. */
+  async function throughHardware(profile = 'cpu-16gb'): Promise<void> {
+    gateway.on('POST /api/setup/hardware', ok(job({ state: 'succeeded', result: HARDWARE }), 202));
+    render();
+    await until(() => q('recommendation') !== null, 'the recommendation');
+    if (profile !== 'cpu-16gb') q<HTMLInputElement>(`profile-${profile}`)!.click();
+    await click('confirm-profile');
+    await until(() => step() === 'models', 'the models step');
+  }
+
+  /* ---- before the flow ------------------------------------------------------------- */
+
+  it('explains that Polder must be started with the launcher without a control channel', async () => {
+    gateway.status(status({ channel: { available: false, mode: null }, state: null }));
+    render();
+
+    await until(() => step() === 'no-channel', 'the no-channel view');
+
+    expect(el().textContent).toContain('Start Polder with the launcher');
+    expect(el().querySelector('code')?.textContent).toBe('Polder.cmd');
+    expect(gateway.count('POST /api/setup/hardware')).toBe(0);
+  });
+
+  it('explains on a 404 that the wizard is for single-user installs, and stops polling', async () => {
+    gateway.on('GET /api/setup/status', { status: 404, body: { statusCode: 404, message: 'x' } });
+    render();
+
+    await until(() => q('sign-in') !== null, 'the sign-in view');
+    const polls = gateway.count('GET /api/setup/status');
+    await sleep(STATUS_MS * 4);
+
+    expect(q('sign-in')!.textContent).toContain('single-user installations');
+    expect(gateway.count('GET /api/setup/status')).toBe(polls);
+  });
+
+  /* ---- hardware -------------------------------------------------------------------- */
+
+  it('detects the hardware by itself and lets the admin pick another candidate', async () => {
+    gateway.status(status());
+    let polls = 0;
+    gateway.on('POST /api/setup/hardware', ok(job({ id: 'hw-1' }), 202));
+    gateway.on('GET /api/setup/jobs/hw-1', () =>
+      ++polls < 2
+        ? ok(job({ id: 'hw-1', progress: progress({ step: 'detect', file: null, bytes: null }) }))
+        : ok(job({ id: 'hw-1', state: 'succeeded', result: HARDWARE })),
+    );
+    render();
+
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    expect(q('recommended-profile')!.textContent).toBe('cpu-16gb');
+    expect(q('recommendation-reason')!.textContent).toContain('16 GB of memory');
+    expect(q('hardware-summary')!.textContent).toContain('Example CPU');
+    expect(q<HTMLInputElement>('profile-cpu-16gb')!.checked).toBe(true);
+
+    q<HTMLInputElement>('profile-cpu-8gb')!.click();
+    await click('confirm-profile');
+    await until(() => step() === 'models', 'the models step');
+
+    expect(q('models-profile')!.textContent).toBe('cpu-8gb');
+    expect(gateway.count('POST /api/setup/hardware')).toBe(1);
+  });
+
+  it('moves the focus to the heading of a new step', async () => {
+    gateway.status(status());
+    await throughHardware();
+    await until(() => document.activeElement?.id === 'setup-step-heading', 'the focus');
+
+    expect(document.activeElement?.textContent).toContain('Install the models');
+  });
+
+  /* ---- models ---------------------------------------------------------------------- */
+
+  it('downloads only after a confirmation that names the network hosts', async () => {
+    gateway.status(status());
+    await throughHardware('cpu-8gb');
+
+    await click('download');
+    expect(gateway.count('POST /api/setup/models/download')).toBe(0);
+    const confirm = q('network-confirm')!;
+    expect(q('network-hosts')!.textContent).toContain('huggingface.co');
+    expect(q('network-hosts')!.textContent).toContain(
+      'a fixed list of Hugging Face download servers',
+    );
+    expect(q('network-hosts')!.textContent).not.toContain('ending in');
+    expect(q('size-note')!.textContent).toContain('sizes appear in the progress');
+
+    // Cancel takes the confirmation away without a request.
+    await click('download-cancel');
+    expect(q('network-confirm')).toBeNull();
+    expect(confirm.isConnected).toBe(false);
+    expect(gateway.count('POST /api/setup/models/download')).toBe(0);
+
+    gateway.on(
+      'POST /api/setup/models/download',
+      ok({ id: 'dl-1', kind: 'download-models', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/dl-1',
+      ok(job({ id: 'dl-1', kind: 'download-models', progress: progress() })),
+    );
+    await click('download');
+    await click('download-confirm');
+
+    const [download] = gateway.calls.filter((c) => c.path === '/api/setup/models/download');
+    expect(download?.body).toEqual({
+      profileId: 'cpu-8gb',
+      acceptLicenses: [],
+      confirmNetwork: true,
+    });
+    await until(() => q('job-bytes') !== null, 'the progress');
+    expect(q('job-step')!.textContent).toContain('Step 1 of 3:');
+    expect(q('job-step-text')!.textContent).toBe('download the models');
+    expect(q('job-file')!.textContent).toBe('qwen-q4.gguf');
+    expect(q('job-bytes')!.textContent).toContain('1.5 GB of 3.0 GB');
+    expect(q('job-bytes')!.textContent).toContain('25 MB/s');
+    expect(q('job-bytes')!.textContent).toContain('about 1:00 left');
+    expect(q<HTMLProgressElement>('job-bar')!.value).toBe(50);
+    expect(q('job-step')!.getAttribute('aria-live')).toBe('polite');
+    expect(localStorage.getItem(SETUP_JOB_STORAGE_KEY)).toBe('dl-1');
+
+    // The job ends: polling it stops, the id is forgotten, the status moves on.
+    gateway.on(
+      'GET /api/setup/jobs/dl-1',
+      ok(job({ id: 'dl-1', kind: 'download-models', state: 'succeeded' })),
+    );
+    gateway.status(ready());
+    await until(() => step() === 'branding', 'the branding step');
+    const polls = gateway.count('GET /api/setup/jobs/dl-1');
+    await sleep(JOB_MS * 5);
+
+    expect(gateway.count('GET /api/setup/jobs/dl-1')).toBe(polls);
+    expect(localStorage.getItem(SETUP_JOB_STORAGE_KEY)).toBeNull();
+  });
+
+  it('checks a pack path before sending it and shows the gateway reason', async () => {
+    gateway.status(status());
+    await throughHardware();
+
+    await click('pack-import');
+    expect(q('pack-error')!.textContent).toContain('Type the full path.');
+    expect(gateway.count('POST /api/setup/models/import')).toBe(0);
+
+    gateway.on('POST /api/setup/models/import', {
+      status: 400,
+      body: {
+        statusCode: 400,
+        code: 'invalid',
+        message: 'Invalid setup request: path',
+        fieldErrors: { path: 'must be an absolute path' },
+      },
+    });
+    type('pack-path', 'models.zip');
+    await click('pack-import');
+    await until(() => q('pack-error')?.textContent?.includes('absolute') === true, 'the reason');
+
+    const [request] = gateway.calls.filter((c) => c.path === '/api/setup/models/import');
+    expect(request?.body).toEqual({ profileId: 'cpu-16gb', path: 'models.zip' });
+    expect(q('action-error')!.textContent).toContain('Polder refused this request.');
+  });
+
+  it('shows how to change things later when a download is refused after setup', async () => {
+    let setUp = false;
+    gateway.status(() => (setUp ? running() : status()));
+    await throughHardware();
+    gateway.on('POST /api/setup/models/download', () => {
+      setUp = true;
+      return {
+        status: 409,
+        body: {
+          statusCode: 409,
+          code: 'busy',
+          message:
+            'Polder is set up already; run `python3 tools/setup.py` to change the profile or the models',
+        },
+      };
+    });
+
+    await click('download');
+    await click('download-confirm');
+    await until(() => step() === 'finished', 'the finished view');
+
+    expect(q('action-error-message')!.textContent).toContain('Polder is set up already');
+    expect(q('set-up-already')).not.toBeNull();
+    expect(q('change-later')!.textContent).toContain('Administration → Settings');
+  });
+
+  /* ---- server texts are text ------------------------------------------------------- */
+
+  it('renders every server text as plain text, never as HTML', async () => {
+    gateway.status(status({ problem: HTML }));
+    gateway.on('POST /api/setup/hardware', ok(job({ state: 'succeeded', result: HARDWARE }), 202));
+    localStorage.setItem(SETUP_JOB_STORAGE_KEY, 'dl-9');
+    gateway.on(
+      'GET /api/setup/jobs/dl-9',
+      ok(
+        job({
+          id: 'dl-9',
+          kind: 'download-models',
+          state: 'running',
+          progress: progress({ step: HTML, file: HTML, model: HTML }),
+        }),
+      ),
+    );
+    render();
+    await until(() => q('job-file') !== null, 'the job');
+
+    expect(q('job-step-text')!.textContent).toBe(HTML);
+    expect(q('job-file')!.textContent).toBe(HTML);
+    expect(q('status-problem')!.textContent).toContain(HTML);
+
+    gateway.on(
+      'GET /api/setup/jobs/dl-9',
+      ok(job({ id: 'dl-9', kind: 'download-models', state: 'failed', error: HTML })),
+    );
+    gateway.on('POST /api/setup/models/download', {
+      status: 409,
+      body: { statusCode: 409, code: 'busy', message: HTML },
+    });
+    await until(() => step() === 'hardware' || step() === 'models', 'the flow');
+    await click('confirm-profile');
+    await until(() => q('job-error-text') !== null, 'the job error');
+    expect(q('job-error-text')!.textContent).toBe(HTML);
+    await click('download');
+    await click('download-confirm');
+    await until(() => q('action-error-message') !== null, 'the refusal');
+    expect(q('action-error-message')!.textContent).toBe(HTML);
+
+    for (const tag of ['img', 'b', 'script']) {
+      expect(el().querySelector(tag), tag).toBeNull();
+    }
+  });
+
+  /* ---- branding and folder --------------------------------------------------------- */
+
+  it('keeps folder warnings on screen until the admin continues', async () => {
+    let folderSet = false;
+    gateway.status(() =>
+      folderSet ? ready({ folder: { state: 'set', path: '\\\\nas\\docs' } }) : ready(),
+    );
+    gateway.on('GET /api/settings', {
+      status: 503,
+      body: { statusCode: 503 },
+    });
+    render();
+    await until(() => step() === 'branding', 'the branding step');
+    await click('branding-skip');
+    await until(() => step() === 'folder', 'the folder step');
+    expect(q('folder-current')!.textContent).toContain('/srv/polder/sample');
+
+    gateway.on('POST /api/setup/folder', () => {
+      folderSet = true;
+      return ok({ id: 'fs-1', kind: 'filesystem-root', state: 'running' }, 202);
+    });
+    gateway.on(
+      'GET /api/setup/jobs/fs-1',
+      ok(
+        job({
+          id: 'fs-1',
+          kind: 'filesystem-root',
+          state: 'succeeded',
+          result: {
+            config: 'c',
+            root: '\\\\nas\\docs',
+            warnings: ['\\\\nas\\docs is on a network share'],
+          },
+        }),
+      ),
+    );
+    type('folder-path', '\\\\nas\\docs');
+    await click('folder-set');
+    await until(() => q('folder-warning') !== null, 'the warning');
+
+    const [request] = gateway.calls.filter((c) => c.path === '/api/setup/folder');
+    expect(request?.body).toEqual({ path: '\\\\nas\\docs' });
+    expect(step()).toBe('folder');
+    expect(q('folder-warning')!.textContent).toContain('network share');
+
+    await click('folder-continue');
+    await until(() => step() === 'finish', 'the finish step');
+    expect(q('summary-folder')!.textContent).toBe('\\\\nas\\docs');
+  });
+
+  it('says to restart Polder after a folder change outside setup mode', async () => {
+    gateway.status(running());
+    gateway.on(
+      'POST /api/setup/folder',
+      ok({ id: 'fs-2', kind: 'filesystem-root', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/fs-2',
+      ok(
+        job({
+          id: 'fs-2',
+          kind: 'filesystem-root',
+          state: 'succeeded',
+          result: { config: 'c', root: '/docs' },
+        }),
+      ),
+    );
+    render();
+    await until(() => step() === 'finished', 'the finished view');
+
+    type('folder-path', '/Users/Shared/Documents');
+    await click('folder-set');
+    await until(() => q('restart-note') !== null, 'the restart note');
+
+    expect(q('restart-note')!.textContent).toContain('Restart Polder');
+    expect(step()).toBe('finished');
+  });
+
+  /* ---- finish and index ------------------------------------------------------------ */
+
+  it('finishes, waits for the services, indexes and goes to the chat', async () => {
+    let phase: 'ready' | 'reloading' | 'failed' | 'starting' | 'up' = 'ready';
+    gateway.status(() => {
+      const folder = { state: 'set' as const, path: '/docs' };
+      switch (phase) {
+        case 'ready':
+          return ready({ folder });
+        case 'reloading':
+          return ready({ folder, reload: { ...ready().reload!, state: 'running' } });
+        case 'failed':
+          return ready({ folder, reload: { ...ready().reload!, state: 'failed', error: HTML } });
+        case 'starting':
+          return running({
+            folder,
+            reload: { ...ready().reload!, state: 'succeeded' },
+            services: READY_SERVICES.map((svc) =>
+              svc.name === 'api' ? svc : { ...svc, health: 'down' as const },
+            ),
+          });
+        case 'up':
+          return running({
+            folder,
+            reload: { ...ready().reload!, state: 'succeeded' },
+            services: READY_SERVICES,
+          });
+      }
+    });
+    gateway.on('POST /api/setup/finish', () => {
+      phase = phase === 'ready' ? 'failed' : 'reloading';
+      return ok({ reload: 'started' }, 202);
+    });
+    render();
+    await until(() => step() === 'finish', 'the finish step');
+    expect(q('summary-profile')!.textContent).toBe('cpu-16gb');
+
+    // A failed reload shows run-all's reason as text and offers to try again.
+    await click('finish');
+    await until(() => q('reload-failed') !== null, 'the failure');
+    expect(q('reload-failed')!.textContent).toContain(HTML);
+    expect(el().querySelector('img')).toBeNull();
+
+    await click('finish');
+    await until(() => q('reloading') !== null, 'the reload');
+    phase = 'starting';
+    await until(() => q('services') !== null, 'the services');
+    expect(q('services')!.textContent).toContain('starting…');
+    phase = 'up';
+    await until(() => step() === 'index', 'the index step');
+
+    gateway.on('POST /api/setup/index', ok({ index: 'started' }, 202));
+    await click('index');
+    await until(() => step() === 'done', 'the done step');
+
+    expect(q('done')!.textContent).toContain('Indexing has started.');
+    expect(el().textContent).toContain('Answers grow as documents are indexed');
+    expect(q<HTMLAnchorElement>('to-chat')!.getAttribute('href')).toBe('/');
+  });
+
+  it('shows run-all reason when indexing is not ready', async () => {
+    gateway.status(running());
+    gateway.on('POST /api/setup/index', {
+      status: 409,
+      body: { statusCode: 409, code: 'not_ready', message: 'no service with an index block runs' },
+    });
+    render();
+    await until(() => step() === 'finished', 'the finished view');
+
+    await click('index');
+    await until(() => q('action-error') !== null, 'the refusal');
+
+    expect(q('action-error')!.textContent).toContain('Polder cannot do this yet.');
+    expect(q('action-error-message')!.textContent).toBe('no service with an index block runs');
+  });
+
+  it('says when indexing already runs', async () => {
+    gateway.status(running());
+    gateway.on('POST /api/setup/index', ok({ index: 'already-running' }, 200));
+    render();
+    await until(() => step() === 'finished', 'the finished view');
+
+    await click('index');
+    await until(() => q('index-answer') !== null, 'the answer');
+
+    expect(q('index-answer')!.textContent).toContain('Indexing is running already.');
+  });
+
+  /* ---- resume and polling ---------------------------------------------------------- */
+
+  it('resumes a running download after a reload of the page', async () => {
+    localStorage.setItem(SETUP_JOB_STORAGE_KEY, 'dl-5');
+    gateway.status(status());
+    gateway.on(
+      'GET /api/setup/jobs/dl-5',
+      ok(job({ id: 'dl-5', kind: 'download-models', progress: progress() })),
+    );
+    render();
+
+    await until(() => step() === 'models' && q('job-file') !== null, 'the resumed job');
+
+    expect(gateway.count('POST /api/setup/hardware')).toBe(0);
+    expect(q('download')).toBeNull();
+    expect(q('job-cancel')).not.toBeNull();
+  });
+
+  it('forgets a job run-all no longer knows and goes on from the status', async () => {
+    localStorage.setItem(SETUP_JOB_STORAGE_KEY, 'gone-1');
+    gateway.status(ready());
+    gateway.on('GET /api/setup/jobs/gone-1', {
+      status: 404,
+      body: { statusCode: 404, code: 'job_not_found', message: 'No such setup job' },
+    });
+    gateway.on('GET /api/settings', { status: 503, body: {} });
+    render();
+
+    await until(() => step() === 'branding', 'the branding step');
+    await until(() => localStorage.getItem(SETUP_JOB_STORAGE_KEY) === null, 'the forgotten id');
+  });
+
+  it('polls the status while setup runs and stops when the page goes', async () => {
+    gateway.status(status({ channel: { available: false, mode: null }, state: null }));
+    render();
+    await until(() => gateway.count('GET /api/setup/status') >= 3, 'three polls');
+
+    fixture!.destroy();
+    const polls = gateway.calls.length;
+    await sleep(STATUS_MS * 4);
+
+    expect(gateway.calls.length).toBe(polls);
+    fixture = null;
+  });
+
+  it('stops polling the status once setup was done before', async () => {
+    gateway.status(running());
+    render();
+    await until(() => step() === 'finished', 'the finished view');
+    const polls = gateway.count('GET /api/setup/status');
+    await sleep(STATUS_MS * 4);
+
+    expect(gateway.count('GET /api/setup/status')).toBe(polls);
+  });
+
+  /* ---- refusals while polling ------------------------------------------------------ */
+
+  it('says how to sign in again when the admin session ended, and stops polling', async () => {
+    gateway.on('GET /api/setup/status', {
+      status: 403,
+      body: { statusCode: 403, code: 'admin_required', message: 'Forbidden' },
+    });
+    render();
+
+    await until(() => step() === 'session-ended', 'the session-ended view');
+    const polls = gateway.count('GET /api/setup/status');
+    await sleep(STATUS_MS * 4);
+
+    expect(gateway.count('GET /api/setup/status')).toBe(polls);
+    expect(q('session-ended')!.textContent).toContain('no longer signed in as the administrator');
+    expect(el().textContent).toContain('Polder.cmd');
+  });
+
+  it('stops following a job on a 401 and keeps its id for after a new sign-in', async () => {
+    localStorage.setItem(SETUP_JOB_STORAGE_KEY, 'dl-3');
+    gateway.status(status());
+    gateway.on('GET /api/setup/jobs/dl-3', { status: 401, body: { statusCode: 401 } });
+    render();
+
+    await until(() => step() === 'session-ended', 'the session-ended view');
+    const polls = gateway.calls.length;
+    await sleep(STATUS_MS * 4);
+
+    expect(gateway.calls.length).toBe(polls);
+    expect(gateway.count('GET /api/setup/jobs/dl-3')).toBe(1);
+    expect(localStorage.getItem(SETUP_JOB_STORAGE_KEY)).toBe('dl-3');
+  });
+
+  it('ends the session view on a 403 to an action too', async () => {
+    gateway.status(status());
+    await throughHardware();
+    gateway.on('POST /api/setup/models/download', {
+      status: 403,
+      body: { statusCode: 403, code: 'admin_required', message: 'Forbidden' },
+    });
+
+    await click('download');
+    await click('download-confirm');
+    await until(() => step() === 'session-ended', 'the session-ended view');
+
+    expect(q('action-error')).toBeNull();
+  });
+
+  it('stops polling the status on a refused request and offers to try again', async () => {
+    let refuse = false;
+    gateway.on('GET /api/setup/status', () =>
+      refuse
+        ? { status: 400, body: { statusCode: 400, code: 'invalid', message: 'bad' } }
+        : ok(status({ channel: { available: false, mode: null }, state: null })),
+    );
+    render();
+    await until(() => step() === 'no-channel', 'the first status');
+    refuse = true;
+    await until(() => q('poll-stopped') !== null, 'the stopped banner');
+    const polls = gateway.count('GET /api/setup/status');
+    await sleep(STATUS_MS * 4);
+    expect(gateway.count('GET /api/setup/status')).toBe(polls);
+
+    refuse = false;
+    await click('poll-retry');
+    await until(() => q('poll-stopped') === null, 'polling again');
+    await until(() => gateway.count('GET /api/setup/status') >= polls + 2, 'two more polls');
+  });
+
+  it('asks a failing gateway less and less often', async () => {
+    gateway.on('GET /api/setup/status', {
+      status: 503,
+      body: { statusCode: 503, message: 'Service Unavailable' },
+    });
+    render();
+
+    await until(() => step() === 'unreachable', 'the unreachable view');
+    await sleep(STATUS_MS * 10);
+
+    // At the usual pace this would be about ten requests; doubling waits make it four at most.
+    expect(gateway.count('GET /api/setup/status')).toBeLessThanOrEqual(4);
+  });
+
+  it('asks a throttling gateway for the job less often too', async () => {
+    localStorage.setItem(SETUP_JOB_STORAGE_KEY, 'dl-4');
+    gateway.status(status());
+    gateway.on('GET /api/setup/jobs/dl-4', {
+      status: 429,
+      body: { statusCode: 429, code: 'rate_limited', message: 'Too Many Requests' },
+    });
+    render();
+
+    await sleep(JOB_MS * 16);
+
+    expect(gateway.count('GET /api/setup/jobs/dl-4')).toBeLessThanOrEqual(4);
+    expect(localStorage.getItem(SETUP_JOB_STORAGE_KEY)).toBe('dl-4');
+  });
+
+  /* ---- accessibility --------------------------------------------------------------- */
+
+  it('gives every control an accessible name', async () => {
+    gateway.status(status());
+    await throughHardware();
+    await click('download');
+
+    const unnamed = [...el().querySelectorAll<HTMLElement>('button, a[href], input, select')]
+      .filter((node) => {
+        const label =
+          node.getAttribute('aria-label') ??
+          (node.id ? el().querySelector(`label[for="${node.id}"]`)?.textContent : null) ??
+          node.closest('label')?.textContent ??
+          node.textContent;
+        return !label?.trim();
+      })
+      .map((node) => node.outerHTML.slice(0, 80));
+    expect(unnamed).toEqual([]);
+  });
+});

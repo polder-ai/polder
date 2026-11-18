@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from polder_launcher.client import SupervisorState, find_supervisor
-from polder_launcher.layout import CHECKOUT_COMMAND, Installation
+from polder_launcher.layout import (
+    BUNDLE_COMMAND_POSIX,
+    BUNDLE_COMMAND_WINDOWS,
+    CHECKOUT_COMMAND,
+    Installation,
+)
 from polder_launcher.runall import Preflight, Runner, preflight
 from polder_sdk import paths
 from polder_sdk.bundle import Bundle
@@ -23,6 +28,23 @@ from polder_sdk.runfile import private_file_problems
 OK, WARN, PROBLEM = "ok", "warning", "problem"
 
 SETUP_AUTO = "python3 tools/setup.py --profile auto"
+
+
+def bundle_entry(installation: Installation, *, windows: bool | None = None) -> str | None:
+    """A bundle's double-click entry (``Polder.cmd``, ``./Polder.command``); None in a checkout.
+
+    In a bundle, setup runs in the browser (#48): the first start opens the setup wizard, so the
+    advice names the entry instead of ``tools/setup.py``.
+    """
+    if not installation.bundle.is_bundle:
+        return None
+    is_windows = os.name == "nt" if windows is None else windows
+    return BUNDLE_COMMAND_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
+
+
+def _in_browser(entry: str, verb: str = "start") -> str:
+    """The bundle's way to run setup, as the rest of a sentence."""
+    return f"{verb} Polder with `{entry}` and finish the setup in the browser"
 
 
 @dataclass(frozen=True)
@@ -130,21 +152,27 @@ def _tools(installation: Installation, which: Callable[[str], str | None]) -> li
     return checks
 
 
-def _profile(installation: Installation, detect: Callable[[], Any] | None) -> list[Check]:
+def _profile(
+    installation: Installation, detect: Callable[[], Any] | None, entry: str | None = None
+) -> list[Check]:
     path = installation.state_file
     try:
         state = read_profile_state(path)
     except ProfileError as exc:
-        return [Check(PROBLEM, str(exc), f"Remove {path} and run `{SETUP_AUTO}` again.")]
+        fix = (
+            f"Remove {path}, then {_in_browser(entry)}."
+            if entry
+            else f"Remove {path} and run `{SETUP_AUTO}` again."
+        )
+        return [Check(PROBLEM, str(exc), fix)]
     if state is None:
         # Not fatal (run-all runs without a profile), but the defaults may not fit.
-        return [
-            Check(
-                WARN,
-                f"No profile is recorded for this computer ({path}).",
-                f"Run `{SETUP_AUTO}` once; it picks the profile that fits this hardware.",
-            )
-        ]
+        fix = (
+            _in_browser(entry, "Start") + "; it recommends the profile that fits this hardware."
+            if entry
+            else f"Run `{SETUP_AUTO}` once; it picks the profile that fits this hardware."
+        )
+        return [Check(WARN, f"No profile is recorded for this computer ({path}).", fix)]
     checks = [Check(OK, f"profile {state.profile_id} (chosen {state.chosen}, {path})")]
     if detect is not None:
         try:
@@ -152,13 +180,17 @@ def _profile(installation: Installation, detect: Callable[[], Any] | None) -> li
         except Exception as exc:  # detection is best effort here
             warning = f"the hardware could not be checked ({type(exc).__name__})"
         if warning:
-            checks.append(
-                Check(WARN, warning, f"Run `{SETUP_AUTO}` to choose a profile for this hardware.")
+            fix = (
+                f"Stop Polder (`{entry} stop`), remove {path}, then {_in_browser(entry)}; it "
+                "recommends a profile for this hardware."
+                if entry
+                else f"Run `{SETUP_AUTO}` to choose a profile for this hardware."
             )
+            checks.append(Check(WARN, warning, fix))
     return checks
 
 
-def _data_dir(installation: Installation) -> list[Check]:
+def _data_dir(installation: Installation, entry: str | None = None) -> list[Check]:
     data = installation.data_dir
     if data is None:
         return [
@@ -173,7 +205,9 @@ def _data_dir(installation: Installation) -> list[Check]:
             Check(
                 PROBLEM,
                 f"the data directory {data} does not exist.",
-                f"Run `{SETUP_AUTO}` with {paths.ENV_DATA_DIR} set, or create the folder.",
+                f"Start Polder with `{entry}`; it creates the folder."
+                if entry
+                else f"Run `{SETUP_AUTO}` with {paths.ENV_DATA_DIR} set, or create the folder.",
             )
         ]
     problems: list[str] = []
@@ -239,7 +273,9 @@ def _supervisor(installation: Installation) -> tuple[list[Check], bool]:
 _LISTENING = re.compile(r"^(?P<address>\S+) is already listening")
 
 
-def _skipped(name: str, skipped: str, service: Mapping[str, Any]) -> Check:
+def _skipped(
+    name: str, skipped: str, service: Mapping[str, Any], entry: str | None = None
+) -> Check:
     """One check for a service run-all does not start.
 
     ``skip_kind`` comes from run-all's preflight; an older run-all sends none, and the generic
@@ -250,6 +286,8 @@ def _skipped(name: str, skipped: str, service: Mapping[str, Any]) -> Check:
 
     An optional service (``optional:`` in run-all.yaml) that is not installed is OK too: Polder
     runs without it, and ``skipped`` says what would need it.
+
+    ``entry`` is a bundle's double-click entry (:func:`bundle_entry`), None in a checkout.
     """
     kind = str(service.get("skip_kind") or "")
     if kind == "optional":
@@ -275,6 +313,11 @@ def _skipped(name: str, skipped: str, service: Mapping[str, Any]) -> Check:
             f"Only needed if you use it: copy `{example}` to `{config}` and edit it, "
             "then start Polder again."
         )
+    elif entry:
+        fix = (
+            f"Only needed if you use it; start Polder with `{entry}` (it creates the filesystem "
+            "agent's config) and finish the setup in the browser."
+        )
     else:
         fix = (
             "Only needed if you use it; the filesystem agent's config is created by "
@@ -284,7 +327,10 @@ def _skipped(name: str, skipped: str, service: Mapping[str, Any]) -> Check:
 
 
 def _services(
-    result: Preflight, running: bool, stop_cmd: str = f"{CHECKOUT_COMMAND} stop"
+    result: Preflight,
+    running: bool,
+    stop_cmd: str = f"{CHECKOUT_COMMAND} stop",
+    entry: str | None = None,
 ) -> list[Check]:
     if result.report is None:
         return [
@@ -296,15 +342,15 @@ def _services(
         name = service.get("name", "?")
         skipped = str(service.get("skipped") or "")
         if skipped:
-            checks.append(_skipped(name, skipped, service))
+            checks.append(_skipped(name, skipped, service, entry))
             continue
+        prereq_fix = (
+            _in_browser(entry, "Start") + "; if Polder is set up already, install Polder again."
+            if entry
+            else f"Run setup again to install what is missing: `{SETUP_AUTO}`."
+        )
         checks.extend(
-            Check(
-                PROBLEM,
-                f"{name}: {hint}",
-                f"Run setup again to install what is missing: `{SETUP_AUTO}`.",
-            )
-            for hint in service.get("prereqs") or []
+            Check(PROBLEM, f"{name}: {hint}", prereq_fix) for hint in service.get("prereqs") or []
         )
         if service.get("busy") and not running:
             owner = service.get("owner")
@@ -335,12 +381,13 @@ def run_checks(
     """Every check, in the order they are shown."""
     checks = [Check(OK, f"Polder installation: {installation.root}")]
     checks += _tools(installation, which)
-    checks += _profile(installation, detect)
-    checks += _data_dir(installation)
+    entry = bundle_entry(installation)
+    checks += _profile(installation, detect, entry)
+    checks += _data_dir(installation, entry)
     supervisor, running = _supervisor(installation)
     checks += supervisor
     result = preflight(installation, run_all_args, run)
-    checks += _services(result, running, installation.polder_command("stop"))
+    checks += _services(result, running, installation.polder_command("stop"), entry)
     return checks
 
 

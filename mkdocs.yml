@@ -37,6 +37,7 @@ nav:
   - Brand: brand/README.md
   - Operations:
       - Deployment: deployment.md
+      - Setup wizard: operations/setup-wizard.md
       - Model downloads and packs: operations/model-downloads.md
       - Process supervisor: operations/run-all.md
       - Maintenance: operations/maintenance.md

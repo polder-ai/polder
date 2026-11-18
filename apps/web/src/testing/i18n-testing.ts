@@ -19,12 +19,14 @@ import enAuth from '../../public/i18n/en/auth.json';
 import enChat from '../../public/i18n/en/chat.json';
 import enCommon from '../../public/i18n/en/common.json';
 import enErrors from '../../public/i18n/en/errors.json';
+import enSetup from '../../public/i18n/en/setup.json';
 import enShell from '../../public/i18n/en/shell.json';
 import nlAdmin from '../../public/i18n/nl/admin.json';
 import nlAuth from '../../public/i18n/nl/auth.json';
 import nlChat from '../../public/i18n/nl/chat.json';
 import nlCommon from '../../public/i18n/nl/common.json';
 import nlErrors from '../../public/i18n/nl/errors.json';
+import nlSetup from '../../public/i18n/nl/setup.json';
 import nlShell from '../../public/i18n/nl/shell.json';
 import {
   type AppLang,
@@ -43,6 +45,7 @@ export const CATALOG_FILES: Readonly<Record<AppLang, Readonly<Record<I18nArea, T
     admin: enAdmin,
     auth: enAuth,
     errors: enErrors,
+    setup: enSetup,
   },
   nl: {
     common: nlCommon,
@@ -51,6 +54,7 @@ export const CATALOG_FILES: Readonly<Record<AppLang, Readonly<Record<I18nArea, T
     admin: nlAdmin,
     auth: nlAuth,
     errors: nlErrors,
+    setup: nlSetup,
   },
 };
 

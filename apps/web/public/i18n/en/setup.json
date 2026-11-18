@@ -1,0 +1,172 @@
+{
+  "title": "Setup",
+  "pageTitle": "Setup · {{ product }}",
+  "statusProblem": "Polder could not read part of its setup:",
+  "pollStopped": "Polder stopped checking the setup because the gateway refused the request:",
+  "setUpAlready": "Polder is set up already: the hardware profile and the models are not changed in the browser after setup. \"Change things later\" on this page says how.",
+  "toChat": "Go to the chat",
+  "toAdmin": "Administration",
+  "retry": "Try again",
+  "cancel": "Cancel",
+  "next": "Continue",
+  "folderSample": "(the sample documents)",
+  "flow": {
+    "label": "Setup steps",
+    "hardware": "Hardware",
+    "models": "Models",
+    "branding": "Branding",
+    "folder": "Documents",
+    "finish": "Start",
+    "index": "Indexing"
+  },
+  "steps": {
+    "loading": {
+      "title": "Setup",
+      "body": "Asking Polder how far setup is…"
+    },
+    "unreachable": {
+      "title": "Polder does not answer",
+      "body": "The wizard keeps trying. If this stays, check that Polder still runs."
+    },
+    "sign-in": {
+      "title": "Setup is not done in the browser here",
+      "body": "This installation uses sign-in through an identity provider. The setup wizard is for single-user installations; an installation with sign-in is set up by its operators.",
+      "next": "Ask your administrator to change the setup, or go on to the chat."
+    },
+    "session-ended": {
+      "title": "Your administrator session ended",
+      "body": "This browser is no longer signed in as the administrator: the sign-in expired, or someone signed out of administration. Sign in again with a new sign-in link:",
+      "launcher": "Start Polder again with the launcher (double-click `Polder.cmd` on Windows or `Polder.command` on macOS); it opens this page with a fresh sign-in.",
+      "checkout": "In a developer checkout, run `uv run polder start`, or `python3 tools/admin-url.py` and open the link it prints.",
+      "resume": "Setup continues where it stopped; a download keeps running meanwhile."
+    },
+    "no-channel": {
+      "title": "Start Polder with the launcher",
+      "body": "The setup wizard needs Polder's supervisor, which runs when Polder is started with the launcher. This page was opened from a gateway that was started another way.",
+      "windows": "Windows: double-click `Polder.cmd` in the Polder folder.",
+      "macos": "macOS: double-click `Polder.command` in the Polder folder.",
+      "checkout": "From a terminal in a developer checkout: `uv run polder start`.",
+      "after": "The launcher opens this page again when Polder is ready for setup."
+    },
+    "hardware": {
+      "title": "Check this computer",
+      "body": "Polder looks at this computer's processor, memory, and graphics hardware and recommends the hardware profile that fits. This reads this computer only; nothing goes over the network.",
+      "recommended": "Recommended profile:",
+      "recommendedTag": "(recommended)",
+      "choose": "Profile to use",
+      "confirm": "Use this profile",
+      "none": "No hardware profile fits this computer. Try again, or look at the documentation for the profiles Polder ships."
+    },
+    "models": {
+      "title": "Install the models",
+      "body": "The language models of the profile:",
+      "configsMissing": "The models are there, but some configuration is missing. Download or import again: files that are present and verified are not fetched again, and the step creates the configuration.",
+      "download": "Download from the internet",
+      "downloadBody": "Polder downloads the pinned model files and checks each one against its checksum.",
+      "downloadStart": "Download the models…",
+      "network": {
+        "title": "This uses the network",
+        "body": "Downloading connects, over HTTPS and only for this download, to:",
+        "cdn": "a fixed list of Hugging Face download servers that huggingface.co sends the files from (the documentation lists them under \"Model downloads\")",
+        "nothingElse": "Polder sends no documents and no questions. After setup it makes no connections outside this computer.",
+        "sizes": "Known limitation: the size of the download is not shown before it starts. The sizes appear in the progress once each file starts.",
+        "confirm": "Yes, download now"
+      },
+      "pack": "Import a model pack",
+      "packBody": "A model pack is a .zip with the same pinned files, made on another computer. Polder checks every file before it uses it. Nothing goes over the network.",
+      "packPath": "Full path of the model pack on this computer",
+      "packHint": "On Windows it starts with the drive letter, on macOS with /, for example /Users/Shared/polder-models.zip. Copy a pack from a network share to this computer first; packs on a share are refused.",
+      "packImport": "Import the pack",
+      "back": "Choose another profile"
+    },
+    "branding": {
+      "title": "Make it yours",
+      "body": "Optional: the name, the colors, and the logo people see. You can change all of this later under Administration → Settings."
+    },
+    "folder": {
+      "title": "Choose your documents",
+      "body": "Polder answers from the documents in one folder on this computer. Until you choose one, it uses a few sample documents.",
+      "current": "Now:",
+      "edited": "The documents agent's configuration was edited by hand; the wizard leaves it alone. Change the folder in that file.",
+      "path": "Full path of the folder",
+      "hint": "On Windows it starts with the drive letter, on macOS with /, for example /Users/Shared/Documents. A folder on a network share works, but indexing is slower and stops while the share cannot be reached.",
+      "use": "Use this folder",
+      "keep": "Keep the sample documents for now"
+    },
+    "finish": {
+      "title": "Start Polder",
+      "body": "Polder now starts its services with this profile. This takes a minute; the first start of the language model can take longer.",
+      "profile": "Hardware profile",
+      "folder": "Documents folder",
+      "start": "Finish setup and start",
+      "changeBranding": "Change branding",
+      "changeFolder": "Change the folder",
+      "reloading": "Polder is starting its services…",
+      "failed": "Starting the services failed:",
+      "waiting": "Waiting until the services answer:",
+      "serviceOk": "ready",
+      "serviceWaiting": "starting…",
+      "serviceFailed": "does not start",
+      "readyCount": "{{ ready }} of {{ total }} services ready",
+      "failures": "A service does not start. `Polder.cmd doctor` (Windows), `./Polder.command doctor` (macOS), or `polder doctor` says why; its log is shown by `logs` the same way.",
+      "skipWait": "Continue anyway"
+    },
+    "index": {
+      "title": "Index your documents",
+      "body": "Polder reads the documents folder and builds its index on this computer. You can ask questions while it runs.",
+      "start": "Index the documents"
+    },
+    "done": {
+      "title": "Polder is ready",
+      "started": "Indexing has started.",
+      "alreadyRunning": "Indexing is running already.",
+      "grow": "Answers grow as documents are indexed: ask now, and ask again later for answers from documents that were not indexed yet."
+    },
+    "finished": {
+      "title": "Polder is set up",
+      "body": "Setup was finished before. Polder is running.",
+      "changeTitle": "Change things later",
+      "changeBranding": "The name, colors, logo, and the assistant: Administration → Settings.",
+      "changeFolder": "The documents folder: below, then restart Polder.",
+      "changeModels": "The hardware profile or the models: stop Polder, delete `state.json` in your Polder data folder, and start Polder again; this wizard then opens. In a developer checkout, run `python3 tools/setup.py --profile auto`.",
+      "folderTitle": "Documents folder",
+      "restart": "Saved. Restart Polder so it uses the new folder: stop it (`Polder.cmd stop` on Windows, `./Polder.command stop` on macOS, `polder stop` in a checkout) and start it again. Then index the documents.",
+      "indexTitle": "Indexing"
+    }
+  },
+  "branding": {
+    "names": "Names",
+    "look": "Logo and colors",
+    "save": "Save and continue",
+    "skip": "Skip this step"
+  },
+  "job": {
+    "step": "Step {{ index }} of {{ steps }}:",
+    "starting": "Starting…",
+    "succeeded": "Done.",
+    "cancelled": "Cancelled.",
+    "file": "File:",
+    "progressLabel": "Progress of this file",
+    "bytesOf": "{{ done }} of {{ total }}",
+    "bytes": "{{ done }}",
+    "rate": "{{ rate }}",
+    "eta": "about {{ eta }} left",
+    "failed": "This step failed:",
+    "cancel": "Cancel"
+  },
+  "path": {
+    "empty": "Type the full path.",
+    "tooLong": "This path is too long.",
+    "control": "This path contains characters that are not allowed."
+  },
+  "errors": {
+    "invalid": "Polder refused this request.",
+    "network_not_confirmed": "The download needs your confirmation of the network use.",
+    "job_not_found": "Polder no longer knows this setup step; it may have restarted.",
+    "busy": "Polder is busy with another setup step, or is set up already.",
+    "not_ready": "Polder cannot do this yet.",
+    "channel_error": "Polder gave an unexpected answer. Its log says more.",
+    "unavailable": "Polder's supervisor does not answer. Start Polder with the launcher.",
+    "timeout": "Polder's supervisor did not answer in time. Try again."
+  }
+}

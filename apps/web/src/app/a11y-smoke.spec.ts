@@ -31,10 +31,14 @@ import type {
   AccessPreviewResponse,
   AccessRole,
   AccessStatusResponse,
+  AppSettingsResponse,
   CapabilitiesResponse,
   DocumentTool,
   EffectiveAccess,
   ListThreadsResponse,
+  SetupHardwareResult,
+  SetupJob,
+  SetupStatus,
   Snippet,
   SnippetImage,
   StreamEvent,
@@ -61,6 +65,13 @@ import { AccessPreviewComponent } from './pages/admin/access-preview.component';
 import { AccessRolesPageComponent } from './pages/admin/access-roles.component';
 import { AdminShellComponent } from './pages/admin/admin-shell.component';
 import { ChatPageComponent } from './pages/chat/chat.component';
+import { SetupApiService } from './pages/setup/setup-api.service';
+import { SetupBrandingComponent } from './pages/setup/setup-branding.component';
+import { SetupJobComponent } from './pages/setup/setup-job.component';
+import { SetupPageComponent } from './pages/setup/setup.component';
+import { SETUP_POLL_INTERVALS } from './pages/setup/setup.state';
+import { AppSettingsService } from './services/app-settings.service';
+import { BrandingService } from './services/branding.service';
 import { ACCESS_DENIALS, AccessDeniedError } from './services/access.util';
 import { AdminAccessService } from './services/admin-access.service';
 import { ApiService } from './services/api.service';
@@ -547,6 +558,118 @@ function sidebarProviders(): Provider[] {
   ];
 }
 
+// ------------------------------------------------------------ setup wizard
+
+const SETUP_HARDWARE = {
+  profile_id: 'cpu-16gb',
+  profile_to_use: 'cpu-16gb',
+  reason: 'This computer has 16 GB of memory.',
+  candidates: [
+    { profile_id: 'cpu-16gb', score: 2, matched: [] },
+    { profile_id: 'cpu-8gb', score: 1, matched: [] },
+  ],
+  warnings: [],
+  hardware: {
+    cpu: { name: 'Example CPU' },
+    memory: { visible_bytes: null, installed_bytes: null },
+    gpus: [],
+  },
+} as unknown as SetupHardwareResult;
+
+function setupJob(over: Partial<SetupJob> = {}): SetupJob {
+  return {
+    id: 'job-1',
+    kind: 'hardware',
+    state: 'succeeded',
+    progress: null,
+    result: null,
+    error: null,
+    startedAt: null,
+    endedAt: null,
+    ...over,
+  };
+}
+
+function setupStatus(over: Partial<SetupStatus> = {}): SetupStatus {
+  return {
+    channel: { available: true, mode: 'setup' },
+    state: 'models-missing',
+    profile: { recorded: false, id: null },
+    models: { verified: false },
+    configs: { present: false },
+    folder: { state: 'sample', path: '/srv/polder/sample' },
+    reload: { state: 'idle', profile: null, error: null, startedAt: null, endedAt: null },
+    services: [],
+    ...over,
+  };
+}
+
+const SETUP_READY: Partial<SetupStatus> = {
+  state: 'ready',
+  profile: { recorded: true, id: 'cpu-16gb' },
+  models: { verified: true },
+  configs: { present: true },
+  folder: { state: 'set', path: '/srv/polder/docs' },
+};
+
+/** The wizard page with a setup API that answers `status` at once and polls rarely. */
+function setupPageProviders(status: SetupStatus): (Provider | EnvironmentProviders)[] {
+  return [
+    provideRouter([]),
+    { provide: SETUP_POLL_INTERVALS, useValue: { status: 60_000, job: 60_000 } },
+    {
+      provide: SetupApiService,
+      useValue: {
+        status: async () => status,
+        hardware: async () => setupJob({ result: SETUP_HARDWARE }),
+        job: async () => setupJob({ result: SETUP_HARDWARE }),
+      },
+    },
+  ];
+}
+
+function brandingProviders(): (Provider | EnvironmentProviders)[] {
+  const settings: AppSettingsResponse = {
+    settings: {
+      branding: {
+        productName: 'Polder AI',
+        colors: {
+          light: { accent: '#2a7354', secondary: '#7a5810' },
+          dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+        },
+      },
+      assistant: { name: 'Berta', gender: 'female' },
+      language: 'en',
+    },
+    overridden: [],
+    locked: false,
+  };
+  return [
+    { provide: AppSettingsService, useValue: { get: async () => settings } },
+    { provide: BrandingService, useValue: { apply: () => undefined } },
+    {
+      provide: CapabilitiesService,
+      useValue: { reload: () => undefined, capabilities: signal({}).asReadonly() },
+    },
+  ];
+}
+
+/** Clicks the control with `testId` once it is there, then lets the page render. */
+async function clickTestId<T>(fixture: ComponentFixture<T>, testId: string): Promise<void> {
+  for (let i = 0; i < 10; i++) {
+    const el = (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>(
+      `[data-testid="${testId}"]`,
+    );
+    if (el) {
+      el.click();
+      await flush(fixture);
+      return;
+    }
+    await flush(fixture);
+  }
+  throw new Error(`${testId} did not render`);
+}
+
 // ---------------------------------------------------------------- scenarios
 
 interface Scenario {
@@ -927,6 +1050,83 @@ const CANDIDATES: Candidate[] = [
             },
           });
         },
+      },
+    ],
+  },
+  {
+    name: 'SetupPageComponent',
+    scenarios: [
+      {
+        name: 'hardware recommendation',
+        render: () =>
+          mount(SetupPageComponent, {
+            providers: setupPageProviders(setupStatus()),
+            act: (f) => flush(f),
+          }),
+      },
+      {
+        name: 'models, network confirmation open',
+        render: () =>
+          mount(SetupPageComponent, {
+            providers: setupPageProviders(setupStatus()),
+            act: async (f) => {
+              await clickTestId(f, 'confirm-profile');
+              await clickTestId(f, 'download');
+            },
+          }),
+      },
+      {
+        name: 'finish summary',
+        render: () =>
+          mount(SetupPageComponent, { providers: setupPageProviders(setupStatus(SETUP_READY)) }),
+      },
+      {
+        name: 'set up before',
+        render: () =>
+          mount(SetupPageComponent, {
+            providers: setupPageProviders(
+              setupStatus({ ...SETUP_READY, channel: { available: true, mode: 'running' } }),
+            ),
+          }),
+      },
+    ],
+  },
+  {
+    name: 'SetupJobComponent',
+    scenarios: [
+      {
+        name: 'download running, cancellable',
+        render: () =>
+          mount(SetupJobComponent, {
+            inputs: {
+              cancellable: true,
+              job: setupJob({
+                kind: 'download-models',
+                state: 'running',
+                progress: {
+                  step: 'download',
+                  step_index: 1,
+                  steps: 3,
+                  model: 'qwen',
+                  file: 'qwen-q4.gguf',
+                  phase: 'download',
+                  bytes: 1_000,
+                  total: 4_000,
+                  rate: 100,
+                  eta: 30,
+                },
+              }),
+            },
+          }),
+      },
+    ],
+  },
+  {
+    name: 'SetupBrandingComponent',
+    scenarios: [
+      {
+        name: 'form',
+        render: () => mount(SetupBrandingComponent, { providers: brandingProviders() }),
       },
     ],
   },

@@ -81,6 +81,7 @@ describe('AreaTranslationLoader', () => {
       admin: {},
       auth: {},
       errors: {},
+      setup: {},
     });
   });
 });
