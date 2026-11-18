@@ -122,6 +122,11 @@ HF_ENDPOINT = f"https://{HF_HOST}"
 #:   same three names under ``huggingface.co``, which older objects still redirect to.
 #: * ``cas-bridge.xethub.hf.co``: files stored with Xet, served as one plain HTTPS object to
 #:   clients that do not speak the Xet protocol, such as this script.
+#: * ``us.aws.cdn.hf.co``: where ``huggingface.co`` now redirects files stored with Xet (signed
+#:   ``/xet-bridge-us/...`` URLs); observed in November 2026 for every GGUF file and every
+#:   large ``hf`` snapshot file in tools/models.yaml (#79). Listed by exact name, not as a
+#:   ``*.cdn.hf.co`` suffix: no other name under ``cdn.hf.co`` appeared in a redirect, and a
+#:   new one should stop the download and get a review rather than pass silently.
 #:
 #: Where the names come from: huggingface_hub 2.4.0 (the version in uv.lock) names no download
 #: host. It follows any redirect that leaves its Hub origins (``utils/_http.py``,
@@ -141,6 +146,7 @@ ALLOWED_HOSTS: frozenset[str] = frozenset(
         "cdn-lfs-us-1.huggingface.co",
         "cdn-lfs-eu-1.huggingface.co",
         "cas-bridge.xethub.hf.co",
+        "us.aws.cdn.hf.co",
     }
 )
 

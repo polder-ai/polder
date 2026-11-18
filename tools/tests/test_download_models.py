@@ -803,6 +803,7 @@ def test_the_allow_list_is_fixed():
         "cdn-lfs-us-1.huggingface.co",
         "cdn-lfs-eu-1.huggingface.co",
         "cas-bridge.xethub.hf.co",
+        "us.aws.cdn.hf.co",
     } == dm.ALLOWED_HOSTS
     policy = dm.Downloader().policy
     assert policy == dm.NetworkPolicy()

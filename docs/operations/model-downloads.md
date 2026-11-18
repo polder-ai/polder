@@ -41,6 +41,7 @@ host when a redirect leads anywhere else.
 | `cdn-lfs.hf.co`, `cdn-lfs-us-1.hf.co`, `cdn-lfs-eu-1.hf.co` | Large files stored with Git LFS; `huggingface.co` redirects to a signed URL here |
 | `cdn-lfs.huggingface.co`, `cdn-lfs-us-1.huggingface.co`, `cdn-lfs-eu-1.huggingface.co` | Older names of the same download hosts |
 | `cas-bridge.xethub.hf.co` | Large files stored with Xet, served as one plain HTTPS download |
+| `us.aws.cdn.hf.co` | Large files stored with Xet: where `huggingface.co` currently redirects them, as a signed URL |
 
 The `huggingface_hub` library does not name these download hosts: it follows any redirect that
 leaves the Hub. That is why Polder downloads the files itself, with the Python standard library,

@@ -265,6 +265,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The model downloader follows Hugging Face's current download host `us.aws.cdn.hf.co` again,
+  so a fresh install can fetch the `hf` snapshots (bge-m3 tokenizer, mmarco reranker) and the GGUF
+  files instead of stopping with "redirect refused". The host is allowed by its exact name, and
+  every file is still checked against its pinned SHA-256 (#79).
 - `tools/eval_citations.py` scores every 2xx answer of `POST /api/ask`: the gateway answers
   `201 Created`, which counted every real answer as an error (#36).
 - `tools/third_party_licenses.py` starts pnpm (or `corepack pnpm`) by the path `shutil.which`

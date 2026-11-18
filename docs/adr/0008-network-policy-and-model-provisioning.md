@@ -72,8 +72,9 @@ maintainer approves the following wording separately. It would replace priority 
   and a new pack.
 - The project depends on Hugging Face availability. If a repository is deleted or moved, a new
   install fails until the pins change. Existing installs and model packs keep working.
-- The exact redirect hosts are not verified yet. The allow-list is set from observed traffic when
-  the downloader is changed, and changes to it get a security review.
+- The redirect hosts come from observed traffic. `us.aws.cdn.hf.co` was observed in a real
+  download in November 2026 (#79); the other names are Hugging Face's published download hosts.
+  The allow-list changes only after a security review.
 - Users on the beta get no update notice. That is acceptable for a small tester group that follows
   the release page.
 - The update manifest at launch needs a signing key held outside the repository, and a documented
