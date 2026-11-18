@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -205,6 +206,48 @@ def _supervisor(installation: Installation) -> tuple[list[Check], bool]:
     return checks, running
 
 
+_LISTENING = re.compile(r"^(?P<address>\S+) is already listening")
+
+
+def _skipped(name: str, skipped: str, service: Mapping[str, Any]) -> Check:
+    """One check for a service run-all does not start.
+
+    ``skip_kind`` comes from run-all's preflight; an older run-all sends none, and the generic
+    advice stays. The text is untrusted: the CLI strips control characters from all output.
+
+    A served address gets prompts with document contents, so only a program run-all could name
+    is OK. One it could not (no lookup tool, or another user's process) is a warning.
+    """
+    kind = str(service.get("skip_kind") or "")
+    if kind == "served":
+        listening = _LISTENING.match(skipped)
+        address = listening["address"] if listening else ""
+        what = f"{address} is" if address else f"{skipped}; it is"
+        owner = service.get("owner")
+        if isinstance(owner, str) and owner.strip():
+            return Check(OK, f"{name}: {what} already served by {owner}; Polder uses it.")
+        return Check(
+            WARN,
+            f"{name}: {what} already served by a program Polder cannot identify; "
+            "Polder sends its requests there.",
+            f"Check which program listens on {address or f'the address of {name}'} (it may "
+            "belong to another user); stop it if it is not yours, then start Polder again.",
+        )
+    example = str(service.get("config_example") or "")
+    config = str(service.get("config_path") or "")
+    if kind == "config" and example and config:
+        fix = (
+            f"Only needed if you use it: copy `{example}` to `{config}` and edit it, "
+            "then start Polder again."
+        )
+    else:
+        fix = (
+            "Only needed if you use it; the filesystem agent's config is created by "
+            f"`{SETUP_AUTO}`."
+        )
+    return Check(WARN, f"{name} does not start: {skipped}.", fix)
+
+
 def _services(result: Preflight, running: bool) -> list[Check]:
     if result.report is None:
         return [
@@ -216,14 +259,7 @@ def _services(result: Preflight, running: bool) -> list[Check]:
         name = service.get("name", "?")
         skipped = str(service.get("skipped") or "")
         if skipped:
-            checks.append(
-                Check(
-                    WARN,
-                    f"{name} does not start: {skipped}.",
-                    "Only needed if you use it; the filesystem agent's config is created by "
-                    f"`{SETUP_AUTO}`.",
-                )
-            )
+            checks.append(_skipped(name, skipped, service))
             continue
         checks.extend(
             Check(

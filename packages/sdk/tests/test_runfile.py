@@ -77,6 +77,50 @@ def test_a_run_file_others_can_read_is_reported(tmp_path):
     assert "644" in runfile.private_file_problems(path)[0]
 
 
+def test_launch_id_round_trips(tmp_path):
+    path = tmp_path / "run.json"
+    info = _info(launch_id="ab" * 16)
+
+    runfile.write_run_file(path, info)
+
+    assert json.loads(path.read_text(encoding="utf-8"))["launch_id"] == "ab" * 16
+    assert runfile.read_run_file(path) == info
+
+
+def _write_raw(path: Path, raw: dict[str, object]) -> None:
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
+def test_a_run_file_without_launch_id_still_reads(tmp_path):
+    # Written by a run-all from before the field: same version, no launch_id.
+    path = tmp_path / "run.json"
+    raw = _info().to_dict()
+    del raw["launch_id"]
+    _write_raw(path, raw)
+
+    read = runfile.read_run_file(path)
+
+    assert read is not None
+    assert read.launch_id == ""
+    assert read.pid == os.getpid()
+
+
+@pytest.mark.parametrize(
+    "launch_id",
+    ["AB" * 16, "ab" * 15, "a" * 129, "g" * 32, 12345678901234567890123456789012, None, ["ab"]],
+    ids=["upper-case", "too-short", "too-long", "not-hex", "number", "null", "list"],
+)
+def test_an_invalid_launch_id_is_ignored(tmp_path, launch_id):
+    path = tmp_path / "run.json"
+    _write_raw(path, _info().to_dict() | {"launch_id": launch_id})
+
+    read = runfile.read_run_file(path)
+
+    assert read is not None
+    assert read.launch_id == ""
+
+
 def test_the_token_is_not_in_the_repr():
     assert "t" * 43 not in repr(_info())
 

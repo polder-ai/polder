@@ -205,6 +205,7 @@ their manifests instead of this static list is planned for a later release.
 | `--detached` | run without a console, as `polder start` does (see [Control channel](#control-channel)) |
 | `--no-control` | open no control channel and write no `run.json` |
 | `--parent-pid <pid>` | stop, as `polder stop` does, when that process exits (for a launcher that owns run-all) |
+| `--launch-id <hex>` | set by `polder start`: run-all writes it to `run.json`, so the launcher recognizes the run it started; 32 to 128 lowercase hex digits, anything else exits with code 2 |
 
 ## Profiles
 
@@ -281,7 +282,10 @@ port, creates a random token, and writes both to `run.json` next to `state.json`
 created owner-only, under a random temporary name and then renamed: mode 600 on Linux and macOS;
 on Windows `icacls` gives it an access list that grants only you (run-all warns when that fails).
 It holds the pid, the port, the token, the profile, the gateway address, the grace period, and
-the log folder. run-all removes it when it exits, and only while it still holds this run's pid and
+the log folder. When `polder start` started the run, it also holds `launch_id`, the id that
+`polder start` passed with `--launch-id`. The id identifies the run; it is not a secret and grants
+nothing, and the token does. The file stays at version 1, and a reader ignores keys it does not
+know. run-all removes the file when it exits, and only while it still holds this run's pid and
 token. `polder` reads it; nothing else needs to.
 
 | Route | Effect |

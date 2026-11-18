@@ -96,3 +96,14 @@ keep its children in a kill-on-close job object. The launcher starts run-all wit
 run-all would end when `uv` exits, without a warning. The Windows smoke test must start Polder
 with `uv run polder start` and with `Polder.cmd`, close the window, and check that run-all and
 the services keep running, then stop and check for leftover processes and WAL files.
+
+*Added 2026-11-18 (#55).* `polder start` recognizes the run file of the run-all it started by a
+launch id, not by a process id. The launcher creates a random id (32 hex digits), passes it with
+`--launch-id`, and run-all writes it to `run.json` as `launch_id`. On Windows the venv's
+`python.exe` is a redirector that starts the base interpreter as a child process, so the process
+the launcher starts is not run-all and the pids never match. The field is optional and the run
+file stays version 1: readers ignore keys they do not know, and a file without `launch_id` is
+never the launcher's own. The launch id identifies a run; it is not a secret and grants nothing
+(the token does). Starting the base interpreter directly was rejected: it depends on CPython
+internals (`sys._base_executable`, `__PYVENV_LAUNCHER__`) and otherwise loses the venv's
+site-packages and `.pth` files.

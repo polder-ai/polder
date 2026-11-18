@@ -816,17 +816,30 @@ def test_the_gateway_url_comes_from_the_gateway_service(monkeypatch):
 def test_preflight_reports_skips_prerequisites_and_taken_ports(tmp_path, monkeypatch):
     monkeypatch.setattr(run_all, "REPO_ROOT", tmp_path)
     monkeypatch.delenv("POLDER_JIRA_CONFIG", raising=False)
+    monkeypatch.delenv("POLDER_DATA_DIR", raising=False)
+    (tmp_path / "agents" / "jira").mkdir(parents=True)
+    (tmp_path / "agents" / "jira" / "config.example.yaml").write_text("x: 1\n", encoding="utf-8")
     selected = [
         _spec("jira-agent", 9999, requires_config="agents/jira/config.yaml"),
+        _spec("wiki-agent", 9998, requires_config="agents/wiki/config.yaml"),
         _spec("ollama", None, skip_if_listening="127.0.0.1:11434"),
+        _spec("llama-server", None, skip_if_listening="127.0.0.1:8080"),
+        _spec("odd", None, skip_if_listening="no-port-here"),
         ("inference", {"type": "command", "argv": [str(tmp_path / "missing-bin")], "port": 8005}),
         _spec("api", 3000, gateway=True),
     ]
-    listening = {"127.0.0.1:11434", "127.0.0.1:3000"}
+    listening = {"127.0.0.1:11434", "127.0.0.1:8080", "no-port-here", "127.0.0.1:3000"}
     monkeypatch.setattr(run_all, "load_section", lambda name, path=None: {})
+    # 8080: the lookup failed, or the program belongs to another user.
+    owners = {11434: "ollama (pid 9)", 3000: "node (pid 7)"}
+    asked: list[int] = []
+
+    def owner(port: int) -> str | None:
+        asked.append(port)
+        return owners.get(port)
 
     report = run_all.preflight_report(
-        selected, "cpu-16gb", listening=listening.__contains__, owner=lambda port: "node (pid 7)"
+        selected, "cpu-16gb", listening=listening.__contains__, owner=owner
     )
 
     by_name = {s["name"]: s for s in report["services"]}
@@ -834,6 +847,31 @@ def test_preflight_reports_skips_prerequisites_and_taken_ports(tmp_path, monkeyp
     assert report["gateway_url"] == "http://127.0.0.1:3000/"
     assert by_name["jira-agent"]["skipped"] == "agents/jira/config.yaml does not exist"
     assert "already listening" in by_name["ollama"]["skipped"]
+    # What `polder doctor` builds its advice from.
+    jira = by_name["jira-agent"]
+    assert (jira["skip_kind"], jira["config_path"], jira["config_example"]) == (
+        "config",
+        "agents/jira/config.yaml",
+        "agents/jira/config.example.yaml",
+    )
+    assert (by_name["wiki-agent"]["skip_kind"], by_name["wiki-agent"]["config_example"]) == (
+        "config",
+        "",
+    ), "no example next to it: none is named"
+    assert by_name["wiki-agent"]["config_path"] == "agents/wiki/config.yaml"
+    assert (by_name["ollama"]["skip_kind"], by_name["ollama"]["config_path"]) == ("served", "")
+    # Who serves a skipped address: Polder sends its requests there.
+    assert (by_name["ollama"]["owner"], by_name["ollama"]["busy"]) == ("ollama (pid 9)", False)
+    assert (by_name["llama-server"]["skip_kind"], by_name["llama-server"]["owner"]) == (
+        "served",
+        None,
+    )
+    assert (by_name["odd"]["skip_kind"], by_name["odd"]["owner"]) == ("served", None)
+    assert sorted(asked) == [3000, 8080, 11434], "no lookup without a port"
+    assert report["launch_id"] is True, "this run-all accepts --launch-id"
+    for name in ("inference", "api"):
+        assert (by_name[name]["skipped"], by_name[name]["skip_kind"]) == ("", "")
+        assert (by_name[name]["config_path"], by_name[name]["config_example"]) == ("", "")
     assert "does not exist on this machine" in by_name["inference"]["prereqs"][0]
     assert (by_name["api"]["busy"], by_name["api"]["owner"]) == (True, "node (pid 7)")
     assert by_name["inference"]["busy"] is False
@@ -859,6 +897,7 @@ def test_main_preflight_prints_json_and_starts_nothing(tmp_path, monkeypatch, ca
     report = json.loads(last)
     assert report["services"][0]["name"] == "api"
     assert report["gateway_url"].endswith(":3999/")
+    assert report["launch_id"] is True
 
 
 def test_main_passes_the_control_options_and_the_configured_grace(tmp_path, monkeypatch):
@@ -873,7 +912,10 @@ def test_main_passes_the_control_options_and_the_configured_grace(tmp_path, monk
     monkeypatch.setattr(run_all, "load_section", lambda name, path=None: {})
     monkeypatch.delenv("POLDER_PROFILE", raising=False)
     argv = ["run-all.py", "--config", str(config), "--no-env-file", "--skip-build"]
-    monkeypatch.setattr(sys, "argv", [*argv, "--detached", "--parent-pid", "4242"])
+    launch_id = "0123456789abcdef" * 2
+    monkeypatch.setattr(
+        sys, "argv", [*argv, "--detached", "--parent-pid", "4242", "--launch-id", launch_id]
+    )
 
     assert run_all.main() == 0
     _args, kwargs = calls[-1]
@@ -881,12 +923,42 @@ def test_main_passes_the_control_options_and_the_configured_grace(tmp_path, monk
     control = kwargs["control"]
     assert (control.detached, control.parent_pid, control.step_s) == (True, 4242, 2)
     assert control.gateway_url == "http://127.0.0.1:3999/"
+    assert control.launch_id == launch_id
 
     monkeypatch.setattr(sys, "argv", [*argv, "--no-control", "--shutdown-grace", "3"])
     assert run_all.main() == 0
     _args, kwargs = calls[-1]
     assert kwargs["shutdown_grace_s"] == 3
     assert kwargs["control"] is None
+
+
+@pytest.mark.parametrize(
+    "launch_id", ["not-hex-at-all-not-hex-at-all-xx", "ab" * 15, "AB" * 16, ""], ids=repr
+)
+def test_an_invalid_launch_id_is_refused(monkeypatch, capsys, launch_id):
+    monkeypatch.setattr(run_all, "run", lambda *a, **k: pytest.fail("must not start"))
+    monkeypatch.setattr(sys, "argv", ["run-all.py", "--no-env-file", "--launch-id", launch_id])
+
+    with pytest.raises(SystemExit) as refused:
+        run_all.main()
+
+    assert refused.value.code == 2
+    assert "argument --launch-id: must be 32 to 128 lowercase hex digits" in capsys.readouterr().err
+
+
+def test_run_file_carries_the_launch_id(children, tmp_path):
+    run_file = tmp_path / "run.json"
+    control = _control(children, [_spec("api", 3000)], running=("api",))
+    control.options.run_file = run_file
+    control.options.launch_id = "fe" * 16
+
+    assert control.open() is True
+    try:
+        written = json.loads(run_file.read_text(encoding="utf-8"))
+    finally:
+        control.finish(run_all.StopReport())
+    assert written["launch_id"] == "fe" * 16
+    assert written["pid"] == os.getpid()
 
 
 def _completed(stdout: str) -> subprocess.CompletedProcess[str]:

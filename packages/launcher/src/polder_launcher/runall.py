@@ -125,6 +125,8 @@ def spawn_detached(
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
     windows: bool | None = None,
     warn: Callable[[str], None] | None = None,
+    *,
+    launch_id: str = "",
 ) -> tuple[subprocess.Popen[bytes], Path]:
     """Start run-all in the background, without a console; returns it and its console log.
 
@@ -133,6 +135,10 @@ def spawn_detached(
     when that is allowed, so it outlives ``uv run``. The console log (what run-all prints before
     its daily log is open; run-all caps it) is owner-only. ``warn`` hears what could not be made
     private, and a start that may not outlive the caller.
+
+    ``launch_id`` goes to run-all as ``--launch-id``; run-all writes it into its run file, which
+    is how the caller recognizes the supervisor it started. Not by the pid of the process
+    returned here: on Windows the virtual environment's ``python.exe`` runs run-all as a child.
     """
     tell = warn or (lambda _message: None)
     is_windows = os.name == "nt" if windows is None else windows
@@ -149,6 +155,7 @@ def spawn_detached(
         "--detached",
         "--log-dir",
         str(log_dir),
+        *(["--launch-id", launch_id] if launch_id else []),
         *args,
     ]
     console = _open_private(console_path, is_windows, tell)

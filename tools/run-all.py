@@ -213,6 +213,7 @@ from polder_sdk.runfile import (  # noqa: E402
     remove_run_file,
     run_file,
     supervisor_reachable,
+    valid_nonce,
     write_run_file,
 )
 
@@ -2033,14 +2034,24 @@ def preflight_report(
     already serves it), the hints for missing prerequisites (binaries, models, packages), and
     whether its port is already taken and by which process. `polder start` and `polder doctor`
     read this.
+
+    A skip also has a kind: ``skip_kind`` is ``"config"`` (its configuration file is missing:
+    ``config_path``, relative to the repository root, and ``config_example``, the
+    ``config.example.yaml`` next to it when there is one), ``"served"`` (another program already
+    listens on its address; ``owner`` names it when that can be learned, as for a taken port),
+    or ``""``. The top-level ``launch_id`` says this run-all accepts ``--launch-id``.
     """
     probe = listening or is_listening
+    who = owner or port_owner
     services: list[dict[str, Any]] = []
     for name, spec in selected:
         entry: dict[str, Any] = {
             "name": name,
             "port": service_port(spec),
             "skipped": "",
+            "skip_kind": "",
+            "config_path": "",
+            "config_example": "",
             "prereqs": [],
             "busy": False,
             "owner": None,
@@ -2048,11 +2059,21 @@ def preflight_report(
         services.append(entry)
         needed = missing_config_file(spec, environ={**os.environ, **(spec.get("env") or {})})
         if needed:
+            example = Path(needed).with_name("config.example.yaml").as_posix()
             entry["skipped"] = f"{needed} does not exist"
+            entry["skip_kind"] = "config"
+            entry["config_path"] = needed
+            entry["config_example"] = example if REPO_ROOT.joinpath(example).is_file() else ""
             continue
         address = str(spec.get("skip_if_listening") or "")
         if address and probe(address):
             entry["skipped"] = f"{address} is already listening (another instance serves it)"
+            entry["skip_kind"] = "served"
+            # Polder sends its requests there: `polder doctor` names the program, or warns.
+            try:
+                entry["owner"] = who(parse_listen_address(name, address)[1])
+            except ValueError:  # not host:port: no port to look up
+                entry["owner"] = None
             continue
         handler = SERVICE_TYPES.get(str(spec.get("type")))
         if handler is None:
@@ -2068,6 +2089,7 @@ def preflight_report(
         "profile": profile_id,
         "gateway_url": gateway_url(selected),
         "services": services,
+        "launch_id": True,  # capability: `polder start` may pass --launch-id
     }
 
 
@@ -2131,6 +2153,9 @@ class ControlOptions:
     step_s: float = DEFAULT_STOP_STEP_S
     log_dir: str = ""
     run_file: Path | None = None  # default: run.json next to state.json
+    # `polder start`'s id for this run (--launch-id), written into run.json: the launcher knows
+    # its supervisor by it, because on Windows the pid it started is not run-all's own.
+    launch_id: str = ""
 
 
 class SupervisorControl:
@@ -2203,6 +2228,7 @@ class SupervisorControl:
                     detached=self.options.detached,
                     grace_s=self.grace_s,
                     log_dir=self.options.log_dir,
+                    launch_id=self.options.launch_id,
                 ),
                 on_problem=warn,
             )
@@ -2947,6 +2973,13 @@ def profile_mismatch_warning(cli_profile: str, machine_profile: str) -> str | No
     return None
 
 
+def _launch_id(value: str) -> str:
+    """argparse type of --launch-id: 32 to 128 lowercase hex digits (exit code 2 otherwise)."""
+    if not valid_nonce(value):
+        raise argparse.ArgumentTypeError("must be 32 to 128 lowercase hex digits")
+    return value
+
+
 def main() -> int:
     global ACTIVE_PROFILE
 
@@ -3085,6 +3118,14 @@ def main() -> int:
         metavar="PID",
         help="stop, as `polder stop` does, when process PID exits (for a launcher that owns "
         "run-all)",
+    )
+    parser.add_argument(
+        "--launch-id",
+        type=_launch_id,
+        default=None,  # not "": argparse would pass a string default through the check
+        metavar="HEX",
+        help="written into run.json, so the launcher that started this run recognizes it "
+        "(32 to 128 lowercase hex digits; `polder start` passes one)",
     )
     parser.add_argument(
         "--log-dir",
@@ -3285,6 +3326,7 @@ def main() -> int:
             gateway_url=gateway_url(selected),
             step_s=shutdown.step_s,
             log_dir=str(sink.config.directory) if sink is not None else "",
+            launch_id=args.launch_id or "",
         )
     return run(selected, shutdown_grace_s=grace_s, control=control_options)
 

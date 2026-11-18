@@ -148,6 +148,137 @@ def test_an_agent_without_config_is_a_warning(installation):
     )
 
 
+def test_a_missing_agent_config_says_which_example_to_copy(installation):
+    checks = doctor.run_checks(
+        installation,
+        [],
+        run=_preflight(
+            _svc(
+                "confluence-agent",
+                skipped="agents/confluence/config.yaml does not exist",
+                skip_kind="config",
+                config_path="agents/confluence/config.yaml",
+                config_example="agents/confluence/config.example.yaml",
+            )
+        ),
+        which=_which({}),
+    )
+
+    [check] = [c for c in checks if c.text.startswith("confluence-agent")]
+    assert check.level == doctor.WARN
+    assert check.text == (
+        "confluence-agent does not start: agents/confluence/config.yaml does not exist."
+    )
+    assert check.fix == (
+        "Only needed if you use it: copy `agents/confluence/config.example.yaml` to "
+        "`agents/confluence/config.yaml` and edit it, then start Polder again."
+    )
+    assert "setup.py" not in check.fix
+
+
+def test_a_service_a_named_program_serves_is_ok_without_a_fix(installation):
+    checks = doctor.run_checks(
+        installation,
+        [],
+        run=_preflight(
+            _svc(
+                "ollama",
+                skipped="127.0.0.1:11434 is already listening (another instance serves it)",
+                skip_kind="served",
+                owner="ollama (pid 4321)",
+            )
+        ),
+        which=_which({}),
+    )
+    lines, _ = doctor.render(checks)
+
+    [check] = [c for c in checks if c.text.startswith("ollama")]
+    assert check.level == doctor.OK
+    assert check.fix == ""
+    assert check.text == (
+        "ollama: 127.0.0.1:11434 is already served by ollama (pid 4321); Polder uses it."
+    )
+    [shown] = [i for i, line in enumerate(lines) if "ollama" in line]
+    assert "Fix:" not in lines[shown + 1]
+
+
+@pytest.mark.parametrize("owner", [None, "", "missing"], ids=["none", "empty", "no-key"])
+def test_a_service_an_unidentified_program_serves_is_a_warning(installation, owner):
+    # Polder sends prompts with document contents there; it may be another user's process.
+    service = _svc(
+        "ollama",
+        skipped="127.0.0.1:11434 is already listening (another instance serves it)",
+        skip_kind="served",
+        owner=owner,
+    )
+    if owner == "missing":
+        del service["owner"]
+    checks = doctor.run_checks(installation, [], run=_preflight(service), which=_which({}))
+
+    [check] = [c for c in checks if c.text.startswith("ollama")]
+    assert check.level == doctor.WARN
+    assert check.text == (
+        "ollama: 127.0.0.1:11434 is already served by a program Polder cannot identify; "
+        "Polder sends its requests there."
+    )
+    assert check.fix == (
+        "Check which program listens on 127.0.0.1:11434 (it may belong to another user); "
+        "stop it if it is not yours, then start Polder again."
+    )
+
+
+def test_a_served_skip_with_unexpected_text_keeps_it(installation):
+    checks = doctor.run_checks(
+        installation,
+        [],
+        run=_preflight(_svc("ollama", skipped="something else", skip_kind="served")),
+        which=_which({}),
+    )
+
+    [check] = [c for c in checks if c.text.startswith("ollama")]
+    assert check.level == doctor.WARN
+    assert check.text.startswith("ollama: something else; it is already served by a program")
+    assert "the address of ollama" in check.fix
+
+
+def test_an_older_preflight_without_skip_kind_keeps_the_generic_fix(installation):
+    # An older run-all (reached through POLDER_ROOT) sends no skip_kind: nothing new may show.
+    checks = doctor.run_checks(
+        installation,
+        [],
+        run=_preflight(_svc("jira-agent", skipped="agents/jira/config.yaml does not exist")),
+        which=_which({}),
+    )
+
+    [check] = [c for c in checks if c.text.startswith("jira-agent")]
+    assert check.level == doctor.WARN
+    assert check.fix == (
+        "Only needed if you use it; the filesystem agent's config is created by "
+        "`python3 tools/setup.py --profile auto`."
+    )
+
+
+def test_a_config_skip_without_an_example_keeps_the_generic_fix(installation):
+    checks = doctor.run_checks(
+        installation,
+        [],
+        run=_preflight(
+            _svc(
+                "jira-agent",
+                skipped="agents/jira/config.yaml does not exist",
+                skip_kind="config",
+                config_path="agents/jira/config.yaml",
+                config_example="",
+            )
+        ),
+        which=_which({}),
+    )
+
+    [check] = [c for c in checks if c.text.startswith("jira-agent")]
+    assert check.level == doctor.WARN
+    assert check.fix.startswith("Only needed if you use it; the filesystem agent's config")
+
+
 def test_no_recorded_profile_is_a_warning_with_the_setup_command(installation):
     checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
 

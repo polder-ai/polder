@@ -264,6 +264,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a `.run.json.*.tmp` file stayed behind. The run-all control-channel tests no longer replace
   `subprocess.Popen` for the whole test process, and a run file that never appears fails the test
   instead of hanging it. The CI Python jobs time out after 30 minutes (#56).
+- `polder start` saw Polder ready only when run-all's process id matched the process it started,
+  which never happens on Windows, where the venv's `python.exe` starts run-all as a child: it now
+  recognizes its run by a launch id that run-all writes to `run.json` (#55).
+- `polder doctor` names the example config to copy for an agent without a config. A service that
+  another program already serves (such as Ollama) is fine when it can tell which program that
+  is, and a warning to check the port when it cannot, since Polder sends its requests there. An
+  older run-all that does not know `--launch-id` is still recognized by its process id (#55).
 - The gateway's CORS policy allows `PUT`, so the web app on its own port (development, the
   quickstart) can save a role edit and the settings.
 

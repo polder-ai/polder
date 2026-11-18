@@ -14,6 +14,12 @@ can read or change (POSIX), or whose owner is the current user (Windows). Anythi
 refused as *unsafe* (:class:`RunFileUnsafe`) and never removed automatically: someone may have
 planted it. Its ``gateway_url`` must be an http(s) address on loopback with a port and no path.
 
+``launch_id`` is the random id ``polder start`` passed to the run-all it started
+(``--launch-id``): the launcher knows its supervisor by that id, not by the pid, because on
+Windows the process it starts (the virtual environment's ``python.exe``) runs run-all as a child
+with a pid of its own. Optional fields such as this one are added without a version bump: a
+reader ignores keys it does not know and gives a missing one its default.
+
 Standard library only (plus :mod:`polder_sdk.paths` and :mod:`polder_sdk.profile` for the
 location): the supervisor and the ``polder`` command both read and write it through here.
 """
@@ -106,6 +112,8 @@ class RunInfo:
     detached: bool = False
     grace_s: float = 20.0
     log_dir: str = ""
+    #: The id of the `polder start` that started this supervisor ("" when none, or invalid).
+    launch_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": RUN_FILE_VERSION, **asdict(self)}
@@ -130,6 +138,7 @@ class RunInfo:
         if gateway and not loopback_url(gateway):
             raise RunFileUnsafe(f"{source}: `gateway_url` is not a loopback address; refusing it")
         grace = raw.get("grace_s", 20.0)
+        launch_id = raw.get("launch_id")
         return cls(
             pid=pid,
             port=port,
@@ -140,6 +149,7 @@ class RunInfo:
             detached=bool(raw.get("detached", False)),
             grace_s=float(grace) if isinstance(grace, int | float) else 20.0,
             log_dir=str(raw.get("log_dir") or ""),
+            launch_id=launch_id if isinstance(launch_id, str) and valid_nonce(launch_id) else "",
         )
 
 

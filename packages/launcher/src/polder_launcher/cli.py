@@ -16,7 +16,9 @@ loopback control channel; it never starts a service itself. Exit codes: 0 done, 
 from __future__ import annotations
 
 import argparse
+import hmac
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -50,7 +52,7 @@ from polder_launcher.runall import (
     spawn_detached,
     tail_lines,
 )
-from polder_sdk.runfile import RunFileError, loopback_url, pid_alive, read_run_file
+from polder_sdk.runfile import RunFileError, RunInfo, loopback_url, pid_alive, read_run_file
 
 EXIT_OK, EXIT_FAILED, EXIT_NOT_RUNNING = 0, 1, 3
 DEFAULT_START_TIMEOUT_S = 600.0
@@ -174,15 +176,37 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         for hint in service.get("prereqs") or []:
             ctx.out(f"Note: {service.get('name')} may not start: {hint}")
 
+    # How the run file of the run-all started here is recognized: not by its pid, because on
+    # Windows the process started here (the venv's python.exe) runs run-all as a child (#55).
+    # An older run-all (through POLDER_ROOT) does not take --launch-id; its preflight does not
+    # say it does, and its run is known by the pid as before.
+    launch_id = secrets.token_hex(16) if check.report.get("launch_id") is True else ""
     proc, console = spawn_detached(
-        installation, run_all_args, ctx.popen, warn=lambda text: ctx.out(f"Warning: {text}")
+        installation,
+        run_all_args,
+        ctx.popen,
+        warn=lambda text: ctx.out(f"Warning: {text}"),
+        launch_id=launch_id,
     )
     url = loopback_url(check.gateway_url)
     ctx.out(
         "Starting Polder in the background. The first start builds the web app and loads the "
         "models; that can take a few minutes."
     )
-    return _wait_until_ready(args, ctx, installation, proc, console, url)
+    return _wait_until_ready(args, ctx, installation, proc, console, url, launch_id)
+
+
+def _is_mine(info: RunInfo | None, launch_id: str, proc_pid: int) -> bool:
+    """True when the run file was written by the run-all this launch started.
+
+    With a launch id only that id counts, never the pid. Without one (an older run-all) the
+    run file must name the pid of the process started here.
+    """
+    if info is None:
+        return False
+    if launch_id:
+        return bool(info.launch_id) and hmac.compare_digest(info.launch_id, launch_id)
+    return info.pid == proc_pid
 
 
 def _wait_until_ready(
@@ -192,6 +216,7 @@ def _wait_until_ready(
     proc: Any,
     console: Path,
     url: str,
+    launch_id: str,
 ) -> int:
     deadline = ctx.clock() + args.timeout
     next_progress = ctx.clock() + PROGRESS_EVERY_S
@@ -207,7 +232,7 @@ def _wait_until_ready(
             info = read_run_file(installation.run_file)
         except RunFileError:
             info = None
-        mine = info is not None and info.pid == proc.pid
+        mine = _is_mine(info, launch_id, proc.pid)
         if mine and (not url or gateway_ready(url)):
             if url:
                 ctx.out(f"Polder is ready: {url}")

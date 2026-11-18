@@ -12,6 +12,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -281,8 +282,16 @@ def _preflight_run(report: dict[str, Any] | None, rc: int = 0, stderr: str = "")
     return run, calls
 
 
-def _report(*services: dict[str, Any]) -> dict[str, Any]:
-    return {"profile": "cpu-16gb", "gateway_url": GATEWAY, "services": list(services)}
+def _report(*services: dict[str, Any], launch_id: bool = True) -> dict[str, Any]:
+    """A preflight answer; ``launch_id=False`` is an older run-all without --launch-id."""
+    report: dict[str, Any] = {
+        "profile": "cpu-16gb",
+        "gateway_url": GATEWAY,
+        "services": list(services),
+    }
+    if launch_id:
+        report["launch_id"] = True
+    return report
 
 
 def _svc(name: str, port: int, **extra: Any) -> dict[str, Any]:
@@ -306,6 +315,11 @@ class Spawned:
         return self.rc
 
 
+def _launch_id(cmd: list[str]) -> str:
+    """The --launch-id the launcher passed to run-all."""
+    return cmd[cmd.index("--launch-id") + 1]
+
+
 def test_start_runs_run_all_detached_waits_for_the_gateway_and_opens_it(installation, monkeypatch):
     recorder = Recorder()
     run, calls = _preflight_run(_report(_svc("api", 3000)))
@@ -315,7 +329,10 @@ def test_start_runs_run_all_detached_waits_for_the_gateway_and_opens_it(installa
         spawned.append((cmd, kwargs))
         child = Spawned(pid=os.getpid())
         # What run-all does once the channel is open.
-        write_run_file(installation.run_file, RunInfo(pid=child.pid, port=1, token="t"))
+        write_run_file(
+            installation.run_file,
+            RunInfo(pid=child.pid, port=1, token="t", launch_id=_launch_id(cmd)),
+        )
         return child
 
     ready = iter([False, False, True])
@@ -327,10 +344,13 @@ def test_start_runs_run_all_detached_waits_for_the_gateway_and_opens_it(installa
     assert code == cli.EXIT_OK
     assert calls[0][2:] == ["--preflight", "--profile", "cpu-16gb"]
     cmd, kwargs = spawned[0]
+    assert re.fullmatch(r"[0-9a-f]{32}", _launch_id(cmd))
     assert cmd[2:] == [
         "--detached",
         "--log-dir",
         str(installation.log_dir),
+        "--launch-id",
+        _launch_id(cmd),
         "--profile",
         "cpu-16gb",
     ]
@@ -339,6 +359,117 @@ def test_start_runs_run_all_detached_waits_for_the_gateway_and_opens_it(installa
     assert kwargs["stdin"] is subprocess.DEVNULL
     assert f"Polder is ready: {GATEWAY}" in recorder.text
     assert recorder.opened == [GATEWAY]
+
+
+def test_start_accepts_its_own_run_file_whatever_the_pid(installation, monkeypatch):
+    # On Windows the venv's python.exe runs run-all as a child: the run file names another pid.
+    recorder = Recorder()
+    run, _calls = _preflight_run(_report(_svc("api", 3000)))
+
+    def popen(cmd, **kwargs):
+        write_run_file(
+            installation.run_file,
+            RunInfo(pid=os.getpid(), port=1, token="t", launch_id=_launch_id(cmd)),
+        )
+        return Spawned(pid=os.getpid() + 1)
+
+    monkeypatch.setattr(cli, "gateway_ready", lambda url: True)
+    ctx = _context(installation, recorder, run=run, popen=popen)
+
+    assert cli.main(["start", "--no-browser"], ctx) == cli.EXIT_OK
+    assert f"Polder is ready: {GATEWAY}" in recorder.text
+
+
+@pytest.mark.parametrize("other", ["0" * 32, ""], ids=["another-launch", "no-launch-id"])
+def test_start_ignores_a_run_file_from_another_launch(installation, monkeypatch, other):
+    # Even with the pid of the process it started: only the launch id counts.
+    recorder = Recorder()
+    run, _calls = _preflight_run(_report(_svc("api", 3000)))
+
+    def popen(cmd, **kwargs):
+        child = Spawned(pid=os.getpid())
+        write_run_file(
+            installation.run_file, RunInfo(pid=child.pid, port=1, token="t", launch_id=other)
+        )
+        return child
+
+    monkeypatch.setattr(cli, "gateway_ready", lambda url: True)
+    ctx = _context(installation, recorder, run=run, popen=popen)
+
+    code = cli.main(["start", "--no-browser", "--timeout", "20"], ctx)
+
+    assert code == cli.EXIT_FAILED
+    assert "Polder is ready" not in recorder.text
+    assert "Still starting (preparing the services)..." in recorder.text
+    assert "keeps going in the background" in recorder.text
+
+
+@pytest.mark.parametrize("capability", [None, False, "yes", 1], ids=repr)
+def test_an_older_run_all_gets_no_launch_id_and_is_known_by_its_pid(
+    installation, monkeypatch, capability
+):
+    # Reached through POLDER_ROOT, a run-all without --launch-id would exit 2 on the flag.
+    recorder = Recorder()
+    report = _report(_svc("api", 3000), launch_id=False)
+    if capability is not None:
+        report["launch_id"] = capability  # only a JSON true counts
+    run, _calls = _preflight_run(report)
+    spawned: list[list[str]] = []
+
+    def popen(cmd, **kwargs):
+        spawned.append(cmd)
+        child = Spawned(pid=os.getpid())
+        write_run_file(installation.run_file, RunInfo(pid=child.pid, port=1, token="t"))
+        return child
+
+    monkeypatch.setattr(cli, "gateway_ready", lambda url: True)
+    ctx = _context(installation, recorder, run=run, popen=popen)
+
+    assert cli.main(["start", "--no-browser"], ctx) == cli.EXIT_OK
+    assert "--launch-id" not in spawned[0]
+    assert f"Polder is ready: {GATEWAY}" in recorder.text
+
+
+def test_an_older_run_all_with_another_pid_is_not_taken_for_this_start(installation, monkeypatch):
+    recorder = Recorder()
+    run, _calls = _preflight_run(_report(_svc("api", 3000), launch_id=False))
+
+    def popen(cmd, **kwargs):
+        write_run_file(installation.run_file, RunInfo(pid=os.getpid(), port=1, token="t"))
+        return Spawned(pid=os.getpid() + 1)
+
+    monkeypatch.setattr(cli, "gateway_ready", lambda url: True)
+    ctx = _context(installation, recorder, run=run, popen=popen)
+
+    assert cli.main(["start", "--no-browser", "--timeout", "20"], ctx) == cli.EXIT_FAILED
+    assert "Polder is ready" not in recorder.text
+
+
+def test_is_mine_never_falls_back_to_the_pid_with_a_launch_id():
+    info = RunInfo(pid=42, port=1, token="t", launch_id="")
+    assert cli._is_mine(info, "ab" * 16, 42) is False
+    assert cli._is_mine(info, "", 42) is True
+    assert cli._is_mine(info, "", 43) is False
+    assert cli._is_mine(None, "", 42) is False
+    mine = RunInfo(pid=7, port=1, token="t", launch_id="ab" * 16)
+    assert cli._is_mine(mine, "ab" * 16, 42) is True
+
+
+def test_each_start_has_a_new_launch_id(installation):
+    run, _calls = _preflight_run(_report(_svc("api", 3000)))
+    ids: list[str] = []
+
+    def popen(cmd, **kwargs):
+        ids.append(_launch_id(cmd))
+        return Spawned(pid=1)
+
+    for _ in range(2):
+        ctx = _context(installation, Recorder(), run=run, popen=popen)
+        cli.main(["start", "--no-browser", "--timeout", "1"], ctx)
+
+    assert len(ids) == 2
+    assert ids[0] != ids[1]
+    assert all(re.fullmatch(r"[0-9a-f]{32}", value) for value in ids)
 
 
 def test_start_uses_the_recorded_profile_by_default(installation):
