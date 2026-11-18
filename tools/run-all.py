@@ -2649,8 +2649,8 @@ class SupervisorControl:
                 # Models and the recorded profile change only while setup runs: a running
                 # Polder is not re-provisioned through the browser.
                 return 409, {
-                    "error": "Polder is set up already; run `python3 tools/setup.py` to change "
-                    "the profile or the models"
+                    "error": "Polder is set up already; to change the profile or the models, see "
+                    "docs/operations/setup-wizard.md"
                 }
         return self.jobs.submit(kind, args)
 
