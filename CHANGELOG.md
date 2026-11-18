@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Setup from the browser, supervisor part: on a fresh install `polder start` starts only the
+  gateway (setup mode) and opens the admin sign-in with `next=/setup`. run-all's control channel
+  runs allow-listed setup jobs (hardware detection, model download or model pack import, the
+  documents folder) and an asynchronous reload into the recorded profile, records the profile only
+  after every model is verified, refuses installing jobs and reload once setup is done, and gives
+  its address and token to the gateway only (part of #48).
 - `tools/build-bundle.py` builds the per-OS download: one ZIP for Windows x64 or macOS on Apple
   silicon (Linux best effort) with `Polder.cmd` or `Polder.command` at its root, CPython with
   every Polder package installed from `uv.lock` with hashes, Node.js 24 with the built gateway and
