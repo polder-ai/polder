@@ -18,6 +18,9 @@ Selected with ``classifier.backend: openai``. It asks the same question as the O
   log line, in the classification cache key, and in the eval report. A server that hosts
   several models and lists ``classifier.model`` selects that one by name, so it stays. When the
   route fails or lists nothing, ``classifier.model`` is used and the log line says so.
+  llama-server names its model by its ``--model`` argument, a path that holds the user's
+  folders; :func:`model_label` reduces such an id to its file name, so the path stays out of
+  logs and reports and moving the models folder does not re-classify.
 
 The request goes through ``polder_sdk.inference_client.InferenceClient``, the platform's shared
 client for these servers. Classification excerpts are document content, so the base URL must
@@ -27,6 +30,7 @@ be on a loopback host unless ``classifier.openai_allow_remote`` says otherwise.
 from __future__ import annotations
 
 import logging
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlparse
 
@@ -69,6 +73,26 @@ def response_format(fmt: str | dict[str, Any]) -> dict[str, Any]:
     if isinstance(fmt, dict):
         return {"type": "json_schema", "json_schema": {"name": SCHEMA_NAME, "schema": fmt}}
     return {"type": "json_object"}
+
+
+def model_label(raw: str) -> str:
+    """The model id a server reports, without the folders when it is a path.
+
+    llama-server reports its ``--model`` argument, often an absolute path under the user's
+    profile. A path-like id becomes its file name: absolute on Windows (a drive, UNC, or
+    long-path prefix) or POSIX, holding a backslash, starting with ``~``, ``./`` or ``../``, or
+    ending in ``.gguf``. Other ids (``qwen3:14b``, ``Qwen/Qwen3-8B``, an alias) stay whole.
+    The result is empty for a path without a file name, such as a drive root.
+    """
+    path_like = (
+        PureWindowsPath(raw).is_absolute()
+        or PurePosixPath(raw).is_absolute()
+        or "\\" in raw
+        or raw.startswith(("~", "./", "../"))
+        or raw.lower().endswith(".gguf")
+    )
+    # PureWindowsPath splits on both separators on every platform; Path on Linux would not.
+    return PureWindowsPath(raw).name if path_like else raw
 
 
 class _ExtraBodyClient(InferenceClient):
@@ -138,8 +162,9 @@ class OpenAIBackend:
         )
         catalog = catalog if catalog is not None else message_catalog()
         self._retry_instruction = catalog.get("classifier.invalid_json_retry")
-        #: The model this backend classifies with: the one the server names, else
-        #: ``classifier.model``. Part of the classification cache key.
+        #: The model this backend classifies with: the one the server names (a path reduced
+        #: to its file name by :func:`model_label`), else ``classifier.model``. Part of the
+        #: classification cache key.
         self.model_name = self._served_model_name()
 
     def _served_model_name(self) -> str:
@@ -153,12 +178,14 @@ class OpenAIBackend:
         else:
             if configured in served:
                 # A server with several models (LM Studio, vLLM, Ollama) selects one by name.
-                name = configured
+                raw = configured
             elif served:
                 # llama-server: one model, whatever the request names.
-                name = served[0]
+                raw = served[0]
             else:
-                name = ""
+                raw = ""
+            # The raw id can be a path into the user's profile: never log it, at any level.
+            name = model_label(raw)
             if name:
                 logger.info(
                     "Classifier backend: OpenAI-compatible server at %s (model %s, as the "
@@ -167,7 +194,10 @@ class OpenAIBackend:
                     name,
                 )
                 return name
-            reason = f"{route} lists no model"
+            if raw:
+                reason = f"{route} names a path without a file name"
+            else:
+                reason = f"{route} lists no model"
         logger.warning(
             "Classifier backend: OpenAI-compatible server at %s (model %s from classifier.model: "
             "%s, so a model change on the server goes unnoticed by the classification cache)",

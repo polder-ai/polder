@@ -385,3 +385,112 @@ def test_the_ollama_cache_key_ignores_a_served_name():
     plain = _hasher(settings)._compute_input_hash("same question")
     named = _hasher(settings, SimpleNamespace(model_name=GGUF))._compute_input_hash("same question")
     assert named == plain
+
+
+# --- A served id that is a path (llama-server reports its --model argument) ---------------
+
+
+def _drive(rest: str) -> str:
+    """A Windows drive path, built at runtime: the hygiene check flags literal ones."""
+    return "C:" + rest
+
+
+#: Absolute ids as llama-server reports them, per platform and spelling.
+ABSOLUTE_IDS = {
+    "windows": _drive("\\Users\\example\\polder\\models\\" + GGUF),
+    "windows-forward-slashes": _drive("/Users/example/polder/models/" + GGUF),
+    "unc": "\\\\files.example.test\\share\\models\\" + GGUF,
+    "long-path": "\\\\?\\" + _drive("\\Users\\example\\polder\\models\\" + GGUF),
+    "posix": "/home/example/polder/models/" + GGUF,
+}
+
+#: Relative ids: llama-server started with a relative --model.
+RELATIVE_IDS = {
+    "posix": "models/" + GGUF,
+    "windows-parent": "..\\models\\" + GGUF,
+    "dot": "./models/" + GGUF,
+    "home": "~/polder/models/" + GGUF,
+}
+
+
+@pytest.mark.parametrize("raw", list(ABSOLUTE_IDS.values()), ids=list(ABSOLUTE_IDS))
+def test_an_absolute_served_path_is_reduced_to_its_file_name(httpx_mock: HTTPXMock, caplog, raw):
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models(raw))
+    caplog.set_level(logging.DEBUG)
+
+    backend = OpenAIBackend(_config(openai_base_url=SERVED, model="qwen3:14b"), KEYS)
+
+    assert backend.model_name == GGUF
+    [line] = [r for r in caplog.records if "Classifier backend" in r.getMessage()]
+    assert line.levelno == logging.INFO
+    assert f"(model {GGUF}," in line.getMessage()
+    # The path is in no log line at any level: not whole, not its folders, not its separators.
+    assert raw not in caplog.text
+    ours = [r.getMessage() for r in caplog.records if r.name.startswith("filesystem.")]
+    logged = "\n".join(ours).replace(SERVED, "")
+    for part in ("example", "Users", "home", "models", "\\", "/"):
+        assert part not in logged
+
+
+@pytest.mark.parametrize("raw", list(RELATIVE_IDS.values()), ids=list(RELATIVE_IDS))
+def test_a_relative_served_path_is_reduced_to_its_file_name(httpx_mock: HTTPXMock, raw):
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models(raw))
+    backend = OpenAIBackend(_config(openai_base_url=SERVED, model="qwen3:14b"), KEYS)
+    assert backend.model_name == GGUF
+
+
+@pytest.mark.parametrize("raw", ["qwen3:14b", "Qwen/Qwen3-8B", "qwen3.5-4b-q4_k_m"])
+def test_a_served_name_that_is_not_a_path_is_kept_as_is(httpx_mock: HTTPXMock, raw):
+    """Ollama tags, Hugging Face repo ids and llama-server --alias names stay whole."""
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models(raw))
+    backend = OpenAIBackend(_config(openai_base_url=SERVED, model="other"), KEYS)
+    assert backend.model_name == raw
+
+
+def test_the_configured_model_wins_over_a_served_path(httpx_mock: HTTPXMock):
+    served = _models(ABSOLUTE_IDS["windows"], "qwen3:14b")
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=served)
+    backend = OpenAIBackend(_config(openai_base_url=SERVED, model="qwen3:14b"), KEYS)
+    assert backend.model_name == "qwen3:14b"
+
+
+@pytest.mark.parametrize("raw", [_drive("\\"), "/"], ids=["drive-root", "posix-root"])
+def test_a_served_path_without_a_file_name_falls_back_to_the_configured_model(
+    httpx_mock: HTTPXMock, caplog, raw
+):
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models(raw))
+
+    backend = OpenAIBackend(_config(openai_base_url=SERVED, model="qwen3:14b"), KEYS)
+
+    assert backend.model_name == "qwen3:14b"
+    [line] = [r for r in caplog.records if "Classifier backend" in r.getMessage()]
+    assert line.levelno == logging.WARNING
+    assert "classifier.model" in line.getMessage()
+    assert raw not in line.getMessage().replace(f"{SERVED}/v1/models", "").replace(SERVED, "")
+
+
+def test_the_model_label_function_shortens_only_paths():
+    from polder_agent_filesystem.classifier.openai_backend import model_label
+
+    for raw in [*ABSOLUTE_IDS.values(), *RELATIVE_IDS.values()]:
+        assert model_label(raw) == GGUF, raw
+    assert model_label(GGUF.upper()) == GGUF.upper()  # a bare file name stays
+    for raw in ("qwen3:14b", "Qwen/Qwen3-8B", "qwen3.5-4b-q4_k_m"):
+        assert model_label(raw) == raw
+    assert model_label(_drive("\\")) == ""
+
+
+def test_moving_the_models_keeps_the_cache_key(httpx_mock: HTTPXMock):
+    """The same file under another folder is the same model: no re-classification."""
+    settings = _settings("openai")
+    settings.classifier.openai_base_url = SERVED
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models(ABSOLUTE_IDS["windows"]))
+    moved = _drive("\\models-elsewhere\\" + GGUF)
+    httpx_mock.add_response(url=f"{SERVED}/v1/models", json=_models(moved))
+
+    first = _hasher(settings, create_backend(settings))._compute_input_hash("same question")
+    second = _hasher(settings, create_backend(settings))._compute_input_hash("same question")
+
+    assert first == second
+    bare = _hasher(settings, SimpleNamespace(model_name=GGUF))._compute_input_hash("same question")
+    assert first == bare

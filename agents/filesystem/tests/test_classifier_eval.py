@@ -287,6 +287,45 @@ def test_the_model_column_names_the_model_the_server_serves(ev, tmp_path, settin
     assert "| openai | openai | Qwen3.5-4B-Q4_K_M.gguf |" in markdown
 
 
+def test_the_report_holds_no_absolute_path(ev, tmp_path, settings, httpx_mock):
+    """llama-server names its model by the path it was started with; the report must not.
+
+    Through the real OpenAIBackend, with the server's answers mocked.
+    """
+    gguf = "Qwen3.5-4B-Q4_K_M.gguf"
+    served = "C:" + "\\Users\\example\\polder\\models\\" + gguf  # built: hygiene flags literals
+    base = settings.classifier.openai_base_url.rstrip("/")
+    httpx_mock.add_response(url=f"{base}/v1/models", json={"data": [{"id": served}]})
+    httpx_mock.add_response(url=f"{base}/health", status_code=200)
+    httpx_mock.add_response(
+        url=f"{base}/v1/chat/completions",
+        json={"choices": [{"message": {"content": '{"domain": "HR", "confidence": 0.9}'}}]},
+        is_reusable=True,
+    )
+    labels = _three_files(tmp_path)
+    files = ev.load_labels(labels)
+
+    report = ev.evaluate(
+        settings, files, [ev.parse_backend_spec("openai")], labels=str(labels), warmup=0
+    )
+    output = tmp_path / "out" / "run.json"
+    markdown = ev.write_report(report, files, output)
+
+    [openai] = report["backends"]
+    assert openai["status"] == "ok"
+    assert openai["model"] == gguf
+    assert f"| openai | openai | {gguf} |" in markdown
+    # Inside the checkout: relative to the repository root; outside it: the file name only.
+    assert report["config"] == f"agents/filesystem/{_EXAMPLE_CONFIG.name}"
+    assert report["labels"] == labels.name
+    assert f"- Configuration: `agents/filesystem/{_EXAMPLE_CONFIG.name}`" in markdown
+    assert f"- Labeled set: `{labels.name}` (3 files)" in markdown
+    for text in (output.read_text(encoding="utf-8"), markdown):
+        for absolute in (served, str(tmp_path), str(_AGENT.parents[1]), "example\\"):
+            assert absolute not in text
+        assert "example\\\\" not in text  # the JSON spelling of a backslash
+
+
 def test_the_keyword_pre_pass_is_off_unless_asked(ev, tmp_path, settings):
     path = _labels(
         tmp_path,
@@ -449,6 +488,9 @@ def test_main_runs_the_example_set_and_exits_0(ev, tmp_path, settings, monkeypat
     assert code == 0
     assert "## Per file" in capsys.readouterr().out
     data = json.loads(output.read_text(encoding="utf-8"))
+    # Relative to the repository root, never the absolute path of this checkout.
+    assert data["config"] == f"agents/filesystem/{_EXAMPLE_CONFIG.name}"
+    assert data["labels"] == "agents/filesystem/eval/labels.example.yaml"
     assert data["agreement"][0] == {
         "a": "ollama",
         "b": "openai",

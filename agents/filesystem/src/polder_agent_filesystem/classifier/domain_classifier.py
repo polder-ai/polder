@@ -325,8 +325,10 @@ class DomainClassifier:
         For such a backend the model is the one the server reports serving
         (``OpenAIBackend.model_name``), not ``classifier.model``: llama-server
         ignores the name in the request, so only the served name changes when
-        someone starts it on another model, and that must re-classify. A backend
-        without the attribute (a test stub) falls back to ``classifier.model``.
+        someone starts it on another model, and that must re-classify. A served
+        id that is a path counts by its file name only (``model_label``), so
+        moving the models folder keeps the key. A backend without the attribute
+        (a test stub) falls back to ``classifier.model``.
 
         This does not change classification OUTPUT: the same question to the
         same model with the same decoder gives the same answer. It only changes

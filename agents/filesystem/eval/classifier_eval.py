@@ -65,6 +65,8 @@ from polder_agent_filesystem.config import ClassifierConfig, Settings, load_conf
 from polder_agent_filesystem.processor.parser_registry import extract_text
 
 HERE = Path(__file__).resolve().parent
+#: The checkout this script sits in (agents/filesystem/eval/ below it).
+REPO_ROOT = HERE.parents[2]
 DEFAULT_LABELS = HERE / "labels.example.yaml"
 DEFAULT_OUTPUT = HERE / "last-run.json"
 DEFAULT_BACKENDS = ("ollama", "openai")
@@ -355,6 +357,20 @@ def parse_files(files: list[LabeledFile], settings: Settings) -> dict[str, str |
 # --- Report -----------------------------------------------------------------------------
 
 
+def report_path(path: str | Path) -> str:
+    """A path as the report shows it: relative to the repository root, else the file name.
+
+    An absolute path names the user's folders, and a report gets shared.
+    """
+    if not str(path):
+        return ""
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return resolved.name
+
+
 def percentile(values: list[float], pct: float) -> float | None:
     """Nearest-rank percentile (0..100); None without values."""
     if not values:
@@ -568,7 +584,8 @@ def evaluate(
         except Exception as exc:  # a missing optional client, a refused URL, a bad type
             entry["status"] = f"could not start: {type(exc).__name__}: {exc}"
             continue
-        # The model the server says it serves (llama-server ignores classifier.model).
+        # The model the server says it serves (llama-server ignores classifier.model), a path
+        # reduced to its file name.
         entry["model"] = getattr(inner, "model_name", None) or entry["model"]
         probe = getattr(inner, "is_available", None)
         if callable(probe) and not probe():
@@ -595,8 +612,8 @@ def evaluate(
 
     return {
         "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "config": settings.source_path,
-        "labels": labels,
+        "config": report_path(settings.source_path),
+        "labels": report_path(labels),
         "keyword_pre_pass": keyword_pre_pass,
         "backends": backends,
         "agreement": agreement(results_by_label),

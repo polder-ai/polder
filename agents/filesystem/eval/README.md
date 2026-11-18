@@ -65,9 +65,11 @@ uv run python agents/filesystem/eval/classifier_eval.py `
 Without `--backend`, the eval compares `ollama` and `openai` with the values from the
 configuration. llama-server ignores `model` and serves the model it was started with, so on the
 OpenAI side the report's Model column shows the model the server names on `GET /v1/models`, and
-`model` only when that route fails. The configuration is found the way the agent finds it: `--config`, then
-`POLDER_FILESYSTEM_CONFIG`, then `agents/filesystem/config.yaml`, then the example. A system
-profile (`POLDER_PROFILE`) applies too.
+`model` only when that route fails. llama-server names its model by the path it was started
+with; the report shows only the file name. The configuration is found the way the agent finds
+it: `--config`, then `POLDER_FILESYSTEM_CONFIG`, then `agents/filesystem/config.yaml`, then the
+example. A system profile (`POLDER_PROFILE`) applies too. The report names the configuration and
+the labeled set relative to the repository root, or by file name when they are outside it.
 
 The report is printed and written to `agents/filesystem/eval/last-run.json` and `last-run.md`
 (both gitignored; `--output PATH` puts them elsewhere). The exit code is 0 when every backend ran,

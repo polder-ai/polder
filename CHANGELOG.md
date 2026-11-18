@@ -253,7 +253,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   falls back to `classifier.model`, and says so, when the route fails. Its structured-output log
   line now comes from the `openai` backend's logger. The Ollama cache key is unchanged; files the
   `openai` backend cached under a `classifier.model` that the server does not serve are
-  classified again once (#39).
+  classified again once (#39). A path-like id the server reports, such as llama-server's
+  `--model` path, is reduced to its file name in the log line, the eval report, and the cache
+  key, so moving the models folder no longer re-classifies. Installs from `main` that used the
+  `openai` backend since that fix classify their LLM-classified files again once. The eval
+  report's Configuration and Labeled-set lines now show paths relative to the repository root,
+  or the file name, instead of absolute paths (#59).
 - Hardware detection infers `unified_memory: true` on Windows, where the pinned llama.cpp builds
   print no `uma` flag, for an AMD or Intel GPU whose firmware carve-out is its dedicated memory or
   whose llama.cpp device sees well beyond it, such as the AMD Ryzen AI Max (Radeon 8060S); a
