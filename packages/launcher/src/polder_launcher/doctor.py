@@ -13,9 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from polder_launcher.client import SupervisorState, find_supervisor
-from polder_launcher.layout import Installation
+from polder_launcher.layout import CHECKOUT_COMMAND, Installation
 from polder_launcher.runall import Preflight, Runner, preflight
 from polder_sdk import paths
+from polder_sdk.bundle import Bundle
 from polder_sdk.profile import ProfileError, check_recorded_profile, read_profile_state
 from polder_sdk.runfile import private_file_problems
 
@@ -54,9 +55,38 @@ def find_pnpm(which: Callable[[str], str | None]) -> list[str] | None:
     return [corepack, "pnpm"] if corepack else None
 
 
+REINSTALL = "Install Polder again; the download or the unpacking may be incomplete."
+
+
+def _runtime(what: str, path: Path | None, *, needed_for: str) -> Check:
+    """One bundled runtime: present, missing from the bundle, or named but not there."""
+    if path is None:
+        return Check(WARN, f"the bundle has no {what}; {needed_for} cannot start.", REINSTALL)
+    if path.exists():
+        return Check(OK, f"bundled {what}: {path}")
+    return Check(PROBLEM, f"the bundled {what} is missing: {path}", REINSTALL)
+
+
+def _bundle_tools(bundle: Bundle) -> list[Check]:
+    """A packaged installation: its own runtimes instead of uv, Node.js, pnpm, and a venv."""
+    release = f" {bundle.release}" if bundle.release else ""
+    return [
+        Check(OK, f"Polder bundle{release} for {bundle.os} ({bundle.arch}): {bundle.marker}"),
+        _runtime("Python", bundle.python, needed_for="Polder"),
+        _runtime("Node.js", bundle.node, needed_for="the gateway"),
+        _runtime("llama.cpp", bundle.llama_cpp_dir, needed_for="the local models"),
+    ]
+
+
 def _tools(installation: Installation, which: Callable[[str], str | None]) -> list[Check]:
     # Resolved here, not by loading tools/bootstrap_helpers.py: the doctor runs no code of the
     # installation it checks.
+    detection = installation.bundle
+    if detection.bundle is not None:
+        return _bundle_tools(detection.bundle)
+    if detection.problem:
+        # Not a usable bundle, and not a checkout either: uv and pnpm advice would mislead.
+        return [Check(PROBLEM, detection.problem, REINSTALL)]
     checks: list[Check] = []
     uv = find_uv(installation.env, which)
     pnpm = find_pnpm(which)
@@ -253,7 +283,9 @@ def _skipped(name: str, skipped: str, service: Mapping[str, Any]) -> Check:
     return Check(WARN, f"{name} does not start: {skipped}.", fix)
 
 
-def _services(result: Preflight, running: bool) -> list[Check]:
+def _services(
+    result: Preflight, running: bool, stop_cmd: str = f"{CHECKOUT_COMMAND} stop"
+) -> list[Check]:
     if result.report is None:
         return [
             Check(PROBLEM, f"run-all cannot check the services: {line}", "")
@@ -281,7 +313,7 @@ def _services(result: Preflight, running: bool) -> list[Check]:
                 Check(
                     PROBLEM,
                     f"port {service.get('port')} ({name}) is already taken{by}.",
-                    "Stop that program. If it is an earlier Polder, run `uv run polder stop`; "
+                    f"Stop that program. If it is an earlier Polder, run `{stop_cmd}`; "
                     "if that says Polder is not running, end the process "
                     "(Activity Monitor, Task Manager, or `kill <pid>`).",
                 )
@@ -308,7 +340,7 @@ def run_checks(
     supervisor, running = _supervisor(installation)
     checks += supervisor
     result = preflight(installation, run_all_args, run)
-    checks += _services(result, running)
+    checks += _services(result, running, installation.polder_command("stop"))
     return checks
 
 

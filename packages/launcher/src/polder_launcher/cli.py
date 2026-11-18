@@ -16,7 +16,10 @@ loopback control channel; it never starts a service itself. Exit codes: 0 done, 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hmac
+import importlib.util
+import io
 import re
 import secrets
 import subprocess
@@ -26,6 +29,7 @@ import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 from polder_launcher import doctor
@@ -52,13 +56,21 @@ from polder_launcher.runall import (
     spawn_detached,
     tail_lines,
 )
+from polder_sdk import paths
 from polder_sdk.runfile import RunFileError, RunInfo, loopback_url, pid_alive, read_run_file
 
 EXIT_OK, EXIT_FAILED, EXIT_NOT_RUNNING = 0, 1, 3
 DEFAULT_START_TIMEOUT_S = 600.0
 PROGRESS_EVERY_S = 15.0
-START_CMD = "uv run polder start"
-STOP_CMD = "uv run polder stop"
+#: A packaged installation prepares its data directory with the helpers of setup.
+SETUP_TOOL = Path("tools") / "setup.py"
+_SETUP_MODULE = "polder_setup_for_launcher"
+#: The name under which tools/setup.py loads ``polder_sdk/paths.py`` by file path. A bundle
+#: ships the SDK installed, not as source, so the launcher lends setup the installed module.
+#: Must match ``name`` in ``load_sdk_paths()`` of tools/setup.py, which returns a module already
+#: in ``sys.modules`` under it; a rename there breaks the first start of a bundle (the tests in
+#: packages/launcher/tests/test_layout_bundle.py catch it).
+_SETUP_SDK_PATHS_MODULE = "polder_sdk_paths_for_setup"
 
 
 @dataclass
@@ -99,10 +111,12 @@ def _say_not_running(ctx: Context, installation: Installation, found: Supervisor
     elif found.state is SupervisorState.STALE and found.info is not None:
         ctx.out(
             f"Polder is not running. A run file from an earlier run (pid {found.info.pid}) was "
-            f"left behind at {installation.run_file}; `{START_CMD}` removes it."
+            f"left behind at {installation.run_file}; `{installation.polder_command('start')}` "
+            "removes it."
         )
     elif found.state is SupervisorState.UNREADABLE:
-        ctx.out(f"Polder is not running. {found.problem}; `{START_CMD}` replaces it.")
+        start = installation.polder_command("start")
+        ctx.out(f"Polder is not running. {found.problem}; `{start}` replaces it.")
     else:
         ctx.out("Polder is not running.")
 
@@ -139,9 +153,87 @@ def _open(ctx: Context, installation: Installation, url: str, no_browser: bool) 
         ctx.out(f"Open {url} in your browser.")
 
 
+class _Lines(io.TextIOBase):
+    """A text stream that hands every complete line to ``out`` (what setup prints)."""
+
+    def __init__(self, out: Callable[[str], None]) -> None:
+        self._out = out
+        self._pending = ""
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        *lines, self._pending = (self._pending + text).split("\n")
+        for line in lines:
+            self._out(line)
+        return len(text)
+
+    def flush(self) -> None:
+        if self._pending:
+            self._out(self._pending)
+            self._pending = ""
+
+
+def _load_setup(root: Path) -> ModuleType:
+    """``tools/setup.py`` of the installation, loaded by path (it imports its own siblings)."""
+    path = root / SETUP_TOOL
+    spec = importlib.util.spec_from_file_location(_SETUP_MODULE, path)
+    if spec is None or spec.loader is None:
+        raise LauncherError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    tools = str(path.parent)
+    added = tools not in sys.path
+    if added:
+        sys.path.insert(0, tools)
+    sys.modules[_SETUP_MODULE] = module  # dataclasses resolve annotations through it
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop(_SETUP_MODULE, None)
+        raise LauncherError(f"cannot load {path}: {exc}") from exc
+    finally:
+        if added:
+            sys.path.remove(tools)
+    return module
+
+
+def _prepare_packaged_install(ctx: Context, installation: Installation) -> bool:
+    """Create the data directory and the configs a first start needs; False when that failed.
+
+    The same steps as setup, with setup's own helpers: the folders owner-only, ``polder.yaml``
+    copied from the example, and the filesystem agent's config. Existing files are kept.
+    """
+    data = installation.data_dir
+    ctx.out(f"Your Polder data: {data}")
+    lent = _SETUP_SDK_PATHS_MODULE not in sys.modules
+    if lent:
+        sys.modules[_SETUP_SDK_PATHS_MODULE] = paths
+    sink = _Lines(ctx.out)
+    try:
+        setup = _load_setup(installation.root)
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            setup.prepare_data_dir(installation.env)
+            setup.ensure_platform_config(root=installation.root, env=installation.env)
+            setup.ensure_filesystem_config(root=installation.root, env=installation.env)
+    except (OSError, ValueError, LauncherError) as exc:
+        ctx.out(f"Polder cannot prepare {data}: {exc}")
+        return False
+    finally:
+        sink.flush()
+        sys.modules.pop(_SETUP_MODULE, None)
+        if lent:
+            sys.modules.pop(_SETUP_SDK_PATHS_MODULE, None)
+    return True
+
+
 def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
     installation = ctx.load()
     ctx.out(f"Polder in {installation.root}")
+    packaged = installation.bundle
+    if packaged.problem:
+        ctx.out(f"Polder cannot start: {packaged.problem}. Install Polder again.")
+        return EXIT_FAILED
     found = find_supervisor(installation.run_file)
     if found.state is SupervisorState.UNSAFE:
         _say_unsafe(ctx, installation, found)
@@ -153,6 +245,8 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         return EXIT_OK
     if clear_stale(installation.run_file, found):
         ctx.out(f"Removed a run file left behind by an earlier run ({installation.run_file}).")
+    if packaged.is_bundle and not _prepare_packaged_install(ctx, installation):
+        return EXIT_FAILED
 
     run_all_args = _run_all_args(args, installation)
     check = preflight(installation, run_all_args, ctx.run)
@@ -160,7 +254,9 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         ctx.out("Polder cannot start:")
         for line in check.errors:
             ctx.out(f"  {line}")
-        ctx.out("`uv run polder doctor` checks everything and says how to fix it.")
+        ctx.out(
+            f"`{installation.polder_command('doctor')}` checks everything and says how to fix it."
+        )
         return EXIT_FAILED
     if check.busy:
         for service in check.busy:
@@ -169,7 +265,8 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
             ctx.out(f"Port {service.get('port')} is taken {by}; {service.get('name')} needs it.")
         ctx.out(
             "Polder did not start. Stop that program first. If it is an earlier Polder, run "
-            f"`{STOP_CMD}`; `uv run polder doctor` shows more."
+            f"`{installation.polder_command('stop')}`; `{installation.polder_command('doctor')}` "
+            "shows more."
         )
         return EXIT_NOT_RUNNING
     for service in check.services:
@@ -189,9 +286,11 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         launch_id=launch_id,
     )
     url = loopback_url(check.gateway_url)
+    # A bundle ships the built web app; a checkout builds it on the first start.
+    first = "loads" if packaged.is_bundle else "builds the web app and loads"
     ctx.out(
-        "Starting Polder in the background. The first start builds the web app and loads the "
-        "models; that can take a few minutes."
+        f"Starting Polder in the background. The first start {first} the models; that can "
+        "take a few minutes."
     )
     return _wait_until_ready(args, ctx, installation, proc, console, url, launch_id)
 
@@ -226,7 +325,8 @@ def _wait_until_ready(
             ctx.out(f"Polder stopped while starting (exit code {rc}). The last lines it wrote:")
             for line in tail_lines(console, 25):
                 ctx.out(f"  {line}")
-            ctx.out(f"The whole log: {console}. `uv run polder doctor` checks the setup.")
+            doctor_cmd = installation.polder_command("doctor")
+            ctx.out(f"The whole log: {console}. `{doctor_cmd}` checks the setup.")
             return EXIT_NOT_RUNNING if rc == EXIT_NOT_RUNNING else EXIT_FAILED
         try:
             info = read_run_file(installation.run_file)
@@ -240,7 +340,8 @@ def _wait_until_ready(
                 ctx.out("Polder runs (no gateway on this machine).")
             _open(ctx, installation, url, args.no_browser)
             ctx.out(
-                f"Index your documents with `uv run polder index`; stop Polder with `{STOP_CMD}`."
+                f"Index your documents with `{installation.polder_command('index')}`; stop "
+                f"Polder with `{installation.polder_command('stop')}`."
             )
             return EXIT_OK
         if ctx.clock() >= next_progress:
@@ -249,7 +350,8 @@ def _wait_until_ready(
         ctx.sleep(1.0)
     ctx.out(
         f"Polder is still starting after {args.timeout:.0f} s and keeps going in the background. "
-        "`uv run polder status` shows what is up, `uv run polder logs` what it prints."
+        f"`{installation.polder_command('status')}` shows what is up, "
+        f"`{installation.polder_command('logs')}` what it prints."
     )
     return EXIT_FAILED
 
@@ -364,7 +466,7 @@ def cmd_index(args: argparse.Namespace, ctx: Context) -> int:
     installation = ctx.load()
     client = _client(ctx, installation)
     if client is None:
-        ctx.out(f"Start it first with `{START_CMD}`.")
+        ctx.out(f"Start it first with `{installation.polder_command('start')}`.")
         return EXIT_NOT_RUNNING
     try:
         code, body = client.index()
@@ -385,7 +487,8 @@ def cmd_index(args: argparse.Namespace, ctx: Context) -> int:
             ctx.out(f"Cannot index {name}: {result.get('error') or status}")
     if code in (200, 202):
         ctx.out(
-            "`uv run polder logs --follow` shows the progress; `uv run polder status` shows "
+            f"`{installation.polder_command('logs --follow')}` shows the progress; "
+            f"`{installation.polder_command('status')}` shows "
             "when it is done."
         )
         return EXIT_OK
@@ -414,7 +517,8 @@ def cmd_logs(args: argparse.Namespace, ctx: Context) -> int:
     directory = _log_dir(installation)
     current = _newest_log(directory)
     if current is None:
-        ctx.out(f"No log files in {directory} yet; `{START_CMD}` writes them there.")
+        start = installation.polder_command("start")
+        ctx.out(f"No log files in {directory} yet; `{start}` writes them there.")
         return EXIT_FAILED
     for line in tail_lines(current, args.lines):
         ctx.out(line)

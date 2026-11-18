@@ -12,6 +12,12 @@ accident, and the commands that start something say which installation they use.
 same, with a parser of its own (nothing from the installation is executed for it); the shell's
 value always wins. Without it, the files stay in the checkout's ``data/`` folder, next to
 ``state.json``.
+
+A packaged installation (a bundle: ``bundle.json`` at its root, see ``polder_sdk.bundle``) is
+read-only and replaced on update, so there the launcher sets ``POLDER_DATA_DIR`` itself when
+neither the shell nor ``.env`` does: the per-user data directory of the operating system
+(``polder_sdk.paths.default_data_dir``), passed on to run-all and every service. A checkout
+never gets that default (ADR 0007).
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from polder_sdk import paths
+from polder_sdk.bundle import Detection, detect_bundle
 from polder_sdk.profile import state_file
 from polder_sdk.runfile import run_file
 
@@ -34,6 +41,15 @@ LOG_COMPONENT = "run-all"
 LOG_PATTERN = "run-all-*.log"
 #: What the detached supervisor prints before its daily log is open (start-up errors).
 CONSOLE_LOG_NAME = "run-all.console.log"
+#: How a checkout runs the `polder` command, as the messages name it.
+CHECKOUT_COMMAND = "uv run polder"
+#: How a bundle runs it: its double-click entries (deploy/bundle/) take the command as argument.
+BUNDLE_COMMAND_WINDOWS = "Polder.cmd"
+BUNDLE_COMMAND_POSIX = "./Polder.command"
+#: In a bundle, the interpreter ignores PYTHON* variables (-E: PYTHONPATH, PYTHONHOME) and the
+#: user's site-packages (-s), so another installation cannot shadow the bundle's packages. Not
+#: -I: its -P would drop tools/ from sys.path, and run-all imports its siblings from there.
+BUNDLE_PYTHON_FLAGS = ("-E", "-s")
 
 
 class LauncherError(RuntimeError):
@@ -132,9 +148,35 @@ class Installation:
         return in_data if in_data is not None else self.run_file.parent / "logs" / LOG_COMPONENT
 
     @property
+    def bundle(self) -> Detection:
+        """Whether this is a packaged installation (``bundle.json``), and why not when unusable."""
+        return detect_bundle(self.root)
+
+    @property
     def python(self) -> str:
         """The interpreter that runs run-all: this one, the workspace's."""
         return sys.executable
+
+    @property
+    def python_cmd(self) -> list[str]:
+        """The interpreter and its flags, for run-all and the other tools the launcher runs.
+
+        In a bundle with :data:`BUNDLE_PYTHON_FLAGS`; in a checkout the interpreter alone.
+        """
+        flags = BUNDLE_PYTHON_FLAGS if self.bundle.is_bundle else ()
+        return [self.python, *flags]
+
+    def polder_command(self, command: str, *, windows: bool | None = None) -> str:
+        """How a user runs ``polder <command>`` here, for messages.
+
+        ``uv run polder <command>`` in a checkout; in a bundle its entry script,
+        ``Polder.cmd <command>`` on Windows and ``./Polder.command <command>`` elsewhere.
+        """
+        if not self.bundle.is_bundle:
+            return f"{CHECKOUT_COMMAND} {command}"
+        is_windows = os.name == "nt" if windows is None else windows
+        entry = BUNDLE_COMMAND_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
+        return f"{entry} {command}"
 
 
 def load_installation(
@@ -145,10 +187,12 @@ def load_installation(
     """Find the installation and complete the environment from its ``.env``.
 
     Only ``POLDER_DATA_DIR`` is taken from ``.env`` (when the shell has none): it decides where
-    the run file is. run-all loads the rest of the file itself.
+    the run file is. run-all loads the rest of the file itself. When neither sets it and the
+    installation is a usable bundle, it is the per-user data directory.
 
     Raises:
-        LauncherError: no installation, or ``POLDER_DATA_DIR`` is not an absolute path.
+        LauncherError: no installation, ``POLDER_DATA_DIR`` is not an absolute path, or a
+            bundle's default data directory cannot be found (no home directory).
     """
     environ = dict(os.environ if env is None else env)
     root = find_root(environ, cwd, module_file)
@@ -156,6 +200,14 @@ def load_installation(
         value = env_file_value(root / ENV_FILE, paths.ENV_DATA_DIR).strip()
         if value:
             environ[paths.ENV_DATA_DIR] = value
+    if not environ.get(paths.ENV_DATA_DIR, "").strip() and detect_bundle(root).is_bundle:
+        try:
+            default = paths.default_data_dir(env=environ)
+        except RuntimeError as exc:  # Path.home() without a home directory
+            raise LauncherError(
+                f"cannot find your data directory ({exc}); set {paths.ENV_DATA_DIR}"
+            ) from exc
+        environ[paths.ENV_DATA_DIR] = str(default)
     try:
         paths.data_dir(environ)
     except paths.DataDirError as exc:

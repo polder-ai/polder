@@ -179,6 +179,7 @@ from control_channel import (  # noqa: E402 - imports polder_sdk, importable onl
     parent_alive_check,
     stop_in_order,
 )
+from polder_sdk.bundle import console_script, detect_bundle, runner_args  # noqa: E402
 from polder_sdk.paths import (  # noqa: E402
     config_dir,
     config_file_for,
@@ -690,9 +691,16 @@ def _resolve_uv(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     command = str(spec.get("command") or "").strip()
     if not command:
         raise ValueError(f"{name}: type 'uv' needs a `command` (a workspace entry point)")
+    detection = detect_bundle(REPO_ROOT)
+    if detection.bundle is not None:
+        # A bundle (bundle.json) has no uv: its packages are installed into the bundled
+        # Python, which runs this script, and the runner calls the entry point there.
+        cmd = [sys.executable, *runner_args(command, _str_args(spec))]
+        return ResolvedCommand(cmd=cmd, cwd=_service_cwd(spec), env=spec.get("env") or {})
     uv = resolve_uv()
     if uv is None:
-        raise FileNotFoundError(f"{name}: {_uv_missing_hint()}")
+        problem = f"; {detection.problem}" if detection.problem else ""
+        raise FileNotFoundError(f"{name}: {_uv_missing_hint()}{problem}")
     # --no-sync: run in the existing workspace venv; never install or download at runtime.
     cmd = [*uv, "run", "--no-sync", command, *_str_args(spec)]
     return ResolvedCommand(cmd=cmd, cwd=_service_cwd(spec), env=spec.get("env") or {})
@@ -703,8 +711,17 @@ def _describe_uv(spec: dict[str, Any]) -> str:
 
 
 def _uv_prereqs(name: str, spec: dict[str, Any]) -> list[str]:
+    detection = detect_bundle(REPO_ROOT)
+    if detection.bundle is not None:
+        command = str(spec.get("command") or "").strip()
+        if command and console_script(command) is None:
+            return [
+                f"{command} is not installed in the bundled Python ({sys.executable}); "
+                "the bundle is incomplete: install Polder again"
+            ]
+        return []
     if resolve_uv() is None:
-        return [_uv_missing_hint()]
+        return [_uv_missing_hint(), *([detection.problem] if detection.problem else [])]
     if not venv_python(REPO_ROOT).is_file():
         return [f"{WORKSPACE_VENV} missing: run `uv sync --all-packages` at the repository root"]
     return []
@@ -714,9 +731,26 @@ def _resolve_pnpm(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     script = str(spec.get("script") or "").strip()
     if not script:
         raise ValueError(f"{name}: type 'pnpm' needs a `script`")
+    detection = detect_bundle(REPO_ROOT)
+    if detection.bundle is not None:
+        # A bundle has no pnpm and no sources: whatever the script, the bundled node runs the
+        # app's build (`node dist/main.js` from its folder, as `pnpm start` would).
+        package = str(spec.get("filter") or "")
+        app = detection.bundle.node_app(package) if package else None
+        node = detection.bundle.node
+        if node is None:
+            raise FileNotFoundError(f"{name}: the bundle has no Node.js runtime")
+        if app is None:
+            raise FileNotFoundError(
+                f"{name}: the bundle has no built {package or 'root script'} to run"
+            )
+        return ResolvedCommand(
+            cmd=[str(node), str(app.main)], cwd=app.dir, env=spec.get("env") or {}
+        )
     pnpm = resolve_pnpm()
     if pnpm is None:
-        raise FileNotFoundError(f"{name}: {_PNPM_MISSING_HINT}")
+        problem = f"; {detection.problem}" if detection.problem else ""
+        raise FileNotFoundError(f"{name}: {_PNPM_MISSING_HINT}{problem}")
     # --silent drops pnpm's own reporter lines but keeps the script's output. Without it every
     # normal shutdown logs ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL: the dev servers exit with 143 on
     # SIGTERM and pnpm reports any non-zero exit as a failure. run-all reports exit codes itself.
@@ -735,8 +769,22 @@ def _describe_pnpm(spec: dict[str, Any]) -> str:
 
 
 def _pnpm_prereqs(name: str, spec: dict[str, Any]) -> list[str]:
+    detection = detect_bundle(REPO_ROOT)
+    if detection.bundle is not None:
+        package = str(spec.get("filter") or "")
+        app = detection.bundle.node_app(package) if package else None
+        node = detection.bundle.node
+        missing: list[str] = []
+        if node is None or not node.is_file():
+            where = f" ({node} is missing)" if node is not None else ""
+            missing.append(f"the bundle has no Node.js runtime{where}: install Polder again")
+        if app is None:
+            missing.append(f"{name}: the bundle has no built {package or 'root script'} to run")
+        elif not app.main.is_file():
+            missing.append(f"{app.main} is missing: install Polder again")
+        return missing
     if resolve_pnpm() is None:
-        return [_PNPM_MISSING_HINT]
+        return [_PNPM_MISSING_HINT, *([detection.problem] if detection.problem else [])]
     if not (REPO_ROOT / "node_modules").is_dir():
         return ["node_modules missing: run `pnpm install` at the repository root"]
     return []
@@ -2909,6 +2957,14 @@ def prepare_web_build(
     code to abort with (0 = go on).
     """
     if not any(spec.get("web_build") for _name, spec in selected):
+        return 0
+    if detect_bundle(REPO_ROOT).bundle is not None:
+        # A bundle ships the built web app and has neither its sources nor pnpm.
+        index = REPO_ROOT / WEB_BUILD_ROOT / "index.html"
+        if index.is_file():
+            info(f"web app: the bundle's build in {WEB_BUILD_ROOT.as_posix()}")
+        else:
+            warn(f"web app: the bundle has no {index}; the gateway serves the API only")
         return 0
     problem = web_build_problem()
     if problem is None:

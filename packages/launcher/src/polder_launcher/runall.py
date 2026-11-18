@@ -75,7 +75,7 @@ def preflight(
     """Ask run-all what would start, with the same arguments the start would use."""
     try:
         done = run(
-            [installation.python, str(installation.run_all), "--preflight", *args],
+            [*installation.python_cmd, str(installation.run_all), "--preflight", *args],
             cwd=str(installation.root),
             env=installation.env,
             capture_output=True,
@@ -150,7 +150,7 @@ def spawn_detached(
             tell(problem)
     console_path = log_dir / CONSOLE_LOG_NAME
     cmd = [
-        installation.python,
+        *installation.python_cmd,
         str(installation.run_all),
         "--detached",
         "--log-dir",
@@ -203,7 +203,7 @@ def browser_target(
         return safe
     try:
         done = run(
-            [installation.python, str(tool), *ADMIN_URL_ARGS],
+            [*installation.python_cmd, str(tool), *ADMIN_URL_ARGS],
             cwd=str(installation.root),
             env=installation.env,
             capture_output=True,
