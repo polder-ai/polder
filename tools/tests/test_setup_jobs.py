@@ -717,13 +717,113 @@ def test_a_step_names_its_own_error(tmp_path):
     first = _script(
         tmp_path,
         "first.py",
-        "import json, sys\nprint(json.dumps({'error': 'edit the file yourself'}))\nsys.exit(1)\n",
+        "import json, sys\nprint('[setup] ERROR: an earlier line')\n"
+        "print(json.dumps({'error': 'edit the file yourself'}))\nsys.exit(1)\n",
     )
     runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("root", (*PY, first)),))})
 
     job = _wait(runner, runner.submit("demo", {})[1]["id"])
 
-    assert (job["state"], job["error"]) == ("failed", "edit the file yourself")
+    assert (job["state"], job["error"]) == ("failed", "root: edit the file yourself")
+
+
+def _failed_with(tmp_path: Path, output: str, steps: tuple[str, ...] = ()) -> str:
+    """The `error` of a job whose last step prints ``output`` (Python source) and exits 1."""
+    earlier = tuple(
+        Step(f"step{n}", (*PY, _script(tmp_path, f"ok{n}.py", body)))
+        for n, body in enumerate(steps)
+    )
+    failing = _script(tmp_path, "failing.py", "import json, sys\n" + output + "sys.exit(1)\n")
+    # -u: stdout and stderr arrive in the order they were printed, as from the real tools.
+    plan = JobPlan("demo", (*earlier, Step("download", (*PY, "-u", failing))))
+    runner = _runner(tmp_path, {"demo": plan})
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+    assert job["state"] == "failed"
+    return str(job["error"])
+
+
+# What a real download that hit a host off the allow-list printed: the cause first, then the
+# Ollama hint as its last line (#79).
+OLLAMA_HINT = (
+    "print('[download] qwen3-14b: Ollama tag qwen3:14b; pull it with "
+    "`uv run python tools/setup-ollama.py`', file=sys.stderr)\n"
+)
+
+
+def test_a_failed_download_event_is_the_error_not_the_last_line(tmp_path):
+    output = (
+        "print('[models] profile: cpu-16gb', file=sys.stderr)\n"
+        "print(json.dumps({'model': 'm', 'file': 'f.gguf', 'phase': 'failed', 'bytes': 0,\n"
+        "    'total': None, 'rate': None, 'eta': None,\n"
+        "    'message': 'redirect to cdn.example.test is not on the allow-list'}), flush=True)\n"
+        "print('[download] m: f.gguf: ERROR: something later', file=sys.stderr)\n" + OLLAMA_HINT
+    )
+
+    error = _failed_with(tmp_path, output)
+
+    assert error == "download: m: f.gguf: redirect to cdn.example.test is not on the allow-list"
+
+
+def test_without_an_event_the_first_failure_line_is_the_error(tmp_path):
+    output = (
+        "print('[license] m: Apache-2.0', file=sys.stderr)\n"
+        "print('[download] m: request refused: cdn.example.test is not allowed', file=sys.stderr)\n"
+        "print('[download] FAILED: m', file=sys.stderr)\n" + OLLAMA_HINT
+    )
+
+    error = _failed_with(tmp_path, output)
+
+    assert error == "download: [download] m: request refused: cdn.example.test is not allowed"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[models] ERROR: cannot read tools/models.yaml",
+        "[verify] m: MISSING (models/m.gguf)",
+        "[verify] m: SHA256 MISMATCH in config.json",
+        "[download] m: download failed after 5 attempts",
+        "error: the profile is unknown",
+    ],
+)
+def test_each_failure_word_marks_the_cause(tmp_path, line):
+    output = "print('[models] profile: cpu-16gb')\n" + f"print({line!r})\n" + OLLAMA_HINT
+
+    assert _failed_with(tmp_path, output) == f"download: {line}"
+
+
+def test_without_a_failure_line_the_last_line_is_the_error(tmp_path):
+    output = "print('first')\nprint('the last thing it said')\n"
+
+    assert _failed_with(tmp_path, output) == "download: the last thing it said"
+
+
+def test_an_earlier_steps_output_does_not_become_the_error(tmp_path):
+    earlier = ("print('[setup] ERROR: harmless, and this step succeeded')\n",)
+
+    error = _failed_with(tmp_path, "print('the real cause')\n", steps=earlier)
+
+    assert error == "download: the real cause"
+
+
+def test_a_silent_failure_names_the_exit_code(tmp_path):
+    assert _failed_with(tmp_path, "") == "download failed (exit code 1)"
+
+
+def test_the_error_is_capped_with_the_step_name(tmp_path):
+    error = _failed_with(tmp_path, "print('ERROR: ' + 'x' * 5000)\n")
+
+    assert len(error) == setup_jobs.ERROR_CAP
+    assert error.startswith("download: ERROR: xxx")
+
+
+def test_reads_as_failure():
+    assert setup_jobs.reads_as_failure("[download] REFUSED: the license")
+    assert setup_jobs.reads_as_failure("[model-pack] FAILED: m")
+    assert not setup_jobs.reads_as_failure("[download] m: already present and verified")
+    assert not setup_jobs.reads_as_failure(
+        "[download] qwen3-14b: Ollama tag qwen3:14b; pull it with `setup-ollama.py`"
+    )
 
 
 def test_a_second_job_is_refused_while_one_runs_and_cancel_ends_it(tmp_path):

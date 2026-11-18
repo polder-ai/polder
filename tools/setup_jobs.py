@@ -606,6 +606,20 @@ def setup_status(
 # ---------------------------------------------------------------------------
 
 
+#: Words in a tool's output line that say something went wrong (the downloader and the pack
+#: import print ``ERROR``, ``FAILED``, ``REFUSED``, ``MISSING``, ``SHA256 MISMATCH``).
+_FAILURE_WORDS = ("refused", "failed", "mismatch")
+_FAILURE_MARKS = ("ERROR", "error:", "MISSING")
+
+
+def reads_as_failure(line: str) -> bool:
+    """True for an output line that reports a failure rather than progress or information."""
+    lowered = line.lower()
+    return any(word in lowered for word in _FAILURE_WORDS) or any(
+        mark in line for mark in _FAILURE_MARKS
+    )
+
+
 def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -645,6 +659,10 @@ class Job:
     thread: threading.Thread | None = None
     step_result: Any = None
     step_error: str | None = None
+    # The current step's first sign of what went wrong: a `failed` progress event of the
+    # downloader or the pack import, and the first output line that reads as a failure.
+    failed_event: str | None = None
+    failure_line: str | None = None
     tail: deque[str] = field(default_factory=lambda: deque(maxlen=20))
 
     def to_dict(self) -> dict[str, Any]:
@@ -798,6 +816,8 @@ class JobRunner:
                 group["process_group"] = 0
         popen = self._popen or subprocess.Popen
         job.step_result, job.step_error = None, None
+        job.failed_event, job.failure_line = None, None
+        job.tail.clear()
         proc = popen(
             list(step.argv),
             cwd=str(self._cwd),
@@ -841,6 +861,10 @@ class JobRunner:
                     progress.update(_clean_event(value))
                     with self._lock:
                         job.progress = progress
+                    if progress["phase"] == "failed" and job.failed_event is None:
+                        where = [str(progress[key]) for key in ("model", "file") if progress[key]]
+                        message = str(progress.get("message") or "failed")
+                        job.failed_event = ": ".join([*where, message])
                     return
                 if set(value) == {"result"}:
                     job.step_result = value["result"]
@@ -849,18 +873,23 @@ class JobRunner:
                     job.step_error = value["error"][:ERROR_CAP]
                     return
         job.tail.append(text[:ERROR_CAP])
+        if job.failure_line is None and reads_as_failure(text):
+            job.failure_line = text[:ERROR_CAP]
         self._log(f"[setup:{job.kind}] {text}")
 
     @staticmethod
     def _failure(job: Job, step: Step, rc: int) -> str:
-        if job.step_error:
-            return job.step_error
-        lines = list(job.tail)
-        marked = [line for line in lines if "ERROR" in line or "FAILED" in line or "error:" in line]
-        last = (marked or lines or [""])[-1]
-        if last:
-            return f"{step.name}: {last}"[:ERROR_CAP]
-        return f"{step.name} failed (exit code {rc})"
+        """Why a step failed, named by the step: the cause, not whatever it printed last.
+
+        In order: the step's own ``{"error": ...}`` event, its first ``failed`` progress event,
+        its first line that reads as a failure (:func:`reads_as_failure`), its last line.
+        """
+        cause = job.step_error or job.failed_event or job.failure_line
+        if cause is None and job.tail:
+            cause = job.tail[-1]
+        if not cause:
+            return f"{step.name} failed (exit code {rc})"
+        return f"{step.name}: {cause}"[:ERROR_CAP]
 
     @staticmethod
     def _result(job: Job) -> Any:
