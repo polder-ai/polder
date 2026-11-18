@@ -94,3 +94,11 @@ maintainer approves the following wording separately. It would replace priority 
   conflicts with signed, reviewable releases.
 - **Revision pins without per-file hashes.** That is today's state for snapshots. Rejected: a
   revision pins content on the server, but does not prove what arrived on disk.
+
+## Implementation notes
+
+*Added 2026-11 (#48).* In the setup wizard, the network is used only by the `download-models`
+setup job, and only when the user starts it: run-all runs `tools/download-models.py download` as a
+one-off job when the gateway asks for it through the control channel
+([ADR 0015](0015-process-model-and-stop-protocol.md)). The other setup jobs (hardware detection,
+model pack import, the filesystem folder) and the setup status make no network request.

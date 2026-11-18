@@ -297,15 +297,93 @@ token. `polder` reads it; nothing else needs to.
 
 | Route | Effect |
 |---|---|
-| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers), the skipped services and why, index runs |
+| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers), the skipped services and why, index runs, `mode` (`setup` or `running`), `setup` (what setup has done so far), and `reload` (how the last reload went) |
 | `POST /stop` | the stop protocol (see [Stopping](#stopping)); answers with the report when it is done |
 | `POST /index` | starts indexing through each running service with an `index:` block |
+| `POST /jobs` | starts a setup job (see [Setup mode and setup jobs](#setup-mode-and-setup-jobs)); body `{"kind": ..., "args": {...}}` |
+| `GET /jobs/<id>` | a setup job's state, progress, result, and error |
+| `POST /jobs/<id>/cancel` | ends a running setup job; waits up to 5 seconds for it |
+| `POST /reload` | setup mode only: in the background, stops every service except the gateway, reads the recorded profile again, and starts the services for it |
 
 Every request needs `Authorization: Bearer <token>`; the token is compared in constant time and
 never logged. The channel also refuses a client that is not on loopback, a `Host` header other
 than its own loopback address (DNS rebinding), any request with an `Origin` header (so a web page
-cannot reach it), a `Content-Length` that is not plain digits, a body over 4 KB, and a connection
+cannot reach it), a `Content-Length` that is not plain digits, a body over 16 KB, and a connection
 that has not sent its whole request within 15 seconds.
+
+The gateway (the service with `gateway: true`) is the one service that gets the channel's address
+and token, as `POLDER_CONTROL_URL` and `POLDER_CONTROL_TOKEN` in its environment, for the setup
+wizard in single-user mode. run-all drops both variables from its own environment when it starts,
+so no other service and no setup job inherits them, and it never logs the token.
+
+### Setup mode and setup jobs
+
+On a fresh install no profile is recorded yet. `polder start` then runs run-all with
+`--profile auto`, and run-all starts only the services with `setup: true` (in the shipped
+inventory, the gateway) instead of stopping with "no profile recorded". `GET /status` says
+`"mode": "setup"`. An inventory without a `setup: true` service keeps the old behavior: run-all
+asks you to run `tools/setup.py --profile auto` first.
+
+The setup wizard asks run-all for allow-listed jobs. run-all runs each step as a child process with
+its own interpreter and a script of the installation (`tools/setup_jobs.py` builds and checks every
+command line), one job at a time: a second request gets 409 while one runs, and an unknown kind or
+invalid arguments get 400.
+
+| Kind | `args` | What it does |
+|---|---|---|
+| `hardware` | none | detects the hardware and recommends a profile; the result is what `python -m polder_sdk.profile select --json` prints, plus the hardware report under `hardware` |
+| `download-models` | `profile`, `accept_licenses` (a list of license ids) | `tools/download-models.py download --profile <id>`, which verifies every file against its pin; then creates the configs; then records the profile |
+| `import-pack` | `profile`, `path` (an absolute path to a `.zip` on this computer, not on a network share) | checks the pack, `tools/model-pack.py import`, then `download-models.py verify --profile <id>`; then the configs and the record |
+| `filesystem-root` | `path` (an existing folder; a network share works, with a warning in the result) | points the filesystem agent at the folder |
+
+`download-models` and `import-pack` change the installation, so run-all accepts them only in
+setup mode (409 otherwise; to change the profile or the models later, run `tools/setup.py`).
+`hardware` and `filesystem-root` work in both modes. The profile must be a file in `profiles/`
+whose `role` is `serving`; an ingest profile gets 400 ("this profile only indexes; set it up with
+tools/setup.py").
+
+Paths are checked twice. When the request arrives, only its text is read, so a path on a host that
+does not answer cannot hold up the channel: a network path whose server part holds `@` (WebDAV,
+such as `\\host@SSL@443\share`) and device paths (`\\.\...`, and `\\?\...` other than
+`\\?\UNC\...` and `\\?\` followed by a drive letter) are refused, and so is a pack on a share. The
+job's first step then follows links and junctions to where the path really leads, applies the same
+rules there (a pack that leads to a share is refused, a folder that does gets a warning), and checks
+that the pack or folder exists.
+
+The profile is recorded and the configs are created
+only after every file is verified: a failed or cancelled download records nothing and leaves its
+`.part` files, so the next attempt resumes. `filesystem-root` changes the agent's config only
+while it is untouched: the example setup copies, byte for byte, or what an earlier
+`filesystem-root` job wrote. A config you edited is left alone, and the job says where to set the
+folder yourself. The download job is the only one that uses the network, and only when the wizard
+asks for it ([ADR 0008](../adr/0008-network-policy-and-model-provisioning.md)).
+
+A job answers `{"id", "kind", "state", "progress", "result", "error", "started_at",
+"ended_at"}`, with `state` one of `running`, `succeeded`, `failed`, or `cancelled`. `progress`
+holds the step (`step`, `step_index`, `steps`) and the fields of the last
+`--progress json` event of `download-models.py` or `model-pack.py` (`model`, `file`, `phase`,
+`bytes`, `total`, `rate`, `eta`). `POST /jobs/<id>/cancel` ends the job's step and waits up to 5
+seconds: 200 with the final job, 202 when it is still ending, 409 when the job had already
+finished. A stop cancels a running job and waits up to 15 seconds.
+
+The `setup` block of `GET /status` is derived from the files every time, never stored: `state`
+(`models-missing`, `configs-missing`, or `ready`), the recorded `profile`, `models` (`verified` or
+`missing`; a profile is recorded only once its files are verified, and this checks they are still
+there), `configs` (the platform config in the data directory and the filesystem agent's config
+exist), and `filesystem_root` (`state`: `missing`, `sample`, `set`, or `edited`, and the `path`
+of the first root).
+
+`POST /reload` finishes the setup. It answers 409 unless run-all is in setup mode, a profile is
+recorded, and no setup job or other reload runs; otherwise it answers `202 {"status":
+"reloading"}` at once. run-all then stops every other service, applies the recorded profile and its
+inventory with the options it started with, starts them, and rewrites `run.json` with the new
+profile (same token, port, and launch id); the gateway keeps running. `GET /status` tells how it
+goes: `"reload": {"state", "profile", "error", "started_at", "ended_at"}`, with `state` one of
+`idle` (no reload yet), `running`, `succeeded` (`profile` is the one applied, and `mode` is now
+`running`), or `failed` (`error` says why; nothing was stopped when the profile or the inventory
+could not be read). The services are stopped one by one as in a stop without a console; in a
+Windows terminal (not `polder start`) they cannot be reached one by one and are ended without their
+clean shutdown.
 
 What `polder` trusts:
 

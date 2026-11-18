@@ -12,7 +12,11 @@ reach the supervisor through this channel instead:
   answer, refusals included, so a client can check it talks to this run before it sends the
   token. A connection must deliver its request within a deadline. The channel never logs a
   request line, a header, or the token. Routes: ``GET /status``, ``POST /stop``,
-  ``POST /index``.
+  ``POST /index``, and for the setup wizard (#48) ``POST /jobs`` (a JSON body
+  ``{"kind": ..., "args": {...}}``), ``GET /jobs/<id>``, ``POST /jobs/<id>/cancel``, and
+  ``POST /reload``. A controller without the setup methods answers those with 404. The gateway
+  reaches the channel as a client: run-all passes it :data:`ENV_CONTROL_URL` and
+  :data:`ENV_CONTROL_TOKEN` in its environment, and no other process.
 * **stop_in_order**: the stop protocol. It asks each service to shut down cleanly, the last
   service of the inventory first, gives each a few seconds before it moves on, waits for all of
   them up to the grace period, and then stops what still runs. It returns a report of which
@@ -28,6 +32,7 @@ import contextlib
 import hmac
 import json
 import os
+import re
 import secrets
 import socket
 import threading
@@ -49,8 +54,15 @@ from polder_sdk.runfile import (
 )
 
 CONTROL_HOST = "127.0.0.1"
-# Request bodies are not used; anything larger than this is refused unread.
-MAX_BODY_BYTES = 4096
+# Only POST /jobs reads its body (a small JSON object: a 1024-character path, escaped, or 32
+# license ids fit); anything larger is refused unread.
+MAX_BODY_BYTES = 16 * 1024
+# What run-all puts in the environment of the gateway (the service with `gateway: true`) only.
+ENV_CONTROL_URL = "POLDER_CONTROL_URL"
+ENV_CONTROL_TOKEN = "POLDER_CONTROL_TOKEN"
+# /jobs/<id> and /jobs/<id>/cancel: a job id is lowercase hex.
+_JOB_PATH = re.compile(r"^/jobs/([0-9a-f]{16,64})(/cancel)?$")
+_JOB_BODY_KEYS = frozenset({"kind", "args"})
 # A client that sends nothing for this long is disconnected.
 REQUEST_TIMEOUT_S = 10.0
 # A client must have sent its whole request (line, headers, body) within this long.
@@ -65,6 +77,46 @@ class Controller(Protocol):
     def stop(self, reason: str) -> tuple[int, dict[str, Any]]: ...
 
     def index(self) -> tuple[int, dict[str, Any]]: ...
+
+
+class SetupController(Protocol):
+    """The setup routes (#48); a controller may leave them out (the routes then answer 404)."""
+
+    def submit_job(self, kind: str, args: dict[str, Any]) -> tuple[int, dict[str, Any]]: ...
+
+    def job(self, job_id: str) -> tuple[int, dict[str, Any]]: ...
+
+    def cancel_job(self, job_id: str) -> tuple[int, dict[str, Any]]: ...
+
+    def reload(self) -> tuple[int, dict[str, Any]]: ...
+
+
+class BadRequest(ValueError):
+    """A request body the channel refuses (400); the message is safe to send back."""
+
+
+def parse_job_request(raw: bytes) -> tuple[str, dict[str, Any]]:
+    """``(kind, args)`` from the body of ``POST /jobs``; raises :class:`BadRequest`.
+
+    The body is a JSON object with a string ``kind`` and an optional object ``args``, nothing
+    else. Whether the kind and its args are allowed is the controller's decision.
+    """
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise BadRequest("the body must be a JSON object") from None
+    if not isinstance(body, dict):
+        raise BadRequest("the body must be a JSON object")
+    unknown = set(body) - _JOB_BODY_KEYS
+    if unknown:
+        raise BadRequest("unknown key(s) in the body: " + ", ".join(sorted(map(str, unknown))))
+    kind = body.get("kind")
+    if not isinstance(kind, str) or not kind:
+        raise BadRequest("`kind` must be a non-empty string")
+    args = body.get("args", {})
+    if not isinstance(args, dict):
+        raise BadRequest("`args` must be a JSON object")
+    return kind, args
 
 
 def new_token() -> str:
@@ -167,23 +219,29 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(status, {"error": message})
             return
         length = int(self.headers.get("Content-Length", "0") or "0")
-        if length:
-            self.rfile.read(length)  # drained, never used
+        raw = self.rfile.read(length) if length else b""
         self._deadline.cancel()  # the request is read; a stop may take its time to answer
+        controller = self.server.channel.controller
         routes: dict[tuple[str, str], Callable[[], tuple[int, dict[str, Any]]]] = {
-            ("GET", "/status"): self.server.channel.controller.status,
-            ("POST", "/stop"): lambda: self.server.channel.controller.stop("polder stop"),
-            ("POST", "/index"): self.server.channel.controller.index,
+            ("GET", "/status"): controller.status,
+            ("POST", "/stop"): lambda: controller.stop("polder stop"),
+            ("POST", "/index"): controller.index,
         }
+        routes.update(_setup_routes(controller, raw))
         path = self.path.split("?", 1)[0]
         handler = routes.get((method, path))
+        known = path in {p for _m, p in routes}
         if handler is None:
-            known = {p for _m, p in routes}
-            status = HTTPStatus.METHOD_NOT_ALLOWED if path in known else HTTPStatus.NOT_FOUND
+            handler, job_path = _job_route(controller, method, path)
+            known = known or job_path
+        if handler is None:
+            status = HTTPStatus.METHOD_NOT_ALLOWED if known else HTTPStatus.NOT_FOUND
             self._send(status, {"error": f"{method} {path} is not a control route"})
             return
         try:
             status, body = handler()
+        except BadRequest as exc:
+            status, body = HTTPStatus.BAD_REQUEST, {"error": str(exc)}
         except Exception as exc:  # the supervisor must survive a failing route
             status, body = HTTPStatus.INTERNAL_SERVER_ERROR, {"error": type(exc).__name__}
         self._send(status, body)
@@ -199,6 +257,44 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         self._dispatch("DELETE")
+
+
+def _has_setup_routes(controller: object) -> bool:
+    return all(
+        callable(getattr(controller, name, None))
+        for name in ("submit_job", "job", "cancel_job", "reload")
+    )
+
+
+def _setup_routes(
+    controller: object, raw: bytes
+) -> dict[tuple[str, str], Callable[[], tuple[int, dict[str, Any]]]]:
+    """``POST /jobs`` and ``POST /reload`` when the controller offers them."""
+    if not _has_setup_routes(controller):
+        return {}
+    setup: SetupController = controller  # type: ignore[assignment]
+
+    def submit() -> tuple[int, dict[str, Any]]:
+        kind, args = parse_job_request(raw)
+        return setup.submit_job(kind, args)
+
+    return {("POST", "/jobs"): submit, ("POST", "/reload"): setup.reload}
+
+
+def _job_route(
+    controller: object, method: str, path: str
+) -> tuple[Callable[[], tuple[int, dict[str, Any]]] | None, bool]:
+    """The handler of ``/jobs/<id>[/cancel]`` for ``method``; (None, path known) otherwise."""
+    match = _JOB_PATH.fullmatch(path)
+    if match is None or not _has_setup_routes(controller):
+        return None, False
+    setup: SetupController = controller  # type: ignore[assignment]
+    job_id, cancel = match.group(1), bool(match.group(2))
+    if cancel and method == "POST":
+        return (lambda: setup.cancel_job(job_id)), True
+    if not cancel and method == "GET":
+        return (lambda: setup.job(job_id)), True
+    return None, True
 
 
 class ControlChannel:

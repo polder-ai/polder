@@ -11,6 +11,10 @@
 `polder` starts one supervisor (``tools/run-all.py --detached``) and talks to it through its
 loopback control channel; it never starts a service itself. Exit codes: 0 done, 1 failed,
 3 Polder is not running (status, index) or a port it needs is taken (start).
+
+The first start (no profile recorded for this computer yet) runs run-all in setup mode
+(``--profile auto``: only the gateway starts) and opens the setup wizard in the browser, through
+the one-time sign-in link of ``tools/admin-url.py`` with ``next=/setup`` (#48).
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from polder_launcher import doctor
 from polder_launcher.client import (
@@ -57,6 +62,7 @@ from polder_launcher.runall import (
     tail_lines,
 )
 from polder_sdk import paths
+from polder_sdk.profile import AUTO_PROFILE, ENV_PROFILE, ProfileError, read_profile_state
 from polder_sdk.runfile import RunFileError, RunInfo, loopback_url, pid_alive, read_run_file
 
 EXIT_OK, EXIT_FAILED, EXIT_NOT_RUNNING = 0, 1, 3
@@ -71,6 +77,10 @@ _SETUP_MODULE = "polder_setup_for_launcher"
 #: in ``sys.modules`` under it; a rename there breaks the first start of a bundle (the tests in
 #: packages/launcher/tests/test_layout_bundle.py catch it).
 _SETUP_SDK_PATHS_MODULE = "polder_sdk_paths_for_setup"
+#: Where the gateway's one-time sign-in link leads on the first start: the setup wizard. The
+#: gateway decides which ``next`` values it follows.
+SETUP_PAGE = "/setup"
+CLAIM_PATH = "/admin/claim"
 
 
 @dataclass
@@ -137,14 +147,42 @@ def _run_all_args(args: argparse.Namespace, installation: Installation) -> list[
 # ---------------------------------------------------------------------------
 
 
-def _open(ctx: Context, installation: Installation, url: str, no_browser: bool) -> None:
-    """Open the gateway: only a loopback http(s) address, never what a file says as such."""
+def first_run(installation: Installation) -> bool:
+    """True while no profile is recorded for this computer: setup has not finished yet.
+
+    An unreadable state file is not a first run: run-all reports it.
+    """
+    try:
+        return read_profile_state(installation.state_file) is None
+    except ProfileError:
+        return False
+
+
+def with_setup_next(target: str) -> str:
+    """The sign-in link ``target`` with ``next=/setup``; any other address as it is."""
+    parts = urlsplit(target)
+    query = dict(parse_qsl(parts.query))
+    if parts.path != CLAIM_PATH or "code" not in query or "next" in query:
+        return target
+    extra = urlencode({"next": SETUP_PAGE}, safe="/")
+    return urlunsplit(parts._replace(query=f"{parts.query}&{extra}"))
+
+
+def _open(
+    ctx: Context, installation: Installation, url: str, no_browser: bool, setup: bool = False
+) -> None:
+    """Open the gateway: only a loopback http(s) address, never what a file says as such.
+
+    With ``setup`` (no profile recorded yet) the sign-in link leads to the setup wizard.
+    """
     if no_browser or not url:
         return
     target = browser_target(installation, url, ctx.run)
     if not target:
         ctx.out("The gateway address is not a loopback address; not opening it.")
         return
+    if setup:
+        target = with_setup_next(target)
     try:
         opened = ctx.open_browser(target)
     except Exception:  # webbrowser raises when no browser can be found
@@ -243,10 +281,11 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
     if found.state is SupervisorState.UNSAFE:
         _say_unsafe(ctx, installation, found)
         return EXIT_FAILED
+    setup = first_run(installation)
     if found.state is SupervisorState.RUNNING and found.info is not None:
         url = found.info.gateway_url
         ctx.out(f"Polder already runs (pid {found.info.pid}){f': {url}' if url else ''}.")
-        _open(ctx, installation, url, args.no_browser)
+        _open(ctx, installation, url, args.no_browser, setup)
         return EXIT_OK
     if clear_stale(installation.run_file, found):
         ctx.out(f"Removed a run file left behind by an earlier run ({installation.run_file}).")
@@ -254,6 +293,9 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         return EXIT_FAILED
 
     run_all_args = _run_all_args(args, installation)
+    if setup and not args.profile and not installation.env.get(ENV_PROFILE, "").strip():
+        # No profile yet: run-all starts what the setup wizard needs (setup mode).
+        run_all_args = ["--profile", AUTO_PROFILE, *run_all_args]
     check = preflight(installation, run_all_args, ctx.run)
     if check.report is None:
         ctx.out("Polder cannot start:")
@@ -291,13 +333,19 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         launch_id=launch_id,
     )
     url = loopback_url(check.gateway_url)
-    # A bundle ships the built web app; a checkout builds it on the first start.
-    first = "loads" if packaged.is_bundle else "builds the web app and loads"
-    ctx.out(
-        f"Starting Polder in the background. The first start {first} the models; that can "
-        "take a few minutes."
-    )
-    return _wait_until_ready(args, ctx, installation, proc, console, url, launch_id)
+    if setup:
+        ctx.out(
+            "Starting Polder's setup in the background. It opens in your browser and guides "
+            "you through the rest."
+        )
+    else:
+        # A bundle ships the built web app; a checkout builds it on the first start.
+        first = "loads" if packaged.is_bundle else "builds the web app and loads"
+        ctx.out(
+            f"Starting Polder in the background. The first start {first} the models; that can "
+            "take a few minutes."
+        )
+    return _wait_until_ready(args, ctx, installation, proc, console, url, launch_id, setup)
 
 
 def _is_mine(info: RunInfo | None, launch_id: str, proc_pid: int) -> bool:
@@ -321,6 +369,7 @@ def _wait_until_ready(
     console: Path,
     url: str,
     launch_id: str,
+    setup: bool = False,
 ) -> int:
     deadline = ctx.clock() + args.timeout
     next_progress = ctx.clock() + PROGRESS_EVERY_S
@@ -343,7 +392,13 @@ def _wait_until_ready(
                 ctx.out(f"Polder is ready: {url}")
             else:
                 ctx.out("Polder runs (no gateway on this machine).")
-            _open(ctx, installation, url, args.no_browser)
+            _open(ctx, installation, url, args.no_browser, setup)
+            if setup:
+                ctx.out(
+                    "Finish the setup in your browser; stop Polder with "
+                    f"`{installation.polder_command('stop')}`."
+                )
+                return EXIT_OK
             ctx.out(
                 f"Index your documents with `{installation.polder_command('index')}`; stop "
                 f"Polder with `{installation.polder_command('stop')}`."

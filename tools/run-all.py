@@ -18,6 +18,13 @@ state.json (owner-only). `polder stop` (packages/launcher) uses it; so do
 one, the last of the inventory first, and kills what still runs after the grace
 period. `polder start` runs run-all with --detached, without a console.
 
+Setup mode (#48): with `--profile auto` and no profile recorded yet, run-all starts only
+the services with `setup: true` (the gateway, which serves the setup wizard). The wizard
+reaches run-all through the gateway, the only service that gets the channel's address and
+token (POLDER_CONTROL_URL, POLDER_CONTROL_TOKEN): allow-listed setup jobs (/jobs, see
+tools/setup_jobs.py) record the profile, and /reload then stops every service but the
+gateway and starts the whole selection for the recorded profile.
+
 A second Ctrl+C is a hard stop. It reaches the services as well, and uvicorn then
 skips its clean shutdown: tracebacks with `CancelledError`, and SQLite may leave
 its -wal/-shm files behind. run-all gives them two more seconds to exit on their
@@ -172,7 +179,10 @@ _ensure_dependencies()
 
 import yaml  # noqa: E402
 
+import setup_jobs  # noqa: E402 - imports polder_sdk, importable only from here
 from control_channel import (  # noqa: E402 - imports polder_sdk, importable only from here
+    ENV_CONTROL_TOKEN,
+    ENV_CONTROL_URL,
     ControlChannel,
     ParentWatch,
     StopReport,
@@ -2221,6 +2231,10 @@ def _post_loopback(
     return status, body if isinstance(body, dict) else {}
 
 
+# What reload asks main() for: the recorded profile and the services to run with it.
+Reselect = Callable[[], tuple[str, list[tuple[str, dict[str, Any]]]]]
+
+
 @dataclass
 class ControlOptions:
     """How run() offers its control channel (set by main())."""
@@ -2235,13 +2249,31 @@ class ControlOptions:
     # `polder start`'s id for this run (--launch-id), written into run.json: the launcher knows
     # its supervisor by it, because on Windows the pid it started is not run-all's own.
     launch_id: str = ""
+    # No profile recorded yet: only the `setup: true` services run (GET /status says "setup").
+    setup_mode: bool = False
+    # POST /reload: re-read the recorded profile and the inventory (None: no reload).
+    reselect: Reselect | None = None
+
+
+def job_python() -> list[str]:
+    """The interpreter setup jobs run with: this one; in a bundle with -E -s, as run-all is."""
+    flags = ("-E", "-s") if detect_bundle(REPO_ROOT).is_bundle else ()
+    return [sys.executable, *flags]
+
+
+def _installed_llama_server() -> Path | None:
+    """The llama-server tools/setup-llama.py installed, for the hardware job; None without one."""
+    try:
+        return _active_llama_server(llama_install_root())
+    except FileNotFoundError:
+        return None
 
 
 class SupervisorControl:
-    """What the control channel asks of run(): status, stop, index.
+    """What the control channel asks of run(): status, stop, index, setup jobs, and reload.
 
-    The routes run on the channel's threads; the stop itself runs on run()'s main thread,
-    which hands the report back through :meth:`finish`.
+    The routes run on the channel's threads; the stop and the reload run on run()'s main
+    thread, which hands the answer back through :meth:`finish` and :meth:`handle_reload`.
     """
 
     def __init__(
@@ -2270,8 +2302,38 @@ class SupervisorControl:
         self.channel: ControlChannel | None = None
         self.path: Path | None = None
         self._watch: ParentWatch | None = None
+        # "setup" until a reload starts the selection for the recorded profile.
+        self.mode = "setup" if options.setup_mode else "running"
+        self.jobs = setup_jobs.JobRunner(
+            self.plan_job, cwd=REPO_ROOT, new_group=options.detached, log=info
+        )
+        self._reloading = False
+        self._reload_requested = threading.Event()
+        # GET /status's `reload`: the last reload's outcome (POST /reload answers at once).
+        self.reload_state: dict[str, Any] = {
+            "state": "idle",
+            "profile": None,
+            "error": None,
+            "started_at": None,
+            "ended_at": None,
+        }
 
     # --- lifecycle (run()'s thread) ------------------------------------------------------
+
+    def _run_info(self, channel: ControlChannel) -> RunInfo:
+        """What run.json says about this run (the profile and gateway as they are now)."""
+        return RunInfo(
+            pid=os.getpid(),
+            port=channel.port,
+            token=channel.token,
+            started_at=self.started_at,
+            profile=self.options.profile,
+            gateway_url=self.options.gateway_url,
+            detached=self.options.detached,
+            grace_s=self.grace_s,
+            log_dir=self.options.log_dir,
+            launch_id=self.options.launch_id,
+        )
 
     def open(self) -> bool:
         """Start the channel and write run.json; False when it is not opened.
@@ -2295,28 +2357,14 @@ class SupervisorControl:
             info(f"replacing a stale run file (pid {existing.pid} no longer runs): {path}")
         channel = ControlChannel(self)
         try:
-            write_run_file(
-                path,
-                RunInfo(
-                    pid=os.getpid(),
-                    port=channel.port,
-                    token=channel.token,
-                    started_at=self.started_at,
-                    profile=self.options.profile,
-                    gateway_url=self.options.gateway_url,
-                    detached=self.options.detached,
-                    grace_s=self.grace_s,
-                    log_dir=self.options.log_dir,
-                    launch_id=self.options.launch_id,
-                ),
-                on_problem=warn,
-            )
+            write_run_file(path, self._run_info(channel), on_problem=warn)
         except BaseException:  # any failure, not only OSError: close the unstarted channel
             channel.close()
             raise
         channel.start()
         self.channel, self.path = channel, path
         info(f"control channel on 127.0.0.1:{channel.port} (run file {path})")
+        self._arm_gateway(self.runners)
         if self.options.parent_pid:
             self._watch = ParentWatch(
                 parent_alive_check(self.options.parent_pid),
@@ -2375,9 +2423,33 @@ class SupervisorControl:
         self._request_stop(reason)
 
     def begin_stop(self) -> None:
-        """A stop has begun, however it was asked for: no new index run from here on."""
+        """A stop has begun, however it was asked for: no new index run or setup job from here
+        on, and a running setup job is cancelled (a download keeps its .part files)."""
         with self._lock:
             self._stopping = True
+        self.jobs.close()
+
+    def _arm_gateway(self, runners: list[Service]) -> None:
+        """Give the gateway (`gateway: true`) the channel's address and token, and no one else.
+
+        The gateway uses them for the setup wizard. Set before the gateway starts; the token is
+        never logged.
+        """
+        channel = self.channel
+        if channel is None:
+            return
+        specs = dict(self.selected)
+        for runner in runners:
+            if not specs.get(runner.name, {}).get("gateway"):
+                continue
+            resolved = runner.resolved
+            env = {
+                **resolved.env,
+                ENV_CONTROL_URL: f"http://{channel.host}:{channel.port}",
+                ENV_CONTROL_TOKEN: channel.token,
+            }
+            runner.resolved = ResolvedCommand(cmd=resolved.cmd, cwd=resolved.cwd, env=env)
+            info(f"{runner.name} gets the control channel's address ({ENV_CONTROL_URL})")
 
     def status(self) -> tuple[int, dict[str, Any]]:
         services: list[dict[str, Any]] = []
@@ -2421,11 +2493,209 @@ class SupervisorControl:
                 "state": "stopping" if self._stopping else "running",
                 "log_dir": self.options.log_dir,
             },
+            "mode": self.mode,
+            "setup": self._setup_status(),
+            "reload": dict(self.reload_state),
             "gateway_url": self.options.gateway_url,
             "services": services,
             "skipped": [{"name": n, "reason": why} for n, why in self.skipped.items()],
             "index": index,
         }
+
+    @staticmethod
+    def _setup_status() -> dict[str, Any]:
+        """What setup has done (derived from the files on every call, never stored)."""
+        try:
+            return setup_jobs.setup_status(REPO_ROOT, os.environ)
+        except Exception as exc:  # status must answer whatever the files look like
+            return {"state": "unknown", "problem": type(exc).__name__}
+
+    # --- setup jobs (channel threads) -----------------------------------------------------
+
+    def plan_job(self, kind: str, args: dict[str, Any]) -> setup_jobs.JobPlan:
+        context = setup_jobs.JobContext(
+            root=REPO_ROOT,
+            python=tuple(job_python()),
+            profiles=available_profiles,
+            role=lambda profile_id: load_profile(profile_id).role,
+            llama_server=_installed_llama_server,
+        )
+        return setup_jobs.plan_job(kind, args, context)
+
+    def submit_job(self, kind: str, args: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            if self._stopping:
+                return 409, {"error": "Polder is stopping"}
+            if self._reloading:
+                return 409, {"error": "Polder is restarting its services; try again shortly"}
+            if kind in setup_jobs.INSTALLING_KINDS and self.mode != "setup":
+                # Models and the recorded profile change only while setup runs: a running
+                # Polder is not re-provisioned through the browser.
+                return 409, {
+                    "error": "Polder is set up already; run `python3 tools/setup.py` to change "
+                    "the profile or the models"
+                }
+        return self.jobs.submit(kind, args)
+
+    def job(self, job_id: str) -> tuple[int, dict[str, Any]]:
+        return self.jobs.get(job_id)
+
+    def cancel_job(self, job_id: str) -> tuple[int, dict[str, Any]]:
+        return self.jobs.cancel(job_id)
+
+    # --- reload ---------------------------------------------------------------------------
+
+    def reload(self) -> tuple[int, dict[str, Any]]:
+        """Ask run()'s loop to restart every service but the gateway with the recorded profile.
+
+        Answers 202 at once; the loop does the work and GET /status's `reload` tells how it went.
+        Only in setup mode, once a profile is recorded and no setup job runs.
+        """
+        problem = self._reload_refusal()
+        with self._lock:
+            if problem is None and self._stopping:
+                problem = "Polder is stopping"
+            if problem is None and self.mode != "setup":
+                problem = "Polder is set up already; reload runs only to finish the setup"
+            if problem is None and self._reloading:
+                problem = "a reload is already under way"
+            if problem is None and self.jobs.busy:
+                problem = "a setup job runs; wait for it to finish or cancel it"
+            if problem is not None:
+                return 409, {"error": problem}
+            self._reloading = True
+            self.reload_state = {
+                "state": "running",
+                "profile": None,
+                "error": None,
+                "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "ended_at": None,
+            }
+        self._reload_requested.set()
+        return 202, {"status": "reloading"}
+
+    def _reload_refusal(self) -> str | None:
+        """Why a reload cannot start now (a cheap look at state.json), or None."""
+        if self.options.reselect is None:
+            return "this run of run-all cannot reload its services"
+        try:
+            recorded = read_profile_state(state_file())
+        except (ProfileError, ValueError, OSError) as exc:
+            return str(exc)
+        if recorded is None:
+            return "no profile is recorded yet; finish the setup first"
+        return None
+
+    def handle_reload(self) -> None:
+        """Do a requested reload (run()'s main thread, between supervisor ticks)."""
+        if not self._reload_requested.is_set():
+            return
+        self._reload_requested.clear()
+        code, body = 500, {"error": "the reload failed"}
+        try:
+            code, body = self._reload()
+        except Exception as exc:  # the supervisor must outlive a failing reload
+            err(f"reload failed: {type(exc).__name__}: {exc}")
+            code, body = 500, {"error": type(exc).__name__}
+        finally:
+            ended = datetime.now().astimezone().isoformat(timespec="seconds")
+            with self._lock:
+                self._reloading = False
+                self.reload_state = {
+                    **self.reload_state,
+                    "state": "succeeded" if code == 200 else "failed",
+                    "profile": body.get("profile") if code == 200 else None,
+                    "error": None if code == 200 else str(body.get("error") or "failed"),
+                    "ended_at": ended,
+                }
+
+    def _reload(self) -> tuple[int, dict[str, Any]]:
+        reselect = self.options.reselect
+        if reselect is None:
+            return 409, {"error": "this run of run-all cannot reload its services"}
+        try:
+            profile_id, selected = reselect()
+        except (ProfileError, ValueError, OSError) as exc:
+            warn(f"reload refused: {exc}")
+            return 409, {"error": str(exc)}
+        specs = dict(self.selected)
+        keep = [r for r in self.runners if specs.get(r.name, {}).get("gateway")]
+        kept = {r.name for r in keep}
+        with self._lock:
+            index_runs = [run for run in self.index_runs.values() if run.proc is not None]
+        to_stop = [*(r for r in self.runners if r.name not in kept), *index_runs]
+        alive = [r for r in to_stop if r.running]
+        if alive:
+            names = ", ".join(r.name for r in alive)
+            info(f"reload: stopping {names}; the gateway keeps running")
+        report = stop_in_order(
+            to_stop,
+            grace_s=self.grace_s,
+            step_s=self.options.step_s,
+            clean_stop=Service.request_clean_stop,
+            hard_stop=Service.hard_stop,
+            reason="reload",
+            log=info,
+        )
+        for r in alive:
+            r.sweep_group()
+        fresh = [(name, spec) for name, spec in selected if name not in kept]
+        planned = plan_services(fresh, detached=self.options.detached)
+        new_runners = {r.name: r for r in planned.runners}
+        order: list[Service] = []
+        new_selected: list[tuple[str, dict[str, Any]]] = []
+        for name, spec in selected:
+            if name in kept:
+                order += [r for r in keep if r.name == name]
+                new_selected.append((name, specs[name]))  # the gateway keeps its own spec
+                continue
+            if name in new_runners:
+                order.append(new_runners[name])
+            new_selected.append((name, spec))
+        for r in keep:  # a gateway the new selection leaves out still runs, and stops first
+            if r not in order:
+                order.append(r)
+                new_selected.append((r.name, specs[r.name]))
+        with self._lock:
+            self.runners[:] = order
+            self.selected[:] = new_selected
+            self.skipped.clear()
+            self.skipped.update(planned.skip_reasons)
+            self.index_runs.clear()
+            self._index_rc.clear()
+            self._index_via_agent.clear()
+            self.options.profile = profile_id
+            self.options.gateway_url = gateway_url(new_selected) or self.options.gateway_url
+            self.mode = "running"
+        warn_busy_ports([(r.name, dict(new_selected)[r.name]) for r in planned.runners])
+        self._arm_gateway(planned.runners)
+        for r in planned.runners:
+            r.start()
+        started = [r.name for r in planned.runners]
+        info(f"reload: profile {profile_id}; started {', '.join(started) or 'nothing'}")
+        self._rewrite_run_file()
+        return 200, {
+            "status": "reloaded",
+            "profile": profile_id,
+            "mode": self.mode,
+            "started": started,
+            "skipped": [{"name": n, "reason": why} for n, why in planned.skip_reasons.items()],
+            "stopped": report.to_dict(),
+        }
+
+    def _rewrite_run_file(self) -> None:
+        """run.json with the profile and gateway after a reload (atomically; same token, port,
+        and launch id), while it is still this run's file."""
+        channel, path = self.channel, self.path
+        if channel is None or path is None:
+            return
+        try:
+            current = read_run_file(path)
+            if current is None or current.pid != os.getpid() or current.token != channel.token:
+                return
+            write_run_file(path, self._run_info(channel), on_problem=warn)
+        except (RunFileError, OSError) as exc:
+            warn(f"could not update {path} after the reload: {exc}")
 
     def stop(self, reason: str) -> tuple[int, dict[str, Any]]:
         self.request_stop(reason)
@@ -2541,27 +2811,26 @@ def stop_after_console(
     return report
 
 
-def run(
-    services_to_run: list[tuple[str, dict[str, Any]]],
-    shutdown_grace_s: float = DEFAULT_SHUTDOWN_GRACE_S,
-    use_job: bool = True,
-    control: ControlOptions | None = None,
-) -> int:
-    if not services_to_run:
-        warn("no services to start (filters left the set empty)")
-        return 0
+@dataclass
+class Planned:
+    """The services to start, and the ones skipped with the reason why."""
 
+    runners: list[Service]
+    skipped: list[str]
+    skip_reasons: dict[str, str]
+
+
+def plan_services(services_to_run: list[tuple[str, dict[str, Any]]], detached: bool) -> Planned:
+    """A Service for each selected service that can start (nothing is started yet).
+
+    Raises ValueError for an invalid restart policy.
+    """
     runners: list[Service] = []
     skipped: list[str] = []
     # Why each skipped service does not run (for the control channel's status).
     skip_reasons: dict[str, str] = {}
-    detached = control is not None and control.detached
     for name, spec in services_to_run:
-        try:
-            policy = parse_restart_policy(name, spec)
-        except ValueError as exc:
-            err(f"configuration problem: {exc}")
-            return 1
+        policy = parse_restart_policy(name, spec)
         # An agent without a configuration of its own would start on the example
         # placeholders. Say which file to create and move on.
         needed = missing_config_file(spec, environ={**os.environ, **(spec.get("env") or {})})
@@ -2598,6 +2867,26 @@ def run(
             skip_reasons[name] = f"configuration problem: {exc}"
             continue
         runners.append(Service(name, resolved, policy, new_group=detached))
+    return Planned(runners, skipped, skip_reasons)
+
+
+def run(
+    services_to_run: list[tuple[str, dict[str, Any]]],
+    shutdown_grace_s: float = DEFAULT_SHUTDOWN_GRACE_S,
+    use_job: bool = True,
+    control: ControlOptions | None = None,
+) -> int:
+    if not services_to_run:
+        warn("no services to start (filters left the set empty)")
+        return 0
+
+    detached = control is not None and control.detached
+    try:
+        planned = plan_services(services_to_run, detached=detached)
+    except ValueError as exc:
+        err(f"configuration problem: {exc}")
+        return 1
+    runners, skipped, skip_reasons = planned.runners, planned.skipped, planned.skip_reasons
 
     if not runners:
         if skipped:
@@ -2709,6 +2998,7 @@ def run(
             supervise_tick(runners, shutdown_requested.is_set)
             if supervisor is not None:
                 supervisor.tick()
+                supervisor.handle_reload()
             if not any_alive(runners):
                 note_stop_reason("all services stopped")
                 err("all services exited; nothing left to supervise")
@@ -3035,17 +3325,21 @@ def apply_data_layout() -> list[str]:
     return lines
 
 
+class NoRecordedProfile(ProfileError):
+    """`--profile auto` and nothing recorded yet: run-all starts in setup mode."""
+
+
 def recorded_profile_id(detect: Callable[[], Any] | None = None) -> str:
     """`--profile auto`: the profile tools/setup.py recorded in state.json for this computer.
 
     The recorded profile always applies: when the hardware changed since it was chosen,
-    run-all says so and keeps it (it never switches on its own). Raises ProfileError when
-    nothing is recorded yet.
+    run-all says so and keeps it (it never switches on its own). Raises NoRecordedProfile (a
+    ProfileError) when nothing is recorded yet, and ProfileError for an unreadable file.
     """
     path = state_file()
     state = read_profile_state(path)
     if state is None:
-        raise ProfileError(
+        raise NoRecordedProfile(
             f"--profile auto: no profile recorded in {path}. Run "
             "`python3 tools/setup.py --profile auto` once, or pass --profile <id>."
         )
@@ -3237,11 +3531,21 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    # Only the gateway gets the control channel's address and token, from this run (#48): an
+    # inherited pair would otherwise reach every service and job.
+    for name in (ENV_CONTROL_URL, ENV_CONTROL_TOKEN):
+        os.environ.pop(name, None)
+
     machine_profile = os.environ.get(ENV_PROFILE, "").strip()
     profile_id = (args.profile or machine_profile).strip()
+    # `--profile auto` before setup recorded a profile: start what the setup wizard needs.
+    setup_mode = False
+    no_profile: NoRecordedProfile | None = None
     if profile_id == AUTO_PROFILE:
         try:
             profile_id = recorded_profile_id()
+        except NoRecordedProfile as exc:
+            setup_mode, profile_id, no_profile = True, "", exc
         except (ProfileError, ValueError) as exc:
             err(str(exc))
             return 1
@@ -3274,6 +3578,10 @@ def main() -> int:
         err(f"{config_path} not found")
         return 1
     info(f"service inventory: {config_path.name}")
+    if no_profile is not None and not offers_setup(config_path):
+        # An inventory without a setup service: `--profile auto` needs a recorded profile.
+        err(str(no_profile))
+        return 1
 
     if not args.no_env_file:
         env_file = Path(args.env_file)
@@ -3338,18 +3646,27 @@ def main() -> int:
     selected = filter_services(services, only_set, skip_set)
 
     try:
-        for _name, _spec in selected:
-            parse_restart_policy(_name, _spec)
-            service_roles(_name, _spec)
-            index_block(_name, _spec)
-            if _spec.get("type") == "llama-server":
-                try:
-                    llama_settings(_spec, ACTIVE_PROFILE)
-                except ValueError as exc:
-                    raise ValueError(f"{_name}: {exc}") from exc
+        validate_selection(selected, ACTIVE_PROFILE)
     except ValueError as exc:
         err(f"{config_path.name}: {exc}")
         return 1
+
+    if setup_mode:
+        selected = [(name, spec) for name, spec in selected if spec.get("setup")]
+        if not selected:
+            err(
+                f"--profile auto: no profile recorded in {state_file()} yet, and no selected "
+                f"service in {config_path.name} has `setup: true` to run the setup with. Run "
+                "`python3 tools/setup.py --profile auto` once, or pass --profile <id>."
+            )
+            return 1
+        info(
+            f"setup mode: no profile recorded in {state_file()} yet; starting only "
+            f"{', '.join(name for name, _spec in selected)} (`setup: true`). Finish the setup "
+            "in the browser; Polder then starts the other services."
+        )
+        if args.no_control:
+            warn("setup mode with --no-control: the setup wizard cannot run its steps")
 
     # Before the prerequisite check: a service this machine's role does not run needs
     # no binary or model here, so its absence is no hint worth printing.
@@ -3367,21 +3684,11 @@ def main() -> int:
         return 0
 
     if args.allow_network_bootstrap:
-        # One-shot escape hatch for the offline default. Only the in-memory spec
-        # changes; the YAML stays canonical. An explicit "0" instead of removing the
-        # variable: the entry points pin the offline default with
-        # os.environ.setdefault("HF_HUB_OFFLINE", "1"), which an absent variable
-        # cannot override and an explicit "0" can.
         warn(
             "--allow-network-bootstrap: setting HF_HUB_OFFLINE=0 for this run. "
             "Re-run without the flag once the model caches are warm."
         )
-        for _name, _spec in selected:
-            env_block = _spec.get("env")
-            if not isinstance(env_block, dict):
-                env_block = {}
-                _spec["env"] = env_block
-            env_block["HF_HUB_OFFLINE"] = "0"
+        allow_network_bootstrap(selected)
 
     if args.bootstrap:
         info("--bootstrap: running tools/setup.py before launching services")
@@ -3424,8 +3731,92 @@ def main() -> int:
             step_s=shutdown.step_s,
             log_dir=str(sink.config.directory) if sink is not None else "",
             launch_id=args.launch_id or "",
+            setup_mode=setup_mode,
+            reselect=lambda: reselect_services(
+                config=args.config,
+                mode=mode,
+                only=only_set,
+                skip=skip_set,
+                allow_network=args.allow_network_bootstrap,
+            ),
         )
     return run(selected, shutdown_grace_s=grace_s, control=control_options)
+
+
+def reselect_services(
+    *,
+    config: str,
+    mode: str,
+    only: set[str] | None,
+    skip: set[str],
+    allow_network: bool,
+) -> tuple[str, list[tuple[str, dict[str, Any]]]]:
+    """For POST /reload: the recorded profile and the services to run with it.
+
+    The same steps main() takes for `--profile auto`, with the options of this run. The
+    profile becomes the active one (POLDER_PROFILE for every child started from now on) only
+    once everything checks out. Raises ProfileError (nothing recorded, or an unusable profile)
+    or ValueError (an invalid inventory).
+    """
+    global ACTIVE_PROFILE
+    profile_id = recorded_profile_id()
+    profile = load_profile(profile_id)
+    profile_gpu_layers(profile)
+    config_path = _resolve_config_path(config, profile_id)
+    services = apply_mode_overrides(load_services(config_path), mode)
+    selected = filter_services(services, only & set(services) if only else None, skip)
+    try:
+        validate_selection(selected, profile)
+    except ValueError as exc:
+        raise ValueError(f"{config_path.name}: {exc}") from exc
+    ACTIVE_PROFILE = profile
+    os.environ[ENV_PROFILE] = profile_id
+    for line in summary_lines(profile):
+        info(line)
+    selected = skip_for_role(selected, profile)
+    if allow_network:
+        allow_network_bootstrap(selected)
+    for item in _missing_prereqs(selected):
+        warn(f"missing prerequisite: {item}")
+    return profile_id, selected
+
+
+def offers_setup(config_path: Path) -> bool:
+    """Whether a service of the inventory has `setup: true` (an unreadable one: main() says so)."""
+    try:
+        services = load_services(config_path)
+    except (OSError, ValueError, yaml.YAMLError):
+        return True
+    return any(isinstance(spec, dict) and spec.get("setup") for spec in services.values())
+
+
+def validate_selection(selected: list[tuple[str, dict[str, Any]]], profile: Profile | None) -> None:
+    """Check every selected service's keys before anything starts; raises ValueError."""
+    for name, spec in selected:
+        parse_restart_policy(name, spec)
+        service_roles(name, spec)
+        index_block(name, spec)
+        if spec.get("type") == "llama-server":
+            try:
+                llama_settings(spec, profile)
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}") from exc
+
+
+def allow_network_bootstrap(selected: list[tuple[str, dict[str, Any]]]) -> None:
+    """--allow-network-bootstrap: HF_HUB_OFFLINE=0 in every selected service's env.
+
+    One-shot escape hatch for the offline default. Only the in-memory spec changes; the YAML
+    stays canonical. An explicit "0" instead of removing the variable: the entry points pin
+    the offline default with os.environ.setdefault("HF_HUB_OFFLINE", "1"), which an absent
+    variable cannot override and an explicit "0" can.
+    """
+    for _name, spec in selected:
+        env_block = spec.get("env")
+        if not isinstance(env_block, dict):
+            env_block = {}
+            spec["env"] = env_block
+        env_block["HF_HUB_OFFLINE"] = "0"
 
 
 def entrypoint() -> int:

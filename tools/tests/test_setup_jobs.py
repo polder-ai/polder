@@ -1,0 +1,891 @@
+"""Tests for the setup jobs run-all runs for the setup wizard (tools/setup_jobs.py, #48).
+
+Offline: no job downloads anything. The download step of a job runs a stand-in for
+``download-models.py`` written by the test into a temporary tools folder; the data directory and
+the installation are temporary folders with synthetic files.
+
+    uv run pytest tools/tests/test_setup_jobs.py -q
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+import setup_jobs
+from polder_sdk.profile import ProfileError
+from setup_jobs import JobContext, JobError, JobPlan, JobRunner, Step
+
+TOOLS_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = TOOLS_DIR.parent
+PY = (sys.executable,)
+
+EXAMPLE = (
+    "# Filesystem agent configuration (synthetic test copy).\n"
+    'language: "en"\n'
+    "sources:\n"
+    "  roots:\n"
+    '    - key: "corpus"\n'
+    '      path: "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}"\n'
+    "      enabled: true\n"
+    "  exclude_patterns:\n"
+    '    - "*.tmp"\n'
+)
+
+
+@pytest.fixture
+def install(tmp_path) -> Path:
+    """A synthetic installation: profiles, the filesystem example, and a tools folder."""
+    root = tmp_path / "polder"
+    (root / "profiles").mkdir(parents=True)
+    (root / "profiles" / "cpu-16gb.yaml").write_text("id: cpu-16gb\n", encoding="utf-8")
+    example = root / "agents" / "filesystem" / "config.example.yaml"
+    example.parent.mkdir(parents=True)
+    example.write_bytes(EXAMPLE.encode("utf-8"))
+    (root / "tools").mkdir()
+    return root
+
+
+def _ctx(root: Path, **overrides: Any) -> JobContext:
+    values: dict[str, Any] = {
+        "root": root,
+        "python": PY,
+        "profiles": lambda: ["cpu-16gb", "strix-halo-128gb", "ingest-box"],
+        "role": lambda profile: "ingest" if profile == "ingest-box" else "serving",
+    }
+    values.update(overrides)
+    return JobContext(**values)
+
+
+def _zip(path: Path) -> Path:
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", "{}")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Validation and argv per kind
+# ---------------------------------------------------------------------------
+
+
+def test_an_unknown_kind_is_refused(install):
+    with pytest.raises(JobError, match="unknown job kind"):
+        setup_jobs.plan_job("rm-rf", {}, _ctx(install))
+
+
+@pytest.mark.parametrize(
+    ("kind", "args"),
+    [
+        ("hardware", {"extra": 1}),
+        ("download-models", {"profile": "cpu-16gb", "accept_licenses": [], "path": "x"}),
+        ("download-models", {}),
+        ("download-models", {"profile": 7}),
+        ("download-models", {"profile": "cpu-16gb", "accept_licenses": "MIT"}),
+        ("download-models", {"profile": "cpu-16gb", "accept_licenses": ["--no-proxy"]}),
+        ("download-models", {"profile": "cpu-16gb", "accept_licenses": ["a b"]}),
+        ("import-pack", {"profile": "cpu-16gb"}),
+        ("filesystem-root", {}),
+    ],
+    ids=[
+        "hardware-extra",
+        "download-extra",
+        "download-no-profile",
+        "download-profile-not-text",
+        "licenses-not-list",
+        "license-option",
+        "license-space",
+        "pack-no-path",
+        "root-no-path",
+    ],
+)
+def test_invalid_args_are_refused(install, kind, args):
+    with pytest.raises(JobError):
+        setup_jobs.plan_job(kind, args, _ctx(install))
+
+
+@pytest.mark.parametrize("profile", ["no-such-profile", "../cpu-16gb", "cpu-16gb.yaml", ""])
+def test_a_profile_that_is_not_in_profiles_is_refused(install, profile):
+    with pytest.raises(JobError, match="profile"):
+        setup_jobs.plan_job(
+            "download-models", {"profile": profile, "accept_licenses": []}, _ctx(install)
+        )
+
+
+def test_hardware_runs_the_selection_step(install):
+    plan = setup_jobs.plan_job("hardware", {}, _ctx(install))
+
+    assert [s.name for s in plan.steps] == ["hardware"]
+    assert plan.steps[0].argv == (*PY, str(install / "tools" / "setup_jobs.py"), "hardware")
+
+
+def test_hardware_asks_the_installed_llama_server(install, tmp_path):
+    server = tmp_path / "llama-server"
+    plan = setup_jobs.plan_job("hardware", {}, _ctx(install, llama_server=lambda: server))
+
+    assert plan.steps[0].argv[-2:] == ("--with-llama", str(server))
+
+
+def test_download_downloads_then_creates_the_configs_then_records(install):
+    plan = setup_jobs.plan_job(
+        "download-models",
+        {"profile": "cpu-16gb", "accept_licenses": ["CC-BY-NC-4.0", "some-model.v2"]},
+        _ctx(install),
+    )
+
+    assert [s.name for s in plan.steps] == ["download", "configs", "record"]
+    tools = install / "tools"
+    assert plan.steps[0].argv == (
+        *PY,
+        str(tools / "download-models.py"),
+        "download",
+        "--profile",
+        "cpu-16gb",
+        "--progress",
+        "json",
+        "--accept-license",
+        "CC-BY-NC-4.0",
+        "--accept-license",
+        "some-model.v2",
+    )
+    assert plan.steps[1].argv == (*PY, str(tools / "setup_jobs.py"), "configs")
+    assert plan.steps[2].argv == (
+        *PY,
+        "-m",
+        "polder_sdk.profile",
+        "record",
+        "cpu-16gb",
+        "--chosen",
+        "explicit",
+    )
+    assert plan.result == {"profile": "cpu-16gb", "recorded": True}
+
+
+def test_import_pack_verifies_the_profile_before_it_records(install, tmp_path):
+    pack = _zip(tmp_path / "Models.ZIP")
+
+    plan = setup_jobs.plan_job(
+        "import-pack", {"profile": "cpu-16gb", "path": str(pack)}, _ctx(install)
+    )
+
+    assert [s.name for s in plan.steps] == ["check", "import", "verify", "configs", "record"]
+    tools = install / "tools"
+    assert plan.steps[0].argv == (*PY, str(tools / "setup_jobs.py"), "check-pack", str(pack))
+    assert plan.steps[1].argv == (
+        *PY,
+        str(tools / "model-pack.py"),
+        "import",
+        str(pack),
+        "--progress",
+        "json",
+    )
+    assert plan.steps[2].argv == (
+        *PY,
+        str(tools / "download-models.py"),
+        "verify",
+        "--profile",
+        "cpu-16gb",
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "\\\\server\\share\\models.zip",
+        "\\\\?\\UNC\\server\\share\\models.zip",
+        "//server/share/models.zip",
+    ],
+    ids=["unc", "long-unc", "forward-slashes"],
+)
+def test_a_pack_on_a_network_share_is_refused(install, path):
+    with pytest.raises(JobError, match="network"):
+        setup_jobs.plan_job("import-pack", {"profile": "cpu-16gb", "path": path}, _ctx(install))
+
+
+def test_a_relative_pack_path_is_refused(install):
+    with pytest.raises(JobError, match="absolute"):
+        setup_jobs.plan_job(
+            "import-pack", {"profile": "cpu-16gb", "path": "models.zip"}, _ctx(install)
+        )
+
+
+def test_a_pack_that_is_not_a_zip_is_refused(install, tmp_path):
+    other = tmp_path / "models.tar"
+    other.write_bytes(b"x")
+
+    with pytest.raises(JobError, match=r"\.zip"):
+        setup_jobs.plan_job(
+            "import-pack", {"profile": "cpu-16gb", "path": str(other)}, _ctx(install)
+        )
+
+
+def test_a_missing_pack_is_refused_by_the_jobs_first_step(tmp_path):
+    with pytest.raises(JobError, match="does not exist"):
+        setup_jobs.check_pack(str(tmp_path / "gone.zip"))
+
+
+def test_a_local_pack_passes_the_check(tmp_path):
+    setup_jobs.check_pack(str(_zip(tmp_path / "models.zip")))
+
+
+def test_a_missing_folder_is_refused_by_the_jobs_step(tmp_path):
+    with pytest.raises(JobError, match="does not exist"):
+        setup_jobs.check_folder(str(tmp_path / "gone"))
+
+
+def test_a_file_is_no_folder(tmp_path):
+    file = tmp_path / "notes.txt"
+    file.write_text("x", encoding="utf-8")
+
+    with pytest.raises(JobError, match="not a folder"):
+        setup_jobs.check_folder(str(file))
+
+
+def test_a_local_folder_passes_the_check_without_a_warning(tmp_path):
+    assert setup_jobs.check_folder(str(tmp_path)) == []
+
+
+SHARE = "\\\\fileserver.example.test\\team\\documents"
+WEBDAV = "\\\\files.example.test@SSL@443\\dav\\documents"
+
+
+def test_a_local_link_to_a_share_is_caught_after_resolving(tmp_path, monkeypatch):
+    pack = _zip(tmp_path / "models.zip")
+    monkeypatch.setattr(setup_jobs, "_resolved", lambda path: SHARE + "\\models.zip")
+
+    with pytest.raises(JobError, match="network share"):
+        setup_jobs.check_pack(str(pack))
+    warnings = setup_jobs.check_folder(str(tmp_path))
+    assert len(warnings) == 1
+    assert "network share" in warnings[0]
+
+
+def test_a_local_link_to_webdav_is_refused_after_resolving(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup_jobs, "_resolved", lambda path: WEBDAV)
+
+    with pytest.raises(JobError, match="WebDAV"):
+        setup_jobs.check_folder(str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        WEBDAV,
+        "\\\\files.example.test@80\\dav\\documents",
+        "\\\\?\\UNC\\files.example.test@SSL\\dav\\documents",
+        "//files.example.test@SSL/dav/documents",
+    ],
+    ids=["ssl", "port", "long-unc", "forward-slashes"],
+)
+def test_webdav_addresses_are_refused_for_packs_and_folders(install, folder):
+    pack = folder + "\\models.zip"
+    with pytest.raises(JobError, match="WebDAV"):
+        setup_jobs.plan_job("import-pack", {"profile": "cpu-16gb", "path": pack}, _ctx(install))
+    with pytest.raises(JobError, match="WebDAV"):
+        setup_jobs.plan_job("filesystem-root", {"path": folder}, _ctx(install))
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["\\\\.\\pipe\\models.zip", "\\\\?\\GLOBALROOT\\Device\\x\\models.zip", "//./COM1/models.zip"],
+    ids=["pipe", "globalroot", "forward-slashes"],
+)
+def test_device_paths_are_refused(install, path):
+    with pytest.raises(JobError, match="device path"):
+        setup_jobs.plan_job("import-pack", {"profile": "cpu-16gb", "path": path}, _ctx(install))
+    with pytest.raises(JobError, match="device path"):
+        setup_jobs.plan_job("filesystem-root", {"path": path}, _ctx(install))
+
+
+def test_path_kinds():
+    kind, local = setup_jobs.path_kind, setup_jobs.PathKind("local")
+    assert kind("\\\\?\\C:\\packs\\models.zip") == local  # hygiene: allow
+    assert kind("\\\\?\\UNC\\server\\share") == setup_jobs.PathKind("unc", "server")
+    assert kind("\\\\server\\share") == setup_jobs.PathKind("unc", "server")
+    assert kind("\\\\.\\C:\\x") == setup_jobs.PathKind("device")  # hygiene: allow
+    assert kind("/home/example/x") == local
+
+
+def test_planning_never_touches_the_file_system(install, monkeypatch):
+    def touched(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("planning must not touch the file system")
+
+    ctx = _ctx(install)
+    windows_pack = "C:\\packs\\models.zip"  # hygiene: allow
+    local = windows_pack if sys.platform == "win32" else "/packs/models.zip"
+    for name in ("exists", "is_dir", "is_file", "resolve", "stat"):
+        monkeypatch.setattr(Path, name, touched)
+
+    plan = setup_jobs.plan_job("filesystem-root", {"path": "//fileserver.example.test/x"}, ctx)
+    assert plan.warnings
+    assert setup_jobs.plan_job("import-pack", {"profile": "cpu-16gb", "path": local}, ctx)
+
+
+def test_a_profile_that_only_indexes_is_refused(install, tmp_path):
+    message = "this profile only indexes; set it up with tools/setup.py"
+    with pytest.raises(JobError, match=message):
+        setup_jobs.plan_job(
+            "download-models", {"profile": "ingest-box", "accept_licenses": []}, _ctx(install)
+        )
+    pack = str(_zip(tmp_path / "models.zip"))
+    with pytest.raises(JobError, match=message):
+        setup_jobs.plan_job("import-pack", {"profile": "ingest-box", "path": pack}, _ctx(install))
+
+
+def test_an_unreadable_profile_is_refused(install):
+    def broken(profile: str) -> str:
+        raise ProfileError(f"profiles/{profile}.yaml is not valid")
+
+    with pytest.raises(JobError, match="not valid"):
+        setup_jobs.plan_job(
+            "download-models",
+            {"profile": "cpu-16gb", "accept_licenses": []},
+            _ctx(install, role=broken),
+        )
+
+
+@pytest.mark.parametrize("path", ["documents", "", "C:documents"])
+def test_a_relative_folder_is_refused(install, path):
+    with pytest.raises(JobError):
+        setup_jobs.plan_job("filesystem-root", {"path": path}, _ctx(install))
+
+
+def test_a_folder_with_a_variable_reference_is_refused(install, tmp_path):
+    folder = tmp_path / "${HOME}"
+    folder.mkdir()
+
+    with pytest.raises(JobError, match=r"\$\{"):
+        setup_jobs.plan_job("filesystem-root", {"path": str(folder)}, _ctx(install))
+
+
+def test_a_local_folder_is_set_without_a_warning(install, tmp_path):
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+
+    plan = setup_jobs.plan_job("filesystem-root", {"path": str(folder)}, _ctx(install))
+
+    assert plan.warnings == ()
+    assert plan.steps[0].argv == (
+        *PY,
+        str(install / "tools" / "setup_jobs.py"),
+        "filesystem-root",
+        str(folder),
+    )
+
+
+def test_a_folder_on_a_network_share_is_allowed_with_a_warning(install):
+    # Forward slashes: an absolute path on every OS (with backslashes only on Windows).
+    share = "//fileserver.example.test/team/documents"
+
+    plan = setup_jobs.plan_job("filesystem-root", {"path": share}, _ctx(install))
+
+    assert len(plan.warnings) == 1
+    assert "network" in plan.warnings[0]
+
+
+def test_unc_detection():
+    assert setup_jobs.is_unc("\\\\server\\share")
+    assert setup_jobs.is_unc("\\\\?\\UNC\\server\\share")
+    assert setup_jobs.is_unc("//server/share")
+    assert not setup_jobs.is_unc("C:\\Users\\example\\Documents")  # hygiene: allow
+    assert not setup_jobs.is_unc("/home/example/documents")
+
+
+# ---------------------------------------------------------------------------
+# The filesystem root: only an untouched config is rewritten
+# ---------------------------------------------------------------------------
+
+
+def _root_of(text: str) -> Any:
+    return yaml.safe_load(text)["sources"]["roots"][0]["path"]
+
+
+def test_set_root_changes_only_the_path_of_the_first_root():
+    folder = 'C:\\Users\\example\\Documents\\Team "A"'  # hygiene: allow
+
+    text = setup_jobs.set_root(EXAMPLE, folder)
+
+    assert _root_of(text) == folder
+    assert text.splitlines()[:5] == EXAMPLE.splitlines()[:5]
+    assert text.splitlines()[6:] == EXAMPLE.splitlines()[6:]
+
+
+def test_set_root_works_on_the_shipped_example():
+    shipped = (REPO_ROOT / "agents" / "filesystem" / "config.example.yaml").read_text(
+        encoding="utf-8"
+    )
+
+    assert _root_of(setup_jobs.set_root(shipped, "/srv/documents")) == "/srv/documents"
+
+
+def test_an_untouched_config_gets_the_new_root(install, tmp_path):
+    target = tmp_path / "config.yaml"
+    target.write_bytes(EXAMPLE.encode("utf-8"))
+    example = install / "agents" / "filesystem" / "config.example.yaml"
+
+    result = setup_jobs.write_root(target, example, "/srv/documents")
+
+    assert _root_of(target.read_text(encoding="utf-8")) == "/srv/documents"
+    assert result == {"config": str(target), "root": "/srv/documents"}
+
+
+def test_a_root_set_by_the_job_may_be_set_again(install, tmp_path):
+    target = tmp_path / "config.yaml"
+    example = install / "agents" / "filesystem" / "config.example.yaml"
+    target.write_text(setup_jobs.set_root(EXAMPLE, "/srv/first"), encoding="utf-8")
+
+    setup_jobs.write_root(target, example, "/srv/second")
+
+    assert _root_of(target.read_text(encoding="utf-8")) == "/srv/second"
+
+
+def test_a_missing_config_is_created_with_the_root(install, tmp_path):
+    target = tmp_path / "config" / "agents" / "filesystem" / "config.yaml"
+    example = install / "agents" / "filesystem" / "config.example.yaml"
+
+    setup_jobs.write_root(target, example, "/srv/documents")
+
+    assert _root_of(target.read_text(encoding="utf-8")) == "/srv/documents"
+
+
+def test_an_edited_config_is_left_alone_with_instructions(install, tmp_path):
+    target = tmp_path / "config.yaml"
+    edited = EXAMPLE.replace('language: "en"', 'language: "nl"')
+    target.write_text(edited, encoding="utf-8")
+    example = install / "agents" / "filesystem" / "config.example.yaml"
+
+    with pytest.raises(JobError) as refused:
+        setup_jobs.write_root(target, example, "/srv/documents")
+
+    assert target.read_text(encoding="utf-8") == edited
+    message = str(refused.value)
+    assert str(target) in message
+    assert "sources.roots" in message
+
+
+def test_crlf_line_ends_still_count_as_untouched(install, tmp_path):
+    target = tmp_path / "config.yaml"
+    target.write_bytes(EXAMPLE.replace("\n", "\r\n").encode("utf-8"))
+    example = install / "agents" / "filesystem" / "config.example.yaml"
+
+    setup_jobs.write_root(target, example, "/srv/documents")
+
+    assert _root_of(target.read_text(encoding="utf-8")) == "/srv/documents"
+
+
+def test_the_root_state_says_whether_the_job_may_rewrite():
+    example = EXAMPLE.encode("utf-8")
+
+    assert setup_jobs.root_state(None, example) == ("missing", None)
+    assert setup_jobs.root_state(example, example) == (
+        "sample",
+        "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}",
+    )
+    own = setup_jobs.set_root(EXAMPLE, "/srv/documents").encode("utf-8")
+    assert setup_jobs.root_state(own, example) == ("set", "/srv/documents")
+    edited = own.replace(b'language: "en"', b'language: "nl"')
+    assert setup_jobs.root_state(edited, example) == ("edited", "/srv/documents")
+    assert setup_jobs.root_state(b"\xff not yaml: [", example) == ("edited", None)
+
+
+# ---------------------------------------------------------------------------
+# Derived setup status
+# ---------------------------------------------------------------------------
+
+
+def _record(data: Path, profile: str = "cpu-16gb") -> None:
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "state.json").write_text(
+        json.dumps({"profile": {"id": profile, "chosen": "explicit"}}), encoding="utf-8"
+    )
+
+
+def _status(install: Path, data: Path, present: bool = True) -> dict[str, Any]:
+    return setup_jobs.setup_status(
+        install,
+        {"POLDER_DATA_DIR": str(data)},
+        tools_dir=TOOLS_DIR,
+        models_present=lambda profile: present,
+    )
+
+
+def test_a_fresh_install_has_nothing(install, tmp_path):
+    status = _status(install, tmp_path / "data")
+
+    assert status == {
+        "state": "models-missing",
+        "profile": None,
+        "models": "missing",
+        "configs": False,
+        "filesystem_root": {"state": "missing", "path": None},
+    }
+
+
+def test_a_recorded_profile_without_its_models_is_models_missing(install, tmp_path):
+    data = tmp_path / "data"
+    _record(data)
+
+    status = _status(install, data, present=False)
+
+    assert (status["state"], status["profile"], status["models"]) == (
+        "models-missing",
+        "cpu-16gb",
+        "missing",
+    )
+
+
+def test_models_without_configs_is_configs_missing_then_ready(install, tmp_path):
+    data = tmp_path / "data"
+    _record(data)
+
+    assert _status(install, data)["state"] == "configs-missing"
+
+    config = data / "config"
+    (config / "agents" / "filesystem").mkdir(parents=True)
+    (config / "polder.yaml").write_text("api: {}\n", encoding="utf-8")
+    (config / "agents" / "filesystem" / "config.yaml").write_bytes(EXAMPLE.encode("utf-8"))
+    status = _status(install, data)
+
+    assert status["state"] == "ready"
+    assert status["configs"] is True
+    assert status["filesystem_root"]["state"] == "sample"
+
+
+def test_a_broken_state_file_is_reported_not_raised(install, tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "state.json").write_text("{not json", encoding="utf-8")
+
+    status = _status(install, data)
+
+    assert status["state"] == "models-missing"
+    assert status["profile"] is None
+    assert "state.json" in status["problem"]
+
+
+# ---------------------------------------------------------------------------
+# The job runner
+# ---------------------------------------------------------------------------
+
+
+def _script(tmp_path: Path, name: str, body: str) -> str:
+    path = tmp_path / name
+    path.write_text(body, encoding="utf-8")
+    return str(path)
+
+
+def _runner(tmp_path: Path, plans: dict[str, JobPlan], **kw: Any) -> JobRunner:
+    def planner(kind: str, args: dict[str, Any]) -> JobPlan:
+        if kind not in plans:
+            raise JobError(f"unknown job kind {kind!r}")
+        return plans[kind]
+
+    return JobRunner(planner, cwd=tmp_path, new_group=False, log=lambda line: None, **kw)
+
+
+def _wait(runner: JobRunner, job_id: str, timeout_s: float = 30.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_s
+    while True:
+        status, job = runner.get(job_id)
+        assert status == 200
+        if job["state"] != "running":
+            return job
+        if time.monotonic() > deadline:
+            raise AssertionError(f"job {job_id} still runs: {job}")
+        time.sleep(0.05)
+
+
+def _wait_for_file(path: Path, timeout_s: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not path.exists():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{path} did not appear")
+        time.sleep(0.05)
+
+
+PROGRESS = (
+    "import json, sys\n"
+    "event = {'model': 'm', 'file': 'f.gguf', 'phase': 'download', 'bytes': 5, 'total': 10,\n"
+    "         'rate': 2.5, 'eta': 2, 'secret_extra': 'x' * 20}\n"
+    "print(json.dumps(event), flush=True)\n"
+    "print('[download] m: a human line', file=sys.stderr, flush=True)\n"
+)
+
+
+def test_a_job_runs_its_steps_reports_progress_and_succeeds(tmp_path):
+    marker = tmp_path / "second-ran"
+    first = _script(tmp_path, "first.py", PROGRESS)
+    second = _script(
+        tmp_path,
+        "second.py",
+        f"import json, pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n"
+        "print(json.dumps({'result': {'answer': 42}}))\n",
+    )
+    plan = JobPlan(
+        "demo",
+        (Step("download", (*PY, first)), Step("finish", (*PY, second))),
+        warnings=("a warning",),
+    )
+    runner = _runner(tmp_path, {"demo": plan})
+
+    status, body = runner.submit("demo", {})
+    assert status == 202
+    assert body == {"id": body["id"], "kind": "demo", "state": "running"}
+    job = _wait(runner, body["id"])
+
+    assert job["state"] == "succeeded", job
+    assert job["error"] is None
+    assert job["result"] == {"answer": 42, "warnings": ["a warning"]}
+    assert marker.exists()
+    assert set(job) == {
+        "id",
+        "kind",
+        "state",
+        "progress",
+        "result",
+        "error",
+        "started_at",
+        "ended_at",
+    }
+    assert job["started_at"]
+    assert job["ended_at"]
+    # The last progress event of the download step stays; unknown fields are dropped.
+    assert job["progress"]["step"] == "finish"
+
+
+def test_progress_reuses_the_download_event_fields(tmp_path):
+    gate = tmp_path / "go"
+    wait = f"while not pathlib.Path({str(gate)!r}).exists(): time.sleep(0.05)\n"
+    first = _script(tmp_path, "first.py", PROGRESS + "import pathlib, time\n" + wait)
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("download", (*PY, first)),))})
+    _status, body = runner.submit("demo", {})
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            progress = runner.get(body["id"])[1]["progress"]
+            if progress and progress.get("phase"):
+                break
+            assert time.monotonic() < deadline, "no progress arrived"
+            time.sleep(0.05)
+    finally:
+        gate.write_text("x", encoding="utf-8")
+    assert progress == {
+        "step": "download",
+        "step_index": 1,
+        "steps": 1,
+        "model": "m",
+        "file": "f.gguf",
+        "phase": "download",
+        "bytes": 5,
+        "total": 10,
+        "rate": 2.5,
+        "eta": 2,
+    }
+    assert _wait(runner, body["id"])["state"] == "succeeded"
+
+
+def test_a_failing_step_stops_the_job_and_names_the_error(tmp_path):
+    marker = tmp_path / "second-ran"
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import sys\nprint('[models] ERROR: the pin does not match', file=sys.stderr)\n"
+        "sys.exit(1)\n",
+    )
+    second = _script(
+        tmp_path, "second.py", f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n"
+    )
+    plan = JobPlan("demo", (Step("download", (*PY, first)), Step("record", (*PY, second))))
+    runner = _runner(tmp_path, {"demo": plan})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "failed"
+    assert job["error"] == "download: [models] ERROR: the pin does not match"
+    assert job["result"] is None
+    assert not marker.exists(), "no step runs after a failure"
+
+
+def test_a_step_names_its_own_error(tmp_path):
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\nprint(json.dumps({'error': 'edit the file yourself'}))\nsys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("root", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert (job["state"], job["error"]) == ("failed", "edit the file yourself")
+
+
+def test_a_second_job_is_refused_while_one_runs_and_cancel_ends_it(tmp_path):
+    started = tmp_path / "started"
+    marker = tmp_path / "second-ran"
+    first = _script(
+        tmp_path,
+        "first.py",
+        f"import pathlib, time\npathlib.Path({str(started)!r}).write_text('x')\ntime.sleep(60)\n",
+    )
+    second = _script(
+        tmp_path, "second.py", f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n"
+    )
+    plan = JobPlan("demo", (Step("download", (*PY, first)), Step("record", (*PY, second))))
+    runner = _runner(tmp_path, {"demo": plan})
+    job_id = runner.submit("demo", {})[1]["id"]
+    _wait_for_file(started)
+
+    assert runner.busy
+    busy_status, busy_body = runner.submit("demo", {})
+    assert busy_status == 409
+    assert job_id in busy_body["error"]
+
+    status, body = runner.cancel(job_id)
+
+    assert status == 200
+    assert body["state"] == "cancelled"
+    assert body["ended_at"]
+    assert not marker.exists(), "nothing after a cancel"
+    assert not runner.busy
+    assert runner.cancel(job_id)[0] == 409, "a finished job cannot be cancelled"
+
+
+def test_an_invalid_job_is_a_bad_request_and_an_unknown_id_is_not_found(tmp_path):
+    runner = _runner(tmp_path, {})
+
+    assert runner.submit("nope", {}) == (400, {"error": "unknown job kind 'nope'"})
+    assert runner.get("0123456789abcdef")[0] == 404
+    assert runner.cancel("0123456789abcdef")[0] == 404
+
+
+def test_a_closed_runner_takes_no_job_and_cancels_the_running_one(tmp_path):
+    started = tmp_path / "started"
+    first = _script(
+        tmp_path,
+        "first.py",
+        f"import pathlib, time\npathlib.Path({str(started)!r}).write_text('x')\ntime.sleep(60)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("download", (*PY, first)),))})
+    job_id = runner.submit("demo", {})[1]["id"]
+    _wait_for_file(started)
+
+    runner.close(timeout_s=20)
+
+    assert runner.get(job_id)[1]["state"] == "cancelled"
+    assert runner.submit("demo", {})[0] == 409
+
+
+def test_jobs_never_see_the_control_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("POLDER_CONTROL_TOKEN", "do-not-pass-this-on")
+    monkeypatch.setenv("POLDER_CONTROL_URL", "http://127.0.0.1:1")
+    script = _script(
+        tmp_path,
+        "env.py",
+        "import json, os\nprint(json.dumps({'result': sorted(k for k in os.environ "
+        "if k.startswith('POLDER_CONTROL'))}))\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("env", (*PY, script)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["result"] == []
+
+
+# ---------------------------------------------------------------------------
+# A failed or cancelled download records nothing
+# ---------------------------------------------------------------------------
+
+FAKE_DOWNLOAD = """\
+import json, os, pathlib, sys, time
+args = sys.argv[1:]
+if args[0] != "download":
+    sys.exit(0)
+models = pathlib.Path(os.environ["POLDER_DATA_DIR"]) / "models"
+models.mkdir(parents=True, exist_ok=True)
+(models / "model.gguf.part").write_bytes(b"half")
+print(json.dumps({"model": "m", "file": "model.gguf", "phase": "download", "bytes": 4,
+                  "total": 8, "rate": 1, "eta": 4}), flush=True)
+if os.environ.get("FAKE_DOWNLOAD") == "fail":
+    print("[download] m: model.gguf: connection reset", file=sys.stderr)
+    sys.exit(1)
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("outcome", ["fail", "cancel"])
+def test_a_failed_or_cancelled_download_records_nothing(install, tmp_path, monkeypatch, outcome):
+    data = tmp_path / "data"
+    monkeypatch.setenv("POLDER_DATA_DIR", str(data))
+    monkeypatch.setenv("FAKE_DOWNLOAD", outcome)
+    (install / "tools" / "download-models.py").write_text(FAKE_DOWNLOAD, encoding="utf-8")
+    ctx = _ctx(install)
+    runner = JobRunner(
+        lambda kind, args: setup_jobs.plan_job(kind, args, ctx),
+        cwd=install,
+        new_group=False,
+        log=lambda line: None,
+    )
+
+    status, body = runner.submit("download-models", {"profile": "cpu-16gb", "accept_licenses": []})
+    assert status == 202
+    part = data / "models" / "model.gguf.part"
+    _wait_for_file(part)
+    if outcome == "cancel":
+        deadline = time.monotonic() + 30
+        while not (runner.get(body["id"])[1]["progress"] or {}).get("phase"):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert runner.cancel(body["id"])[1]["state"] == "cancelled"
+    job = _wait(runner, body["id"])
+
+    assert job["state"] == ("failed" if outcome == "fail" else "cancelled")
+    assert not (data / "state.json").exists(), "the profile is not recorded"
+    assert not (data / "config").exists(), "no config is created"
+    assert part.read_bytes() == b"half", "the .part file stays for the next attempt"
+    status_now = setup_jobs.setup_status(
+        install, {"POLDER_DATA_DIR": str(data)}, tools_dir=TOOLS_DIR
+    )
+    assert (status_now["state"], status_now["models"]) == ("models-missing", "missing")
+
+
+def test_cancel_waits_five_seconds_then_answers_202_while_the_job_still_ends(tmp_path):
+    import inspect
+
+    assert inspect.signature(JobRunner.cancel).parameters["wait_s"].default == 5.0
+    assert inspect.signature(JobRunner.close).parameters["timeout_s"].default == 15.0
+    started = tmp_path / "started"
+    script = _script(
+        tmp_path,
+        "slow.py",
+        f"import pathlib, time\npathlib.Path({str(started)!r}).write_text('x')\ntime.sleep(60)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("slow", (*PY, script)),))})
+    job_id = runner.submit("demo", {})[1]["id"]
+    _wait_for_file(started)
+    runner._kill = lambda proc: None  # type: ignore[method-assign]
+
+    status, body = runner.cancel(job_id, wait_s=0.2)
+
+    assert (status, body["state"]) == (202, "running")
+    del runner._kill
+    assert runner.cancel(job_id)[1]["state"] == "cancelled"
+
+
+def test_the_folder_step_reports_a_missing_folder_as_its_error(tmp_path, capsys):
+    assert setup_jobs.main(["filesystem-root", str(tmp_path / "gone")]) == 1
+
+    error = json.loads(capsys.readouterr().out.strip().splitlines()[-1])["error"]
+    assert "does not exist" in error
+
+
+def test_the_pack_check_step(tmp_path, capsys):
+    assert setup_jobs.main(["check-pack", str(_zip(tmp_path / "models.zip"))]) == 0
+    assert setup_jobs.main(["check-pack", str(tmp_path / "gone.zip")]) == 1
+    assert "does not exist" in capsys.readouterr().out

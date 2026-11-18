@@ -1,0 +1,959 @@
+#!/usr/bin/env python3
+"""Setup jobs for the setup wizard: what run-all runs through its control channel (#48).
+
+The wizard in the web app never runs a program itself. The gateway asks run-all, through the
+token-protected control channel (ADR 0015), for one of a few allow-listed jobs, and run-all runs
+it as one-off child processes under its own supervision. This module holds both halves:
+
+* **Planning** (imported by run-all): :func:`plan_job` validates a request and builds the argv of
+  every step, always ``sys.executable`` (the interpreter run-all runs on, in a checkout and in a
+  bundle) with a script of this installation. Nothing from the request reaches a command line
+  except a validated profile id, license id, and absolute path, each as one argument.
+
+  ``hardware``          detect the hardware and recommend a profile (this script's ``hardware``)
+  ``download-models``   ``download-models.py download --profile P --progress json``, then the
+                        configs, then ``polder_sdk.profile record P``. The download verifies every
+                        file against its pin (also the ones already present), so its success means
+                        every file is verified. This is the only job that uses the network (ADR
+                        0008), and only because the user asked for it.
+  ``import-pack``       ``check-pack PATH``, ``model-pack.py import PATH --progress json``, then
+                        ``download-models.py verify --profile P`` (a pack need not hold every
+                        file the profile needs), then the configs, then the record.
+
+  Both model jobs take only a profile whose ``role`` is ``serving``.
+  ``filesystem-root``   point the filesystem agent at a folder (this script's ``filesystem-root``)
+
+  The profile is recorded, and the configs are created, only after every file is verified: a
+  failed or cancelled download records nothing and leaves its ``.part`` files for the next try.
+
+* **Running** (:class:`JobRunner`): one job at a time, each step a child process whose output is
+  read line by line. JSON lines with a ``phase`` are progress (the ``--progress json`` events of
+  ``download-models.py`` and ``model-pack.py``); ``{"result": ...}`` and ``{"error": ...}`` are
+  what this script's steps report; every other line goes to run-all's log. A job never sees the
+  control channel's address or token.
+
+* **Steps** (``python tools/setup_jobs.py <step>``): ``hardware``, ``configs`` (the data directory
+  and the configs setup creates, with tools/setup.py's own helpers), ``check-pack``, and
+  ``filesystem-root``. Planning only reads the request's text; what a path leads to (links and
+  junctions followed, a share or not, whether it exists) is checked by the job's own step, so a
+  path on an unreachable host cannot block the control channel.
+
+* **Derived status** (:func:`setup_status`): whether a profile is recorded, its models are there,
+  the configs exist, and where the filesystem agent looks. Nothing of it is stored.
+
+The filesystem agent's root is rewritten only while its config is untouched: byte for byte the
+example setup copies (``agents/filesystem/config.example.yaml``; line ends do not count), or what
+this job wrote for an earlier folder. A config edited by hand is never changed; the job says how
+to set the folder there.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib.util
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+from collections import OrderedDict, deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import yaml
+
+from control_channel import ENV_CONTROL_TOKEN, ENV_CONTROL_URL
+from polder_sdk import paths
+from polder_sdk.profile import ProfileError, read_profile_state, state_file
+
+ROOT = Path(__file__).resolve().parent.parent
+
+KINDS = ("hardware", "download-models", "import-pack", "filesystem-root")
+#: The kinds that change the installation (models, the recorded profile): setup mode only.
+INSTALLING_KINDS = ("download-models", "import-pack")
+STATES = ("running", "succeeded", "failed", "cancelled")
+FILESYSTEM_EXAMPLE = Path("agents") / "filesystem" / "config.example.yaml"
+FILESYSTEM_CONFIG_ENV = "POLDER_FILESYSTEM_CONFIG"
+PLATFORM_CONFIG = Path("polder.yaml")
+PLATFORM_CONFIG_ENV = "POLDER_CONFIG"
+#: The root entry of the example that the job points at the chosen folder.
+ROOT_KEY = "corpus"
+
+#: A license id or model name for ``--accept-license`` (SPDX ids, ``tools/models.yaml`` names).
+_LICENSE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
+MAX_LICENSES = 32
+MAX_PATH_CHARS = 1024
+#: The progress fields of ``download-models.py --progress json`` (and ``model-pack.py``).
+EVENT_FIELDS = ("model", "file", "phase", "bytes", "total", "rate", "eta")
+_EXTRA_TEXT_FIELDS = ("message", "sha256")
+_TEXT_CAP = 500
+ERROR_CAP = 1000
+#: How many finished jobs the runner remembers.
+KEEP_JOBS = 20
+#: How long the cancel route waits for the job to end (then 202), and how long a stop waits.
+CANCEL_WAIT_S = 5.0
+CLOSE_WAIT_S = 15.0
+
+
+class JobError(ValueError):
+    """A request run-all refuses (400), or a step that cannot do its work; safe to show."""
+
+
+# ---------------------------------------------------------------------------
+# Planning
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class JobContext:
+    """What planning needs from run-all."""
+
+    root: Path
+    #: The interpreter and its flags (``sys.executable``; in a bundle with ``-E -s``).
+    python: tuple[str, ...]
+    #: The profile ids in ``profiles/``.
+    profiles: Callable[[], Sequence[str]]
+    #: A profile's ``role`` (``serving`` or ``ingest``); raises ProfileError when unreadable.
+    role: Callable[[str], str]
+    #: The installed llama-server, which hardware detection can ask for its devices.
+    llama_server: Callable[[], Path | None] = lambda: None
+    tools_dir: Path | None = None
+
+    @property
+    def tools(self) -> Path:
+        return self.tools_dir or self.root / "tools"
+
+
+@dataclass(frozen=True)
+class Step:
+    name: str
+    argv: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class JobPlan:
+    kind: str
+    steps: tuple[Step, ...]
+    warnings: tuple[str, ...] = ()
+    #: The result of a job whose steps report none.
+    result: dict[str, Any] | None = None
+
+
+_DRIVE_ROOT = re.compile(r"^[A-Za-z]:\\")
+_SHARE_WARNING = (
+    "is on a network share: indexing is slower, and stops while the share cannot be reached"
+)
+
+
+@dataclass(frozen=True)
+class PathKind:
+    """Where a path points, from its text alone: ``local``, ``unc`` (a share), or ``device``."""
+
+    kind: str
+    #: The server part of a share (``host`` of ``\\\\host\\share``).
+    server: str = ""
+
+
+def path_kind(text: str) -> PathKind:
+    """Classify ``text`` without touching the file system (either slash counts).
+
+    ``\\\\server\\share`` and ``\\\\?\\UNC\\server\\share`` are shares; ``\\\\?\\`` followed by a
+    drive letter, a colon, and a backslash is a local drive; every other ``\\\\.\\...`` or
+    ``\\\\?\\...`` is a device path.
+    """
+    normalized = text.replace("/", "\\")
+    if normalized.startswith("\\\\?\\"):
+        rest = normalized[4:]
+        if rest[:4].upper() == "UNC\\":
+            return PathKind("unc", rest[4:].split("\\", 1)[0])
+        return PathKind("local") if _DRIVE_ROOT.match(rest) else PathKind("device")
+    if normalized.startswith("\\\\.\\"):
+        return PathKind("device")
+    if normalized.startswith("\\\\"):
+        return PathKind("unc", normalized[2:].split("\\", 1)[0])
+    return PathKind("local")
+
+
+def is_unc(path: str) -> bool:
+    """True for a network share: ``\\\\server\\share``, ``\\\\?\\UNC\\...``, ``//server/...``."""
+    return path_kind(path).kind == "unc"
+
+
+def _location_problem(text: str, what: str, *, share_ok: bool) -> str | None:
+    """Why the place ``text`` names is refused for the ``what``; None when it may be used."""
+    found = path_kind(text)
+    if found.kind == "device":
+        return f"a device path is not accepted for the {what}; give its ordinary path"
+    if found.kind == "unc":
+        if not found.server or "@" in found.server:
+            # \\host@SSL@443\x and \\host@80\x go through WebDAV, over HTTP(S).
+            return f"a {what} behind a web address (WebDAV, `@` in the server name) is refused"
+        if not share_ok:
+            return f"a {what} on a network share is not imported: copy it to this computer first"
+    return None
+
+
+def _resolved(path: Path) -> str:
+    """Where ``path`` really leads (links and junctions followed); a step runs this, not the
+    channel, because it can touch the network."""
+    return str(path.resolve())
+
+
+def _args(args: object, allowed: set[str], required: set[str]) -> dict[str, Any]:
+    if not isinstance(args, dict):
+        raise JobError("`args` must be an object")
+    unknown = set(args) - allowed
+    if unknown:
+        raise JobError("unknown argument(s): " + ", ".join(sorted(map(str, unknown))))
+    missing = required - set(args)
+    if missing:
+        raise JobError("missing argument(s): " + ", ".join(sorted(missing)))
+    return args
+
+
+def _profile(value: object, ctx: JobContext) -> str:
+    """A profile in profiles/ that serves (an ingest machine is set up with tools/setup.py)."""
+    if not isinstance(value, str) or not value:
+        raise JobError("`profile` must be a profile id")
+    if value not in set(ctx.profiles()):
+        raise JobError(f"no profile {value!r} in profiles/")
+    try:
+        role = ctx.role(value)
+    except ProfileError as exc:
+        raise JobError(str(exc)) from exc
+    if role != "serving":
+        raise JobError("this profile only indexes; set it up with tools/setup.py")
+    return value
+
+
+def _licenses(value: object) -> list[str]:
+    if not isinstance(value, list) or len(value) > MAX_LICENSES:
+        raise JobError(f"`accept_licenses` must be a list of at most {MAX_LICENSES} license ids")
+    for item in value:
+        if not isinstance(item, str) or not _LICENSE.fullmatch(item):
+            raise JobError("`accept_licenses` holds an entry that is no license id or model name")
+    return list(value)
+
+
+def _absolute(value: object, what: str, *, share_ok: bool) -> Path:
+    """A checked absolute path, from its text alone: planning never touches the file system
+    (a path on an unreachable host would block the channel). The job's first step checks
+    what the path leads to (:func:`check_pack`, :func:`check_folder`)."""
+    if not isinstance(value, str) or not value.strip():
+        raise JobError(f"`path` must be the full path of the {what}")
+    if len(value) > MAX_PATH_CHARS or any(ord(c) < 32 for c in value):
+        raise JobError(f"`path` is not a usable path for the {what}")
+    problem = _location_problem(value, what, share_ok=share_ok)
+    if problem:
+        raise JobError(problem)
+    path = Path(value)
+    if not path.is_absolute():  # on Windows: a drive and a root, or a share
+        raise JobError(f"`path` must be an absolute path to the {what}, not {value!r}")
+    return path
+
+
+def _pack(value: object) -> Path:
+    path = _absolute(value, "model pack", share_ok=False)
+    if path.suffix.lower() != ".zip":
+        raise JobError("a model pack is a .zip file")
+    return path
+
+
+def _folder(value: object) -> tuple[Path, tuple[str, ...]]:
+    if isinstance(value, str) and "${" in value:
+        raise JobError("a folder whose path holds `${` cannot be set (it reads as a variable)")
+    path = _absolute(value, "folder", share_ok=True)
+    warnings = (f"{value} {_SHARE_WARNING}",) if is_unc(str(value)) else ()
+    return path, warnings
+
+
+def check_pack(raw: str) -> None:
+    """The pack step's first check: what ``raw`` leads to is a local .zip file."""
+    path = Path(raw)
+    try:
+        real = _resolved(path)
+    except (OSError, RuntimeError) as exc:
+        raise JobError(f"cannot read {raw}: {exc}") from exc
+    problem = _location_problem(real, "model pack", share_ok=False)
+    if problem:
+        raise JobError(f"{raw} leads to {real}: {problem}")
+    if not path.is_file():
+        raise JobError(f"{raw} does not exist or is not a file")
+    if Path(real).suffix.lower() != ".zip":
+        raise JobError(f"{raw} leads to {real}, which is not a .zip file")
+
+
+def check_folder(raw: str) -> list[str]:
+    """The folder step's first check: ``raw`` leads to a folder; the warnings to show."""
+    path = Path(raw)
+    try:
+        real = _resolved(path)
+    except (OSError, RuntimeError) as exc:
+        raise JobError(f"cannot read {raw}: {exc}") from exc
+    problem = _location_problem(real, "folder", share_ok=True)
+    if problem:
+        raise JobError(f"{raw} leads to {real}: {problem}")
+    if not path.exists():
+        raise JobError(f"{raw} does not exist")
+    if not path.is_dir():
+        raise JobError(f"{raw} is not a folder")
+    if is_unc(real) and not is_unc(raw):
+        return [f"{raw} leads to {real}, which {_SHARE_WARNING}"]
+    return []
+
+
+def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
+    """Validate a job request and build its steps; raises :class:`JobError` (a 400)."""
+    py = tuple(ctx.python)
+    tools = ctx.tools
+    jobs_script = str(tools / "setup_jobs.py")
+    download = str(tools / "download-models.py")
+    if kind == "hardware":
+        _args(args, set(), set())
+        argv: tuple[str, ...] = (*py, jobs_script, "hardware")
+        server = ctx.llama_server()
+        if server is not None:
+            argv += ("--with-llama", str(server))
+        return JobPlan(kind, (Step("hardware", argv),))
+    if kind in ("download-models", "import-pack"):
+        allowed = (
+            {"profile", "accept_licenses"} if kind == "download-models" else {"profile", "path"}
+        )
+        required = {"profile"} if kind == "download-models" else {"profile", "path"}
+        checked = _args(args, allowed, required)
+        profile = _profile(checked["profile"], ctx)
+        finish = (
+            Step("configs", (*py, jobs_script, "configs")),
+            Step(
+                "record",
+                (*py, "-m", "polder_sdk.profile", "record", profile, "--chosen", "explicit"),
+            ),
+        )
+        result = {"profile": profile, "recorded": True}
+        if kind == "download-models":
+            accepted = _licenses(checked.get("accept_licenses", []))
+            licenses = tuple(arg for name in accepted for arg in ("--accept-license", name))
+            fetch = Step(
+                "download",
+                (*py, download, "download", "--profile", profile, "--progress", "json", *licenses),
+            )
+            return JobPlan(kind, (fetch, *finish), result=result)
+        pack = _pack(checked["path"])
+        steps = (
+            Step("check", (*py, jobs_script, "check-pack", str(pack))),
+            Step(
+                "import",
+                (*py, str(tools / "model-pack.py"), "import", str(pack), "--progress", "json"),
+            ),
+            Step("verify", (*py, download, "verify", "--profile", profile)),
+            *finish,
+        )
+        return JobPlan(kind, steps, result=result)
+    if kind == "filesystem-root":
+        checked = _args(args, {"path"}, {"path"})
+        folder, warnings = _folder(checked["path"])
+        step = Step("filesystem-root", (*py, jobs_script, "filesystem-root", str(folder)))
+        return JobPlan(kind, (step,), warnings=warnings)
+    raise JobError(f"unknown job kind {kind!r}")
+
+
+# ---------------------------------------------------------------------------
+# The filesystem agent's root
+# ---------------------------------------------------------------------------
+
+_KEY_LINE = re.compile(r"""^\s*-\s*key:\s*["']?(?P<key>[^"'#\s]+)["']?\s*(#.*)?$""")
+_PATH_LINE = re.compile(r"^(?P<indent>\s*)path:\s*\S")
+_ITEM_LINE = re.compile(r"^\s*-\s")
+
+
+def _text(raw: bytes) -> str | None:
+    """``raw`` as text with ``\\n`` line ends; None when it is not UTF-8."""
+    try:
+        return raw.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        return None
+
+
+def set_root(template: str, folder: str) -> str:
+    """``template`` with the ``path:`` of its ``corpus`` root set to ``folder``; nothing else.
+
+    Raises ValueError when the template has no such root, or the result would not read back
+    as ``folder``.
+    """
+    lines = template.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        match = _KEY_LINE.match(line)
+        if match is None or match.group("key") != ROOT_KEY:
+            continue
+        for at in range(index + 1, len(lines)):
+            found = _PATH_LINE.match(lines[at])
+            if found is not None:
+                ending = "\n" if lines[at].endswith("\n") else ""
+                # JSON is a YAML double-quoted scalar; ASCII only, so no line separator slips in.
+                lines[at] = f"{found.group('indent')}path: {json.dumps(folder)}{ending}"
+                result = "".join(lines)
+                if _first_root(result) != folder:
+                    raise ValueError("the folder does not read back from the config")
+                return result
+            if _ITEM_LINE.match(lines[at]):
+                break
+    raise ValueError(f"the filesystem config has no `{ROOT_KEY}` root with a `path:`")
+
+
+def _first_root(text: str) -> str | None:
+    try:
+        document = yaml.safe_load(text)
+        path = document["sources"]["roots"][0]["path"]
+    except (yaml.YAMLError, KeyError, IndexError, TypeError):
+        return None
+    return path if isinstance(path, str) else None
+
+
+def root_state(current: bytes | None, example: bytes) -> tuple[str, str | None]:
+    """How the filesystem config stands, and the folder it indexes first.
+
+    ``missing`` (no config), ``sample`` (the example, untouched: the sample corpus), ``set`` (the
+    example with a folder this job set), or ``edited`` (changed by hand: the job leaves it alone).
+    """
+    if current is None:
+        return "missing", None
+    text = _text(current)
+    if text is None:
+        return "edited", None
+    path = _first_root(text)
+    template = _text(example)
+    if template is not None and text == template:
+        return "sample", path
+    if template is not None and path is not None:
+        with contextlib.suppress(ValueError):
+            if set_root(template, path) == text:
+                return "set", path
+    return "edited", path
+
+
+def write_root(target: Path, example: Path, folder: str) -> dict[str, Any]:
+    """Point the filesystem config at ``folder`` while it is untouched; raises JobError if not."""
+    try:
+        example_bytes = example.read_bytes()
+    except OSError as exc:
+        raise JobError(f"cannot read {example}: {exc}") from exc
+    if target.exists() and not target.is_file():
+        raise JobError(f"{target} is not a file")
+    current = target.read_bytes() if target.exists() else None
+    state, _path = root_state(current, example_bytes)
+    if state == "edited":
+        raise JobError(
+            f"{target} was changed by hand, so setup leaves it as it is. To index this folder, "
+            "open that file and set the `path:` of the first entry under sources.roots to it, "
+            "then restart Polder. Or delete the file and choose the folder again."
+        )
+    template = _text(example_bytes)
+    if template is None:
+        raise JobError(f"{example} is not UTF-8 text")
+    try:
+        text = set_root(template, folder)
+    except ValueError as exc:
+        raise JobError(str(exc)) from exc
+    if not target.parent.exists():
+        paths.ensure_private_dir(target.parent)
+    temporary = target.with_name(f".{target.name}.tmp")
+    temporary.write_bytes(text.encode("utf-8"))
+    os.replace(temporary, target)
+    return {"config": str(target), "root": folder}
+
+
+# ---------------------------------------------------------------------------
+# Derived status
+# ---------------------------------------------------------------------------
+
+_LOADED: dict[tuple[str, str], ModuleType] = {}
+_LOAD_LOCK = threading.Lock()
+#: The name tools/setup.py loads ``polder_sdk/paths.py`` under; the installed module is lent
+#: (a bundle has no SDK sources). Must match ``load_sdk_paths()`` in tools/setup.py.
+_SETUP_SDK_PATHS_MODULE = "polder_sdk_paths_for_setup"
+
+
+def _load_tool(tools: Path, filename: str, name: str) -> ModuleType:
+    """A tools/ script loaded by path (once per folder), with tools/ importable meanwhile."""
+    key = (str(tools.resolve()), filename)
+    with _LOAD_LOCK:
+        if key in _LOADED:
+            return _LOADED[key]
+        if filename == "setup.py":
+            sys.modules.setdefault(_SETUP_SDK_PATHS_MODULE, paths)
+        module_name = f"{name}_{len(_LOADED)}"
+        spec = importlib.util.spec_from_file_location(module_name, tools / filename)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {tools / filename}")
+        module = importlib.util.module_from_spec(spec)
+        added = str(tools) not in sys.path
+        if added:
+            sys.path.insert(0, str(tools))
+        sys.modules[module_name] = module  # dataclasses resolve annotations through it
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(module_name, None)
+            raise
+        finally:
+            if added:
+                sys.path.remove(str(tools))
+        _LOADED[key] = module
+        return module
+
+
+def installed_models_present(tools: Path, profile_id: str) -> bool:
+    """Whether every model file ``profile_id`` needs is in place (no hashing: a cheap check).
+
+    The hashes were checked when the files arrived: a profile is recorded only after that.
+    Ollama tags are Ollama's own business and do not count.
+    """
+    dm = _load_tool(tools, "download-models.py", "polder_download_models_for_jobs")
+    models_dir = dm.models_location()
+    dm.use_models_location(models_dir)
+    entries = dm.select_entries(
+        dm.load_entries(tools / "models.yaml", models_dir=models_dir), profile_id
+    )
+    for entry in entries:
+        if entry.kind == "gguf":
+            if entry.target_path is None or not entry.target_path.is_file():
+                return False
+        elif entry.kind == "hf" and not dm.hf_snapshot_present(entry):
+            return False
+    return True
+
+
+def _platform_config_present(root: Path, env: Mapping[str, str]) -> bool:
+    """In data-directory mode ``<data>/config/polder.yaml`` (or what setup leaves in charge)."""
+    target = paths.platform_config_file(env)
+    if target is None:
+        return True  # a checkout reads polder.example.yaml until the user copies it
+    if env.get(PLATFORM_CONFIG_ENV, "").strip():
+        return True
+    return target.is_file() or (root / PLATFORM_CONFIG).is_file()
+
+
+def setup_status(
+    root: Path,
+    env: Mapping[str, str],
+    *,
+    tools_dir: Path | None = None,
+    models_present: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
+    """What setup has done so far, derived from the files every time.
+
+    ``state`` is the first thing missing: ``models-missing`` (no profile recorded, which happens
+    only once its models are verified, or its files are gone), ``configs-missing``, or ``ready``.
+    ``problem`` appears when something could not be read.
+    """
+    tools = tools_dir or root / "tools"
+    problems: list[str] = []
+    profile_id: str | None = None
+    try:
+        recorded = read_profile_state(state_file(env, root))
+        profile_id = recorded.profile_id if recorded is not None else None
+    except (ProfileError, paths.DataDirError, OSError) as exc:
+        problems.append(str(exc))
+    models = "missing"
+    if profile_id:
+        check = models_present or (lambda profile: installed_models_present(tools, profile))
+        try:
+            models = "verified" if check(profile_id) else "missing"
+        except Exception as exc:  # an unreadable inventory: report, never fail the status
+            problems.append(f"models: {exc}")
+    setup = _load_tool(tools, "setup.py", "polder_setup_for_jobs")
+    target = Path(setup.filesystem_config_target(root, env))
+    try:
+        current = target.read_bytes() if target.is_file() else None
+    except OSError as exc:
+        current = None
+        problems.append(f"{target}: {exc}")
+    try:
+        example = (root / FILESYSTEM_EXAMPLE).read_bytes()
+    except OSError:
+        example = b""
+    fs_state, fs_path = root_state(current, example)
+    filesystem_ok = current is not None or bool(env.get(FILESYSTEM_CONFIG_ENV, "").strip())
+    configs = filesystem_ok and _platform_config_present(root, env)
+    if models != "verified":
+        state = "models-missing"
+    elif not configs:
+        state = "configs-missing"
+    else:
+        state = "ready"
+    status: dict[str, Any] = {
+        "state": state,
+        "profile": profile_id,
+        "models": models,
+        "configs": configs,
+        "filesystem_root": {"state": fs_state, "path": fs_path},
+    }
+    if problems:
+        status["problem"] = "; ".join(problems)
+    return status
+
+
+# ---------------------------------------------------------------------------
+# Running
+# ---------------------------------------------------------------------------
+
+
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _clean_event(event: Mapping[str, Any]) -> dict[str, Any]:
+    """The known progress fields of one event, typed and capped; everything else is dropped."""
+    out: dict[str, Any] = {}
+    for key in ("model", "file", "phase"):
+        value = event.get(key)
+        out[key] = value[:_TEXT_CAP] if isinstance(value, str) else None
+    for key in ("bytes", "total", "rate", "eta"):
+        value = event.get(key)
+        number = isinstance(value, int | float) and not isinstance(value, bool)
+        out[key] = value if number else None
+    for key in _EXTRA_TEXT_FIELDS:
+        value = event.get(key)
+        if isinstance(value, str):
+            out[key] = value[:_TEXT_CAP]
+    if isinstance(event.get("pinned"), bool):
+        out["pinned"] = event["pinned"]
+    return out
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str
+    plan: JobPlan
+    state: str = "running"
+    progress: dict[str, Any] | None = None
+    result: Any = None
+    error: str | None = None
+    started_at: str = field(default_factory=_now)
+    ended_at: str | None = None
+    cancel: threading.Event = field(default_factory=threading.Event)
+    proc: subprocess.Popen[str] | None = None
+    thread: threading.Thread | None = None
+    step_result: Any = None
+    step_error: str | None = None
+    tail: deque[str] = field(default_factory=lambda: deque(maxlen=20))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "state": self.state,
+            "progress": self.progress,
+            "result": self.result,
+            "error": self.error,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+        }
+
+
+def job_env() -> dict[str, str]:
+    """run-all's environment without the control channel's address and token."""
+    return {k: v for k, v in os.environ.items() if k not in (ENV_CONTROL_URL, ENV_CONTROL_TOKEN)}
+
+
+class JobRunner:
+    """Runs one setup job at a time, each step a child process; remembers the last jobs.
+
+    Every method answers ``(HTTP status, JSON body)`` for the control channel.
+    """
+
+    def __init__(
+        self,
+        planner: Callable[[str, dict[str, Any]], JobPlan],
+        *,
+        cwd: Path,
+        new_group: bool,
+        log: Callable[[str], None],
+        env: Callable[[], dict[str, str]] = job_env,
+        popen: Callable[..., subprocess.Popen[str]] | None = None,
+    ) -> None:
+        self._planner = planner
+        self._cwd = cwd
+        self._new_group = new_group
+        self._log = log
+        self._env = env
+        self._popen = popen
+        self._jobs: OrderedDict[str, Job] = OrderedDict()
+        self._lock = threading.Lock()
+        self._closed = False
+
+    @property
+    def busy(self) -> bool:
+        with self._lock:
+            return self._running() is not None
+
+    def _running(self) -> Job | None:
+        return next((job for job in self._jobs.values() if job.state == "running"), None)
+
+    def submit(self, kind: str, args: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        try:
+            plan = self._planner(kind, args)
+        except JobError as exc:
+            return 400, {"error": str(exc)}
+        with self._lock:
+            if self._closed:
+                return 409, {"error": "Polder is stopping"}
+            running = self._running()
+            if running is not None:
+                return 409, {"error": f"another setup job runs ({running.kind}, {running.id})"}
+            job = Job(id=secrets.token_hex(8), kind=kind, plan=plan)
+            self._jobs[job.id] = job
+            self._forget_old()
+            job.thread = threading.Thread(
+                target=self._run, args=(job,), name=f"setup-job-{kind}", daemon=True
+            )
+            job.thread.start()
+        self._log(f"setup job {job.id} ({kind}) started")
+        return 202, {"id": job.id, "kind": kind, "state": "running"}
+
+    def get(self, job_id: str) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return 404, {"error": f"no setup job {job_id}"}
+            return 200, job.to_dict()
+
+    def cancel(self, job_id: str, wait_s: float = CANCEL_WAIT_S) -> tuple[int, dict[str, Any]]:
+        """End a running job: 200 with the final job, 202 while it still ends, 409 once done."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return 404, {"error": f"no setup job {job_id}"}
+            if job.state != "running":
+                return 409, {"error": f"the setup job is {job.state}", **job.to_dict()}
+            job.cancel.set()
+            proc = job.proc
+        if proc is not None:
+            self._kill(proc)
+        if job.thread is not None:
+            job.thread.join(wait_s)
+        _status, body = self.get(job_id)
+        return (200 if body.get("state") != "running" else 202), body
+
+    def close(self, timeout_s: float = CLOSE_WAIT_S) -> None:
+        """No new job from here on; a running one is cancelled (run-all is stopping)."""
+        with self._lock:
+            self._closed = True
+            running = self._running()
+        if running is not None:
+            self.cancel(running.id, wait_s=timeout_s)
+
+    def _forget_old(self) -> None:
+        while len(self._jobs) > KEEP_JOBS:
+            oldest = next(iter(self._jobs.values()))
+            if oldest.state == "running":
+                return
+            self._jobs.popitem(last=False)
+
+    # --- the job's thread -----------------------------------------------------------------
+
+    def _run(self, job: Job) -> None:
+        state, error, done = "succeeded", None, 0
+        steps = job.plan.steps
+        try:
+            for index, step in enumerate(steps):
+                if job.cancel.is_set():
+                    break
+                with self._lock:
+                    job.progress = {"step": step.name, "step_index": index + 1, "steps": len(steps)}
+                    job.progress.update(dict.fromkeys(EVENT_FIELDS))
+                rc = self._run_step(job, index, step)
+                if job.cancel.is_set():
+                    break
+                if rc != 0:
+                    state, error = "failed", self._failure(job, step, rc)
+                    break
+                done += 1
+        except Exception as exc:  # the supervisor must outlive a broken job
+            state, error = "failed", f"the job could not run ({type(exc).__name__})"
+        # A cancel that arrives once every step is done changes nothing: the work is complete.
+        if job.cancel.is_set() and done < len(steps):
+            state, error = "cancelled", "cancelled"
+        with self._lock:
+            job.state, job.error, job.ended_at = state, error, _now()
+            if state == "succeeded":
+                job.result = self._result(job)
+        self._log(f"setup job {job.id} ({job.kind}) {state}")
+
+    def _run_step(self, job: Job, index: int, step: Step) -> int:
+        group: dict[str, Any] = {}
+        if self._new_group:
+            if sys.platform == "win32":
+                group["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                group["process_group"] = 0
+        popen = self._popen or subprocess.Popen
+        job.step_result, job.step_error = None, None
+        proc = popen(
+            list(step.argv),
+            cwd=str(self._cwd),
+            env=self._env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=1,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **group,
+        )
+        with self._lock:
+            job.proc = proc
+            cancelled = job.cancel.is_set()
+        if cancelled:
+            self._kill(proc)
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                self._line(job, index, step, line)
+            return proc.wait()
+        finally:
+            with self._lock:
+                job.proc = None
+
+    def _line(self, job: Job, index: int, step: Step, line: str) -> None:
+        text = line.strip()
+        if not text:
+            return
+        if text.startswith("{"):
+            try:
+                value = json.loads(text)
+            except ValueError:
+                value = None
+            if isinstance(value, dict):
+                if "phase" in value:
+                    progress = {"step": step.name, "step_index": index + 1}
+                    progress["steps"] = len(job.plan.steps)
+                    progress.update(_clean_event(value))
+                    with self._lock:
+                        job.progress = progress
+                    return
+                if set(value) == {"result"}:
+                    job.step_result = value["result"]
+                    return
+                if set(value) == {"error"} and isinstance(value["error"], str):
+                    job.step_error = value["error"][:ERROR_CAP]
+                    return
+        job.tail.append(text[:ERROR_CAP])
+        self._log(f"[setup:{job.kind}] {text}")
+
+    @staticmethod
+    def _failure(job: Job, step: Step, rc: int) -> str:
+        if job.step_error:
+            return job.step_error
+        lines = list(job.tail)
+        marked = [line for line in lines if "ERROR" in line or "FAILED" in line or "error:" in line]
+        last = (marked or lines or [""])[-1]
+        if last:
+            return f"{step.name}: {last}"[:ERROR_CAP]
+        return f"{step.name} failed (exit code {rc})"
+
+    @staticmethod
+    def _result(job: Job) -> Any:
+        result = job.step_result if job.step_result is not None else job.plan.result
+        if job.plan.warnings:
+            result = dict(result) if isinstance(result, dict) else {"value": result}
+            result["warnings"] = [*result.get("warnings", []), *job.plan.warnings]
+        return result
+
+    def _kill(self, proc: subprocess.Popen[str]) -> None:
+        """End a step at once: a cancelled download keeps its .part files to resume from."""
+        if proc.poll() is not None:
+            return
+        with contextlib.suppress(OSError):
+            if self._new_group and sys.platform != "win32":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+
+
+# ---------------------------------------------------------------------------
+# Steps: python tools/setup_jobs.py hardware | configs | filesystem-root PATH
+# ---------------------------------------------------------------------------
+
+
+def _emit(key: str, value: Any) -> None:
+    print(json.dumps({key: value}), flush=True)
+
+
+def _step_hardware(with_llama: Path | None) -> int:
+    from polder_sdk.hardware import detect_hardware
+    from polder_sdk.profile import load_all_profiles, profiles_dir, select_profile
+
+    path = state_file()
+    profiles = load_all_profiles()
+    if not profiles:
+        _emit("error", f"no profiles found in {profiles_dir()}")
+        return 1
+    report = detect_hardware(llama_server=with_llama)
+    selection = select_profile(report, profiles, state=read_profile_state(path), role="serving")
+    _emit("result", {**selection.to_dict(), "state_file": str(path), "hardware": report.to_dict()})
+    return 0
+
+
+def _step_configs(root: Path) -> int:
+    """The data directory, ``polder.yaml``, and the filesystem config, as setup creates them."""
+    setup = _load_tool(root / "tools", "setup.py", "polder_setup_for_jobs")
+    env = dict(os.environ)
+    setup.prepare_data_dir(env)
+    setup.ensure_platform_config(root=root, env=env)
+    setup.ensure_filesystem_config(root=root, env=env)
+    target = Path(setup.filesystem_config_target(root, env))
+    if not target.is_file() and not env.get(FILESYSTEM_CONFIG_ENV, "").strip():
+        _emit("error", f"could not create {target}")
+        return 1
+    return 0
+
+
+def _step_filesystem_root(root: Path, folder: str) -> int:
+    warnings = check_folder(folder)
+    setup = _load_tool(root / "tools", "setup.py", "polder_setup_for_jobs")
+    target = Path(setup.filesystem_config_target(root, dict(os.environ)))
+    result = write_root(target, root / FILESYSTEM_EXAMPLE, folder)
+    if warnings:
+        result["warnings"] = warnings
+    _emit("result", result)
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="One step of a setup job (run by run-all).")
+    steps = parser.add_subparsers(dest="step", required=True)
+    hardware = steps.add_parser("hardware", help="detect the hardware and recommend a profile")
+    hardware.add_argument("--with-llama", type=Path, default=None, metavar="PATH")
+    steps.add_parser("configs", help="create the data directory and the configs")
+    root = steps.add_parser("filesystem-root", help="point the filesystem agent at a folder")
+    root.add_argument("folder")
+    pack = steps.add_parser("check-pack", help="check that a model pack is a local .zip file")
+    pack.add_argument("pack")
+    args = parser.parse_args(argv)
+    try:
+        if args.step == "hardware":
+            return _step_hardware(args.with_llama)
+        if args.step == "configs":
+            return _step_configs(ROOT)
+        if args.step == "check-pack":
+            check_pack(args.pack)
+            return 0
+        return _step_filesystem_root(ROOT, args.folder)
+    except (JobError, ProfileError, paths.DataDirError, OSError, ValueError) as exc:
+        _emit("error", str(exc)[:ERROR_CAP])
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

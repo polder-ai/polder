@@ -107,3 +107,34 @@ never the launcher's own. The launch id identifies a run; it is not a secret and
 (the token does). Starting the base interpreter directly was rejected: it depends on CPython
 internals (`sys._base_executable`, `__PYVENV_LAUNCHER__`) and otherwise loses the venv's
 site-packages and `.pth` files.
+
+## Amendments
+
+**Amendment (2026-11, issue #48).** The control channel also runs allow-listed one-off setup jobs
+(`/jobs`) and a reload that restarts every service except the gateway with the recorded profile.
+The gateway becomes a client: run-all passes it the channel's address and token in its environment,
+and the gateway uses them only in single-user mode.
+
+- The supervisor stays the single parent. A setup job (`hardware`, `download-models`,
+  `import-pack`, `filesystem-root`) runs as child processes of run-all, with run-all's interpreter
+  and a script of the installation; `tools/setup_jobs.py` validates each request and builds every
+  command line, so nothing from a request becomes a command line except a checked profile id,
+  license id, or absolute path. One job runs at a time, and a stop cancels it. Planning reads only
+  the request's text; what a path leads to (links followed, a share or not, whether it exists) is
+  checked by the job's own first step, so an unreachable host cannot block the channel.
+- On a fresh install (`--profile auto`, no profile recorded) run-all starts only the services with
+  `setup: true`, the gateway, instead of exiting. After setup recorded a profile, `POST /reload`
+  answers at once and run-all's loop stops the other services in the order of the stop protocol
+  and starts the selection for that profile; the gateway keeps running, and `GET /status` reports
+  the outcome.
+- The jobs that change the installation (`download-models`, `import-pack`) and the reload run
+  only in setup mode; hardware detection and the documents folder are allowed afterwards too.
+- Only the service with `gateway: true` gets `POLDER_CONTROL_URL` and `POLDER_CONTROL_TOKEN`.
+  run-all removes both from its own environment at start, so no other service or job inherits
+  them, and never logs the token. The channel's other defenses do not change: loopback only, the
+  token on every request, no request with an `Origin` header. The body cap is raised from 4 KB to
+  16 KB, the size a setup request with a long path or every license id needs.
+- The setup status the gateway shows is derived from the files on every request (`GET /status`),
+  never stored.
+
+See [Running the platform](../operations/run-all.md#setup-mode-and-setup-jobs).

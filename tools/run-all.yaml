@@ -63,7 +63,14 @@
 #                 default mode run-all builds it once before starting anything when the
 #                 build is missing or older than its sources (`--skip-build` skips that).
 #   gateway: true the API gateway: `http://127.0.0.1:<port>/` is the address `polder start`
-#                 waits for and opens, and the control channel reports.
+#                 waits for and opens, and the control channel reports. Only this service gets
+#                 the control channel's address and token (POLDER_CONTROL_URL,
+#                 POLDER_CONTROL_TOKEN) in its environment, for the setup wizard, and a reload
+#                 (POST /reload) never stops it.
+#   setup: true   the service runs in setup mode: with `--profile auto` and no profile recorded
+#                 yet (a fresh install), run-all starts only the services with this key, so the
+#                 setup wizard can run; once setup recorded a profile, POST /reload starts the
+#                 rest. Absent = the service waits for setup.
 #   index: {...}  `polder index` (POST /index on the control channel) starts a run of this
 #                 agent's pipeline while the agent runs. With `api_key_env` set in the
 #                 environment (shell or .env), through the agent's `run_path` endpoint with
@@ -289,6 +296,8 @@ services:
     port: 3000
     restart: on-failure
     gateway: true
+    # A fresh install starts with the gateway alone: it serves the setup wizard.
+    setup: true
     web_build: true
     dev:
       # The dev server serves the app with live reload; no build needed. The gateway accepts
