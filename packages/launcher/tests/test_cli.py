@@ -710,6 +710,25 @@ def test_the_console_log_is_private_even_when_it_existed(installation):
     assert console.read_text(encoding="utf-8") == ""
 
 
+def test_a_console_log_that_cannot_be_secured_is_closed_and_the_error_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: object, **kwargs: object) -> str:
+        raise RuntimeError("boom")
+
+    # Securing the log fails: the access list on Windows, the mode on POSIX.
+    monkeypatch.setattr(runall, "restrict_to_owner", boom)
+    monkeypatch.setattr(runall.os, "fchmod", boom, raising=False)
+    warnings: list[str] = []
+    path = tmp_path / "run-all.console.log"
+
+    with pytest.raises(RuntimeError, match="boom"):
+        runall._open_private(path, windows=True, warn=warnings.append)
+
+    path.unlink()  # on Windows this fails while the file is still open
+    assert warnings == []
+
+
 def test_a_start_that_may_not_outlive_the_window_says_so(installation):
     warnings: list[str] = []
 

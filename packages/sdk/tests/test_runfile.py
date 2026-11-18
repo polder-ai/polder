@@ -279,6 +279,55 @@ def test_outside_windows_no_access_list_is_set():
     assert runfile.restrict_to_owner(Path("run.json"), windows=False, run=None) == ""
 
 
+def test_a_failure_before_the_token_is_written_surfaces_and_leaves_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: object, **kwargs: object) -> str:
+        raise RuntimeError("boom")
+
+    # Securing the temporary file fails: the access list on Windows, the mode on POSIX.
+    monkeypatch.setattr(runfile, "restrict_to_owner", boom)
+    monkeypatch.setattr(runfile.os, "fchmod", boom, raising=False)
+    path = tmp_path / "run.json"
+
+    with pytest.raises(RuntimeError, match="boom"):
+        runfile.write_run_file(path, _info())
+
+    assert list(tmp_path.glob(".run.json.*.tmp")) == []
+    assert not path.exists()
+
+
+def test_a_temporary_file_that_cannot_be_removed_is_reported_and_the_error_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: object, **kwargs: object) -> str:
+        raise RuntimeError("boom")
+
+    def locked(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("held by another process")
+
+    monkeypatch.setattr(runfile, "restrict_to_owner", boom)
+    monkeypatch.setattr(runfile.os, "fchmod", boom, raising=False)
+    monkeypatch.setattr(Path, "unlink", locked)
+    problems: list[str] = []
+
+    with pytest.raises(RuntimeError, match="boom"):
+        runfile.write_run_file(tmp_path / "run.json", _info(), on_problem=problems.append)
+
+    assert len(problems) == 1
+    assert problems[0].startswith("could not remove ")
+    assert "held by another process" in problems[0]
+
+
+def test_an_unexpected_error_while_restricting_is_not_swallowed() -> None:
+    def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise TypeError("unexpected")
+
+    # Only OSError and SubprocessError become a warning; anything else fails closed.
+    with pytest.raises(TypeError, match="unexpected"):
+        runfile.restrict_to_owner(Path("run.json"), windows=True, sid="S-1", run=run)
+
+
 def test_the_proof_depends_on_token_and_nonce():
     nonce = "ab" * 16
     proof = runfile.channel_proof("token", nonce)

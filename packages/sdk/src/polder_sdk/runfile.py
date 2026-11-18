@@ -220,18 +220,23 @@ def write_run_file(
     fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temporary = Path(name)
     try:
-        if sys.platform != "win32":
-            os.fchmod(fd, PRIVATE_FILE_MODE)
-        else:
-            problem = restrict_to_owner(temporary)
-            if problem:
-                report(problem)
+        # Wrapped at once, so the file is closed before the cleanup below (Windows cannot remove
+        # an open file), and secured before the first byte of the token is written.
         with os.fdopen(fd, "w", encoding="utf-8") as out:
+            if sys.platform != "win32":
+                os.fchmod(out.fileno(), PRIVATE_FILE_MODE)
+            else:
+                problem = restrict_to_owner(temporary)
+                if problem:
+                    report(problem)
             json.dump(info.to_dict(), out, indent=2)
             out.write("\n")
         os.replace(temporary, path)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError as exc:  # e.g. a virus scanner holds it; never hide the original error
+            report(f"could not remove {temporary}: {exc}")
         raise
     return path
 

@@ -259,6 +259,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   whose llama.cpp device sees well beyond it, such as the AMD Ryzen AI Max (Radeon 8060S); a
   new `unified_memory_source` says `reported` or `inferred`. Discrete cards stay `null`
   (unknown) (#40).
+- On Windows, a failure while `run.json` or the launcher's console log is being secured now
+  raises the original error. Before, it was hidden by `[WinError 32]`, the file handle leaked, and
+  a `.run.json.*.tmp` file stayed behind. The run-all control-channel tests no longer replace
+  `subprocess.Popen` for the whole test process, and a run file that never appears fails the test
+  instead of hanging it. The CI Python jobs time out after 30 minutes (#56).
 - The gateway's CORS policy allows `PUT`, so the web app on its own port (development, the
   quickstart) can save a role edit and the settings.
 

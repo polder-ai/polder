@@ -19,6 +19,8 @@ import subprocess
 import sys
 import threading
 import time
+import types
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -99,7 +101,12 @@ def children(monkeypatch):
         started.append(child)
         return child
 
-    monkeypatch.setattr(run_all.subprocess, "Popen", fake_popen)
+    # run-all gets its own copy of the module. Patching the real `subprocess.Popen` would also
+    # hit everything else in the process, such as `icacls` in `polder_sdk.runfile` on Windows.
+    proxy = types.ModuleType("subprocess")
+    proxy.__dict__.update(vars(subprocess))
+    proxy.Popen = fake_popen  # type: ignore[attr-defined]
+    monkeypatch.setattr(run_all, "subprocess", proxy)
     return started, events, honors
 
 
@@ -146,7 +153,10 @@ def _call(info: dict[str, Any], method: str, path: str) -> tuple[int, dict[str, 
     return response.status, body
 
 
-def _in_background(fn) -> tuple[threading.Thread, dict[str, Any]]:
+def _in_background(
+    fn, on_error: Callable[[], None] | None = None
+) -> tuple[threading.Thread, dict[str, Any]]:
+    """Run `fn` in a thread. A failure is stored for `_joined`; `on_error` runs after it."""
     result: dict[str, Any] = {}
 
     def target():
@@ -154,21 +164,49 @@ def _in_background(fn) -> tuple[threading.Thread, dict[str, Any]]:
             result["value"] = fn()
         except Exception as exc:  # surfaced by the test
             result["error"] = exc
+            if on_error is not None:
+                on_error()
 
     thread = threading.Thread(target=target, daemon=True)
     thread.start()
     return thread, result
 
 
-def _stop_when_ready(run_file: Path, also: Any = None):
+def _joined(thread: threading.Thread, result: dict[str, Any], timeout_s: float = 30) -> Any:
+    """Wait for a background thread; re-raise what it raised, else return its value."""
+    thread.join(timeout_s)
+    assert not thread.is_alive(), "the background thread did not finish"
+    if "error" in result:
+        raise result["error"]
+    return result["value"]
+
+
+def _interrupt_run_all() -> None:
+    """Ask the running run-all to stop, as Ctrl+C does, unless it has not installed its handler."""
+    handler = signal.getsignal(signal.SIGINT)
+    if callable(handler) and handler is not signal.default_int_handler:
+        handler(signal.SIGINT, None)
+
+
+def _stop_when_ready(run_file: Path, also: Any = None, timeout_s: float = 10.0):
+    """A background job that stops run-all through its channel once the run file appears.
+
+    When the channel does not open (or the stop fails), the job interrupts run-all itself, so the
+    test fails within about `timeout_s` instead of hanging.
+    """
+
     def go():
-        _wait_for(run_file)
-        info = json.loads(run_file.read_text(encoding="utf-8"))
-        seen = {"mode": stat.S_IMODE(run_file.stat().st_mode), "info": info}
-        if also is not None:
-            seen["also"] = also(info)
-        seen["stop"] = _call(info, "POST", "/stop")
-        return seen
+        try:
+            _wait_for(run_file, timeout_s)
+            info = json.loads(run_file.read_text(encoding="utf-8"))
+            seen = {"mode": stat.S_IMODE(run_file.stat().st_mode), "info": info}
+            if also is not None:
+                seen["also"] = also(info)
+            seen["stop"] = _call(info, "POST", "/stop")
+            return seen
+        except Exception:
+            _interrupt_run_all()
+            raise
 
     return go
 
@@ -197,7 +235,7 @@ def test_a_stop_through_the_channel_asks_in_reverse_order_and_cleans_up(
         shutdown_grace_s=5.0,
         control=options,
     )
-    thread.join(10)
+    _joined(thread, result)
 
     assert rc == 0
     assert "error" not in result, result
@@ -239,7 +277,7 @@ def test_what_ignores_the_clean_stop_is_killed_after_the_grace_period(
         shutdown_grace_s=0.6,
         control=run_all.ControlOptions(step_s=0.1, run_file=run_file),
     )
-    thread.join(10)
+    _joined(thread, result)
 
     report = result["value"]["stop"][1]["report"]
     assert report == {
@@ -274,12 +312,12 @@ def test_detached_services_get_their_own_process_group_and_the_group_is_signalle
         by_pid.update({c.pid: c for c in started})
         return _call(json.loads(run_file.read_text(encoding="utf-8")), "POST", "/stop")
 
-    thread, result = _in_background(stop)
+    thread, result = _in_background(stop, on_error=_interrupt_run_all)
     run_all.run(
         [_spec("fusion", 8001), _spec("api", 3000)],
         control=run_all.ControlOptions(detached=True, step_s=0.1, run_file=run_file),
     )
-    thread.join(10)
+    _joined(thread, result)
 
     assert [c.kwargs.get("process_group") for c in started] == [0, 0]
     fusion, api = started
@@ -318,12 +356,12 @@ def test_sigterm_to_run_all_runs_the_stop_protocol(tmp_path, monkeypatch, childr
         _wait_for(run_file)
         os.kill(os.getpid(), signal.SIGTERM)
 
-    thread, _result = _in_background(send_sigterm)
+    thread, result = _in_background(send_sigterm, on_error=_interrupt_run_all)
     rc = run_all.run(
         [_spec("fusion", 8001), _spec("api", 3000)],
         control=run_all.ControlOptions(step_s=0.1, run_file=run_file),
     )
-    thread.join(10)
+    _joined(thread, result)
 
     assert rc == 0
     assert [name for kind, name, _ in events if kind == "signal"] == ["api", "fusion"]
@@ -376,7 +414,7 @@ def test_on_a_windows_console_a_stop_is_a_ctrl_c_for_the_whole_console(
         shutdown_grace_s=2.0,
         control=run_all.ControlOptions(run_file=run_file),
     )
-    thread.join(10)
+    _joined(thread, result)
 
     assert result["value"]["stop"][1]["report"]["clean"] == ["fusion", "api"]
     assert [e for e in events if e[0] == "signal"] == [], "no per-service signal on a console"
@@ -398,7 +436,7 @@ def test_without_a_console_to_signal_windows_falls_back_to_stopping_one_by_one(
         [_spec("fusion", 8001), _spec("api", 3000)],
         control=run_all.ControlOptions(step_s=0.1, run_file=run_file),
     )
-    thread.join(10)
+    _joined(thread, result)
 
     assert [(kind, name) for kind, name, _ in events] == [
         ("terminate", "api"),
@@ -407,6 +445,32 @@ def test_without_a_console_to_signal_windows_falls_back_to_stopping_one_by_one(
     report = result["value"]["stop"][1]["report"]
     assert (report["clean"], report["killed"]) == ([], ["api", "fusion"]), "no clean stop claimed"
     assert "could not send Ctrl+C to this console (no console)" in capsys.readouterr().err
+
+
+def test_a_run_file_that_never_appears_fails_instead_of_hanging(
+    tmp_path, monkeypatch, children, capsys
+):
+    _free_ports(monkeypatch)
+
+    def refuse(*args, **kwargs):
+        raise OSError("the run file cannot be written")
+
+    monkeypatch.setattr(run_all, "write_run_file", refuse)
+    run_file = tmp_path / "run.json"
+    thread, result = _in_background(_stop_when_ready(run_file, timeout_s=1))
+
+    # use_job=False: the kill-on-close job would otherwise include the pytest process itself.
+    rc = run_all.run(
+        [_spec("api", 3000)],
+        shutdown_grace_s=0.5,
+        use_job=False,
+        control=run_all.ControlOptions(step_s=0.1, run_file=run_file),
+    )
+
+    assert rc == 0
+    with pytest.raises(AssertionError, match="did not appear"):
+        _joined(thread, result)
+    assert "control channel not opened" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -911,12 +975,12 @@ def test_only_groups_alive_when_the_stop_began_are_swept(tmp_path, monkeypatch, 
         self.proc.rc = 0
 
     monkeypatch.setattr(run_all.Service, "request_clean_stop", clean_exit)
-    thread, _result = _in_background(stop)
+    thread, result = _in_background(stop, on_error=_interrupt_run_all)
     run_all.run(
         [_spec("fusion", 8001, restart="no"), _spec("api", 3000)],
         control=run_all.ControlOptions(detached=True, step_s=0.1, run_file=run_file),
     )
-    thread.join(10)
+    _joined(thread, result)
 
     fusion, api = started
     # api: its stop signal, then the sweep of its group. fusion: never, its pid was reaped.

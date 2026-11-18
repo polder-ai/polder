@@ -105,13 +105,18 @@ def _open_private(path: Path, windows: bool, warn: Callable[[str], None]) -> IO[
     """Open ``path`` for writing, truncated, readable only by this user, never via a link."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags | getattr(os, "O_BINARY", 0), PRIVATE_FILE_MODE)
-    if sys.platform != "win32":
-        os.fchmod(fd, PRIVATE_FILE_MODE)  # a file from an earlier run kept its old mode
-    elif windows:
-        problem = restrict_to_owner(path)
-        if problem:
-            warn(problem)
-    return os.fdopen(fd, "wb")
+    handle = os.fdopen(fd, "wb")  # owns the descriptor from here: closed on any error below
+    try:
+        if sys.platform != "win32":
+            os.fchmod(handle.fileno(), PRIVATE_FILE_MODE)  # an earlier run's file kept its mode
+        elif windows:
+            problem = restrict_to_owner(path)
+            if problem:
+                warn(problem)
+    except BaseException:
+        handle.close()
+        raise
+    return handle
 
 
 def spawn_detached(

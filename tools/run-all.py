@@ -2206,7 +2206,7 @@ class SupervisorControl:
                 ),
                 on_problem=warn,
             )
-        except OSError:
+        except BaseException:  # any failure, not only OSError: close the unstarted channel
             channel.close()
             raise
         channel.start()
