@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Bundle mode for the coming per-OS downloads: a `bundle.json` marker at the installation root
+  makes `tools/run-all.py` start the Python services with the bundled Python
+  (`python -I -m polder_sdk.bundle run <command>`) and the API gateway with the bundled Node.js
+  (`node apps/api/dist/main.js`), without uv or pnpm, and serve the prebuilt web app without
+  building it. The launcher starts run-all with `-E -s`, so another Python install cannot shadow
+  the bundle's packages. In a bundle, `polder start` sets `POLDER_DATA_DIR` to the per-user data
+  directory and creates it with `polder.yaml` and the filesystem agent's config on the first
+  start, messages name `Polder.cmd` or `./Polder.command` instead of uv, and `polder doctor`
+  reports the bundled runtimes. `deploy/bundle/Polder.cmd` and `deploy/bundle/Polder.command`
+  start the bundled launcher. A Git checkout behaves as before (part of #49).
 - A per-user data directory. With `POLDER_DATA_DIR` set (the bundled install will set it), setup,
   run-all, the agents, and the API gateway keep everything they write in that one folder:
   `config/` (`polder.yaml` is read from there first, and setup writes the filesystem agent's
