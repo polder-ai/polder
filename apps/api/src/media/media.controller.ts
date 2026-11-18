@@ -37,6 +37,8 @@ import {
   Get,
   HttpException,
   HttpStatus,
+  InternalServerErrorException,
+  Logger,
   NotFoundException,
   Param,
   Query,
@@ -50,6 +52,7 @@ import type { AgentSource, ApiErrorBody, ApiErrorCode } from '@polder-ai/shared-
 import { AccessPolicyService } from '../access/access-policy.service';
 import { requestIdFromHeaders } from '../common/request-context';
 
+import { errorSummary } from './error-summary';
 import {
   MediaNotFoundError,
   MediaService,
@@ -59,6 +62,8 @@ import {
   parseVariantWidth,
   revalidatedEtag,
 } from './media.service';
+
+const logger = new Logger('MediaController');
 
 @Controller('api/media')
 export class MediaController {
@@ -99,6 +104,11 @@ export class MediaController {
       throw mapMediaError(err);
     }
     res.setHeader('Content-Type', media.contentType);
+    if (isSvg(media.contentType)) {
+      // An <img> ignores this; opened on its own, the SVG is downloaded
+      // instead of rendered as a document on the gateway's origin.
+      res.setHeader('Content-Disposition', 'attachment');
+    }
     // The agent's ETag, not the bare mediaId: it decides whether we got the
     // original or a thumbnail, and both share the id. Reusing the id would let
     // a cache answer a request for the full image with a 256 px render.
@@ -107,9 +117,29 @@ export class MediaController {
   }
 }
 
+/**
+ * Security headers of every media answer (200 and 304). The bytes come from
+ * the indexed sources, so an SVG may carry script: the CSP sandbox gives a
+ * document opened from this URL an opaque origin without script, plugins or
+ * forms (inline styles stay, so an SVG still draws), whatever the browser
+ * does with Content-Disposition. CORP limits embedding to the web app's site,
+ * as for the logo assets (settings/logo.controller.ts ASSET_HEADERS).
+ */
+export const MEDIA_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  'Cross-Origin-Resource-Policy': 'same-site',
+};
+
+function isSvg(contentType: string): boolean {
+  return contentType.split(';', 1)[0]?.trim().toLowerCase() === 'image/svg+xml';
+}
+
 /** Headers a 200 and its 304 share (RFC 9110 §15.4.5). */
 function setCacheHeaders(res: Response, etag: string): void {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
+  for (const [name, value] of Object.entries(MEDIA_SECURITY_HEADERS)) {
+    res.setHeader(name, value);
+  }
   // private: the response depends on the caller's roles, so no shared cache
   // may keep it. no-cache: revalidate on every use, so a revoked source
   // turns into a 403 on the next page view.
@@ -142,11 +172,18 @@ function mapMediaError(err: unknown): HttpException {
     );
   }
   if (err instanceof MediaUpstreamRejectedError) {
-    return new BadGatewayException(errorBody(502, 'media_source_rejected', err.message));
+    // The reason names what the agent sent (its Content-Type): for the log only.
+    logger.warn(`media source rejected: ${errorSummary(err)}`);
+    return new BadGatewayException(
+      errorBody(
+        502,
+        'media_source_rejected',
+        'The media source did not answer with a valid image.',
+      ),
+    );
   }
   if (err instanceof HttpException) return err;
-  return new HttpException(
-    err instanceof Error ? err.message : 'unknown error',
-    HttpStatus.INTERNAL_SERVER_ERROR,
-  );
+  // Never echo an unexpected error to the client; a summary goes to the log.
+  logger.error(`media request failed unexpectedly: ${errorSummary(err)}`);
+  return new InternalServerErrorException('The media request failed unexpectedly.');
 }

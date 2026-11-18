@@ -391,6 +391,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   run-all warn (#53).
 - Setup wizard: a folder to index that is, contains, or lies inside Polder's installation or data
   directory is refused, so Polder's own configuration and keys never reach the index (#53).
+- Media served by the gateway carries a sandboxing Content-Security-Policy, `nosniff` and
+  `Cross-Origin-Resource-Policy`, and SVG images are served as attachments, so an SVG from an
+  indexed source cannot run script on the gateway's origin (#53).
+- Chat answers render model-written HTML as text, keep links only when they point to this origin
+  or to one of the answer's sources, and show only images from the gateway's own media route.
+  Other links (`file:`, UNC, `search-ms:`, `ms-word:`, `data:`, `mailto:`, other sites) and images
+  show as text, and only the app's own citation chips stay clickable (#53).
+- `POST /api/documents/extract` limits multipart uploads to one file and two small fields, and
+  the gateway's error responses and logs no longer repeat upstream messages (#53).
+- The gateway creates its data folder readable by the current user only (on Windows with an
+  owner-only access list) and warns at start-up when an existing data folder can be read by other
+  users (#53).
+- Windows: the admin token file is written through a private staging folder whose owner and access
+  list are checked before the token is written, and an existing file is read only after its owner
+  and access list are verified. When that cannot be done (for example PowerShell is blocked), the
+  gateway keeps the token in memory instead. A token file that other users could read is replaced
+  by a new token instead of being reused (#62).
 - The API gateway's `multer` is now 2.5.0 (was 2.4.0), which fixes a denial of service through a
   pending asynchronous `fileFilter` (GHSA-q7qp-rjg7-q26m); `zod` is 4.6.7 (was 4.4.3), which fixes
   unbounded memory use on oversized input (GHSA-mrhx-c7xc-m3w5). Both are pinned through

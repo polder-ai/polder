@@ -169,6 +169,22 @@ def test_cli_prints_the_link_to_stdout_only(root: Path) -> None:
     assert result.stdout.endswith("\n")
     assert result.stdout.count("\n") == 1
     assert_link(result.stdout.strip(), 3000)
+    # The link came from the file: one line on stderr about the gateway's memory-token mode.
+    assert result.stderr == f"admin-url: {admin_url.MEMORY_MODE_NOTE}\n"
+
+
+def test_cli_adds_no_note_for_a_token_from_the_environment(root: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, str(TOOL)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**_clean_env(), "POLDER_ADMIN_TOKEN": TOKEN},
+        check=False,
+    )
+    assert result.returncode == 0
+    assert_link(result.stdout.strip(), 3000)
     assert result.stderr == ""
 
 

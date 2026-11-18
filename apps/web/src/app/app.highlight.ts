@@ -23,6 +23,11 @@
  * The output still passes Angular's DomSanitizer (ngx-markdown's default
  * SecurityContext.HTML); `<span class="hljs-…">` survives its whitelist.
  * Token colours live in `styles/global.css`.
+ *
+ * The answer is untrusted model output: `answerMarkupExtension`
+ * (components/answer-markup.util.ts) renders its raw HTML as text, keeps the
+ * app's own citation chips, and renders links with a scheme other than
+ * http(s), or off this origin, as text.
  */
 
 import type { Provider } from '@angular/core';
@@ -35,6 +40,8 @@ import yaml from 'highlight.js/lib/languages/yaml';
 import type { MarkedExtension, Token } from 'marked';
 import { markedHighlight } from 'marked-highlight';
 import { MARKED_EXTENSIONS, MARKED_OPTIONS, provideMarkdown } from 'ngx-markdown';
+
+import { answerMarkupExtension } from './components/answer-markup.util';
 
 hljs.registerLanguage('bash', bash);
 hljs.registerLanguage('json', json);
@@ -127,7 +134,10 @@ export const codeHighlightExtension: MarkedExtension = {
   },
 };
 
-/** ngx-markdown for the chat page: GFM, single newlines as `<br>`, code highlighting. */
+/**
+ * ngx-markdown for the chat page: GFM, single newlines as `<br>`, code
+ * highlighting, and no markup or foreign links from the answer itself.
+ */
 export function provideChatMarkdown(): Provider[] {
   return provideMarkdown({
     markedOptions: {
@@ -139,6 +149,7 @@ export function provideChatMarkdown(): Provider[] {
     },
     markedExtensions: [
       { provide: MARKED_EXTENSIONS, useValue: codeHighlightExtension, multi: true },
+      { provide: MARKED_EXTENSIONS, useValue: answerMarkupExtension, multi: true },
     ],
   });
 }

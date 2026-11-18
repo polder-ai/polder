@@ -36,6 +36,11 @@ standard library. When it misreads an unusual file, set the environment variable
 
 Exit status 1, with the reason on stderr, when no usable token exists (the gateway has not run
 yet, the database is in memory, or the file is not a valid token).
+
+A gateway that cannot check or keep the token file private does not use it: it logs a
+``SECURITY:`` warning and keeps a token in memory for that run, and no sign-in link exists then.
+This tool does not check the file's permissions; when it reads the file it says so on stderr
+(MEMORY_MODE_NOTE), so a link that does not work has an explanation.
 """
 
 from __future__ import annotations
@@ -57,6 +62,11 @@ DEFAULT_PORT = 3000
 DEFAULT_DATABASE_PATH = "data/threads.db"
 ROOT_FILE_MARKERS = ("polder.yaml", "polder.example.yaml")
 TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,}$")
+#: Printed to stderr after a link made from the token file.
+MEMORY_MODE_NOTE = (
+    "note: if the gateway logged a SECURITY warning that its admin token lives in memory, it "
+    "does not use this file and this link will not work (see docs/operations/settings.md)"
+)
 ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 CHECKOUT = Path(__file__).resolve().parent.parent
 #: How long the gateway accepts a claim code (CLAIM_CODE_TTL_S in admin-session.service.ts).
@@ -255,12 +265,15 @@ def admin_url(env: dict[str, str], cwd: Path, now: float | None = None) -> str:
 
 
 def main() -> int:
+    env = dict(os.environ)
     try:
-        url = admin_url(dict(os.environ), Path.cwd())
+        url = admin_url(env, Path.cwd())
     except (AdminUrlError, OSError) as err:
         print(f"admin-url: {err}", file=sys.stderr)
         return 1
     print(url)
+    if not env.get(ADMIN_TOKEN_ENV, "").strip():
+        print(f"admin-url: {MEMORY_MODE_NOTE}", file=sys.stderr)
     return 0
 
 

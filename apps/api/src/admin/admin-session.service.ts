@@ -182,8 +182,12 @@ export class AdminSessionService implements OnModuleInit {
         return `admin token: from ${ADMIN_TOKEN_ENV}; ${link}`;
       case 'memory':
         return (
-          `admin token: kept in memory only (no state directory), so no sign-in link exists; ` +
-          `set ${DATA_DIR_ENV} or ${ADMIN_TOKEN_ENV} to administer this gateway`
+          // Two causes: no state directory (an in-memory database), or a token file that
+          // could not be checked or kept private (admin-token.ts logs a SECURITY warning).
+          `admin token: kept in memory only (no state directory, or a token file that could not ` +
+          `be kept private: see the SECURITY warning above), so no sign-in link exists; set ` +
+          `${DATA_DIR_ENV} or ${ADMIN_TOKEN_ENV}, or fix the token file's folder, to administer ` +
+          `this gateway`
         );
       default:
         return `admin token: ${this.token.path}; ${link}`;

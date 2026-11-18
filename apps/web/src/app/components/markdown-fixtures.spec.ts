@@ -53,9 +53,11 @@ const FIXTURES: Fixture[] = [
   },
   {
     name: 'inline code mixed with markdown link does not break parsing',
-    content: 'Use the `--flag` option, see [docs](https://example.com/page).',
+    // A same-origin link: an answer keeps an http(s) link only when it is one
+    // of the turn's sources (answer-markup.spec.ts).
+    content: 'Use the `--flag` option, see [docs](/docs/page).',
     expects: ['--flag', 'docs'],
-    selectors: ['code', 'a[href*="example.com"]'],
+    selectors: ['code', 'a[href="/docs/page"]'],
   },
   {
     name: 'long unbroken word wraps without overflowing parent',

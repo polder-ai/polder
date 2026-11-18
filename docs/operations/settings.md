@@ -132,7 +132,10 @@ token can become the admin, and the admin manages these settings and also roles 
     ```
 
     It prints `http://127.0.0.1:3000/admin/claim?code=…` (the port of `api.port`; `https://`
-    when the gateway serves TLS or `identity.requireHttps` is on) and nothing else. The code in
+    when the gateway serves TLS or `identity.requireHttps` is on) on standard output, and
+    nothing else there. A link made from the token file comes with a one-line note on standard
+    error: the link does not work while the gateway keeps its token in memory (see
+    [Where the token lives](#where-the-token-lives)). The code in
     the link is derived from the token, not the token itself; it works **once** and only for
     **five minutes**. Without a token (the gateway has not started yet, or keeps its database in
     memory) the tool explains why and exits with status 1. It needs only Python's standard
@@ -163,17 +166,46 @@ table; it is the one documented place for the rule.
 | `POLDER_DATA_DIR` is set | The file `admin-token` in that directory |
 | Otherwise | The file `admin-token` next to the threads database (`threads.databasePath`, or `POLDER_THREADS_DATABASE_PATH`): `data/admin-token` by default |
 | The threads database is `:memory:` and neither variable is set | Memory only: no file, no sign-in link; set one of the variables |
+| The token file cannot be checked or kept private (see below) | Memory only for this run, with a `SECURITY:` warning in the log; the file is not used and no sign-in link works |
 
 Relative paths resolve like the gateway resolves them: `POLDER_DATA_DIR` against the working
 directory, the database path against the project root.
 
-The gateway creates the file with permissions `0600` (only your user can read it) in a directory
-it creates with `0700`. It opens an existing file without following a symlink, refuses a file
-that belongs to another user, and tightens a file that others can read to `0600`, each with a
-warning in the log. On Windows it removes inherited permissions from the new file (and from its
-folder, when it creates that) and grants only you full control, with `icacls <path>
-/inheritance:r /grant:r <DOMAIN>\<user>:F`; if that fails it logs a warning and the file keeps
-the permissions of its folder. `data/` is ignored by Git, and so is any file named `admin-token`.
+The token is only ever used from a file that only you can read:
+
+- **Linux and macOS.** The gateway creates the file with permissions `0600` (only your user can
+  read it) in a directory it creates with `0700`. It opens an existing file without following a
+  symlink and refuses a file that belongs to another user.
+- **Windows.** The gateway identifies you by your account's SID (`whoami /user`), not by name.
+  It writes a new token through a private staging folder: it creates a folder with a random name
+  next to the token file, removes inherited permissions from it and grants only you full control
+  (`icacls <folder> /inheritance:r /grant:r *<SID>:(OI)(CI)F`) while it is still empty, checks
+  that the folder is still a real folder owned by you and private to you (not a junction someone
+  put in its place), creates the token file inside it (so the file is private from the moment it
+  exists), and then links the file into place and removes the staging folder. Folders left by a
+  crash are removed at the next start. A folder the gateway creates for its data gets the same
+  owner-only permissions. When it reads an existing file, it checks the file's owner and
+  permissions with PowerShell (`Get-Acl`) before it reads the token: the owner must be you (or
+  the Administrators group, when you are a member, for files an elevated process wrote), else the
+  gateway refuses to start. One case these checks cannot cover: an account with Full Control on
+  the data folder (which includes deleting its contents) can still swap the staging folder, so
+  keep the data folder in your profile or limit it to your account.
+- **A token others could read is replaced.** When an existing file can be read by other users
+  (Linux and macOS: any group or other permission bit; Windows: any permission for another
+  account, including inherited ones), the gateway writes a new token in its place and logs a
+  `SECURITY:` warning. The old token, and every admin cookie issued under it, stops working; run
+  `python3 tools/admin-url.py` for a new link. On Windows the replacement fails while another
+  program holds the old file open (the warning then says `EPERM` or `EBUSY`); close that
+  program and restart the gateway.
+- **Fail closed.** When the gateway cannot make a new file private, cannot replace an exposed
+  one, or cannot read an existing file's owner and permissions (for example because `whoami` or
+  PowerShell is blocked by AppLocker or WDAC), it does not use the file. It logs a `SECURITY:`
+  warning and keeps a token in memory for that run only; sign-in links from the tool do not work
+  then. Fix the folder's permissions (or allow those tools), or set `POLDER_ADMIN_TOKEN`.
+
+`data/` is ignored by Git, and so is any file named `admin-token`. At each start the gateway also
+warns when the folder of the threads database can be read by other users (it never changes an
+existing folder).
 
 Anyone who can read this file can change the settings and the roles and permissions, so treat
 it like a password: do not copy it, or a sign-in link, into tickets, chats, or screenshots.
@@ -185,7 +217,8 @@ it like a password: do not copy it, or a sign-in link, into tickets, chats, or s
 3. Start the gateway. It creates a new token; `python3 tools/admin-url.py` prints a new link.
 
 Every admin cookie issued under the old token stops working at once. With `POLDER_ADMIN_TOKEN`,
-set a new value and restart instead.
+set a new value and restart instead. The gateway also rotates the token by itself when it finds
+a token file that other users could read (see [Where the token lives](#where-the-token-lives)).
 
 ## Lock the settings
 

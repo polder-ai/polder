@@ -9,12 +9,22 @@
  * Tests inject an in-memory DataSource via `forTesting()` to bypass this.
  */
 
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DynamicModule, Global, Logger, Module, OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, ObjectLiteral, Repository } from 'typeorm';
 
+import {
+  ADMINISTRATORS_SID,
+  CREATOR_OWNER_SID,
+  type RunProgram,
+  SYSTEM_SID,
+  restrictToOwner,
+  runWithoutShell,
+  windowsAcl,
+  windowsUser,
+} from '../admin/admin-token';
 import type { PersistenceConfig, PolderConfig } from '../config/configuration';
 
 import { buildDataSourceOptions, resolveDatabasePath } from './data-source-options';
@@ -54,18 +64,19 @@ export class PersistenceModule implements OnApplicationShutdown {
             const autoMigrate = persistence?.autoMigrate !== false;
             const dbPath = resolveDatabasePath(threads?.databasePath ?? 'data/threads.db', root);
 
-            if (!existsSync(dbPath)) {
-              if (!autoMigrate) {
-                throw new Error(
-                  `threads database missing at ${dbPath}: run ` +
-                    `\`pnpm --filter @polder-ai/api migration:run\` to create it ` +
-                    `(parent directory: ${dirname(dbPath)}), or set persistence.autoMigrate: true`,
-                );
-              }
+            if (!existsSync(dbPath) && !autoMigrate) {
+              throw new Error(
+                `threads database missing at ${dbPath}: run ` +
+                  `\`pnpm --filter @polder-ai/api migration:run\` to create it ` +
+                  `(parent directory: ${dirname(dbPath)}), or set persistence.autoMigrate: true`,
+              );
+            }
+            if (dbPath !== ':memory:') {
               // autoMigrate creates the SQLite file through the migration runner
-              // below; just ensure the directory exists so better-sqlite3 can
-              // open the file.
-              mkdirSync(dirname(dbPath), { recursive: true });
+              // below; this creates its folder private when it is missing (so
+              // better-sqlite3 can open the file), and warns when an existing
+              // folder is open to others.
+              ensurePrivateDataDir(dirname(dbPath));
             }
 
             const ds = new DataSource(buildDataSourceOptions());
@@ -147,6 +158,51 @@ export class PersistenceModule implements OnApplicationShutdown {
   async onApplicationShutdown(): Promise<void> {
     // The DataSource is closed by Nest when the DI container disposes it,
     // but we keep this hook for symmetry / future hardening.
+  }
+}
+
+/**
+ * Creates the database's folder (and missing parents) readable by the current user only: mode
+ * 0700 on POSIX, and on Windows, when the folder is new, an access list that grants only this
+ * user (inherited by the files created in it), set with icacls like the admin token's folder. A
+ * failing icacls is a warning, not a crash.
+ *
+ * A folder that already exists is never changed, only checked: a warning when others may read
+ * it (POSIX: group or other bits; Windows: an allow entry for an account other than this user,
+ * SYSTEM, Administrators or CREATOR OWNER, read with Get-Acl), or when that cannot be read.
+ */
+export function ensurePrivateDataDir(
+  dir: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  run: RunProgram = runWithoutShell,
+): void {
+  const created = mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const warn = (message: string): void => logger.warn(message);
+  if (platform !== 'win32') {
+    if (created === undefined && (statSync(dir).mode & 0o077) !== 0) {
+      warn(
+        `data folder ${dir} can be read by other users (mode ` +
+          `${(statSync(dir).mode & 0o777).toString(8)}); limit it with \`chmod 700 ${dir}\``,
+      );
+    }
+    return;
+  }
+  const user = windowsUser(env, run);
+  if (created !== undefined) {
+    restrictToOwner(dir, '(OI)(CI)F', env, run, warn, user?.sid ?? null);
+    return;
+  }
+  // SYSTEM and Administrators can read every file anyway; CREATOR OWNER only names whoever
+  // creates a file. The default per-user folder grants exactly those, so it gives no warning.
+  const acl = windowsAcl(dir, user, env, run, [SYSTEM_SID, ADMINISTRATORS_SID, CREATOR_OWNER_SID]);
+  if (acl === null) {
+    warn(`could not read the permissions of data folder ${dir} (whoami or PowerShell failed)`);
+  } else if (acl.grantsOthers) {
+    warn(
+      `data folder ${dir} can be read by other accounts; limit it to your account ` +
+        '(Properties > Security, or icacls)',
+    );
   }
 }
 

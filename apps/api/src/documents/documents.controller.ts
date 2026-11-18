@@ -27,6 +27,8 @@ import {
   HttpException,
   HttpStatus,
   Inject,
+  InternalServerErrorException,
+  Logger,
   Param,
   PayloadTooLargeException,
   Post,
@@ -49,6 +51,7 @@ import type {
 import { RequireFeature } from '../access/require-feature.decorator';
 import { CurrentUser } from '../identity/current-user.decorator';
 import { requestIdFromHeaders } from '../common/request-context';
+import { errorSummary } from '../media/error-summary';
 import type { DocumentToolsConfig } from '../config/configuration';
 
 import { DocumentsSidecarHttpError, DocumentsSidecarUnreachableError } from './documents.client';
@@ -72,6 +75,22 @@ export interface UploadFile {
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+/**
+ * Multipart limits of POST /api/documents/extract, besides the file size: one file, the two
+ * text fields (`tool_id`, `options`) of at most 16 KiB each, three parts in all, and few part
+ * headers. Busboy stops parsing at a limit, so a request with thousands of fields or one huge
+ * field is refused before it is buffered (multer answers 413 or 400).
+ */
+export const EXTRACT_MULTIPART_LIMITS = {
+  files: 1,
+  fields: 2,
+  parts: 3,
+  fieldSize: 16_384,
+  headerPairs: 20,
+} as const;
+
+const logger = new Logger('DocumentsController');
+
 @RequireFeature('documents')
 @Controller('api/documents')
 export class DocumentsController {
@@ -93,6 +112,7 @@ export class DocumentsController {
   @UseInterceptors(
     FileInterceptor('file', {
       limits: {
+        ...EXTRACT_MULTIPART_LIMITS,
         // Multer enforces this and surfaces a "File too large" error when
         // exceeded. The DocumentsService re-checks the buffer length so
         // unit-tests can exercise the cap without spinning multer up.
@@ -202,10 +222,10 @@ function mapClientError(err: unknown): HttpException {
     );
   }
   if (err instanceof HttpException) return err;
-  return new HttpException(
-    err instanceof Error ? err.message : 'unknown error',
-    HttpStatus.INTERNAL_SERVER_ERROR,
-  );
+  // Never echo an unexpected error to the client: its message can name paths,
+  // hosts or internals. A summary goes to the log (errorSummary).
+  logger.error(`document request failed unexpectedly: ${errorSummary(err)}`);
+  return new InternalServerErrorException('The document request failed unexpectedly.');
 }
 
 /**

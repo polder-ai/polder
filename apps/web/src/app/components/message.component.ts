@@ -30,6 +30,13 @@
  * click handling to the rendered chips via event delegation on the host
  * element.
  *
+ * The answer is untrusted: on the chat page its raw HTML renders as text and
+ * links with other schemes as their text (answer-markup.util.ts). Each time
+ * the markdown is rendered, `onMarkdownReady` also turns into text every
+ * http(s) link that is not one of this turn's sources and every chip that
+ * this component did not make. While the answer streams there are no sources
+ * yet; when they arrive, an answer that lost a link that way renders again.
+ *
  * Once streaming completes and citations/snippets have arrived, a strip of
  * thumbnails is rendered below the answer for the images belonging to CITED
  * snippets only (`citations[].snippetId -> snippet.images`), deduped by id
@@ -52,6 +59,8 @@ import {
   input,
   output,
   signal,
+  untracked,
+  viewChild,
 } from '@angular/core';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { MarkdownComponent } from 'ngx-markdown';
@@ -62,6 +71,7 @@ import { LanguageService } from '../i18n/language.service';
 import type { ChatMessage } from '../models/chat-message.model';
 import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
 import { ASSISTANT_NAME } from '../services/assistant.util';
+import { answerSourceUrls, gateAnswerLinks } from './answer-markup.util';
 import {
   type CitationMarker,
   numberCitations,
@@ -153,7 +163,7 @@ const MAX_STRIP_IMAGES = 6;
                 }
               </p>
             } @else {
-              <markdown [data]="throttledRendered()" />
+              <markdown [data]="throttledRendered()" (ready)="onMarkdownReady()" />
               @if (showUncitedNote()) {
                 <p class="uncited-note" data-testid="msg-uncited" role="note">
                   {{ 'chat.message.uncited' | transloco }}
@@ -405,6 +415,17 @@ export class MessageComponent {
   readonly renderCount = this._renderCount.asReadonly();
   private rafHandle: number | null = null;
 
+  /** The rendered answer, to render it again when the sources arrive. */
+  private readonly markdownView = viewChild(MarkdownComponent);
+  /** The last link gate turned an http(s) link into text (see onMarkdownReady). */
+  private httpLinkBlocked = false;
+
+  /** Http(s) URLs of this turn's sources: the only absolute links the answer may keep. */
+  private readonly sourceUrls = computed<ReadonlySet<string>>(
+    () => answerSourceUrls(this.message().snippets),
+    { equal: (a, b) => a.size === b.size && [...a].every((url) => b.has(url)) },
+  );
+
   /** True when this assistant message renders a document-tool result card. */
   readonly isDocumentToolResult = computed<boolean>(() => {
     const m = this.message();
@@ -462,6 +483,19 @@ export class MessageComponent {
         const latest = this.renderedContent();
         this._throttledRendered.set(latest);
         this._renderCount.update((n) => n + 1);
+      });
+    });
+
+    // The sources arrive with the done event, mostly without a change to the
+    // text, so the markdown does not render again by itself. When the link
+    // gate turned an http(s) link into text, render again: it may be a source.
+    effect(() => {
+      this.sourceUrls();
+      untracked(() => {
+        const view = this.markdownView();
+        if (this.httpLinkBlocked && view) {
+          void view.render(this.throttledRendered());
+        }
       });
     });
 
@@ -604,6 +638,44 @@ export class MessageComponent {
       this.i18n.translate('chat.citation.label', { n }),
     );
   });
+
+  /**
+   * After each render of the answer: http(s) links that are not this turn's
+   * sources, and chips this component did not make, become their text
+   * (gateAnswerLinks).
+   */
+  onMarkdownReady(): void {
+    const root = (this.host.nativeElement as HTMLElement).querySelector('markdown');
+    if (!root) {
+      return;
+    }
+    const gate = gateAnswerLinks(root, this.sourceUrls(), (chip) => this.claimChip(chip));
+    this.httpLinkBlocked = gate.blockedHttp;
+  }
+
+  /**
+   * True for a chip that renderedContent made: its reference and number are
+   * this answer's. Its label is set again, so the text of the chip itself
+   * decides nothing beyond the number.
+   */
+  private claimChip(chip: HTMLAnchorElement): boolean {
+    const href = chip.getAttribute('href') ?? '';
+    const id = /^#cite-id-(.+)$/.exec(href)?.[1];
+    const index = /^#cite-idx-(\d+)$/.exec(href)?.[1];
+    const n =
+      id !== undefined
+        ? this.citationNumbers().get(id)
+        : index !== undefined
+          ? Number(index)
+          : undefined;
+    if (n === undefined || chip.textContent !== String(n)) {
+      return false;
+    }
+    const label = this.i18n.translate('chat.citation.label', { n });
+    chip.setAttribute('aria-label', label);
+    chip.setAttribute('title', label);
+    return true;
+  }
 
   /**
    * Event-delegated handler: detects clicks on rendered citation chips,
