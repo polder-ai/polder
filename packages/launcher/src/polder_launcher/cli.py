@@ -209,7 +209,10 @@ def _prepare_packaged_install(ctx: Context, installation: Installation) -> bool:
     lent = _SETUP_SDK_PATHS_MODULE not in sys.modules
     if lent:
         sys.modules[_SETUP_SDK_PATHS_MODULE] = paths
-    sink = _Lines(ctx.out)
+    # Collect setup's lines and print them after the redirect ends: ``ctx.out`` is ``print`` by
+    # default, which inside the redirect would write back into the sink and recurse.
+    lines: list[str] = []
+    sink = _Lines(lines.append)
     try:
         setup = _load_setup(installation.root)
         with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
@@ -217,13 +220,15 @@ def _prepare_packaged_install(ctx: Context, installation: Installation) -> bool:
             setup.ensure_platform_config(root=installation.root, env=installation.env)
             setup.ensure_filesystem_config(root=installation.root, env=installation.env)
     except (OSError, ValueError, LauncherError) as exc:
-        ctx.out(f"Polder cannot prepare {data}: {exc}")
+        lines.append(f"Polder cannot prepare {data}: {exc}")
         return False
     finally:
         sink.flush()
         sys.modules.pop(_SETUP_MODULE, None)
         if lent:
             sys.modules.pop(_SETUP_SDK_PATHS_MODULE, None)
+        for line in lines:
+            ctx.out(line)
     return True
 
 
