@@ -57,6 +57,7 @@ files = [
   "tools/control_channel.py",
   "tools/setup_jobs.py",
   "tools/diagnostics.py",
+  "tools/llama_install.py",
   "tools/sync-labels.py",
   "tools/third_party_licenses.py",
 ]

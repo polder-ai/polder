@@ -40,7 +40,6 @@ import argparse
 import hashlib
 import json
 import os
-import platform
 import re
 import shutil
 import sys
@@ -50,20 +49,33 @@ import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
+
+# The reader of what this tool installs lives in a stdlib-only sibling that run-all and
+# diagnostics share; its names stay importable from here. `tools/` is sys.path[0] when this
+# script runs as `python tools/setup-llama.py`.
+from llama_install import (
+    ACTIVE_FILE,
+    MARKER_FILE,
+    LlamaInstallError,
+    active_server,
+    build_dir_name,
+    detect_platform,
+    find_server,
+)
+from llama_install import SERVER_NAMES as SERVER_NAMES  # re-exported
+from llama_install import ActiveRecordError as ActiveRecordError  # re-exported
+from llama_install import within as _within
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "tools" / "llama.yaml"
 ALLOWED_DOWNLOAD_HOSTS = frozenset({"github.com"})
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-MARKER_FILE = ".polder-llama.json"
-ACTIVE_FILE = "active.json"
-SERVER_NAMES = ("llama-server", "llama-server.exe")
 CHUNK = 1024 * 1024
 
 
-class LlamaSetupError(RuntimeError):
+class LlamaSetupError(LlamaInstallError):
     """The release could not be selected, fetched, verified, or extracted."""
 
 
@@ -73,10 +85,6 @@ class ChecksumMismatchError(LlamaSetupError):
 
 class UnpinnedArchiveError(LlamaSetupError):
     """The asset has no pinned SHA256 and ``--allow-unpinned`` was not given."""
-
-
-class ActiveRecordError(LlamaSetupError):
-    """``active.json`` is malformed, escapes the install directory, or names a missing binary."""
 
 
 @dataclass(frozen=True)
@@ -188,26 +196,6 @@ def load_config(path: Path, root: Path = REPO_ROOT) -> LlamaConfig:
 # ---------------------------------------------------------------------------
 # Platform and backend selection
 # ---------------------------------------------------------------------------
-
-
-def detect_platform() -> tuple[str, str]:
-    """Return (os, arch) in the vocabulary of ``llama.yaml``."""
-    if sys.platform.startswith("linux"):
-        os_name = "linux"
-    elif sys.platform == "darwin":
-        os_name = "macos"
-    elif sys.platform == "win32":
-        os_name = "windows"
-    else:
-        raise LlamaSetupError(f"unsupported platform {sys.platform!r}")
-    machine = platform.machine().lower()
-    if machine in ("x86_64", "amd64", "x64"):
-        arch = "x86_64"
-    elif machine in ("arm64", "aarch64"):
-        arch = "arm64"
-    else:
-        raise LlamaSetupError(f"unsupported CPU architecture {machine!r}")
-    return os_name, arch
 
 
 def default_backend(os_name: str, arch: str) -> str:
@@ -343,14 +331,6 @@ def download(url: str, dest: Path, expected_size: int | None = None) -> None:
         )
 
 
-def _within(base: Path, candidate: Path) -> bool:
-    try:
-        candidate.resolve().relative_to(base.resolve())
-    except ValueError:
-        return False
-    return True
-
-
 def safe_extract(archive: Path, dest: Path) -> None:
     """Extract a .zip or .tar.gz into ``dest``, refusing entries that escape it."""
     dest.mkdir(parents=True, exist_ok=True)
@@ -374,22 +354,13 @@ def safe_extract(archive: Path, dest: Path) -> None:
     raise LlamaSetupError(f"{archive.name}: unsupported archive type")
 
 
-def find_server(directory: Path) -> Path | None:
-    """Locate ``llama-server`` (or ``llama-server.exe``) inside an install."""
-    matches = sorted(
-        (p for p in directory.rglob("*") if p.is_file() and p.name in SERVER_NAMES),
-        key=lambda p: len(p.parts),
-    )
-    return matches[0] if matches else None
-
-
 # ---------------------------------------------------------------------------
 # Install
 # ---------------------------------------------------------------------------
 
 
 def install_dir_name(config: LlamaConfig, asset: Asset) -> str:
-    return f"{config.version}-{asset.os}-{asset.arch}-{asset.backend}"
+    return build_dir_name(config.version, asset.os, asset.arch, asset.backend)
 
 
 def _read_marker(target: Path) -> dict[str, Any] | None:
@@ -413,79 +384,6 @@ def _activate(install_root: Path, target: Path, server: Path, record: dict[str, 
             return
         link.unlink()
     link.symlink_to(server.parent.relative_to(install_root), target_is_directory=True)
-
-
-def _record_text(record: dict[str, Any], key: str) -> str:
-    value = record.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise ActiveRecordError(f"{ACTIVE_FILE}: `{key}` is missing or not a non-empty string")
-    return value
-
-
-def active_server(install_root: Path) -> dict[str, str | bool] | None:
-    """Return the active ``llama-server`` recorded in ``<install_root>/active.json``.
-
-    ``None`` when nothing is recorded. Otherwise ``{"server": <absolute path>, "backend": ...,
-    "version": ..., "pinned": <bool>}``; ``pinned`` is False for an ``--allow-unpinned`` install
-    (and for a record that does not say). The record is treated as untrusted: ``dir`` must be one
-    plain path component, ``server`` a relative path without ``..``, the resolved binary must lie
-    under the resolved install root, exist, and be named like the server (``SERVER_NAMES``, so
-    never a script). Anything else raises ``ActiveRecordError``.
-    Read-only: it never downloads, verifies, or writes.
-    """
-    path = install_root / ACTIVE_FILE
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise ActiveRecordError(f"cannot read {path}: {exc}") from exc
-    try:
-        record = json.loads(raw)
-    except ValueError as exc:
-        raise ActiveRecordError(f"{path} is not valid JSON: {exc}") from exc
-    if not isinstance(record, dict):
-        raise ActiveRecordError(f"{path}: the top level must be an object")
-
-    dir_name = _record_text(record, "dir")
-    server_rel = _record_text(record, "server")
-    backend = _record_text(record, "backend")
-    version = _record_text(record, "version")
-
-    if (
-        dir_name in (".", "..")
-        or any(char in dir_name for char in "/\\:")
-        or PureWindowsPath(dir_name).anchor
-    ):
-        raise ActiveRecordError(f"{path}: `dir` must be a single directory name, not {dir_name!r}")
-    parts = server_rel.replace("\\", "/").split("/")
-    if (
-        server_rel.startswith(("/", "\\"))
-        or ":" in server_rel
-        or PureWindowsPath(server_rel).anchor
-        or any(part in ("", ".", "..") for part in parts)
-    ):
-        raise ActiveRecordError(
-            f"{path}: `server` must be a relative path without '..', not {server_rel!r}"
-        )
-
-    root = install_root.resolve()
-    server = (root / dir_name / Path(*parts)).resolve()
-    if not _within(root, server):
-        raise ActiveRecordError(f"{path}: `server` resolves outside the install directory {root}")
-    names = {name.lower() for name in SERVER_NAMES} if os.name == "nt" else set(SERVER_NAMES)
-    if (server.name.lower() if os.name == "nt" else server.name) not in names:
-        raise ActiveRecordError(
-            f"{path}: `server` must name {' or '.join(SERVER_NAMES)}, not {server.name!r}"
-        )
-    if not server.is_file():
-        raise ActiveRecordError(f"{path}: the recorded llama-server does not exist: {server}")
-    return {
-        "server": str(server),
-        "backend": backend,
-        "version": version,
-        "pinned": record.get("pinned") is True,
-    }
 
 
 def install(
@@ -633,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_unpinned=args.allow_unpinned,
             force=args.force,
         )
-    except LlamaSetupError as exc:
+    except LlamaInstallError as exc:  # LlamaSetupError, and ActiveRecordError from the reader
         print(f"[setup-llama] ERROR: {exc}", file=sys.stderr, flush=True)
         return 1
     except OSError as exc:

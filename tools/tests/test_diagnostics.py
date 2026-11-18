@@ -509,7 +509,8 @@ def test_a_failing_probe_is_an_error_line_not_a_crash(tmp_path: Path) -> None:
 def test_llama_cpp_runtime_is_found_through_active_json(tmp_path: Path) -> None:
     machine = Machine(tmp_path)
     install = machine.root / "runtime" / "llama.cpp"
-    server = install / "b1-linux" / "bin" / "llama-server"
+    name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    server = install / "b1-linux" / "bin" / name
     server.parent.mkdir(parents=True)
     server.write_text("", encoding="utf-8")
     (install / "active.json").write_text(
@@ -520,7 +521,7 @@ def test_llama_cpp_runtime_is_found_through_active_json(tmp_path: Path) -> None:
                 "asset": "x.zip",
                 "sha256": "f" * 64,
                 "dir": "b1-linux",
-                "server": "bin/llama-server",
+                "server": f"bin/{name}",
             }
         ),
         encoding="utf-8",

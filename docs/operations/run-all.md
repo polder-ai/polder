@@ -139,10 +139,19 @@ Each entry under `services:` has a `type`, which selects one handler in `SERVICE
 | `command` | an explicit argv | `argv` |
 
 `--no-sync` means run-all never installs or downloads packages. The `llama-server` binary is,
-in this order: the active profile's `llama.dir`; the install `tools/setup-llama.py` recorded in
-`runtime/llama.cpp/active.json` (the directory is `install_dir` in `tools/llama.yaml`);
-`runtime/llama.cpp/current/llama-server`; `llama-server` on `PATH`. An `active.json` that points
-at a missing binary is an error, never a silent fallback. `ctx_size: N` adds `--ctx-size N`
+in this order: the active profile's `llama.dir`; the build for the profile's `llama.backend` in
+`runtime/llama.cpp/<version>-<os>-<arch>-<backend>/` (a bundle ships its CPU and Vulkan builds
+side by side); the install `tools/setup-llama.py` recorded in `runtime/llama.cpp/active.json`
+(the directory is `install_dir` in `tools/llama.yaml`); `runtime/llama.cpp/current/llama-server`;
+`llama-server` on `PATH`. When the profile asks for a backend that is not installed, run-all
+warns before it uses one of the last three. A build folder counts only with the
+`.polder-llama.json` marker `setup-llama.py` writes after the checksum check, naming that
+folder's version and backend; a build installed with `--allow-unpinned` runs with a warning.
+The record in `active.json` is checked like `setup-llama.py` checks it: its `dir` is one folder
+name, its `server` stays inside that folder and is named `llama-server` (on Windows
+`llama-server.exe`), and the binary exists. A damaged or foreign build folder or an
+`active.json` that fails those checks is an error, never a silent fallback.
+`tools/diagnostics.py` reports the same binary. `ctx_size: N` adds `--ctx-size N`
 unless `extra_args` already pass `-c` or `--ctx-size`. `from_profile: <block>` takes `model` (the
 name of a GGUF in `tools/models.yaml`) and `ctx_size` from that block of the active profile when
 the profile sets them; the service's own `model` and `ctx_size` are the fallback. The shipped

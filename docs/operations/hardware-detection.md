@@ -117,6 +117,11 @@ uv run python -m polder_sdk.profile select --json --with-llama runtime/llama.cpp
 python3 tools/setup.py --profile auto                            # detect, choose, record
 ```
 
+The setup wizard's hardware job (run-all's `/jobs`) asks the first installed GPU build in the
+order of `tools/llama.yaml`, not the build `active.json` names, so a bundle that activates its
+CPU build still reports the Vulkan devices; it skips a build without `setup-llama.py`'s marker or
+installed with `--allow-unpinned`, and with only a CPU build it asks none.
+
 `setup --profile auto` adds `--with-llama` itself when a GPU build of llama.cpp is installed. It
 reads the active build from `runtime/llama.cpp/active.json` through
 `uv run python tools/setup-llama.py --active-server`, which only reads and never downloads. A

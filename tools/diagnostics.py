@@ -51,6 +51,10 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+# Stdlib-only sibling: the checked reader of the llama.cpp installs. `tools/` is sys.path[0]
+# when this script runs as `python tools/diagnostics.py`.
+import llama_install
+
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent
 SDK_SRC = REPO_ROOT / "packages" / "sdk" / "src" / "polder_sdk"
@@ -694,16 +698,52 @@ def llama_install_root(ctx: Context) -> Path:
     return path if path.is_absolute() else ctx.root / path
 
 
+def _profile_backend_build(
+    ctx: Context, root: Path, backend: str
+) -> tuple[Path | None, str, dict[str, Any]] | None:
+    """The build for a profile's ``llama.backend``, as run-all picks it; None to look further.
+
+    None when the backend has no build in tools/llama.yaml for this platform or is not
+    installed. A damaged or foreign build is reported (run-all refuses to start it).
+    """
+    try:
+        raw = _mapping(_read_yaml(ctx.root / "tools" / "llama.yaml"))
+        os_name, arch = llama_install.detect_platform()
+    except (DiagnosticsError, llama_install.LlamaInstallError):
+        return None
+    version = str(raw.get("version") or "").strip()
+    listed = {
+        str(item.get("backend", "")).strip().lower()
+        for item in raw.get("assets") or []
+        if isinstance(item, dict)
+        and (str(item.get("os", "")).lower(), str(item.get("arch", "")).lower()) == (os_name, arch)
+    }
+    if backend not in listed:
+        return None
+    record = {"version": version, "backend": backend}
+    try:
+        build = llama_install.install_for_backend(root, version, os_name, arch, backend)
+    except llama_install.LlamaInstallError:
+        return None, "profile backend (refused: damaged or foreign install)", record
+    if build is None:
+        return None
+    return build.server, "profile backend" if build.pinned else "profile backend (unpinned)", record
+
+
 def find_llama_server(
     ctx: Context, profile_id: str | None
 ) -> tuple[Path | None, str, dict[str, Any]]:
-    """Locate llama-server like run-all does: profile ``llama.dir``, active.json, current/, PATH.
+    """Locate llama-server like run-all does: profile ``llama.dir``, the build for the profile's
+    ``llama.backend``, active.json, current/, PATH.
 
     Returns the path (or None), where it came from, and the install record's allowlisted keys.
     """
     name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    backend = ""
     if profile_id:
         header = _profile_header(ctx, profile_id)
+        wanted = _mapping(header.get("llama")).get("backend")
+        backend = wanted.strip().lower() if isinstance(wanted, str) else ""
         configured = _mapping(header.get("llama")).get("dir")
         if isinstance(configured, str) and configured:
             external = Path(configured).expanduser()
@@ -713,6 +753,10 @@ def find_llama_server(
                         return path, "profile", {}
             return None, "profile (llama.dir has no server)", {}
     root = llama_install_root(ctx)
+    if backend:
+        by_backend = _profile_backend_build(ctx, root, backend)
+        if by_backend is not None:
+            return by_backend
     record: dict[str, Any] = {}
     record_path = root / LLAMA_ACTIVE_FILE
     if record_path.is_file():
@@ -723,12 +767,14 @@ def find_llama_server(
         record = {
             k: data[k] for k in ("version", "backend", "asset") if isinstance(data.get(k), str)
         }
-        directory, server = data.get("dir"), data.get("server")
-        if isinstance(directory, str) and isinstance(server, str):
-            path = root / directory / server
-            if path.is_file():
-                return path, "active.json", record
-        return None, "active.json (server missing)", record
+        # The record is untrusted (#69): checked as setup-llama.py and run-all check it.
+        try:
+            active = llama_install.active_server(root)
+        except llama_install.ActiveRecordError:
+            active = None
+        if active is not None:
+            return Path(str(active["server"])), "active.json", record
+        return None, "active.json (refused: unsafe or missing server)", record
     current = root / "current" / name
     if current.is_file():
         return current, "current", record

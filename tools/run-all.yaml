@@ -22,12 +22,16 @@
 #   llama-server  llama.cpp's server: `--model <model> --host 127.0.0.1 --port <port>` plus
 #                 `extra_args`. `model` is relative to the repository root; a leading models/
 #                 follows <data>/models (POLDER_DATA_DIR) or paths.modelsDir in polder.yaml.
-#                 Binary: the active profile's llama.dir, else the install that
+#                 Binary: the active profile's llama.dir, else the build for the profile's
+#                 llama.backend in runtime/llama.cpp/<version>-<os>-<arch>-<backend>/ (with
+#                 the marker setup-llama.py writes), else the install that
 #                 `python tools/setup-llama.py` recorded in runtime/llama.cpp/active.json
 #                 (install_dir in tools/llama.yaml), else runtime/llama.cpp/current/, else
-#                 `llama-server` on PATH. The active profile's `llama.gpu_layers` adds
-#                 `--n-gpu-layers <value>` unless extra_args already pass -ngl,
-#                 --gpu-layers, or --n-gpu-layers.
+#                 `llama-server` on PATH. The last three warn when the profile's backend is
+#                 not installed. A damaged or foreign build folder or an unsafe active.json
+#                 stops the lookup with an error. The active profile's
+#                 `llama.gpu_layers` adds `--n-gpu-layers <value>` unless extra_args already
+#                 pass -ngl, --gpu-layers, or --n-gpu-layers.
 #                 `ctx_size: N` adds `--ctx-size N` unless extra_args already pass -c or
 #                 --ctx-size. `from_profile: <block>` takes `model` (a tools/models.yaml
 #                 name) and `ctx_size` from that block of the active profile when it sets

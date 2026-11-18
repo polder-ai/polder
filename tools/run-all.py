@@ -125,6 +125,7 @@ from urllib.parse import urlparse
 # Shared bootstrap plumbing lives in stdlib-only sibling modules, so these imports
 # never fail on a missing third-party package. `tools/` is always sys.path[0] when
 # this script runs as `python tools/run-all.py`.
+import llama_install
 from bootstrap_helpers import (
     ENV_UV_BIN,
     needs_shell,
@@ -457,11 +458,13 @@ def llama_install_root() -> Path:
     return path if path.is_absolute() else REPO_ROOT / path
 
 
-def _active_llama_server(install_root: Path) -> Path | None:
-    """The server recorded in <install_root>/active.json; None when there is no record.
+def _active_llama_server(install_root: Path) -> tuple[Path, str] | None:
+    """The server recorded in <install_root>/active.json and its backend; None without a record.
 
     A record that exists but cannot be used is an error, not a reason to fall back:
-    a stale record must not silently start another binary.
+    a stale record must not silently start another binary. The record is untrusted
+    (#69): `dir` and `server` must stay inside the install root and name llama-server,
+    checked by tools/llama_install.py as setup-llama.py does.
     """
     record_path = install_root / LLAMA_ACTIVE_FILE
     if not record_path.is_file():
@@ -475,10 +478,85 @@ def _active_llama_server(install_root: Path) -> Path | None:
     server = record.get("server") if isinstance(record, dict) else None
     if not isinstance(directory, str) or not directory or not isinstance(server, str) or not server:
         raise FileNotFoundError(f"{record_path} names no `dir` and `server`; {hint}")
-    path = install_root / directory / server
-    if not path.is_file():
-        raise FileNotFoundError(f"{record_path} points at {path}, which does not exist; {hint}")
-    return path
+    try:
+        path = llama_install.checked_server(install_root, directory, server, str(record_path))
+    except llama_install.ActiveRecordError as exc:
+        raise FileNotFoundError(f"{exc}; {hint}") from exc
+    backend = record.get("backend")
+    return path, backend if isinstance(backend, str) else ""
+
+
+def _llama_builds() -> tuple[str, list[tuple[str, str, str]]]:
+    """`version` and the (os, arch, backend) of each asset in tools/llama.yaml, in file order.
+
+    ("", []) when llama.yaml is missing or unreadable.
+    """
+    try:
+        raw = yaml.safe_load((REPO_ROOT / "tools" / "llama.yaml").read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return "", []
+    if not isinstance(raw, dict):
+        return "", []
+    assets: list[tuple[str, str, str]] = []
+    for item in raw.get("assets") or []:
+        if isinstance(item, dict):
+            os_name, arch, backend = (
+                str(item.get(key, "")).strip().lower() for key in ("os", "arch", "backend")
+            )
+            assets.append((os_name, arch, backend))
+    return str(raw.get("version") or "").strip(), assets
+
+
+# Warnings find_llama_server gave already: it runs for the preflight and for every llama-server.
+_LLAMA_WARNED: set[str] = set()
+
+
+def _warn_once(message: str) -> None:
+    if message not in _LLAMA_WARNED:
+        _LLAMA_WARNED.add(message)
+        warn(message)
+
+
+def _profile_llama_build(
+    install_root: Path, profile: Profile, backend: str
+) -> tuple[Path | None, str]:
+    """The install for the profile's `llama.backend`, else None and why it is missing.
+
+    The reason is "" when nothing is missing: the platform has no separate build for `cpu`
+    (macOS on Apple Silicon only ships Metal, which also runs on the CPU), or the platform
+    is unknown. A damaged install of that backend, or a folder setup-llama.py did not make
+    (no marker, or one for another version or backend), raises FileNotFoundError. A build
+    installed with --allow-unpinned is used with a warning, as tools/setup.py does.
+    """
+    version, assets = _llama_builds()
+    try:
+        os_name, arch = llama_install.detect_platform()
+    except llama_install.LlamaInstallError:
+        return None, ""
+    listed = {b for o, a, b in assets if (o, a) == (os_name, arch)}
+    install = f"`python tools/setup-llama.py --backend {backend}`"
+    if backend not in listed:
+        if backend == llama_install.CPU_BACKEND:
+            return None, ""
+        return None, (
+            f"profile '{profile.id}' asks for the llama.cpp backend '{backend}', which "
+            f"tools/llama.yaml lists no build of for {os_name}/{arch}"
+        )
+    try:
+        build = llama_install.install_for_backend(install_root, version, os_name, arch, backend)
+    except llama_install.LlamaInstallError as exc:
+        raise FileNotFoundError(f"{exc}; re-run {install}") from exc
+    if build is not None:
+        if not build.pinned:
+            _warn_once(
+                f"the '{backend}' build of llama.cpp in {build.server.parent} was installed "
+                "with --allow-unpinned: its SHA256 was never checked against a pin"
+            )
+        return build.server, ""
+    return None, (
+        f"profile '{profile.id}' asks for the '{backend}' build of llama.cpp {version}, which "
+        f"is not installed in {install_root}; run {install}"
+    )
 
 
 def find_llama_server() -> Path:
@@ -488,15 +566,25 @@ def find_llama_server() -> Path:
 
     1. the active profile's `llama.dir`: a build OUTSIDE the repository, for example
        a GPU build installed elsewhere;
-    2. the install recorded in `<install_dir>/active.json` by tools/setup-llama.py;
-    3. `<install_dir>/current/llama-server[.exe]` (the symlink setup-llama.py keeps on
+    2. the install for the active profile's `llama.backend` in
+       `<install_dir>/<version>-<os>-<arch>-<backend>/` (a bundle ships cpu and vulkan
+       side by side; #78);
+    3. the install recorded in `<install_dir>/active.json` by tools/setup-llama.py;
+    4. `<install_dir>/current/llama-server[.exe]` (the symlink setup-llama.py keeps on
        Linux and macOS);
-    4. `llama-server` on PATH.
+    5. `llama-server` on PATH.
+
+    Steps 3 to 5 warn when the profile asked for a backend that is not installed.
+
+    A damaged or foreign install or an unsafe active.json is an error, never a reason to
+    go on.
     """
     binary_name = "llama-server.exe" if IS_WINDOWS else "llama-server"
 
+    wanted = ""
     if ACTIVE_PROFILE is not None:
-        configured = (ACTIVE_PROFILE.runtime.get("llama") or {}).get("dir", "")
+        llama_block = ACTIVE_PROFILE.runtime.get("llama") or {}
+        configured = llama_block.get("dir", "")
         if configured:
             external = Path(str(configured)).expanduser()
             if not external.is_dir():
@@ -510,16 +598,31 @@ def find_llama_server() -> Path:
             raise FileNotFoundError(
                 f"no {binary_name} under {external} (profile '{ACTIVE_PROFILE.id}', llama.dir)"
             )
+        wanted = str(llama_block.get("backend") or "").strip().lower()
 
     install_root = llama_install_root()
+    missing = ""
+    if ACTIVE_PROFILE is not None and wanted:
+        build, missing = _profile_llama_build(install_root, ACTIVE_PROFILE, wanted)
+        if build is not None:
+            return build
     active = _active_llama_server(install_root)
     if active is not None:
-        return active
+        path, backend = active
+        if missing and backend != wanted:
+            _warn_once(
+                f"{missing}. Using the {backend or 'unnamed'} build active.json records: {path}"
+            )
+        return path
     current = install_root / "current" / binary_name
     if current.is_file():
+        if missing:
+            _warn_once(f"{missing}. Using {current}")
         return current
     on_path = shutil.which("llama-server")
     if on_path:
+        if missing:
+            _warn_once(f"{missing}. Using llama-server on PATH: {on_path}")
         return Path(on_path)
     raise FileNotFoundError(
         f"no llama-server found (no {install_root / LLAMA_ACTIVE_FILE}, no "
@@ -2262,11 +2365,25 @@ def job_python() -> list[str]:
 
 
 def _installed_llama_server() -> Path | None:
-    """The llama-server tools/setup-llama.py installed, for the hardware job; None without one."""
+    """The most capable llama-server installed, for the hardware job; None without a GPU build.
+
+    Not the build active.json names: a bundle activates its CPU build, whose device list
+    shows no GPU and would hide one (#78). The first installed GPU build in tools/llama.yaml
+    order is asked; a damaged, foreign, or unpinned build is skipped. A CPU-only build is never
+    asked, as in tools/setup.py: it tells nothing the inference from the graphics hardware does
+    not.
+    """
+    version, assets = _llama_builds()
     try:
-        return _active_llama_server(llama_install_root())
-    except FileNotFoundError:
+        os_name, arch = llama_install.detect_platform()
+        build = llama_install.most_capable_install(
+            llama_install_root(), version, os_name, arch, assets
+        )
+    except llama_install.LlamaInstallError:
         return None
+    if build is None or build.backend == llama_install.CPU_BACKEND:
+        return None
+    return build.server
 
 
 class SupervisorControl:

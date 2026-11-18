@@ -32,6 +32,8 @@ setup_llama = _load()
 
 ASSET_NAME = "llama-b1-bin-ubuntu-x64.tar.gz"
 WIN_DRIVE = "Q" + ":"  # built, not spelled, so the hygiene check sees no drive path
+# The server binary this platform runs: on Windows only the .exe is accepted.
+SERVER = "llama-server.exe" if os.name == "nt" else "llama-server"
 
 
 def _sha(path: Path) -> str:
@@ -51,7 +53,7 @@ def _tar(path: Path, members: dict[str, bytes]) -> Path:
 def _release(tmp_path: Path) -> Path:
     return _tar(
         tmp_path / ASSET_NAME,
-        {"llama-b1/llama-server": b"#!/bin/sh\n", "llama-b1/LICENSE": b"MIT\n"},
+        {f"llama-b1/{SERVER}": b"#!/bin/sh\n", "llama-b1/LICENSE": b"MIT\n"},
     )
 
 
@@ -170,7 +172,7 @@ def test_install_from_archive_verifies_then_activates(tmp_path):
 
     server = setup_llama.install(config, config.assets[0], archive=archive)
 
-    assert server.name == "llama-server"
+    assert server.name == SERVER
     root = config.install_dir
     active = json.loads((root / "active.json").read_text(encoding="utf-8"))
     assert active["sha256"] == _sha(archive)
@@ -279,7 +281,7 @@ def _write_active(root: Path, record: dict[str, object]) -> None:
 
 def _installed(root: Path, **overrides: object) -> Path:
     """Lay out a fake install plus a matching active.json; return the server path."""
-    server = root / "b1-linux-x86_64-cpu" / "bin" / "llama-server"
+    server = root / "b1-linux-x86_64-cpu" / "bin" / SERVER
     server.parent.mkdir(parents=True)
     server.write_bytes(b"#!/bin/sh\n")
     record: dict[str, object] = {
@@ -289,7 +291,7 @@ def _installed(root: Path, **overrides: object) -> Path:
         "sha256": "0" * 64,
         "pinned": True,
         "dir": "b1-linux-x86_64-cpu",
-        "server": "bin/llama-server",
+        "server": f"bin/{SERVER}",
         **overrides,
     }
     _write_active(root, record)
@@ -359,7 +361,7 @@ def test_active_server_rejects_an_absolute_dir_pointing_at_a_real_install(tmp_pa
             "version": "b1",
             "backend": "cpu",
             "dir": str(server.parent.parent.resolve()),
-            "server": "bin/llama-server",
+            "server": f"bin/{SERVER}",
         },
     )
     with pytest.raises(setup_llama.ActiveRecordError, match="dir"):
@@ -388,7 +390,7 @@ def test_active_server_rejects_a_server_resolving_outside_the_root(tmp_path):
     root = tmp_path / "runtime"
     outside = tmp_path / "outside"
     (outside / "bin").mkdir(parents=True)
-    (outside / "bin" / "llama-server").write_bytes(b"x")
+    (outside / "bin" / SERVER).write_bytes(b"x")
     root.mkdir()
     try:
         (root / "linked").symlink_to(outside, target_is_directory=True)
@@ -396,7 +398,7 @@ def test_active_server_rejects_a_server_resolving_outside_the_root(tmp_path):
         pytest.skip("symlinks are not available here")
     _write_active(
         root,
-        {"version": "b1", "backend": "cpu", "dir": "linked", "server": "bin/llama-server"},
+        {"version": "b1", "backend": "cpu", "dir": "linked", "server": f"bin/{SERVER}"},
     )
     with pytest.raises(setup_llama.ActiveRecordError, match="outside"):
         setup_llama.active_server(root)
