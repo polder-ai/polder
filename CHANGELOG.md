@@ -275,6 +275,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lightness search instead of a step-by-step scan. It is about 7 times faster and suggests the
   same colors, so the palette sweep test in `apps/web` stays well within vitest's 5 s limit and
   `pnpm -r test` passes again (#57).
+- `tools/third_party_licenses.py` reads the output of `uv` and `pnpm` as UTF-8, so it no longer
+  crashes on Windows. A locked package that is not installed in the current environment (uvloop
+  on Windows, or a package from an extra you did not sync) keeps its row from the committed file
+  when the version matches, instead of turning **UNKNOWN**, so `--check` gives the same answer on
+  every OS, and `--check` prints a diff. `THIRD-PARTY-LICENSES.md` now lists the licenses of
+  `accelerate`, `sentencepiece`, and `pymupdf` (#58).
 - The gateway's CORS policy allows `PUT`, so the web app on its own port (development, the
   quickstart) can save a role edit and the settings.
 

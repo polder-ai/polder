@@ -8,9 +8,12 @@ Offline: fixtures stand in for ``uv export``, ``importlib.metadata``, and ``pnpm
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
 import sys
 from email.message import Message
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -311,6 +314,184 @@ def test_pnpm_command_without_pnpm_or_corepack_exits(monkeypatch):
     monkeypatch.setattr(tpl.shutil, "which", _which({}))
     with pytest.raises(SystemExit, match="neither pnpm nor corepack"):
         tpl.pnpm_command()
+
+
+def _fake_run(stdout: bytes, stderr: bytes = b"", returncode: int = 0):
+    """A ``subprocess.run`` stand-in; with ``text=True`` it decodes like Windows does (cp1252)."""
+
+    def run(command, **kwargs):
+        out, err = stdout, stderr
+        if kwargs.get("text") or kwargs.get("encoding") or kwargs.get("universal_newlines"):
+            encoding = kwargs.get("encoding") or "cp1252"
+            out, err = stdout.decode(encoding), stderr.decode(encoding)
+        return SimpleNamespace(returncode=returncode, stdout=out, stderr=err)
+
+    return run
+
+
+def test_run_decodes_utf8_whatever_the_locale(tmp_path, monkeypatch):
+    """pnpm prints UTF-8; on Windows the locale code page (cp1252) cannot decode every byte."""
+    (tmp_path / "apps" / "web").mkdir(parents=True)
+    (tmp_path / "apps" / "web" / "package.json").write_text("{}", encoding="utf-8")
+    payload = {
+        "MIT": [
+            {
+                "name": "ijk",
+                "versions": ["1.0.0"],
+                "license": "MIT",
+                "homepage": "https://example.com/Ï",
+            }
+        ]
+    }
+    stdout = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    assert b"\xc3\x8f" in stdout
+    monkeypatch.setattr(tpl.shutil, "which", _which({"pnpm": "pnpm"}))
+    monkeypatch.setattr(tpl.subprocess, "run", _fake_run(stdout))
+    assert tpl.node_licenses(tmp_path) == {
+        "apps/web": [tpl.NodePackage("ijk", "1.0.0", "MIT", "https://example.com/Ï")]
+    }
+
+
+def _locked_but_not_installed(tmp_path, monkeypatch):
+    """A root whose lock holds uvloop and psutil, in an environment that has neither."""
+    exports = {("--no-dev",): "httpx==1.0\nuvloop==0.23.0\npsutil==7.2.2\n", ("--only-dev",): ""}
+    monkeypatch.setattr(
+        tpl, "uv_export", lambda _root, *flags: tpl.parse_requirements(exports[flags])
+    )
+    installed = {"httpx": tpl.PythonPackage("httpx", "1.0", "BSD-3-Clause", "")}
+    monkeypatch.setattr(tpl, "installed_packages", lambda _paths=None: installed)
+    return installed
+
+
+def test_check_passes_when_a_locked_package_is_not_installed_here(tmp_path, monkeypatch, capsys):
+    """uvloop is excluded on win32 and psutil needs an extra: the committed row stands in."""
+    _locked_but_not_installed(tmp_path, monkeypatch)
+    committed = tpl.render(
+        default=[
+            tpl.PythonPackage("httpx", "1.0", "BSD-3-Clause", ""),
+            tpl.PythonPackage("psutil", "7.2.2", "BSD-3-Clause", "https://example.com/psutil"),
+            tpl.PythonPackage("uvloop", "0.23.0", "MIT", "https://example.com/uvloop"),
+        ],
+        extras={},
+        empty_extras=[],
+        dev=[],
+        node={},
+    )
+    out = tmp_path / "THIRD-PARTY-LICENSES.md"
+    out.write_text(committed, encoding="utf-8", newline="\n")
+    argv = ["--root", str(tmp_path), "--output", str(out), "--no-node", "--check"]
+    assert tpl.main(argv) == 0
+    assert capsys.readouterr().err == ""
+    # Write mode carries the rows forward too, and the UNKNOWN note follows the resolved rows.
+    assert tpl.main(["--root", str(tmp_path), "--output", str(out), "--no-node"]) == 0
+    written = out.read_text(encoding="utf-8")
+    assert written == committed
+    assert "**License UNKNOWN:** none." in written
+
+
+def test_run_failure_with_non_utf8_stderr_still_reports_the_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(tpl.subprocess, "run", _fake_run(b"", b"boom \xff \xe9 end", returncode=2))
+    with pytest.raises(SystemExit) as raised:
+        tpl._run(["tool", "arg"], tmp_path)
+    message = str(raised.value)
+    assert "`tool arg` failed (2)" in message
+    assert "boom" in message
+    assert "end" in message
+
+
+def test_run_corrupt_stdout_fails_loudly(tmp_path, monkeypatch):
+    monkeypatch.setattr(tpl.subprocess, "run", _fake_run(b"{\xff}"))
+    with pytest.raises(UnicodeDecodeError):
+        tpl._run(["tool"], tmp_path)
+
+
+def test_committed_row_needs_the_same_version():
+    previous = {"psutil": tpl.PythonPackage("psutil", "7.2.2", "BSD-3-Clause", "https://x.test")}
+    same = tpl.resolve_packages({"psutil": "7.2.2"}, {}, previous)
+    assert same == [previous["psutil"]]
+    newer = tpl.resolve_packages({"psutil": "7.2.3"}, {}, previous)
+    assert newer == [tpl.PythonPackage("psutil", "7.2.3", tpl.UNKNOWN, "")]
+
+
+def test_committed_unknown_row_is_not_carried_forward():
+    previous = {"psutil": tpl.PythonPackage("psutil", "7.2.2", tpl.UNKNOWN, "https://x.test")}
+    assert tpl.resolve_packages({"psutil": "7.2.2"}, {}, previous) == [
+        tpl.PythonPackage("psutil", "7.2.2", tpl.UNKNOWN, "")
+    ]
+
+
+def test_installed_metadata_wins_over_the_committed_row():
+    installed = {"psutil": tpl.PythonPackage("psutil", "7.2.2", "MIT", "https://example.com/new")}
+    previous = {"psutil": tpl.PythonPackage("psutil", "7.2.2", "BSD-3-Clause", "")}
+    assert tpl.resolve_packages({"psutil": "7.2.2"}, installed, previous) == [installed["psutil"]]
+
+
+def test_installed_version_other_than_the_lock_counts_as_not_installed():
+    installed = {"psutil": tpl.PythonPackage("psutil", "7.0.0", "MIT", "https://example.com/old")}
+    previous = {"psutil": tpl.PythonPackage("psutil", "7.2.2", "BSD-3-Clause", "")}
+    assert tpl.resolve_packages({"psutil": "7.2.2"}, installed, previous) == [previous["psutil"]]
+    assert tpl.resolve_packages({"psutil": "7.2.2"}, installed) == [
+        tpl.PythonPackage("psutil", "7.2.2", tpl.UNKNOWN, "")
+    ]
+
+
+def test_previous_rows_round_trip_escaped_pipes_and_dash_homepage():
+    default = [
+        tpl.PythonPackage("weird|name", "1", "MIT | Apache-2.0", ""),
+        tpl.PythonPackage("plain", "2.0", "BSD-3-Clause", "https://example.com/plain"),
+    ]
+    extra = [tpl.PythonPackage("torch", "3.0", tpl.UNKNOWN, "")]
+    dev = [tpl.PythonPackage("pytest", "9", "MIT", "https://example.com/pytest")]
+    text = _render(
+        default=default,
+        extras={("model",): extra},
+        dev=dev,
+        node={"apps/api": [tpl.NodePackage("zod", "4.6.7", "MIT", "https://example.com/zod")]},
+    )
+    rows = tpl.previous_python_rows(text)
+    assert rows["weird|name"] == default[0]
+    assert rows["plain"] == default[1]
+    assert rows["torch"] == extra[0]
+    assert rows["pytest"] == dev[0]
+    assert "zod" not in rows  # Node tables are not Python rows
+    assert tpl.previous_python_rows("") == {}
+
+
+def test_check_prints_a_unified_diff(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(tpl, "generate", lambda *_a, **_k: "# Title\nnew row\nsame\n")
+    out = tmp_path / "out.md"
+    out.write_text("# Title\nold row\nsame\n", encoding="utf-8")
+    assert tpl.main(["--root", str(tmp_path), "--output", str(out), "--check"]) == 1
+    err = capsys.readouterr().err
+    assert "out of date" in err
+    assert "--- out.md (committed)" in err
+    assert "+++ out.md (generated)" in err
+    assert "-old row" in err
+    assert "+new row" in err
+    assert "truncated" not in err
+
+
+def test_check_diff_is_capped_and_says_so(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        tpl, "generate", lambda *_a, **_k: "".join(f"new {n}\n" for n in range(1000))
+    )
+    out = tmp_path / "out.md"
+    out.write_text("".join(f"old {n}\n" for n in range(1000)), encoding="utf-8")
+    assert tpl.main(["--root", str(tmp_path), "--output", str(out), "--check"]) == 1
+    err = capsys.readouterr().err
+    assert "truncated" in err
+    assert len(err.splitlines()) < 260
+
+
+def test_check_diff_survives_a_console_that_cannot_encode_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(tpl, "generate", lambda *_a, **_k: "snow ☃\n")
+    out = tmp_path / "out.md"
+    out.write_text("old\n", encoding="utf-8")
+    raw = io.BytesIO()
+    console = io.TextIOWrapper(raw, encoding="cp1252", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stderr", console)
+    assert tpl.main(["--root", str(tmp_path), "--output", str(out), "--check"]) == 1
+    assert b"snow \\u2603" in raw.getvalue()
 
 
 def test_main_writes_and_check_detects_drift(tmp_path, monkeypatch, capsys):

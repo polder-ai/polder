@@ -20,8 +20,8 @@ uv run python tools/third_party_licenses.py
 ## Notes
 
 - **LGPL packages:** `pycountry`. Polder uses LGPL packages only as unmodified libraries that are installed as separate packages and imported dynamically; it neither modifies nor vendors them.
-- **Strong copyleft (GPL or AGPL):** `pymupdf` (AGPL extra). These are optional extras that are never installed by default; installing one makes the combined work subject to its license. See the README of the package that declares the extra.
-- **License UNKNOWN:** `accelerate`, `cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`, `httpx2-jsfetch`, `nvidia-cublas`, `nvidia-cuda-cccl`, `nvidia-cuda-cupti`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`, `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`, `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`, `pymupdf`, `sentencepiece`, `triton`.
+- **Strong copyleft (GPL or AGPL):** `pymupdf` (Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License). These are optional extras that are never installed by default; installing one makes the combined work subject to its license. See the README of the package that declares the extra.
+- **License UNKNOWN:** `cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`, `httpx2-jsfetch`, `nvidia-cublas`, `nvidia-cuda-cccl`, `nvidia-cuda-cupti`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`, `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`, `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`, `triton`.
 - **Model weights** are not part of Polder and are not listed here; each model keeps its own license (see `tools/models.yaml`).
 - **Third-party product names** such as Confluence and Jira are trademarks of their owners; see [NOTICE](NOTICE).
 
@@ -159,9 +159,9 @@ Adds nothing beyond the default install: `media`.
 
 | Package | Version | License | Homepage |
 |---|---|---|---|
-| accelerate | 1.15.0 | **UNKNOWN** | - |
+| accelerate | 1.15.0 | Apache | https://github.com/huggingface/accelerate |
 | psutil | 7.2.2 | BSD-3-Clause | https://github.com/giampaolo/psutil |
-| sentencepiece | 0.2.2 | **UNKNOWN** | - |
+| sentencepiece | 0.2.2 | Apache-2.0 | https://github.com/google/sentencepiece |
 
 ### Extra `ocr`
 
@@ -173,7 +173,7 @@ Adds nothing beyond the default install: `media`.
 
 | Package | Version | License | Homepage |
 |---|---|---|---|
-| pymupdf | 1.28.2 | **UNKNOWN** | - |
+| pymupdf | 1.28.2 | Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License | https://github.com/pymupdf/pymupdf |
 
 ## Python: development tools
 

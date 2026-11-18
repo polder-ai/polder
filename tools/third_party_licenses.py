@@ -12,10 +12,16 @@ Regenerate, from the repository root, after a dependency change::
     pnpm install
     uv run python tools/third_party_licenses.py
 
-A package that is not installed in the environment keeps the version from ``uv.lock`` and shows
-its license as UNKNOWN, as does a package whose metadata declares none. Nothing here is guessed.
+The lock decides which packages and versions are listed. A package that is not installed in the
+environment (a platform-specific wheel, or one that only an extra that is not synced needs) takes
+its row from the committed file, which this tool reads as input: only the rows of the Python
+tables, and only for an identical name and version. Without such a row it keeps the version from
+``uv.lock`` and shows its license as UNKNOWN, as does a package whose metadata declares none. An
+installed package whose version differs from the lock counts as not installed. Nothing here is
+guessed.
 
-``--check`` exits 1 when the committed file differs from what would be written.
+``--check`` exits 1 when the committed file differs from what would be written, and prints a
+unified diff to stderr.
 
 Standard library only; it runs ``uv`` and ``pnpm`` as subprocesses and never uses the network.
 """
@@ -23,6 +29,7 @@ Standard library only; it runs ``uv`` and ``pnpm`` as subprocesses and never use
 from __future__ import annotations
 
 import argparse
+import difflib
 import importlib.metadata
 import json
 import re
@@ -38,6 +45,7 @@ from typing import Any, Protocol
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_NAME = "THIRD-PARTY-LICENSES.md"
 UNKNOWN = "**UNKNOWN**"
+MAX_DIFF_LINES = 200  # longest diff `--check` prints before it says it stopped
 WORKSPACE_GLOBS = ("packages/*", "agents/*", "services/*")
 APPS_GLOB = "apps/*"
 FIRST_PARTY_NODE_SCOPE = "@polder-ai/"
@@ -171,19 +179,29 @@ def installed_packages(paths: Sequence[str] | None = None) -> dict[str, PythonPa
 
 
 def resolve_packages(
-    wanted: Mapping[str, str], installed: Mapping[str, PythonPackage]
+    wanted: Mapping[str, str],
+    installed: Mapping[str, PythonPackage],
+    previous: Mapping[str, PythonPackage] | None = None,
 ) -> list[PythonPackage]:
     """Packages from the lock, enriched from the environment; sorted by name.
 
-    A package that is not installed keeps the locked version and gets an UNKNOWN license.
+    The lock decides the version. In order of preference a package takes: the installed metadata
+    when its version is the locked one; the ``previous`` (committed) row when its version is the
+    locked one and it has a license; else the locked version with an UNKNOWN license. An installed
+    version other than the locked one counts as not installed, so the result does not depend on
+    what happens to be synced. A requirement without a pinned version accepts what is installed.
     """
     resolved = []
     for key, locked_version in wanted.items():
         package = installed.get(key)
-        if package is None:
-            resolved.append(PythonPackage(key, locked_version, UNKNOWN, ""))
-        else:
+        if package is not None and locked_version in ("", package.version):
             resolved.append(package)
+            continue
+        carried = (previous or {}).get(key)
+        if carried is not None and carried.version == locked_version and carried.license != UNKNOWN:
+            resolved.append(carried)
+        else:
+            resolved.append(PythonPackage(key, locked_version, UNKNOWN, ""))
     return sorted(resolved, key=lambda p: normalize_name(p.name))
 
 
@@ -270,6 +288,31 @@ def parse_pnpm_licenses(data: Mapping[str, Sequence[Mapping[str, Any]]]) -> list
 
 # ---------------------------------------------------------------------------------------------
 # Rendering
+
+
+_NODE_HEADING = "## Node: runtime dependencies"
+_UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
+
+
+def previous_python_rows(text: str) -> dict[str, PythonPackage]:
+    """The Python table rows of a file :func:`render` wrote, by normalized name.
+
+    Reads the tables above the Node section only, undoes the escaping of ``|`` and the ``-`` that
+    stands for an empty cell. Anything else in the text is ignored, so a missing or unreadable
+    file yields no rows.
+    """
+    rows: dict[str, PythonPackage] = {}
+    for line in text.split(_NODE_HEADING, 1)[0].splitlines():
+        if not (line.startswith("| ") and line.endswith(" |")):
+            continue
+        cells = [cell.strip().replace("\\|", "|") for cell in _UNESCAPED_PIPE.split(line[2:-2])]
+        if len(cells) != 4 or cells[0] == "Package":
+            continue
+        name, version, license_name, homepage = cells
+        rows[normalize_name(name)] = PythonPackage(
+            name, version, license_name, "" if homepage == "-" else homepage
+        )
+    return rows
 
 
 def _cell(value: str) -> str:
@@ -426,12 +469,17 @@ def render(
 
 
 def _run(command: Sequence[str], cwd: Path) -> str:
-    result = subprocess.run(list(command), cwd=cwd, capture_output=True, text=True, check=False)
+    """Run a command and return its stdout, decoded as UTF-8 whatever the locale is.
+
+    ``uv`` and ``pnpm`` print UTF-8, but text mode would use the locale code page (cp1252 on
+    Windows). Corrupt stdout raises; stderr only feeds the error message, so it is decoded
+    leniently and a failing command still reports itself.
+    """
+    result = subprocess.run(list(command), cwd=cwd, capture_output=True, check=False)
     if result.returncode != 0:
-        raise SystemExit(
-            f"error: `{' '.join(command)}` failed ({result.returncode}):\n{result.stderr.strip()}"
-        )
-    return result.stdout
+        stderr = result.stderr.decode("utf-8", errors="replace").strip()
+        raise SystemExit(f"error: `{' '.join(command)}` failed ({result.returncode}):\n{stderr}")
+    return str(result.stdout.decode("utf-8"))
 
 
 def uv_export(root: Path, *flags: str) -> dict[str, str]:
@@ -473,23 +521,57 @@ def node_licenses(root: Path) -> dict[str, list[NodePackage]]:
 
 
 def generate(
-    root: Path, metadata_paths: Sequence[str] | None = None, *, with_node: bool = True
+    root: Path,
+    metadata_paths: Sequence[str] | None = None,
+    *,
+    with_node: bool = True,
+    previous_text: str = "",
 ) -> str:
-    """Collect everything and return the document text."""
+    """Collect everything and return the document text.
+
+    ``previous_text`` is the committed file; its Python rows fill in packages the lock lists but
+    this environment does not have installed (see :func:`resolve_packages`).
+    """
     extra_names, _members = discover_extras(root)
     default_lock = uv_export(root, "--no-dev")
     extras_lock = {name: uv_export(root, "--no-dev", "--extra", name) for name in extra_names}
     dev_lock = uv_export(root, "--only-dev")
     default, by_set, dev_only = python_groups(default_lock, extras_lock, dev_lock)
     installed = installed_packages(metadata_paths)
+    previous = previous_python_rows(previous_text)
     added_by = {extra for names in by_set for extra in names}
     return render(
-        default=resolve_packages(default, installed),
-        extras={names: resolve_packages(group, installed) for names, group in by_set.items()},
+        default=resolve_packages(default, installed, previous),
+        extras={
+            names: resolve_packages(group, installed, previous) for names, group in by_set.items()
+        },
         empty_extras=[name for name in extra_names if name not in added_by],
-        dev=resolve_packages(dev_only, installed),
+        dev=resolve_packages(dev_only, installed, previous),
         node=node_licenses(root) if with_node else {},
     )
+
+
+def _diff(current: str, text: str, name: str) -> str:
+    """A unified diff from the committed text to the generated one, capped at MAX_DIFF_LINES."""
+    lines = list(
+        difflib.unified_diff(
+            current.splitlines(),
+            text.splitlines(),
+            fromfile=f"{name} (committed)",
+            tofile=f"{name} (generated)",
+            lineterm="",
+        )
+    )
+    if len(lines) > MAX_DIFF_LINES:
+        omitted = len(lines) - MAX_DIFF_LINES
+        lines = [*lines[:MAX_DIFF_LINES], f"... diff truncated: {omitted} more lines not shown"]
+    return "\n".join(lines)
+
+
+def _print_stderr(message: str) -> None:
+    """Print to stderr without failing on characters the console's encoding cannot hold."""
+    encoding = getattr(sys.stderr, "encoding", None) or "utf-8"
+    print(message.encode(encoding, errors="backslashreplace").decode(encoding), file=sys.stderr)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -510,13 +592,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     root: Path = args.root.resolve()
     output: Path = args.output or root / OUTPUT_NAME
-    text = generate(root, args.metadata_paths, with_node=not args.no_node)
+    current = output.read_text(encoding="utf-8") if output.exists() else ""
+    text = generate(root, args.metadata_paths, with_node=not args.no_node, previous_text=current)
     if args.check:
-        current = output.read_text(encoding="utf-8") if output.exists() else ""
         if current != text:
-            print(
-                f"{output.name} is out of date; run tools/third_party_licenses.py", file=sys.stderr
-            )
+            _print_stderr(f"{output.name} is out of date; run tools/third_party_licenses.py")
+            _print_stderr(_diff(current, text, output.name))
             return 1
         return 0
     output.write_text(text, encoding="utf-8", newline="\n")
