@@ -1,0 +1,349 @@
+/**
+ * Setup wizard contract (issue #48): the gateway's `/api/setup/*` routes, which run setup
+ * actions as jobs under run-all through its loopback control channel (ADR 0015). Single-user
+ * mode only; every route is admin only (ADR 0011).
+ *
+ * Two kinds of shapes live here:
+ *
+ *   - What Python emits and the gateway passes on unchanged, in Python's snake_case:
+ *     `HardwareReport` (`polder_sdk.hardware`, ADR 0010), `ProfileRecommendation`
+ *     (`python -m polder_sdk.profile select --json`), `SetupJobProgress` (run-all's job
+ *     progress, with the fields of `tools/download-models.py --progress json`) and the job
+ *     results.
+ *   - The gateway's own API, in camelCase: `SetupStatus`, `SetupJob`, the request bodies and
+ *     `SetupErrorBody`.
+ *
+ * Network use (ADR 0008): a model download starts only on an explicit request that carries
+ * `confirmNetwork: true`.
+ *
+ * Types only: index.ts re-exports this file with `export type *`, which Node's type stripping
+ * erases, because the gateway loads this package's sources at runtime and a value re-export of
+ * a sibling `.ts` file does not resolve there. The rules the gateway enforces (id patterns,
+ * length limits) live in apps/api/src/setup/setup.dto.ts.
+ */
+
+/* ---- hardware report (polder_sdk.hardware, schema_version 1) ------- */
+
+/** How `unified_memory` is known: Vulkan's `uma` flag or Apple Silicon, or inferred on Windows. */
+export type UnifiedMemorySource = 'reported' | 'inferred';
+
+/** CPU name, core counts, and the SIMD features llama.cpp builds care about. */
+export interface HardwareCpu {
+  name: string;
+  logical_cores: number | null;
+  physical_cores: number | null;
+  avx2: boolean | null;
+  avx512f: boolean | null;
+  neon: boolean | null;
+}
+
+/** System memory in bytes: what the OS can use, and the physical amount where cheaply known. */
+export interface HardwareMemory {
+  visible_bytes: number | null;
+  installed_bytes: number | null;
+}
+
+/** One GPU as a system probe sees it. Unknown values are null. */
+export interface HardwareGpu {
+  /** The probe that found it (`dxgi`, `system_profiler`, `drm`, `nvidia-smi`). */
+  source: string;
+  name: string | null;
+  /** `amd`, `nvidia`, `intel`, `apple`, `microsoft`, `qualcomm` or `unknown`. */
+  vendor: string;
+  vendor_id: string | null;
+  device_id: string | null;
+  dedicated_memory_bytes: number | null;
+  shared_memory_bytes: number | null;
+  unified_memory: boolean | null;
+  unified_memory_source: UnifiedMemorySource | null;
+  driver: string | null;
+  pci_slot: string | null;
+  cores: number | null;
+}
+
+/** One device from `llama-server --list-devices`. */
+export interface HardwareLlamaDevice {
+  id: string;
+  backend: string;
+  name: string;
+  total_bytes: number | null;
+  free_bytes: number | null;
+  unified_memory: boolean | null;
+  unified_memory_source: UnifiedMemorySource | null;
+}
+
+/** Stage 2 of the detection: the devices an installed llama.cpp can use. */
+export interface HardwareLlamaProbe {
+  server_path: string;
+  returncode: number | null;
+  devices: HardwareLlamaDevice[];
+  errors: string[];
+}
+
+/**
+ * What the hardware probes found (ADR 0010), as `HardwareReport.to_dict()` emits it. `os` and
+ * `arch` use the names of tools/llama.yaml (`windows`, `macos`, `linux`; `x86_64`, `arm64`);
+ * `platform` those of a profile's `match.platform` (`Windows`, `Darwin`, `Linux`). A probe
+ * that failed adds a line to `errors`.
+ */
+export interface HardwareReport {
+  os: string;
+  platform: string;
+  os_version: string;
+  arch: string;
+  python_arch: string;
+  translated: boolean;
+  cpu: HardwareCpu;
+  memory: HardwareMemory;
+  gpus: HardwareGpu[];
+  llama: HardwareLlamaProbe | null;
+  errors: string[];
+  schema_version: number;
+}
+
+/* ---- profile recommendation (polder_sdk.profile select --json) ----- */
+
+/** A profile whose match rules all hold, with how specific it is. */
+export interface ProfileCandidate {
+  profile_id: string;
+  score: number;
+  matched: string[];
+}
+
+/**
+ * The outcome of profile selection (`Selection.to_dict()` plus `state_file`). `profile_id` is
+ * the recommendation of the match rules; `profile_to_use` is what automatic selection applies
+ * now (null when the user must choose: `needs_confirmation`).
+ */
+export interface ProfileRecommendation {
+  profile_id: string | null;
+  /** A sentence that explains the choice in terms of memory and graphics hardware. */
+  reason: string;
+  candidates: ProfileCandidate[];
+  warnings: string[];
+  needs_confirmation: boolean;
+  current_profile_id: string | null;
+  fingerprint: string;
+  hardware_changes: string[];
+  ties: string[];
+  fallback: boolean;
+  hardware_changed: boolean;
+  notices: string[];
+  profile_to_use: string | null;
+  /** Where the choice is recorded (`state.json`). */
+  state_file: string;
+}
+
+/** `result` of a succeeded `hardware` job: the recommendation and the report it is based on. */
+export interface SetupHardwareResult extends ProfileRecommendation {
+  hardware: HardwareReport;
+}
+
+/** `result` of a succeeded `download-models` or `import-pack` job. */
+export interface SetupModelsResult {
+  profile: string;
+  /** The profile was recorded in `state.json`. */
+  recorded: boolean;
+}
+
+/** `result` of a succeeded `filesystem-root` job. */
+export interface SetupFolderResult {
+  /** The filesystem agent's config file that was written. */
+  config: string;
+  /** The folder it now indexes. */
+  root: string;
+  warnings?: string[];
+}
+
+/** What a job's `result` holds once it succeeded, by kind. */
+export type SetupJobResult = SetupHardwareResult | SetupModelsResult | SetupFolderResult;
+
+/* ---- job progress (run-all; download fields of download-models.py) -- */
+
+/**
+ * A job's latest progress. Every job has its steps; the download fields stay null until the
+ * first download event (`phase` as download-models.py names it, see
+ * docs/operations/model-downloads.md).
+ */
+export interface SetupJobProgress {
+  /** What the job does now, in English. */
+  step: string;
+  /** 1-based position of `step` among `steps`. */
+  step_index: number;
+  steps: number;
+  model: string | null;
+  file: string | null;
+  phase: string | null;
+  /** Bytes done so far. */
+  bytes: number | null;
+  total: number | null;
+  /** Bytes per second. */
+  rate: number | null;
+  /** Seconds left. */
+  eta: number | null;
+  message?: string;
+  sha256?: string;
+  pinned?: boolean;
+}
+
+/* ---- jobs ----------------------------------------------------------- */
+
+/** What a setup job does. */
+export type SetupJobKind = 'hardware' | 'download-models' | 'import-pack' | 'filesystem-root';
+
+export type SetupJobState = 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+/** Answer of a route that starts a job (202): enough to poll it. */
+export interface SetupJobRef {
+  id: string;
+  kind: SetupJobKind;
+  state: SetupJobState;
+}
+
+/** Answer of GET /api/setup/jobs/:id, POST /api/setup/hardware and of a cancel. */
+export interface SetupJob extends SetupJobRef {
+  /** The latest progress, else null. */
+  progress: SetupJobProgress | null;
+  /**
+   * The job's result once it succeeded, else null: `SetupHardwareResult` for `hardware`,
+   * `SetupModelsResult` for `download-models` and `import-pack`, `SetupFolderResult` for
+   * `filesystem-root`.
+   */
+  result: SetupJobResult | null;
+  /** Why the job failed, in English; null otherwise. */
+  error: string | null;
+  /** ISO 8601. */
+  startedAt: string | null;
+  endedAt: string | null;
+}
+
+/* ---- status --------------------------------------------------------- */
+
+/** run-all's mode: `setup` until setup is finished, then `running`. */
+export type SetupChannelMode = 'setup' | 'running';
+
+/** What run-all says is still to do: models, then configs, then nothing. */
+export type SetupProgressState = 'models-missing' | 'configs-missing' | 'ready' | 'unknown';
+
+/** The filesystem agent's folder: none, the sample corpus, one set by setup, or hand-edited. */
+export type SetupFolderState = 'missing' | 'sample' | 'set' | 'edited';
+
+/** run-all's reload after setup (POST /api/setup/finish). */
+export interface SetupReloadState {
+  state: 'idle' | 'running' | 'succeeded' | 'failed';
+  profile: string | null;
+  error: string | null;
+  /** ISO 8601. */
+  startedAt: string | null;
+  endedAt: string | null;
+}
+
+/** One service run-all supervises. */
+export interface SetupServiceStatus {
+  name: string;
+  /** `running`, `stays down`, `restarting`, `stopped`. */
+  state: string;
+  health: 'ok' | 'down' | '-';
+}
+
+/**
+ * Answer of GET /api/setup/status, from run-all's control channel. Without a channel (the
+ * gateway was not started by run-all, or it did not answer) `channel.available` is false and
+ * every other field is null or empty; the answer is still a 200.
+ */
+export interface SetupStatus {
+  channel: {
+    /** The gateway was started by run-all with a control channel, and it answered. */
+    available: boolean;
+    /** Null when the channel is not available or did not say. */
+    mode: SetupChannelMode | null;
+  };
+  /** `unknown`: run-all named a state this gateway does not know. */
+  state: SetupProgressState | null;
+  /** The profile choice in `state.json` (ADR 0010). */
+  profile: { recorded: boolean; id: string | null };
+  /** Whether the recorded profile's models are present and verified. */
+  models: { verified: boolean | null };
+  /** Whether the configuration files exist. */
+  configs: { present: boolean | null };
+  folder: { state: SetupFolderState | null; path: string | null };
+  reload: SetupReloadState | null;
+  services: SetupServiceStatus[];
+  /** What run-all could not read, in English. */
+  problem?: string;
+}
+
+/* ---- requests ------------------------------------------------------- */
+
+/** Body of POST /api/setup/models/download. */
+export interface SetupModelsDownloadRequest {
+  /** A profile id: lowercase letters, digits and hyphens, at most 64 characters. */
+  profileId: string;
+  /** License ids or model names the user accepted after reading the terms (at most 32). */
+  acceptLicenses: string[];
+  /** Must be `true`: the user asked for this network use (ADR 0008). */
+  confirmNetwork: true;
+}
+
+/** Body of POST /api/setup/models/import: an offline model pack. */
+export interface SetupModelsImportRequest {
+  profileId: string;
+  /** Absolute path of the pack on this machine, at most 1024 characters. */
+  path: string;
+}
+
+/** Body of POST /api/setup/folder: the folder the filesystem agent indexes. */
+export interface SetupFolderRequest {
+  /** Absolute path of the folder on this machine, at most 1024 characters. */
+  path: string;
+}
+
+/**
+ * Answer of POST /api/setup/finish (202): run-all started its reload; follow it in
+ * `SetupStatus.reload`.
+ */
+export interface SetupFinishResponse {
+  reload: 'started';
+}
+
+/** Answer of POST /api/setup/index: 202 `started`, 200 `already-running`. */
+export interface SetupIndexResponse {
+  index: 'started' | 'already-running';
+}
+
+/* ---- errors --------------------------------------------------------- */
+
+/**
+ * Codes of the setup API's own errors:
+ *
+ *   - `invalid` (400): the body or a parameter breaks a rule; `fieldErrors` names each;
+ *   - `network_not_confirmed` (400): a download without `confirmNetwork: true`;
+ *   - `job_not_found` (404);
+ *   - `busy` (409): another setup job runs, or run-all is not in setup mode;
+ *   - `not_ready` (409): run-all cannot reload or index yet (no profile, not in setup mode,
+ *     no agent that indexes); `message` is run-all's reason;
+ *   - `channel_error` (502): run-all answered something it should not have;
+ *   - `unavailable` (503): no control channel (the gateway was not started by run-all) or it
+ *     did not answer;
+ *   - `timeout` (504): the control channel did not answer in time.
+ */
+export type SetupErrorCode =
+  | 'invalid'
+  | 'network_not_confirmed'
+  | 'job_not_found'
+  | 'busy'
+  | 'not_ready'
+  | 'channel_error'
+  | 'unavailable'
+  | 'timeout';
+
+/** Error body of the setup routes: Nest's error shape plus `code`. */
+export interface SetupErrorBody {
+  statusCode: 400 | 404 | 409 | 502 | 503 | 504;
+  error: string;
+  code: SetupErrorCode;
+  /** English fallback text. */
+  message: string;
+  /** Per field, an English reason; present on `invalid`. */
+  fieldErrors?: Record<string, string>;
+}

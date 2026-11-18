@@ -1351,3 +1351,4 @@ export function isSearchHit(value: unknown): value is SearchHit {
     (modifiedAt === undefined || typeof modifiedAt === 'string')
   );
 }
+export type * from './setup.js';

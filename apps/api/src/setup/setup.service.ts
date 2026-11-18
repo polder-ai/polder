@@ -1,0 +1,357 @@
+/**
+ * SetupService: the setup wizard's actions (issue #48), run as jobs under run-all through its
+ * control channel (ControlChannelClient), in single-user mode only.
+ *
+ *   - status(): run-all's `GET /status` (its `mode`, its `setup` and `reload` sections and the
+ *     services), in the gateway's camelCase. Without a channel, or when it does not answer:
+ *     `channel.available: false` and nulls, never an error.
+ *   - hardware(): reuses the hardware job of this gateway run while it runs or once it
+ *     succeeded; otherwise starts one. Answers the job with its state.
+ *   - downloadModels(), importPack(), setFolder(): start a job (202 `{id, kind, state}`).
+ *   - job(), cancel(): poll and cancel any job by id. A cancel of a job that already finished
+ *     (run-all's 409) answers the job as it is.
+ *   - finish(): `POST /reload`, which run-all answers at once (202); its progress is in
+ *     status().reload.
+ *   - index(): `POST /index`: 202 started, 200 already running, 409 `not_ready`.
+ *
+ * Channel errors map to SetupException: not configured or no answer 503 `unavailable`, too
+ * slow 504 `timeout`, a refused job 409 `busy` (run-all's text), a refused reload or index 409
+ * `not_ready` (run-all's text), refused as invalid 400 `invalid` (run-all's text), unknown job
+ * 404 `job_not_found`, anything else (a failed proof, a 5xx) 502 `channel_error` without
+ * details. Log lines name the route and the status, never the token, a path, or a channel
+ * answer.
+ */
+
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type {
+  SetupFinishResponse,
+  SetupFolderRequest,
+  SetupFolderState,
+  SetupIndexResponse,
+  SetupJob,
+  SetupJobKind,
+  SetupJobProgress,
+  SetupJobRef,
+  SetupJobResult,
+  SetupModelsDownloadRequest,
+  SetupModelsImportRequest,
+  SetupProgressState,
+  SetupReloadState,
+  SetupServiceStatus,
+  SetupStatus,
+} from '@polder-ai/shared-types';
+
+import {
+  ControlChannelClient,
+  ControlChannelHttpError,
+  ControlChannelTimeoutError,
+  ControlChannelUnavailableError,
+  errorText,
+} from './control-channel.client';
+import { SETUP_JOB_ID_PATTERN, SETUP_JOB_KINDS, SETUP_JOB_STATES } from './setup.dto';
+import { SetupException } from './setup.errors';
+
+/** DI token: the ControlChannelClient, or null when run-all set no channel. */
+export const CONTROL_CHANNEL_CLIENT = Symbol('POLDER_CONTROL_CHANNEL_CLIENT');
+
+const NO_CHANNEL =
+  'Setup runs only when Polder was started by run-all (`polder start`); no control channel';
+
+/** A refusal of these routes means "not yet" (`not_ready`), not "another job runs". */
+const READINESS_ROUTES: ReadonlySet<string> = new Set(['finish', 'index']);
+
+const PROGRESS_STATES: readonly SetupProgressState[] = [
+  'models-missing',
+  'configs-missing',
+  'ready',
+];
+const FOLDER_STATES: readonly SetupFolderState[] = ['missing', 'sample', 'set', 'edited'];
+const RELOAD_STATES: readonly SetupReloadState['state'][] = [
+  'idle',
+  'running',
+  'succeeded',
+  'failed',
+];
+const HEALTH: readonly SetupServiceStatus['health'][] = ['ok', 'down', '-'];
+/** More services than run-all ever supervises: the rest is cut off. */
+const MAX_SERVICES = 64;
+
+@Injectable()
+export class SetupService {
+  private readonly logger = new Logger(SetupService.name);
+  /** The hardware job of this gateway run, reused while it runs or once it succeeded. */
+  private hardwareJobId: string | null = null;
+
+  constructor(
+    @Inject(CONTROL_CHANNEL_CLIENT) private readonly channel: ControlChannelClient | null,
+  ) {}
+
+  async status(): Promise<SetupStatus> {
+    if (this.channel === null) return emptyStatus();
+    let body: Record<string, unknown>;
+    try {
+      body = await this.channel.status();
+    } catch (err) {
+      this.logger.warn(`setup status: control channel not usable (${errorName(err)})`);
+      return emptyStatus();
+    }
+    return toStatus(body);
+  }
+
+  async hardware(): Promise<SetupJob> {
+    const channel = this.requireChannel();
+    if (this.hardwareJobId !== null) {
+      const id = this.hardwareJobId;
+      const current = await this.guard('hardware', () => channel.getJob(id)).catch((err) => {
+        // run-all forgot it (restarted): start a new one.
+        if (err instanceof SetupException && err.body.code === 'job_not_found') return null;
+        throw err;
+      });
+      if (current !== null) {
+        const job = toJob(current);
+        if (job.state === 'running' || job.state === 'succeeded') return job;
+      }
+    }
+    const started = toRef(await this.guard('hardware', () => channel.startJob('hardware', {})));
+    this.hardwareJobId = started.id;
+    return toJob(await this.guard('hardware', () => channel.getJob(started.id)));
+  }
+
+  async downloadModels(request: SetupModelsDownloadRequest): Promise<SetupJobRef> {
+    const channel = this.requireChannel();
+    const ref = toRef(
+      await this.guard('models/download', () =>
+        channel.startJob('download-models', {
+          profile: request.profileId,
+          accept_licenses: request.acceptLicenses,
+        }),
+      ),
+    );
+    this.logger.log(`setup: model download started (job ${ref.id})`);
+    return ref;
+  }
+
+  async importPack(request: SetupModelsImportRequest): Promise<SetupJobRef> {
+    const channel = this.requireChannel();
+    const ref = toRef(
+      await this.guard('models/import', () =>
+        channel.startJob('import-pack', { profile: request.profileId, path: request.path }),
+      ),
+    );
+    this.logger.log(`setup: model pack import started (job ${ref.id})`);
+    return ref;
+  }
+
+  async setFolder(request: SetupFolderRequest): Promise<SetupJobRef> {
+    const channel = this.requireChannel();
+    const ref = toRef(
+      await this.guard('folder', () => channel.startJob('filesystem-root', { path: request.path })),
+    );
+    this.logger.log(`setup: folder change started (job ${ref.id})`);
+    return ref;
+  }
+
+  async job(id: string): Promise<SetupJob> {
+    const channel = this.requireChannel();
+    return toJob(await this.guard('jobs', () => channel.getJob(id)));
+  }
+
+  /**
+   * run-all waits up to 5 s for the job to stop: 200 with the final job, 202 while it still
+   * runs, 409 when it had already finished. The answer is always the job as it is now.
+   */
+  async cancel(id: string): Promise<SetupJob> {
+    const channel = this.requireChannel();
+    let body: Record<string, unknown>;
+    try {
+      body = await channel.cancelJob(id);
+    } catch (err) {
+      if (!(err instanceof ControlChannelHttpError && err.status === 409)) {
+        throw this.mapError('jobs/cancel', err);
+      }
+      body = {}; // already finished: read it below
+    }
+    return isJobBody(body) ? toJob(body) : this.job(id);
+  }
+
+  async finish(): Promise<SetupFinishResponse> {
+    const channel = this.requireChannel();
+    await this.guard('finish', () => channel.reload());
+    this.logger.log('setup finished: run-all reloads');
+    return { reload: 'started' };
+  }
+
+  async index(): Promise<SetupIndexResponse> {
+    const channel = this.requireChannel();
+    const answer = await this.guard('index', () => channel.index());
+    if (answer.status === 202) return { index: 'started' };
+    if (answer.status === 200) return { index: 'already-running' };
+    throw this.mapError(
+      'index',
+      new ControlChannelHttpError(answer.status, errorText(answer.body)),
+    );
+  }
+
+  private requireChannel(): ControlChannelClient {
+    if (this.channel === null) throw SetupException.unavailable(NO_CHANNEL);
+    return this.channel;
+  }
+
+  /** Runs one channel call and maps its errors. */
+  private async guard<T>(route: string, call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (err) {
+      throw this.mapError(route, err);
+    }
+  }
+
+  private mapError(route: string, err: unknown): Error {
+    if (err instanceof SetupException) return err;
+    if (err instanceof ControlChannelHttpError) {
+      this.logger.warn(`setup ${route}: run-all answered HTTP ${err.status}`);
+      switch (err.status) {
+        case 400:
+          return SetupException.refused(err.channelMessage);
+        case 404:
+          return SetupException.jobNotFound();
+        case 409:
+          return READINESS_ROUTES.has(route)
+            ? SetupException.notReady(err.channelMessage)
+            : SetupException.busy(err.channelMessage);
+        default:
+          return SetupException.channelError();
+      }
+    }
+    this.logger.warn(`setup ${route}: control channel not usable (${errorName(err)})`);
+    if (err instanceof ControlChannelTimeoutError) return SetupException.timeout();
+    if (err instanceof ControlChannelUnavailableError) {
+      return SetupException.unavailable('run-all did not answer on its control channel');
+    }
+    return SetupException.channelError();
+  }
+}
+
+function errorName(err: unknown): string {
+  return err instanceof Error ? err.name : typeof err;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** A printable string of at most `max` characters, else null. */
+function text(value: unknown, max = 1024): string | null {
+  if (typeof value !== 'string') return null;
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, max);
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | null {
+  return (allowed as readonly unknown[]).includes(value) ? (value as T) : null;
+}
+
+function emptyStatus(): SetupStatus {
+  return {
+    channel: { available: false, mode: null },
+    state: null,
+    profile: { recorded: false, id: null },
+    models: { verified: null },
+    configs: { present: null },
+    folder: { state: null, path: null },
+    reload: null,
+    services: [],
+  };
+}
+
+/** run-all's `GET /status` as SetupStatus; unknown values become null (`unknown` for state). */
+function toStatus(body: Record<string, unknown>): SetupStatus {
+  const status = emptyStatus();
+  status.channel = { available: true, mode: oneOf(body['mode'], ['setup', 'running']) };
+  const setup = body['setup'];
+  if (isRecord(setup)) {
+    status.state =
+      setup['state'] === undefined ? null : (oneOf(setup['state'], PROGRESS_STATES) ?? 'unknown');
+    const profile = text(setup['profile'], 64);
+    status.profile = { recorded: Boolean(profile), id: profile || null };
+    const models = setup['models'];
+    status.models = {
+      verified: models === 'verified' ? true : models === 'missing' ? false : null,
+    };
+    status.configs = { present: typeof setup['configs'] === 'boolean' ? setup['configs'] : null };
+    const root = setup['filesystem_root'];
+    if (isRecord(root)) {
+      status.folder = { state: oneOf(root['state'], FOLDER_STATES), path: text(root['path']) };
+    }
+    const problem = text(setup['problem'], 300);
+    if (problem) status.problem = problem;
+  }
+  const reload = body['reload'];
+  if (isRecord(reload)) {
+    const state = oneOf(reload['state'], RELOAD_STATES);
+    if (state !== null) {
+      status.reload = {
+        state,
+        profile: text(reload['profile'], 64),
+        error: text(reload['error'], 300),
+        startedAt: text(reload['started_at'], 64),
+        endedAt: text(reload['ended_at'], 64),
+      };
+    }
+  }
+  const services = body['services'];
+  if (Array.isArray(services)) {
+    status.services = services
+      .filter(isRecord)
+      .slice(0, MAX_SERVICES)
+      .flatMap((service): SetupServiceStatus[] => {
+        const name = text(service['name'], 64);
+        if (!name) return [];
+        return [
+          {
+            name,
+            state: text(service['state'], 32) ?? 'unknown',
+            health: oneOf(service['health'], HEALTH) ?? '-',
+          },
+        ];
+      });
+  }
+  return status;
+}
+
+function isJobBody(body: Record<string, unknown>): boolean {
+  return (
+    typeof body['id'] === 'string' &&
+    typeof body['kind'] === 'string' &&
+    typeof body['state'] === 'string'
+  );
+}
+
+/** `{id, kind, state}` of a channel answer; anything else is a channel error. */
+function toRef(body: Record<string, unknown>): SetupJobRef {
+  const { id, kind, state } = body;
+  if (
+    typeof id !== 'string' ||
+    !SETUP_JOB_ID_PATTERN.test(id) ||
+    !(SETUP_JOB_KINDS as readonly unknown[]).includes(kind) ||
+    !(SETUP_JOB_STATES as readonly unknown[]).includes(state)
+  ) {
+    throw SetupException.channelError();
+  }
+  return { id, kind: kind as SetupJobKind, state: state as SetupJob['state'] };
+}
+
+/** A channel job (snake_case) as the gateway's SetupJob (camelCase). */
+function toJob(body: Record<string, unknown>): SetupJob {
+  const ref = toRef(body);
+  const progress = body['progress'];
+  const result = body['result'];
+  return {
+    ...ref,
+    // Passed on as run-all gives them (snake_case), typed by the contract.
+    progress: isRecord(progress) ? (progress as unknown as SetupJobProgress) : null,
+    result: isRecord(result) ? (result as unknown as SetupJobResult) : null,
+    error: typeof body['error'] === 'string' ? body['error'] : null,
+    startedAt: typeof body['started_at'] === 'string' ? body['started_at'] : null,
+    endedAt: typeof body['ended_at'] === 'string' ? body['ended_at'] : null,
+  };
+}

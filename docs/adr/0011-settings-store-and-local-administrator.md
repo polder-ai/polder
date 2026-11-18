@@ -80,3 +80,12 @@ service each validate what they receive.
 - **A password that the user sets in the wizard.** Adds a credential the user can forget and that
   we would have to store and reset. Rejected for the single-user desktop; the launcher already
   proves the user owns the installation.
+
+## Amendments
+
+**Amendment (2026-11, issue #48).** The one-time URL may carry `next`, the page of the web app to
+open after the sign-in, so the launcher can send the user straight to the setup wizard. The
+gateway follows `next` only when it exactly matches an entry of an allow-list in code (today only
+`/setup`), and always on its own origin or, in development, on the web app's dev server on the
+same loopback host. Any other value, including another origin, a protocol-relative URL, or a path
+with a query, opens the start page instead. The sign-in link is therefore never an open redirect.

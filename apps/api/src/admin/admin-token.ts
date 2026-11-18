@@ -40,7 +40,7 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 
 export const ADMIN_TOKEN_ENV = 'POLDER_ADMIN_TOKEN';
 export const DATA_DIR_ENV = 'POLDER_DATA_DIR';
@@ -69,7 +69,7 @@ export interface AdminTokenOptions {
   databasePath: string;
   platform?: NodeJS.Platform;
   warn?: (message: string) => void;
-  /** Windows only: runs `icacls` (default: spawnSync without a shell). */
+  /** Windows only: runs `icacls.exe` by absolute path (default: spawnSync without a shell). */
   run?: RunProgram;
   /** POSIX only: the current user id (default: process.getuid()). */
   uid?: number;
@@ -78,10 +78,26 @@ export interface AdminTokenOptions {
 const runWithoutShell: RunProgram = (command, args) =>
   spawnSync(command, [...args], { shell: false, windowsHide: true, stdio: 'ignore' });
 
+/** Where Windows lives when the environment does not say (or says something odd). */
+const DEFAULT_SYSTEM_ROOT = 'C:\\Windows'; // hygiene: allow
+
+/**
+ * `icacls.exe` by absolute path (`<SystemRoot>\System32\icacls.exe`), never through PATH, so
+ * a program called `icacls` in the working directory or on PATH is not run instead.
+ * `SystemRoot` (or `windir`) must be a plain drive-letter path; anything else falls back to
+ * DEFAULT_SYSTEM_ROOT.
+ */
+export function icaclsPath(env: NodeJS.ProcessEnv): string {
+  const raw = (env['SystemRoot'] ?? env['SYSTEMROOT'] ?? env['windir'] ?? '').trim();
+  // A drive letter and a root, no control or wildcard characters, no `..` segment.
+  const usable = /^[A-Za-z]:\\[^\u0000-\u001f"*?<>|]*$/.test(raw) && !/(^|\\)\.\.(\\|$)/.test(raw);
+  return win32.join(usable ? raw : DEFAULT_SYSTEM_ROOT, 'System32', 'icacls.exe');
+}
+
 /**
  * Windows: limit `path` to the current user (`icacls <path> /inheritance:r /grant:r
- * <USERDOMAIN>\<USERNAME>:<rights>`), without a shell. A failure is a warning, never a crash:
- * the file then keeps the permissions of its folder.
+ * <USERDOMAIN>\<USERNAME>:<rights>`), without a shell and by absolute path (icaclsPath). A
+ * failure is a warning, never a crash: the file then keeps the permissions of its folder.
  */
 export function restrictToOwner(
   path: string,
@@ -97,7 +113,12 @@ export function restrictToOwner(
     return;
   }
   const principal = domain ? `${domain}\\${user}` : user;
-  const result = run('icacls', [path, '/inheritance:r', '/grant:r', `${principal}:${rights}`]);
+  const result = run(icaclsPath(env), [
+    path,
+    '/inheritance:r',
+    '/grant:r',
+    `${principal}:${rights}`,
+  ]);
   if (result.error || result.status !== 0) {
     warn(`could not limit ${path} to its owner with icacls; it keeps its folder's permissions`);
   }

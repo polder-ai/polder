@@ -1,0 +1,712 @@
+/**
+ * The setup routes over HTTP, with a fake run-all control channel on loopback: 404 under OIDC,
+ * the Host/Origin check, the admin cookie, JSON only, `confirmNetwork` required, strict input
+ * validation (nothing reaches run-all on a refusal), the job routes (camelCase, reuse of the
+ * hardware job, 409 passed through, cancel of a finished job), finish (reload only), index
+ * (202/200/409 `not_ready`), status from the channel (and without one), and the rate limit:
+ * the polled routes get more room than the routes that start something.
+ */
+
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import type { INestApplication } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
+import { Test } from '@nestjs/testing';
+import { ThrottlerModule } from '@nestjs/throttler';
+import cookieParser from 'cookie-parser';
+import type { NextFunction, Request, Response } from 'express';
+import request from 'supertest';
+import type { DataSource } from 'typeorm';
+
+import { ADMIN_COOKIE, ADMIN_TOKEN, AdminSessionService } from '../admin/admin-session.service';
+import type { AdminToken } from '../admin/admin-token';
+import { UserThrottlerGuard } from '../common/user-throttler.guard';
+import { PersistenceModule } from '../persistence/persistence.module';
+import { createInMemoryDataSource } from '../persistence/test-utils';
+import { SettingsModule } from '../settings/settings.module';
+import { testConfig } from '../settings/settings.test-utils';
+
+import { ControlChannelClient } from './control-channel.client';
+import { SetupModule } from './setup.module';
+import { CONTROL_CHANNEL_CLIENT } from './setup.service';
+import { authorized, FAKE_TOKEN, type FakeChannel, startFakeChannel } from './setup.test-utils';
+
+const TOKEN: AdminToken = { value: 'k'.repeat(43), source: 'file', path: null };
+const HOST = '127.0.0.1:3000';
+const WEB = 'http://127.0.0.1:4200';
+/** An absolute folder on this machine (it need not exist). */
+const ABSOLUTE = join(tmpdir(), 'polder-example-folder');
+const OIDC = {
+  identity: {
+    keycloak: {
+      enabled: true,
+      issuer: 'https://sso.example.test/realms/polder',
+      clientId: 'polder',
+      requiredGroup: 'Polder_Users',
+      adminGroup: 'Polder_Admins',
+      redirectUri: 'http://127.0.0.1:3000/api/auth/callback',
+      postLoginRedirect: 'http://127.0.0.1:4200/',
+    },
+  },
+};
+
+/** Stands in for the AuthGuard of OIDC mode: the session groups come from a test header. */
+function fakeSession(req: Request, _res: Response, next: NextFunction): void {
+  const header = req.header('x-test-groups');
+  if (header !== undefined) {
+    (req as Request & { session?: unknown }).session = {
+      sub: 'u1',
+      authorized: true,
+      groups: header.split(','),
+      iat: 0,
+      exp: 0,
+    };
+  }
+  next();
+}
+
+describe('setup HTTP API', () => {
+  let app: INestApplication | undefined;
+  let ds: DataSource | undefined;
+  let channel: FakeChannel;
+
+  beforeEach(async () => {
+    channel = await startFakeChannel();
+  });
+
+  afterEach(async () => {
+    await app?.close();
+    if (ds?.isInitialized) await ds.destroy();
+    app = undefined;
+    ds = undefined;
+    await channel.close();
+  });
+
+  async function start(
+    raw: Record<string, unknown> = {},
+    opts: { channel?: boolean; throttle?: boolean } = {},
+  ): Promise<void> {
+    const config = testConfig({ api: { corsOrigins: [WEB] }, ...raw });
+    ds = await createInMemoryDataSource();
+    const client =
+      opts.channel === false
+        ? null
+        : new ControlChannelClient({ port: channel.port, token: FAKE_TOKEN }, { timeoutMs: 2000 });
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, load: [() => config] }),
+        PersistenceModule.forTesting(ds),
+        SettingsModule,
+        SetupModule,
+        // As AppModule: the global per-user limit (rateLimit defaults: 30 a minute).
+        ...(opts.throttle ? [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 30 }])] : []),
+      ],
+      providers: opts.throttle ? [{ provide: APP_GUARD, useClass: UserThrottlerGuard }] : [],
+    })
+      .overrideProvider(ADMIN_TOKEN)
+      .useValue(config.identity.keycloak?.enabled ? null : TOKEN)
+      .overrideProvider(CONTROL_CHANNEL_CLIENT)
+      .useValue(client)
+      .compile();
+    app = moduleRef.createNestApplication({ logger: false });
+    app.use(cookieParser());
+    app.use(fakeSession);
+    await app.init();
+  }
+
+  const server = (): Parameters<typeof request>[0] =>
+    (app as INestApplication).getHttpServer() as Parameters<typeof request>[0];
+
+  const adminCookie = (): string =>
+    `${ADMIN_COOKIE}=${(app as INestApplication).get(AdminSessionService).issue()}`;
+
+  const asAdmin = (req: request.Test): request.Test =>
+    req.set('Host', HOST).set('Origin', `http://${HOST}`).set('Cookie', adminCookie());
+
+  const download = {
+    profileId: 'cpu-16gb',
+    acceptLicenses: ['Apache-2.0'],
+    confirmNetwork: true,
+  };
+
+  describe('access', () => {
+    const routes: Array<[string, string, object | undefined]> = [
+      ['get', '/api/setup/status', undefined],
+      ['post', '/api/setup/hardware', undefined],
+      ['post', '/api/setup/models/download', download],
+      ['post', '/api/setup/models/import', { profileId: 'cpu-16gb', path: ABSOLUTE }],
+      ['post', '/api/setup/folder', { path: ABSOLUTE }],
+      ['get', '/api/setup/jobs/j1', undefined],
+      ['post', '/api/setup/jobs/j1/cancel', undefined],
+      ['post', '/api/setup/finish', undefined],
+      ['post', '/api/setup/index', undefined],
+    ];
+
+    const call = (method: string, path: string, body?: object): request.Test => {
+      const req = method === 'get' ? request(server()).get(path) : request(server()).post(path);
+      return body === undefined ? req : req.send(body);
+    };
+
+    it.each(routes)(
+      '%s %s does not exist under OIDC, even for an admin',
+      async (method, path, body) => {
+        await start(OIDC);
+        const res = await call(method, path, body)
+          .set('Host', HOST)
+          .set('x-test-groups', 'Polder_Users,Polder_Admins');
+        expect(res.status).toBe(404);
+        expect(channel.requests).toHaveLength(0);
+      },
+    );
+
+    it.each(routes)('%s %s needs the admin cookie', async (method, path, body) => {
+      await start();
+      const res = await call(method, path, body).set('Host', HOST);
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('admin_required');
+      expect(channel.requests).toHaveLength(0);
+    });
+
+    it.each(routes)('%s %s refuses a foreign Host (DNS rebinding)', async (method, path, body) => {
+      await start();
+      const res = await call(method, path, body)
+        .set('Host', 'evil.example.test:3000')
+        .set('Cookie', adminCookie());
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('untrusted_request');
+      expect(channel.requests).toHaveLength(0);
+    });
+
+    it.each(routes)('%s %s refuses a foreign Origin', async (method, path, body) => {
+      await start();
+      const res = await call(method, path, body)
+        .set('Host', HOST)
+        .set('Origin', 'https://evil.example.test')
+        .set('Cookie', adminCookie());
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('untrusted_request');
+      expect(channel.requests).toHaveLength(0);
+    });
+
+    it('takes a body as JSON only (415)', async () => {
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/folder'))
+        .set('Content-Type', 'text/plain')
+        .send(JSON.stringify({ path: ABSOLUTE }));
+      expect(res.status).toBe(415);
+      expect(channel.requests).toHaveLength(0);
+    });
+
+    it('answers 503 without a control channel', async () => {
+      await start({}, { channel: false });
+      const res = await asAdmin(request(server()).post('/api/setup/hardware'));
+      expect(res.status).toBe(503);
+      expect(res.body.code).toBe('unavailable');
+    });
+  });
+
+  describe('POST /api/setup/models/download', () => {
+    it.each([
+      ['without confirmNetwork', { profileId: 'cpu-16gb', acceptLicenses: [] }],
+      ['with confirmNetwork false', { ...download, confirmNetwork: false }],
+      ['with confirmNetwork "true"', { ...download, confirmNetwork: 'true' }],
+      ['with confirmNetwork 1', { ...download, confirmNetwork: 1 }],
+    ])('refuses a download %s and contacts nobody', async (_label, body) => {
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/download')).send(body);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('network_not_confirmed');
+      expect(channel.requests).toHaveLength(0);
+    });
+
+    it('starts the job with the profile and the accepted licenses (202)', async () => {
+      channel.routes.set('POST /jobs', () => ({
+        status: 202,
+        body: { id: 'job-1', kind: 'download-models', state: 'running' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/download')).send(
+        download,
+      );
+      expect(res.status).toBe(202);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.body).toEqual({ id: 'job-1', kind: 'download-models', state: 'running' });
+      const sent = authorized(channel);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.body).toEqual({
+        kind: 'download-models',
+        args: { profile: 'cpu-16gb', accept_licenses: ['Apache-2.0'] },
+      });
+    });
+
+    it('passes a 409 of run-all through as `busy`', async () => {
+      channel.routes.set('POST /jobs', () => ({
+        status: 409,
+        body: { error: 'a setup job is already running' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/download')).send(
+        download,
+      );
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ code: 'busy', message: 'a setup job is already running' });
+    });
+
+    it('maps a refusal of run-all to 400 `invalid`', async () => {
+      channel.routes.set('POST /jobs', () => ({ status: 400, body: { error: 'unknown profile' } }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/download')).send(
+        download,
+      );
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ code: 'invalid', message: 'unknown profile' });
+    });
+  });
+
+  describe('input validation', () => {
+    const tooLong = join(tmpdir(), 'a'.repeat(1100));
+    it.each([
+      [
+        'download',
+        '/api/setup/models/download',
+        { ...download, profileId: 'CPU_16GB' },
+        'profileId',
+      ],
+      ['download', '/api/setup/models/download', { ...download, profileId: '../x' }, 'profileId'],
+      [
+        'download',
+        '/api/setup/models/download',
+        { ...download, acceptLicenses: 'MIT' },
+        'acceptLicenses',
+      ],
+      [
+        'download',
+        '/api/setup/models/download',
+        { ...download, acceptLicenses: ['--all'] },
+        'acceptLicenses',
+      ],
+      ['download', '/api/setup/models/download', { ...download, extra: 1 }, 'extra'],
+      [
+        'import',
+        '/api/setup/models/import',
+        { profileId: 'cpu-16gb', path: 'relative/pack.tar' },
+        'path',
+      ],
+      [
+        'import',
+        '/api/setup/models/import',
+        { profileId: 'cpu-16gb', path: `${ABSOLUTE}\u0000x` },
+        'path',
+      ],
+      ['import', '/api/setup/models/import', { profileId: 'cpu-16gb' }, 'path'],
+      ['import', '/api/setup/models/import', { path: ABSOLUTE }, 'profileId'],
+      ['folder', '/api/setup/folder', { path: tooLong }, 'path'],
+      ['folder', '/api/setup/folder', { path: '' }, 'path'],
+      ['folder', '/api/setup/folder', { path: 42 }, 'path'],
+      ['folder', '/api/setup/folder', { path: `${ABSOLUTE}\n` }, 'path'],
+      ['folder', '/api/setup/folder', [ABSOLUTE], 'body'],
+    ])('%s refuses a bad body (%#) with 400 naming %s', async (_kind, path, body, field) => {
+      await start();
+      const res = await asAdmin(request(server()).post(path)).send(body as object);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid');
+      expect(Object.keys(res.body.fieldErrors ?? {})).toContain(field);
+      expect(channel.requests).toHaveLength(0);
+    });
+
+    it('refuses a malformed job id', async () => {
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/a.b'));
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid');
+      expect(channel.requests).toHaveLength(0);
+    });
+  });
+
+  describe('jobs', () => {
+    it('starts an import and a folder job with their arguments', async () => {
+      channel.routes.set('POST /jobs', (req) => ({
+        status: 202,
+        body: { id: 'j9', kind: (req.body as { kind: string }).kind, state: 'running' },
+      }));
+      await start();
+      const imp = await asAdmin(request(server()).post('/api/setup/models/import')).send({
+        profileId: 'cpu-16gb',
+        path: ABSOLUTE,
+      });
+      expect(imp.status).toBe(202);
+      const folder = await asAdmin(request(server()).post('/api/setup/folder')).send({
+        path: ABSOLUTE,
+      });
+      expect(folder.status).toBe(202);
+      expect(authorized(channel).map((r) => r.body)).toEqual([
+        { kind: 'import-pack', args: { profile: 'cpu-16gb', path: ABSOLUTE } },
+        { kind: 'filesystem-root', args: { path: ABSOLUTE } },
+      ]);
+    });
+
+    it('answers a job in camelCase with its progress', async () => {
+      const progress = {
+        model: 'bge-m3-f16',
+        file: 'bge-m3-f16.gguf',
+        phase: 'download',
+        bytes: 10,
+        total: 100,
+        rate: 5,
+        eta: 18,
+      };
+      channel.routes.set('GET /jobs/*', () => ({
+        status: 200,
+        body: {
+          id: 'j1',
+          kind: 'download-models',
+          state: 'running',
+          progress,
+          result: null,
+          error: null,
+          started_at: '2026-11-18T10:00:00+00:00',
+          ended_at: null,
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/j1'));
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        id: 'j1',
+        kind: 'download-models',
+        state: 'running',
+        progress,
+        result: null,
+        error: null,
+        startedAt: '2026-11-18T10:00:00+00:00',
+        endedAt: null,
+      });
+    });
+
+    it('maps an unknown job to 404 `job_not_found`', async () => {
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/gone'));
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe('job_not_found');
+    });
+
+    it('cancels a job', async () => {
+      channel.routes.set('POST /jobs/*/cancel', () => ({
+        status: 200,
+        body: { id: 'j1', kind: 'download-models', state: 'cancelled' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/jobs/j1/cancel'));
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ id: 'j1', state: 'cancelled' });
+      expect(authorized(channel).map((r) => `${r.method} ${r.path}`)).toEqual([
+        'POST /jobs/j1/cancel',
+      ]);
+    });
+
+    it('answers the job as it is when it had already finished (409)', async () => {
+      channel.routes.set('POST /jobs/*/cancel', () => ({
+        status: 409,
+        body: { error: 'the job already finished' },
+      }));
+      channel.routes.set('GET /jobs/*', () => ({
+        status: 200,
+        body: { id: 'j1', kind: 'download-models', state: 'succeeded' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/jobs/j1/cancel'));
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ id: 'j1', state: 'succeeded' });
+      expect(authorized(channel).map((r) => `${r.method} ${r.path}`)).toEqual([
+        'POST /jobs/j1/cancel',
+        'GET /jobs/j1',
+      ]);
+    });
+
+    it('reads the job when the cancel answers 202 while it still stops', async () => {
+      channel.routes.set('POST /jobs/*/cancel', () => ({
+        status: 202,
+        body: { status: 'stopping' },
+      }));
+      channel.routes.set('GET /jobs/*', () => ({
+        status: 200,
+        body: { id: 'j1', kind: 'download-models', state: 'running' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/jobs/j1/cancel'));
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ id: 'j1', state: 'running' });
+    });
+
+    it('reports a channel answer that is not a job as 502 `channel_error`', async () => {
+      channel.routes.set('GET /jobs/*', () => ({
+        status: 200,
+        body: { id: 'j1', kind: 'rm -rf' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/j1'));
+      expect(res.status).toBe(502);
+      expect(res.body.code).toBe('channel_error');
+    });
+
+    it('reports a channel of another run as 502 without details, and never sends it the token', async () => {
+      // Another run's channel on the port: its proof does not match this gateway's token.
+      await channel.close();
+      channel = await startFakeChannel('U'.repeat(43));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/j1'));
+      expect(res.status).toBe(502);
+      expect(res.body.code).toBe('channel_error');
+      expect(JSON.stringify(res.body)).not.toContain(FAKE_TOKEN);
+      expect(authorized(channel)).toHaveLength(0);
+    });
+  });
+
+  describe('POST /api/setup/hardware', () => {
+    it('starts a hardware job, then reuses it while it runs or once it succeeded', async () => {
+      let state = 'running';
+      channel.routes.set('POST /jobs', () => ({
+        status: 202,
+        body: { id: 'hw-1', kind: 'hardware', state: 'running' },
+      }));
+      channel.routes.set('GET /jobs/*', () => ({
+        status: 200,
+        body: {
+          id: 'hw-1',
+          kind: 'hardware',
+          state,
+          result: state === 'succeeded' ? { profile_id: 'cpu-16gb' } : null,
+        },
+      }));
+      await start();
+      const first = await asAdmin(request(server()).post('/api/setup/hardware'));
+      expect(first.status).toBe(202);
+      expect(first.body).toMatchObject({ id: 'hw-1', state: 'running' });
+      state = 'succeeded';
+      const second = await asAdmin(request(server()).post('/api/setup/hardware'));
+      expect(second.body).toMatchObject({
+        id: 'hw-1',
+        state: 'succeeded',
+        result: { profile_id: 'cpu-16gb' },
+      });
+      const starts = authorized(channel).filter((r) => r.method === 'POST');
+      expect(starts).toHaveLength(1);
+      expect(starts[0]!.body).toEqual({ kind: 'hardware', args: {} });
+    });
+
+    it('does not exist as a GET (a GET never starts a job)', async () => {
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/hardware'));
+      expect(res.status).toBe(404);
+      expect(channel.requests).toHaveLength(0);
+    });
+
+    it('starts a new job once the last one failed', async () => {
+      let n = 0;
+      channel.routes.set('POST /jobs', () => ({
+        status: 202,
+        body: { id: `hw-${++n}`, kind: 'hardware', state: 'running' },
+      }));
+      channel.routes.set('GET /jobs/*', (req) => ({
+        status: 200,
+        body: {
+          id: req.path.split('/')[2],
+          kind: 'hardware',
+          state: 'failed',
+          error: 'probe failed',
+        },
+      }));
+      await start();
+      await asAdmin(request(server()).post('/api/setup/hardware'));
+      const again = await asAdmin(request(server()).post('/api/setup/hardware'));
+      expect(again.body.id).toBe('hw-2');
+    });
+  });
+
+  describe('POST /api/setup/finish', () => {
+    it('asks run-all to reload, and only that (202)', async () => {
+      channel.routes.set('POST /reload', () => ({ status: 202, body: { status: 'reloading' } }));
+      channel.routes.set('POST /index', () => ({ status: 202, body: {} }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/finish'));
+      expect(res.status).toBe(202);
+      expect(res.body).toEqual({ reload: 'started' });
+      expect(authorized(channel).map((r) => `${r.method} ${r.path}`)).toEqual(['POST /reload']);
+    });
+
+    it("answers a refused reload with 409 `not_ready` and run-all's reason", async () => {
+      channel.routes.set('POST /reload', () => ({
+        status: 409,
+        body: { error: 'no profile is recorded yet' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/finish'));
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ code: 'not_ready', message: 'no profile is recorded yet' });
+    });
+  });
+
+  describe('POST /api/setup/index', () => {
+    it.each([
+      [202, { index: 'started' }],
+      [200, { index: 'already-running' }],
+    ])("passes run-all's %i on", async (status, body) => {
+      channel.routes.set('POST /index', () => ({ status, body: { results: [] } }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/index'));
+      expect(res.status).toBe(status);
+      expect(res.body).toEqual(body);
+      expect(authorized(channel).map((r) => r.path)).toEqual(['/index']);
+    });
+
+    it("maps run-all's 409 to `not_ready` with its text, not `busy`", async () => {
+      channel.routes.set('POST /index', () => ({
+        status: 409,
+        body: { error: 'no agent that can index runs in this Polder' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/index'));
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({
+        code: 'not_ready',
+        message: 'no agent that can index runs in this Polder',
+      });
+    });
+
+    it('maps another status to 502 `channel_error`', async () => {
+      channel.routes.set('POST /index', () => ({ status: 500, body: { error: 'KeyError' } }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/index'));
+      expect(res.status).toBe(502);
+      expect(res.body.code).toBe('channel_error');
+    });
+  });
+
+  describe('GET /api/setup/status', () => {
+    it("maps run-all's status to camelCase", async () => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: {
+          mode: 'setup',
+          supervisor: { mode: 'detached' },
+          setup: {
+            state: 'configs-missing',
+            profile: 'cpu-16gb',
+            models: 'verified',
+            configs: false,
+            filesystem_root: { state: 'sample', path: '../../examples/corpus' },
+            problem: 'state.json\nis unreadable',
+          },
+          reload: {
+            state: 'idle',
+            profile: null,
+            error: null,
+            started_at: null,
+            ended_at: null,
+          },
+          services: [
+            { name: 'api', state: 'running', pid: 4, port: 3000, health: 'ok' },
+            { name: 'fusion', state: 'stays down', health: 'down' },
+            { state: 'nameless' },
+          ],
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.status).toBe(200);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.body).toEqual({
+        channel: { available: true, mode: 'setup' },
+        state: 'configs-missing',
+        profile: { recorded: true, id: 'cpu-16gb' },
+        models: { verified: true },
+        configs: { present: false },
+        folder: { state: 'sample', path: '../../examples/corpus' },
+        reload: { state: 'idle', profile: null, error: null, startedAt: null, endedAt: null },
+        services: [
+          { name: 'api', state: 'running', health: 'ok' },
+          { name: 'fusion', state: 'stays down', health: 'down' },
+        ],
+        problem: 'state.json is unreadable',
+      });
+    });
+
+    it('marks values it does not know as unknown or null', async () => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: {
+          mode: 'maintenance',
+          setup: { state: 'half-done', profile: null, models: 'partly', configs: 'yes' },
+          reload: { state: 'exploded' },
+          services: 'none',
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body).toEqual({
+        channel: { available: true, mode: null },
+        state: 'unknown',
+        profile: { recorded: false, id: null },
+        models: { verified: null },
+        configs: { present: null },
+        folder: { state: null, path: null },
+        reload: null,
+        services: [],
+      });
+    });
+
+    const empty = {
+      channel: { available: false, mode: null },
+      state: null,
+      profile: { recorded: false, id: null },
+      models: { verified: null },
+      configs: { present: null },
+      folder: { state: null, path: null },
+      reload: null,
+      services: [],
+    };
+
+    it('answers 200 with nulls without a channel', async () => {
+      await start({}, { channel: false });
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(empty);
+    });
+
+    it('answers 200 with nulls when the channel fails', async () => {
+      channel.routes.set('GET /status', () => ({ status: 500, body: { error: 'boom' } }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(empty);
+    });
+  });
+
+  describe('rate limit', () => {
+    it('lets the wizard poll status and a job more often than the global limit', async () => {
+      channel.routes.set('GET /status', () => ({ status: 200, body: { mode: 'setup' } }));
+      channel.routes.set('GET /jobs/*', () => ({
+        status: 200,
+        body: { id: 'j1', kind: 'download-models', state: 'running' },
+      }));
+      await start({}, { throttle: true });
+      for (let i = 0; i < 40; i++) {
+        expect((await asAdmin(request(server()).get('/api/setup/status'))).status).toBe(200);
+        expect((await asAdmin(request(server()).get('/api/setup/jobs/j1'))).status).toBe(200);
+      }
+    });
+
+    it('keeps the global limit on a route that starts something', async () => {
+      channel.routes.set('POST /index', () => ({ status: 200, body: {} }));
+      await start({}, { throttle: true });
+      const statuses: number[] = [];
+      for (let i = 0; i < 31; i++) {
+        statuses.push((await asAdmin(request(server()).post('/api/setup/index'))).status);
+      }
+      expect(statuses.slice(0, 30).every((status) => status === 200)).toBe(true);
+      expect(statuses[30]).toBe(429);
+    });
+  });
+});

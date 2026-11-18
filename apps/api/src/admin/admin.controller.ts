@@ -7,7 +7,9 @@
  *     (HttpOnly, SameSite=Strict, Path=/, Max-Age from settings.adminSessionMaxAgeMs, Secure on
  *     HTTPS or with identity.requireHttps) and redirects (303) to the web app's start page: `/`
  *     on the gateway's own origin when the gateway serves the built web app (`api.webRoot`),
- *     else the dev server on the same host (`web.port`). An invalid, expired or used code is a
+ *     else the dev server on the same host (`web.port`). `next` picks another page of the web
+ *     app, but only one of CLAIM_NEXT_PAGES (`/setup`, for the setup wizard); any other value is
+ *     ignored, so the claim is never an open redirect. An invalid, expired or used code is a
  *     403 `admin_required` saying which. Over plain http with identity.requireHttps the
  *     HttpsEnforceMiddleware answers 400 first, without echoing the link.
  *   - POST /admin/logout ends every admin session (the revocation epoch goes up) when the
@@ -49,6 +51,17 @@ const CLAIM_REFUSED: Record<'invalid' | 'expired' | 'used', string> = {
   used: `This sign-in link was already used; run ${ADMIN_URL_TOOL} for a new one`,
 };
 
+/**
+ * Pages of the web app the claim may redirect to with `?next=`, besides the start page. Exact
+ * matches only: no prefix, query or fragment, so `next` can never name another origin.
+ */
+export const CLAIM_NEXT_PAGES: readonly string[] = ['/setup'];
+
+/** The page `next` names when it is on the allow-list, else `/`. */
+export function claimNextPage(next: unknown): string {
+  return typeof next === 'string' && CLAIM_NEXT_PAGES.includes(next) ? next : '/';
+}
+
 @Controller()
 export class AdminController {
   private readonly logger = new Logger(AdminController.name);
@@ -65,7 +78,12 @@ export class AdminController {
   @Public()
   @Get('admin/claim')
   @UseGuards(TrustedRequestGuard)
-  claim(@Query('code') code: unknown, @Req() req: Request, @Res() res: Response): void {
+  claim(
+    @Query('code') code: unknown,
+    @Query('next') next: unknown,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): void {
     // Set by hand: @Header() does not apply to a handler that writes through @Res().
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -80,7 +98,7 @@ export class AdminController {
       maxAge: this.sessions.maxAgeMs,
     });
     this.logger.log('admin signed in (single-user)');
-    res.redirect(HttpStatus.SEE_OTHER, this.webStart(req));
+    res.redirect(HttpStatus.SEE_OTHER, this.webPage(req, claimNextPage(next)));
   }
 
   @Public()
@@ -104,14 +122,15 @@ export class AdminController {
   }
 
   /**
-   * The web app's start page: `/` on this origin when the gateway serves the app, else the dev
-   * server on the host the claim came in on. TrustedRequestGuard has already limited that host
-   * to loopback, so this is never an open redirect.
+   * A page of the web app (`/` or an allow-listed `next`): on this origin when the gateway
+   * serves the app, else on the dev server on the host the claim came in on.
+   * TrustedRequestGuard has already limited that host to loopback, and `page` comes from
+   * claimNextPage(), so this is never an open redirect.
    */
-  private webStart(req: Request): string {
-    if (this.servesWebApp) return '/';
+  private webPage(req: Request, page: string): string {
+    if (this.servesWebApp) return page;
     const web = this.cfg.getOrThrow<PolderConfig['web']>('web');
     const host = (req.headers.host ?? '127.0.0.1').replace(/:\d+$/, '');
-    return `${req.secure ? 'https' : 'http'}://${host}:${web.port}/`;
+    return `${req.secure ? 'https' : 'http'}://${host}:${web.port}${page}`;
   }
 }

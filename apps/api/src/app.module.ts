@@ -16,6 +16,7 @@
  *   - AccessModule (roles and permissions: policy, enforcement helpers, seed)
  *   - SettingsModule (runtime settings, /api/branding, /api/settings, the single-user admin
  *     claim; ADR 0011)
+ *   - SetupModule (/api/setup/*: the setup wizard through run-all's control channel; #48)
  */
 
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
@@ -51,6 +52,7 @@ import { MediaModule } from './media/media.module';
 import { AccessModule } from './access/access.module';
 import { WebAppMiddleware } from './web-app/web-app.middleware';
 import { SettingsModule } from './settings/settings.module';
+import { SetupModule } from './setup/setup.module';
 
 // OIDC sign-in is opt-in via identity.keycloak.enabled. When disabled the AuthModule is not
 // imported, so the /api/auth/* routes do not exist, no client secret is required, and the
@@ -123,6 +125,7 @@ const authModules = _bootCfg.identity.keycloak?.enabled ? [AuthModule.forRoot()]
     PersistenceModule.forRoot(),
     AccessModule,
     SettingsModule,
+    SetupModule,
     IdentityModule,
     ThreadsModule,
     AskModule,

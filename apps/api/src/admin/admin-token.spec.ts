@@ -21,6 +21,7 @@ import {
   ADMIN_TOKEN_FILE,
   adminTokenPath,
   generateAdminToken,
+  icaclsPath,
   loadOrCreateAdminToken,
 } from './admin-token';
 
@@ -113,15 +114,42 @@ describe('admin token', () => {
     };
     const folder = join(dir, 'fresh-win');
     const token = loadOrCreateAdminToken({
-      env: { POLDER_DATA_DIR: folder, USERNAME: 'alex', USERDOMAIN: 'EXAMPLE' },
+      env: {
+        POLDER_DATA_DIR: folder,
+        USERNAME: 'alex',
+        USERDOMAIN: 'EXAMPLE',
+        SystemRoot: 'D:\\WinRoot', // hygiene: allow
+      },
       databasePath: db,
       platform: 'win32',
       run,
     });
+    // By absolute path, never `icacls` through PATH or the working directory.
+    const icacls = 'D:\\WinRoot\\System32\\icacls.exe'; // hygiene: allow
     expect(calls).toEqual([
-      ['icacls', [folder, '/inheritance:r', '/grant:r', 'EXAMPLE\\alex:(OI)(CI)F']],
-      ['icacls', [token.path, '/inheritance:r', '/grant:r', 'EXAMPLE\\alex:F']],
+      [icacls, [folder, '/inheritance:r', '/grant:r', 'EXAMPLE\\alex:(OI)(CI)F']],
+      [icacls, [token.path, '/inheritance:r', '/grant:r', 'EXAMPLE\\alex:F']],
     ]);
+  });
+
+  describe('icaclsPath', () => {
+    const fallback = 'C:\\Windows\\System32\\icacls.exe'; // hygiene: allow
+
+    it('uses SystemRoot, then windir', () => {
+      expect(icaclsPath({ SystemRoot: 'E:\\Win' })).toBe('E:\\Win\\System32\\icacls.exe'); // hygiene: allow
+      expect(icaclsPath({ windir: 'E:\\Win' })).toBe('E:\\Win\\System32\\icacls.exe'); // hygiene: allow
+    });
+
+    it.each([
+      ['nothing', {}],
+      ['a relative path', { SystemRoot: 'Windows' }],
+      ['a drive without a root', { SystemRoot: 'C:Windows' }],
+      ['a UNC share', { SystemRoot: '\\\\server.example.test\\share' }],
+      ['a parent segment', { SystemRoot: 'C:\\Windows\\..\\Users\\x' }], // hygiene: allow
+      ['a quote', { SystemRoot: 'C:\\Win"dows' }], // hygiene: allow
+    ])('falls back to the default folder for %s', (_label, env) => {
+      expect(icaclsPath(env)).toBe(fallback);
+    });
   });
 
   it('Windows: a failing icacls is a warning, not a crash', () => {
