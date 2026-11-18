@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `tools/build-bundle.py` builds the per-OS download: one ZIP for Windows x64 or macOS on Apple
+  silicon (Linux best effort) with `Polder.cmd` or `Polder.command` at its root, CPython with
+  every Polder package installed from `uv.lock` with hashes, Node.js 24 with the built gateway and
+  web app, and llama.cpp. Every runtime download is pinned by SHA-256 in `tools/bundle.yaml`
+  (llama.cpp in `tools/llama.yaml`) and checked before it is unpacked. The build refuses a
+  checkout with local changes, models, data, secrets, untracked files, development dependencies
+  and build-machine paths, pins its build backend and every wheel by hash, ships the license texts
+  of the libraries CPython links, and writes a SHA-256 file next to the ZIP;
+  `tools/third_party_licenses.py --bundle` adds the bundled runtimes to the bundle's license file
+  (part of #49).
 - Administration > Settings takes a logo. The browser checks the PNG, makes the favicons and app
   icons from it (16, 32, 180, 192, 512, and a maskable 512 pixels), and proposes brand colors for
   both themes that pass the WCAG 2.2 AA contrast check. The gateway checks every file again
