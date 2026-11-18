@@ -12,6 +12,7 @@ import {
   PALETTE_ROLES,
   PALETTE_THEMES,
   type PaletteColors,
+  type PaletteRole,
   type PaletteTheme,
   type ThemeColors,
   checkTheme,
@@ -160,6 +161,23 @@ describe('nearestPassingTone', () => {
     for (const theme of PALETTE_THEMES) {
       const before = colors[theme as PaletteTheme];
       expect(checkTheme(theme, fixed(theme, before)).pass).toBe(true);
+    }
+  });
+
+  it('returns the same tones as before', () => {
+    const cases: [PaletteTheme, ThemeColors, PaletteRole, string][] = [
+      ['light', { accent: '#a7c7e7', secondary: '#7a5810' }, 'accent', '#506d8a'],
+      ['dark', { accent: '#9ad3a9', secondary: '#3b3b3b' }, 'secondary', '#818181'],
+      ['light', { accent: '#1dcf64', secondary: '#7a5810' }, 'accent', '#007c37'],
+      ['dark', { accent: '#777777', secondary: '#e3c26b' }, 'accent', '#8e8e8e'],
+      ['light', { accent: '#ffffff', secondary: '#7a5810' }, 'accent', '#6a6a6a'],
+      ['dark', { accent: '#000000', secondary: '#e3c26b' }, 'accent', '#8e8e8e'],
+    ];
+    for (const [theme, colors, role, tone] of cases) {
+      expect(
+        nearestPassingTone(theme, colors, role),
+        `${theme} ${JSON.stringify(colors)} ${role}`,
+      ).toBe(tone);
     }
   });
 

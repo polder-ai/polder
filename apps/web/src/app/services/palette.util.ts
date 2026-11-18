@@ -95,6 +95,14 @@ const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const ACHROMATIC = 0.002;
 /** Lightness step of the nearest-tone search, in OKLCH L (0 to 1). */
 const TONE_STEP = 0.0025;
+/** Steps in the whole lightness range (0 to 1) of the nearest-tone search. */
+const TONE_STEPS = Math.floor(1 / TONE_STEP);
+/**
+ * The nearest-tone search first probes every this-many steps (16 x TONE_STEP = 0.04 L) to find
+ * where a direction starts to pass, then scans the steps before that probe one by one. Most
+ * steps never need a contrast check, and the answer is the same as with a step-by-step walk.
+ */
+const TONE_COARSE_STEPS = 16;
 
 export interface Oklch {
   /** Lightness, 0 to 1. */
@@ -323,26 +331,62 @@ export function failingChecks(report: ThemeReport, role: PaletteRole): ContrastC
  * other lightness) whose checks all pass in `theme`, with the other color unchanged. The color
  * itself when it already passes; null if no lightness passes (not expected: black and white
  * always do for one of the two).
+ *
+ * The tone is the first passing step of TONE_STEP going down or up, the downward one on a tie.
+ * Each direction is searched coarse then fine (TONE_COARSE_STEPS), and a color is checked once.
  */
 export function nearestPassingTone(
   theme: PaletteTheme,
   colors: ThemeColors,
   role: PaletteRole,
 ): string | null {
-  const passes = (candidate: string): boolean =>
-    failingChecks(checkTheme(theme, { ...colors, [role]: candidate }), role).length === 0;
+  const known = new Map<string, boolean>();
+  const passes = (candidate: string): boolean => {
+    let result = known.get(candidate);
+    if (result === undefined) {
+      result =
+        failingChecks(checkTheme(theme, { ...colors, [role]: candidate }), role).length === 0;
+      known.set(candidate, result);
+    }
+    return result;
+  };
   const original = colors[role].toLowerCase();
   if (passes(original)) return original;
   const start = hexToOklch(original);
-  for (let step = 1; step * TONE_STEP <= 1; step++) {
-    for (const sign of [-1, 1]) {
-      const l = start.l + sign * step * TONE_STEP;
-      if (l < 0 || l > 1) continue;
-      const candidate = oklchToHex({ ...start, l });
-      if (candidate !== original && passes(candidate)) return candidate;
+  const lightness = (sign: number, step: number): number => start.l + sign * step * TONE_STEP;
+  /** The tone `step` steps from the start when it passes; null when it fails or is out of range. */
+  const passingTone = (sign: number, step: number): string | null => {
+    const candidate = oklchToHex({ ...start, l: lightness(sign, step) });
+    return candidate !== original && passes(candidate) ? candidate : null;
+  };
+  /** The last step in range in one direction, at most `limit`. */
+  const lastStep = (sign: number, limit: number): number => {
+    const room = sign < 0 ? start.l : 1 - start.l;
+    let last = Math.min(limit, TONE_STEPS, Math.floor(room / TONE_STEP) + 1);
+    while (last > 0 && (lightness(sign, last) < 0 || lightness(sign, last) > 1)) last--;
+    return last;
+  };
+  /** The first passing step in one direction, up to `limit`: probe coarse, then scan fine. */
+  const search = (sign: number, limit: number): { step: number; tone: string } | null => {
+    const last = lastStep(sign, limit);
+    let before = 0;
+    while (before < last) {
+      const probe = Math.min(before + TONE_COARSE_STEPS, last);
+      const found = passingTone(sign, probe);
+      if (found !== null) {
+        for (let step = before + 1; step < probe; step++) {
+          const tone = passingTone(sign, step);
+          if (tone !== null) return { step, tone };
+        }
+        return { step: probe, tone: found };
+      }
+      before = probe;
     }
-  }
-  return null;
+    return null;
+  };
+  const down = search(-1, TONE_STEPS);
+  const up = search(1, down === null ? TONE_STEPS : down.step - 1);
+  return (up ?? down)?.tone ?? null;
 }
 
 /** The settings key of a brand color. */

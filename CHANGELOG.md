@@ -271,6 +271,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   another program already serves (such as Ollama) is fine when it can tell which program that
   is, and a warning to check the port when it cannot, since Polder sends its requests there. An
   older run-all that does not know `--launch-id` is still recognized by its process id (#55).
+- The settings page finds the nearest passing tone of a brand color with a coarse-then-fine
+  lightness search instead of a step-by-step scan. It is about 7 times faster and suggests the
+  same colors, so the palette sweep test in `apps/web` stays well within vitest's 5 s limit and
+  `pnpm -r test` passes again (#57).
 - The gateway's CORS policy allows `PUT`, so the web app on its own port (development, the
   quickstart) can save a role edit and the settings.
 
