@@ -571,8 +571,12 @@ def test_a_relocated_download_marks_its_folder_for_cleanup(tmp_path, monkeypatch
 
 
 def test_a_checkout_download_leaves_no_marker(tmp_path, monkeypatch):
+    # Compare before and after: a relocated download into the checkout's models/ may have left
+    # a marker there on this machine, and that is not this download's doing (#61).
+    marker = dm.REPO_ROOT / "models" / ".polder-models"
+    existed = marker.exists()
     _targets_of_a_download(monkeypatch, tmp_path)
-    assert not (dm.REPO_ROOT / "models" / ".polder-models").exists()
+    assert marker.exists() == existed
 
 
 @posix_only
