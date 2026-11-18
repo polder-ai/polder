@@ -7,7 +7,9 @@ command as shown.
 Polder is in alpha. The path below has been verified on macOS with Apple Silicon and on
 Windows 11 (x86-64, AMD Ryzen AI Max, from a partly warm install), with Ollama as the document
 classifier. Since then the classifier runs on the inference server by default, and no Ollama is
-needed. That change is not yet verified end to end on a fresh install. Linux has not been
+needed. That change was verified end to end on Windows 11 with the `amd-unified-64gb` profile
+(a fresh data directory, no Ollama installed, the sample corpus classified and a cited answer); the
+`cpu-16gb` profile and macOS were not re-verified without Ollama. Linux has not been
 verified yet. The page shows the Windows form where it differs and [Troubleshooting](troubleshooting.md)
 lists the messages you may meet.
 
