@@ -42,6 +42,7 @@ from polder_agent_filesystem.rag.embedder import get_corpus_embedder
 _REPO_ROOT = str(Path(__file__).resolve().parents[3])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from polder_sdk import faiss_io  # noqa: E402
 from polder_sdk.chunking import chunk_paragraphs  # noqa: E402
 from polder_sdk.metadata import (  # noqa: E402
     SHARD_METADATA_FORMAT_VERSION,
@@ -197,7 +198,7 @@ class IndexManager:
             return
         if self.index_path.exists():
             logger.info("[%s] Loading shard: %s", self.domain, self.index_path)
-            self._index = faiss.read_index(str(self.index_path))
+            self._index = faiss_io.read_index(self.index_path)
             shard_meta = load_shard_metadata(self.meta_path)
             self._metadata = shard_meta.records
             self._metadata_format = shard_meta.format_version
@@ -231,7 +232,7 @@ class IndexManager:
         tmp_index = self.index_path.with_name(self.index_path.name + ".tmp")
         tmp_meta = self.meta_path.with_name(self.meta_path.name + ".tmp")
         try:
-            faiss.write_index(self._index, str(tmp_index))
+            faiss_io.write_index(self._index, tmp_index)
             save_shard_metadata(self._metadata, tmp_meta)
             _replace_shard_file(tmp_meta, self.meta_path)
             _replace_shard_file(tmp_index, self.index_path)

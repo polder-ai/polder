@@ -26,6 +26,7 @@ import numpy as np
 from polder_agent_confluence.config import EmbeddingsConfig
 from polder_agent_confluence.processor.content_extractor import IMAGE_MARKER_RE, marker_key
 from polder_agent_confluence.rag.embedder import get_corpus_embedder
+from polder_sdk import faiss_io
 from polder_sdk.chunking import chunk_paragraphs
 from polder_sdk.document_context import CONTEXT_FIELD, DocumentContext
 from polder_sdk.metadata import (
@@ -186,7 +187,7 @@ class IndexManager:
 
         if self.index_path.exists() and self.meta_path.exists():
             logger.info("[%s] Loading existing shard: %s", self.space_key, self.index_path)
-            self._index = faiss.read_index(str(self.index_path))
+            self._index = faiss_io.read_index(self.index_path)
             shard_meta = load_shard_metadata(self.meta_path)
             self._metadata = shard_meta.records
             self._metadata_format = shard_meta.format_version
@@ -198,7 +199,7 @@ class IndexManager:
                 import pickle  # only for the one-time migration of trusted local files
 
                 logger.info("[%s] Migrating legacy pickle → JSON: %s", self.space_key, legacy_meta)
-                self._index = faiss.read_index(str(self.index_path))
+                self._index = faiss_io.read_index(self.index_path)
                 with open(legacy_meta, "rb") as f:
                     self._metadata = pickle.load(f)
                 self._metadata_format = SHARD_METADATA_FORMAT_VERSION
@@ -222,7 +223,7 @@ class IndexManager:
         """Persist index and metadata to disk."""
         self._ensure_loaded()
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
-        faiss.write_index(self._index, str(self.index_path))
+        faiss_io.write_index(self._index, self.index_path)
         save_shard_metadata(self._metadata, self.meta_path)
         self._metadata_format = SHARD_METADATA_FORMAT_VERSION
         logger.info(

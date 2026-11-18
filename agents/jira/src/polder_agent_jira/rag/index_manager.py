@@ -35,6 +35,7 @@ import numpy as np
 from polder_agent_jira.config import EmbeddingsConfig, MediaConfig
 from polder_agent_jira.processor.chunker import chunk_text
 from polder_agent_jira.rag.embedder import get_corpus_embedder
+from polder_sdk import faiss_io
 from polder_sdk.metadata import (
     SHARD_METADATA_FORMAT_VERSION,
     load_shard_metadata,
@@ -167,7 +168,7 @@ class IndexManager:
 
         if self.index_path.exists() and self.meta_path.exists():
             logger.info("[%s] Loading existing shard: %s", self.project_key, self.index_path)
-            self._index = faiss.read_index(str(self.index_path))
+            self._index = faiss_io.read_index(self.index_path)
             shard_meta = load_shard_metadata(self.meta_path)
             self._metadata = shard_meta.records
             self._metadata_format = shard_meta.format_version
@@ -182,7 +183,7 @@ class IndexManager:
     def save(self) -> None:
         self._ensure_loaded()
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
-        faiss.write_index(self._index, str(self.index_path))
+        faiss_io.write_index(self._index, self.index_path)
         save_shard_metadata(self._metadata, self.meta_path)
         self._metadata_format = SHARD_METADATA_FORMAT_VERSION
         logger.info(
