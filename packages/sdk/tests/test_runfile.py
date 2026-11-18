@@ -284,7 +284,8 @@ def test_the_temporary_file_has_a_random_name_and_is_never_reused(tmp_path, monk
     assert runfile.read_run_file(path) == _info()
 
 
-def test_on_windows_the_run_file_gets_an_owner_only_access_list():
+def test_on_windows_the_run_file_gets_an_owner_only_access_list(monkeypatch):
+    monkeypatch.setattr(runfile, "system_icacls", lambda: "icacls")
     calls: list[list[str]] = []
 
     def run(cmd, **kwargs):
@@ -305,9 +306,9 @@ def test_on_windows_the_run_file_gets_an_owner_only_access_list():
             "*S-1-5-21-1:F",
         ]
     ]
-    assert runfile.icacls_owner_only(Path("d"), "S-1-5-21-1", folder=True)[-1] == (
-        "*S-1-5-21-1:(OI)(CI)F"
-    )
+    assert runfile.icacls_owner_only(Path("d"), "S-1-5-21-1", folder=True, program="icacls")[
+        -1
+    ] == ("*S-1-5-21-1:(OI)(CI)F")
 
 
 def test_a_failing_icacls_is_reported_not_raised():

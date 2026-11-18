@@ -167,10 +167,25 @@ def run_file(env: Mapping[str, str] | None = None, root: Path | None = None) -> 
 # ---------------------------------------------------------------------------
 
 
-def icacls_owner_only(path: Path, sid: str, *, folder: bool = False) -> list[str]:
-    """The ``icacls`` argv that leaves ``path`` to the user ``sid`` alone (protected DACL)."""
+def system_icacls() -> str:
+    """Absolute path of ``icacls.exe`` in the Windows system directory.
+
+    Asked of Windows itself (``GetSystemDirectoryW``), not taken from ``PATH`` or
+    ``%SystemRoot%``: a program called ``icacls`` earlier on the search path, or a changed
+    environment variable, cannot stand in for it. Raises OSError outside Windows.
+    """
+    return _system_directory() + "\\icacls.exe"
+
+
+def icacls_owner_only(
+    path: Path, sid: str, *, folder: bool = False, program: str | None = None
+) -> list[str]:
+    """The ``icacls`` argv that leaves ``path`` to the user ``sid`` alone (protected DACL).
+
+    ``program`` defaults to :func:`system_icacls`.
+    """
     grant = f"*{sid}:(OI)(CI)F" if folder else f"*{sid}:F"
-    return ["icacls", str(path), "/inheritance:r", "/grant:r", grant]
+    return [program or system_icacls(), str(path), "/inheritance:r", "/grant:r", grant]
 
 
 def restrict_to_owner(
@@ -357,6 +372,8 @@ if sys.platform == "win32":
     _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     _kernel32.LocalFree.restype = ctypes.c_void_p
     _kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    _kernel32.GetSystemDirectoryW.restype = wintypes.UINT
+    _kernel32.GetSystemDirectoryW.argtypes = [wintypes.LPWSTR, wintypes.UINT]
     _advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
     _advapi32.GetNamedSecurityInfoW.argtypes = [
         wintypes.LPCWSTR,
@@ -474,11 +491,26 @@ if sys.platform == "win32":
         finally:
             _kernel32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
 
+    def _system_directory() -> str:
+        """The Windows system directory (``System32``), as Windows reports it."""
+        size = _kernel32.GetSystemDirectoryW(None, 0)  # length including the terminator
+        if not size:
+            raise _win_error("GetSystemDirectory")
+        buffer = ctypes.create_unicode_buffer(size)
+        written = _kernel32.GetSystemDirectoryW(buffer, size)
+        if not written or written >= size:
+            raise _win_error("GetSystemDirectory")
+        return buffer.value
+
 else:
 
     def current_user_sid() -> str:
         """Windows only."""
         raise OSError("SIDs exist on Windows only")
+
+    def _system_directory() -> str:
+        """Windows only."""
+        raise OSError("the system directory exists on Windows only")
 
     def _windows_owner_problem(path: Path) -> str:
         return ""

@@ -9,6 +9,9 @@ German, French, Spanish), because the documents it reads are.
   whenever the heuristics below materially change what the extractor returns for the same PDF.
 * :func:`run_pdf_origin` returns a structured result: the two country lists, per-page evidence
   rows, and the best confidence, so a UI can render a collapsible evidence panel.
+* Limits come from :class:`~polder_document_tools.config.DocumentToolsSettings`: only the first
+  ``max_pages`` pages are read, and OCR skips a page whose render would exceed
+  ``max_render_pixels`` (the decode ceiling of :mod:`polder_sdk.imageguard`).
 """
 
 from __future__ import annotations
@@ -17,17 +20,25 @@ import contextlib
 import logging
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 import pdfplumber
 import pycountry
+from pdfminer.pdfpage import PDFPage
 from rapidfuzz import fuzz
+
+from polder_document_tools.config import get_settings
+from polder_sdk.imageguard import MAX_PIXELS_DEFAULT
 
 logger = logging.getLogger(__name__)
 
 EXTRACTION_VERSION = 1
+
+# Render resolution of a page for OCR, in dots per inch. PDF page sizes are in points (1/72 in).
+OCR_DPI = 220
 
 
 # ---------------------------
@@ -300,13 +311,50 @@ def page_text_from_words(page: pdfplumber.page.Page) -> str:
     return "\n".join(" ".join(line) for line in lines)
 
 
-def iter_pdf_pages_text(pdf_path: Path) -> Iterable[tuple[int, str]]:
-    with pdfplumber.open(str(pdf_path)) as pdf:
-        for i, page in enumerate(pdf.pages, start=1):
-            yield i, page_text_from_words(page)
+@contextlib.contextmanager
+def first_pages(pdf_path: Path, max_pages: int) -> Iterator[Iterator[pdfplumber.page.Page]]:
+    """The first ``max_pages`` pages of the PDF, in order; the page tree is not walked further.
+
+    ``pdf.pages`` (also with ``pdfplumber.open(pages=...)``) walks every page of the tree before
+    it filters, and ``PDF.close()`` walks it again to close them all, so a PDF that declares a
+    million pages costs a million page objects. Here the walk stops at ``max_pages``, each page
+    is closed once used, and the file is closed directly instead of through ``PDF.close()``.
+    """
+    with open(pdf_path, "rb") as stream:
+        pdf = pdfplumber.open(stream)
+
+        def walk() -> Iterator[pdfplumber.page.Page]:
+            doctop: float = 0
+            raw_pages = islice(PDFPage.create_pages(pdf.doc), max_pages)
+            for number, raw in enumerate(raw_pages, start=1):
+                page = pdfplumber.page.Page(pdf, raw, page_number=number, initial_doctop=doctop)
+                doctop += page.height
+                try:
+                    yield page
+                finally:
+                    page.close()
+
+        yield walk()
 
 
-def ocr_pdf_pages_if_needed(pdf_path: Path, max_pages: int = 5) -> list[tuple[int, str]] | None:
+def iter_pdf_pages_text(pdf_path: Path, max_pages: int) -> Iterable[tuple[int, str]]:
+    """Text of the first ``max_pages`` pages; later pages are never parsed."""
+    with first_pages(pdf_path, max_pages) as pages:
+        for page in pages:
+            yield page.page_number, page_text_from_words(page)
+
+
+def render_pixels(page: pdfplumber.page.Page, dpi: int = OCR_DPI) -> int:
+    """Pixel count of ``page`` rendered at ``dpi``, from its size alone (nothing is rendered)."""
+    scale = dpi / 72
+    return int(float(page.width) * scale) * int(float(page.height) * scale)
+
+
+def ocr_pdf_pages_if_needed(
+    pdf_path: Path, max_pages: int = 5, max_pixels: int = MAX_PIXELS_DEFAULT
+) -> list[tuple[int, str]] | None:
+    """OCR the first ``max_pages`` pages; a page whose render exceeds ``max_pixels`` is skipped
+    (0 = no limit), because the render alone would be a host memory event."""
     try:
         import pytesseract
     except ImportError:
@@ -317,10 +365,17 @@ def ocr_pdf_pages_if_needed(pdf_path: Path, max_pages: int = 5) -> list[tuple[in
         return None
 
     ocr_pages: list[tuple[int, str]] = []
-    with pdfplumber.open(str(pdf_path)) as pdf:
-        for i, page in enumerate(pdf.pages[:max_pages], start=1):
+    with first_pages(pdf_path, max_pages) as pages:
+        for i, page in enumerate(pages, start=1):
+            pixels = render_pixels(page)
+            if max_pixels and pixels > max_pixels:
+                logger.warning(
+                    "ocr_page_too_large",
+                    extra={"page": i, "pixels": pixels, "max_pixels": max_pixels},
+                )
+                continue
             try:
-                img = page.to_image(resolution=220).original
+                img = page.to_image(resolution=OCR_DPI).original
                 txt = pytesseract.image_to_string(img)
                 if txt and txt.strip():
                     ocr_pages.append((i, txt))
@@ -731,7 +786,13 @@ def pick_single_dispatch(structured: dict[str, FieldValue]) -> list[str]:
 # ---------------------------
 
 
-def extract_structured(pdf_path: Path, use_ocr: bool = False) -> dict[str, FieldValue]:
+def extract_structured(
+    pdf_path: Path,
+    use_ocr: bool = False,
+    *,
+    max_pages: int = 200,
+    max_pixels: int = MAX_PIXELS_DEFAULT,
+) -> dict[str, FieldValue]:
     origin_items: list[tuple[str, float, str]] = []
     multi_origin_items: list[tuple[str, float, str]] = []
     cons_items: list[tuple[str, float, str]] = []
@@ -741,11 +802,13 @@ def extract_structured(pdf_path: Path, use_ocr: bool = False) -> dict[str, Field
 
     address_role_hits: list[tuple[str, str, float, str, int]] = []
 
-    pages = list(iter_pdf_pages_text(pdf_path))
+    pages = list(iter_pdf_pages_text(pdf_path, max_pages))
     nonempty_ratio = sum(1 for _, t in pages if t.strip()) / max(1, len(pages))
 
     if use_ocr and nonempty_ratio < 0.25:
-        ocr_pages = ocr_pdf_pages_if_needed(pdf_path, max_pages=min(5, len(pages)))
+        ocr_pages = ocr_pdf_pages_if_needed(
+            pdf_path, max_pages=min(5, len(pages)), max_pixels=max_pixels
+        )
         if ocr_pages:
             for pnum, t in ocr_pages:
                 origin_items += extract_labeled_field(pnum, t, ORIGIN_PATTERNS, "origin")
@@ -837,14 +900,29 @@ def extract_structured(pdf_path: Path, use_ocr: bool = False) -> dict[str, Field
     }
 
 
-def run_pdf_origin(pdf_path: Path, use_ocr: bool = False) -> dict:
+def run_pdf_origin(
+    pdf_path: Path,
+    use_ocr: bool = False,
+    *,
+    max_pages: int | None = None,
+    max_pixels: int | None = None,
+) -> dict:
     """Run the extractor and return the result as plain data.
 
     The result has the keys ``payload`` (``origin_countries`` and ``dispatch_countries``, both
     sorted lists of ISO 3166-1 alpha-2 codes), ``best_confidence``, ``evidence`` (rows with
-    ``page``, ``confidence``, ``snippet``), and ``extraction_version``."""
+    ``page``, ``confidence``, ``snippet``), and ``extraction_version``.
 
-    structured = extract_structured(pdf_path, use_ocr=use_ocr)
+    ``max_pages`` and ``max_pixels`` default to the settings ``max_pages`` and
+    ``max_render_pixels``."""
+
+    if max_pages is None or max_pixels is None:
+        settings = get_settings()
+        max_pages = settings.max_pages if max_pages is None else max_pages
+        max_pixels = settings.max_render_pixels if max_pixels is None else max_pixels
+    structured = extract_structured(
+        pdf_path, use_ocr=use_ocr, max_pages=max_pages, max_pixels=max_pixels
+    )
 
     def uniq(seq):
         out = []

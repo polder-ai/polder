@@ -22,6 +22,7 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
+from polder_sdk.imageguard import MAX_PIXELS_DEFAULT
 from polder_sdk.net import require_loopback as _require_loopback
 from polder_sdk.platform_config import load_section
 
@@ -73,6 +74,13 @@ class DocumentToolsSettings(BaseSettings):
     upload_dir: str = ""
     # Language of tool labels and descriptions: selects locales/<language>/ in this package.
     language: str = Field(default="en", pattern=r"^[A-Za-z]{2,3}([_-][A-Za-z0-9]+)?$")
+    # Pages of an uploaded PDF the extractor reads; later pages are ignored. The filesystem
+    # agent's PDF parser has the same default.
+    max_pages: int = Field(default=200, ge=1)
+    # Largest page render, in pixels, that OCR decodes; a bigger page is skipped. 0 = no limit.
+    max_render_pixels: int = Field(default=MAX_PIXELS_DEFAULT, ge=0)
+    # Wall-clock limit of one job; a job that runs longer is marked failed.
+    job_timeout_seconds: int = Field(default=300, ge=1)
 
     @field_validator("host")
     @classmethod

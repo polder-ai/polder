@@ -39,10 +39,13 @@ letter with a root (``C:/Polder``) or a UNC share; ``C:x`` (drive-relative) and 
 Only ``~``, ``~/`` (and ``~\\`` on Windows) expand to the home directory, as in the gateway.
 
 :func:`ensure_private_dir` creates the data directory and its folders owner-only (0o700 on
-POSIX); :func:`private_dir_problems` names a folder others could write to.
+POSIX, a protected access list on Windows); :func:`private_dir_problems` names a folder others
+could write to, or one Windows could not make owner-only.
 
 Standard library only: ``tools/setup.py`` loads this file by path before the workspace
 environment exists. The API gateway mirrors these rules in ``apps/api/src/config/data-dir.ts``.
+On Windows the access list is set through :mod:`polder_sdk.runfile`, imported only when a
+folder is created, and only if the SDK is importable.
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ from __future__ import annotations
 import os
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 ENV_DATA_DIR = "POLDER_DATA_DIR"
@@ -324,18 +327,59 @@ def model_path(value: str, *, root: Path, models: Path | None) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def ensure_private_dir(path: Path) -> Path:
+#: Folders this process created but could not make owner-only on Windows, with the reason;
+#: :func:`private_dir_problems` reports them, so the callers' existing warnings carry them.
+_UNRESTRICTED: dict[str, str] = {}
+
+
+def _dir_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _restrict_to_owner(path: Path) -> str:
+    """:func:`polder_sdk.runfile.restrict_to_owner` for a folder; ``""`` on success.
+
+    Imported here, not at the top: runfile imports this module, and this file must also load
+    by file path before the workspace environment exists (``tools/setup.py``). There the SDK
+    is not importable, and the folder keeps the access list it inherited.
+    """
+    try:
+        from polder_sdk.runfile import restrict_to_owner
+    except ImportError as exc:
+        return f"could not make {path} private to you (the Polder SDK is not importable: {exc})"
+    return restrict_to_owner(path, folder=True)
+
+
+def ensure_private_dir(
+    path: Path,
+    *,
+    windows: bool | None = None,
+    restrict: Callable[[Path], str] | None = None,
+) -> Path:
     """Create ``path`` (and missing parents) and make a folder it created owner-only.
 
-    On POSIX a newly created folder gets mode 0o700 whatever the umask. An existing folder is
-    left as it is: :func:`private_dir_problems` reports it instead. Windows: no mode change;
-    a folder under ``%LOCALAPPDATA%`` inherits the user's own ACL.
+    On POSIX a newly created folder gets mode 0o700 whatever the umask. On Windows it gets a
+    protected access list that grants only the current user (``icacls``, through
+    :func:`polder_sdk.runfile.restrict_to_owner`); a folder where that fails is reported by
+    :func:`private_dir_problems`. An existing folder is left as it is on either system:
+    :func:`private_dir_problems` reports it instead.
+
+    ``windows`` and ``restrict`` (returns ``""`` or why it failed) are for tests.
     """
     missing = [p for p in (path, *path.parents) if not p.exists()]
     path.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
-    if sys.platform != "win32":
+    if not (sys.platform == "win32" if windows is None else windows):
         for created in missing:
             os.chmod(created, PRIVATE_MODE)
+        return path
+    # Outermost first: each folder gets its own protected list, so the order only decides
+    # which folder is private first.
+    for created in reversed(missing):
+        problem = (restrict or _restrict_to_owner)(created)
+        if problem:
+            _UNRESTRICTED[_dir_key(created)] = problem
+        else:
+            _UNRESTRICTED.pop(_dir_key(created), None)
     return path
 
 
@@ -353,11 +397,14 @@ def ensure_data_dir(env: Mapping[str, str] | None = None) -> Path | None:
 def private_dir_problems(path: Path) -> list[str]:
     """Why others could change what is in ``path``: not yours, or group/world-writable.
 
-    POSIX only (an empty list on Windows and for a folder that does not exist yet). For
-    warnings, never a refusal: a shared models disk may be set up that way on purpose.
+    POSIX checks the owner and the mode (nothing for a folder that does not exist yet). On
+    Windows the access list is not inspected; the list holds why :func:`ensure_private_dir`
+    could not make ``path`` owner-only when this process created it. For warnings, never a
+    refusal: a shared models disk may be set up that way on purpose.
     """
     if sys.platform == "win32":
-        return []
+        problem = _UNRESTRICTED.get(_dir_key(path))
+        return [problem] if problem else []
     try:
         info = path.lstat()
     except OSError:

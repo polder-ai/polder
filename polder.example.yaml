@@ -143,6 +143,12 @@ documentTools:
   uploadDir: ""
   # Language of tool labels and descriptions: en or nl (locales/<language>/ in the package).
   language: "en"
+  # Pages of an uploaded PDF the extractor reads; later pages are ignored.
+  maxPages: 200
+  # Largest page render, in pixels, that OCR decodes; a bigger page is skipped. 0 = no limit.
+  maxRenderPixels: 80000000
+  # Wall-clock limit of one job in seconds; a job that runs longer is marked failed.
+  jobTimeoutSeconds: 300
 
 # --- API gateway: bind address, TLS, and browser access -----------------------------------
 api:

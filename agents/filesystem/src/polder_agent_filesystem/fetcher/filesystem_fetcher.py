@@ -136,6 +136,12 @@ def scan_root(
                     logger.info("[%s] excluded by root config: %s", root.key, entry.path)
                     continue
                 try:
+                    # A Windows junction is no symlink to Python, so is_dir(
+                    # follow_symlinks=False) is True for it: without this
+                    # check the scan would walk out of the root through one.
+                    if not sources.follow_symlinks and entry.is_junction():
+                        logger.info("[%s] junction not followed: %s", root.key, entry.path)
+                        continue
                     if entry.is_dir(follow_symlinks=sources.follow_symlinks):
                         stack.append(entry.path)
                         continue

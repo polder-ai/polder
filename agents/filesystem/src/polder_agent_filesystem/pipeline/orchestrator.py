@@ -63,6 +63,7 @@ def _parse_worker(
     task: tuple[str, str, str],
     parsers: ParsersConfig,
     media_cfg: MediaConfig | None = None,
+    max_file_size_mb: int | None = None,
 ) -> tuple[str | None, str | None, str | None, str, list[dict], MediaCounters]:
     """Hash + parse one file in a worker process; no database access here.
 
@@ -90,7 +91,9 @@ def _parse_worker(
     except OSError as e:
         return None, None, "hash_error", str(e), [], counters
     try:
-        parsed = extract_document(abspath, extension, parsers, media_cfg, counters)
+        parsed = extract_document(
+            abspath, extension, parsers, media_cfg, counters, max_file_size_mb=max_file_size_mb
+        )
     except OversizedError as e:
         return content_hash, None, "oversized", str(e), [], counters
     except EmptyContentError as e:
@@ -306,7 +309,10 @@ class PipelineOrchestrator:
             "Parse phase: %d files to hash/parse (concurrency %d)", total_parse, max_workers
         )
         worker = partial(
-            _parse_worker, parsers=self.settings.parsers, media_cfg=self.settings.media
+            _parse_worker,
+            parsers=self.settings.parsers,
+            media_cfg=self.settings.media,
+            max_file_size_mb=self.settings.sources.max_file_size_mb,
         )
         tasks = [(w.scanned.abspath, w.scanned.extension, w.content_hash) for w in to_parse]
 

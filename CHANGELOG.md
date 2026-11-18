@@ -375,6 +375,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- Filesystem agent: a .docx or .xlsx file is skipped as oversized instead of decompressed when its
+  zip holds more than 10,000 members, when its markup parts would inflate past 64 MB each or
+  128 MB together (streamed worksheets excepted), or when the whole package would inflate past
+  20 times the size limit or 512 MB. Embedded images and drawings are checked against their size
+  limit before they are read (#53).
+- Filesystem agent: a Windows junction inside a documents folder is no longer followed unless
+  `follow_symlinks` is on, so a scan cannot leave the folder through one (#53).
+- Document tools: PDF extraction reads at most `maxPages` pages (default 200) and stops walking
+  the page tree there, OCR skips a page whose render would exceed `maxRenderPixels`, and a job that
+  runs longer than `jobTimeoutSeconds` (default 300) is marked failed; the next job waits until
+  the late run has ended, and its upload is deleted then (#53).
+- Windows: folders Polder creates in its data directory get an access list that grants only the
+  current user, and `icacls` is started by its absolute path; when restricting fails, setup and
+  run-all warn (#53).
+- Setup wizard: a folder to index that is, contains, or lies inside Polder's installation or data
+  directory is refused, so Polder's own configuration and keys never reach the index (#53).
 - The API gateway's `multer` is now 2.5.0 (was 2.4.0), which fixes a denial of service through a
   pending asynchronous `fileFilter` (GHSA-q7qp-rjg7-q26m); `zod` is 4.6.7 (was 4.4.3), which fixes
   unbounded memory use on oversized input (GHSA-mrhx-c7xc-m3w5). Both are pinned through

@@ -48,6 +48,7 @@ import atexit
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -122,6 +123,46 @@ PAGE_RENDER_MIN_INK = 0.0005
 # Cap on the page numbers spelled out in the fallback log line; the count in
 # front of them is the number that matters.
 _MAX_LOGGED_PAGES = 20
+
+# --- OOXML zip-bomb guard ----------------------------------------------------
+
+# A .docx/.xlsx is a zip, and python-docx and openpyxl inflate its members with
+# no limit of their own: a few hundred KB of deflate can declare gigabytes.
+# Python's zipfile never yields more than a member's declared file_size (it cuts
+# the stream there), so the sizes in the central directory are a hard ceiling on
+# what any reader of the file can be made to inflate. A package whose members
+# add up to more than this multiple of the size cap is refused as oversized.
+OOXML_MAX_EXPANSION = 20
+
+# The size cap the multiple applies to when the extension sets no max_bytes_mb
+# and the caller passes no sources.max_file_size_mb. Mirrors that setting's default.
+OOXML_FALLBACK_CAP_MB = 100
+
+# Ceiling on the whole package, in MB, whatever max_bytes_mb says: the multiple
+# above grows with the cap, this does not.
+OOXML_MAX_TOTAL_MB = 512
+
+# Non-media parts (XML, .rels, and anything outside a media/ or embeddings/
+# folder) are what python-docx and openpyxl parse into lxml trees, which cost
+# many times their byte size; images are only held as bytes. So they get their
+# own, much smaller caps: per part, and summed.
+OOXML_MAX_PART_MB = 64
+OOXML_MAX_PARTS_TOTAL_MB = 128
+
+# A real document has tens to a few hundred parts; a zip with more members than
+# this is built to exhaust the parser, not to be read.
+OOXML_MAX_MEMBERS = 10_000
+
+# Folders of an OOXML package that hold binary payloads (images, embedded
+# objects) rather than parsed markup: word/media, xl/media, ppt/embeddings, ...
+_OOXML_MEDIA_DIRS = frozenset({"media", "embeddings"})
+
+# Worksheets of an .xlsx: _read_xlsx_text opens every workbook with
+# read_only=True, where openpyxl streams them (iterparse) instead of building a
+# tree, and max_rows_per_sheet stops the read. So they are exempt from the two
+# XML caps above, and only from those: they still count toward the whole-package
+# ceiling, and sharedStrings.xml, styles.xml and the rest (loaded whole) are not.
+_XLSX_STREAMED_PART = re.compile(r"xl/worksheets/sheet[^/]*\.xml")
 
 
 def _import_fitz() -> Any:
@@ -251,6 +292,78 @@ def _sniff_ooxml(path: Path, marker: str) -> bool:
             return any(n.startswith(marker) for n in zf.namelist())
     except (zipfile.BadZipFile, OSError):
         return False
+
+
+def _ooxml_cap_bytes(cfg: ParserExtensionConfig, max_file_size_mb: int | None = None) -> int:
+    """The size cap of one OOXML file in bytes: the extension's max_bytes_mb, else
+    sources.max_file_size_mb when the caller passes it, else the fallback."""
+    return (cfg.max_bytes_mb or max_file_size_mb or OOXML_FALLBACK_CAP_MB) * 1024 * 1024
+
+
+def _is_ooxml_media(name: str) -> bool:
+    """True for a binary payload (word/media/image1.png), not for parsed markup."""
+    if name.lower().endswith((".xml", ".rels")):
+        return False
+    return any(part in _OOXML_MEDIA_DIRS for part in name.split("/")[:-1])
+
+
+def _check_ooxml_expansion(
+    path: Path,
+    cfg: ParserExtensionConfig,
+    max_file_size_mb: int | None = None,
+    *,
+    streams_worksheets: bool = False,
+) -> None:
+    """Refuse a zip bomb before python-docx or openpyxl inflates it.
+
+    Reads the central directory only (no member is decompressed). Raises
+    OversizedError when the package holds more than OOXML_MAX_MEMBERS members;
+    when one non-media part declares more than OOXML_MAX_PART_MB, or all of them
+    together more than OOXML_MAX_PARTS_TOTAL_MB; or when every member together
+    declares more than OOXML_MAX_EXPANSION times the size cap or more than
+    OOXML_MAX_TOTAL_MB, whichever is lower.
+
+    ``streams_worksheets`` (parse_xlsx only) exempts xl/worksheets/sheet*.xml
+    from the two XML caps; see _XLSX_STREAMED_PART.
+    """
+    try:
+        with zipfile.ZipFile(path) as zf:
+            infos = zf.infolist()
+    except (zipfile.BadZipFile, OSError) as e:
+        raise ParseError(f"unreadable zip container: {e}") from e
+    if len(infos) > OOXML_MAX_MEMBERS:
+        raise OversizedError(
+            f"oversized: {len(infos)} zip members > OOXML_MAX_MEMBERS={OOXML_MAX_MEMBERS}"
+        )
+    mb = 1024 * 1024
+    markup = 0
+    for info in infos:
+        if _is_ooxml_media(info.filename):
+            continue
+        if streams_worksheets and _XLSX_STREAMED_PART.fullmatch(info.filename):
+            continue
+        if info.file_size > OOXML_MAX_PART_MB * mb:
+            raise OversizedError(
+                f"oversized: zip part {info.filename} declares {info.file_size / mb:.1f} MB "
+                f"uncompressed > {OOXML_MAX_PART_MB} MB per part"
+            )
+        markup += info.file_size
+    if markup > OOXML_MAX_PARTS_TOTAL_MB * mb:
+        raise OversizedError(
+            f"oversized: non-media parts declare {markup / mb:.1f} MB uncompressed > "
+            f"{OOXML_MAX_PARTS_TOTAL_MB} MB in total"
+        )
+    total = sum(info.file_size for info in infos)
+    if total > OOXML_MAX_TOTAL_MB * mb:
+        raise OversizedError(
+            f"oversized: {total / mb:.1f} MB uncompressed > OOXML_MAX_TOTAL_MB={OOXML_MAX_TOTAL_MB}"
+        )
+    cap = _ooxml_cap_bytes(cfg, max_file_size_mb)
+    if total > cap * OOXML_MAX_EXPANSION:
+        raise OversizedError(
+            f"oversized: {total / mb:.1f} MB uncompressed > "
+            f"{OOXML_MAX_EXPANSION} x the {cap // mb} MB size cap"
+        )
 
 
 @dataclass
@@ -561,6 +674,11 @@ def _harvest_zip_images(
             ]
             for name in members:
                 try:
+                    # The declared size bounds what read() inflates: check it
+                    # before the bytes exist, not after.
+                    if zf.getinfo(name).file_size > media_cfg.max_bytes:
+                        counters.drop("max_bytes")
+                        continue
                     data = zf.read(name)
                     accepted = _accept_image(
                         data,
@@ -1017,6 +1135,7 @@ def _ocr_zip_images(
     ocr_cfg: OcrConfig,
     pre_ocr_by_member: dict[str, str] | None = None,
     max_pixels: int | None = None,
+    max_bytes: int | None = None,
 ) -> str:
     """OCR embedded raster images of an OOXML container (word/media, xl/media).
 
@@ -1026,11 +1145,14 @@ def _ocr_zip_images(
 
     This is the one OCR path whose bytes never passed ``_accept_image``: they
     come straight out of the zip, so ``max_pixels`` is the only thing standing
-    between a 100 MP page scan and a full decode inside a parse worker.
+    between a 100 MP page scan and a full decode inside a parse worker, and
+    ``max_bytes`` (default: media.max_bytes's default) the only thing between a
+    zip-bomb member and its inflation.
     """
     engine = get_ocr_engine(ocr_cfg)
     if engine is None or not engine.available():
         return ""
+    byte_cap = max_bytes if max_bytes is not None else MediaConfig().max_bytes
     pre_ocr = pre_ocr_by_member or {}
     parts: list[str] = []
     try:
@@ -1046,6 +1168,9 @@ def _ocr_zip_images(
                     break
                 text = pre_ocr.get(name)
                 if not text:
+                    if zf.getinfo(name).file_size > byte_cap:
+                        logger.debug("OCR skips oversized image %s in %s", name, path)
+                        continue
                     # Hybrid pass; this path is uncached, so cache_ok is moot.
                     text, _ = hybrid_image_bytes_to_text(
                         engine,
@@ -1182,11 +1307,13 @@ def parse_docx(
     ocr_cfg: OcrConfig | None = None,
     media_cfg: MediaConfig | None = None,
     counters: MediaCounters | None = None,
+    max_file_size_mb: int | None = None,
 ) -> tuple[str, list[dict]]:
     import docx
 
     if not _sniff_ooxml(path, "word/"):
         raise ParseError("not a DOCX (missing word/ zip member)")
+    _check_ooxml_expansion(path, cfg, max_file_size_mb)
     harvested, pre_ocr = _harvest_zip_images(
         path, "word/media/", "docx", media_cfg, ocr_cfg, counters
     )
@@ -1209,6 +1336,7 @@ def parse_docx(
             ocr_cfg,
             pre_ocr,
             max_pixels=media_cfg.max_pixels if media_cfg else None,
+            max_bytes=media_cfg.max_bytes if media_cfg else None,
         )
         if text:
             logger.info("Recovered text via OCR of embedded images: %s", path)
@@ -1242,12 +1370,13 @@ def _read_xlsx_text(path: Path, cfg: ParserExtensionConfig, data_only: bool) -> 
     return "\n\n".join(parts)
 
 
-def _read_xlsx_drawings_text(path: Path) -> str:
+def _read_xlsx_drawings_text(path: Path, max_member_bytes: int = 0) -> str:
     """Extract text from Excel drawing shapes (text boxes).
 
     openpyxl only reads cell values; documents built entirely out of text
     boxes (common for mapping/diagram sheets) come back empty. Drawing text
-    lives in xl/drawings/drawing*.xml as DrawingML <a:t> runs.
+    lives in xl/drawings/drawing*.xml as DrawingML <a:t> runs. A drawing whose
+    declared size exceeds ``max_member_bytes`` (0 = no cap) is skipped unread.
     """
     import xml.etree.ElementTree as ET
 
@@ -1257,6 +1386,9 @@ def _read_xlsx_drawings_text(path: Path) -> str:
         with zipfile.ZipFile(path) as zf:
             for name in sorted(zf.namelist()):
                 if not (name.startswith("xl/drawings/") and name.endswith(".xml")):
+                    continue
+                if max_member_bytes and zf.getinfo(name).file_size > max_member_bytes:
+                    logger.debug("Skipping oversized drawing %s in %s", name, path)
                     continue
                 try:
                     root = ET.fromstring(zf.read(name))
@@ -1276,9 +1408,11 @@ def parse_xlsx(
     ocr_cfg: OcrConfig | None = None,
     media_cfg: MediaConfig | None = None,
     counters: MediaCounters | None = None,
+    max_file_size_mb: int | None = None,
 ) -> tuple[str, list[dict]]:
     if not _sniff_ooxml(path, "xl/"):
         raise ParseError("not a XLSX (missing xl/ zip member)")
+    _check_ooxml_expansion(path, cfg, max_file_size_mb, streams_worksheets=True)
 
     harvested, pre_ocr = _harvest_zip_images(
         path, "xl/media/", "xlsx", media_cfg, ocr_cfg, counters
@@ -1298,7 +1432,7 @@ def parse_xlsx(
     if not text:
         # Workbooks whose content is entirely in text-box shapes have no
         # cell values at all; pull the DrawingML text runs instead.
-        text = _read_xlsx_drawings_text(path)
+        text = _read_xlsx_drawings_text(path, OOXML_MAX_PART_MB * 1024 * 1024)
         if text:
             logger.info("Recovered text via drawings/text-box fallback: %s", path)
     if not text and ocr_cfg is not None:
@@ -1309,6 +1443,7 @@ def parse_xlsx(
             ocr_cfg,
             pre_ocr,
             max_pixels=media_cfg.max_pixels if media_cfg else None,
+            max_bytes=media_cfg.max_bytes if media_cfg else None,
         )
         if text:
             logger.info("Recovered text via OCR of embedded images: %s", path)
@@ -1497,6 +1632,7 @@ def parse_legacy_office(
     parsers: ParsersConfig,
     media_cfg: MediaConfig | None = None,
     counters: MediaCounters | None = None,
+    max_file_size_mb: int | None = None,
 ) -> tuple[str, list[dict]]:
     """Legacy .doc/.xls via LibreOffice headless pre-conversion.
 
@@ -1552,8 +1688,8 @@ def parse_legacy_office(
         if not converted.exists():
             raise ParseError("LibreOffice produced no output file")
         if target_ext == "docx":
-            return parse_docx(converted, cfg, parsers.ocr, media_cfg, counters)
-        return parse_xlsx(converted, cfg, parsers.ocr, media_cfg, counters)
+            return parse_docx(converted, cfg, parsers.ocr, media_cfg, counters, max_file_size_mb)
+        return parse_xlsx(converted, cfg, parsers.ocr, media_cfg, counters, max_file_size_mb)
 
 
 def extract_document(
@@ -1562,8 +1698,13 @@ def extract_document(
     parsers: ParsersConfig,
     media_cfg: MediaConfig | None = None,
     counters: MediaCounters | None = None,
+    *,
+    max_file_size_mb: int | None = None,
 ) -> ParsedDocument:
     """Dispatch a file to its configured parser. Raises ParseError on failure.
+
+    ``max_file_size_mb`` is sources.max_file_size_mb: the size cap the OOXML
+    zip-bomb guard multiplies when the extension sets no max_bytes_mb.
 
     With ``media_cfg`` set, pdf/docx/xlsx and the legacy doc/xls that convert
     into them also harvest their embedded images into the MediaStore and return
@@ -1587,11 +1728,13 @@ def extract_document(
         if ext == "pdf":
             text, media = parse_pdf(path, cfg, parsers.ocr, media_cfg, counters)
         elif ext == "docx":
-            text, media = parse_docx(path, cfg, parsers.ocr, media_cfg, counters)
+            text, media = parse_docx(path, cfg, parsers.ocr, media_cfg, counters, max_file_size_mb)
         elif ext == "xlsx":
-            text, media = parse_xlsx(path, cfg, parsers.ocr, media_cfg, counters)
+            text, media = parse_xlsx(path, cfg, parsers.ocr, media_cfg, counters, max_file_size_mb)
         elif ext in ("doc", "xls"):
-            text, media = parse_legacy_office(path, cfg, parsers, media_cfg, counters)
+            text, media = parse_legacy_office(
+                path, cfg, parsers, media_cfg, counters, max_file_size_mb
+            )
         elif ext == "json":
             text = parse_json(path, cfg, parsers.redaction)
         elif ext in ("xml", "xsl", "xslt"):

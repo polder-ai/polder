@@ -92,6 +92,9 @@ project root, or the path in `POLDER_CONFIG`). Environment variables with the pr
 | `allowedMimeTypes` | `POLDER_DOCUMENT_TOOLS_ALLOWED_MIME_TYPES` (JSON list) | `["application/pdf"]` | Declared MIME types that may be uploaded |
 | `jobRetentionMinutes` | `POLDER_DOCUMENT_TOOLS_JOB_RETENTION_MINUTES` | `30` | How long finished jobs stay pollable |
 | `janitorIntervalSeconds` | `POLDER_DOCUMENT_TOOLS_JANITOR_INTERVAL_SECONDS` | `30` | How often expired jobs are scrubbed |
+| `maxPages` | `POLDER_DOCUMENT_TOOLS_MAX_PAGES` | `200` | PDF pages read per job; later pages are never parsed |
+| `maxRenderPixels` | `POLDER_DOCUMENT_TOOLS_MAX_RENDER_PIXELS` | `80000000` | OCR skips a page whose render would exceed this many pixels |
+| `jobTimeoutSeconds` | `POLDER_DOCUMENT_TOOLS_JOB_TIMEOUT_SECONDS` | `300` | A job that runs longer is marked failed |
 | `uploadDir` | `POLDER_DOCUMENT_TOOLS_UPLOAD_DIR` | empty | Upload directory; empty = a private temporary directory per process |
 | `language` | `POLDER_DOCUMENT_TOOLS_LANGUAGE` | `en` | Language of tool labels and descriptions (`en`, `nl`) |
 

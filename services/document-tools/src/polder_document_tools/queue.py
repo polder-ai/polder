@@ -5,6 +5,12 @@ serialized through one asyncio worker to keep peak CPU bounded.
 
 Jobs live in an in-memory dict. The janitor scrubs finished jobs older than
 ``DocumentToolsSettings.job_retention_minutes``, so memory cannot grow without bound.
+
+A job that runs longer than ``DocumentToolsSettings.job_timeout_seconds`` is marked failed at
+once. Python cannot stop the thread a tool runs in, so the worker keeps that run and waits for it
+to end (bounded by the extractor's own limits, such as ``max_pages``) before it takes the next
+job: at most one extraction runs at a time, and the upload is deleted only once nothing holds it
+open (Windows cannot delete an open file). The late result is discarded.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from polder_document_tools.config import get_settings
 from polder_document_tools.schema import DocumentJobStatusKind
 
 
@@ -98,11 +105,18 @@ async def worker_loop(
     store: JobStore,
     run_tool: Callable[[Job], Awaitable[dict[str, Any]]],
     logger: logging.Logger,
+    job_timeout_seconds: float | None = None,
 ) -> None:
     """Consume one job at a time.
 
     ``run_tool(job)`` is awaited and may delegate the heavy lifting to ``asyncio.to_thread``.
+    A run that takes longer than ``job_timeout_seconds`` (default: the setting of that name)
+    marks the job failed at once; the worker then waits for the run itself to end before it
+    deletes the upload and takes the next job.
     """
+    timeout = (
+        get_settings().job_timeout_seconds if job_timeout_seconds is None else job_timeout_seconds
+    )
     while True:
         async with store.cv:
             while not store.pending:
@@ -118,18 +132,33 @@ async def worker_loop(
         job.status = "running"
         job.started_at = time.time()
 
+        run = asyncio.ensure_future(run_tool(job))
         try:
-            result = await run_tool(job)
-            job.result = result
-            job.status = "done"
+            done, _ = await asyncio.wait({run}, timeout=timeout)
+            if run in done:
+                job.result = run.result()  # raises what the tool raised
+                job.status = "done"
+            else:
+                # Failed now, for whoever polls; the run itself is kept, not cancelled:
+                # cancelling would only drop our handle on a thread that keeps going.
+                job.status = "error"
+                job.error = f"TimeoutError: the job exceeded its time limit of {timeout:g} s"
+                job.finished_at = time.time()
+                logger.warning(
+                    "job_timed_out",
+                    extra={"job_id": job.id, "tool_id": job.tool_id, "timeout_s": timeout},
+                )
+                await _outlast(run, job, logger)
         except asyncio.CancelledError:
+            run.cancel()
             raise
         except Exception as exc:  # record the failure and keep the worker alive
             job.status = "error"
             job.error = type(exc).__name__ + ": " + str(exc)
             logger.exception("job_failed", extra={"job_id": job.id, "tool_id": job.tool_id})
         finally:
-            job.finished_at = time.time()
+            if job.finished_at is None:
+                job.finished_at = time.time()
             store.current_job_id = None
             # Delete the upload whatever the outcome.
             try:
@@ -137,6 +166,31 @@ async def worker_loop(
                     job.saved_path.unlink()
             except OSError:
                 logger.warning("upload_unlink_failed", extra={"job_id": job.id})
+
+
+async def _outlast(run: asyncio.Future[Any], job: Job, logger: logging.Logger) -> None:
+    """Wait for a timed-out run to end; its result or error no longer changes the job.
+
+    Shielded, so a CancelledError here always means the worker itself is being stopped (the
+    caller then cancels ``run``); unshielded, stopping the worker would cancel ``run`` first and
+    the two cases would look the same.
+    """
+    started = time.monotonic()
+    try:
+        await asyncio.shield(run)
+    except Exception as exc:  # CancelledError is no Exception: a stopping worker passes through
+        logger.info(
+            "job_late_run_failed",
+            extra={"job_id": job.id, "tool_id": job.tool_id, "error": type(exc).__name__},
+        )
+    logger.info(
+        "job_late_run_ended",
+        extra={
+            "job_id": job.id,
+            "tool_id": job.tool_id,
+            "late_s": round(time.monotonic() - started, 3),
+        },
+    )
 
 
 def expired_job_ids(jobs: Mapping[str, Job], retention_seconds: float, now: float) -> list[str]:

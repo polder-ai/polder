@@ -291,8 +291,52 @@ def check_pack(raw: str) -> None:
         raise JobError(f"{raw} leads to {real}, which is not a .zip file")
 
 
-def check_folder(raw: str) -> list[str]:
-    """The folder step's first check: ``raw`` leads to a folder; the warnings to show."""
+def _protected_places(
+    root: Path | None = None, env: Mapping[str, str] | None = None
+) -> list[tuple[str, Path]]:
+    """The folders that hold Polder's own configs, tokens, and indexes: never a corpus."""
+    places = [("the Polder installation", root or ROOT)]
+    data = paths.data_dir(env)
+    if data is not None:
+        places.append(("Polder's data directory", data))
+    return places
+
+
+def _same_or_inside(child: str, parent: str) -> bool:
+    """True when ``child`` is ``parent`` or lies under it (case-insensitive on Windows)."""
+    inner = os.path.normcase(os.path.normpath(child))
+    outer = os.path.normcase(os.path.normpath(parent))
+    return inner == outer or inner.startswith(outer.rstrip("\\/") + os.sep)
+
+
+def _overlap_problem(raw: str, real: str, places: Sequence[tuple[str, Path]]) -> str | None:
+    """Why the folder ``real`` would index one of ``places``; None when it is clear of them."""
+    for what, place in places:
+        try:
+            # Not _resolved: that one stands for what the request's path leads to.
+            where = str(Path(place).resolve())
+        except (OSError, RuntimeError):
+            where = str(place)
+        if _same_or_inside(real, where):
+            return (
+                f"{raw} is inside {what} ({where}), which holds Polder's own configuration "
+                "and keys; choose a folder outside it"
+            )
+        if _same_or_inside(where, real):
+            return (
+                f"{raw} contains {what} ({where}), which holds Polder's own configuration "
+                "and keys; choose a folder that does not contain it"
+            )
+    return None
+
+
+def check_folder(raw: str, places: Sequence[tuple[str, Path]] | None = None) -> list[str]:
+    """The folder step's first check: ``raw`` leads to a folder; the warnings to show.
+
+    A folder that is, contains, or lies inside the installation or the data directory
+    (``places``, default :func:`_protected_places`) is refused: indexing it would put Polder's
+    own configs and tokens into the index.
+    """
     path = Path(raw)
     try:
         real = _resolved(path)
@@ -301,6 +345,9 @@ def check_folder(raw: str) -> list[str]:
     problem = _location_problem(real, "folder", share_ok=True)
     if problem:
         raise JobError(f"{raw} leads to {real}: {problem}")
+    overlap = _overlap_problem(raw, real, _protected_places() if places is None else places)
+    if overlap:
+        raise JobError(overlap)
     if not path.exists():
         raise JobError(f"{raw} does not exist")
     if not path.is_dir():
