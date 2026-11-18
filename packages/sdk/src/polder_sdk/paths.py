@@ -17,7 +17,7 @@ Two modes, chosen by one environment variable (ADR 0007):
       <data>/index/<id>/                        an agent's database, index shards, media
       <data>/db/                                the API gateway's database
       <data>/logs/<component>/                  log files
-      <data>/branding/                          reserved for branding assets
+      <data>/branding/                          the uploaded logo (written by the API gateway)
 
 The launcher always sets the variable; :func:`default_data_dir` gives it the OS convention
 (macOS ``~/Library/Application Support/Polder``, Windows ``%LOCALAPPDATA%\\Polder``, Linux
@@ -224,7 +224,7 @@ def logs_dir(component: str | None = None, env: Mapping[str, str] | None = None)
 
 
 def branding_dir(env: Mapping[str, str] | None = None) -> Path | None:
-    """``<data>/branding``: reserved for branding assets; nothing writes it yet."""
+    """``<data>/branding``: the uploaded logo's PNG files, written by the API gateway."""
     return _under(BRANDING_DIR_NAME, env)
 
 

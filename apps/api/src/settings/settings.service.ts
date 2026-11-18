@@ -21,6 +21,11 @@
  *     transaction (target_type `settings`, action `settings.updated`, before/after snapshots of
  *     the changed keys). The access-admin change log lists role and import rows only, so these
  *     rows do not change its contract.
+ *   - The uploaded logo (ADR 0012) is one more row, LOGO_SETTING_KEY, holding the asset id of
+ *     the current set; it is not an AppSettingKey, so a PUT cannot name it. LogoService writes
+ *     the files and then calls `setLogo()`, which commits the row and its audit row (same
+ *     queue, same lock, same audit as `update()`); LogoService deletes the old set after that
+ *     commit. The id shows in the snapshot and the public branding as `logoId`.
  *
  * The values are product branding, the assistant persona and the language: never question or
  * answer text, nothing secret. The log names keys, not values.
@@ -35,7 +40,7 @@ import type {
   AppSettingsResponse,
   BrandingResponse,
 } from '@polder-ai/shared-types';
-import { APP_SETTING_KEYS } from '@polder-ai/shared-types';
+import { APP_SETTING_KEYS, LOGO_ID_PATTERN } from '@polder-ai/shared-types';
 import { Repository } from 'typeorm';
 
 import type { AccessActor } from '../access/access.types';
@@ -57,6 +62,9 @@ import {
 /** Keys of internal rows in `app_settings` (AdminSessionService's `admin.sessionEpoch`). */
 const INTERNAL_KEY_PREFIX = 'admin.';
 
+/** The row of the uploaded logo: its asset id, JSON-encoded (ADR 0012's `branding.logo`). */
+export const LOGO_SETTING_KEY = 'branding.logo';
+
 /** Most keys one PUT may name: every key once. */
 const MAX_KEYS_PER_UPDATE = APP_SETTING_KEYS.length;
 
@@ -68,6 +76,8 @@ export class SettingsService implements OnModuleInit {
   /** Validated overrides by key. */
   private overrides = new Map<AppSettingKey, string>();
   private current: AppSettings;
+  /** The uploaded logo's asset id; null: the default logo. */
+  private logo: string | null = null;
   /** Tail of the update queue: one update at a time, so none is lost from the cache. */
   private updates: Promise<unknown> = Promise.resolve();
   readonly locked: boolean;
@@ -94,9 +104,17 @@ export class SettingsService implements OnModuleInit {
   /** Reads the stored overrides again (boot; specs). */
   async reload(): Promise<void> {
     const overrides = new Map<AppSettingKey, string>();
+    let logo: string | null = null;
     for (const row of await this.rows.find()) {
       // Internal rows (the admin revocation epoch) share the table; they are not settings.
       if (row.key.startsWith(INTERNAL_KEY_PREFIX)) continue;
+      if (row.key === LOGO_SETTING_KEY) {
+        logo = parseLogoId(row.value);
+        if (logo === null) {
+          this.logger.warn(`ignoring stored setting "${LOGO_SETTING_KEY}": not an asset id`);
+        }
+        continue;
+      }
       if (!isAppSettingKey(row.key)) {
         this.logger.warn(`ignoring stored setting with unknown key "${row.key.slice(0, 64)}"`);
         continue;
@@ -108,6 +126,7 @@ export class SettingsService implements OnModuleInit {
       }
     }
     this.apply(overrides);
+    this.logo = logo;
     if (overrides.size > 0) {
       this.logger.log(`runtime settings overridden: ${[...overrides.keys()].join(', ')}`);
     }
@@ -118,12 +137,18 @@ export class SettingsService implements OnModuleInit {
     return this.current;
   }
 
+  /** The uploaded logo's asset id, or null while the default logo applies. */
+  logoId(): string | null {
+    return this.logo;
+  }
+
   /** What GET /api/settings answers. */
   snapshot(): AppSettingsResponse {
     return {
       settings: structuredClone(this.current),
       overridden: APP_SETTING_KEYS.filter((k) => this.overrides.has(k)),
       locked: this.locked,
+      ...(this.logo === null ? {} : { logoId: this.logo }),
     };
   }
 
@@ -134,7 +159,68 @@ export class SettingsService implements OnModuleInit {
       productName: branding.productName,
       colors: structuredClone(branding.colors),
       assistantName: assistant.name,
+      ...(this.logo === null ? {} : { logoId: this.logo }),
     };
+  }
+
+  /**
+   * Makes `id` the current logo, or null the default one (LogoService, once the files are in
+   * place): commits the row and an audit row, then swaps the cache. Throws 409 `locked`.
+   * Setting the logo it already has writes nothing. Runs in the update queue, after any PUT
+   * before it.
+   */
+  async setLogo(id: string | null, actor: AccessActor): Promise<AppSettingsResponse> {
+    if (this.locked) throw SettingsException.locked();
+    if (id !== null && !LOGO_ID_PATTERN.test(id)) throw new Error('not a logo asset id');
+    const run = this.updates.then(() => this.writeLogo(id, actor));
+    this.updates = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Forgets the logo `id` in memory, without touching the database: its files are gone
+   * (LogoService checks at boot). The default logo shows until an admin uploads one again.
+   */
+  forgetLogo(id: string): void {
+    if (this.logo !== id) return;
+    this.logo = null;
+    this.logger.warn('the stored logo files are missing or incomplete; the default logo applies');
+  }
+
+  private async writeLogo(id: string | null, actor: AccessActor): Promise<AppSettingsResponse> {
+    const before = this.logo;
+    if (before === id) return this.snapshot();
+    const now = Date.now();
+    await this.rows.manager.transaction(async (m) => {
+      const repo = m.getRepository(AppSettingEntity);
+      if (id === null) {
+        await repo.delete({ key: LOGO_SETTING_KEY });
+      } else {
+        await repo.save({
+          key: LOGO_SETTING_KEY,
+          value: JSON.stringify(id),
+          updatedAt: now,
+          updatedBy: actor.sub,
+        });
+      }
+      await m.getRepository(AccessAuditEntity).insert({
+        id: randomUUID(),
+        createdAt: now,
+        actorSub: actor.sub,
+        actorName: actor.name,
+        action: 'settings.updated',
+        targetType: 'settings',
+        targetId: '',
+        targetLabel: LOGO_SETTING_KEY,
+        beforeJson: JSON.stringify({ [LOGO_SETTING_KEY]: before }),
+        afterJson: JSON.stringify({ [LOGO_SETTING_KEY]: id }),
+        requestId: actor.requestId,
+      });
+    });
+    this.logo = id;
+    const what = id === null ? 'reset to the default' : 'new upload';
+    this.logger.log(`settings updated by ${actor.sub}: ${LOGO_SETTING_KEY} (${what})`);
+    return this.snapshot();
   }
 
   /**
@@ -215,6 +301,16 @@ export class SettingsService implements OnModuleInit {
   private apply(overrides: Map<AppSettingKey, string>): void {
     this.overrides = overrides;
     this.current = merge(this.defaults, overrides);
+  }
+}
+
+/** The asset id a logo row holds, or null when the row holds anything else. */
+function parseLogoId(value: string): string | null {
+  try {
+    const id: unknown = JSON.parse(value);
+    return typeof id === 'string' && LOGO_ID_PATTERN.test(id) ? id : null;
+  } catch {
+    return null;
   }
 }
 

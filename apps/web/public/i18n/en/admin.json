@@ -219,6 +219,33 @@
     "locked": "These settings are locked in the server configuration (settings.locked in polder.yaml) and cannot be changed here.",
     "branding": "Branding",
     "productName": "Product name",
+    "logo": {
+      "title": "Logo",
+      "hint": "A PNG file. The page makes the favicon and the app icons from it, and proposes brand colors that pass the contrast check. One logo serves both themes.",
+      "current": "Your uploaded logo is in use.",
+      "default": "The default Polder logo is in use.",
+      "choose": "Choose a PNG file",
+      "processing": "Preparing the logo…",
+      "previewLabel": "The new logo and its icons",
+      "previewLogo": "Logo",
+      "previewFavicon": "Favicon",
+      "previewMaskable": "App icon",
+      "upload": "Use this logo",
+      "uploaded": "Logo saved.",
+      "reset": "Back to the default logo",
+      "resetDone": "The default logo is back.",
+      "proposal": "Proposed colors",
+      "proposalHint": "Taken from the logo and adjusted to pass the contrast check in both themes. They fill in the colors below; save to apply them.",
+      "proposalTheme": "{{ theme }}: accent {{ accent }}, secondary {{ secondary }}",
+      "useProposal": "Use the proposed colors",
+      "errors": {
+        "notPng": "This is not a PNG file. Choose a PNG file.",
+        "tooLarge": "The file is larger than {{ maxMb }} MB.",
+        "tooManyPixels": "The image is larger than {{ max }} pixels on a side.",
+        "unreadable": "The browser cannot read this image. Choose another PNG file.",
+        "invalid": "The server refused the logo files:"
+      }
+    },
     "colors": {
       "lightAccent": "Accent color, light theme",
       "lightSecondary": "Secondary color, light theme",

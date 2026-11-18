@@ -455,6 +455,7 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | @jsverse/transloco | 8.4.0 | MIT | https://jsverse.gitbook.io/transloco/ |
 | @jsverse/transloco-utils | 8.4.0 | MIT | https://jsverse.github.io/transloco/ |
 | @jsverse/utils | 1.0.0-beta.5 | MIT | https://github.com/jsverse/utils#readme |
+| @material/material-color-utilities | 0.3.0 | Apache-2.0 | https://github.com/material-foundation/material-color-utilities/tree/main/typescript |
 | @standard-schema/spec | 1.1.0 | MIT | https://standardschema.dev |
 | argparse | 2.0.1 | Python-2.0 | https://github.com/nodeca/argparse#readme |
 | callsites | 3.1.0 | MIT | https://github.com/sindresorhus/callsites#readme |

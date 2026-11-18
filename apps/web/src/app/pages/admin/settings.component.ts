@@ -1,7 +1,12 @@
 /**
  * SettingsPageComponent — Administration → Settings (ADR 0011): product name,
- * the four brand colours (native colour inputs), the assistant's name and
- * gender, and the language of the gateway's own answers.
+ * the logo, the four brand colours (native colour inputs), the assistant's
+ * name and gender, and the language of the gateway's own answers.
+ *
+ * The logo (ADR 0012) is LogoUploadComponent: it uploads or resets on its
+ * own button, apart from Save; the new `logoId` applies at once (favicon,
+ * sidebar logo). Its palette proposal fills the four colour fields, which
+ * the admin then saves as any other edit.
  *
  * The brand colours pass the contrast gate of ADR 0012 (palette.util.ts):
  * per theme, each colour lists its WCAG checks with the ratios, a failing
@@ -46,6 +51,7 @@ import {
   type ContrastCheckId,
   PALETTE_ROLES,
   PALETTE_THEMES,
+  type PaletteColors,
   type PaletteRole,
   type PaletteTheme,
   type ThemeReport,
@@ -55,6 +61,7 @@ import {
   formatRatio,
   nearestPassingTone,
 } from '../../services/palette.util';
+import { LogoUploadComponent } from './logo-upload.component';
 import { PalettePreviewComponent } from './palette-preview.component';
 
 type Values = Record<AppSettingKey, string>;
@@ -149,7 +156,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
 
 @Component({
   selector: 'pl-settings',
-  imports: [TranslocoPipe, I18nTextPipe, PalettePreviewComponent],
+  imports: [TranslocoPipe, I18nTextPipe, LogoUploadComponent, PalettePreviewComponent],
   template: `
     <div class="page">
       <h1>{{ 'admin.settings.title' | transloco }}</h1>
@@ -184,6 +191,12 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                 <small class="field-error">{{ e }}</small>
               }
             </label>
+            <pl-logo-upload
+              [logoId]="logoId()"
+              [disabled]="locked() || saving()"
+              (changed)="logoChanged($event)"
+              (paletteProposed)="applyProposal($event)"
+            />
             <p class="hint" id="contrast-hint">{{ 'admin.settings.contrastHint' | transloco }}</p>
             @if (reports(); as reports) {
               @for (theme of themes; track theme) {
@@ -495,6 +508,8 @@ export class SettingsPageComponent {
   protected readonly values = signal<Values | null>(null);
   protected readonly locked = signal(false);
   protected readonly saving = signal(false);
+  /** The uploaded logo's asset id; null while the default logo applies. */
+  protected readonly logoId = signal<string | null>(null);
   protected readonly loadError = signal<I18nText | null>(null);
   protected readonly saveError = signal<I18nText | null>(null);
   private readonly fieldErrors = signal<Readonly<Record<string, string>>>({});
@@ -563,6 +578,27 @@ export class SettingsPageComponent {
     this.clearContrastError();
   }
 
+  /** Fills the four colour fields with a palette proposal; Save applies it. */
+  protected applyProposal(palette: PaletteColors): void {
+    this.values.update((v) => {
+      if (!v) return v;
+      const next = { ...v };
+      for (const theme of PALETTE_THEMES) {
+        for (const role of PALETTE_ROLES) next[colorKey(theme, role)] = palette[theme][role];
+      }
+      return next;
+    });
+    this.savedNotice.set(false);
+    this.clearContrastError();
+  }
+
+  /** A logo was uploaded or reset: show it at once, keep the form's unsaved edits. */
+  protected logoChanged(res: AppSettingsResponse): void {
+    this.logoId.set(res.logoId ?? null);
+    this.locked.set(res.locked);
+    this.branding.apply({ ...res.settings.branding, logoId: res.logoId });
+  }
+
   /** Takes the gate's refusal down once the colours pass. */
   private clearContrastError(): void {
     if (this.saveError()?.key === CONTRAST_BLOCKED && !this.contrastBlocked()) {
@@ -606,7 +642,7 @@ export class SettingsPageComponent {
     try {
       const res = await this.api.update(body);
       this.show(res);
-      this.branding.apply(res.settings.branding);
+      this.branding.apply({ ...res.settings.branding, logoId: res.logoId });
       this.capabilities.reload();
       this.savedNotice.set(true);
     } catch (err) {
@@ -642,5 +678,6 @@ export class SettingsPageComponent {
     this.stored.set(flat);
     this.values.set(flat);
     this.locked.set(res.locked);
+    this.logoId.set(res.logoId ?? null);
   }
 }

@@ -27,6 +27,9 @@ export const ENV_DATA_DIR = 'POLDER_DATA_DIR';
 const CONFIG_DIR = 'config';
 const DB_DIR = 'db';
 const LOGS_DIR = 'logs';
+const BRANDING_DIR = 'branding';
+/** The checkout folder `<data>` replaces: the gateway's state lives in `<root>/data/`. */
+const CHECKOUT_DATA_DIR = 'data';
 const PLATFORM_CONFIG_NAME = 'polder.yaml';
 
 function expandHome(path: string, windows: boolean): string {
@@ -85,6 +88,14 @@ export function dbDir(data: string | null): string | null {
 /** `<data>/logs/<component>`; null in checkout mode. */
 export function logsDir(data: string | null, component: string): string | null {
   return data === null ? null : join(data, LOGS_DIR, component);
+}
+
+/**
+ * Where the uploaded logo's asset sets live (`polder_sdk.paths.branding_dir`): `<data>/branding`,
+ * or `<root>/data/branding` in checkout mode (gitignored, next to the threads database).
+ */
+export function brandingDir(data: string | null, root: string): string {
+  return data === null ? resolve(root, CHECKOUT_DATA_DIR, BRANDING_DIR) : join(data, BRANDING_DIR);
 }
 
 /** The segments of a relative path, as Python's `Path.parts` sees them on this platform. */

@@ -1,13 +1,19 @@
 /**
  * The logo follows the theme (light and dark file) and the runtime branding
- * (file names and product name from branding.json).
+ * (file names and product name from branding.json); an uploaded logo serves
+ * both themes.
  */
 
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 
-import { BRANDING_API_URL, BRANDING_URL, BrandingService } from '../services/branding.service';
+import {
+  BRANDING_API_URL,
+  BRANDING_URL,
+  BrandingService,
+  logoAssetUrl,
+} from '../services/branding.service';
 import { ThemeService } from '../services/theme.service';
 import { BrandLogoComponent, type BrandLogoVariant } from './brand-logo.component';
 
@@ -58,6 +64,29 @@ describe('BrandLogoComponent', () => {
     const img = render().el.querySelector('img');
     expect(img?.getAttribute('src')).toBe('brand/logo.svg');
     expect(img?.getAttribute('alt')).toBe('Example Works');
+  });
+
+  it('shows the uploaded logo in both themes, without the default size attributes', () => {
+    const theme = TestBed.inject(ThemeService);
+    theme.set('light');
+    const logoId = 'c'.repeat(32);
+    TestBed.inject(BrandingService).apply({
+      productName: 'Acme Docs',
+      colors: {
+        light: { accent: '#2a7354', secondary: '#7a5810' },
+        dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+      },
+      logoId,
+    });
+    const { fix, el } = render();
+    const img = el.querySelector('img') as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe(logoAssetUrl(logoId, 'logo'));
+    expect(img.getAttribute('alt')).toBe('Acme Docs');
+    expect(img.classList.contains('uploaded')).toBe(true);
+    expect(img.hasAttribute('width')).toBe(false);
+    theme.set('dark');
+    fix.detectChanges();
+    expect(img.getAttribute('src')).toBe(logoAssetUrl(logoId, 'logo'));
   });
 
   it('marks the compact variant', () => {

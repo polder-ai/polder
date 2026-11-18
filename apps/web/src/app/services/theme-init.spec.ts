@@ -1,9 +1,11 @@
 /**
  * `public/theme-init.js`, the script `index.html` runs before the first paint:
  * besides the theme and the language, it applies the last branding
- * BrandingService cached (title, splash label, brand colors), skips anything
- * malformed, and still works when storage is missing or blocked. Also checks
- * that `index.html` itself names no product other than the default.
+ * BrandingService cached (title, splash label, brand colors, an uploaded
+ * logo's favicons and splash image), skips anything malformed, and still
+ * works when storage is missing or blocked. Also checks that `index.html`
+ * itself names no product other than the default, and wires the icons, the
+ * manifest and the splash image so nothing waits for the DOM.
  */
 
 import { readFileSync } from 'node:fs';
@@ -27,11 +29,31 @@ function domReady(): void {
   document.dispatchEvent(new Event('DOMContentLoaded'));
 }
 
+/** The icon links of index.html, as theme-init.js finds them in <head>. */
+const HEAD_LINKS =
+  '<link rel="icon" type="image/svg+xml" href="favicon.svg">' +
+  '<link rel="apple-touch-icon" href="apple-touch-icon.png">' +
+  '<link rel="manifest" href="api/branding/manifest.webmanifest">';
+
+/** [sizes, type, href] of every icon link, in document order. */
+function icons(): (string | null)[][] {
+  return Array.from(document.head.querySelectorAll('link[rel="icon"]')).map((l) => [
+    l.getAttribute('sizes'),
+    l.getAttribute('type'),
+    l.getAttribute('href'),
+  ]);
+}
+
+function touchIcon(): string | null | undefined {
+  return document.head.querySelector('link[rel="apple-touch-icon"]')?.getAttribute('href');
+}
+
 describe('theme-init.js', () => {
   let splash: HTMLElement;
 
   beforeEach(() => {
     document.title = 'Polder AI';
+    document.head.insertAdjacentHTML('beforeend', HEAD_LINKS);
     splash = document.createElement('div');
     splash.id = 'splash-screen';
     splash.setAttribute('aria-label', 'Polder AI');
@@ -40,9 +62,48 @@ describe('theme-init.js', () => {
 
   afterEach(() => {
     splash.remove();
+    for (const link of Array.from(document.head.querySelectorAll('link'))) link.remove();
     const root = document.documentElement;
     root.removeAttribute('style');
     root.removeAttribute('data-theme');
+  });
+
+  it('points the favicons, the apple-touch icon and the splash at a cached logo', () => {
+    const logoId = '0123456789abcdef0123456789abcdef';
+    const vars = brandingVars(DEFAULT_BRANDING);
+    run(storageWith(JSON.stringify({ name: 'Acme Docs', vars, logoId })));
+
+    const assets = `/api/branding/assets/${logoId}/`;
+    expect(icons()).toEqual([
+      ['16x16', 'image/png', `${assets}favicon-16.png`],
+      ['32x32', 'image/png', `${assets}favicon-32.png`],
+    ]);
+    expect(touchIcon()).toBe(`${assets}apple-touch-icon.png`);
+    expect(document.documentElement.style.getPropertyValue('--pl-splash-image')).toBe(
+      `url("${assets}icon-192.png")`,
+    );
+    // Same origin: the manifest link stays as index.html wrote it.
+    expect(document.head.querySelector('link[rel="manifest"]')?.getAttribute('href')).toBe(
+      'api/branding/manifest.webmanifest',
+    );
+  });
+
+  it.each([
+    ['upper case', '0123456789ABCDEF0123456789ABCDEF'],
+    ['too short', 'abc'],
+    ['too long', 'a'.repeat(33)],
+    ['a path', '../../admin-token'],
+    ['a URL', 'https://example.com/logo.png'],
+    ['a CSS escape', `${'a'.repeat(32)}") ; background: url("https://example.com/x`],
+    ['a number', 42],
+    ['null', null],
+  ])('ignores a malformed cached logo id (%s): the default icons stay', (_label, logoId) => {
+    run(storageWith(JSON.stringify({ name: 'Acme Docs', logoId })));
+    expect(icons()).toEqual([[null, 'image/svg+xml', 'favicon.svg']]);
+    expect(touchIcon()).toBe('apple-touch-icon.png');
+    expect(document.documentElement.style.getPropertyValue('--pl-splash-image')).toBe('');
+    // The rest of the cache still applies.
+    expect(document.title).toBe('Acme Docs');
   });
 
   it('applies the cached product name and brand colors before the app loads', () => {
@@ -120,5 +181,25 @@ describe('index.html', () => {
   it('paints the splash in the cached brand background', () => {
     expect(INDEX_HTML).toContain('var(--pl-brand-bg-light, #fafbf8)');
     expect(INDEX_HTML).toContain('var(--pl-brand-bg-dark, #111a16)');
+  });
+
+  it('shows the splash image through a CSS variable, with the Polder mark as fallback', () => {
+    expect(INDEX_HTML).toContain("var(--pl-splash-image, url('images/polder-mark.svg'))");
+    const splash = /<div id="splash-screen"[\s\S]*?<\/div>\s*<pl-root>/.exec(INDEX_HTML)?.[0] ?? '';
+    expect(splash).toContain('class="splash-mark"');
+    expect(splash).not.toContain('<img');
+  });
+
+  it('declares the icons and the manifest before theme-init.js, which rewrites them', () => {
+    const script = INDEX_HTML.indexOf('<script src="theme-init.js">');
+    for (const link of [
+      '<link rel="icon" type="image/svg+xml" href="favicon.svg" />',
+      '<link rel="apple-touch-icon" href="apple-touch-icon.png" />',
+      '<link rel="manifest" href="api/branding/manifest.webmanifest" />',
+    ]) {
+      const at = INDEX_HTML.indexOf(link);
+      expect(at, link).toBeGreaterThan(-1);
+      expect(at, link).toBeLessThan(script);
+    }
   });
 });

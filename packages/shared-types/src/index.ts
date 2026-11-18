@@ -1207,6 +1207,8 @@ export interface AppSettingsResponse {
   overridden: AppSettingKey[];
   /** `settings.locked` in polder.yaml: every PUT answers 409 `locked`. */
   locked: boolean;
+  /** The uploaded logo's asset id (ADR 0012); absent while the default logo applies. */
+  logoId?: string;
 }
 
 /**
@@ -1216,11 +1218,21 @@ export interface AppSettingsResponse {
  */
 export type AppSettingsUpdate = Partial<Record<AppSettingKey, string | null>>;
 
-/** Codes of the settings API's own errors. */
-export const SETTINGS_ERROR_CODES = ['invalid', 'locked'] as const;
+/**
+ * Codes of the settings API's own errors:
+ *   - `invalid`: a PUT value breaks its key's rule (`fieldErrors` per key);
+ *   - `locked`: `settings.locked` in polder.yaml;
+ *   - `invalid_logo`: POST /api/settings/logo got a file set that is not the
+ *     expected PNGs (`fieldErrors` per LogoVariant, or none for the request as
+ *     a whole).
+ */
+export const SETTINGS_ERROR_CODES = ['invalid', 'locked', 'invalid_logo'] as const;
 export type SettingsErrorCode = (typeof SETTINGS_ERROR_CODES)[number];
 
-/** Error body of PUT /api/settings: 400 `invalid` (with `fieldErrors`) or 409 `locked`. */
+/**
+ * Error body of PUT /api/settings and POST/DELETE /api/settings/logo: 400 `invalid` or
+ * `invalid_logo` (with `fieldErrors`), or 409 `locked`.
+ */
 export interface SettingsErrorBody {
   statusCode: 400 | 409;
   error: string;
@@ -1239,7 +1251,48 @@ export interface BrandingResponse {
   productName: string;
   colors: { light: BrandingColors; dark: BrandingColors };
   assistantName: string;
+  /**
+   * The uploaded logo's asset id, 32 lower-case hex digits; absent while the
+   * default logo applies. Its files are at
+   * `/api/branding/assets/<logoId>/<variant>.png` (LOGO_VARIANTS).
+   */
+  logoId?: string;
 }
+
+/**
+ * The PNG files of an uploaded logo (ADR 0012), each a multipart field of
+ * POST /api/settings/logo and a file of GET /api/branding/assets/<id>/<variant>.png.
+ * One logo serves both themes.
+ */
+export const LOGO_VARIANTS = [
+  'logo',
+  'favicon-16',
+  'favicon-32',
+  'apple-touch-icon',
+  'icon-192',
+  'icon-512',
+  'icon-maskable-512',
+] as const;
+export type LogoVariant = (typeof LOGO_VARIANTS)[number];
+
+/**
+ * The pixel size of each square variant (width = height). `logo` is the only
+ * free-form one: any aspect ratio, its longest side at most LOGO_MAX_SIDE.
+ */
+export const LOGO_ICON_SIZES: Readonly<Record<Exclude<LogoVariant, 'logo'>, number>> = {
+  'favicon-16': 16,
+  'favicon-32': 32,
+  'apple-touch-icon': 180,
+  'icon-192': 192,
+  'icon-512': 512,
+  'icon-maskable-512': 512,
+};
+
+/** Longest side of the `logo` variant, in pixels. */
+export const LOGO_MAX_SIDE = 1024;
+
+/** An asset id: what `logoId` holds and the asset URL names. */
+export const LOGO_ID_PATTERN = /^[0-9a-f]{32}$/;
 
 // --- Agent HTTP contract v1 (draft) -------------------------------------------------------
 // See docs/architecture/overview.md. Shapes may still change before v0.1.0.

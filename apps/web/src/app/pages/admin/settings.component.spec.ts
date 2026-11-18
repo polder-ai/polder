@@ -5,21 +5,31 @@
  * read-only with a note when the settings are locked. The brand colours show
  * their contrast checks and a live preview per theme; a failing colour offers
  * the nearest passing tone, and Save refuses (with the reason) while a theme
- * whose colours changed fails. Texts are asserted in English unless a test
- * switches to Dutch; the API is a plain stub; runs zoneless.
+ * whose colours changed fails. The logo upload is embedded: an upload applies
+ * the new logo at once without touching unsaved edits, and its palette
+ * proposal fills the colour fields for Save. Texts are asserted in English
+ * unless a test switches to Dutch; the API is a plain stub (and `fetch` for
+ * the logo route); runs zoneless.
  */
 
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { TranslocoService } from '@jsverse/transloco';
-import type { AppSettings, AppSettingsResponse, AppSettingsUpdate } from '@polder-ai/shared-types';
+import {
+  type AppSettings,
+  type AppSettingsResponse,
+  type AppSettingsUpdate,
+  LOGO_VARIANTS,
+} from '@polder-ai/shared-types';
 
 import { i18nText } from '../../i18n/i18n-text';
 import { AppSettingsError, AppSettingsService } from '../../services/app-settings.service';
 import { BrandingService } from '../../services/branding.service';
 import { CapabilitiesService } from '../../services/capabilities.service';
-import { checkTheme } from '../../services/palette.util';
+import { type PaletteColors, checkTheme } from '../../services/palette.util';
+import { LOGO_PROCESSOR } from './logo-upload.component';
+import type { ProcessedLogo } from './logo.util';
 import {
   SettingsPageComponent,
   changedSettings,
@@ -38,6 +48,32 @@ const SETTINGS: AppSettings = {
   assistant: { name: 'Berta', gender: 'female' },
   language: 'en',
 };
+
+const LOGO_ID = 'abcdef0123456789abcdef0123456789';
+/** A proposal that passes the gate in both themes (checked in the test that uses it). */
+const PROPOSAL: PaletteColors = {
+  light: { accent: '#1d4ed8', secondary: '#7c2d12' },
+  dark: { accent: '#93c5fd', secondary: '#fdba74' },
+};
+
+/** What the canvas work would produce, without a canvas. */
+async function processLogoStub(): Promise<ProcessedLogo> {
+  const url = 'data:image/png;base64,iVBORw0KGgo=';
+  return {
+    files: new Map(LOGO_VARIANTS.map((v) => [v, new Blob([v], { type: 'image/png' })])),
+    proposal: structuredClone(PROPOSAL),
+    previews: { logo: url, favicon: url, maskable: url },
+  };
+}
+
+/** Picks a file in the embedded logo upload. */
+async function chooseLogo(fixture: ComponentFixture<unknown>, el: HTMLElement): Promise<void> {
+  const input = q<HTMLInputElement>(el, 'logo-file');
+  const file = new File([new Uint8Array([0x89])], 'logo.png', { type: 'image/png' });
+  Object.defineProperty(input, 'files', { value: [file], configurable: true });
+  input.dispatchEvent(new Event('change'));
+  await settle(fixture);
+}
 
 function response(patch: Partial<AppSettingsResponse> = {}): AppSettingsResponse {
   return { settings: structuredClone(SETTINGS), overridden: [], locked: false, ...patch };
@@ -86,6 +122,7 @@ async function setup(
         },
       },
       { provide: BrandingService, useValue: { apply: (b: unknown) => applied.push(b) } },
+      { provide: LOGO_PROCESSOR, useValue: processLogoStub },
       {
         provide: CapabilitiesService,
         useValue: {
@@ -162,10 +199,85 @@ describe('SettingsPageComponent', () => {
     await settle(fixture);
 
     expect(sent).toEqual([{ 'branding.productName': 'Acme Docs', language: 'nl' }]);
-    expect(applied).toEqual([saved.settings.branding]);
+    expect(applied).toEqual([{ ...saved.settings.branding, logoId: undefined }]);
     expect(reloads()).toBe(1);
     expect(el.textContent).toContain('Saved.');
     expect(q<HTMLButtonElement>(el, 'settings-save').disabled).toBe(true);
+  });
+
+  it('applies the saved branding with the uploaded logo’s id', async () => {
+    const saved = response({ logoId: LOGO_ID });
+    const { fixture, el, applied } = await setup(
+      async () => response({ logoId: LOGO_ID }),
+      async () => saved,
+    );
+    type(q<HTMLInputElement>(el, 'productName'), 'Acme Docs');
+    fixture.detectChanges();
+    q<HTMLButtonElement>(el, 'settings-save').click();
+    await settle(fixture);
+    expect(applied).toEqual([{ ...saved.settings.branding, logoId: LOGO_ID }]);
+  });
+
+  describe('the logo', () => {
+    let originalFetch: typeof fetch;
+    beforeEach(() => {
+      originalFetch = globalThis.fetch;
+    });
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    it('applies an uploaded logo at once and keeps the unsaved edits', async () => {
+      const { fixture, el, applied, sent } = await setup();
+      expect(q(el, 'logo-current').textContent).toContain('default Polder logo');
+      type(q<HTMLInputElement>(el, 'productName'), 'Acme Docs');
+      fixture.detectChanges();
+      await chooseLogo(fixture, el);
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify(response({ logoId: LOGO_ID })), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+      q<HTMLButtonElement>(el, 'logo-upload').click();
+      await settle(fixture);
+
+      expect(applied).toEqual([{ ...SETTINGS.branding, logoId: LOGO_ID }]);
+      expect(sent).toEqual([]);
+      expect(q(el, 'logo-current').textContent).toContain('uploaded logo is in use');
+      expect(q<HTMLInputElement>(el, 'productName').value).toBe('Acme Docs');
+      expect(q<HTMLButtonElement>(el, 'settings-save').disabled).toBe(false);
+      expect(q(el, 'logo-reset')).not.toBeNull();
+    });
+
+    it('fills the colour fields from the palette proposal; Save sends them', async () => {
+      for (const theme of ['light', 'dark'] as const) {
+        expect(checkTheme(theme, PROPOSAL[theme]).pass).toBe(true);
+      }
+      const { fixture, el, sent } = await setup();
+      await chooseLogo(fixture, el);
+      q<HTMLButtonElement>(el, 'logo-use-proposal').click();
+      await settle(fixture);
+      expect(q<HTMLInputElement>(el, 'branding.colors.light.accent').value).toBe('#1d4ed8');
+      expect(q<HTMLInputElement>(el, 'branding.colors.dark.secondary').value).toBe('#fdba74');
+      expect(sent).toEqual([]);
+
+      q<HTMLButtonElement>(el, 'settings-save').click();
+      await settle(fixture);
+      expect(sent).toEqual([
+        {
+          'branding.colors.light.accent': '#1d4ed8',
+          'branding.colors.light.secondary': '#7c2d12',
+          'branding.colors.dark.accent': '#93c5fd',
+          'branding.colors.dark.secondary': '#fdba74',
+        },
+      ]);
+    });
+
+    it('is read-only while the settings are locked', async () => {
+      const { el } = await setup(async () => response({ locked: true, logoId: LOGO_ID }));
+      expect(q<HTMLInputElement>(el, 'logo-file').disabled).toBe(true);
+      expect(q(el, 'logo-reset')).toBeNull();
+    });
   });
 
   it('shows the API’s reason under a rejected field', async () => {

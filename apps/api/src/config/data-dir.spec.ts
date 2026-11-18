@@ -15,6 +15,7 @@ import { loadConfig, validate } from './configuration';
 import {
   ENV_DATA_DIR,
   absoluteDirValue,
+  brandingDir,
   dataDir,
   dataPlatformConfigFile,
   dbDir,
@@ -78,6 +79,16 @@ describe('data-dir', () => {
 
     it('refuses a relative directory', () => {
       expect(() => dataDir({ [ENV_DATA_DIR]: 'relative/polder' })).toThrow(/absolute/);
+    });
+  });
+
+  describe('brandingDir()', () => {
+    it('is <root>/data/branding in checkout mode', () => {
+      expect(brandingDir(dataDir({}), repo)).toBe(join(repo, 'data', 'branding'));
+    });
+
+    it('is <data>/branding with POLDER_DATA_DIR, as polder_sdk.paths.branding_dir', () => {
+      expect(brandingDir(dataDir({ [ENV_DATA_DIR]: data }), repo)).toBe(join(data, 'branding'));
     });
   });
 

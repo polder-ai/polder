@@ -17,6 +17,7 @@
     "@angular/platform-browser": "~22.2.6",
     "@angular/router": "~22.2.6",
     "@jsverse/transloco": "^8.4.0",
+    "@material/material-color-utilities": "0.3.0",
     "@polder-ai/shared-types": "workspace:*",
     "highlight.js": "^11.10.0",
     "marked": "^18.0.0",

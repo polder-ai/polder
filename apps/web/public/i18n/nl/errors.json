@@ -91,7 +91,8 @@
   },
   "settings": {
     "invalid": "Sommige waarden zijn niet geldig. Controleer de gemarkeerde velden.",
-    "locked": "Deze instellingen zijn vergrendeld in de serverconfiguratie."
+    "locked": "Deze instellingen zijn vergrendeld in de serverconfiguratie.",
+    "invalid_logo": "De server heeft de logobestanden geweigerd. Kies het bestand opnieuw."
   },
   "chat": {
     "agentSkipped": "Bron {{ source }} overgeslagen.",

@@ -71,6 +71,25 @@ outside the web root. [WCAG 2.2](https://www.w3.org/TR/WCAG22/) level AA require
   `packages/shared-types`. The existing `branding.json` keeps working as the default.
 - The docs, screenshots, and the default `branding.json` move to "Polder AI".
 
+## Implementation notes
+
+Recorded with the logo upload ([#50](https://github.com/polder-ai/polder/issues/50)):
+
+- **One logo for both themes.** `branding.logo` holds the id of one uploaded asset set, used on
+  light and dark surfaces alike. The default Polder logo keeps its light and dark files.
+- **The web manifest is written by the gateway**, not by the browser:
+  `GET /api/branding/manifest.webmanifest` builds it from the current product name, colors, and
+  icons on every request, so it can never disagree with the stored branding and the browser
+  uploads only PNG files.
+- **No `.ico` file.** Current browsers take PNG favicons from `<link rel="icon">`, so neither a
+  writer nor an extra dependency is needed.
+- **The palette proposal** uses `@material/material-color-utilities` 0.3.0: 0.4.0 publishes
+  relative imports without file extensions, which Node's module loader (and so the unit tests)
+  cannot resolve.
+- **The server's PNG check** walks the chunk list without decoding: signature, IHDR first, a
+  CRC per chunk, an allow-list of chunk types (no APNG, text, or Exif chunks), IEND last with
+  nothing after it, and exact dimensions per file.
+
 ## Alternatives considered
 
 - **Process logos on the server with a native image library.** Better quality and vector input,

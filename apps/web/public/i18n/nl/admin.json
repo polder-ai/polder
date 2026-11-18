@@ -219,6 +219,33 @@
     "locked": "Deze instellingen zijn vergrendeld in de serverconfiguratie (settings.locked in polder.yaml) en kunnen hier niet worden gewijzigd.",
     "branding": "Huisstijl",
     "productName": "Productnaam",
+    "logo": {
+      "title": "Logo",
+      "hint": "Een PNG-bestand. De pagina maakt er het favicon en de app-iconen van, en stelt huisstijlkleuren voor die de contrastcontrole doorstaan. Eén logo geldt voor beide thema's.",
+      "current": "Je geüploade logo is in gebruik.",
+      "default": "Het standaardlogo van Polder is in gebruik.",
+      "choose": "Kies een PNG-bestand",
+      "processing": "Het logo wordt voorbereid…",
+      "previewLabel": "Het nieuwe logo en de iconen",
+      "previewLogo": "Logo",
+      "previewFavicon": "Favicon",
+      "previewMaskable": "App-icoon",
+      "upload": "Dit logo gebruiken",
+      "uploaded": "Logo opgeslagen.",
+      "reset": "Terug naar het standaardlogo",
+      "resetDone": "Het standaardlogo is terug.",
+      "proposal": "Voorgestelde kleuren",
+      "proposalHint": "Uit het logo gehaald en aangepast zodat ze in beide thema's de contrastcontrole doorstaan. Ze vullen de kleuren hieronder in; sla op om ze toe te passen.",
+      "proposalTheme": "{{ theme }}: accent {{ accent }}, secundair {{ secondary }}",
+      "useProposal": "De voorgestelde kleuren gebruiken",
+      "errors": {
+        "notPng": "Dit is geen PNG-bestand. Kies een PNG-bestand.",
+        "tooLarge": "Het bestand is groter dan {{ maxMb }} MB.",
+        "tooManyPixels": "De afbeelding is aan een zijde groter dan {{ max }} pixels.",
+        "unreadable": "De browser kan deze afbeelding niet lezen. Kies een ander PNG-bestand.",
+        "invalid": "De server heeft de logobestanden geweigerd:"
+      }
+    },
     "colors": {
       "lightAccent": "Accentkleur, licht thema",
       "lightSecondary": "Secundaire kleur, licht thema",

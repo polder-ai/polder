@@ -3,8 +3,9 @@
  * `branding.json`: valid fields win, anything else keeps the next source's
  * value, down to the Polder AI default; the colours become the --pl-brand-*
  * custom properties on <html>, with a readable text colour on the primary and
- * the neutrals derived from it; what the gateway reported is cached for
- * theme-init.js.
+ * the neutrals derived from it; an uploaded logo's id replaces the logo
+ * files and the favicon links; what the gateway reported is cached for
+ * theme-init.js (the logo as its id only).
  */
 
 import { provideHttpClient } from '@angular/common/http';
@@ -18,6 +19,7 @@ import {
   BrandingService,
   DEFAULT_BRANDING,
   brandingVars,
+  logoAssetUrl,
   parseBranding,
   withGatewayBranding,
 } from './branding.service';
@@ -39,7 +41,12 @@ describe('parseBranding', () => {
       mark: 'brand/mark.svg',
       primaryColor: { light: '#1D4ED8', dark: '#93C5FD' },
       secondaryColor: { light: '#7C2D12', dark: '#FDBA74' },
+      logoId: null,
     });
+  });
+
+  it('never takes a logo id from the file: only the gateway names an upload', () => {
+    expect(parseBranding({ logoId: 'a'.repeat(32) }).logoId).toBeNull();
   });
 
   it('keeps the default for anything missing or invalid', () => {
@@ -74,6 +81,22 @@ describe('withGatewayBranding', () => {
       primaryColor: { light: '#112233', dark: '#778899' },
       secondaryColor: { light: '#445566', dark: '#aabbcc' },
     });
+  });
+
+  it('takes a well-formed logo id, and drops anything else', () => {
+    const base = parseBranding({});
+    const id = '0123456789abcdef0123456789abcdef';
+    expect(withGatewayBranding(base, { logoId: id }).logoId).toBe(id);
+    for (const logoId of [
+      id.toUpperCase(),
+      `${id}0`,
+      '../../admin-token',
+      'javascript:alert(1)',
+      42,
+      undefined,
+    ]) {
+      expect(withGatewayBranding({ ...base, logoId: id }, { logoId }).logoId).toBeNull();
+    }
   });
 
   it('keeps the base for anything missing or invalid', () => {
@@ -117,6 +140,7 @@ describe('BrandingService', () => {
   afterEach(() => {
     document.documentElement.removeAttribute('style');
     localStorage.removeItem(BRANDING_CACHE_KEY);
+    for (const link of Array.from(document.head.querySelectorAll('link'))) link.remove();
   });
 
   it('applies the operator colours as custom properties on <html>', async () => {
@@ -202,6 +226,60 @@ describe('BrandingService', () => {
     };
     expect(cached.name).toBe('Acme Docs');
     expect(cached.vars).toEqual(brandingVars(svc.branding()));
+  });
+
+  it('caches the uploaded logo as its id only, and drops it after a reset', () => {
+    const svc = TestBed.inject(BrandingService);
+    const logoId = 'f'.repeat(32);
+    svc.apply({ productName: 'Acme Docs', colors: DEFAULT_COLORS, logoId });
+    const cached = () => JSON.parse(localStorage.getItem(BRANDING_CACHE_KEY) ?? 'null');
+    expect(cached().logoId).toBe(logoId);
+    expect(JSON.stringify(cached())).not.toContain('/api/branding/assets');
+    svc.apply({ productName: 'Acme Docs', colors: DEFAULT_COLORS });
+    expect(cached()).not.toHaveProperty('logoId');
+    expect(svc.branding().logoId).toBeNull();
+  });
+
+  it('points the favicon links at the uploaded set, and back at the defaults', () => {
+    const head = document.head;
+    head.insertAdjacentHTML(
+      'beforeend',
+      '<link rel="icon" type="image/svg+xml" href="favicon.svg">' +
+        '<link rel="apple-touch-icon" href="apple-touch-icon.png">',
+    );
+    const svc = TestBed.inject(BrandingService);
+    const logoId = 'a'.repeat(32);
+    svc.apply({ productName: 'Acme Docs', colors: DEFAULT_COLORS, logoId });
+    const icons = () =>
+      Array.from(head.querySelectorAll('link[rel="icon"]')).map((l) => [
+        l.getAttribute('sizes'),
+        l.getAttribute('type'),
+        l.getAttribute('href'),
+      ]);
+    const touch = () => head.querySelector('link[rel="apple-touch-icon"]')?.getAttribute('href');
+    expect(icons()).toEqual([
+      ['16x16', 'image/png', logoAssetUrl(logoId, 'favicon-16')],
+      ['32x32', 'image/png', logoAssetUrl(logoId, 'favicon-32')],
+    ]);
+    expect(touch()).toBe(logoAssetUrl(logoId, 'apple-touch-icon'));
+    expect(head.querySelectorAll('link[rel="apple-touch-icon"]')).toHaveLength(1);
+
+    svc.apply({ productName: 'Acme Docs', colors: DEFAULT_COLORS });
+    expect(icons()).toEqual([[null, 'image/svg+xml', 'favicon.svg']]);
+    expect(touch()).toBe('apple-touch-icon.png');
+  });
+
+  it('takes the logo id the gateway reports on load', async () => {
+    const svc = TestBed.inject(BrandingService);
+    const loading = svc.load();
+    const http = TestBed.inject(HttpTestingController);
+    http.expectOne(BRANDING_URL).flush({});
+    http.expectOne(BRANDING_API_URL).flush({ productName: 'Acme Docs', logoId: 'b'.repeat(32) });
+    await loading;
+    expect(svc.branding().logoId).toBe('b'.repeat(32));
+    expect(logoAssetUrl('b'.repeat(32), 'logo')).toMatch(
+      new RegExp(`/api/branding/assets/${'b'.repeat(32)}/logo\.png$`),
+    );
   });
 
   it('still applies the branding when storage refuses to cache it', () => {

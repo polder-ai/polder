@@ -1,8 +1,8 @@
 # Settings and the admin token
 
 Some settings can be changed in the web app, under **Administration > Settings**, without a
-restart: the product name, the four brand colors, the assistant's name and gender, and the
-language of the answers the gateway writes itself. This page explains who may change them, where
+restart: the product name, the logo, the four brand colors, the assistant's name and gender, and
+the language of the answers the gateway writes itself. This page explains who may change them, where
 the admin token of a single-user installation lives, and how to lock the settings.
 
 ## Where a value comes from
@@ -60,12 +60,53 @@ Values from `polder.yaml` and `branding.json` are not refused: the gateway start
 browser logs a warning, and the settings page shows their contrast and the nearest passing tones.
 A change to a name or the language saves even while a stored color fails.
 
+### The logo
+
+Under **Logo**, choose a PNG file (at most 10 MB and 8192 pixels on a side). One logo serves both
+themes, so pick one that reads on a light and a dark background. The browser does the image work;
+the gateway never decodes an image:
+
+- It makes the files the app needs: the logo itself, at most 1024 pixels on its longest side,
+  and square icons with the logo centered: favicons of 16 and 32 pixels, an apple-touch icon of
+  180 pixels, app icons of 192 and 512 pixels, and a maskable icon of 512 pixels that keeps the
+  logo inside the circle a launcher may cut it to. The apple-touch and maskable icons get a white
+  background, or a near-black one for a light logo.
+- It shows a preview, and **proposed colors** for both themes: taken from the logo and moved to
+  the nearest tone that passes [the contrast check](#the-contrast-check). **Use the proposed
+  colors** fills in the four color fields; **Save** applies them as any other change.
+
+**Use this logo** uploads the files. The logo, the favicon, and the app icons change at once, in
+this browser and on the next page load in every other one. **Back to the default logo** removes
+the upload. Both are recorded in the audit log, and both are refused while the settings are
+[locked](#lock-the-settings).
+
+The gateway checks every file again and refuses the whole upload (HTTP 400 `invalid_logo`, with
+a reason per file) unless each one is a plain PNG of the expected size:
+
+- the PNG signature, the header, and a valid checksum on every part of the file;
+- exactly the pixel size of each icon, and at most 1024 pixels for the logo;
+- no animation (APNG), no text or Exif metadata, no unknown or repeated parts, a color profile
+  of at most 64 KB, and nothing after the end of the image;
+- a size cap per file (16 KB for the smallest favicon, 4.5 MB for the logo). SVG and other formats
+  are never accepted.
+
+It stores the files under a random name in `data/branding/` (in a checkout) or
+`<data>/branding/` (see [What lives where](../what-lives-where.md)), readable only by you on
+Linux and macOS, and keeps one set: a new upload replaces the old files once it is saved. Anyone
+may fetch the current files from `/api/branding/assets/<id>/<file>.png`, because the favicon is
+needed before anyone signs in; they are served from memory as `image/png` with
+`X-Content-Type-Options: nosniff` and a Content-Security-Policy that allows nothing, at most 600
+requests a minute per client address. The web app manifest,
+`/api/branding/manifest.webmanifest`, is written by the gateway from the current product name,
+colors, and icons.
+
 ### No flash of the default brand
 
-The web app remembers the last product name and colors the gateway reported in the browser's
-local storage (`polder.branding`). On the next visit it applies them before anything is painted,
-so a rebranded app never shows the default name or colors first. Without local storage (blocked
-or in a private window) the defaults show until the gateway answers.
+The web app remembers the last product name, colors, and logo the gateway reported in the
+browser's local storage (`polder.branding`; the logo as its id, never as an address). On the next
+visit it applies them before anything is painted, so a rebranded app never shows the default
+name, colors, favicon, or start-up image first. Without local storage (blocked or in a private
+window) the defaults show until the gateway answers.
 
 ## Who is an admin
 
@@ -161,12 +202,14 @@ fields, and lock again.
 
 ## Requests the gateway refuses
 
-The settings API (`GET` and `PUT /api/settings`), the access administration
+The settings API (`GET` and `PUT /api/settings`, `POST` and `DELETE /api/settings/logo`), the
+access administration
 (`/api/access-admin/…`), the sign-in link, and the sign-out only accept requests whose `Host`
 header is `127.0.0.1`, `localhost`, or `[::1]` with the gateway's port, and whose `Origin`, when
 the browser sends one, is the gateway itself. Only while the gateway does not serve the web app
 itself (development with `run-all --dev`, where the `ng serve` dev server runs on another port)
-are the origins of `api.corsOrigins` accepted too. A write must send JSON (else HTTP 415).
+are the origins of `api.corsOrigins` accepted too. A write must send JSON (else HTTP 415); the
+logo upload must send `multipart/form-data` with only the expected files.
 With sign-in on and `api.publicUrl` set, the public address is accepted too. This stops other
 websites from changing your settings through your browser, including through DNS rebinding.
 Every change is recorded in the gateway's audit log with who made it and the old and new values.

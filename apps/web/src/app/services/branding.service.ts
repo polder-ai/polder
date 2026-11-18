@@ -5,8 +5,8 @@
  *
  *   - the gateway's public `GET /api/branding` (ADR 0011): product name and
  *     colours as an admin set them in Administration → Settings, else as
- *     polder.yaml's `branding` section says. When the gateway answers, its
- *     valid fields win;
+ *     polder.yaml's `branding` section says, and the id of an uploaded logo
+ *     (ADR 0012). When the gateway answers, its valid fields win;
  *   - `branding.json` next to `index.html` (`public/branding.json` in the
  *     source tree, a plain file in the build output): the logo files, and the
  *     fallback name and colours while the gateway is unreachable (or answers
@@ -28,10 +28,15 @@
  * of palette.util.ts; one from branding.json or polder.yaml is still
  * applied, with a console warning.
  *
+ * An uploaded logo (`logoId`) replaces the logo files of branding.json in
+ * both themes (logoAssetUrl), and the favicon links in <head>: the PNG
+ * favicons and the apple-touch icon of its set, else the defaults again.
+ *
  * No flash of the default brand: whenever the gateway reported the branding,
- * the product name and those properties are cached in localStorage
- * (BRANDING_CACHE_KEY), and `public/theme-init.js` applies them before the
- * first paint of the next visit.
+ * the product name, those properties and the logo id (only the id, never a
+ * URL) are cached in localStorage (BRANDING_CACHE_KEY), and
+ * `public/theme-init.js` applies them before the first paint of the next
+ * visit.
  */
 
 import { HttpClient } from '@angular/common/http';
@@ -43,7 +48,7 @@ import {
   provideAppInitializer,
   signal,
 } from '@angular/core';
-import type { BrandingResponse } from '@polder-ai/shared-types';
+import { type BrandingResponse, LOGO_ID_PATTERN, type LogoVariant } from '@polder-ai/shared-types';
 import {
   BehaviorSubject,
   type Observable,
@@ -74,6 +79,8 @@ export interface Branding {
   primaryColor: { light: string; dark: string };
   /** Secondary colour per theme, `#rrggbb`: the amber accent fills. */
   secondaryColor: { light: string; dark: string };
+  /** The uploaded logo's asset id (both themes); null: the logo files above. */
+  logoId: string | null;
 }
 
 export const DEFAULT_BRANDING: Branding = {
@@ -85,6 +92,7 @@ export const DEFAULT_BRANDING: Branding = {
     light: DEFAULT_PALETTE.light.secondary,
     dark: DEFAULT_PALETTE.dark.secondary,
   },
+  logoId: null,
 };
 
 /** Where the operator file is served, relative to the base href. */
@@ -96,10 +104,20 @@ export const BRANDING_API_TIMEOUT_MS = 3000;
 
 /**
  * The localStorage key of the last branding the gateway reported, read by
- * `public/theme-init.js` before the first paint: `{ name, vars }`, where
- * `vars` maps `--pl-brand-*` properties to `#rrggbb`. Keep in sync.
+ * `public/theme-init.js` before the first paint: `{ name, vars, logoId? }`,
+ * where `vars` maps `--pl-brand-*` properties to `#rrggbb` and `logoId` is
+ * the uploaded logo's asset id. Keep in sync.
  */
 export const BRANDING_CACHE_KEY = 'polder.branding';
+
+/** The favicon and apple-touch icon of index.html, used while no logo is uploaded. */
+export const DEFAULT_FAVICON = 'favicon.svg';
+export const DEFAULT_TOUCH_ICON = 'apple-touch-icon.png';
+
+/** The URL of `variant` of the uploaded logo `id` (GET /api/branding/assets/...). */
+export function logoAssetUrl(id: string, variant: LogoVariant): string {
+  return `${environment.apiBaseUrl}/api/branding/assets/${id}/${variant}.png`;
+}
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 
@@ -140,8 +158,12 @@ export class BrandingService {
     if (gateway !== null) this.remember(this.state());
   }
 
-  /** Applies branding the gateway just reported, e.g. after Administration → Settings saved. */
-  apply(gateway: Pick<BrandingResponse, 'productName' | 'colors'>): void {
+  /**
+   * Applies branding the gateway just reported, e.g. after Administration →
+   * Settings saved or a logo upload. `logoId` absent means the default logo,
+   * as in GET /api/branding: pass the one of the settings answer along.
+   */
+  apply(gateway: Pick<BrandingResponse, 'productName' | 'colors' | 'logoId'>): void {
     this.set(withGatewayBranding(this.state(), gateway));
     this.remember(this.state());
   }
@@ -150,6 +172,45 @@ export class BrandingService {
     this.state.set(branding);
     this.names.next(branding.name);
     this.applyColors(branding);
+    this.applyIcons(branding.logoId);
+  }
+
+  /** The favicon links in <head>: the uploaded set's PNGs, or the defaults of index.html. */
+  private applyIcons(logoId: string | null): void {
+    const head = this.document.head;
+    if (!head) return;
+    for (const link of Array.from(head.querySelectorAll('link[rel="icon"]'))) link.remove();
+    const link = (attrs: Record<string, string>): HTMLLinkElement => {
+      const el = this.document.createElement('link');
+      for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+      return el;
+    };
+    if (logoId === null) {
+      head.append(link({ rel: 'icon', type: 'image/svg+xml', href: DEFAULT_FAVICON }));
+    } else {
+      for (const [size, variant] of [
+        ['16x16', 'favicon-16'],
+        ['32x32', 'favicon-32'],
+      ] as const) {
+        head.append(
+          link({
+            rel: 'icon',
+            type: 'image/png',
+            sizes: size,
+            href: logoAssetUrl(logoId, variant),
+          }),
+        );
+      }
+    }
+    let touch = head.querySelector('link[rel="apple-touch-icon"]');
+    if (touch === null) {
+      touch = link({ rel: 'apple-touch-icon' });
+      head.append(touch);
+    }
+    touch.setAttribute(
+      'href',
+      logoId === null ? DEFAULT_TOUCH_ICON : logoAssetUrl(logoId, 'apple-touch-icon'),
+    );
   }
 
   private async fetch(url: string, ms?: number): Promise<unknown> {
@@ -179,13 +240,17 @@ export class BrandingService {
     }
   }
 
-  /** Caches the name and colours for theme-init.js; storage may be off or full. */
+  /** Caches the name, colours and logo id for theme-init.js; storage may be off or full. */
   private remember(branding: Branding): void {
     try {
       // Reading `localStorage` itself throws where storage is blocked.
       this.document.defaultView?.localStorage.setItem(
         BRANDING_CACHE_KEY,
-        JSON.stringify({ name: branding.name, vars: brandingVars(branding) }),
+        JSON.stringify({
+          name: branding.name,
+          vars: brandingVars(branding),
+          ...(branding.logoId === null ? {} : { logoId: branding.logoId }),
+        }),
       );
     } catch {
       // No cache: the next visit paints the default brand until the gateway answers.
@@ -241,12 +306,15 @@ export function parseBranding(raw: unknown): Branding {
       light: hexColor(secondary['light'], DEFAULT_BRANDING.secondaryColor.light),
       dark: hexColor(secondary['dark'], DEFAULT_BRANDING.secondaryColor.dark),
     },
+    // Only the gateway names an uploaded logo.
+    logoId: null,
   };
 }
 
 /**
  * `base` with the valid fields of the gateway's branding (BrandingResponse)
- * on top: product name and colours. Logos stay the file's.
+ * on top: product name, colours, and the uploaded logo's id (absent or
+ * malformed: none, the file's logos apply).
  */
 export function withGatewayBranding(base: Branding, raw: unknown): Branding {
   if (!isRecord(raw)) return base;
@@ -266,7 +334,13 @@ export function withGatewayBranding(base: Branding, raw: unknown): Branding {
       light: hexColor(light['secondary'], base.secondaryColor.light),
       dark: hexColor(dark['secondary'], base.secondaryColor.dark),
     },
+    logoId: isLogoId(raw['logoId']) ? raw['logoId'] : null,
   };
+}
+
+/** True for an asset id as the gateway generates it: 32 lower-case hex digits. */
+export function isLogoId(value: unknown): value is string {
+  return typeof value === 'string' && LOGO_ID_PATTERN.test(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

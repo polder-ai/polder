@@ -7,13 +7,19 @@
     <base href="/" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
+    <!--
+      The default icons; with an uploaded logo theme-init.js points them at its
+      PNG set, and BrandingService keeps them current. The gateway writes the
+      web manifest from the current branding.
+    -->
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <link rel="manifest" href="api/branding/manifest.webmanifest" />
     <!--
       Before first paint: the theme, the language of <html>, and the last known
-      branding (title, colors). A file, not an inline script, so the gateway's
-      Content-Security-Policy needs no 'unsafe-inline' for scripts.
-      Synchronous on purpose.
+      branding (title, colors, logo). A file, not an inline script, so the
+      gateway's Content-Security-Policy needs no 'unsafe-inline' for scripts.
+      Synchronous on purpose, after the links above.
     -->
     <script src="theme-init.js"></script>
     <style>
@@ -48,10 +54,12 @@
         opacity: 0;
         pointer-events: none;
       }
-      #splash-screen img {
+      /* The cached uploaded logo (theme-init.js), else the Polder mark. */
+      #splash-screen .splash-mark {
         display: block;
         width: 72px;
         height: 72px;
+        background: var(--pl-splash-image, url('images/polder-mark.svg')) center / contain no-repeat;
       }
       #splash-screen .splash-note {
         position: absolute;
@@ -82,7 +90,7 @@
   <body class="splash-active">
     <!-- Static splash: painted before Angular boots, removed by SplashScreenService.hide(). -->
     <div id="splash-screen" role="status" aria-label="Polder AI">
-      <img src="images/polder-mark.svg" alt="" width="72" height="72" fetchpriority="high" />
+      <div class="splash-mark" aria-hidden="true"></div>
       <noscript>
         <!-- No script runs here, so no product name: it could be the wrong one. -->
         <p class="splash-note">This app needs JavaScript. Turn it on and reload the page.</p>

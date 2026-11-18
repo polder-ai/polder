@@ -2,9 +2,15 @@
  * Before first paint: the theme (so dark mode never flashes light), the
  * language of <html>, and the last branding the gateway reported (so the
  * default brand never flashes: the product name as the title and on the
- * splash, and the brand colours as custom properties). ThemeService,
+ * splash, the brand colours as custom properties, and an uploaded logo's
+ * favicons, apple-touch icon and splash image). ThemeService,
  * LanguageService and BrandingService take over on boot; keep the storage
  * keys in sync with them (BRANDING_CACHE_KEY for 'polder.branding').
+ *
+ * The cache holds the logo's asset id, never a URL: the URLs are built here
+ * from an id of exactly 32 lower-case hex digits, so a tampered cache cannot
+ * point the page anywhere else. On the `ng serve` dev server (port 4200) the
+ * gateway is on port 3000 of the same host, as environment.ts says.
  *
  * A file rather than an inline script, so the Content-Security-Policy the
  * gateway sends can stay at script-src 'self'. index.html loads it
@@ -37,10 +43,23 @@
   }
   root.lang = lang;
 
-  // { name, vars } as BrandingService caches it; anything malformed is skipped,
-  // and without storage (blocked, private mode) the defaults of index.html and
-  // tokens.css stay.
+  var api = '';
+  if (
+    (location.protocol === 'http:' || location.protocol === 'https:') &&
+    location.port === '4200'
+  ) {
+    api = location.protocol + '//' + location.hostname + ':3000';
+  }
+  if (api !== '') {
+    var manifest = document.querySelector('link[rel="manifest"]');
+    if (manifest) manifest.setAttribute('href', api + '/api/branding/manifest.webmanifest');
+  }
+
+  // { name, vars, logoId? } as BrandingService caches it; anything malformed
+  // is skipped, and without storage (blocked, private mode) the defaults of
+  // index.html and tokens.css stay.
   var name = null;
+  var logo = null;
   try {
     var cached = JSON.parse(localStorage.getItem('polder.branding') || 'null');
     if (cached && typeof cached === 'object') {
@@ -60,8 +79,31 @@
         name = cached.name.trim().slice(0, 60);
         document.title = name;
       }
+      if (typeof cached.logoId === 'string' && /^[0-9a-f]{32}$/.test(cached.logoId)) {
+        logo = cached.logoId;
+      }
     }
   } catch (e) {}
+  if (logo !== null) {
+    // The links come before this script in index.html; the splash reads the
+    // variable from its inline style, so nothing waits for the DOM.
+    var assets = api + '/api/branding/assets/' + logo + '/';
+    var icon = document.querySelector('link[rel="icon"]');
+    if (icon) {
+      icon.setAttribute('type', 'image/png');
+      icon.setAttribute('sizes', '32x32');
+      icon.setAttribute('href', assets + 'favicon-32.png');
+      var small = document.createElement('link');
+      small.setAttribute('rel', 'icon');
+      small.setAttribute('type', 'image/png');
+      small.setAttribute('sizes', '16x16');
+      small.setAttribute('href', assets + 'favicon-16.png');
+      icon.parentNode.insertBefore(small, icon);
+    }
+    var touch = document.querySelector('link[rel="apple-touch-icon"]');
+    if (touch) touch.setAttribute('href', assets + 'apple-touch-icon.png');
+    root.style.setProperty('--pl-splash-image', 'url("' + assets + 'icon-192.png")');
+  }
   if (name !== null) {
     // The splash comes after this script in index.html.
     document.addEventListener(
