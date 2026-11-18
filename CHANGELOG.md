@@ -286,6 +286,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Indexing and search work again when the data folder path has characters outside the Windows
+  code page (for example a user profile named Jörg): FAISS index files are opened through
+  Python instead of the ANSI code page (#77).
 - The model downloader follows Hugging Face's current download host `us.aws.cdn.hf.co` again,
   so a fresh install can fetch the `hf` snapshots (bge-m3 tokenizer, mmarco reranker) and the GGUF
   files instead of stopping with "redirect refused". The host is allowed by its exact name, and
