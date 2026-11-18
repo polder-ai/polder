@@ -70,7 +70,7 @@ Open:
 - [ ] A setup wizard in the web app ([#48](https://github.com/polder-ai/polder/issues/48))
 - [ ] One bundle per operating system, without a preinstalled Python, Node.js, or C toolchain
       ([#49](https://github.com/polder-ai/polder/issues/49))
-- [ ] Logo upload, a favicon set, and a palette proposal
+- [x] Logo upload, a favicon set, and a palette proposal
       ([#50](https://github.com/polder-ai/polder/issues/50))
 - [x] Classify documents without Ollama by default
       ([#51](https://github.com/polder-ai/polder/issues/51))

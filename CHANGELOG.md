@@ -9,6 +9,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Administration > Settings takes a logo. The browser checks the PNG, makes the favicons and app
+  icons from it (16, 32, 180, 192, 512, and a maskable 512 pixels), and proposes brand colors for
+  both themes that pass the WCAG 2.2 AA contrast check. The gateway checks every file again
+  (signature, checksums, exact sizes, an allow-list of chunk types each at most once, a color
+  profile of at most 64 KB, no animation, text, or trailing data), keeps one set in
+  `<data>/branding/` (`data/branding/` in a checkout), serves it from memory with `nosniff`, a
+  Content-Security-Policy that allows nothing and a per-address rate limit, and writes the web
+  manifest from the current branding. The logo, favicon, and start-up image apply before the first
+  paint (#50).
 - Bundle mode for the coming per-OS downloads: a `bundle.json` marker at the installation root
   makes `tools/run-all.py` start the Python services with the bundled Python
   (`python -I -m polder_sdk.bundle run <command>`) and the API gateway with the bundled Node.js
