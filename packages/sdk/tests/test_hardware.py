@@ -609,6 +609,92 @@ def test_detect_windows_dxgi_hang_times_out(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# cpu_name: the CPU-name probe alone
+# ---------------------------------------------------------------------------
+
+RYZEN_BRAND = "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S"
+
+
+def _only_the_cpu_probe(**overrides) -> WindowsProbes:
+    """Windows probes where everything but the CPU name fails the test when called."""
+
+    def forbidden(*_args):
+        pytest.fail("cpu_name must run only the CPU-name probe")
+
+    probes = WindowsProbes(
+        visible_memory=forbidden,
+        installed_memory=forbidden,
+        feature_present=forbidden,
+        physical_cores=forbidden,
+        native_machine=forbidden,
+        cpu_name=lambda: RYZEN_BRAND,
+        dxgi_adapters=forbidden,
+        os_version=forbidden,
+    )
+    for name, value in overrides.items():
+        setattr(probes, name, value)
+    return probes
+
+
+def test_cpu_name_on_windows_is_the_brand_string(monkeypatch):
+    # The environment's family string is not the brand; the registry probe is.
+    monkeypatch.setenv("PROCESSOR_IDENTIFIER", "AMD64 Family 26 Model 112 Stepping 0, AuthenticAMD")
+
+    assert hardware.cpu_name(platform="win32", windows=_only_the_cpu_probe()) == RYZEN_BRAND
+
+
+def test_cpu_name_on_macos_runs_only_sysctl():
+    runner = FakeRunner({"sysctl": ok(SYSCTL_M3)})
+
+    assert hardware.cpu_name(platform="darwin", runner=runner) == "Apple M3 Pro"
+    assert [Path(cmd[0]).name for cmd, _ in runner.calls] == ["sysctl"]
+    assert all(timeout <= hardware.SYSCTL_TIMEOUT_S for _, timeout in runner.calls)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_cpu_name_is_the_name_detect_hardware_reports(tmp_path, platform):
+    proc = _proc(tmp_path, CPUINFO_AVX2)
+    runner = FakeRunner({"sysctl": ok(SYSCTL_M3), "system_profiler": ok("{}")})
+    report = hardware.detect_hardware(
+        platform=platform,
+        machine="x86_64",
+        environ={"PROCESSOR_ARCHITECTURE": "AMD64"},
+        runner=runner,
+        which=lambda _: None,
+        sysfs_root=tmp_path / "missing-sys",
+        proc_root=proc,
+        windows=fake_windows(),
+    )
+
+    name = hardware.cpu_name(
+        platform=platform, runner=runner, proc_root=proc, windows=fake_windows()
+    )
+
+    assert name
+    assert name == report.cpu.name
+
+
+def _raise_os_error(*_args):
+    raise OSError("probe failed")
+
+
+@pytest.mark.parametrize(
+    ("platform", "kwargs"),
+    [
+        ("win32", {"windows": _only_the_cpu_probe(cpu_name=_raise_os_error)}),
+        ("darwin", {"runner": FakeRunner({"sysctl": subprocess.TimeoutExpired("sysctl", 5)})}),
+        ("darwin", {"runner": FakeRunner({})}),
+        ("linux", {}),  # proc_root: a missing folder under tmp_path
+        ("sunos5", {}),
+    ],
+)
+def test_cpu_name_never_raises(tmp_path, platform, kwargs):
+    kwargs = {"proc_root": tmp_path / "missing-proc", **kwargs}
+
+    assert hardware.cpu_name(platform=platform, **kwargs) == ""
+
+
+# ---------------------------------------------------------------------------
 # Stage 2: llama-server --list-devices
 # ---------------------------------------------------------------------------
 

@@ -45,8 +45,9 @@ Usage::
     python -m polder_sdk.hardware                       # stage 1, JSON on stdout
     python -m polder_sdk.hardware --with-llama runtime/llama.cpp/current/llama-server
 
-    from polder_sdk.hardware import detect_hardware
+    from polder_sdk.hardware import cpu_name, detect_hardware
     report = detect_hardware()
+    name = cpu_name()  # the CPU brand string alone, without the other probes
 """
 
 from __future__ import annotations
@@ -1290,6 +1291,42 @@ def detect_hardware(
         report.llama = probe_llama_devices(llama_server, runner=runner)
     infer_unified_memory(report)
     return report
+
+
+def cpu_name(
+    *,
+    platform: str | None = None,
+    runner: Runner = run_command,
+    proc_root: Path = Path("/proc"),
+    windows: WindowsProbes | None = None,
+) -> str:
+    """The CPU brand string :func:`detect_hardware` reports, from the CPU-name probe alone.
+
+    For callers that only need the name (the profile fingerprint check in every process
+    banner): no DXGI, ``system_profiler``, or ``nvidia-smi``. Windows reads the registry's
+    ``ProcessorNameString`` (``PROCESSOR_IDENTIFIER`` names only the family), macOS runs
+    ``sysctl machdep.cpu.brand_string`` with a short timeout, Linux reads ``cpuinfo``. Never
+    calls WMI and never raises: an unknown name is ``""``. The keywords exist for tests, as
+    in :func:`detect_hardware`.
+    """
+    os_name, _ = _os_names(sys.platform if platform is None else platform)
+    try:
+        if os_name == "windows":
+            probes = windows if windows is not None else windows_probes()
+            return probes.cpu_name()
+        if os_name == "macos":
+            result = _try_run(
+                runner, ["sysctl", "machdep.cpu.brand_string"], SYSCTL_TIMEOUT_S, [], "sysctl"
+            )
+            if result is None:
+                return ""
+            return parse_sysctl(result.stdout).get("machdep.cpu.brand_string", "")
+        if os_name == "linux":
+            text = (proc_root / "cpuinfo").read_text(encoding="utf-8", errors="replace")
+            return parse_cpuinfo(text).name
+    except Exception:
+        return ""
+    return ""
 
 
 # ---------------------------------------------------------------------------

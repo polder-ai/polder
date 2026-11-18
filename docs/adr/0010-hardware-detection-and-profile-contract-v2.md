@@ -88,3 +88,16 @@ The gateway exposes it to the setup wizard and the settings page.
   profile id, and contributors could no longer add a hardware class with a YAML file. Rejected.
 - **Re-detect on every start and switch automatically.** Rejected: a switch can change the
   embedding engine and silently invalidate the index.
+
+## Amendments
+
+**Amendment (2026-11, issue #60).** A changed fingerprint asks the user only when it would change
+the profile. When the recommendation for the new hardware is the recorded profile, every rule of
+that profile still holds, so nothing the user agreed to changes: no other model, embedding engine,
+or index. `tools/setup.py --profile auto` then records the new fingerprint, names the change once,
+and continues; warnings that apply are still shown. When the recommendation differs, including
+when the recorded profile no longer fits, Polder keeps the recorded profile and asks, as before.
+`select` stays read-only; only a successful setup run or `record` writes `state.json`. run-all and
+`polder doctor` keep warning about the changed fingerprint until setup runs. Startup fingerprint
+checks use the CPU name from `polder_sdk.hardware`, the same source selection and the fingerprint
+use.

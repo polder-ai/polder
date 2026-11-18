@@ -286,6 +286,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when the version matches, instead of turning **UNKNOWN**, so `--check` gives the same answer on
   every OS, and `--check` prints a diff. `THIRD-PARTY-LICENSES.md` now lists the licenses of
   `accelerate`, `sentencepiece`, and `pymupdf` (#58).
+- The CPU check of a profile (`match.cpu_contains`) uses the processor brand name on Windows too,
+  not the family string in `PROCESSOR_IDENTIFIER`. run-all no longer warns that a Ryzen AI Max
+  machine does not contain "Ryzen AI Max" (#60).
+- After a hardware change where the recommended profile is the recorded one, `setup --profile auto`
+  records the new hardware and continues instead of asking. Only the refusal line of a real
+  switch is shown as an error (#60).
+- `setup --profile auto` asks the installed GPU build of llama.cpp which devices it can use, so
+  the backend no longer has to be inferred. The new `tools/setup-llama.py --active-server` prints
+  that build as JSON (#60).
 - The gateway's CORS policy allows `PUT`, so the web app on its own port (development, the
   quickstart) can save a role edit and the settings.
 

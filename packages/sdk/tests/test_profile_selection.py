@@ -656,6 +656,86 @@ def test_a_hardware_change_proposes_but_does_not_switch(tmp_path):
     assert any("Polder keeps cpu-16gb" in warning for warning in selection.warnings)
 
 
+def test_a_hardware_change_that_keeps_the_same_profile_needs_no_confirmation(tmp_path):
+    # Recorded with a 96 GB carve-out (32 GB visible); now 32 GB carve-out (96 GB visible).
+    state = _state_for(ryzen_ai_max_windows(carve_out_gb=96), "amd-unified-64gb", tmp_path)
+
+    selection = select_profile(ryzen_ai_max_windows(), shipped(), state=state)
+
+    assert selection.profile_id == "amd-unified-64gb"
+    assert not selection.needs_confirmation
+    assert selection.profile_to_use == "amd-unified-64gb"
+    assert selection.hardware_changed
+    assert "memory 32 GB -> 96 GB" in selection.hardware_changes
+    assert len(selection.notices) == 1
+    notice = selection.notices[0]
+    assert "hardware changed since amd-unified-64gb was chosen" in notice
+    assert "memory 32 GB -> 96 GB" in notice
+    assert "amd-unified-64gb still fits and stays" in notice
+    assert not any("Polder keeps" in warning for warning in selection.warnings)
+    assert not any("hardware changed" in warning for warning in selection.warnings)
+
+
+def test_a_hardware_change_the_recorded_profile_no_longer_fits_needs_confirmation(tmp_path):
+    state = _state_for(ryzen_ai_max_windows(), "amd-unified-64gb", tmp_path)
+
+    selection = select_profile(ryzen_ai_max_windows(carve_out_gb=96), shipped(), state=state)
+
+    assert selection.profile_id == FALLBACK_PROFILE_ID
+    assert selection.needs_confirmation
+    assert selection.profile_to_use is None
+    assert selection.hardware_changed
+    assert selection.notices == []
+    assert any("Polder keeps amd-unified-64gb" in warning for warning in selection.warnings)
+
+
+def test_a_kept_profile_still_shows_the_warnings_that_apply(tmp_path):
+    state = _state_for(cpu_only_laptop_12gb(), FALLBACK_PROFILE_ID, tmp_path)
+    grown = cpu_only_laptop_12gb()
+    grown.memory.visible_bytes = _gb(13.6)
+
+    selection = select_profile(grown, shipped(), state=state)
+
+    assert selection.profile_to_use == FALLBACK_PROFILE_ID
+    assert not selection.needs_confirmation
+    assert selection.notices
+    assert any("meant for at least 16 GB" in warning for warning in selection.warnings)
+
+
+def test_a_kept_fallback_is_not_said_to_fit(tmp_path, monkeypatch):
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / f"{FALLBACK_PROFILE_ID}.yaml").write_text(
+        yaml.safe_dump(
+            {"profile": {"id": FALLBACK_PROFILE_ID, "role": "serving", "match": {"os": "macos"}}}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(profiles))
+    state = _state_for(cpu_only_laptop_12gb(), FALLBACK_PROFILE_ID, tmp_path)
+    grown = cpu_only_laptop_12gb()
+    grown.memory.visible_bytes = _gb(31.4)
+
+    selection = select_profile(grown, load_all_profiles(), state=state)
+
+    assert selection.fallback
+    assert selection.profile_to_use == FALLBACK_PROFILE_ID
+    assert selection.notices == [
+        f"This computer's hardware changed since {FALLBACK_PROFILE_ID} was chosen "
+        f"(memory 12 GB -> 31 GB); {FALLBACK_PROFILE_ID} is still the fallback and stays."
+    ]
+
+
+def test_the_same_hardware_reports_no_hardware_change(tmp_path):
+    report = ryzen_ai_max_windows()
+    state = _state_for(report, "amd-unified-64gb", tmp_path)
+
+    selection = select_profile(report, shipped(), state=state)
+
+    assert not selection.hardware_changed
+    assert selection.notices == []
+
+
 def test_the_same_hardware_keeps_the_recorded_choice(tmp_path):
     report = mac("Apple M3 Pro", 36)
     state = _state_for(report, "cpu-16gb", tmp_path)
@@ -756,6 +836,35 @@ def test_cli_record_then_select_after_a_hardware_change_exits_2(capsys, tmp_path
     assert rc == 2
     assert "Current: cpu-16gb" in out
     assert "Not switched. To use the recommendation: python3 tools/setup.py --profile" in out
+
+
+def test_cli_select_after_a_change_that_keeps_the_profile_exits_0(capsys):
+    detect_old, _ = _fake_detect(ryzen_ai_max_windows(carve_out_gb=96))
+    detect_new, _ = _fake_detect(ryzen_ai_max_windows())
+    assert profile_mod.main(["record", "amd-unified-64gb"], detect=detect_old) == 0
+    capsys.readouterr()
+
+    rc = profile_mod.main(["select"], detect=detect_new)
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Current: amd-unified-64gb" in out
+    assert "Not switched" not in out
+    notice_lines = [line for line in out.splitlines() if "hardware changed since" in line]
+    assert len(notice_lines) == 1
+    assert "memory 32 GB -> 96 GB" in notice_lines[0]
+    assert "WARNING" not in notice_lines[0]
+
+    rc = profile_mod.main(["select", "--json"], detect=detect_new)
+
+    data = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert data["needs_confirmation"] is False
+    assert data["profile_to_use"] == "amd-unified-64gb"
+    assert data["hardware_changed"] is True
+    assert "memory 32 GB -> 96 GB" in data["hardware_changes"]
+    assert len(data["notices"]) == 1
+    assert "amd-unified-64gb still fits and stays" in data["notices"][0]
 
 
 def test_cli_record_refuses_an_unknown_profile(capsys):

@@ -31,9 +31,16 @@ because it would otherwise fetch the weights of every profile.
 
 ``--profile auto`` detects the hardware after the python phase (it runs
 ``python -m polder_sdk.profile select`` in the workspace environment) and uses
-the recommended profile. It never switches on its own: when ``state.json``
-records a profile chosen on different hardware, or no profile matches, setup
-stops before the profile phase and asks for an explicit ``--profile <id>``.
+the recommended profile. When a GPU build of llama.cpp is installed
+(``setup-llama.py --active-server``), detection also asks its ``llama-server``;
+a CPU-only build is not asked, and a build installed with ``--allow-unpinned`` is
+flagged. A dry run still detects, but never runs that ``llama-server``: it leaves
+out ``--with-llama`` and says what the real run would pass. Setup never switches
+on its own: when ``state.json`` records a profile chosen on different hardware and
+the recommendation differs, or no profile matches, it stops before the profile
+phase and asks for an explicit ``--profile <id>``. When the hardware changed but
+the recommendation is still the recorded profile, setup keeps it and prints a
+notice.
 A successful run records the profile and a hardware fingerprint in
 ``state.json`` (``<data>/state.json``, or ``data/state.json`` in a checkout).
 
@@ -62,6 +69,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
+from typing import Literal
 
 from bootstrap_helpers import resolve_uv
 
@@ -73,6 +81,8 @@ ENV_PROFILE = "POLDER_PROFILE"
 ENV_PROFILES_DIR = "POLDER_PROFILES_DIR"
 # `--profile auto`: detect the hardware and use the recommended profile (polder_sdk.profile).
 AUTO_PROFILE = "auto"
+# The backend name `setup-llama.py --active-server` reports for a build without a GPU backend.
+CPU_BACKEND = "cpu"
 OLLAMA_INSTALL_URL = "https://ollama.com"
 FILESYSTEM_CONFIG = Path("agents") / "filesystem" / "config.yaml"
 FILESYSTEM_CONFIG_EXAMPLE = Path("agents") / "filesystem" / "config.example.yaml"
@@ -97,6 +107,9 @@ PROFILE_PROBE = (
     "print('@@extras@@'); "
     "print(*((profile.runtime.get('setup') or {}).get('extras') or []), sep='\\n')"
 )
+
+
+Level = Literal["info", "warn", "error"]
 
 
 def info(message: str) -> None:
@@ -309,16 +322,45 @@ def parse_selection(output: str) -> dict[str, object] | None:
     return None
 
 
-def auto_profile_choice(selection: Mapping[str, object]) -> tuple[str | None, list[str]]:
+def parse_active_server(output: str) -> tuple[str, bool] | None:
+    """The GPU ``(llama-server, pinned)`` that ``setup-llama.py --active-server`` printed, or None.
+
+    ``pinned`` is False only when the record says so (an ``--allow-unpinned`` install).
+    None when nothing is installed (``{}``) or the build is CPU-only: a CPU build tells
+    nothing the hardware inference does not, so it is never asked. Raises ``ValueError``
+    when the output holds no JSON object, or a record without a ``server`` path and a
+    ``backend`` name.
+    """
+    record = parse_selection(output)
+    if record is None:
+        raise ValueError("no JSON object in the output")
+    if not record:
+        return None
+    server, backend = record.get("server"), record.get("backend")
+    if not isinstance(server, str) or not server or not isinstance(backend, str) or not backend:
+        raise ValueError("the record has no `server` path and `backend` name")
+    if backend.strip().lower() == CPU_BACKEND:
+        return None
+    return server, record.get("pinned") is not False
+
+
+def auto_profile_choice(
+    selection: Mapping[str, object],
+) -> tuple[str | None, list[tuple[Level, str]]]:
     """The profile ``--profile auto`` uses, and the lines to show; None means: ask.
 
     Returns the recorded or recommended profile, unless the hardware changed since a profile
-    was recorded or nothing matches: then None, and the lines say which ``--profile`` to pass.
+    was recorded (and the recommendation differs) or nothing matches: then None, and the last
+    line says which ``--profile`` to pass. Each line carries its level: the reason and the
+    notices are information, the warnings are warnings, only that refusal is an error.
     """
-    lines = [str(selection.get("reason") or "")]
+    lines: list[tuple[Level, str]] = [("info", str(selection.get("reason") or ""))]
+    notices = selection.get("notices")
+    if isinstance(notices, list):
+        lines += [("info", n) for n in notices if isinstance(n, str)]
     warnings = selection.get("warnings")
     if isinstance(warnings, list):
-        lines += [f"WARNING: {w}" for w in warnings if isinstance(w, str)]
+        lines += [("warn", w) for w in warnings if isinstance(w, str)]
     chosen = selection.get("profile_to_use")
     if isinstance(chosen, str) and chosen:
         return chosen, lines
@@ -327,13 +369,19 @@ def auto_profile_choice(selection: Mapping[str, object]) -> tuple[str | None, li
     if selection.get("needs_confirmation") and isinstance(recommended, str) and recommended:
         keep = f", or --profile {current} to keep it" if current and current != recommended else ""
         lines.append(
-            "--profile auto does not switch profiles on its own. Pass "
-            f"--profile {recommended} to use the recommendation{keep}."
+            (
+                "error",
+                "--profile auto does not switch profiles on its own. Pass "
+                f"--profile {recommended} to use the recommendation{keep}.",
+            )
         )
     else:
         lines.append(
-            "--profile auto found no profile for this computer. Pass --profile <id>; known: "
-            f"{', '.join(available_profiles()) or '(none)'}."
+            (
+                "error",
+                "--profile auto found no profile for this computer. Pass --profile <id>; known: "
+                f"{', '.join(available_profiles()) or '(none)'}.",
+            )
         )
     return None, lines
 
@@ -363,6 +411,38 @@ class Setup:
         assert self.uv is not None
         return [self.uv, "run", "--no-sync", "python", "-m", "polder_sdk.profile", *cli_args]
 
+    def active_llama_server(self) -> str | None:
+        """The installed GPU ``llama-server``, which detection can then ask; else None.
+
+        Asks ``tools/setup-llama.py --active-server``, which only reads ``active.json``, so a
+        dry run asks too. A build installed with ``--allow-unpinned`` gets one warning, since
+        detection would run an unverified binary. Nothing installed, or a CPU-only build, is
+        None without a word; a failed query is None with one warning, and selection carries on
+        inferring the backend from the graphics hardware.
+        """
+        rc, output = self.runner.capture(self.uv_python("setup-llama.py", "--active-server"))
+        try:
+            if rc != 0:
+                raise ValueError(f"rc={rc}")
+            found = parse_active_server(output)
+        except ValueError as exc:
+            lines = [line.strip() for line in output.splitlines() if line.strip()]
+            detail = f": {lines[-1]}" if lines else ""
+            warn(
+                f"could not read the installed llama.cpp ({exc}{detail}); the backend is "
+                "inferred from the graphics hardware instead"
+            )
+            return None
+        if found is None:
+            return None
+        server, pinned = found
+        if not pinned:
+            warn(
+                "the llama.cpp build being asked is not pinned (installed with "
+                "--allow-unpinned): its checksum was never verified"
+            )
+        return server
+
     def choose_auto_profile(self) -> bool:
         """Resolve ``--profile auto`` into ``self.profile_id``; False when the user must choose.
 
@@ -373,6 +453,14 @@ class Setup:
             err("--profile auto needs uv to detect the hardware; pass --profile <id> instead")
             return False
         cmd = self.profile_cli("select", "--json")
+        server = self.active_llama_server()
+        if server is not None:
+            if self.args.dry_run:
+                # A dry run must not run a third-party binary: `--with-llama` makes select
+                # execute `llama-server --list-devices`, so only say what the real run does.
+                info(f"a real run would pass --with-llama {shlex.quote(server)} to detection")
+            else:
+                cmd += ["--with-llama", server]
         info("detecting the hardware: " + shlex.join(cmd))
         rc, output = self.runner.capture(cmd)
         selection = parse_selection(output)
@@ -383,8 +471,9 @@ class Setup:
             )
             return False
         chosen, lines = auto_profile_choice(selection)
-        for line in lines:
-            (info if chosen else err)(line)
+        emit = {"info": info, "warn": warn, "error": err}
+        for level, line in lines:
+            emit[level](line)
         if chosen is None:
             return False
         self.profile_id = chosen

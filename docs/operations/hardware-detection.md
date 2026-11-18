@@ -117,6 +117,12 @@ uv run python -m polder_sdk.profile select --json --with-llama runtime/llama.cpp
 python3 tools/setup.py --profile auto                            # detect, choose, record
 ```
 
+`setup --profile auto` adds `--with-llama` itself when a GPU build of llama.cpp is installed. It
+reads the active build from `runtime/llama.cpp/active.json` through
+`uv run python tools/setup-llama.py --active-server`, which only reads and never downloads. A
+CPU-only build is not asked, and when nothing is installed, the backends are inferred as described
+below. If the record cannot be read, setup warns once and infers them too.
+
 ```text
 Recommended: amd-unified-64gb. This computer has 96 GB of memory and a graphics processor that shares that memory (AMD Radeon(TM) 8060S Graphics), so it runs the language model and the embeddings on the graphics processor through Vulkan, which answers about two to three times faster than the processor alone.
 ```
@@ -142,7 +148,11 @@ for an integrated GPU.
 The hardware fingerprint in `state.json` hashes `os`, `arch`, the CPU name, the visible memory in
 whole GB, and each GPU's vendor, name, and dedicated memory in whole GB. A memory upgrade, a new
 GPU, or a different firmware carve-out changes it; noise of a few hundred MB does not. When it
-changes, Polder proposes a profile and keeps the current one until the user confirms.
+changes and the recommendation differs from the recorded profile, Polder proposes a profile and
+keeps the current one until the user confirms. When the recommendation is the recorded profile,
+`setup --profile auto` records the new fingerprint, names the change once, and continues;
+`select` stays read-only and exits 0. run-all and `polder doctor` keep warning about the changed
+fingerprint until setup runs.
 
 Still to be measured on real machines: the visible memory Windows and Linux report on an AMD
 Ryzen AI Max per UMA frame buffer size (and so whether the carve-out rule under

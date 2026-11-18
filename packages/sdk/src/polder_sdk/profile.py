@@ -402,35 +402,16 @@ def _log_banner(profile: Profile) -> None:
 
 
 def _cpu_name() -> str:
-    """Best-effort CPU model string, without ever blocking.
+    """The CPU brand string, from the probe profile selection uses; never blocks or raises.
 
-    Windows exposes it in the environment; ``platform.processor()`` there
-    routes through WMI, which hangs indefinitely when Winmgmt is wedged:
-    the same hazard ``polder_sdk.device`` documents. Off-Windows we read the
-    usual files/sysctl through the stdlib only.
+    :func:`polder_sdk.hardware.cpu_name` runs only the CPU-name probe: on Windows the
+    registry's brand string, not ``PROCESSOR_IDENTIFIER`` (a family string without the
+    brand), and never WMI (``platform.processor()`` hangs when Winmgmt is wedged, the hazard
+    ``polder_sdk.device`` documents). Looked up through the module so tests can replace it.
     """
-    if sys.platform == "win32":
-        return os.environ.get("PROCESSOR_IDENTIFIER", "")
-    if sys.platform == "darwin":
-        try:
-            import subprocess
+    from polder_sdk import hardware
 
-            out = subprocess.run(
-                ["sysctl", "-n", "machdep.cpu.brand_string"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            return out.stdout.strip()
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return ""
-    try:
-        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
-            if line.lower().startswith("model name"):
-                return line.split(":", 1)[1].strip()
-    except OSError:
-        pass
-    return ""
+    return hardware.cpu_name()
 
 
 def _platform_name() -> str:
@@ -1054,6 +1035,10 @@ class Selection:
 
     ``profile_id`` is the recommendation of the match rules; :attr:`profile_to_use` is what
     automatic selection applies now, which keeps a choice recorded for the same hardware.
+
+    ``hardware_changed`` is True when the hardware differs from the recorded fingerprint.
+    When the recommendation is still the recorded profile, that needs no confirmation: the
+    change is told in ``notices`` (information for the user, not warnings).
     """
 
     profile_id: str | None
@@ -1066,6 +1051,8 @@ class Selection:
     hardware_changes: list[str] = field(default_factory=list)
     ties: list[str] = field(default_factory=list)
     fallback: bool = False
+    hardware_changed: bool = False
+    notices: list[str] = field(default_factory=list)
 
     @property
     def profile_to_use(self) -> str | None:
@@ -1155,8 +1142,10 @@ def select_profile(
     4. A memory floor (``memory_gb.min``, ``expect.unified_memory_gb_min``) above what the
        machine shows adds a warning.
     5. With ``state`` (the recorded choice): a different hardware fingerprint sets
-       ``needs_confirmation``; the same fingerprint keeps the recorded profile in
-       :attr:`Selection.profile_to_use`, with a warning when the recommendation differs.
+       ``hardware_changed``. When the recommendation is the recorded profile it stays, with
+       a notice naming the change; any other recommendation sets ``needs_confirmation``.
+       The same fingerprint keeps the recorded profile in :attr:`Selection.profile_to_use`,
+       with a warning when the recommendation differs.
 
     Code never checks a profile id here apart from the documented fallback.
     """
@@ -1251,12 +1240,24 @@ def _apply_state(
     report: HardwareReport,
     known: set[str],
 ) -> None:
-    """Fold the recorded choice into ``selection``: keep it, or ask on a hardware change."""
+    """Fold the recorded choice into ``selection``: keep it, or ask on a hardware change.
+
+    A hardware change asks only when the recommendation differs from the recorded profile;
+    when it is the same profile, the change is a notice and the profile stays.
+    """
     selection.current_profile_id = state.profile_id
     if state.fingerprint != selection.fingerprint:
-        selection.needs_confirmation = True
+        selection.hardware_changed = True
         selection.hardware_changes = hardware_changes(state.hardware, hardware_summary(report))
         changed = "; ".join(selection.hardware_changes) or "details differ"
+        if selection.profile_id == state.profile_id:
+            stays = "is still the fallback" if selection.fallback else "still fits"
+            selection.notices.append(
+                f"This computer's hardware changed since {state.profile_id} was chosen "
+                f"({changed}); {state.profile_id} {stays} and stays."
+            )
+            return
+        selection.needs_confirmation = True
         selection.warnings.append(
             f"this computer's hardware changed since {state.profile_id} was chosen "
             f"({changed}). Polder keeps {state.profile_id} until you confirm a profile."
@@ -1309,6 +1310,8 @@ def _print_selection(selection: Selection, state_path: Path) -> None:
             "Not switched. To use the recommendation: "
             f"python3 tools/setup.py --profile {selection.profile_id}"
         )
+    for notice in selection.notices:
+        print(notice)
     for warning in selection.warnings:
         print(f"WARNING: {warning}")
     if selection.candidates:
@@ -1324,7 +1327,8 @@ def main(
     """``select`` prints the recommendation; ``record`` writes the choice to state.json.
 
     Exit codes: 0 done; 1 error; 2 (``select``) the user must choose, because the hardware
-    changed since the recorded choice or no profile matches.
+    changed since the recorded choice and the recommendation differs from it, or no profile
+    matches. A hardware change that keeps the recorded profile exits 0 with a notice.
     """
     parser = argparse.ArgumentParser(
         prog="python -m polder_sdk.profile",

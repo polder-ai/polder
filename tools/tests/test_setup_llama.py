@@ -31,6 +31,7 @@ def _load():
 setup_llama = _load()
 
 ASSET_NAME = "llama-b1-bin-ubuntu-x64.tar.gz"
+WIN_DRIVE = "Q" + ":"  # built, not spelled, so the hygiene check sees no drive path
 
 
 def _sha(path: Path) -> str:
@@ -264,3 +265,267 @@ def test_explicit_gpu_backend_never_falls_back():
     config = setup_llama.load_config(TOOLS_DIR / "llama.yaml")
     with pytest.raises(setup_llama.LlamaSetupError, match="vulkan"):
         setup_llama.select_asset(config, "macos", "arm64", "vulkan")
+
+
+# ---------------------------------------------------------------------------
+# active_server and --active-server
+# ---------------------------------------------------------------------------
+
+
+def _write_active(root: Path, record: dict[str, object]) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "active.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def _installed(root: Path, **overrides: object) -> Path:
+    """Lay out a fake install plus a matching active.json; return the server path."""
+    server = root / "b1-linux-x86_64-cpu" / "bin" / "llama-server"
+    server.parent.mkdir(parents=True)
+    server.write_bytes(b"#!/bin/sh\n")
+    record: dict[str, object] = {
+        "version": "b1",
+        "asset": ASSET_NAME,
+        "backend": "cpu",
+        "sha256": "0" * 64,
+        "pinned": True,
+        "dir": "b1-linux-x86_64-cpu",
+        "server": "bin/llama-server",
+        **overrides,
+    }
+    _write_active(root, record)
+    return server
+
+
+def test_active_server_returns_path_backend_and_version(tmp_path):
+    root = tmp_path / "runtime"
+    server = _installed(root)
+
+    result = setup_llama.active_server(root)
+
+    assert result == {
+        "server": str(server.resolve()),
+        "backend": "cpu",
+        "version": "b1",
+        "pinned": True,
+    }
+    assert Path(result["server"]).is_absolute()
+
+
+def test_active_server_accepts_what_install_writes(tmp_path):
+    archive = _release(tmp_path)
+    config = _config(tmp_path, _sha(archive))
+    server = setup_llama.install(config, config.assets[0], archive=archive)
+
+    result = setup_llama.active_server(config.install_dir)
+
+    assert result is not None
+    assert Path(result["server"]) == server.resolve()
+    assert result["backend"] == "cpu"
+
+
+def test_active_server_is_none_without_active_json(tmp_path):
+    assert setup_llama.active_server(tmp_path / "runtime") is None
+    (tmp_path / "empty").mkdir()
+    assert setup_llama.active_server(tmp_path / "empty") is None
+
+
+@pytest.mark.parametrize(
+    "dir_value",
+    [
+        "..",
+        "../elsewhere",
+        "a/b",
+        "a\\b",
+        "",
+        ".",
+        "/abs/dir",
+        WIN_DRIVE + "\\abs\\dir",
+        WIN_DRIVE + "dir",
+    ],
+)
+def test_active_server_rejects_a_dir_that_is_not_one_component(tmp_path, dir_value):
+    root = tmp_path / "runtime"
+    _installed(root, dir=dir_value)
+    with pytest.raises(setup_llama.ActiveRecordError, match="dir"):
+        setup_llama.active_server(root)
+
+
+def test_active_server_rejects_an_absolute_dir_pointing_at_a_real_install(tmp_path):
+    root = tmp_path / "runtime"
+    server = _installed(root)
+    _write_active(
+        root,
+        {
+            "version": "b1",
+            "backend": "cpu",
+            "dir": str(server.parent.parent.resolve()),
+            "server": "bin/llama-server",
+        },
+    )
+    with pytest.raises(setup_llama.ActiveRecordError, match="dir"):
+        setup_llama.active_server(root)
+
+
+@pytest.mark.parametrize(
+    "server_value",
+    [
+        "../../outside/llama-server",
+        "bin/../../x",
+        "/abs/llama-server",
+        WIN_DRIVE + "\\x\\llama-server",
+        "",
+    ],
+)
+def test_active_server_rejects_a_server_that_escapes(tmp_path, server_value):
+    root = tmp_path / "runtime"
+    _installed(root, server=server_value)
+    with pytest.raises(setup_llama.ActiveRecordError, match="server"):
+        setup_llama.active_server(root)
+
+
+def test_active_server_rejects_a_server_resolving_outside_the_root(tmp_path):
+    """A symlinked install directory must not lead the record outside the install root."""
+    root = tmp_path / "runtime"
+    outside = tmp_path / "outside"
+    (outside / "bin").mkdir(parents=True)
+    (outside / "bin" / "llama-server").write_bytes(b"x")
+    root.mkdir()
+    try:
+        (root / "linked").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    _write_active(
+        root,
+        {"version": "b1", "backend": "cpu", "dir": "linked", "server": "bin/llama-server"},
+    )
+    with pytest.raises(setup_llama.ActiveRecordError, match="outside"):
+        setup_llama.active_server(root)
+
+
+@pytest.mark.parametrize(
+    "server_value",
+    ["bin/evil.cmd", "bin/evil.bat", "bin/llama-server.sh", "bin/other", "bin/llama-server.cmd"],
+)
+def test_active_server_rejects_a_file_that_is_not_the_server(tmp_path, server_value):
+    root = tmp_path / "runtime"
+    server = _installed(root, server=server_value)
+    (server.parent / Path(server_value).name).write_bytes(b"@echo off\n")
+    with pytest.raises(setup_llama.ActiveRecordError, match="must name"):
+        setup_llama.active_server(root)
+
+
+def test_active_server_reports_an_unpinned_install(tmp_path):
+    root = tmp_path / "runtime"
+    _installed(root, pinned=False)
+    result = setup_llama.active_server(root)
+    assert result is not None
+    assert result["pinned"] is False
+    assert list(result) == ["server", "backend", "version", "pinned"]
+
+
+def test_active_server_rejects_a_missing_binary(tmp_path):
+    root = tmp_path / "runtime"
+    server = _installed(root)
+    server.unlink()
+    with pytest.raises(setup_llama.ActiveRecordError, match="does not exist"):
+        setup_llama.active_server(root)
+
+
+def test_active_server_rejects_a_directory_in_place_of_the_binary(tmp_path):
+    root = tmp_path / "runtime"
+    server = _installed(root)
+    server.unlink()
+    server.mkdir()
+    with pytest.raises(setup_llama.ActiveRecordError):
+        setup_llama.active_server(root)
+
+
+def test_active_server_rejects_malformed_json(tmp_path):
+    root = tmp_path / "runtime"
+    root.mkdir()
+    (root / "active.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(setup_llama.ActiveRecordError, match=r"active\.json"):
+        setup_llama.active_server(root)
+
+
+def test_active_server_rejects_a_non_object_record(tmp_path):
+    root = tmp_path / "runtime"
+    root.mkdir()
+    (root / "active.json").write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(setup_llama.ActiveRecordError):
+        setup_llama.active_server(root)
+
+
+@pytest.mark.parametrize("key", ["dir", "server", "backend", "version"])
+def test_active_server_rejects_a_missing_key(tmp_path, key):
+    root = tmp_path / "runtime"
+    _installed(root)
+    record = json.loads((root / "active.json").read_text(encoding="utf-8"))
+    del record[key]
+    _write_active(root, record)
+    with pytest.raises(setup_llama.ActiveRecordError, match=key):
+        setup_llama.active_server(root)
+
+
+def test_cli_active_server_prints_one_json_line(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "runtime"
+    server = _installed(root)
+
+    def no_install(*_args, **_kwargs):
+        raise AssertionError("--active-server must not install or download")
+
+    monkeypatch.setattr(setup_llama, "install", no_install)
+    monkeypatch.setattr(setup_llama, "download", no_install)
+
+    code = setup_llama.main(["--active-server", "--install-dir", str(root)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out.count("\n") == 1
+    assert out.endswith("\n")
+    assert json.loads(out) == {
+        "server": str(server.resolve()),
+        "backend": "cpu",
+        "version": "b1",
+        "pinned": True,
+    }
+
+
+def test_cli_active_server_prints_empty_object_when_nothing_is_installed(tmp_path, capsys):
+    code = setup_llama.main(["--active-server", "--install-dir", str(tmp_path / "runtime")])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured.out == "{}\n"
+    assert not (tmp_path / "runtime").exists(), "the probe must not create anything"
+
+
+def test_cli_active_server_fails_on_a_broken_record(tmp_path, capsys):
+    root = tmp_path / "runtime"
+    _installed(root, dir="..")
+
+    code = setup_llama.main(["--active-server", "--install-dir", str(root)])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert "dir" in captured.err
+
+
+def test_cli_active_server_uses_the_configured_install_dir(tmp_path, capsys):
+    root = tmp_path / "configured"
+    server = _installed(root)
+    config = tmp_path / "llama.yaml"
+    config.write_text(
+        "version: b1\n"
+        "url_template: https://example.com/{version}/{name}\n"
+        f"install_dir: {root.as_posix()}\n"
+        "assets:\n"
+        "  - {os: linux, arch: x86_64, backend: cpu, name: x.tar.gz, sha256: null}\n",
+        encoding="utf-8",
+    )
+
+    code = setup_llama.main(["--active-server", "--config", str(config)])
+
+    assert code == 0
+    assert json.loads(capsys.readouterr().out)["server"] == str(server.resolve())

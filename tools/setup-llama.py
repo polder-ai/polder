@@ -12,6 +12,7 @@ gitignored)::
     uv run python tools/setup-llama.py --profile strix-halo-128gb
     uv run python tools/setup-llama.py --archive ./llama-<version>-bin-ubuntu-x64.tar.gz
     uv run python tools/setup-llama.py --list
+    uv run python tools/setup-llama.py --active-server    # print the installed server as JSON
 
 The backend comes from ``--backend``, else from ``profile.llama.backend`` of the
 active profile (``--profile`` or ``POLDER_PROFILE``), else from the platform
@@ -49,7 +50,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -72,6 +73,10 @@ class ChecksumMismatchError(LlamaSetupError):
 
 class UnpinnedArchiveError(LlamaSetupError):
     """The asset has no pinned SHA256 and ``--allow-unpinned`` was not given."""
+
+
+class ActiveRecordError(LlamaSetupError):
+    """``active.json`` is malformed, escapes the install directory, or names a missing binary."""
 
 
 @dataclass(frozen=True)
@@ -410,6 +415,79 @@ def _activate(install_root: Path, target: Path, server: Path, record: dict[str, 
     link.symlink_to(server.parent.relative_to(install_root), target_is_directory=True)
 
 
+def _record_text(record: dict[str, Any], key: str) -> str:
+    value = record.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ActiveRecordError(f"{ACTIVE_FILE}: `{key}` is missing or not a non-empty string")
+    return value
+
+
+def active_server(install_root: Path) -> dict[str, str | bool] | None:
+    """Return the active ``llama-server`` recorded in ``<install_root>/active.json``.
+
+    ``None`` when nothing is recorded. Otherwise ``{"server": <absolute path>, "backend": ...,
+    "version": ..., "pinned": <bool>}``; ``pinned`` is False for an ``--allow-unpinned`` install
+    (and for a record that does not say). The record is treated as untrusted: ``dir`` must be one
+    plain path component, ``server`` a relative path without ``..``, the resolved binary must lie
+    under the resolved install root, exist, and be named like the server (``SERVER_NAMES``, so
+    never a script). Anything else raises ``ActiveRecordError``.
+    Read-only: it never downloads, verifies, or writes.
+    """
+    path = install_root / ACTIVE_FILE
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ActiveRecordError(f"cannot read {path}: {exc}") from exc
+    try:
+        record = json.loads(raw)
+    except ValueError as exc:
+        raise ActiveRecordError(f"{path} is not valid JSON: {exc}") from exc
+    if not isinstance(record, dict):
+        raise ActiveRecordError(f"{path}: the top level must be an object")
+
+    dir_name = _record_text(record, "dir")
+    server_rel = _record_text(record, "server")
+    backend = _record_text(record, "backend")
+    version = _record_text(record, "version")
+
+    if (
+        dir_name in (".", "..")
+        or any(char in dir_name for char in "/\\:")
+        or PureWindowsPath(dir_name).anchor
+    ):
+        raise ActiveRecordError(f"{path}: `dir` must be a single directory name, not {dir_name!r}")
+    parts = server_rel.replace("\\", "/").split("/")
+    if (
+        server_rel.startswith(("/", "\\"))
+        or ":" in server_rel
+        or PureWindowsPath(server_rel).anchor
+        or any(part in ("", ".", "..") for part in parts)
+    ):
+        raise ActiveRecordError(
+            f"{path}: `server` must be a relative path without '..', not {server_rel!r}"
+        )
+
+    root = install_root.resolve()
+    server = (root / dir_name / Path(*parts)).resolve()
+    if not _within(root, server):
+        raise ActiveRecordError(f"{path}: `server` resolves outside the install directory {root}")
+    names = {name.lower() for name in SERVER_NAMES} if os.name == "nt" else set(SERVER_NAMES)
+    if (server.name.lower() if os.name == "nt" else server.name) not in names:
+        raise ActiveRecordError(
+            f"{path}: `server` must name {' or '.join(SERVER_NAMES)}, not {server.name!r}"
+        )
+    if not server.is_file():
+        raise ActiveRecordError(f"{path}: the recorded llama-server does not exist: {server}")
+    return {
+        "server": str(server),
+        "backend": backend,
+        "version": version,
+        "pinned": record.get("pinned") is True,
+    }
+
+
 def install(
     config: LlamaConfig,
     asset: Asset,
@@ -520,10 +598,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--force", action="store_true", help="reinstall even if already present")
     parser.add_argument("--list", action="store_true", help="list the pinned assets and exit")
+    parser.add_argument(
+        "--active-server",
+        action="store_true",
+        help=(
+            "print the installed llama-server as one JSON line ({} if none) and exit; "
+            "read-only, never downloads"
+        ),
+    )
     args = parser.parse_args(argv)
 
     try:
         config = load_config(Path(args.config))
+        if args.active_server:
+            root = _resolve(args.install_dir) if args.install_dir else config.install_dir
+            print(json.dumps(active_server(root) or {}), flush=True)
+            return 0
         if args.list:
             _print_assets(config)
             return 0

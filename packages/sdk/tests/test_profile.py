@@ -384,6 +384,34 @@ def test_memory_expectation_reported_when_far_short():
     assert "memory" in problems[0]
 
 
+RYZEN_BRAND = "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S"
+WINDOWS_FAMILY = "AMD64 Family 26 Model 112 Stepping 0, AuthenticAMD"
+
+
+@pytest.fixture
+def ryzen_cpu(monkeypatch):
+    """The CPU-name probe returns the brand; the environment holds the Windows family string."""
+    from polder_sdk import hardware
+
+    monkeypatch.setattr(hardware, "cpu_name", lambda **_kwargs: RYZEN_BRAND)
+    monkeypatch.setenv("PROCESSOR_IDENTIFIER", WINDOWS_FAMILY)
+
+
+def test_cpu_contains_checks_the_brand_string_not_the_family(ryzen_cpu):
+    prof = Profile(id="x", role="serving", match={"cpu_contains": "Ryzen AI Max"})
+
+    assert profile_mod.fingerprint_problems(prof) == []
+    assert not any("WARNING" in line for line in summary_lines(prof))
+
+
+def test_a_cpu_mismatch_names_the_brand_string(ryzen_cpu):
+    prof = Profile(id="x", role="serving", match={"cpu_contains": "Apple"})
+
+    assert profile_mod.fingerprint_problems(prof) == [
+        f"CPU '{RYZEN_BRAND}' does not contain 'Apple'"
+    ]
+
+
 def test_summary_lines_without_profile():
     assert "none" in summary_lines(None)[0]
 

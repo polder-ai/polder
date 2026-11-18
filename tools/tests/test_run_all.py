@@ -2849,3 +2849,29 @@ def test_profile_auto_keeps_the_profile_when_the_hardware_changed(
         captured.err
     )
     assert run_all.os.environ["POLDER_PROFILE"] == "example-serving"
+
+
+def test_profile_auto_preflight_checks_the_cpu_brand_not_the_windows_family(
+    data_dir, tmp_path, monkeypatch, capsys
+):
+    from polder_sdk import hardware
+    from polder_sdk.profile import record_profile_state
+
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "example-ryzen.yaml").write_text(
+        "profile:\n  id: example-ryzen\n  role: serving\n"
+        "  match:\n    cpu_contains: Ryzen AI Max\n",
+        encoding="utf-8",
+    )
+    record_profile_state("example-ryzen", _example_report(64))
+    monkeypatch.setattr(
+        hardware, "cpu_name", lambda **_k: "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S"
+    )
+    monkeypatch.setenv("PROCESSOR_IDENTIFIER", "AMD64 Family 26 Model 112 Stepping 0, AuthenticAMD")
+
+    assert _auto_main(monkeypatch, tmp_path, _example_report(64), extra=("--preflight",)) == 0
+
+    captured = capsys.readouterr()
+    assert "profile: example-ryzen (role=serving)" in captured.out
+    assert "does not contain" not in captured.out + captured.err

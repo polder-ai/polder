@@ -215,9 +215,14 @@ and those facts themselves, so a change can be named:
   or `POLDER_PROFILE` (`python -m polder_sdk.profile record <id>` does the same by hand).
 - On the same hardware, a recorded profile stays, even when the recommendation differs; `select`
   says so in a warning.
-- When the fingerprint changed, `select` proposes a profile but does not switch (exit code 2), and
-  `setup --profile auto` stops before it installs anything and asks for an explicit
-  `--profile <id>`: the recommendation, or the recorded one to keep it.
+- When the fingerprint changed and the recommendation differs from the recorded profile, `select`
+  proposes a profile but does not switch (exit code 2), and `setup --profile auto` stops before it
+  installs anything and asks for an explicit `--profile <id>`: the recommendation, or the recorded
+  one to keep it.
+- When the fingerprint changed but the recommendation is the recorded profile, nothing the profile
+  decides changes, so nothing needs confirming. `select` names the change in a notice and exits 0.
+  `setup --profile auto` records the new fingerprint, names the change once, and continues. Only
+  `setup` or `record` writes `state.json`; `select` stays read-only.
 - `tools/run-all.py --profile auto` starts the recorded profile. When the hardware changed since,
   it warns and keeps that profile.
 - An explicit `--profile <id>` or `POLDER_PROFILE` always wins over detection.
@@ -237,7 +242,7 @@ profile 'strix-halo-128gb': profile expects >= 96 GB of memory, measured 36 GB; 
 | Key | Checked at startup against |
 |---|---|
 | `match.platform` | `Linux`, `Darwin`, or `Windows` |
-| `match.cpu_contains` | case-insensitive substring of the CPU name (`/proc/cpuinfo`, `sysctl`, or `PROCESSOR_IDENTIFIER` on Windows) |
+| `match.cpu_contains` | case-insensitive substring of the CPU brand name (`/proc/cpuinfo`, `sysctl`, or the registry's processor name on Windows, such as `AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S`, not `PROCESSOR_IDENTIFIER`) |
 | `expect.unified_memory_gb_min` | total physical memory visible to the OS, with 2 GB of slack. On machines with a firmware GPU carve-out, that is what remains after it. |
 
 ## Measurements

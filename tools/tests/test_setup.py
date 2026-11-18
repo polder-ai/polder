@@ -586,27 +586,67 @@ def test_auto_uses_the_profile_to_use():
     chosen, lines = setup.auto_profile_choice(_selection(warnings=["memory is tight"]))
 
     assert chosen == "amd-unified-64gb"
-    assert lines[0].startswith("Recommended: amd-unified-64gb.")
-    assert "WARNING: memory is tight" in lines
+    assert lines[0][0] == "info"
+    assert lines[0][1].startswith("Recommended: amd-unified-64gb.")
+    assert ("warn", "memory is tight") in lines  # the level is a tag, not text in the line
+    assert not any("WARNING" in text for _, text in lines)
+    assert not any(level == "error" for level, _ in lines)
+
+
+def test_auto_shows_the_notices_as_information():
+    chosen, lines = setup.auto_profile_choice(
+        _selection(notices=["hardware changed; amd-unified-64gb still fits"])
+    )
+
+    assert chosen == "amd-unified-64gb"
+    assert ("info", "hardware changed; amd-unified-64gb still fits") in lines
 
 
 def test_auto_never_switches_after_a_hardware_change():
     chosen, lines = setup.auto_profile_choice(
-        _selection(needs_confirmation=True, current_profile_id="cpu-16gb", profile_to_use=None)
+        _selection(
+            needs_confirmation=True,
+            current_profile_id="cpu-16gb",
+            profile_to_use=None,
+            warnings=["hardware changed"],
+        )
     )
 
     assert chosen is None
     assert lines[-1] == (
+        "error",
         "--profile auto does not switch profiles on its own. Pass --profile amd-unified-64gb "
-        "to use the recommendation, or --profile cpu-16gb to keep it."
+        "to use the recommendation, or --profile cpu-16gb to keep it.",
     )
+    assert [level for level, _ in lines].count("error") == 1  # only the refusal
+    assert ("warn", "hardware changed") in lines
 
 
 def test_auto_without_a_match_asks_for_a_profile():
     chosen, lines = setup.auto_profile_choice(_selection(profile_id=None, profile_to_use=None))
 
     assert chosen is None
-    assert "found no profile for this computer. Pass --profile <id>" in lines[-1]
+    assert lines[-1][0] == "error"
+    assert "found no profile for this computer. Pass --profile <id>" in lines[-1][1]
+
+
+def test_the_active_server_is_a_gpu_build_or_nothing(tmp_path):
+    server = str(tmp_path / "llama-server")
+    vulkan = setup.json.dumps({"server": server, "backend": "vulkan", "version": "b1"})
+    cpu = setup.json.dumps({"server": server, "backend": "cpu", "version": "b1"})
+
+    unpinned = setup.json.dumps(
+        {"server": server, "backend": "vulkan", "version": "b1", "pinned": False}
+    )
+
+    assert setup.parse_active_server("log line\n" + vulkan + "\n") == (server, True)
+    assert setup.parse_active_server(unpinned) == (server, False)
+    assert setup.parse_active_server(cpu) is None  # a CPU-only build is never asked
+    assert setup.parse_active_server("{}") is None  # nothing installed
+    with pytest.raises(ValueError, match="no JSON object"):
+        setup.parse_active_server("[setup-llama] ERROR: broken record")
+    with pytest.raises(ValueError, match="no `server` path and `backend` name"):
+        setup.parse_active_server('{"server": "x"}')  # no backend
 
 
 def _auto_checkout(tmp_path: Path, monkeypatch) -> Path:
@@ -625,13 +665,19 @@ def _auto_checkout(tmp_path: Path, monkeypatch) -> Path:
     return root
 
 
-def _fake_commands(monkeypatch, selection_output: str):
-    """Runner.capture answers the hardware detection and the profile probe; run records."""
+def _fake_commands(monkeypatch, selection_output: str, active_server: tuple[int, str] = (0, "{}")):
+    """Runner.capture answers the llama.cpp query, the hardware detection, and the profile probe.
+
+    ``active_server`` is the (rc, output) of ``setup-llama.py --active-server``: by default
+    nothing is installed. ``Runner.run`` records.
+    """
     captured: list[list[str]] = []
     ran: list[list[str]] = []
 
     def capture(self, cmd):
         captured.append(list(cmd))
+        if "--active-server" in cmd:
+            return active_server
         if "select" in cmd:
             return 0, selection_output
         return 0, "profile: example\n@@extras@@\n"
@@ -639,6 +685,10 @@ def _fake_commands(monkeypatch, selection_output: str):
     monkeypatch.setattr(setup.Runner, "capture", capture)
     monkeypatch.setattr(setup.Runner, "run", lambda self, cmd, env=None: ran.append(cmd) or 0)
     return captured, ran
+
+
+def _select_command(captured: list[list[str]]) -> list[str]:
+    return next(cmd for cmd in captured if "select" in cmd)
 
 
 def test_main_with_auto_detects_runs_the_phases_and_records_the_choice(
@@ -650,7 +700,15 @@ def test_main_with_auto_detects_runs_the_phases_and_records_the_choice(
     rc = setup.main(["--profile", "auto", "--only", "profile"])
 
     assert rc == 0
-    assert captured[0] == [
+    assert captured[0] == [  # first the installed llama.cpp is asked: nothing installed here
+        "/usr/bin/uv",
+        "run",
+        "--no-sync",
+        "python",
+        str(setup.TOOLS_DIR / "setup-llama.py"),
+        "--active-server",
+    ]
+    assert captured[1] == [
         "/usr/bin/uv",
         "run",
         "--no-sync",
@@ -660,7 +718,7 @@ def test_main_with_auto_detects_runs_the_phases_and_records_the_choice(
         "select",
         "--json",
     ]
-    assert captured[1][-1] == "amd-unified-64gb"  # the profile phase validates the choice
+    assert captured[2][-1] == "amd-unified-64gb"  # the profile phase validates the choice
     assert ran == [
         [
             "/usr/bin/uv",
@@ -691,9 +749,11 @@ def test_main_with_auto_stops_before_any_phase_on_a_hardware_change(tmp_path, mo
     rc = setup.main(["--profile", "auto", "--only", "profile,llama,models"])
 
     assert rc == 1
-    assert len(captured) == 1  # the detection only: no profile probe
+    assert len(captured) == 2  # the llama.cpp query and the detection: no profile probe
     assert ran == []  # nothing installed or downloaded, nothing recorded
-    assert "Pass --profile amd-unified-64gb to use the recommendation" in capsys.readouterr().err
+    shown = capsys.readouterr()
+    assert "Pass --profile amd-unified-64gb to use the recommendation" in shown.err
+    assert shown.err.count("[setup] ERROR:") == 1
 
 
 def test_main_with_auto_explains_a_failed_detection(tmp_path, monkeypatch, capsys):
@@ -728,3 +788,140 @@ def test_an_explicit_profile_is_recorded_as_explicit(tmp_path, monkeypatch):
     assert setup.main(["--profile", "cpu-16gb", "--only", "profile"]) == 0
     assert not any("select" in cmd for cmd in captured)
     assert ran[-1][-4:] == ["record", "cpu-16gb", "--chosen", "explicit"]
+
+
+def test_a_refusal_prints_one_error_and_the_rest_at_their_own_level(tmp_path, monkeypatch, capsys):
+    _auto_checkout(tmp_path, monkeypatch)
+    selection = _selection(
+        needs_confirmation=True,
+        current_profile_id="cpu-16gb",
+        profile_to_use=None,
+        warnings=["memory is tight"],
+    )
+    _fake_commands(monkeypatch, setup.json.dumps(selection))
+
+    assert setup.main(["--profile", "auto", "--only", "profile"]) == 1
+
+    shown = capsys.readouterr()
+    assert shown.err.count("[setup] ERROR:") == 1
+    assert "[setup] ERROR: --profile auto does not switch profiles" in shown.err
+    assert "[setup] WARNING: memory is tight" in shown.err
+    assert "[setup] Recommended: amd-unified-64gb." in shown.out  # information, not an error
+    assert "Recommended:" not in shown.err
+
+
+def test_a_hardware_change_that_keeps_the_profile_goes_on_and_records(
+    tmp_path, monkeypatch, capsys
+):
+    _auto_checkout(tmp_path, monkeypatch)
+    selection = _selection(
+        current_profile_id="amd-unified-64gb",
+        hardware_changed=True,
+        notices=["This computer's hardware changed since amd-unified-64gb was chosen; it stays."],
+    )
+    _, ran = _fake_commands(monkeypatch, setup.json.dumps(selection))
+
+    assert setup.main(["--profile", "auto", "--only", "profile"]) == 0
+
+    shown = capsys.readouterr()
+    assert "[setup] This computer's hardware changed since amd-unified-64gb" in shown.out
+    assert "ERROR" not in shown.err
+    assert ran[-1][-4:] == ["record", "amd-unified-64gb", "--chosen", "auto"]
+
+
+def _server_record(tmp_path: Path, backend: str) -> tuple[str, str]:
+    server = str(tmp_path / "llama.cpp" / "llama-server")
+    return server, setup.json.dumps({"server": server, "backend": backend, "version": "b1"})
+
+
+def test_a_gpu_llama_cpp_build_is_passed_to_the_detection(tmp_path, monkeypatch, capsys):
+    _auto_checkout(tmp_path, monkeypatch)
+    server, record = _server_record(tmp_path, "vulkan")
+    captured, _ = _fake_commands(monkeypatch, setup.json.dumps(_selection()), (0, record + "\n"))
+
+    assert setup.main(["--profile", "auto", "--only", "profile"]) == 0
+
+    assert _select_command(captured)[-3:] == ["--json", "--with-llama", server]
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_a_cpu_llama_cpp_build_is_not_asked(tmp_path, monkeypatch, capsys):
+    _auto_checkout(tmp_path, monkeypatch)
+    _, record = _server_record(tmp_path, "cpu")
+    captured, _ = _fake_commands(monkeypatch, setup.json.dumps(_selection()), (0, record))
+
+    assert setup.main(["--profile", "auto", "--only", "profile"]) == 0
+
+    assert "--with-llama" not in _select_command(captured)
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_no_llama_cpp_build_means_no_with_llama_and_no_warning(tmp_path, monkeypatch, capsys):
+    _auto_checkout(tmp_path, monkeypatch)
+    captured, _ = _fake_commands(monkeypatch, setup.json.dumps(_selection()), (0, "{}\n"))
+
+    assert setup.main(["--profile", "auto", "--only", "profile"]) == 0
+
+    assert "--with-llama" not in _select_command(captured)
+    assert "WARNING" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (1, "[setup-llama] ERROR: active.json is not valid JSON\n"),
+        (0, "not json at all\n"),
+        (127, "cannot run uv"),
+    ],
+)
+def test_a_failed_llama_cpp_query_warns_once_and_selection_carries_on(
+    tmp_path, monkeypatch, capsys, answer
+):
+    _auto_checkout(tmp_path, monkeypatch)
+    captured, ran = _fake_commands(monkeypatch, setup.json.dumps(_selection()), answer)
+
+    assert setup.main(["--profile", "auto", "--only", "profile"]) == 0
+
+    assert "--with-llama" not in _select_command(captured)
+    err_lines = capsys.readouterr().err.splitlines()
+    assert [line for line in err_lines if line.startswith("[setup] WARNING:")] == [
+        line for line in err_lines if "could not read the installed llama.cpp" in line
+    ]
+    assert len([line for line in err_lines if line.startswith("[setup] WARNING:")]) == 1
+    assert not any(line.startswith("[setup] ERROR:") for line in err_lines)
+    assert ran[-1][-4:] == ["record", "amd-unified-64gb", "--chosen", "auto"]
+
+
+def test_a_dry_run_asks_llama_cpp_but_does_not_run_its_server(tmp_path, monkeypatch, capsys):
+    _auto_checkout(tmp_path, monkeypatch)
+    server, record = _server_record(tmp_path, "vulkan")
+    captured, ran = _fake_commands(monkeypatch, setup.json.dumps(_selection()), (0, record))
+
+    assert setup.main(["--dry-run", "--profile", "auto", "--only", "profile"]) == 0
+
+    assert any("--active-server" in cmd for cmd in captured)
+    assert "--with-llama" not in _select_command(captured)  # never runs the llama-server
+    assert (
+        f"a real run would pass --with-llama {setup.shlex.quote(server)} to detection"
+        in capsys.readouterr().out
+    )
+    assert not any("record" in cmd for cmd in ran)
+
+
+def test_an_unpinned_llama_cpp_build_warns_once(tmp_path, monkeypatch, capsys):
+    _auto_checkout(tmp_path, monkeypatch)
+    server = str(tmp_path / "llama.cpp" / "llama-server")
+    record = setup.json.dumps(
+        {"server": server, "backend": "vulkan", "version": "b1", "pinned": False}
+    )
+    captured, _ = _fake_commands(monkeypatch, setup.json.dumps(_selection()), (0, record))
+
+    assert setup.main(["--profile", "auto", "--only", "profile"]) == 0
+
+    assert _select_command(captured)[-3:] == ["--json", "--with-llama", server]
+    warnings = [
+        line for line in capsys.readouterr().err.splitlines() if line.startswith("[setup] WARNING:")
+    ]
+    assert len(warnings) == 1
+    assert "not pinned" in warnings[0]
+    assert "--allow-unpinned" in warnings[0]
