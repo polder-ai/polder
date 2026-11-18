@@ -1,0 +1,179 @@
+name: Release
+
+# A version tag builds the per-OS bundles (ADR 0006) and drafts a GitHub release with them.
+# Nothing is published by this workflow: a maintainer reviews the draft and publishes it.
+# Bundles are unsigned (ADR 0014); the SHA-256 file next to each ZIP is the checksum, and build
+# provenance is attested while the repository is public. No secrets are used beyond the
+# automatic GITHUB_TOKEN, and no third-party release action.
+
+on:
+  push:
+    tags: ["v*"]
+
+# Nothing by default: each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  # One run per tag, and never cancel a release halfway.
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # Git Bash on Windows, bash on macOS and Linux: one syntax for every step.
+    shell: bash
+
+jobs:
+  build:
+    name: Bundle (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    # build-bundle.py builds on the OS it targets (ADR 0006). A hang fails the job within
+    # the hour instead of after the 6-hour default.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+          - os: macos-14
+            target: macos-arm64
+    steps:
+      - name: Check the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$TAG' is not a version tag such as v0.1.0 or v0.1.0-beta.1"
+            exit 1
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # The full history, so the next step can tell whether the tag is on main.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the tag is on main
+        run: |
+          # The checkout fetched every branch into origin/*; no credentials are needed here.
+          if ! git rev-parse --verify --quiet origin/main > /dev/null; then
+            echo "::error::origin/main is not in the checkout"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main; releases are cut from main only"
+            exit 1
+          fi
+      # No dependency caches in a release build: nothing but the lockfiles decides its inputs.
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          # The uv this repository is developed with; bump it by hand.
+          version: "0.11.22"
+          python-version: "3.13"
+          enable-cache: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .node-version
+          # setup-node caches by itself when package.json names a packageManager.
+          package-manager-cache: false
+      - run: uv sync --locked --all-packages
+      - run: pnpm install --frozen-lockfile
+      - name: Build the bundle
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The release name is the tag without its "v"; the ZIP timestamp is the commit time,
+          # so the same commit gives the same ZIP. The checkout is clean, so the build needs no override.
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          uv run --no-sync python tools/build-bundle.py --release "${TAG#v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-${{ matrix.target }}
+          # The ZIP and its .sha256, not the unpacked folder next to them.
+          path: build/bundle/polder-*-${{ matrix.target }}.zip*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # contents: create the draft release. id-token and attestations: sign build provenance
+      # (the attestation step runs only while the repository is public).
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundle-*
+          merge-multiple: true
+          path: dist
+      - name: Check the artifacts
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Exactly the four expected files: nothing missing, nothing extra.
+          cd dist
+          version="${TAG#v}"
+          expected=$(printf '%s\n' \
+            "polder-${version}-macos-arm64.zip" \
+            "polder-${version}-macos-arm64.zip.sha256" \
+            "polder-${version}-windows-x86_64.zip" \
+            "polder-${version}-windows-x86_64.zip.sha256")
+          found=$(find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort)
+          if [[ "$found" != "$expected" ]]; then
+            echo "::error::unexpected artifacts. Expected:"
+            echo "$expected"
+            echo "Found:"
+            echo "$found"
+            exit 1
+          fi
+          sha256sum --check -- *.sha256
+      - name: Check that the tag still points at the built commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          # A tag moved after the build must not release these artifacts. An annotated tag is a
+          # tag object: follow it to its commit.
+          read -r type sha < <(gh api "repos/$REPOSITORY/git/ref/tags/$TAG" \
+            --jq '.object.type + " " + .object.sha')
+          if [[ "$type" == "tag" ]]; then
+            sha=$(gh api "repos/$REPOSITORY/git/tags/$sha" --jq '.object.sha')
+          fi
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::tag $TAG points at $sha, not at the built commit $GITHUB_SHA"
+            exit 1
+          fi
+      # Build provenance needs a public repository (or a plan that includes attestations for
+      # private ones); until then the checksums are the only integrity data.
+      - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.zip
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          # A version with a hyphen (0.1.0-beta.1) is a pre-release.
+          flags=()
+          if [[ "$TAG" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" dist/*.zip dist/*.sha256 \
+            --repo "$REPOSITORY" \
+            --verify-tag \
+            --draft \
+            --title "Polder ${TAG#v}" \
+            --generate-notes \
+            "${flags[@]}"

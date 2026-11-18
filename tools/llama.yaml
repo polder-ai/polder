@@ -24,8 +24,10 @@
 # Adding a backend (CUDA, ROCm, SYCL, ...): add an entry with its own `backend`
 # value and select it with `--backend` or `profile.llama.backend` in a profile.
 #
-# License: llama.cpp is MIT licensed. Each archive carries upstream's LICENSE
-# file; keep it next to the binaries.
+# License: llama.cpp is MIT licensed. Not every archive carries upstream's LICENSE
+# file (the Windows b11803 archives carry none), so keep a copy next to the binaries.
+# The bundle build ships a pinned upstream LICENSE for this tag (see
+# `llama_cpp.license_file` in tools/bundle.yaml).
 
 version: "b11803"
 published: "2026-10-21"

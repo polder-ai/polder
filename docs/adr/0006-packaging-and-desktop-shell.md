@@ -104,3 +104,27 @@ path. Docker compose may come later as a separate channel for Linux servers.
   first run, and conflicts with [ADR 0008](0008-network-policy-and-model-provisioning.md).
 - **A Tauri shell from beta.1.** Rejected for beta.1 only: a launcher without a window proves the
   bundle with less work, and the shell can follow without changing the bundle.
+
+## Implementation note (2026-11)
+
+The beta.1 bundle (`tools/build-bundle.py`, `tools/bundle.yaml`) differs from the decision above in
+these points. The decision stays: the runtimes are bundled and nothing is frozen.
+
+- **No virtual environment.** The Python packages from `uv.lock` are installed into the
+  python-build-standalone interpreter itself. A virtual environment records the absolute path of
+  its base interpreter, and a bundle must run from any folder. Console-script launchers record that
+  path too, so the build removes them. Services run through
+  `python -I -m polder_sdk.bundle run <console-script>`, which looks the command up in the
+  installed entry points. The `Polder.cmd` and `Polder.command` entries start the launcher the same
+  way, with `-I`.
+- **Node.js runtime with the deployed gateway.** The bundle carries the official `node` binary and
+  the gateway as built by `pnpm deploy --prod`, with its production dependencies. The web app is
+  built into the bundle, and the gateway serves it.
+- **No top folder in the ZIP.** The files sit at the root of the archive, so the person who
+  extracts it chooses the install folder. The installation guide asks for a short path.
+- **llama.cpp backend.** The build ships the backends named per target in `tools/bundle.yaml`. The
+  default build follows the backend of the recorded profile (#78); the first backend listed for the
+  target is the fallback that `runtime/llama.cpp/active.json` names.
+- **Unsigned.** The beta.1 bundles are not signed or notarized, as
+  [ADR 0014](0014-signing-and-distribution.md) decides. The installation guide
+  ([Install Polder](../install.md)) shows the Windows and macOS warnings.

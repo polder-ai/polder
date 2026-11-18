@@ -29,6 +29,7 @@ theme:
 nav:
   - Home: index.md
   - Get started:
+      - Install (beta): install.md
       - First answer (tutorial): first-answer.md
       - Troubleshooting: troubleshooting.md
       - Known issues: known-issues.md

@@ -68,6 +68,9 @@ the [architecture decision records](docs/adr/).
 
 ## Quickstart
 
+> Not a developer? The beta downloads for Windows and macOS need no Git, Python, or Node.js. See
+> [Install Polder (beta)](docs/install.md).
+
 This is the short version of the [first-answer tutorial](docs/first-answer.md), which explains each
 step and what to do when one fails.
 

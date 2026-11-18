@@ -289,8 +289,18 @@ notations are the same. Leave the workspace root `pyproject.toml` (`0.0.0`, not 
    git push origin vX.Y.Z
    ```
 
-A release workflow that builds and publishes artifacts from the tag is planned. Until it exists,
-the tag is the release.
+Pushing the tag runs `.github/workflows/release.yml`. It builds the per-OS bundles and creates a
+**draft** GitHub release with the ZIPs and their `.sha256` files. It publishes nothing: a
+maintainer reviews the draft and publishes it. Publishing waits for a legal review of the
+Microsoft redistribution clause in CPython's Windows license (see
+`deploy/bundle/licenses/cpython/manifest.yaml`). The workflow also checks that the tag is on
+`main` and that it still points at the commit it built.
+
+A tag push runs the workflow as it exists at the tagged commit. So "draft only, built from
+`main`" holds only if the repository limits who can create `v*` tags. Keep a tag ruleset on
+`v*`: creation by maintainers only, no update, no deletion. Turn on immutable releases when
+GitHub offers them for the repository. Without these controls, anyone who can push a tag can run
+their own version of the workflow.
 
 ### Patch an older release line
 
