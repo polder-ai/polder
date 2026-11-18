@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A release workflow (`.github/workflows/release.yml`) that builds the Windows x64 and macOS arm64
+  bundles from a tag on main and creates a draft release a maintainer publishes, and an install
+  guide (`docs/install.md`) for downloading, checking, extracting, starting, updating and removing
+  a bundle (part of #49).
 - Setup wizard in the browser (`/setup`): a fresh single-user install goes from `polder start` to
   the first cited answer without a typed command. It detects the hardware and the profile,
   installs the models (a download only after confirming the hosts it contacts, or an offline model
