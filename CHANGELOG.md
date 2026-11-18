@@ -15,6 +15,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   documents folder) and an asynchronous reload into the recorded profile, records the profile only
   after every model is verified, refuses installing jobs and reload once setup is done, and gives
   its address and token to the gateway only (part of #48).
+- Setup from the browser, gateway part: `/api/setup/*` runs hardware detection, model download
+  (only with explicit network confirmation) or pack import, and the folder choice as jobs under
+  run-all's control channel, and reports the setup status from run-all. Finish and indexing are
+  separate steps. Single-user admin only (404 under sign-in). The admin sign-in link can open
+  `/setup` directly (part of #48).
 - `tools/build-bundle.py` builds the per-OS download: one ZIP for Windows x64 or macOS on Apple
   silicon (Linux best effort) with `Polder.cmd` or `Polder.command` at its root, CPython with
   every Polder package installed from `uv.lock` with hashes, Node.js 24 with the built gateway and
