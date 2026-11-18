@@ -262,6 +262,12 @@ ENV_OLLAMA_BIN = "POLDER_OLLAMA_BIN"
 # on purpose: Node may bind those to IPv6 loopback only.
 _LOOPBACK_REACHABLE_HOSTS = {"", "0.0.0.0", "::", "127.0.0.1"}
 
+# Appended to NO_PROXY/no_proxy in every child's environment. Traffic between the services
+# carries document text and must never go to a proxy from the environment. The platform's own
+# clients already ignore proxies (httpx trust_env=False, urllib ProxyHandler({})); this covers
+# any other client a service or tool uses.
+LOOPBACK_NO_PROXY = ("127.0.0.1", "localhost", "::1")
+
 # After Ctrl+C a service gets this long to finish its own shutdown before it is
 # killed: uvicorn drains requests and runs its lifespan shutdown, and SQLite
 # checkpoints and removes its -wal/-shm files only when the last connection closes.
@@ -678,7 +684,9 @@ def proxy_env(config_path: Path, root: Path | None = None) -> dict[str, str]:
     escaping in a Caddyfile.
 
     The upstream is always HTTPS: the proxy terminates TLS with api.tls, so that
-    block is required, and with it set the gateway itself speaks HTTPS.
+    block is required, and with it set the gateway itself speaks HTTPS. Sign-in
+    (identity.keycloak.enabled) is required too: the anonymous single-user
+    identity must never be reachable from the network.
 
     Raises ValueError with an operator-readable message when a required key is
     missing or unusable.
@@ -723,6 +731,17 @@ def proxy_env(config_path: Path, root: Path | None = None) -> dict[str, str]:
         raise ValueError(
             f"{config_path}: api.host {host!r} does not listen on 127.0.0.1; the proxy "
             "connects over loopback (set api.host to 127.0.0.1 or 0.0.0.0)"
+        )
+
+    # The proxy puts the gateway on the network. Without sign-in the gateway runs the
+    # anonymous single-user identity, where every visitor could act as any user.
+    keycloak = load_section("identity", config_path).get("keycloak")
+    enabled = keycloak.get("enabled") if isinstance(keycloak, dict) else None
+    if not (enabled is True or str(enabled).strip().lower() == "true"):
+        raise ValueError(
+            f"{config_path}: identity.keycloak.enabled is not true; the proxy puts the gateway "
+            "on the network, and without sign-in anyone who reaches api.publicUrl could act as "
+            "any user. Enable Keycloak sign-in (identity.keycloak) or run without the proxy"
         )
 
     return {
@@ -1328,6 +1347,30 @@ class RestartBudget:
 # ---------------------------------------------------------------------------
 
 
+def with_loopback_no_proxy(env: dict[str, str]) -> dict[str, str]:
+    """A copy of ``env`` whose NO_PROXY and no_proxy also name the loopback addresses.
+
+    Existing entries of either variable are kept, in order and without duplicates; the
+    names in LOOPBACK_NO_PROXY are appended when missing. Both spellings are set, since
+    clients differ in which one they read; on Windows, where variable names are not case
+    sensitive, only NO_PROXY.
+    """
+    entries: list[str] = []
+    for key in ("NO_PROXY", "no_proxy"):
+        for item in str(env.get(key) or "").split(","):
+            item = item.strip()
+            if item and item not in entries:
+                entries.append(item)
+    entries += [name for name in LOOPBACK_NO_PROXY if name not in entries]
+    out = dict(env)
+    out["NO_PROXY"] = ",".join(entries)
+    if IS_WINDOWS:
+        out.pop("no_proxy", None)
+    else:
+        out["no_proxy"] = out["NO_PROXY"]
+    return out
+
+
 class Service:
     """One running child process plus its output-streaming thread."""
 
@@ -1361,7 +1404,7 @@ class Service:
 
     def start(self) -> bool:
         """Start the child; False when it could not be started at all."""
-        full_env = {**os.environ, **self.resolved.env}
+        full_env = with_loopback_no_proxy({**os.environ, **self.resolved.env})
         info(f"starting {self.name}: {' '.join(str(c) for c in self.resolved.cmd)}")
         # shell=False everywhere: argv is already a list. On Windows a `.cmd` shim
         # (pnpm.cmd) needs shell=True, so that case is handled explicitly.
@@ -3652,6 +3695,11 @@ def main() -> int:
     # inherited pair would otherwise reach every service and job.
     for name in (ENV_CONTROL_URL, ENV_CONTROL_TOKEN):
         os.environ.pop(name, None)
+    # Loopback is never proxied, for every child: services, setup jobs and builds (#53).
+    no_proxy = with_loopback_no_proxy(dict(os.environ))
+    for name in ("NO_PROXY", "no_proxy"):
+        if name in no_proxy:
+            os.environ[name] = no_proxy[name]
 
     machine_profile = os.environ.get(ENV_PROFILE, "").strip()
     profile_id = (args.profile or machine_profile).strip()

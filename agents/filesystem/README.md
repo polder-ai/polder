@@ -84,7 +84,7 @@ Key settings:
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
-| `server.*` | Host, port, and the API key for the operator endpoints |
+| `server.*` | Host (loopback only; anything else is refused), port, and the API key for the operator endpoints |
 
 Secrets are `${ENV_VAR}` references; an unset variable stops the process at startup. Relative
 paths resolve against the configuration file's directory, so all commands find the same database

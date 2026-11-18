@@ -275,8 +275,10 @@ export type SessionErrorCode = (typeof SESSION_ERROR_CODES)[number];
  *     configured;
  *   - `admin_required`: an admin-only route in single-user mode (sign-in
  *     off) without a valid admin cookie (claimed through the admin token);
- *   - `untrusted_request`: a settings route reached through a Host header or
- *     an Origin the gateway does not serve (DNS rebinding, cross-site form).
+ *   - `untrusted_request`: a request with a Host header the gateway does not
+ *     serve (DNS rebinding), on any route, or a write (any method but GET and
+ *     HEAD) from an Origin it does not trust (cross-site form or fetch). The
+ *     settings routes and the admin sign-in check the Origin of reads too.
  */
 export const AUTH_FORBIDDEN_CODES = [
   'group_required',

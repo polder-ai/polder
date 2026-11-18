@@ -291,11 +291,15 @@ class FileResult:
     acceptable: bool = False
 
 
+#: In place of the text of an unusable answer, without ``--show-model-text``.
+HIDDEN_ANSWER = "invalid answer from the model (text hidden; --show-model-text shows it)"
+
+
 def _error_text(exc: BaseException, show_model_text: bool) -> str:
-    # A ValueError carries model output in some backends (the Ollama one quotes the invalid
-    # answer); transport and server errors do not.
+    # A ValueError is about the model's answer, and an answer can quote the document; transport
+    # and server errors are not.
     if isinstance(exc, ValueError) and not show_model_text:
-        return "invalid answer from the model (text hidden; --show-model-text shows it)"
+        return HIDDEN_ANSWER
     return str(exc)[:300]
 
 
@@ -331,7 +335,7 @@ def run_backend(
             # The model answered, but the answer could not be used (not a JSON object, for
             # example); classify_file turned that into the fallback domain.
             result.error_type = "UnusableAnswer"
-            result.error = (cls.rationale or "")[:300]
+            result.error = (cls.rationale or "")[:300] if show_model_text else HIDDEN_ANSWER
         else:
             result.domain = cls.domain
             result.confidence = cls.confidence

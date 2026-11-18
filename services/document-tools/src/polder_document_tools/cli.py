@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from polder_document_tools.app import app
 from polder_document_tools.config import get_settings
 from polder_sdk.env import UnresolvedEnvVarError
+from polder_sdk.net import loopback_hosts_only
 from polder_sdk.platform_config import PlatformConfigError
 
 try:  # python-json-logger 3.x moved the formatter; 2.x keeps it in ``jsonlogger``
@@ -39,7 +40,14 @@ def main() -> None:
     except (ValidationError, PlatformConfigError, UnresolvedEnvVarError) as exc:
         raise SystemExit(f"polder-document-tools: invalid configuration: {exc}") from exc
     configure_logging()
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
+    # Only Host names on loopback: a page on another name that resolves to 127.0.0.1 (DNS
+    # rebinding) cannot reach the service through the browser.
+    uvicorn.run(
+        loopback_hosts_only(app, settings.host),
+        host=settings.host,
+        port=settings.port,
+        log_level="info",
+    )
 
 
 if __name__ == "__main__":

@@ -384,12 +384,15 @@ class DomainClassifier:
             raw = self.backend.classify(self._system_prompt, user_message)
             result = self._postprocess(file_id, relpath, raw, input_hash)
         except Exception as e:
-            logger.error("Classification failed for %s: %s", relpath, e)
+            # The message can quote model output, and model output can quote the document: it
+            # goes to the debug log only, never into the rationale (stored with the result).
+            logger.error("Classification failed for %s: %s", relpath, type(e).__name__)
+            logger.debug("Classification failure for %s: %s", relpath, e)
             result = ClassificationResult(
                 domain=self.domains.fallback_domain,
                 confidence=0.0,
                 method="fallback",
-                rationale=f"error: {e}",
+                rationale=f"error: {type(e).__name__}",
                 input_hash=input_hash,
             )
         return result

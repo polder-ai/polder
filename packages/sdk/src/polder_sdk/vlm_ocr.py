@@ -29,6 +29,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from polder_sdk.net import direct_opener, is_loopback_url
+
 logger = logging.getLogger(__name__)
 
 # Language the image description is written in unless the caller picks another.
@@ -37,6 +39,18 @@ DEFAULT_DESCRIPTION_LANGUAGE = "English"
 # Marker that introduces the description line. It stays in English whatever the
 # description language, so downstream code can find it with one stable string.
 DESCRIPTION_MARKER = "Description: "
+
+
+def _urlopen(request: urllib.request.Request, timeout: float) -> Any:
+    """``urllib.request.urlopen``, without proxies for a local server.
+
+    For a loopback URL (``polder_sdk.net.direct_opener``) the image and its text go to
+    the local server only, never to a proxy from the environment or the system
+    settings. A remote server is reached through the environment's proxy.
+    """
+    if is_loopback_url(request.full_url):
+        return direct_opener().open(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)
 
 
 def build_ocr_prompt(description_language: str = DEFAULT_DESCRIPTION_LANGUAGE) -> str:
@@ -148,7 +162,7 @@ class VlmOcrClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_s) as resp:
+            with _urlopen(request, timeout=self.timeout_s) as resp:
                 raw = resp.read()
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             # URLError covers HTTPError (non-2xx) and socket timeouts alike.

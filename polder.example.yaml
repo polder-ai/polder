@@ -168,6 +168,7 @@ api:
   # paths start at the project root. Without an index.html there it serves the API only.
   webRoot: apps/web/dist/web/browser
   # Public https origin behind a reverse proxy, used for sign-in redirects when POLDER_MODE=prod.
+  # Requires sign-in: with publicUrl set, identity.allowAnonymousIdentity: true is refused.
   # publicUrl: https://polder.example.test
   # TLS certificate and key (PEM) for a non-loopback host; relative paths start at the project root.
   # tls:

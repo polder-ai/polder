@@ -33,6 +33,14 @@ Sync vs async
     We expose both ``InferenceClient`` and ``AsyncInferenceClient`` so each
     consumer picks the right ergonomics without paying for an event loop it
     does not need.
+
+No proxies for a local server
+    For a loopback base URL the clients a consumer does not pass in are built
+    with ``trust_env=False``: ``HTTP_PROXY``/``HTTPS_PROXY``/``ALL_PROXY`` (and
+    the system proxy settings httpx reads through them) are ignored. Prompts
+    carry document text, and a request to the local server must never be handed
+    to a proxy. A remote server the user opted in to is reached through the
+    environment's proxy, as before.
 """
 
 from __future__ import annotations
@@ -44,6 +52,8 @@ from types import TracebackType
 from typing import Any
 
 import httpx
+
+from polder_sdk.net import is_loopback_url
 
 # Default generation caps. The server enforces its own limits too, but
 # consumers should not rely on the server enforcing them silently.
@@ -191,7 +201,10 @@ class InferenceClient:
         self._model = model or None
         self._timeout = timeout
         self._owns_client = client is None
-        self._client = client or httpx.Client(timeout=timeout)
+        # No proxy for a local server (see "No proxies for a local server" above).
+        self._client = client or httpx.Client(
+            timeout=timeout, trust_env=not is_loopback_url(self._base_url)
+        )
 
     def close(self) -> None:
         if self._owns_client:
@@ -397,7 +410,10 @@ class AsyncInferenceClient:
         self._model = model or None
         self._timeout = timeout
         self._owns_client = client is None
-        self._client = client or httpx.AsyncClient(timeout=timeout)
+        # No proxy for a local server (see "No proxies for a local server" above).
+        self._client = client or httpx.AsyncClient(
+            timeout=timeout, trust_env=not is_loopback_url(self._base_url)
+        )
 
     async def aclose(self) -> None:
         if self._owns_client:

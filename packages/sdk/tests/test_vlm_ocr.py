@@ -1,6 +1,6 @@
 """Unit tests for the shared VLM OCR client (polder_sdk.vlm_ocr).
 
-All HTTP is mocked at the urllib seam — no Ollama, no network.
+All HTTP is mocked at the urlopen seam (``vlm_ocr._urlopen``) — no Ollama, no network.
 """
 
 from __future__ import annotations
@@ -9,10 +9,10 @@ import base64
 import io
 import json
 import urllib.error
-import urllib.request
 
 import pytest
 
+from polder_sdk import vlm_ocr
 from polder_sdk.vlm_ocr import (
     DEFAULT_DESCRIPTION_LANGUAGE,
     VLM_OCR_PROMPT,
@@ -54,7 +54,7 @@ def _patch_response(monkeypatch: pytest.MonkeyPatch, payload: dict) -> dict:
         seen["body"] = json.loads(request.data.decode("utf-8"))
         return _FakeResponse(json.dumps(payload).encode("utf-8"))
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(vlm_ocr, "_urlopen", fake_urlopen)
     return seen
 
 
@@ -135,7 +135,7 @@ def test_connection_error_raises_vlm_ocr_error(monkeypatch) -> None:
     def fake_urlopen(request, timeout=None):
         raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(vlm_ocr, "_urlopen", fake_urlopen)
     with pytest.raises(VlmOcrError, match="failed"):
         _client().extract(b"x", "png")
 
@@ -144,7 +144,7 @@ def test_http_error_raises_vlm_ocr_error(monkeypatch) -> None:
     def fake_urlopen(request, timeout=None):
         raise urllib.error.HTTPError(request.full_url, 500, "boom", None, io.BytesIO(b""))
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(vlm_ocr, "_urlopen", fake_urlopen)
     with pytest.raises(VlmOcrError):
         _client().extract(b"x", "png")
 
@@ -153,15 +153,15 @@ def test_timeout_raises_vlm_ocr_error(monkeypatch) -> None:
     def fake_urlopen(request, timeout=None):
         raise TimeoutError("timed out")
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(vlm_ocr, "_urlopen", fake_urlopen)
     with pytest.raises(VlmOcrError):
         _client().extract(b"x", "png")
 
 
 def test_non_json_body_raises_vlm_ocr_error(monkeypatch) -> None:
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
+        vlm_ocr,
+        "_urlopen",
         lambda request, timeout=None: _FakeResponse(b"<html>proxy error</html>"),
     )
     with pytest.raises(VlmOcrError, match="unparseable"):

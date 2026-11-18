@@ -511,7 +511,8 @@ describe('validate()', () => {
         validate(
           withIdentity(
             { keycloak: { enabled: false }, allowAnonymousIdentity: true },
-            { host: '127.0.0.1' },
+            // Without the reverse proxy's public URL (#53, configuration.network.spec.ts).
+            { host: '127.0.0.1', publicUrl: undefined },
           ),
           'dev',
           ROOT,
@@ -1184,7 +1185,14 @@ describe('loadConfig()', () => {
   });
 
   it('reads POLDER_MODE from the given environment', () => {
-    write('polder.yaml', 'identity: {allowAnonymousIdentity: true}\n');
+    // Prod needs sign-in (#53): anonymous identity is refused there.
+    write(
+      'polder.yaml',
+      'identity:\n  keycloak: {enabled: true, issuer: https://sso.example.test/realms/p, ' +
+        'clientId: polder, requiredGroup: Polder_Users, ' +
+        'redirectUri: https://polder.example.test/api/auth/callback, ' +
+        'postLoginRedirect: https://polder.example.test/}\n  keycloakProd: {}\n',
+    );
     expect(loadConfig({ env: { POLDER_MODE: 'prod' }, cwd: dir, warn: quiet }).mode).toBe('prod');
   });
 });

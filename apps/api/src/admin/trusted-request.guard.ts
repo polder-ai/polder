@@ -15,6 +15,9 @@
  *     settings even when the browser would send the cookie.
  *
  * Header values reach the warning log capped at 100 characters; they are not secret.
+ *
+ * TrustedHostMiddleware (common/trusted-host.middleware.ts) applies the same rules to every
+ * request that reaches the gateway's routes (#53), through the helpers exported here.
  */
 
 import { CanActivate, ExecutionContext, Injectable, Logger } from '@nestjs/common';
@@ -39,6 +42,11 @@ export interface TrustedRequestPolicy {
   corsOrigins: readonly string[];
   /** The gateway serves the built web app (api.webRoot): then api.corsOrigins do not count. */
   servesWebApp: boolean;
+  /**
+   * Accept any Host; the Origin rule still applies. Only for OIDC sign-in with the gateway on a
+   * network address (TrustedHostMiddleware), where clients use names the gateway cannot know.
+   */
+  anyHost?: boolean;
 }
 
 const LOOPBACK_NAMES = ['127.0.0.1', 'localhost', '[::1]'];
@@ -57,7 +65,7 @@ export function untrustedReason(
   }
   const publicOrigin = policy.oidc && policy.publicUrl ? policy.publicUrl.toLowerCase() : null;
   if (publicOrigin) hosts.add(new URL(publicOrigin).host);
-  if (!hosts.has(host)) return `Host ${cap(host)} is not the gateway's`;
+  if (!policy.anyHost && !hosts.has(host)) return `Host ${cap(host)} is not the gateway's`;
 
   if (input.origin === undefined) return null;
   const origin = input.origin.trim().toLowerCase().replace(/\/+$/, '');
@@ -75,6 +83,32 @@ function cap(value: string): string {
   return JSON.stringify(value.slice(0, 100));
 }
 
+/** The parts of a request the rules look at: the raw Host and Origin headers, and req.secure. */
+export function trustedRequestInput(req: Request): TrustedRequestInput {
+  const origin = req.headers.origin;
+  return {
+    host: req.headers.host,
+    origin: typeof origin === 'string' ? origin : undefined,
+    secure: req.secure,
+  };
+}
+
+/** The policy from the gateway's config (api, identity) and whether it serves the web app. */
+export function trustedRequestPolicy(
+  cfg: ConfigService,
+  servesWebApp: boolean,
+): TrustedRequestPolicy {
+  const api = cfg.getOrThrow<PolderConfig['api']>('api');
+  const identity = cfg.get<PolderConfig['identity']>('identity');
+  return {
+    port: api.port,
+    oidc: identity?.keycloak?.enabled === true,
+    publicUrl: api.publicUrl,
+    corsOrigins: api.corsOrigins,
+    servesWebApp,
+  };
+}
+
 @Injectable()
 export class TrustedRequestGuard implements CanActivate {
   private readonly logger = new Logger(TrustedRequestGuard.name);
@@ -88,22 +122,9 @@ export class TrustedRequestGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<Request>();
-    const api = this.cfg.getOrThrow<PolderConfig['api']>('api');
-    const identity = this.cfg.get<PolderConfig['identity']>('identity');
-    const origin = req.headers.origin;
     const reason = untrustedReason(
-      {
-        host: req.headers.host,
-        origin: typeof origin === 'string' ? origin : undefined,
-        secure: req.secure,
-      },
-      {
-        port: api.port,
-        oidc: identity?.keycloak?.enabled === true,
-        publicUrl: api.publicUrl,
-        corsOrigins: api.corsOrigins,
-        servesWebApp: this.servesWebApp,
-      },
+      trustedRequestInput(req),
+      trustedRequestPolicy(this.cfg, this.servesWebApp),
     );
     if (reason === null) return true;
     this.logger.warn(`${req.method} ${req.path} refused: ${reason}`);

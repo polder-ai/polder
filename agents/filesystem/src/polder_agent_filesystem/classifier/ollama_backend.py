@@ -1,15 +1,44 @@
 """Ollama backend for LLM domain classification."""
 
+import ipaddress
 import json
 import logging
+import os
+import urllib.parse
 from typing import Any, Literal
 
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from polder_agent_filesystem.config import ClassifierConfig, message_catalog
 from polder_sdk.locale import Catalog
+from polder_sdk.net import is_loopback
 
 logger = logging.getLogger("filesystem.classifier.ollama")
+
+
+def is_local_ollama_host(host: str | None) -> bool:
+    """True when ``host`` names this machine as the Ollama client reads it.
+
+    Like the client: an empty value falls back to ``OLLAMA_HOST``, and a value without a host
+    (empty, ``:11434``) means 127.0.0.1. The unspecified addresses ``0.0.0.0`` and ``::`` reach
+    this machine as well. Anything else counts only when it is loopback.
+    """
+    effective = (host or os.environ.get("OLLAMA_HOST") or "").strip()
+    if not effective:
+        return True
+    text = effective if "://" in effective else f"http://{effective}"
+    try:
+        name = urllib.parse.urlsplit(text).hostname
+    except ValueError:
+        return False
+    if not name:
+        return True
+    try:
+        if ipaddress.ip_address(name).is_unspecified:
+            return True
+    except ValueError:
+        pass
+    return is_loopback(name)
 
 
 class OllamaBackend:
@@ -45,7 +74,12 @@ class OllamaBackend:
         import ollama as ollama_lib
 
         self.config = config
-        self._client = ollama_lib.Client(host=config.ollama_host)
+        # trust_env goes to the underlying httpx client. For a local Ollama: no proxy from the
+        # environment or the system settings, so the excerpts never leave the machine through a
+        # proxy. A remote host is reached through the environment's proxy.
+        self._client = ollama_lib.Client(
+            host=config.ollama_host, trust_env=not is_local_ollama_host(config.ollama_host)
+        )
         self._format = self._build_format(config, known_keys)
         catalog = catalog if catalog is not None else message_catalog()
         self._retry_instruction = catalog.get("classifier.invalid_json_retry")
@@ -171,6 +205,11 @@ class OllamaBackend:
         On unparsable output, retries once with an explicit corrective
         instruction before giving up (the outer @retry then still covers
         transport-level failures such as a dropped connection).
+
+        Raises:
+            ValueError: the answer is not JSON, also after the corrective retry. The message
+                gives only the length of the answer: model output can quote the document. The
+                text itself is logged at debug level only.
         """
         raw_text = self._chat(system_prompt, user_message)
         parsed = self._extract_json(raw_text)
@@ -184,5 +223,5 @@ class OllamaBackend:
         if parsed is not None:
             return parsed
 
-        logger.warning("Invalid JSON from LLM after correction retry: %s", raw_text[:200])
-        raise ValueError(f"LLM returned invalid JSON: {raw_text[:200]}")
+        logger.debug("Invalid JSON from LLM after correction retry: %s", raw_text[:200])
+        raise ValueError(f"LLM returned invalid JSON ({len(raw_text)} characters)")

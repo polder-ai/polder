@@ -245,4 +245,8 @@ are the origins of `api.corsOrigins` accepted too. A write must send JSON (else 
 logo upload must send `multipart/form-data` with only the expected files.
 With sign-in on and `api.publicUrl` set, the public address is accepted too. This stops other
 websites from changing your settings through your browser, including through DNS rebinding.
+The `Host` rule applies to every other gateway route as well, as does the `Origin` rule to every
+write (any method but `GET` and `HEAD`): such a request gets HTTP 403 `untrusted_request`. The
+agents and the fusion, rerank, and document-tools services answer a `Host` header that is not
+`127.0.0.1`, `localhost`, or `[::1]` with HTTP 400.
 Every change is recorded in the gateway's audit log with who made it and the old and new values.

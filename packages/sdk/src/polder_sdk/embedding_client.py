@@ -44,6 +44,8 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
+from polder_sdk.net import direct_opener, is_loopback_url
+
 DEFAULT_TIMEOUT_S = 30.0
 DEFAULT_HEALTH_TIMEOUT_S = 5.0
 # How often TokenWindowTruncator may shave one more token off when a
@@ -67,9 +69,11 @@ class EmbeddingServiceError(RuntimeError):
 class EmbeddingClient:
     """Synchronous stdlib-only client for llama.cpp-server's /v1/embeddings.
 
-    `opener` exists for unit tests: it replaces urllib.request.urlopen and
+    `opener` exists for unit tests: it replaces the default opener and
     must accept (request, timeout=...) and return a context manager whose
-    value has .read() and .status.
+    value has .read() and .status. For a loopback base URL the default ignores
+    proxy settings (polder_sdk.net.direct_opener): the texts to embed never go
+    to a proxy. A remote server is reached through the environment's proxy.
     """
 
     def __init__(
@@ -83,7 +87,9 @@ class EmbeddingClient:
         self._base_url = base_url.rstrip("/")
         self._timeout_s = timeout_s
         self._model = model
-        self._opener = opener or urllib.request.urlopen
+        if opener is None:
+            opener = direct_opener().open if is_loopback_url(base_url) else urllib.request.urlopen
+        self._opener = opener
 
     @property
     def base_url(self) -> str:

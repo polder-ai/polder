@@ -637,7 +637,9 @@ def test_a_prod_block_that_is_no_mapping_is_rejected():
 def _write_config(directory: Path, api_yaml: str) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "polder.yaml"
-    path.write_text("api:\n" + api_yaml, encoding="utf-8")
+    # The proxy requires sign-in (#53); test_run_all_network.py covers a config without it.
+    identity = "identity:\n  keycloak:\n    enabled: true\n"
+    path.write_text("api:\n" + api_yaml + identity, encoding="utf-8")
     return path
 
 

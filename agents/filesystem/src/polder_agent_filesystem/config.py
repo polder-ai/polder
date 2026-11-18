@@ -47,6 +47,7 @@ import yaml
 from polder_sdk import paths
 from polder_sdk.env import resolve_env_refs
 from polder_sdk.locale import Catalog, load_catalog
+from polder_sdk.net import require_loopback
 from polder_sdk.profile import apply_overlay, project_root
 
 logger = logging.getLogger("filesystem.config")
@@ -63,6 +64,8 @@ EXAMPLE_CONFIG_NAME = "config.example.yaml"
 PROFILE_COMPONENT = "filesystem"
 #: Language of UI strings and prompts when the configuration does not set ``language``.
 DEFAULT_LANGUAGE = "en"
+#: Name of this service in error messages (``server.host`` must be loopback).
+SERVICE_NAME = "filesystem agent"
 
 
 @dataclass
@@ -478,7 +481,8 @@ class LinksConfig:
 
 @dataclass
 class ServerConfig:
-    # Loopback by default. Only bind elsewhere behind the API gateway.
+    # Loopback only: load_config refuses any other address. Only the API gateway listens on
+    # the network.
     host: str = "127.0.0.1"
     port: int = 7777
     # Protects the operator endpoints (POST /api/run, /api/rebuild-index).
@@ -633,8 +637,8 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     Raises:
         FileNotFoundError: the configuration file or the taxonomy file it names is missing.
         polder_sdk.env.UnresolvedEnvVarError: a required ``${VAR}`` is not set.
-        ValueError: the file is not a mapping, the taxonomy is empty, or ``language`` has no
-            message catalog.
+        ValueError: the file is not a mapping, the taxonomy is empty, ``language`` has no
+            message catalog, or ``server.host`` is not a loopback address.
     """
     path = resolve_config_path(config_path)
     if not path.is_file():
@@ -745,6 +749,9 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     logging_cfg = _build_dataclass(LoggingConfig, raw.get("logging"))
     logging_cfg.file = log(logging_cfg.file)
 
+    server = _build_dataclass(ServerConfig, raw.get("server"))
+    server.host = require_loopback(str(server.host), SERVICE_NAME)
+
     return Settings(
         language=_validate_language(raw.get("language")),
         pipeline=_build_dataclass(PipelineConfig, raw.get("pipeline")),
@@ -761,7 +768,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         research=_build_dataclass(ResearchConfig, raw.get("research")),
         search=search,
         links=links,
-        server=_build_dataclass(ServerConfig, raw.get("server")),
+        server=server,
         logging=logging_cfg,
         source_path=str(path.resolve()),
     )

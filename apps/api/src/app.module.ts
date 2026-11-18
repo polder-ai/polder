@@ -11,6 +11,8 @@
  *   - CorrelationIdMiddleware (X-Request-ID propagation)
  *   - HttpsEnforceMiddleware (HTTPS redirect, opt-in via identity.requireHttps)
  *   - WebAppMiddleware (the built web app on the gateway's origin, from api.webRoot)
+ *   - TrustedHostMiddleware (Host allow-list and Origin check on every gateway route, against
+ *     DNS rebinding and cross-site writes; #53)
  *   - IdentityMiddleware (cookie + UUID + req.userId for downstream use)
  *   - HealthController (/healthz)
  *   - AccessModule (roles and permissions: policy, enforcement helpers, seed)
@@ -36,6 +38,7 @@ import {
   redactResponseForLog,
 } from './common/log-redact';
 import { SlowRequestInterceptor } from './common/slow-request.interceptor';
+import { TrustedHostMiddleware } from './common/trusted-host.middleware';
 import { UserThrottlerGuard } from './common/user-throttler.guard';
 import { HealthController } from './health/health.controller';
 import { AskModule } from './ask/ask.module';
@@ -146,9 +149,16 @@ const authModules = _bootCfg.identity.keycloak?.enabled ? [AuthModule.forRoot()]
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
     // WebAppMiddleware after the HTTPS redirect, and before the identity cookie, which a static
-    // file does not need.
+    // file does not need. TrustedHostMiddleware right after it: every request that reaches a
+    // gateway route passes the Host and Origin rules before it gets an identity.
     consumer
-      .apply(HttpsEnforceMiddleware, CorrelationIdMiddleware, WebAppMiddleware, IdentityMiddleware)
+      .apply(
+        HttpsEnforceMiddleware,
+        CorrelationIdMiddleware,
+        WebAppMiddleware,
+        TrustedHostMiddleware,
+        IdentityMiddleware,
+      )
       .forRoutes('*');
   }
 }

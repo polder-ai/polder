@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> None:
     from polder_agent_jira.config import SERVICE_NAME, load_config
     from polder_agent_jira.logging_config import setup_logging
     from polder_agent_jira.server.app import create_app
-    from polder_sdk.net import require_loopback
+    from polder_sdk.net import loopback_hosts_only, require_loopback
 
     settings = load_config(args.config)
     logger = setup_logging(settings.logging)
@@ -67,7 +67,8 @@ def main(argv: list[str] | None = None) -> None:
         settings.source_path,
         settings.language,
     )
-    uvicorn.run(app, host=host, port=port)
+    # Only Host names on loopback, against DNS rebinding (polder_sdk.net).
+    uvicorn.run(loopback_hosts_only(app, host), host=host, port=port)
 
 
 if __name__ == "__main__":

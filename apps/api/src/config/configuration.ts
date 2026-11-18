@@ -139,7 +139,8 @@ export interface IdentityConfig {
    * network.
    *
    * Booting therefore fails unless this flag is explicitly true whenever OIDC sign-in is off,
-   * and fails again if it is true while api.host is not a loopback address.
+   * and fails again if it is true while api.host is not a loopback address, api.publicUrl is
+   * set, or POLDER_MODE is prod (both mean a reverse proxy in front of the gateway).
    */
   allowAnonymousIdentity?: boolean;
   /** OIDC sign-in through Keycloak (BFF pattern). Absent or disabled: anonymous identity. */
@@ -1182,6 +1183,17 @@ export function validate(
         `identity.allowAnonymousIdentity is true while api.host is ${host}. Anonymous identity is ` +
           'a single-user loopback mode and must never be reachable from the network: every ' +
           'visitor could act as any user. Bind api.host to 127.0.0.1, or enable Keycloak sign-in.',
+      );
+    }
+    // A loopback bind is not enough behind a reverse proxy (api.publicUrl, POLDER_MODE=prod):
+    // the proxy forwards the network to the gateway over loopback.
+    if (apiConfig.publicUrl !== undefined || mode === 'prod') {
+      const why = mode === 'prod' ? 'POLDER_MODE is prod' : 'api.publicUrl is set';
+      throw new Error(
+        `identity.allowAnonymousIdentity is true while ${why}. Behind a reverse proxy the ` +
+          'gateway is reachable from the network, and anonymous identity would let every ' +
+          'visitor act as any user. Enable Keycloak sign-in, or remove api.publicUrl and run ' +
+          'single-user on loopback without POLDER_MODE=prod.',
       );
     }
   }

@@ -16,7 +16,8 @@ def test_main_serves_the_app_on_the_configured_address(monkeypatch):
 
     assert len(calls) == 1
     app, kwargs = calls[0]
-    assert app is cli.app
+    # Behind the loopback Host check (#53, polder_sdk.net.loopback_hosts_only).
+    assert app.app is cli.app
     assert kwargs["host"] == "127.0.0.1"
     assert kwargs["port"] == 9123
 

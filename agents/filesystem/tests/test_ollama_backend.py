@@ -25,7 +25,7 @@ def backend(monkeypatch) -> OllamaBackend:
     # on Windows is a WMI query that can hang if Winmgmt is wedged (see
     # ollama_backend.py's own docstring). Tests only need `.chat()`, which
     # each test monkeypatches individually.
-    fake_ollama = SimpleNamespace(Client=lambda host: SimpleNamespace(chat=None))
+    fake_ollama = SimpleNamespace(Client=lambda host, **_: SimpleNamespace(chat=None))
     monkeypatch.setitem(sys.modules, "ollama", fake_ollama)
     return OllamaBackend(ClassifierConfig())
 
@@ -109,7 +109,7 @@ def test_the_corrective_prompt_follows_the_catalog_language(monkeypatch):
     from polder_agent_filesystem.config import message_catalog
 
     monkeypatch.setitem(
-        sys.modules, "ollama", SimpleNamespace(Client=lambda host: SimpleNamespace(chat=None))
+        sys.modules, "ollama", SimpleNamespace(Client=lambda host, **_: SimpleNamespace(chat=None))
     )
     dutch = OllamaBackend(ClassifierConfig(), catalog=message_catalog("nl"))
     calls = []

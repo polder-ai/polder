@@ -483,7 +483,11 @@ access from the network on :443 with a public hostname, the optional `proxy` ser
 in front of it: add `prod: {enabled: true}` to it and provide the Caddyfile. run-all exports
 `POLDER_PUBLIC_HOST`, `POLDER_API_UPSTREAM`, `POLDER_TLS_CERT`, `POLDER_TLS_KEY`, and
 `POLDER_WEB_ROOT`, derived from `api.publicUrl`, `api.port`, `api.host`, and `api.tls` in
-`polder.yaml`. A minimal Caddyfile that forwards everything to the gateway:
+`polder.yaml`. The proxy also requires sign-in (`identity.keycloak.enabled: true`): run-all
+refuses to start it without, because the proxy puts the gateway on the network, where the
+anonymous single-user identity would let every visitor act as any user. The gateway refuses
+`identity.allowAnonymousIdentity: true` with `api.publicUrl` set or `POLDER_MODE=prod` for the
+same reason. A minimal Caddyfile that forwards everything to the gateway:
 
 ```
 {$POLDER_PUBLIC_HOST} {
