@@ -333,7 +333,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   key, so moving the models folder no longer re-classifies. Installs from `main` that used the
   `openai` backend since that fix classify their LLM-classified files again once. The eval
   report's Configuration and Labeled-set lines now show paths relative to the repository root,
-  or the file name, instead of absolute paths (#59).
+  or the file name, instead of absolute paths (#59). Its error texts (a file that does not parse,
+  a failed request, a backend that could not start) now show a path relative to the repository,
+  under `~`, or as its file name only (#67).
 - Hardware detection infers `unified_memory: true` on Windows, where the pinned llama.cpp builds
   print no `uma` flag, for an AMD or Intel GPU whose firmware carve-out is its dedicated memory or
   whose llama.cpp device sees well beyond it, such as the AMD Ryzen AI Max (Radeon 8060S); a

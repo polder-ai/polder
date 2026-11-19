@@ -411,6 +411,55 @@ def test_a_file_that_does_not_parse_is_a_failure_for_every_backend(ev, tmp_path,
     assert report["backends"][0]["summary"]["failures"] == 1
 
 
+def test_error_texts_name_no_absolute_path(ev, tmp_path, settings, monkeypatch):
+    """#67: a parse error, a transport error, and a failed start keep no absolute path."""
+    files = ev.load_labels(_three_files(tmp_path))
+    home = tmp_path / "home" / "Jan de Vries"
+    monkeypatch.setattr(ev.Path, "home", classmethod(lambda cls: home))
+    missing = home / "corpus" / "claims.md"
+    elsewhere = r"D:\private stuff\llama\llama-server.exe"  # hygiene: allow
+    texts: dict[str, Any] = {f.path: "marker" for f in files}
+    texts[files[0].path] = OSError(2, "No such file or directory", str(missing))
+    monkeypatch.setattr(ev, "parse_files", lambda _files, _settings: texts)
+    failing = StubBackend({"marker": RuntimeError(f"cannot run {elsewhere!r} from {home}/bin")})
+    report = ev.evaluate(
+        settings,
+        files,
+        [ev.parse_backend_spec("ollama"), ev.parse_backend_spec("openai")],
+        backend_factory=_factory(
+            {"ollama": failing, "openai": FileNotFoundError(f"{ev.REPO_ROOT / 'x.yaml'} missing")}
+        ),
+    )
+    ollama, openai = report["backends"]
+    errors = [r.error for r in ollama["results"]] + [openai["status"]]
+    text = " | ".join(e or "" for e in errors)
+    for leak in (str(tmp_path), "Jan de Vries", "private stuff", str(ev.REPO_ROOT)):
+        assert leak not in text, text
+    assert "claims.md" in ollama["results"][0].error
+    assert "llama-server.exe" in ollama["results"][1].error
+    assert "x.yaml missing" in openai["status"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("see and/or http://127.0.0.1:8005/v1 now", "see and/or http://127.0.0.1:8005/v1 now"),
+        (r"open 'C:\Users\x\a b\doc.pdf' failed", "open 'doc.pdf' failed"),  # hygiene: allow
+        (r"at \server\share\dir\f.txt", "at f.txt"),
+        ("at /srv/data/f.txt: gone", "at f.txt: gone"),
+        ("""open "/srv/O'Brien/x.pdf" failed""", 'open "x.pdf" failed'),
+        ("{home}/Jan de Vries/a b/x.pdf", "~/a b/x.pdf"),
+        ("write to {home}/Jan de Vries failed", "write to ~ failed"),
+    ],
+)
+def test_redact_paths(ev, monkeypatch, tmp_path, text, expected):
+    home = tmp_path / "Jan de Vries"
+    monkeypatch.setattr(ev.Path, "home", classmethod(lambda cls: home))
+    # The home folder written with forward slashes, as YAML and llama.cpp print it.
+    text = text.replace("{home}", tmp_path.as_posix())
+    assert ev.redact_paths(text) == expected
+
+
 # --- Report ----------------------------------------------------------------------------------
 
 

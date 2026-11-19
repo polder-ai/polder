@@ -50,6 +50,7 @@ import dataclasses
 import json
 import logging
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -300,7 +301,7 @@ def _error_text(exc: BaseException, show_model_text: bool) -> str:
     # and server errors are not.
     if isinstance(exc, ValueError) and not show_model_text:
         return HIDDEN_ANSWER
-    return str(exc)[:300]
+    return redact_paths(str(exc))[:300]
 
 
 def run_backend(
@@ -319,7 +320,7 @@ def run_backend(
         if isinstance(text, BaseException):
             result.method = "parse_error"
             result.error_type = type(text).__name__
-            result.error = str(text)[:300]
+            result.error = redact_paths(str(text))[:300]
             results.append(result)
             continue
         recorder.reset()
@@ -373,6 +374,39 @@ def report_path(path: str | Path) -> str:
         return resolved.relative_to(REPO_ROOT).as_posix()
     except ValueError:
         return resolved.name
+
+
+#: An absolute path in free text: a drive letter, a UNC share, or a POSIX root. A quoted one (as
+#: ``repr`` and ``OSError`` print it) runs to its closing quote, spaces included; an unquoted one
+#: to whitespace. Not one that follows a word character, so ``and/or`` and ``http://host/x`` stay.
+_ABS_PATH = re.compile(
+    r"(?<=(['\"]))(?:[A-Za-z]:[\\/]|[\\/])(?:(?!\1)[^\n])+(?=\1)"
+    r"|(?<![\w:/\\.~'\"])(?:[A-Za-z]:[\\/]|[\\/])[^\s'\"<>|]+"
+)
+
+
+def redact_paths(text: str) -> str:
+    """``text`` with its absolute paths as the report shows them (#67).
+
+    Error texts can name a file by its absolute path (an ``OSError`` does), which names the
+    user's folders. A path under the repository becomes relative to it, one under the home
+    folder starts with ``~``, and any other keeps its file name only. ``repr`` doubles the
+    backslashes of a Windows path, so that form is replaced too, as are forward slashes and, on
+    Windows, another case. An unquoted path with spaces outside these two folders is best effort:
+    the part after its first space can stay.
+    """
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    for root, label in ((REPO_ROOT, ""), (Path.home(), "~/")):
+        plain = str(root).rstrip("\\/")
+        if len(plain) < 2:  # a home of "/" would match everything
+            continue
+        parts = [re.escape(p) for p in re.split(r"[\\/]+", plain)]
+        form = r"[\\/]+".join(parts)
+        if plain.startswith(("\\", "/")):
+            form = r"[\\/]+" + form
+        text = re.sub(form + r"[\\/]+", label, text, flags=flags)
+        text = re.sub(form + r"(?![\w.-])", label.rstrip("/") or ".", text, flags=flags)
+    return _ABS_PATH.sub(lambda m: re.split(r"[\\/]+", m.group(0).rstrip("\\/"))[-1], text)
 
 
 def percentile(values: list[float], pct: float) -> float | None:
@@ -586,7 +620,7 @@ def evaluate(
         try:
             inner = factory(s, catalog)
         except Exception as exc:  # a missing optional client, a refused URL, a bad type
-            entry["status"] = f"could not start: {type(exc).__name__}: {exc}"
+            entry["status"] = f"could not start: {type(exc).__name__}: {redact_paths(str(exc))}"
             continue
         # The model the server says it serves (llama-server ignores classifier.model), a path
         # reduced to its file name.
