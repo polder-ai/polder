@@ -223,6 +223,26 @@ describe('LOG_REDACT_PATHS wired into a real pino instance', () => {
     expect(out).toContain(LOG_REDACT_CENSOR);
   });
 
+  it('keeps X-User-Id (the anonymous identity) out of the request log line', () => {
+    const out = capture({
+      req: {
+        url: '/api/threads',
+        headers: { 'x-user-id': 'ANON-UUID-1234', 'user-agent': 'jest-agent' },
+      },
+    });
+    expect(out).not.toContain('ANON-UUID-1234');
+    expect(out).toContain(LOG_REDACT_CENSOR);
+    expect(out).toContain('jest-agent');
+  });
+
+  it('keeps a Proxy-Authorization credential out of the request log line', () => {
+    const out = capture({
+      req: { headers: { 'proxy-authorization': 'Basic PROXYSECRET' } },
+    });
+    expect(out).not.toContain('PROXYSECRET');
+    expect(out).toContain(LOG_REDACT_CENSOR);
+  });
+
   it('keeps an API key carried on an HTTP client error out of the log line', () => {
     const out = capture({
       err: {

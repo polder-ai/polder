@@ -37,6 +37,7 @@ import {
   redactRequestForLog,
   redactResponseForLog,
 } from './common/log-redact';
+import { httpLogLevel } from './common/http-log-level';
 import { SlowRequestInterceptor } from './common/slow-request.interceptor';
 import { TrustedHostMiddleware } from './common/trusted-host.middleware';
 import { UserThrottlerGuard } from './common/user-throttler.guard';
@@ -97,6 +98,8 @@ const authModules = _bootCfg.identity.keycloak?.enabled ? [AuthModule.forRoot()]
             name: 'polder-api',
             level,
             genReqId: (req) => (req as Request & { id?: string }).id,
+            // Successful GET /healthz probes log at debug (the web app polls it); see http-log-level.ts.
+            customLogLevel: httpLogLevel,
             // req.remoteAddress is the socket peer: 127.0.0.1 behind a local reverse proxy.
             // Express req.ip honors X-Forwarded-For from loopback only (trust proxy in
             // main.ts): the real client.

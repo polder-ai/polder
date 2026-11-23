@@ -153,8 +153,11 @@ can read the token is the admin, of these settings and of roles and permissions 
   state, PKCE and the id_token nonce, and verifies tokens against the provider's JWKS.
 - Group names for the sign-in gate, admin access and custom roles come from config
   (`identity.keycloak.requiredGroup`, `adminGroup`, `access.roleGroupPrefixes`).
-- Cookies and authorization headers are redacted from the request log, and so are `token` and
+- Cookies, authorization headers (`Authorization`, `Proxy-Authorization`, `X-API-Key`) and the
+  anonymous identity header `X-User-Id` are redacted from the request log, and so are `token` and
   `code` query parameters and the whole query of the admin sign-in link.
+- Successful `GET /healthz` probes (the web app polls it) log at debug, so `polder logs` stays
+  readable; set `POLDER_LOG_LEVEL=debug` to see them. A failed probe still logs at info.
 - Single-user mode has no admin until someone opens a one-time sign-in link made from the admin
   token; the admin routes check the `Host` and `Origin` headers against DNS rebinding and
   cross-site requests.

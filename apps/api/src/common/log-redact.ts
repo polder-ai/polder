@@ -37,6 +37,9 @@ export function truncateForLog(
  * the rest of its `keycloak.sessionMaxAgeMs` lifetime, which makes the log an
  * impersonation primitive.
  *
+ * `x-user-id` is the anonymous identity the web app sends on every call (the same value as the
+ * `polder_uid` cookie), so it is redacted like the cookie; `proxy-authorization` is a credential.
+ *
  * An HTTP client error may carry the outbound request config along with its
  * `x-api-key` / `authorization` header (e.g. an agent's API key), so those
  * paths are covered too.
@@ -55,6 +58,8 @@ export const LOG_REDACT_PATHS: readonly string[] = [
   'req.headers.cookie',
   'req.headers.authorization',
   'req.headers["x-api-key"]',
+  'req.headers["proxy-authorization"]',
+  'req.headers["x-user-id"]',
   'req.query.token',
   'req.query.code',
   'res.headers["set-cookie"]',

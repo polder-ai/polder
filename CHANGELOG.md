@@ -380,6 +380,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - With a data directory, the skip hints of run-all, `polder status` and `polder doctor` for an
   agent without a config file name `<data>/config/agents/<id>/config.yaml` and the full path of
   the example, instead of the repository-relative `agents/<id>/config.yaml` (part of #52).
+- `polder logs` shows the other services and indexing again: the gateway logs a successful
+  `GET /healthz` (the web app's 10-second connectivity poll) at debug level instead of info. The
+  request log now also censors the `X-User-Id` and `Proxy-Authorization` headers, like the
+  identity cookie (part of #52).
 
 ### Security
 
