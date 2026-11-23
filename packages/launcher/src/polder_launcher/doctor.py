@@ -216,8 +216,7 @@ def _data_dir(installation: Installation, entry: str | None = None) -> list[Chec
     if not problems:
         return [Check(OK, f"data directory {data}: only you can change it")]
     fix = (
-        "Make it yours only: run the `icacls` command in the message, in PowerShell or Command "
-        "Prompt."
+        "Make it yours only: follow the message (see Troubleshooting in the Polder docs)."
         if sys.platform == "win32"
         else "Make it yours only: `chmod 700 <folder>` on macOS and Linux (or `chown` it back)."
     )

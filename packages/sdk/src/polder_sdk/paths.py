@@ -461,10 +461,11 @@ def ensure_data_dir(
     one Python's ``os.mkdir(path, 0o700)`` writes (SYSTEM, Administrators, OWNER RIGHTS):
     setup creates these folders before the SDK is importable, so it cannot restrict them
     itself. A top-level folder that is a link or junction is never repaired (it is still
-    reported). The folders under ``config`` are looked at too (setup's ``config/agents/<id>``),
-    without following links or junctions (see :func:`_config_folders`), and only once
-    ``<data>`` and ``<data>/config`` themselves are private: a private parent chain means
-    nobody else can swap a folder below for a junction while it is repaired. The repair
+    reported). ``<data>`` is repaired first, and its folders only once it is private; the
+    folders under ``config`` are looked at too (setup's ``config/agents/<id>``), without
+    following links or junctions (see :func:`_config_folders`), and only once ``<data>/config``
+    is private as well: a private parent chain means nobody else can swap a folder below for a
+    junction while it is repaired. The repair
     (:func:`polder_sdk.runfile.repair_python_default`) leaves any other access list as it is,
     for :func:`private_dir_problems` to report; a repair that fails is reported there too.
     Without the SDK nothing is repaired.
@@ -484,13 +485,17 @@ def ensure_data_dir(
     if not on_windows:
         return base
     fix = repair or _repair_python_default
-    for folder in existing:
-        _record_repair(folder, fix)
-    config = base / CONFIG_DIR_NAME
-    if _is_link(base) or _is_link(config):
-        return base
     access_problems = check or _folder_access_problems
-    if access_problems(base) or access_problems(config):
+    if base in existing:
+        _record_repair(base, fix)
+    # The folders below are repaired only inside a private <data> (no junction swapped in).
+    if _is_link(base) or access_problems(base):
+        return base
+    for folder in existing:
+        if folder != base:
+            _record_repair(folder, fix)
+    config = base / CONFIG_DIR_NAME
+    if _is_link(config) or access_problems(config):
         return base
     for folder in _config_folders(config):
         _record_repair(folder, fix)

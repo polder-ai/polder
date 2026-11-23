@@ -309,9 +309,10 @@ _DACL_START = re.compile(rf"(?:O:{_TRUSTEE})?(?:G:{_TRUSTEE})?D:([A-Z_]*)")
 _ACE = re.compile(r"\(([^()]*)\)")
 #: The trustee is the sixth field of an entry: type;flags;rights;object;inherited object;SID.
 _ACE_TRUSTEE_FIELD = 5
-#: Characters PowerShell or Command Prompt would change inside a double-quoted path; Polder
-#: prints no command for such a path.
-_SHELL_CHANGES = ("$", "`", "%")
+#: Characters PowerShell or Command Prompt would change inside a double-quoted path, among
+#: them the typographic quotes PowerShell reads as ``"``; Polder prints no command for such a
+#: path.
+_SHELL_CHANGES = ("$", "`", "%", "\u201c", "\u201d", "\u201e")
 
 #: Resolves an SDDL alias that :data:`SDDL_ALIASES` does not list (``LA``, ``LG``, ``DU``,
 #: ``DA`` …: they depend on the computer or domain) to its SID; None when it cannot.
@@ -418,8 +419,9 @@ def folder_access_problems(
     Its owner must be the user (or the token's default owner), and its access list must let in
     nobody else. An owner or access list that cannot be read or checked is a problem too. Each
     command printed runs as shown, on its own between ``" ; "`` separators or at the end; a
-    path with ``$``, a backtick, or ``%`` gets no command at all. ``sid`` (the user), ``read``
-    (returns the SDDL), ``owned``, and ``resolve`` (see :data:`AliasResolver`) are for tests.
+    path with ``$``, a backtick, ``%``, or a typographic quote gets no command at all. ``sid``
+    (the user), ``read`` (returns the SDDL), ``owned``, and ``resolve`` (see
+    :data:`AliasResolver`) are for tests.
     """
     problems: list[str] = []
     try:
@@ -450,7 +452,7 @@ def _access_list_problems(path: Path, sddl: str, user: str, resolve: AliasResolv
     if not printable:
         return [
             f"{path} is also open to {names}; its name holds a character a shell would change "
-            f"($, ` or %), so Polder prints no command: {troubleshooting}"
+            f"($, `, % or a typographic quote), so Polder prints no command: {troubleshooting}"
         ]
     repair = icacls_repair_command(path, user)
     standard = set(MKDIR_TRUSTEES)

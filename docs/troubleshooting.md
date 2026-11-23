@@ -260,19 +260,20 @@ by ` ; `: first the command above, then `icacls "<folder>" /remove:g *<SID>` for
 accounts, and `icacls "<folder>" /inheritance:r` for the entries inherited from the folder above.
 Run them in that order: the first one gives your account its own entry. You can also remove any
 account, including one Polder cannot name, in the folder's Properties, on the Security tab. When
-the folder's path holds `$`, a backtick, or `%`, which a shell would change, the message gives no
-command: use the Security tab, or type the commands yourself with the path in single quotes in
-PowerShell.
+the folder's path holds `$`, a backtick, `%`, or a typographic quote (`“`, `”`, `„`), which a
+shell would change, the message gives no command: use the Security tab, or type the commands
+yourself with the path in single quotes in PowerShell.
 
 Run `uv run polder doctor` again: the data directory line ends in `only you can change it`. An
 administrator can still take ownership of the folder and then open it: the access list keeps
 other accounts out, not the computer's administrators.
 
 When the message says `… is not owned by you`, another account owns the folder: Polder does not
-repair it. Ask that account, or an administrator, to give it back to you, or move your data to a
-folder you created. When it says `could not read the permissions of …` or `… has permissions Polder
-cannot check`, look at the folder with `icacls "<folder>"`: every line should name your account
-only.
+repair it. A folder created from a "Run as administrator" window belongs to the Administrators
+group, not to you. Ask that account, or an administrator, to give it back to you, or move your
+data to a folder you created. When it says `could not read the permissions of …` or `… has
+permissions Polder cannot check`, look at the folder with `icacls "<folder>"`: every line should
+name your account only.
 
 ### Warning: Polder could not be started outside this window's job; it may stop when this window closes.
 

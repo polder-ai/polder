@@ -341,7 +341,7 @@ def test_a_data_dir_others_can_write_is_a_problem(installation):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="access lists are Windows-only")
-def test_on_windows_a_data_dir_open_to_others_is_a_problem_with_an_icacls_fix(
+def test_on_windows_a_data_dir_open_to_others_is_a_problem_with_a_windows_fix(
     installation, monkeypatch
 ):
     data = installation.data_dir
@@ -354,7 +354,9 @@ def test_on_windows_a_data_dir_open_to_others_is_a_problem_with_an_icacls_fix(
 
     [problem] = [c for c in checks if "is also open to" in c.text]
     assert problem.level == doctor.PROBLEM
-    assert "icacls" in problem.fix
+    assert "follow the message" in problem.fix
+    assert "Troubleshooting" in problem.fix
+    assert "icacls" not in problem.fix  # not every Windows message has a command
     assert "chmod" not in problem.fix
 
 

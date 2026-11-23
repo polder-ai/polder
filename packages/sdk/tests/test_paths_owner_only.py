@@ -187,7 +187,10 @@ def test_on_windows_every_existing_data_folder_is_offered_for_repair(tmp_path):
     seen: list[Path] = []
 
     paths.ensure_data_dir(
-        {paths.ENV_DATA_DIR: str(data)}, windows=True, repair=lambda p: seen.append(p) or ""
+        {paths.ENV_DATA_DIR: str(data)},
+        windows=True,
+        repair=lambda p: seen.append(p) or "",
+        check=lambda _p: [],
     )
 
     assert seen == _data_folders(data)
@@ -200,7 +203,10 @@ def test_a_folder_created_now_is_not_offered_for_repair(tmp_path, monkeypatch):
     seen: list[Path] = []
 
     paths.ensure_data_dir(
-        {paths.ENV_DATA_DIR: str(data)}, windows=True, repair=lambda p: seen.append(p) or ""
+        {paths.ENV_DATA_DIR: str(data)},
+        windows=True,
+        repair=lambda p: seen.append(p) or "",
+        check=lambda _p: [],
     )
 
     assert seen == [data]
@@ -214,6 +220,7 @@ def test_a_failed_repair_is_reported(tmp_path):
         {paths.ENV_DATA_DIR: str(data)},
         windows=True,
         repair=lambda p: f"could not make {p} private to you" if p == config else "",
+        check=lambda _p: [],
     )
 
     no_acl = {"windows": True, "read_acl": lambda _p: []}
@@ -237,7 +244,7 @@ def test_the_repair_goes_through_the_sdk(tmp_path, monkeypatch):
     seen: list[Path] = []
     monkeypatch.setattr(runfile, "repair_python_default", lambda p: seen.append(p) or "")
 
-    paths.ensure_data_dir({paths.ENV_DATA_DIR: str(data)}, windows=True)
+    paths.ensure_data_dir({paths.ENV_DATA_DIR: str(data)}, windows=True, check=lambda _p: [])
 
     assert seen == _data_folders(data)
 
@@ -373,7 +380,8 @@ def test_the_folders_under_config_wait_until_data_and_config_are_private(tmp_pat
 
     seen = _offered(data, check=check)
 
-    assert seen == _data_folders(data)
+    # An open <data> also holds back its own folders; an open config only the ones below it.
+    assert seen == ([data] if open_folder == "data" else _data_folders(data))
     assert still_open in checked
 
 
@@ -404,3 +412,33 @@ def test_on_windows_a_linked_folder_is_checked_where_it_points(tmp_path):
 
     assert seen == [outside.resolve()]
     assert problems == [f"{outside.resolve()} is also open to Users"]
+
+
+def test_the_top_level_folders_wait_until_data_itself_is_private(tmp_path):
+    data = _existing_data_dir(tmp_path)
+    events: list[str] = []
+
+    def repair(path: Path) -> str:
+        events.append(f"repair {path.name}")
+        return ""
+
+    def check(path: Path) -> list[str]:
+        events.append(f"check {path.name}")
+        return [f"{path} is also open to Users"] if path == data else []
+
+    paths.ensure_data_dir({paths.ENV_DATA_DIR: str(data)}, windows=True, repair=repair, check=check)
+
+    assert events == [f"repair {data.name}", f"check {data.name}"]
+
+
+def test_a_data_folder_that_is_a_link_holds_back_its_folders(tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    data = tmp_path / "Polder"
+    _link_folder(outside, data)
+    for folder in _data_folders(data)[1:]:
+        folder.mkdir()
+
+    seen = _offered(data)
+
+    assert seen == []

@@ -284,7 +284,7 @@ def test_a_folder_whose_owner_cannot_be_read_is_a_problem(tmp_path):
     assert problems == [f"{tmp_path}: its owner cannot be read (win32 error 5)"]
 
 
-@pytest.mark.parametrize("name", ["a$b", "a`b", "a%b%"])
+@pytest.mark.parametrize("name", ["a$b", "a`b", "a%b%", "a\u201cb", "a\u201db", "a\u201eb"])
 @pytest.mark.parametrize(
     "sddl",
     [
