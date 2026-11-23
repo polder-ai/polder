@@ -1554,10 +1554,11 @@ class Build:
         # Wheels only (--no-build), every one checked against a hash (--require-hashes). No
         # bytecode here: it would record this folder; compile_bytecode() runs at the end.
         # That holds even when the build machine sets UV_COMPILE_BYTECODE or a uv config
-        # `compile-bytecode`: the environment variable above wins over the config.
+        # `compile-bytecode`: the flag wins over a uv config, and the environment variable alone
+        # does not (the env above is a second guard).
         common = [
             "--python", str(python), "--break-system-packages", "--link-mode", "copy",
-            "--no-deps", "--no-build", "--require-hashes",
+            "--no-deps", "--no-build", "--require-hashes", "--no-compile-bytecode",
         ]  # fmt: skip
         run([*uv, "pip", "install", *common, "-r", str(requirements)], env=env)
         built = sorted(wheels.glob("*.whl"))

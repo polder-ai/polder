@@ -137,6 +137,8 @@ def test_path_filter_covers_the_issue_files_and_the_workflow_itself(
     paths = set(_triggers(workflow)["pull_request"]["paths"])
     assert paths >= ISSUE_PATHS
     assert ".github/workflows/bundle.yml" in paths
+    # An action or pin bump in release.yml builds too; the parity tests tie the two together.
+    assert ".github/workflows/release.yml" in paths
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +297,9 @@ def test_the_last_step_checks_the_zip_and_its_checksum(workflow: dict[str, Any])
     steps = _steps(_build_job(workflow))
     last = str(steps[-1].get("run", ""))
     assert "shasum -a 256 --check" in last
-    assert "unzip -tq" in last
+    assert 'unzip -tq "${zips[0]}"' in last
+    # Info-ZIP unzip 6.0 reads `--` as a modifier, not as the end of options.
+    assert "unzip -tq --" not in last
     # One clean ZIP: a "-dirty" bundle does not match the name.
     assert "polder-*-macos-arm64.zip" in last
     assert "-ne 1" in last

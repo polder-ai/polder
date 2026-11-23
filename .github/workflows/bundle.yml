@@ -19,6 +19,7 @@ on:
       - "deploy/bundle/**"
       - "uv.lock"
       - ".github/workflows/bundle.yml"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 # Nothing by default: the job asks for what it needs.
@@ -81,4 +82,4 @@ jobs:
             exit 1
           fi
           shasum -a 256 --check -- "${zips[0]}.sha256"
-          unzip -tq -- "${zips[0]}"
+          unzip -tq "${zips[0]}"

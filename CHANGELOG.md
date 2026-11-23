@@ -441,8 +441,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in the macOS network settings. run-all now merges `NO_PROXY` from `.env` with its loopback
   entries instead of ignoring it. Importing the agents' command modules no longer changes the
   environment, so the test suite no longer depends on test order on macOS (#103).
-- `tools/build-bundle.py` no longer lets a `UV_COMPILE_BYTECODE` set on the build machine make uv
-  write bytecode that names the build folder, which made the build refuse the bundle (#100).
+- `tools/build-bundle.py` passes `--no-compile-bytecode` to uv, so a `UV_COMPILE_BYTECODE` or
+  `compile-bytecode` setting on the build machine can no longer make uv write bytecode that names
+  the build folder, which made the build refuse the bundle (#100).
 
 ### Security
 
