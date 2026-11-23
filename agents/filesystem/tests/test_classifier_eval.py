@@ -873,7 +873,9 @@ def test_redact_paths_takes_linear_time(ev, monkeypatch, home, text):
     _set_roots(ev, monkeypatch, home)
     start = time.perf_counter()
     ev.redact_paths(text)
-    assert time.perf_counter() - start < 1.0
+    # About 0.2 s here; the old quadratic patterns took minutes. 5 s leaves room on a busy CI
+    # runner and still fails on a quadratic regression.
+    assert time.perf_counter() - start < 5.0
 
 
 # --- Report ----------------------------------------------------------------------------------

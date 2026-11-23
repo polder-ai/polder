@@ -526,13 +526,18 @@ def redact_paths(text: str) -> str:
       (``file://nas/share/x.pdf``) stay as they are. A folder path below the home without a
       trailing separator shows its last folder (``~/\u2026/GoogleDrive-<email>``). A folder
       whose name starts with the home's, with nothing below it, keeps the rest of its name
-      (home ``/home/jan`` turns ``/home/jan smith`` into ``~ smith``).
+      (home ``/home/jan`` turns ``/home/jan smith`` into ``~ smith``). In unquoted text, a
+      folder name with an apostrophe at the edge of a word, two spaces, a tab, or one of
+      ``"<>|`` (or a ``"`` inside a double-quoted path) ends the path there, so the folders
+      after it stay (``/srv/Jans' Docs/Clients/x.pdf``). An ``OSError`` quotes such a path in
+      double quotes, which is covered.
     - A root written with a percent-encoded letter (``Jos%65``) is not recognized, so its path
       keeps its last segment, not ``~``. A file name below the home keeps its percent-encoding.
     - These redact too much. An unquoted folder name can hold single spaces, so the words
       between a path and a later separator are dropped (``/srv/x.pdf and/or y`` becomes
       ``or y``), and redaction can run text together: a repository root ``/app`` turns
-      ``http://127.0.0.1:8005/app/v1`` into ``http://127.0.0.1:8005v1``.
+      ``http://127.0.0.1:8005/app/v1`` into ``http://127.0.0.1:8005v1``, and a path after
+      ``]`` or ``::`` loses its separator (``http://[::1]/v1`` becomes ``http://[::1]v1``).
     """
     text = unicodedata.normalize("NFC", text)
     for root, is_home in _roots():
