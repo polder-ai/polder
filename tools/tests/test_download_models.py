@@ -969,6 +969,105 @@ def test_main_with_json_progress_keeps_stdout_for_events(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
+# Ctrl-C: one line, exit code 130, and a .part the next run resumes
+# ---------------------------------------------------------------------------
+
+
+def _tiny_config(tmp_path: Path) -> Path:
+    config = tmp_path / "models.yaml"
+    config.write_text(
+        textwrap.dedent(
+            f"""
+            models:
+              - name: tiny
+                kind: gguf
+                repo_id: example/tiny-gguf
+                filename: tiny.gguf
+                target_path: {tmp_path / "tiny.gguf"}
+                sha256: "{PAYLOAD_SHA}"
+                license: Apache-2.0
+            """
+        ),
+        encoding="utf-8",
+    )
+    return config
+
+
+def _interrupt_download(monkeypatch) -> None:
+    """download_gguf reports a start, then the user presses Ctrl-C."""
+
+    def interrupted(entry, *, downloader, **_):
+        downloader.progress.event("start", model=entry.name, file=entry.filename)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(dm, "download_gguf", interrupted)
+
+
+def _main_interrupted(argv: list[str]) -> int:
+    # An escaping KeyboardInterrupt would end the whole pytest session, not just fail this test.
+    try:
+        return dm.main(argv)
+    except KeyboardInterrupt:
+        pytest.fail("main() let KeyboardInterrupt escape (a traceback for the user)")
+
+
+def test_ctrl_c_prints_one_line_and_exits_130(tmp_path, monkeypatch, capsys):
+    _interrupt_download(monkeypatch)
+
+    assert _main_interrupted(["download", "--config", str(_tiny_config(tmp_path))]) == 130
+
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    lines = err.strip().splitlines()
+    assert len(lines) == 1, err
+    assert "interrupted" in lines[0]
+    assert "again" in lines[0]
+
+
+def test_ctrl_c_with_json_progress_keeps_stdout_for_events(tmp_path, monkeypatch, capsys):
+    _interrupt_download(monkeypatch)
+    argv = ["download", "--config", str(_tiny_config(tmp_path)), "--progress", "json"]
+
+    assert _main_interrupted(argv) == 130
+
+    out, err = capsys.readouterr()
+    events = [json.loads(line) for line in out.splitlines()]
+    assert [e["phase"] for e in events] == ["start"]
+    assert "interrupted" in err
+    assert "Traceback" not in err
+
+
+def test_ctrl_c_mid_transfer_keeps_a_resumable_part(tmp_path, fake_hub, monkeypatch):
+    monkeypatch.setattr(dm, "CHUNK", 4096)  # BIG arrives in four reads, not one
+    entry = _gguf(tmp_path, sha256=BIG_SHA)
+    fake_hub.serve(GGUF_PATH, BIG)
+    progress = dm.Progress()
+    reported: list[int] = []
+
+    def ctrl_c(*, done, **_):
+        reported.append(done)
+        raise KeyboardInterrupt
+
+    progress.transfer = ctrl_c
+    dl, _ = _downloader(fake_hub, progress=progress)
+    with pytest.raises(KeyboardInterrupt):
+        dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+
+    part = _part(entry)
+    assert len(reported) == 1
+    assert reported[0] > 0
+    assert part.stat().st_size == reported[0]
+    record = json.loads(dm.state_path(part).read_text(encoding="utf-8"))
+    assert record["total"] == len(BIG)
+
+    fake_hub.requests.clear()
+    dl, _ = _downloader(fake_hub)
+    assert dm.download_gguf(entry, allow_unpinned=False, downloader=dl)
+    assert [seen.headers.get("Range") for seen in fake_hub.requests] == [f"bytes={reported[0]}-"]
+    assert entry.target_path.read_bytes() == BIG
+
+
+# ---------------------------------------------------------------------------
 # Per-file hashes of Hugging Face snapshots
 # ---------------------------------------------------------------------------
 

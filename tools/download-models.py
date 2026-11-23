@@ -1977,11 +1977,20 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--retries must be at least 1")
 
     json_out = sys.stdout
-    if args.progress == "json":
-        # Standard output carries only the events; every message goes to standard error.
-        with contextlib.redirect_stdout(sys.stderr):
-            return _run(args, Progress("json", json_out))
-    return _run(args, Progress("human"))
+    try:
+        if args.progress == "json":
+            # Standard output carries only the events; every message goes to standard error.
+            with contextlib.redirect_stdout(sys.stderr):
+                return _run(args, Progress("json", json_out))
+        return _run(args, Progress("human"))
+    except KeyboardInterrupt:
+        # Ctrl-C: the .part and its .part.json record stay, so the next run resumes them.
+        # Human mode may have a progress line open (\r, no newline); end it first.
+        lead = "" if args.progress == "json" else "\n"
+        print(
+            f"{lead}[download] interrupted; run the same command again to resume.", file=sys.stderr
+        )
+        return 130
 
 
 def _run(args: argparse.Namespace, progress: Progress) -> int:

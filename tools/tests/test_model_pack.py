@@ -295,6 +295,67 @@ def test_a_member_whose_bytes_miss_the_pin_is_not_installed(tmp_path, monkeypatc
 
 
 # ---------------------------------------------------------------------------
+# Ctrl-C: nothing unfinished stays behind, one line, exit code 130
+# ---------------------------------------------------------------------------
+
+
+def _ctrl_c_while_copying(monkeypatch) -> None:
+    """The first copy writes a little, then the user presses Ctrl-C."""
+
+    def interrupted(source, target, limit=None):
+        target.write(source.read(4))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mp, "_copy_hashed", interrupted)
+
+
+def test_ctrl_c_during_create_removes_the_unfinished_pack(tmp_path, monkeypatch):
+    entries = _source(tmp_path, monkeypatch)
+    out = tmp_path / "pack.zip"
+    _ctrl_c_while_copying(monkeypatch)
+
+    with pytest.raises(KeyboardInterrupt):
+        mp.create_pack(entries, out, profile="")
+
+    assert not out.exists()
+    assert not out.with_name("pack.zip.part").exists()
+
+
+def test_ctrl_c_during_import_leaves_no_part(tmp_path, monkeypatch):
+    pack = _make_pack(tmp_path, monkeypatch)
+    root, entries = _destination(tmp_path, monkeypatch)
+    _ctrl_c_while_copying(monkeypatch)
+
+    with pytest.raises(KeyboardInterrupt):
+        mp.import_pack(pack, entries)
+
+    assert not [p for p in root.rglob("*") if p.name.endswith((".part", ".part.json"))]
+
+
+@pytest.mark.parametrize("progress", ["human", "json"])
+def test_main_ctrl_c_exits_130(tmp_path, monkeypatch, capsys, progress):
+    def interrupted(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mp, "_run", interrupted)
+    argv = ["import", str(tmp_path / "pack.zip"), "--progress", progress]
+
+    try:
+        rc = mp.main(argv)
+    except KeyboardInterrupt:
+        # An escaping KeyboardInterrupt would end the whole pytest session.
+        pytest.fail("main() let KeyboardInterrupt escape (a traceback for the user)")
+
+    assert rc == 130
+    out, err = capsys.readouterr()
+    assert out == ""
+    lines = err.strip().splitlines()
+    assert len(lines) == 1, err
+    assert "interrupted" in lines[0]
+    assert "again" in lines[0]
+
+
+# ---------------------------------------------------------------------------
 # Refused packs: nothing is written
 # ---------------------------------------------------------------------------
 

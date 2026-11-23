@@ -251,6 +251,10 @@ def create_pack(
         partial.unlink(missing_ok=True)
         print(f"[model-pack] ERROR: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        # The with block has closed the file by now, so Windows lets us remove it.
+        partial.unlink(missing_ok=True)
+        raise
     os.replace(partial, out)
     total = sum(written_size for written_size, _ in written.values())
     print(f"[model-pack] wrote {out}: {len(written)} files, {total / 1e9:.2f} GB")
@@ -493,6 +497,9 @@ def _extract_one(
     except (OSError, zipfile.BadZipFile, PackError) as exc:
         dm.discard_part(part)
         return f"cannot extract it: {exc}"
+    except KeyboardInterrupt:
+        dm.discard_part(part)
+        raise
     if size != record.size or digest != expected:
         dm.discard_part(part)
         return f"SHA256 MISMATCH (expected {expected}, got {digest}); nothing was written"
@@ -616,11 +623,21 @@ def main(argv: list[str] | None = None) -> int:
             help="json: one JSON object per event on stdout, other messages on stderr",
         )
     args = parser.parse_args(argv)
-    if args.progress == "json":
-        json_out = sys.stdout
-        with contextlib.redirect_stdout(sys.stderr):
-            return _run(args, dm.Progress("json", json_out))
-    return _run(args, dm.Progress("human"))
+    try:
+        if args.progress == "json":
+            json_out = sys.stdout
+            with contextlib.redirect_stdout(sys.stderr):
+                return _run(args, dm.Progress("json", json_out))
+        return _run(args, dm.Progress("human"))
+    except KeyboardInterrupt:
+        # create_pack and _extract_one have removed their .part files on the way out.
+        lead = "" if args.progress == "json" else "\n"
+        print(
+            f"{lead}[model-pack] interrupted; nothing unfinished was kept. "
+            "Run the same command again.",
+            file=sys.stderr,
+        )
+        return 130
 
 
 def _run(args: argparse.Namespace, progress: Any) -> int:

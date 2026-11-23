@@ -385,6 +385,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   request log now also censors the `X-User-Id` and `Proxy-Authorization` headers, like the
   identity cookie, and the warning about an `X-User-Id` that does not match the cookie no longer
   prints either value (part of #52).
+- Ctrl-C during `tools/download-models.py` or `tools/model-pack.py` prints one line instead of a
+  traceback and exits with code 130. A partial download is kept and the next run resumes it; an
+  unfinished pack or extracted file is removed (part of #52).
 
 ### Security
 
