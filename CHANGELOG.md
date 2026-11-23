@@ -13,6 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bundles from a tag on main and creates a draft release a maintainer publishes, and an install
   guide (`docs/install.md`) for downloading, checking, extracting, starting, updating and removing
   a bundle (part of #49).
+- A bundle-build workflow (`.github/workflows/bundle.yml`) builds the macOS arm64 bundle as the
+  release does on pull requests that change the bundle build, and uploads nothing (#100).
 - Setup wizard in the browser (`/setup`): a fresh single-user install goes from `polder start` to
   the first cited answer without a typed command. It detects the hardware and the profile,
   installs the models (a download only after confirming the hosts it contacts, or an offline model
@@ -439,6 +441,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in the macOS network settings. run-all now merges `NO_PROXY` from `.env` with its loopback
   entries instead of ignoring it. Importing the agents' command modules no longer changes the
   environment, so the test suite no longer depends on test order on macOS (#103).
+- `tools/build-bundle.py` no longer lets a `UV_COMPILE_BYTECODE` set on the build machine make uv
+  write bytecode that names the build folder, which made the build refuse the bundle (#100).
 
 ### Security
 

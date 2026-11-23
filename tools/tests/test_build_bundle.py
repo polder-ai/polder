@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -731,11 +732,22 @@ def _install_build(tmp_path: Path, key: str) -> tuple[Any, Path, Path]:
     return build, python, scripts
 
 
-def _fake_uv(monkeypatch: pytest.MonkeyPatch, python: Path, scripts: Path, *launchers: str) -> None:
-    """Stand in for uv: write what each step would, and the launchers a package install adds."""
+def _fake_uv(
+    monkeypatch: pytest.MonkeyPatch,
+    python: Path,
+    scripts: Path,
+    *launchers: str,
+    calls: list[tuple[list[str], Mapping[str, str] | None]] | None = None,
+) -> None:
+    """Stand in for uv: write what each step would, and the launchers a package install adds.
 
-    def fake_run(command: list[str], **_: Any) -> str:
+    ``calls`` collects every command with the environment it was run with.
+    """
+
+    def fake_run(command: list[str], env: Mapping[str, str] | None = None, **_: Any) -> str:
         words = list(command)
+        if calls is not None:
+            calls.append((words, env))
         if "export" in words:
             _write(Path(words[words.index("--output-file") + 1]), "")
         elif "build" in words:
@@ -763,6 +775,26 @@ def test_install_python_packages_removes_the_launchers_it_installed(
     assert (scripts / "pip3").is_file()
     assert python.is_file()
     assert bb.build_path_leaks(build.bundle, [tmp_path]) == []
+
+
+def test_install_python_packages_never_lets_uv_compile_bytecode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Bytecode written during the install names the build folder, and check_tree refuses it.
+    monkeypatch.setenv("UV_COMPILE_BYTECODE", "1")
+    build, python, scripts = _install_build(tmp_path, "macos-arm64")
+    calls: list[tuple[list[str], Mapping[str, str] | None]] = []
+    _fake_uv(monkeypatch, python, scripts, "polder", calls=calls)
+    build.install_python_packages(python)
+    assert calls
+    for command, env in calls:
+        assert env is not None, command
+        assert env["UV_COMPILE_BYTECODE"] == "0", command
+        assert env["UV_PYTHON_DOWNLOADS"] == "never", command
+    installs = [command for command, _ in calls if "pip" in command and "install" in command]
+    assert len(installs) == 2
+    # The build machine's own environment is left alone.
+    assert os.environ["UV_COMPILE_BYTECODE"] == "1"
 
 
 def test_install_python_packages_refuses_a_missing_scripts_folder(

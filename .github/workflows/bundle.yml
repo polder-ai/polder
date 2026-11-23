@@ -1,0 +1,84 @@
+name: Bundle build
+
+# Builds the macOS arm64 bundle as release.yml does, on pull requests that change the bundle
+# build, so a broken build shows up before a tag (#100). It ends after the leak check and the
+# ZIP and uploads nothing. The paths filter means the workflow does not run on other pull
+# requests: never make its check required, or those pull requests wait for it forever.
+
+on:
+  pull_request:
+    branches: [main, "release/**"]
+    paths:
+      - "tools/build-bundle.py"
+      - "tools/bundle.yaml"
+      - "tools/llama.yaml"
+      - "tools/bundle-build-constraints.txt"
+      - "tools/setup-llama.py"
+      - "tools/llama_install.py"
+      - "tools/third_party_licenses.py"
+      - "deploy/bundle/**"
+      - "uv.lock"
+      - ".github/workflows/bundle.yml"
+  workflow_dispatch:
+
+# Nothing by default: the job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: bundle-${{ github.ref }}
+  # Nothing is published, so a superseded run is worthless.
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # The same shell syntax as release.yml.
+    shell: bash
+
+jobs:
+  build:
+    name: Bundle (macos-arm64)
+    # The runner release.yml builds macos-arm64 on. build-bundle.py builds on the OS it targets
+    # (ADR 0006). A hang fails the job within the hour instead of after the 6-hour default.
+    runs-on: macos-14
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # No dependency caches, as in release.yml: nothing but the lockfiles decides the inputs.
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          # The uv this repository is developed with; bump it by hand, together with release.yml.
+          version: "0.11.22"
+          python-version: "3.13"
+          enable-cache: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .node-version
+          # setup-node caches by itself when package.json names a packageManager.
+          package-manager-cache: false
+      - run: uv sync --locked --all-packages
+      - run: pnpm install --frozen-lockfile
+      - name: Build the bundle
+        run: |
+          # The ZIP timestamp is the commit time, as in release.yml. The checkout is clean, so
+          # the build needs no override. The release name is the SDK version.
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          uv run --no-sync python tools/build-bundle.py --target macos-arm64
+      - name: Check the ZIP
+        run: |
+          # build-bundle.py ends with the leak check and the ZIP; this is the last step, and
+          # nothing is uploaded. A dirty build would be named ...-dirty and not match.
+          cd build/bundle
+          shopt -s nullglob
+          zips=(polder-*-macos-arm64.zip)
+          if [[ ${#zips[@]} -ne 1 ]]; then
+            echo "::error::expected one clean macos-arm64 ZIP, found ${#zips[@]}"
+            exit 1
+          fi
+          shasum -a 256 --check -- "${zips[0]}.sha256"
+          unzip -tq -- "${zips[0]}"

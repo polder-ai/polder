@@ -302,6 +302,10 @@ A tag push runs the workflow as it exists at the tagged commit. So "draft only, 
 GitHub offers them for the repository. Without these controls, anyone who can push a tag can run
 their own version of the workflow.
 
+Pull requests that change the bundle build also build the macOS bundle
+(`.github/workflows/bundle.yml`), so a broken build shows up before a tag. It uploads nothing, and
+it is not a required check: it runs only for those paths.
+
 ### Patch an older release line
 
 Create a `release/X.Y` branch only when a release line older than `main` needs a patch. The fix
