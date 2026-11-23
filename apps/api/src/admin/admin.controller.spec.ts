@@ -128,3 +128,77 @@ describe('GET /admin/claim with next', () => {
     expect(res.headers['location']).toBe('/');
   });
 });
+
+describe('GET /admin/claim refusals (#106)', () => {
+  let app: INestApplication | undefined;
+  let ds: DataSource | undefined;
+  let root: string | undefined;
+
+  afterEach(async () => {
+    await app?.close();
+    if (ds?.isInitialized) await ds.destroy();
+    if (root) rmSync(root, { recursive: true, force: true });
+    app = undefined;
+    ds = undefined;
+    root = undefined;
+  });
+
+  async function refusal(bundle: boolean, code: string): Promise<request.Response> {
+    root = mkdtempSync(join(tmpdir(), 'polder-106-'));
+    if (bundle) writeFileSync(join(root, 'bundle.json'), '{}');
+    const config = { ...testConfig(), root };
+    ds = await createInMemoryDataSource();
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, load: [() => config] }),
+        PersistenceModule.forTesting(ds),
+        SettingsModule,
+      ],
+    })
+      .overrideProvider(ADMIN_TOKEN)
+      .useValue(TOKEN)
+      .compile();
+    app = moduleRef.createNestApplication({ logger: false });
+    app.use(cookieParser());
+    await app.init();
+    return request((app as INestApplication).getHttpServer() as Parameters<typeof request>[0])
+      .get('/admin/claim')
+      .query({ code })
+      .set('Host', HOST)
+      .set('Accept', 'application/json');
+  }
+
+  const EXPIRED = (): string => makeClaimCode(TOKEN.value, Date.now() - 3_600_000);
+
+  it('names the launcher in an installed Polder, with the same status and code', async () => {
+    const res = await refusal(true, EXPIRED());
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({
+      code: 'admin_required',
+      message:
+        'This sign-in link has expired; start Polder again with Polder.command (macOS) or ' +
+        'Polder.cmd (Windows) for a new one',
+    });
+    expect(JSON.stringify(res.body)).not.toContain('admin-url');
+  });
+
+  it('says so for an invalid code too', async () => {
+    const res = await refusal(true, 'nonsense');
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({
+      code: 'admin_required',
+      message:
+        'Invalid sign-in link; start Polder again with Polder.command (macOS) or Polder.cmd ' +
+        '(Windows) for a new one',
+    });
+  });
+
+  it('keeps the tool text in a checkout', async () => {
+    const res = await refusal(false, EXPIRED());
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({
+      code: 'admin_required',
+      message: 'This sign-in link has expired; run tools/admin-url.py for a new one',
+    });
+  });
+});

@@ -125,6 +125,13 @@ token can become the admin, and the admin manages these settings and also roles 
     admin token: /path/to/polder/data/admin-token; run `python3 tools/admin-url.py` for a sign-in link
     ```
 
+    An installed Polder (the per-OS download) says how to get the link there instead, because
+    `tools/admin-url.py` does not work in it:
+
+    ```text
+    admin token: /path/to/Polder/data/admin-token; start Polder again with Polder.command (macOS) or Polder.cmd (Windows): it opens a sign-in link
+    ```
+
 2. Get a sign-in link. How depends on how you run Polder:
 
     - **Installed Polder** (the per-OS download): double-click `Polder.command` (macOS) or

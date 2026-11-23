@@ -4,6 +4,10 @@
  * that OIDC mode ignores all of it.
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
 
@@ -154,6 +158,66 @@ describe('admin cookie', () => {
     } finally {
       await ds.destroy();
     }
+  });
+});
+
+describe('startup notice in an installed Polder (#106)', () => {
+  const LAUNCHER = 'start Polder again with Polder.command (macOS) or Polder.cmd (Windows)';
+  let dir: string | undefined;
+
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  function inRoot(setup: (root: string) => void, token: AdminToken = TOKEN): AdminSessionService {
+    dir = mkdtempSync(join(tmpdir(), 'polder-106-'));
+    setup(dir);
+    return new AdminSessionService(new ConfigService({ ...testConfig(), root: dir }), token);
+  }
+
+  const bundle = (root: string): void => writeFileSync(join(root, 'bundle.json'), '{}');
+  const ENV_TOKEN: AdminToken = { value: TOKEN.value, source: 'env', path: null };
+
+  it('points to the launcher, not to python3, when the root holds bundle.json', () => {
+    const fromFile = inRoot(bundle).startupNotice();
+    expect(fromFile).toBe(
+      `admin token: /srv/state/admin-token; ${LAUNCHER}: it opens a sign-in link`,
+    );
+    const fromEnv = inRoot(bundle, ENV_TOKEN).startupNotice();
+    expect(fromEnv).toBe(
+      `admin token: from POLDER_ADMIN_TOKEN; ${LAUNCHER}: it opens a sign-in link`,
+    );
+    expect(fromEnv).toContain('Polder.cmd');
+    for (const text of [fromFile, fromEnv]) {
+      expect(text).not.toContain('python3');
+      expect(text).not.toContain(TOKEN.value);
+    }
+  });
+
+  it('keeps the memory text in an installed Polder', () => {
+    const notice = inRoot(bundle, {
+      value: TOKEN.value,
+      source: 'memory',
+      path: null,
+    }).startupNotice();
+    expect(notice).toContain('kept in memory only');
+    expect(notice).not.toContain('Polder.cmd');
+  });
+
+  it('keeps the python3 text in a checkout (no bundle.json)', () => {
+    expect(inRoot(() => undefined).startupNotice()).toBe(
+      'admin token: /srv/state/admin-token; run `python3 tools/admin-url.py` for a sign-in link',
+    );
+    expect(inRoot(() => undefined, ENV_TOKEN).startupNotice()).toBe(
+      'admin token: from POLDER_ADMIN_TOKEN; run `python3 tools/admin-url.py` for a sign-in link',
+    );
+  });
+
+  it('does not count a directory named bundle.json as a bundle', () => {
+    const notice = inRoot((root) => mkdirSync(join(root, 'bundle.json'))).startupNotice();
+    expect(notice).toContain('run `python3 tools/admin-url.py`');
+    expect(notice).not.toContain('Polder.cmd');
   });
 });
 

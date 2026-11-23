@@ -32,6 +32,7 @@ import type { Request } from 'express';
 import type { Repository } from 'typeorm';
 
 import type { PolderConfig } from '../config/configuration';
+import { isBundleRoot } from '../config/platform-config';
 import type { AppSettingEntity } from '../persistence/entities/app-setting.entity';
 import { APP_SETTING_REPOSITORY } from '../persistence/persistence.module';
 
@@ -44,6 +45,12 @@ export const ADMIN_COOKIE = 'polder_admin';
 export const ADMIN_CLAIM_PATH = '/admin/claim';
 /** The operator tool that prints a sign-in link (the gateway never logs the token). */
 export const ADMIN_URL_TOOL = 'tools/admin-url.py';
+/**
+ * How to get a sign-in link in an installed Polder (a bundle), where the tool above does not
+ * work: no usable python3, and it cannot find the per-user data folder. The launchers open one.
+ */
+export const ADMIN_LAUNCHER_HINT =
+  'start Polder again with Polder.command (macOS) or Polder.cmd (Windows)';
 /** How long a claim code from tools/admin-url.py is valid, in seconds. The tool says so too. */
 export const CLAIM_CODE_TTL_S = 300;
 /** The `app_settings` row of the revocation epoch (an internal key, not a runtime setting). */
@@ -71,6 +78,8 @@ export class AdminSessionService implements OnModuleInit {
   /** Claim-code nonces already redeemed, with the time (ms) after which they expire anyway. */
   private readonly usedNonces = new Map<string, number>();
   private epoch = 0;
+  /** The project root; startupNotice() checks it for the bundle marker. */
+  private readonly root: string;
 
   constructor(
     cfg: ConfigService,
@@ -87,6 +96,7 @@ export class AdminSessionService implements OnModuleInit {
     const usable = this.mode === 'single-user' && token !== null;
     this.key = usable ? createHmac('sha256', token.value).update(KEY_LABEL).digest() : null;
     this.tokenValue = usable ? token.value : null;
+    this.root = cfg.getOrThrow<PolderConfig['root']>('root');
   }
 
   async onModuleInit(): Promise<void> {
@@ -173,10 +183,16 @@ export class AdminSessionService implements OnModuleInit {
   /**
    * The startup line about the admin token (main.ts logs it on a loopback bind): where it
    * lives and how to get a sign-in link. Never the token itself. Null in OIDC mode.
+   *
+   * The advice depends on the install: in a checkout it is `python3 tools/admin-url.py`; in an
+   * installed Polder (`bundle.json` in the root) that tool does not work, so it says to start
+   * Polder again with its launcher, which opens a sign-in link. Checked on each call.
    */
   startupNotice(): string | null {
     if (this.mode !== 'single-user' || this.token === null) return null;
-    const link = `run \`python3 ${ADMIN_URL_TOOL}\` for a sign-in link`;
+    const link = isBundleRoot(this.root)
+      ? `${ADMIN_LAUNCHER_HINT}: it opens a sign-in link`
+      : `run \`python3 ${ADMIN_URL_TOOL}\` for a sign-in link`;
     switch (this.token.source) {
       case 'env':
         return `admin token: from ${ADMIN_TOKEN_ENV}; ${link}`;

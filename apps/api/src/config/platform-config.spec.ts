@@ -11,8 +11,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
+  BUNDLE_MARKER,
   PlatformConfigError,
   UnresolvedEnvVarError,
+  isBundleRoot,
   platformConfigPath,
   projectRoot,
   readPlatformFile,
@@ -73,6 +75,21 @@ describe('platform config lookup', () => {
 
     it('falls back to the working directory without any marker', () => {
       expect(projectRoot({ env: {}, cwd })).toBe(cwd);
+    });
+  });
+
+  describe('isBundleRoot()', () => {
+    it('is true for a root with a bundle.json file', () => {
+      expect(BUNDLE_MARKER).toBe('bundle.json');
+      file(join(repo, BUNDLE_MARKER), '{}');
+      expect(isBundleRoot(repo)).toBe(true);
+    });
+
+    it('is false without the marker, for a directory of that name, and for a missing root', () => {
+      expect(isBundleRoot(repo)).toBe(false);
+      mkdirSync(join(repo, BUNDLE_MARKER));
+      expect(isBundleRoot(repo)).toBe(false);
+      expect(isBundleRoot(join(base, 'missing'))).toBe(false);
     });
   });
 

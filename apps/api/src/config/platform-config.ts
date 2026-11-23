@@ -31,6 +31,11 @@ export const ENV_CONFIG = 'POLDER_CONFIG';
 export const ENV_ROOT = 'POLDER_ROOT';
 export const CONFIG_NAME = 'polder.yaml';
 export const EXAMPLE_NAME = 'polder.example.yaml';
+/**
+ * The file that marks the root of an installed Polder (a per-OS bundle), as opposed to a
+ * checkout: `polder_sdk.bundle.MARKER_NAME`, see ADR 0006.
+ */
+export const BUNDLE_MARKER = 'bundle.json';
 const ROOT_FILE_MARKERS = [CONFIG_NAME, EXAMPLE_NAME] as const;
 const ROOT_DIR_MARKER = 'profiles';
 
@@ -93,6 +98,11 @@ function realPath(path: string): string {
   } catch {
     return absolute;
   }
+}
+
+/** True when `root` is the root of an installed Polder: it holds a `bundle.json` file. */
+export function isBundleRoot(root: string): boolean {
+  return isFile(join(root, BUNDLE_MARKER));
 }
 
 /**

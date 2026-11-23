@@ -10,8 +10,10 @@
  *     else the dev server on the same host (`web.port`). `next` picks another page of the web
  *     app, but only one of CLAIM_NEXT_PAGES (`/setup`, for the setup wizard); any other value is
  *     ignored, so the claim is never an open redirect. An invalid, expired or used code is a
- *     403 `admin_required` saying which. Over plain http with identity.requireHttps the
- *     HttpsEnforceMiddleware answers 400 first, without echoing the link.
+ *     403 `admin_required` saying which, and how to get a new link: `tools/admin-url.py` in a
+ *     checkout, the launcher in an installed Polder (`bundle.json` in the root). Over plain http
+ *     with identity.requireHttps the HttpsEnforceMiddleware answers 400 first, without echoing
+ *     the link.
  *   - POST /admin/logout ends every admin session (the revocation epoch goes up) when the
  *     request comes from the admin, and clears the cookie in any case; 204.
  *
@@ -40,16 +42,28 @@ import type { CookieOptions, Request, Response } from 'express';
 import { forbidden } from '../auth/auth-errors';
 import { Public } from '../auth/public.decorator';
 import type { PolderConfig } from '../config/configuration';
+import { isBundleRoot } from '../config/platform-config';
 import { servesWebApp } from '../web-app/web-app';
 
-import { ADMIN_COOKIE, ADMIN_URL_TOOL, AdminSessionService } from './admin-session.service';
+import {
+  ADMIN_COOKIE,
+  ADMIN_LAUNCHER_HINT,
+  ADMIN_URL_TOOL,
+  AdminSessionService,
+} from './admin-session.service';
 import { TrustedRequestGuard } from './trusted-request.guard';
 
 const CLAIM_REFUSED: Record<'invalid' | 'expired' | 'used', string> = {
-  invalid: `Invalid sign-in link; run ${ADMIN_URL_TOOL} for a new one`,
-  expired: `This sign-in link has expired; run ${ADMIN_URL_TOOL} for a new one`,
-  used: `This sign-in link was already used; run ${ADMIN_URL_TOOL} for a new one`,
+  invalid: 'Invalid sign-in link',
+  expired: 'This sign-in link has expired',
+  used: 'This sign-in link was already used',
 };
+
+/** The refusal text for a claim code: what went wrong, and how to get a new link here. */
+function claimRefusal(result: 'invalid' | 'expired' | 'used', bundle: boolean): string {
+  const how = bundle ? ADMIN_LAUNCHER_HINT : `run ${ADMIN_URL_TOOL}`;
+  return `${CLAIM_REFUSED[result]}; ${how} for a new one`;
+}
 
 /**
  * Pages of the web app the claim may redirect to with `?next=`, besides the start page. Exact
@@ -91,7 +105,8 @@ export class AdminController {
     const result = this.sessions.redeemClaimCode(code);
     if (result !== 'ok') {
       this.logger.warn(`admin sign-in refused: ${result} code`);
-      throw forbidden('admin_required', CLAIM_REFUSED[result]);
+      const bundle = isBundleRoot(this.cfg.getOrThrow<PolderConfig['root']>('root'));
+      throw forbidden('admin_required', claimRefusal(result, bundle));
     }
     res.cookie(ADMIN_COOKIE, this.sessions.issue(), {
       ...this.cookieOptions(req),
