@@ -120,7 +120,7 @@ _POSIX_USER_DIR = re.compile(r"(?<![\w.])(/(?:Users|home))/[^/\s\"'<>:]+")
 # A log line with one of these field names may hold what a person typed or a document said.
 _CONTENT_FIELD = re.compile(
     r"(?i)(?<![A-Za-z0-9])[\"']?(question|answer|query|prompt|messages?|content|text|snippet|"
-    r"passage|excerpt|completion|document|body)[\"']?\s*[=:]"
+    r"passage|excerpt|completion|document|body|input_value|input|detail)[\"']?\s*[=:]"
 )
 #: A user name shorter than this is not replaced as a word (it would garble ordinary text);
 #: the home directory is replaced whatever the length.

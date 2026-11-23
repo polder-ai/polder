@@ -366,6 +366,15 @@ def _service_health(
             )
         elif exited:
             checks.append(Check(PROBLEM, f"{name} does not answer ({state}).", fix))
+        elif state == "stopped":
+            checks.append(
+                Check(
+                    WARN,
+                    f"{name} is not running (stopped).",
+                    f"`{logs}` shows why it ended; run `{stop}` and start Polder again to start "
+                    "it.",
+                )
+            )
         else:
             up = service.get("up_s")
             after = f" after {up:.0f} s" if isinstance(up, int | float) else ""

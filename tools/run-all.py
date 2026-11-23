@@ -1408,6 +1408,7 @@ def llama_api_key() -> str:
     with _llama_key_lock:
         if not _llama_key:
             _llama_key = secrets.token_urlsafe(32)
+            remember_secret(_llama_key)
         return _llama_key
 
 
@@ -1464,21 +1465,49 @@ def with_loopback_no_proxy(env: dict[str, str]) -> dict[str, str]:
     return out
 
 
-# GET /status `last_error`: the last line a service printed that names an error, redacted as the
-# diagnostics report redacts a log line. A stack frame (`at ...`) does not count: a file name such
-# as `error-handler.js` would hide the message above it.
-_ERROR_LINE = re.compile(r"(?i)\b(error|fatal|critical)\b")
-_STACK_FRAME = re.compile(r"^\s*at\s")
+# GET /status `last_error`: the last line a service printed that is shaped like an error, redacted
+# as the diagnostics report redacts a log line. A line that merely mentions an error does not
+# count, and neither does a continuation line (it starts with whitespace: a stack frame, an
+# echoed input) except Node's `[cause]: Error:`.
+_ERROR_SHAPE = re.compile(
+    # A level marker, also after a `[time]` stamp: ERROR:, CRITICAL: (Python logging, uvicorn),
+    # FATAL, pino-pretty's `ERROR (pid)`.
+    r"^(?:\[[^\]]*\]\s*)?(?:ERROR|FATAL|CRITICAL)\b"
+    r"|\blevel=(?:error|fatal|critical)\b"
+    # An exception: `Error:`, `ValueError:`, `pydantic_core.ValidationError:`.
+    r"|^[\w.]*(?:Error|Exception)\b:"
+    r"|^\[Nest\]\s.*\s(?:ERROR|FATAL)\b"
+)
+_CAUSE_LINE = re.compile(r"^\s*\[cause\]: Error:")
+_STACK_FRAME = re.compile(r"^\s*(?:at\s|File \")")
 _ANSI_SEQUENCE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 LAST_ERROR_MAX_CHARS = 500
+# The values of this run's own secrets (the llama-server key, the control-channel token): masked
+# in `last_error` whatever the shape they appear in.
+_run_secrets: set[str] = set()
+
+
+def remember_secret(value: str) -> None:
+    """Mask ``value`` in every `last_error` from now on."""
+    if value:
+        _run_secrets.add(value)
+
+
+def mask_run_secrets(text: str) -> str:
+    """``text`` with each value :func:`remember_secret` was given replaced by `<redacted>`."""
+    for value in sorted(_run_secrets, key=len, reverse=True):
+        text = text.replace(value, "<redacted>")
+    return text
 
 
 def error_line(line: str) -> str:
-    """``line`` without its ANSI colors when it names an error, else ""."""
-    text = _ANSI_SEQUENCE.sub("", line).strip()
-    if _STACK_FRAME.match(text) or not _ERROR_LINE.search(text):
+    """``line`` without its ANSI colors when it is shaped like an error, else ""."""
+    text = _ANSI_SEQUENCE.sub("", line).rstrip()
+    if _CAUSE_LINE.match(text):
+        return text.strip()
+    if not text or text[0].isspace() or _STACK_FRAME.match(text):
         return ""
-    return text
+    return text if _ERROR_SHAPE.search(text) else ""
 
 
 def last_error_redactor() -> diagnostics.Redactor:
@@ -1596,12 +1625,15 @@ class Service:
         # Child closed stdout: the process has probably exited.
 
     def _note_error(self, line: str, generation: int) -> None:
-        """Keep ``line`` as the last error when it names one; redacted before it is stored."""
+        """Keep ``line`` as the last error when it is one; redacted before it is stored."""
         text = error_line(line)
         if not text:
             return
         if self._redactor is None:
             self._redactor = last_error_redactor()
+        # Cut first: some redaction patterns are slow on a very long line, and this runs on the
+        # pump thread, which must keep draining the child's pipe.
+        text = mask_run_secrets(text)[: 2 * LAST_ERROR_MAX_CHARS]
         shown = diagnostics.withhold_or_redact(text, self._redactor, LAST_ERROR_MAX_CHARS)
         with self._error_lock:
             if generation == self._generation:
@@ -2715,6 +2747,7 @@ class SupervisorControl:
                 return False
             info(f"replacing a stale run file (pid {existing.pid} no longer runs): {path}")
         channel = ControlChannel(self)
+        remember_secret(channel.token)
         try:
             write_run_file(path, self._run_info(channel), on_problem=warn)
         except BaseException:  # any failure, not only OSError: close the unstarted channel

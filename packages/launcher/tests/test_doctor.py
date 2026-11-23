@@ -506,6 +506,24 @@ def test_a_service_that_does_not_answer_yet_without_an_error_is_a_warning(
     assert "still be starting" in check.text
 
 
+def test_a_stopped_service_without_an_error_is_not_running(installation, monkeypatch):
+    status, _asked = _running(
+        installation,
+        monkeypatch,
+        [{"name": "rerank", "state": "stopped", "health": "down", "port": 8004, "up_s": 90}],
+    )
+
+    checks = doctor.run_checks(
+        installation, [], run=_preflight(_svc("api")), which=_which({}), status=status
+    )
+
+    [check] = [c for c in checks if c.text.startswith("rerank ")]
+    assert check.level == doctor.WARN
+    assert check.text == "rerank is not running (stopped)."
+    assert "still be starting" not in check.text
+    assert "uv run polder logs" in check.fix
+
+
 def test_an_older_run_all_without_last_error_still_names_a_service_that_stays_down(
     installation, monkeypatch
 ):

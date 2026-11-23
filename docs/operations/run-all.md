@@ -362,17 +362,22 @@ than its own loopback address (DNS rebinding), any request with an `Origin` head
 cannot reach it), a `Content-Length` that is not plain digits, a body over 16 KB, and a connection
 that has not sent its whole request within 15 seconds.
 
-A service's `last_error` is the last line it printed that names an error (`error`, `fatal`, or
-`critical`, in any case; stack frames do not count), without ANSI colors, and `""` when there is
-none. It is redacted before run-all stores it, as `tools/diagnostics.py` redacts a log line: paths
-become `<repo>`, `<data>`, and `~`, and secrets become `<redacted>`. A line that may carry a
-question, an answer, or document text is withheld. A restart keeps it, with
+A service's `last_error` is the last line it printed that is shaped like an error, without ANSI
+colors, and `""` when there is none. Such a line starts with a level marker (`ERROR`, `FATAL`,
+`CRITICAL`, also after a `[time]` stamp, or `[Nest] … ERROR`), carries `level=error`, or starts
+an exception (`Error:`, `ValueError:`, `pydantic_core.ValidationError:`). A line that only
+mentions an error does not count, and neither does a line that starts with whitespace (a stack
+frame, an echoed input), except Node's `[cause]: Error:`. The line is cut to 1000 characters and
+redacted before run-all stores it, as `tools/diagnostics.py` redacts a log line: paths become
+`<repo>`, `<data>`, and `~`, and secrets, including this run's llama-server key and control
+token, become `<redacted>`. A line that may carry a question, an answer, input, or document text
+is withheld, and the stored line is at most 500 characters. A restart keeps it, with
 `last_error_from_previous_start: true`, until the new process prints an error line of its own or
 the service answers. A line that an earlier process of the service prints later never counts.
 `up_s` is the number of seconds since the service last started (`null` before its first start).
-`polder start`, `polder status`, and `polder doctor` show the last error of a service that does
-not answer, marked `(previous start)` when an earlier process printed it. The gateway does not
-pass it to the browser.
+`polder status` and `polder doctor` show the last error of a service that does not answer, and
+`polder start` that of the gateway while it waits; an error an earlier process printed is marked
+`(previous start)`. The gateway does not pass it to the browser.
 
 The gateway (the service with `gateway: true`) is the one service that gets the channel's address
 and token, as `POLDER_CONTROL_URL` and `POLDER_CONTROL_TOKEN` in its environment, for the setup
@@ -511,8 +516,9 @@ terminates the services one by one instead; use `deploy\windows\stop-run-all.ps1
 
 ## Development mode
 
-By default the gateway runs `nest start` without a file watcher: when it cannot start, it ends,
-and run-all restarts it and reports it as `restarting` and then `stays down`. `--dev` runs it with
+In a checkout the gateway runs `nest start` by default, without a file watcher (a bundle runs
+its build, `node dist/main.js`): when it cannot start, it ends, and run-all restarts it and
+reports it as `restarting` and then `stays down`. `--dev` runs it with
 `nest start --watch`, which rebuilds and restarts it on a source change; a gateway that fails to
 start then waits for the next change instead of ending.
 

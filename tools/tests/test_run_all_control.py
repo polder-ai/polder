@@ -970,6 +970,132 @@ def test_a_service_never_started_has_no_up_s(monkeypatch):
     assert entry["last_error"] == ""
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "ERROR: Exception in ASGI application",  # uvicorn
+        "ERROR:root:the index could not be opened",  # Python logging
+        "CRITICAL:polder_fusion:no agent answers",
+        "FATAL: cannot bind 127.0.0.1:8001",
+        "[10:00:00.000] ERROR (4242): request failed",  # pino-pretty
+        "time=2026-11-23T10:00:00Z level=error msg=boom",
+        "[Nest] 4242  - 11/23/2026, 10:00:00 AM   ERROR [ExceptionHandler] boom",
+        "ValueError: invalid literal for int() with base 10",
+        "ModuleNotFoundError: No module named 'polder_fusion'",
+        "pydantic_core._pydantic_core.ValidationError: 1 validation error for Settings",
+        "Error: listen EADDRINUSE: address already in use 127.0.0.1:3000",
+        f"  [cause]: Error: {IDENTITY}",
+    ],
+)
+def test_error_shaped_lines_are_kept(line):
+    assert run_all.error_line(line) == line.strip()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "INFO:     retrying after an error from the agent",
+        "  Input should be a valid string [type=string_type, input_value='why does the printer "
+        "show error 0x50?', input_type=int]",
+        '  File "/srv/polder/services/fusion/error.py", line 3, in <module>',
+        "    at load (/srv/polder/apps/api/dist/config/error-handler.js:12:13)",
+        "    throw new Error(`${path}: ${reason}`, { cause: err });",
+        "the user asked about a fatal error in the report",
+    ],
+    ids=["mentions-error", "pydantic-input", "python-frame", "node-frame", "source", "prose"],
+)
+def test_lines_that_only_mention_an_error_are_ignored(line):
+    assert run_all.error_line(line) == ""
+
+
+def test_a_python_exception_line_is_stored(monkeypatch):
+    service, _started = _printing(
+        monkeypatch,
+        [
+            "Traceback (most recent call last):",
+            '  File "/srv/polder/services/fusion/error.py", line 3, in <module>',
+            "ValueError: profile cpu-16gb has no fusion section",
+        ],
+    )
+
+    assert service.start()
+    _drained(service)
+
+    assert service.last_error == "ValueError: profile cpu-16gb has no fusion section"
+
+
+def test_a_pydantic_input_value_is_never_stored(monkeypatch):
+    service, _started = _printing(
+        monkeypatch,
+        [
+            "pydantic_core._pydantic_core.ValidationError: 1 validation error for Ask",
+            "question",
+            "  Input should be a valid string [type=string_type, input_value='why does the "
+            "printer show error 0x50?', input_type=int]",
+            "ERROR: validation failed for input_value='why does the printer show error 0x50?'",
+        ],
+    )
+
+    assert service.start()
+    _drained(service)
+
+    assert "printer" not in service.last_error
+    assert service.last_error.startswith("<line withheld")
+
+
+def test_a_very_long_error_line_is_cut_before_it_is_redacted(monkeypatch):
+    seen: list[int] = []
+    redact = run_all.diagnostics.withhold_or_redact
+
+    def spy(line, redactor, max_chars):
+        seen.append(len(line))
+        return redact(line, redactor, max_chars)
+
+    monkeypatch.setattr(run_all.diagnostics, "withhold_or_redact", spy)
+    service, _started = _printing(monkeypatch, ["ERROR: " + "a@" * 500_000])
+
+    assert service.start()
+    _drained(service)
+
+    assert seen
+    assert max(seen) <= 2 * run_all.LAST_ERROR_MAX_CHARS
+    assert len(service.last_error) <= run_all.LAST_ERROR_MAX_CHARS + 40
+
+
+def test_the_last_error_masks_this_runs_own_secrets(monkeypatch):
+    # Short values with dots: no other redaction rule would catch them.
+    monkeypatch.setattr(run_all, "_run_secrets", {"k3y.v4lue.x9", "t0k.en.q7w"})
+    service, _started = _printing(
+        monkeypatch, ["ERROR: upstream refused k3y.v4lue.x9 and t0k.en.q7w"]
+    )
+
+    assert service.start()
+    _drained(service)
+
+    assert "k3y.v4lue.x9" not in service.last_error
+    assert "t0k.en.q7w" not in service.last_error
+    assert service.last_error.count("<redacted>") == 2
+
+
+def test_the_llama_key_and_the_channel_token_are_remembered_as_run_secrets(
+    children, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(run_all, "_run_secrets", set())
+    monkeypatch.setattr(run_all, "_llama_key", "")
+    key = run_all.llama_api_key()
+    control = _control(children, [_spec("api", 3000)], running=("api",))
+    control.options.run_file = tmp_path / "run.json"
+
+    assert control.open() is True
+    try:
+        assert control.channel is not None
+        token = control.channel.token
+    finally:
+        control.finish(run_all.StopReport())
+
+    assert run_all._run_secrets == {key, token}
+
+
 def test_a_second_supervisor_leaves_a_live_run_file_alone(children, tmp_path, monkeypatch, capsys):
     run_file = tmp_path / "run.json"
     from polder_sdk.runfile import RunInfo, write_run_file
