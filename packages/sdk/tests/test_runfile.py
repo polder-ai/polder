@@ -121,6 +121,100 @@ def test_an_invalid_launch_id_is_ignored(tmp_path, launch_id):
     assert read.launch_id == ""
 
 
+def test_session_and_groups_round_trip(tmp_path):
+    path = tmp_path / "run.json"
+    groups = (runfile.RunGroup("inference", 4301), runfile.RunGroup("api", 4377))
+    info = _info(session=True, groups=groups)
+
+    runfile.write_run_file(path, info)
+
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["session"] is True
+    assert written["groups"] == [
+        {"name": "inference", "pgid": 4301},
+        {"name": "api", "pgid": 4377},
+    ]
+    assert runfile.read_run_file(path) == info
+
+
+def test_a_run_file_without_session_and_groups_reads_with_the_defaults(tmp_path):
+    # Written by a run-all from before the fields (or on Windows): no cleanup after a crash.
+    path = tmp_path / "run.json"
+    raw = _info().to_dict()
+    del raw["session"], raw["groups"]
+    _write_raw(path, raw)
+
+    read = runfile.read_run_file(path)
+
+    assert read is not None
+    assert (read.session, read.groups) == (False, ())
+
+
+@pytest.mark.parametrize(
+    "session", [1, "true", None, [True], {"on": True}], ids=["int", "str", "null", "list", "dict"]
+)
+def test_a_session_that_is_not_a_bool_reads_as_false(tmp_path, session):
+    path = tmp_path / "run.json"
+    _write_raw(path, _info().to_dict() | {"session": session})
+
+    read = runfile.read_run_file(path)
+
+    assert read is not None
+    assert read.session is False
+
+
+def test_invalid_group_entries_are_dropped(tmp_path):
+    path = tmp_path / "run.json"
+    groups: list[object] = [
+        {"name": "inference", "pgid": 4301},
+        {"name": "init", "pgid": 1},
+        {"name": "zero", "pgid": 0},
+        {"name": "negative", "pgid": -4302},
+        {"name": "flag", "pgid": True},
+        {"name": "text", "pgid": "4303"},
+        {"name": "float", "pgid": 4304.0},
+        {"name": "huge", "pgid": 2**31},
+        {"name": "esc\x1b[2J", "pgid": 4305},
+        {"name": "x" * 65, "pgid": 4306},
+        {"name": "", "pgid": 4307},
+        {"name": 4308, "pgid": 4308},
+        {"pgid": 4309},
+        ["api", 4310],
+        "api",
+        {"name": "api", "pgid": 4377},
+    ]
+    _write_raw(path, _info().to_dict() | {"session": True, "groups": groups})
+
+    read = runfile.read_run_file(path)
+
+    assert read is not None
+    assert read.groups == (runfile.RunGroup("inference", 4301), runfile.RunGroup("api", 4377))
+
+
+@pytest.mark.parametrize("groups", [{"api": 4377}, "api", 4377, None], ids=repr)
+def test_groups_that_are_not_a_list_read_as_none(tmp_path, groups):
+    path = tmp_path / "run.json"
+    _write_raw(path, _info().to_dict() | {"session": True, "groups": groups})
+
+    read = runfile.read_run_file(path)
+
+    assert read is not None
+    assert read.groups == ()
+
+
+def test_more_than_64_groups_are_refused_as_a_whole(tmp_path):
+    path = tmp_path / "run.json"
+    many = [{"name": f"s{n}", "pgid": 5000 + n} for n in range(65)]
+    _write_raw(path, _info().to_dict() | {"session": True, "groups": many})
+
+    read = runfile.read_run_file(path)
+
+    assert read is not None
+    assert read.groups == ()
+    _write_raw(path, _info().to_dict() | {"session": True, "groups": many[:64]})
+    assert len(runfile.read_run_file(path).groups) == 64  # type: ignore[union-attr]
+
+
 def test_the_token_is_not_in_the_repr():
     assert "t" * 43 not in repr(_info())
 

@@ -23,6 +23,12 @@ Windows the process it starts (the virtual environment's ``python.exe``) runs ru
 with a pid of its own. Optional fields such as this one are added without a version bump: a
 reader ignores keys it does not know and gives a missing one its default.
 
+``session`` and ``groups`` (ADR 0016) are what :mod:`polder_sdk.leftovers` needs to stop the
+services of a supervisor that was killed: ``session`` is true when run-all leads a session of its
+own (POSIX, started by ``polder start``), and ``groups`` names the process group of each running
+service, in inventory order. Both are empty on Windows and in a console run. A reader drops any
+entry it cannot trust (see :func:`run_groups`).
+
 Standard library only (plus :mod:`polder_sdk.paths` and :mod:`polder_sdk.profile` for the
 location): the supervisor and the ``polder`` command both read and write it through here.
 """
@@ -60,6 +66,12 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 #: asked for before the token is ever sent (a program squatting on a stale port does not).
 NONCE_HEADER = "X-Polder-Nonce"
 PROOF_HEADER = "X-Polder-Proof"
+#: At most this many service groups; a run file that lists more is not trusted with any.
+MAX_RUN_GROUPS = 64
+#: The longest service name a group may carry.
+MAX_GROUP_NAME = 64
+#: Process group ids above 1 (never init's) and within a C ``pid_t``.
+_PGID_LIMIT = 2**31
 
 
 def channel_proof(token: str, nonce: str) -> str:
@@ -110,6 +122,41 @@ def loopback_url(url: str) -> str:
 
 
 @dataclass(frozen=True)
+class RunGroup:
+    """One running service and the id of its process group (POSIX, ``--detached``)."""
+
+    name: str
+    pgid: int
+
+
+def run_groups(raw: object) -> tuple[RunGroup, ...]:
+    """The valid entries of ``groups`` in a run file, in their order.
+
+    An entry counts when it is an object with a ``name`` (1 to :data:`MAX_GROUP_NAME` printable
+    characters) and an integer ``pgid`` above 1 (never a bool or a float); a repeated pgid keeps
+    its first entry. Anything that is not a list, or a list of more than :data:`MAX_RUN_GROUPS`
+    entries, gives none at all.
+    """
+    if not isinstance(raw, list) or len(raw) > MAX_RUN_GROUPS:
+        return ()
+    groups: list[RunGroup] = []
+    seen: set[int] = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        name, pgid = entry.get("name"), entry.get("pgid")
+        if not isinstance(name, str) or not 0 < len(name) <= MAX_GROUP_NAME:
+            continue
+        if not name.isprintable() or not isinstance(pgid, int) or isinstance(pgid, bool):
+            continue
+        if not 1 < pgid < _PGID_LIMIT or pgid in seen:
+            continue
+        seen.add(pgid)
+        groups.append(RunGroup(name, pgid))
+    return tuple(groups)
+
+
+@dataclass(frozen=True)
 class RunInfo:
     """What ``run.json`` holds about one running supervisor."""
 
@@ -127,6 +174,11 @@ class RunInfo:
     #: The API key of this run's llama-servers ("" when none, or invalid). A secret like
     #: ``token``: never in a repr, never printed.
     llama_api_key: str = field(default="", repr=False)
+    #: True when run-all leads a session of its own: its pid is the session id of everything it
+    #: started (POSIX, under `polder start`). False on Windows and in a console run.
+    session: bool = False
+    #: The process group of each running service, in inventory order (empty when none).
+    groups: tuple[RunGroup, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": RUN_FILE_VERSION, **asdict(self)}
@@ -153,6 +205,7 @@ class RunInfo:
         grace = raw.get("grace_s", 20.0)
         launch_id = raw.get("launch_id")
         llama_key = raw.get("llama_api_key")
+        session = raw.get("session")
         return cls(
             pid=pid,
             port=port,
@@ -165,6 +218,8 @@ class RunInfo:
             log_dir=str(raw.get("log_dir") or ""),
             launch_id=launch_id if isinstance(launch_id, str) and valid_nonce(launch_id) else "",
             llama_api_key=llama_key if isinstance(llama_key, str) and valid_key(llama_key) else "",
+            session=session if isinstance(session, bool) else False,
+            groups=run_groups(raw.get("groups")),
         )
 
 

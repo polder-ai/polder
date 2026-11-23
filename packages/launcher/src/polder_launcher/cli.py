@@ -61,7 +61,8 @@ from polder_launcher.runall import (
     spawn_detached,
     tail_lines,
 )
-from polder_sdk import paths
+from polder_sdk import leftovers, paths
+from polder_sdk.leftovers import LeftoverCheckError, Leftovers, StopOutcome
 from polder_sdk.profile import AUTO_PROFILE, ENV_PROFILE, ProfileError, read_profile_state
 from polder_sdk.runfile import RunFileError, RunInfo, loopback_url, pid_alive, read_run_file
 
@@ -99,6 +100,9 @@ class Context:
     sleep: Callable[[float], None] = time.sleep
     out: Callable[[str], None] = field(default=lambda text: print(text, flush=True))
     detect: Callable[[], Any] | None = None
+    #: What a killed supervisor left running, and how it is stopped (ADR 0016).
+    find_leftovers: Callable[[RunInfo], Leftovers] = leftovers.find_leftovers
+    stop_leftovers: Callable[[Leftovers, float], StopOutcome] = leftovers.stop_leftovers
 
 
 # C0 and C1 control characters (escape sequences included), except tab: text from the supervisor,
@@ -119,15 +123,69 @@ def _say_unsafe(ctx: Context, installation: Installation, found: Supervisor) -> 
     )
 
 
+def _names(names: Sequence[str]) -> str:
+    """Names from a run file or the process table, joined, without control characters."""
+    return ", ".join(printable(name) for name in names)
+
+
+def _find_leftovers(ctx: Context, found: Supervisor) -> tuple[Leftovers, str]:
+    """What the stale run of ``found`` left running (ADR 0016), and why that is unknown ("" when
+    it is known). Nothing for a run file that is not stale."""
+    if found.state is not SupervisorState.STALE or found.info is None:
+        return Leftovers(), ""
+    try:
+        return ctx.find_leftovers(found.info), ""
+    except LeftoverCheckError as exc:
+        return Leftovers(), str(exc)
+
+
+def _left_running(info: RunInfo, left: Leftovers) -> str:
+    return (
+        f"An earlier Polder (pid {info.pid}) was stopped without stopping its services; these "
+        f"still run: {_names(left.names)}."
+    )
+
+
+def _stop_leftovers(
+    ctx: Context, installation: Installation, info: RunInfo, left: Leftovers
+) -> bool:
+    """Stop what a killed supervisor left running and say how it went; False when some of it
+    still runs (the run file is then kept, so a retry finds the run)."""
+    grace = leftovers.clamped_grace(info.grace_s)
+    ctx.out(f"Stopping them; this takes up to {grace:.0f} seconds...")
+    outcome = ctx.stop_leftovers(left, info.grace_s)
+    if outcome.clean:
+        ctx.out(f"Stopped cleanly: {_names(outcome.clean)}")
+    if outcome.killed:
+        ctx.out(f"Had to be stopped hard after the grace period: {_names(outcome.killed)}")
+    if outcome.survived:
+        ctx.out(
+            f"Still running: {_names(outcome.survived)}. Polder keeps {installation.run_file}, "
+            f"so `{installation.polder_command('stop')}` can try again; Troubleshooting in the "
+            "Polder docs shows how to stop them by hand."
+        )
+        return False
+    return True
+
+
 def _say_not_running(ctx: Context, installation: Installation, found: Supervisor) -> None:
     if found.state is SupervisorState.UNSAFE:
         _say_unsafe(ctx, installation, found)
     elif found.state is SupervisorState.STALE and found.info is not None:
+        left, problem = _find_leftovers(ctx, found)
+        if left:
+            ctx.out(
+                f"Polder is not running. {_left_running(found.info, left)} "
+                f"`{installation.polder_command('stop')}` stops them."
+            )
+            return
         ctx.out(
             f"Polder is not running. A run file from an earlier run (pid {found.info.pid}) was "
             f"left behind at {installation.run_file}; `{installation.polder_command('start')}` "
             "removes it."
         )
+        if problem:
+            ctx.out(f"Polder could not check whether that run left processes running: {problem}")
     elif found.state is SupervisorState.UNREADABLE:
         start = installation.polder_command("start")
         ctx.out(f"Polder is not running. {found.problem}; `{start}` replaces it.")
@@ -291,6 +349,17 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         ctx.out(f"Polder already runs (pid {found.info.pid}){f': {url}' if url else ''}.")
         _open(ctx, installation, url, args.no_browser, setup)
         return EXIT_OK
+    left, problem = _find_leftovers(ctx, found)
+    if problem:
+        ctx.out(
+            f"Warning: Polder could not check whether an earlier run left processes running: "
+            f"{problem}"
+        )
+    elif left and found.info is not None:
+        ctx.out(_left_running(found.info, left))
+        if not _stop_leftovers(ctx, installation, found.info, left):
+            ctx.out("Polder did not start.")
+            return EXIT_FAILED
     if clear_stale(installation.run_file, found):
         ctx.out(f"Removed a run file left behind by an earlier run ({installation.run_file}).")
     if packaged.is_bundle and not _prepare_packaged_install(ctx, installation):
@@ -564,6 +633,21 @@ def cmd_stop(args: argparse.Namespace, ctx: Context) -> int:
         _say_unsafe(ctx, installation, found)
         return EXIT_FAILED
     if found.state is not SupervisorState.RUNNING or found.info is None:
+        left, problem = _find_leftovers(ctx, found)
+        if problem:
+            ctx.out(
+                "Polder is not running, but it could not check whether an earlier run left "
+                f"processes running: {problem}. It keeps {installation.run_file}; "
+                f"`{installation.polder_command('start')}` removes it."
+            )
+            return EXIT_FAILED
+        if left and found.info is not None:
+            ctx.out(f"Polder is not running. {_left_running(found.info, left)}")
+            if not _stop_leftovers(ctx, installation, found.info, left):
+                return EXIT_FAILED
+            clear_stale(installation.run_file, found)  # only now: it was the record of the run
+            ctx.out("Polder has stopped.")
+            return EXIT_OK
         if clear_stale(installation.run_file, found):
             ctx.out(
                 f"Polder was not running; removed a leftover run file ({installation.run_file})."

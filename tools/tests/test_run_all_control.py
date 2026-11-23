@@ -1129,6 +1129,168 @@ def test_a_stale_run_file_is_replaced(children, tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# The record a crash leaves behind: session and service groups (ADR 0016)
+# ---------------------------------------------------------------------------
+
+_CHANNEL = types.SimpleNamespace(port=40123, token="t" * 43)
+
+
+def _detached_control(children, monkeypatch, names=("inference", "fusion", "api")):
+    """A --detached SupervisorControl on POSIX whose run-all leads its own session."""
+    monkeypatch.setattr(run_all, "IS_WINDOWS", False)
+    monkeypatch.setattr(run_all, "own_session", lambda: True)
+    runners = [_service(children, new_group=True, name=name) for name in names]
+    return run_all.SupervisorControl(
+        runners,
+        [_spec(name) for name in names],
+        {},
+        run_all.ControlOptions(detached=True),
+        grace_s=1.0,
+        request_stop=lambda reason: None,
+    )
+
+
+def test_detached_services_are_recorded_by_group_in_inventory_order(children, monkeypatch):
+    from polder_sdk.runfile import RunGroup
+
+    started, _events, _honors = children
+    control = _detached_control(children, monkeypatch)
+    started[1].rc = 1  # fusion exited: its group is no longer recorded
+
+    info = control._run_info(_CHANNEL)
+
+    assert info.session is True
+    assert info.groups == (
+        RunGroup("inference", started[0].pid),
+        RunGroup("api", started[2].pid),
+    )
+
+
+def test_console_services_record_no_groups_and_no_session(children, monkeypatch):
+    monkeypatch.setattr(run_all, "IS_WINDOWS", False)
+    monkeypatch.setattr(run_all, "own_session", lambda: True)
+    control = _control(children, [_spec("api", 3000)], running=("api",))
+
+    info = control._run_info(_CHANNEL)
+
+    assert (info.session, info.groups) == (False, ())
+
+
+def test_on_windows_no_groups_and_no_session_are_recorded(children, monkeypatch):
+    probe = run_all.own_session
+    control = _detached_control(children, monkeypatch)
+    monkeypatch.setattr(run_all, "IS_WINDOWS", True)
+    monkeypatch.setattr(run_all, "own_session", probe)
+
+    info = control._run_info(_CHANNEL)
+
+    assert (info.session, info.groups) == (False, ())
+
+
+def test_own_session_is_false_on_windows(monkeypatch):
+    monkeypatch.setattr(run_all, "IS_WINDOWS", True)
+
+    assert run_all.own_session() is False
+
+
+def test_tick_rewrites_the_run_file_once_when_a_service_restarts(children, tmp_path, monkeypatch):
+    started, _events, _honors = children
+    control = _detached_control(children, monkeypatch, names=("fusion", "api"))
+    control.options.run_file = tmp_path / "run.json"
+    writes: list[Any] = []
+    original = run_all.write_run_file
+
+    def counting(path, info, on_problem=None):
+        writes.append(info)
+        return original(path, info, on_problem=on_problem)
+
+    monkeypatch.setattr(run_all, "write_run_file", counting)
+
+    assert control.open() is True
+    try:
+        control.tick()
+        control.tick()
+        assert len(writes) == 1, "nothing changed: no rewrite"
+
+        api = control.runners[1]
+        started[1].rc = 1  # api crashed; the supervisor loop restarts it with a new pid
+        assert api.start()
+        control.tick()
+        control.tick()
+
+        assert len(writes) == 2
+        written = json.loads(control.options.run_file.read_text(encoding="utf-8"))
+        assert written["session"] is True
+        assert written["groups"] == [
+            {"name": "fusion", "pgid": started[0].pid},
+            {"name": "api", "pgid": started[2].pid},
+        ]
+        assert written["token"] == control.channel.token
+    finally:
+        control.finish(run_all.StopReport())
+
+
+def test_a_stale_run_file_that_anchors_leftovers_is_not_replaced(
+    children, tmp_path, monkeypatch, capsys
+):
+    from polder_sdk.leftovers import LeftoverGroup, Leftovers
+    from polder_sdk.runfile import RunGroup, RunInfo, write_run_file
+
+    run_file = tmp_path / "run.json"
+    old = RunInfo(
+        pid=os.getppid(), port=1, token="old", session=True, groups=(RunGroup("api", 4300),)
+    )
+    write_run_file(run_file, old)
+    monkeypatch.setattr(run_all, "supervisor_reachable", lambda info: False)
+    asked: list[RunInfo] = []
+    found = Leftovers(old.pid, (LeftoverGroup(4300, "api"), LeftoverGroup(4400)))
+    monkeypatch.setattr(run_all, "find_leftovers", lambda info: asked.append(info) or found)
+    control = _control(children, [_spec("api", 3000)], running=("api",))
+    control.options.run_file = run_file
+
+    try:
+        assert control.open() is False
+    finally:
+        control.finish(run_all.StopReport())
+
+    assert asked == [old]
+    assert control.channel is None
+    assert json.loads(run_file.read_text(encoding="utf-8"))["token"] == "old"
+    err = capsys.readouterr().err
+    assert f"(pid {old.pid})" in err
+    assert "api, process group 4400" in err
+    assert "polder stop" in err
+
+
+def test_a_stale_run_file_is_replaced_when_the_leftovers_cannot_be_checked(
+    children, tmp_path, monkeypatch, capsys
+):
+    from polder_sdk.leftovers import LeftoverCheckError
+    from polder_sdk.runfile import RunGroup, RunInfo, write_run_file
+
+    run_file = tmp_path / "run.json"
+    write_run_file(
+        run_file,
+        RunInfo(pid=os.getppid(), port=1, token="old", session=True, groups=(RunGroup("a", 43),)),
+    )
+    monkeypatch.setattr(run_all, "supervisor_reachable", lambda info: False)
+
+    def broken(info):
+        raise LeftoverCheckError("/bin/ps failed")
+
+    monkeypatch.setattr(run_all, "find_leftovers", broken)
+    control = _control(children, [_spec("api", 3000)], running=("api",))
+    control.options.run_file = run_file
+
+    assert control.open() is True
+    try:
+        assert json.loads(run_file.read_text(encoding="utf-8"))["pid"] == os.getpid()
+    finally:
+        control.finish(run_all.StopReport())
+    assert "/bin/ps failed" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
 # Inventory keys, preflight, port owners
 # ---------------------------------------------------------------------------
 

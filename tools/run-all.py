@@ -193,6 +193,7 @@ from control_channel import (  # noqa: E402 - imports polder_sdk, importable onl
     stop_in_order,
 )
 from polder_sdk.bundle import console_script, detect_bundle, runner_args  # noqa: E402
+from polder_sdk.leftovers import LeftoverCheckError, find_leftovers  # noqa: E402
 from polder_sdk.net import ENV_LLAMA_API_KEY  # noqa: E402
 from polder_sdk.paths import (  # noqa: E402
     config_dir,
@@ -223,6 +224,7 @@ from polder_sdk.profile import (  # noqa: E402
 )
 from polder_sdk.runfile import (  # noqa: E402
     RunFileError,
+    RunGroup,
     RunInfo,
     read_run_file,
     remove_run_file,
@@ -2634,6 +2636,20 @@ class ControlOptions:
     reselect: Reselect | None = None
 
 
+def own_session() -> bool:
+    """True when run-all leads a session of its own (POSIX, started by `polder start`).
+
+    Then run-all's pid is the session id of every service and of everything a service starts,
+    which is how `polder` finds them after run-all was killed (ADR 0016).
+    """
+    if IS_WINDOWS:
+        return False
+    try:
+        return os.getsid(0) == os.getpid()
+    except OSError:
+        return False
+
+
 def job_python() -> list[str]:
     """The interpreter setup jobs run with: this one; in a bundle with -E -s, as run-all is."""
     flags = ("-E", "-s") if detect_bundle(REPO_ROOT).is_bundle else ()
@@ -2702,6 +2718,8 @@ class SupervisorControl:
         )
         self._reloading = False
         self._reload_requested = threading.Event()
+        # The service groups run.json names now; tick() rewrites it when they change.
+        self._groups_written: tuple[RunGroup, ...] = ()
         # GET /status's `reload`: the last reload's outcome (POST /reload answers at once).
         self.reload_state: dict[str, Any] = {
             "state": "idle",
@@ -2713,8 +2731,23 @@ class SupervisorControl:
 
     # --- lifecycle (run()'s thread) ------------------------------------------------------
 
+    def _live_groups(self) -> tuple[RunGroup, ...]:
+        """The process group of each running service in a group of its own, in inventory order.
+
+        POSIX and --detached only: on Windows the job object ends the services with run-all,
+        and a console run's services share run-all's group.
+        """
+        if IS_WINDOWS:
+            return ()
+        return tuple(
+            RunGroup(r.name, r.proc.pid)
+            for r in self.runners
+            if r.new_group and r.proc is not None and r.running
+        )
+
     def _run_info(self, channel: ControlChannel) -> RunInfo:
-        """What run.json says about this run (the profile and gateway as they are now)."""
+        """What run.json says about this run (the profile, gateway, and service groups as they
+        are now)."""
         return RunInfo(
             pid=os.getpid(),
             port=channel.port,
@@ -2727,13 +2760,17 @@ class SupervisorControl:
             log_dir=self.options.log_dir,
             launch_id=self.options.launch_id,
             llama_api_key=llama_api_key(),
+            session=self.options.detached and own_session(),
+            groups=self._live_groups(),
         )
 
     def open(self) -> bool:
         """Start the channel and write run.json; False when it is not opened.
 
         Not opened when another supervisor that still answers owns run.json (a second run-all
-        for a subset of services, in another terminal): this run then has no channel.
+        for a subset of services, in another terminal): this run then has no channel. Nor when
+        run.json is from a run-all that was killed while its services still run (ADR 0016): it
+        is the only record that lets `polder stop` find them, so it is kept.
         """
         path = self.options.run_file or run_file(root=REPO_ROOT)
         try:
@@ -2748,14 +2785,18 @@ class SupervisorControl:
                     "control channel, so `polder status`, `stop` and `index` reach that one"
                 )
                 return False
+            if self._leftovers_of(existing, path):
+                return False
             info(f"replacing a stale run file (pid {existing.pid} no longer runs): {path}")
         channel = ControlChannel(self)
         remember_secret(channel.token)
         try:
-            write_run_file(path, self._run_info(channel), on_problem=warn)
+            written = self._run_info(channel)
+            write_run_file(path, written, on_problem=warn)
         except BaseException:  # any failure, not only OSError: close the unstarted channel
             channel.close()
             raise
+        self._groups_written = written.groups
         channel.start()
         self.channel, self.path = channel, path
         info(f"control channel on 127.0.0.1:{channel.port} (run file {path})")
@@ -2769,11 +2810,30 @@ class SupervisorControl:
             info(f"stops when process {self.options.parent_pid} exits (--parent-pid)")
         return True
 
+    @staticmethod
+    def _leftovers_of(existing: RunInfo, path: Path) -> bool:
+        """True (and says so) when the stale run file ``existing`` still anchors services its
+        killed run-all left running. A check that cannot be made is only a warning."""
+        try:
+            found = find_leftovers(existing)
+        except LeftoverCheckError as exc:
+            warn(f"could not check for processes the run of {path} left behind: {exc}")
+            return False
+        if not found:
+            return False
+        err(
+            f"an earlier run-all (pid {existing.pid}) was stopped without stopping its services; "
+            f"these still run: {', '.join(found.names)}. {path} is kept so `polder stop` can stop "
+            "them; run it, then start again"
+        )
+        return True
+
     def tick(self) -> None:
         """Report index runs that finished, and forget their process (supervisor loop).
 
         A finished run's process is reaped; its pid may be reused, so it is never signalled
-        again (it leaves `stoppable`).
+        again (it leaves `stoppable`). When the services' process groups changed (a first
+        start, a restart), run.json is rewritten to name them (ADR 0016).
         """
         with self._lock:
             for name, run in self.index_runs.items():
@@ -2782,6 +2842,10 @@ class SupervisorControl:
                     self._index_rc[name] = proc.returncode
                     run.proc = None
                     info(f"index run of {name} finished (rc={proc.returncode})")
+        groups = self._live_groups()
+        if groups != self._groups_written:
+            self._groups_written = groups
+            self._rewrite_run_file()
 
     def finish(self, report: StopReport) -> None:
         """Hand the report to a waiting stop request, close the channel, remove run.json."""
@@ -3085,8 +3149,8 @@ class SupervisorControl:
         }
 
     def _rewrite_run_file(self) -> None:
-        """run.json with the profile and gateway after a reload (atomically; same token, port,
-        and launch id), while it is still this run's file."""
+        """run.json with the profile, gateway, and service groups as they are now (atomically;
+        same token, port, and launch id), while it is still this run's file."""
         channel, path = self.channel, self.path
         if channel is None or path is None:
             return
@@ -3094,9 +3158,11 @@ class SupervisorControl:
             current = read_run_file(path)
             if current is None or current.pid != os.getpid() or current.token != channel.token:
                 return
-            write_run_file(path, self._run_info(channel), on_problem=warn)
+            written = self._run_info(channel)
+            write_run_file(path, written, on_problem=warn)
+            self._groups_written = written.groups
         except (RunFileError, OSError) as exc:
-            warn(f"could not update {path} after the reload: {exc}")
+            warn(f"could not update {path}: {exc}")
 
     def stop(self, reason: str) -> tuple[int, dict[str, Any]]:
         self.request_stop(reason)
@@ -3386,6 +3452,8 @@ def run(
 
     for r in runners:
         r.start()
+    if supervisor is not None:
+        supervisor.tick()  # run.json names the services' groups from now on (ADR 0016)
 
     if detached:
         info(f"all {len(runners)} services launched; `polder stop` stops them")
