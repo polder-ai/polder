@@ -1285,6 +1285,17 @@ def python_executable(python_dir: Path, target: Target) -> Path:
     return python_dir / "bin" / "python3"
 
 
+def python_scripts_dir(python_dir: Path, target: Target) -> Path:
+    """Where an install into a python-build-standalone folder puts console-script launchers.
+
+    The interpreter's sysconfig ``scripts`` path: ``Scripts`` next to ``python.exe`` on
+    Windows, ``bin`` (the interpreter's own folder) elsewhere.
+    """
+    if target.is_windows:
+        return python_dir / "Scripts"
+    return python_dir / "bin"
+
+
 def node_executable(node_dir: Path, target: Target) -> Path:
     if target.is_windows:
         return node_dir / "node.exe"
@@ -1517,7 +1528,8 @@ class Build:
             "--build-constraints", str(BUILD_CONSTRAINTS), "--require-hashes",
         ]  # fmt: skip
         run(build, env=env)
-        scripts = python.parent / ("Scripts" if self.target.is_windows else "bin")
+        python_dir = self.bundle / PYTHON_DIR
+        scripts = python_scripts_dir(python_dir, self.target)
         before = {path.name for path in scripts.iterdir()} if scripts.is_dir() else set()
         # Wheels only (--no-build), every one checked against a hash (--require-hashes). No
         # bytecode here: it would record this folder; compile_bytecode() runs at the end.
@@ -1533,12 +1545,15 @@ class Build:
         workspace.write_text(wheel_requirements(built), encoding="utf-8", newline="\n")
         run([*uv, "pip", "install", *common, "--no-index", "-r", str(workspace)], env=env)
         run([*uv, "pip", "check", "--python", str(python)], env=env)
+        if not scripts.is_dir():
+            raise BuildError(
+                f"no {scripts.relative_to(self.bundle)} after the install: launchers not found"
+            )
         # Launchers record the build machine's interpreter path; a bundle never uses them.
-        if scripts.is_dir():
-            for path in sorted(scripts.iterdir()):
-                if path.name not in before:
-                    remove_tree(path)
-        scrub_direct_urls(site_packages(self.bundle / PYTHON_DIR))
+        for path in sorted(scripts.iterdir()):
+            if path.name not in before:
+                remove_tree(path)
+        scrub_direct_urls(site_packages(python_dir))
 
     def check_python(self, python: Path) -> None:
         names = uv_commands(self.root)

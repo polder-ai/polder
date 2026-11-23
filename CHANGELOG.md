@@ -399,6 +399,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `polder status` names them. `run.json` records the run's session and service process groups for
   this; a process counts only if it is yours and in the dead supervisor's session. If any survive,
   the run file is kept and `polder start` does not start (ADR 0016, part of #52).
+- On macOS and Linux, `tools/build-bundle.py` removes the console-script launchers and scripts
+  the package install writes to `runtime/python/bin` (it looked in `bin/bin`), so the build no
+  longer stops with "files in the bundle name a folder of the build machine" (part of #49).
 
 ### Security
 

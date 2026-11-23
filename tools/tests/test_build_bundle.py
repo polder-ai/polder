@@ -596,6 +596,84 @@ def test_scrub_direct_urls_drops_local_file_records_only(tmp_path: Path) -> None
     assert (remote / "direct_url.json").exists()
 
 
+@pytest.mark.parametrize(
+    ("target", "folder"),
+    [
+        (_target("windows-x86_64"), "Scripts"),
+        (_target("macos-arm64"), "bin"),
+        (bb.Target("linux-x86_64", "linux", "x86_64", ("cpu",), ()), "bin"),
+    ],
+    ids=["windows-x86_64", "macos-arm64", "linux-x86_64"],
+)
+def test_python_scripts_dir_matches_the_install_layout(target: Any, folder: str) -> None:
+    python_dir = Path("runtime") / "python"
+    scripts = bb.python_scripts_dir(python_dir, target)
+    assert scripts == python_dir / folder
+    interpreter_folder = bb.python_executable(python_dir, target).parent
+    if target.is_windows:
+        assert scripts == interpreter_folder / "Scripts"
+    else:
+        assert scripts == interpreter_folder
+
+
+def _install_build(tmp_path: Path, key: str) -> tuple[Any, Path, Path]:
+    """A Build with an unpacked interpreter folder, and the interpreter and scripts folder."""
+    config = bb.parse_config(_config())
+    build = bb.Build(REPO_ROOT, config, config.targets[key], "0", tmp_path)
+    python_dir = build.bundle / bb.PYTHON_DIR
+    python = _write(bb.python_executable(python_dir, build.target))
+    packages = python_dir / ("Lib" if build.target.is_windows else "lib/python3.13")
+    _write(packages / "site-packages" / ".keep")
+    build.work.mkdir(parents=True)
+    # Where the install puts launchers: next to python.exe in Scripts, or in the bin folder.
+    scripts = python.parent / "Scripts" if build.target.is_windows else python.parent
+    return build, python, scripts
+
+
+def _fake_uv(monkeypatch: pytest.MonkeyPatch, python: Path, scripts: Path, *launchers: str) -> None:
+    """Stand in for uv: write what each step would, and the launchers a package install adds."""
+
+    def fake_run(command: list[str], **_: Any) -> str:
+        words = list(command)
+        if "export" in words:
+            _write(Path(words[words.index("--output-file") + 1]), "")
+        elif "build" in words:
+            _write(Path(words[words.index("--out-dir") + 1]) / "polder_sdk-0-py3-none-any.whl")
+        elif "install" in words:
+            for name in launchers:
+                trampoline = f"#!/bin/sh\n'''exec' '{python}' \"$0\" \"$@\"\n' '''\nimport sys\n"
+                _write(scripts / name, trampoline)
+        return ""
+
+    monkeypatch.setattr(bb, "_uv", lambda: ["uv"])
+    monkeypatch.setattr(bb, "run", fake_run)
+
+
+@pytest.mark.parametrize("key", ["macos-arm64", "windows-x86_64"])
+def test_install_python_packages_removes_the_launchers_it_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    build, python, scripts = _install_build(tmp_path, key)
+    _write(scripts / "pip3")  # shipped by the archive
+    _fake_uv(monkeypatch, python, scripts, "polder", "jp.py")
+    build.install_python_packages(python)
+    assert not (scripts / "polder").exists()
+    assert not (scripts / "jp.py").exists()
+    assert (scripts / "pip3").is_file()
+    assert python.is_file()
+    assert bb.build_path_leaks(build.bundle, [tmp_path]) == []
+
+
+def test_install_python_packages_refuses_a_missing_scripts_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build, python, scripts = _install_build(tmp_path, "windows-x86_64")
+    assert not scripts.exists()
+    _fake_uv(monkeypatch, python, scripts)
+    with pytest.raises(bb.BuildError, match="after the install"):
+        build.install_python_packages(python)
+
+
 # ---------------------------------------------------------------------------
 # bundle.json and the license section
 # ---------------------------------------------------------------------------
