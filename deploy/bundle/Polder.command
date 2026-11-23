@@ -4,7 +4,7 @@
 # From a terminal in this folder: `./Polder.command stop`, `./Polder.command status`,
 # `./Polder.command doctor`.
 # Runs the Python that comes with Polder; nothing is downloaded or installed from here.
-cd "$(dirname "$0")" || exit 1
+CDPATH='' cd -- "$(dirname -- "$0")" || exit 1
 POLDER_ROOT=$(pwd -P) || exit 1
 export POLDER_ROOT
 python="$POLDER_ROOT/runtime/python/bin/python3"
@@ -29,12 +29,9 @@ if [ ! -x "$python" ]; then
   exit 1
 fi
 
-# The system's xattr: the Python package of the same name has another command line. Only the
-# tests of this script point it elsewhere, to a fake.
+# The system's xattr: the Python package of the same name has another command line. The tests
+# of this script run a copy in which this line names a fake.
 xattr=/usr/bin/xattr
-if [ -n "${POLDER_TEST_ONLY_XATTR:-}" ]; then
-  xattr=$POLDER_TEST_ONLY_XATTR
-fi
 
 # macOS kills a downloaded program that Gatekeeper has not allowed (SIGKILL, status 137), and
 # Archive Utility marks every file it extracts as downloaded. Blame that mark only when it is
@@ -56,7 +53,9 @@ only_bundle_files() {
   for entry in "$POLDER_ROOT"/* "$POLDER_ROOT"/.[!.]* "$POLDER_ROOT"/..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     name=${entry##*/}
-    # On a disk without extended attributes (FAT, exFAT), macOS keeps them in "._<name>".
+    # On a disk without extended attributes (FAT, exFAT), macOS keeps them in "._<name>". That
+    # and .DS_Store are plain files: a folder or a link by such a name is not from macOS.
+    case $name in .DS_Store | ._?*) [ -f "$entry" ] && [ ! -L "$entry" ] || return 1 ;; esac
     case $name in ._?*) name=${name#._} ;; esac
     case $name in
       Polder.command | bundle.json | runtime | apps | tools | profiles | examples | agents \
@@ -83,8 +82,9 @@ shared_folder() {
 }
 
 # Explains the kill and prints the command that removes the mark from this folder. The user
-# runs it; this script does not. The command is printed only for a folder that holds nothing
-# but Polder, and never with a folder name that has a control character in it.
+# runs it; this script does not. With -s it leaves the target of a link alone, wherever the link
+# points. The command is printed only for a folder that holds nothing but Polder, and never with
+# a folder name that has a control character in it.
 explain_quarantine() {
   if shared_folder || ! only_bundle_files; then
     printf '%s\n' "" \
@@ -108,7 +108,7 @@ explain_quarantine() {
     "First check the checksum of the ZIP (install guide, \"macOS: Gatekeeper and quarantine\")." \
     "Then remove the mark from this folder only (it switches off the download check for every" \
     "file in it), and start Polder again:" "" \
-    "  /usr/bin/xattr -dr com.apple.quarantine $folder" ""
+    "  /usr/bin/xattr -drs com.apple.quarantine $folder" ""
 }
 
 # Without a command (a double-click, or only options such as --no-browser): start.
@@ -130,6 +130,9 @@ status=$?
 exec 3>&-
 if [ "$status" -eq 137 ] && killed_by_quarantine; then
   explain_quarantine
+elif [ "$status" -gt 128 ] && [ "$status" -ne 130 ]; then
+  # A signal (status 128 + its number) ended the launcher; 130 is Ctrl-C, which the user chose.
+  printf '\nPolder stopped unexpectedly (signal %s).\n\n' "$((status - 128))"
 fi
 if [ "$status" -ne 0 ]; then
   printf 'Press Return to close this window. '

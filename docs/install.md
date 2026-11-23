@@ -105,7 +105,8 @@ characters.
     Do not move the files out of that folder. Do not extract into `Downloads`, `Desktop`,
     `Documents`, your home folder, the root of an external drive, or a folder that a cloud
     service syncs: the next section removes a security mark from the whole install folder, and
-    that must not touch your other files.
+    that must not touch your other files. The install folder must be new and empty, created by
+    extracting the ZIP. Do not put your own files into it.
 
 The extracted folder is your **install folder**. It holds `Polder.cmd` (Windows) or
 `Polder.command` (macOS), a `runtime` folder with the Python, Node.js, and llama.cpp that come
@@ -121,11 +122,12 @@ This section is for macOS. It is required there. On Windows, skip it.
 When you extract the ZIP, macOS marks every extracted file as downloaded (a *quarantine*
 attribute, `com.apple.quarantine`). Polder's beta builds are unsigned, and the install folder
 holds many native programs and libraries that are unsigned or only ad-hoc signed. With the mark
-still on them, macOS stops the Python that comes with Polder, and the window shows only
-`Killed: 9`.
+still on them, macOS stops the Python that comes with Polder. The window then explains what
+happened and shows the command below for your install folder. If the explanation does not appear,
+the window says "Polder stopped unexpectedly (signal 9)." In both cases, follow this section.
 
-**Open Anyway** in System Settings is not enough for this bundle: it ends in `Killed: 9`. Remove
-the mark from the install folder instead. Do the steps in this order:
+**Open Anyway** in System Settings is not enough for this bundle: macOS still stops the Python.
+Remove the mark from the install folder instead. Do the steps in this order:
 
 1. **Check the checksum of the ZIP.** Follow [Download and verify](#download-and-verify). Go on
    only when the numbers match.
@@ -134,19 +136,21 @@ the mark from the install folder instead. Do the steps in this order:
    Return yet:
 
     ```bash
-    /usr/bin/xattr -dr com.apple.quarantine
+    /usr/bin/xattr -drs com.apple.quarantine
     ```
 
-    Drag the install folder from Finder into the Terminal window. Terminal inserts the folder's
-    path, and it handles spaces in the path for you. Read the path, then press Return. The
-    command prints nothing when it works. For example, the finished line looks like this:
+    Drag the folder that contains `Polder.command` from Finder into the Terminal window. Terminal
+    inserts the folder's path, and it handles spaces in the path for you. Read the path, then
+    press Return. The command prints nothing when it works. For example, the finished line looks
+    like this:
 
     ```bash
-    /usr/bin/xattr -dr com.apple.quarantine ~/Polder/polder-<release>-macos-arm64
+    /usr/bin/xattr -drs com.apple.quarantine ~/Polder/polder-<release>-macos-arm64
     ```
 
     Use the full path `/usr/bin/xattr`: a different `xattr` program on your `PATH` has other
-    options.
+    options. The `-s` flag makes `xattr` act on symbolic links themselves, so a link that points
+    to a file outside the folder leaves that file alone.
 
 3. **Start Polder** by double-clicking `Polder.command`, as described in
    [Start Polder for the first time](#start-polder-for-the-first-time).
@@ -167,11 +171,13 @@ the mark from the install folder instead. Do the steps in this order:
 
 Polder never runs this command for you. When macOS stops the Python and `Polder.command` finds
 the quarantine mark, it prints the command for its own install folder, but only when that folder
-holds nothing but Polder's own files. When Polder is not in a folder of its own, for example
-because you extracted it straight into `Downloads`, `Desktop`, or `Documents`, into your home
-folder, into the root of an external drive, or into a folder with other files, it says so and
-prints no command. Extract the ZIP again into a new, empty folder and start Polder from there.
-When the folder name contains control characters, it asks you to rename the folder and prints no
+holds nothing but Polder's own files. It checks only the names at the top level of the folder, so
+the install folder must be a new, empty folder that you created by extracting the ZIP. Do not put
+your own files into it. When the folder holds anything besides Polder's files, which is usually
+the case when you extracted straight into `Downloads`, `Desktop`, `Documents`, your home folder,
+or the root of an external drive, the window says Polder is not in a folder of its own and prints
+no command. Extract the ZIP again into a new, empty folder and start Polder from there. When the
+folder name contains control characters, the window asks you to rename the folder and prints no
 command.
 
 ### If macOS blocks Polder.command itself
@@ -184,8 +190,8 @@ If you start `Polder.command` before you remove the mark, macOS can block that f
    section. You see a message about `Polder.command` and a button **Open Anyway**. Click it.
 3. Confirm with your password or Touch ID, then choose **Open**.
 
-Terminal opens and runs the script, and the Python still stops with `Killed: 9`. Then remove the
-mark from the install folder with the command above and start Polder again.
+Terminal opens and runs the script, and macOS still stops the Python. Then remove the mark from
+the install folder with the command above and start Polder again.
 
 ## Start Polder for the first time
 
@@ -198,7 +204,7 @@ mark from the install folder with the command above and start Polder again.
     Double-click `Polder.command` in the install folder. Terminal opens and runs it. If you have
     not yet removed the quarantine mark, do that first: see [macOS: Gatekeeper and
     quarantine](#macos-gatekeeper-and-quarantine). Without it, macOS stops the Python that comes
-    with Polder and the window shows only `Killed: 9`.
+    with Polder, and the window explains this or says "Polder stopped unexpectedly (signal 9)."
 
 A window prints what Polder does. After a short wait your browser opens the **setup wizard**. The
 wizard guides you through the rest of the setup, including the models; see
@@ -333,14 +339,18 @@ did not finish, or security software removed a file. Delete the install folder, 
 checksum of the ZIP, and extract it again. If your security software quarantines files, allow
 the install folder.
 
-**On macOS, the window shows `Killed: 9`, or says "macOS stopped the Python that comes with
-Polder".** The extracted files still carry the quarantine mark that macOS puts on downloads, and
-macOS stops the bundled Python. Check the checksum of the ZIP, then remove the mark from the
-install folder with the `/usr/bin/xattr -dr com.apple.quarantine` command in [macOS: Gatekeeper
-and quarantine](#macos-gatekeeper-and-quarantine), and start Polder again. The window prints that
+**On macOS, the window says "macOS stopped the Python that comes with Polder", or "Polder stopped
+unexpectedly (signal 9)", or shows `Killed: 9`.** The extracted files still carry the quarantine
+mark that macOS puts on downloads, and macOS stops the bundled Python. Check the checksum of the
+ZIP, then remove the mark from the install folder with the
+`/usr/bin/xattr -drs com.apple.quarantine` command in [macOS: Gatekeeper and
+quarantine](#macos-gatekeeper-and-quarantine), and start Polder again. The window prints that
 command for your install folder, but only when the folder holds nothing but Polder's own files.
 Polder never runs it for you. If the window says Polder is not in a folder of its own, it prints
-no command: extract the ZIP into a new, empty folder and start it from there.
+no command: extract the ZIP into a new, empty folder and start it from there. If the window shows
+only "Polder stopped unexpectedly (signal 9)", it did not print the command: run it yourself on
+the folder that contains `Polder.command`, after you check the checksum. `Killed: 9` appears in
+older builds and when you run the bundled Python from a terminal yourself.
 
 **The window says "Port ... is taken by ..."** Another program, or an earlier Polder, uses a
 port that Polder needs. If it is an earlier Polder, run `Polder.cmd stop` (Windows) or

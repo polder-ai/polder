@@ -3,8 +3,8 @@
 uv run pytest packages/launcher/tests/test_bundle_command_quarantine.py -q
 
 The script runs for real, in every POSIX shell found on the machine, against a fake bundled
-Python and fake `uname` and `xattr` commands (the script's test-only POLDER_TEST_ONLY_XATTR).
-Nothing here needs macOS or Gatekeeper.
+Python and fake `uname` and `xattr` commands. The shipped script names /usr/bin/xattr; the copy a
+test runs names the fake instead. Nothing here needs macOS or Gatekeeper.
 """
 
 from __future__ import annotations
@@ -34,7 +34,9 @@ HINT = "macOS stopped the Python that comes with Polder"
 OWN_FOLDER = "Polder is not in a folder of its own"
 RENAME = "Its folder name contains control characters: rename the folder"
 PROMPT = "Press Return to close this window."
-COMMAND = "  /usr/bin/xattr -dr com.apple.quarantine "
+COMMAND = "  /usr/bin/xattr -drs com.apple.quarantine "
+SIGNAL = "Polder stopped unexpectedly (signal {})."
+XATTR_LINE = b"xattr=/usr/bin/xattr"
 
 KILLED = "kill -KILL $$\n"
 # Only the launcher (`-I -m ...`) dies; the probe (`-I -c pass`) runs fine.
@@ -57,18 +59,19 @@ class Bundle:
         return {
             "PATH": f"{self.fakebin}:/usr/bin:/bin",
             "HOME": str(self.home),
-            "POLDER_TEST_ONLY_XATTR": str(self.fakebin / "xattr"),
         }
 
-    def run(self, shell: str, *args: str) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, shell: str, *args: str, script: str | None = None, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [shell, str(self.script), *args],
+            [shell, script or str(self.script), *args],
             input="\n",
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            env=self.env(),
+            env=env or self.env(),
             cwd=self.root.parent,
             timeout=60,
             check=False,
@@ -96,6 +99,7 @@ def make_bundle(
     marked: bool = True,
     in_home: bool = False,
     parent: Path | None = None,
+    fake_xattr: bool = True,
 ) -> Bundle:
     home = (tmp_path / "home").resolve()
     home.mkdir(exist_ok=True)
@@ -104,13 +108,19 @@ def make_bundle(
     else:
         root = home if in_home else home / "Downloads-extract" / folder
     root.mkdir(parents=True, exist_ok=True)
+    fakebin = tmp_path / "fakebin"
+    log = tmp_path / "xattr.log"
     script = root / "Polder.command"
-    shutil.copyfile(SCRIPT, script)
+    source = SCRIPT.read_bytes()
+    if fake_xattr:
+        # The copy reads the mark with the fake; the shipped script only ever with /usr/bin/xattr.
+        fake = b"xattr=" + shlex.quote(str(fakebin / "xattr")).encode()
+        source = source.replace(b"\n" + XATTR_LINE + b"\n", b"\n" + fake + b"\n")
+        assert XATTR_LINE not in source, "the copy still names /usr/bin/xattr"
+    script.write_bytes(source)
     script.chmod(0o755)
     _executable(root / "runtime" / "python" / "bin" / "python3", python_body)
 
-    fakebin = tmp_path / "fakebin"
-    log = tmp_path / "xattr.log"
     _executable(fakebin / "uname", f"echo {uname}\n")
     probe_status = 0 if marked else 1
     _executable(
@@ -129,7 +139,7 @@ def _only_reads_the_mark(bundle: Bundle) -> None:
 
 
 def _command_lines(stdout: str) -> list[str]:
-    return [line for line in stdout.splitlines() if "xattr -dr" in line]
+    return [line for line in stdout.splitlines() if "xattr -d" in line]
 
 
 def _no_control_characters(text: str) -> bool:
@@ -145,12 +155,13 @@ def test_a_killed_python_with_the_mark_gets_the_hint_and_keeps_status_137(tmp_pa
     assert result.returncode == 137
     assert HINT in result.stdout
     assert _command_lines(result.stdout) == [f"{COMMAND}'{bundle.root}'"]
+    assert "stopped unexpectedly" not in result.stdout
     assert PROMPT in result.stdout
     assert bundle.xattr_calls(), "the script reads the mark"
     _only_reads_the_mark(bundle)
 
 
-HOSTILE_FOLDER = 'it\'s a "test" $(touch injected) `touch injected` \\z  $HOME'
+HOSTILE_FOLDER = 'it\'s a "test" $(touch injected) `touch injected` \\z  $HOME * [x]'
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -182,7 +193,22 @@ def test_the_printed_command_names_exactly_this_folder(tmp_path, shell):
         )
         assert run.returncode == 0, run.stderr
         assert not marker.exists(), runner
-        assert bundle.xattr_calls() == [["-dr", "com.apple.quarantine", str(bundle.root)]]
+        assert bundle.xattr_calls() == [["-drs", "com.apple.quarantine", str(bundle.root)]]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("extra", ["notes.txt", ".notes"])
+def test_a_hostile_folder_name_still_finds_the_other_files(tmp_path, shell, extra):
+    # Spaces, quotes, `*` and `[x]` in the folder name are no pattern when the script lists it.
+    # With the name unquoted, its lone `*` would still list this folder, but no hidden file.
+    bundle = make_bundle(tmp_path, KILLED, folder=HOSTILE_FOLDER)
+    (bundle.root / extra).write_text("not Polder's\n", encoding="utf-8")
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 137
+    assert OWN_FOLDER in result.stdout
+    assert "xattr" not in result.stdout
 
 
 def test_the_hostile_folder_name_creates_the_marker_when_quoted_naively(tmp_path):
@@ -305,6 +331,36 @@ def test_finder_and_appledouble_files_do_not_count_as_other_files(tmp_path, shel
 
 
 @pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize(
+    "entry", ["._apps-folder", ".DS_Store-folder", "._runtime-link", "._Polder.command-filelink"]
+)
+def test_a_finder_or_appledouble_name_that_is_no_file_counts_as_another_file(
+    tmp_path, shell, entry
+):
+    # `._<name>` and .DS_Store are files. A folder or a link by that name is not macOS's: the
+    # command would reach what is in it, or where it points.
+    bundle = make_bundle(tmp_path, KILLED)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.txt").write_text("not Polder's\n", encoding="utf-8")
+    name, kind = entry.rsplit("-", 1)
+    if kind == "link":
+        (bundle.root / name).symlink_to(outside, target_is_directory=True)
+    elif kind == "filelink":
+        (bundle.root / name).symlink_to(outside / "private.txt")
+    else:
+        (bundle.root / name).mkdir()
+        (bundle.root / name / "private.txt").write_text("not Polder's\n", encoding="utf-8")
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 137
+    assert OWN_FOLDER in result.stdout
+    assert "xattr" not in result.stdout
+    _only_reads_the_mark(bundle)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
 def test_a_launcher_killed_for_another_reason_gets_no_hint(tmp_path, shell):
     bundle = make_bundle(tmp_path, KILLED_LAUNCHER_ONLY)
 
@@ -313,7 +369,34 @@ def test_a_launcher_killed_for_another_reason_gets_no_hint(tmp_path, shell):
     assert result.returncode == 137
     assert HINT not in result.stdout
     assert "xattr" not in result.stdout
+    assert SIGNAL.format(9) in result.stdout
+    assert result.stdout.index(SIGNAL.format(9)) < result.stdout.index(PROMPT)
     _only_reads_the_mark(bundle)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_crash_says_which_signal_stopped_polder(tmp_path, shell):
+    bundle = make_bundle(tmp_path, "ulimit -c 0 2>/dev/null\nkill -SEGV $$\n")
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 139
+    assert SIGNAL.format(11) in result.stdout
+    assert result.stdout.index(SIGNAL.format(11)) < result.stdout.index(PROMPT)
+    assert HINT not in result.stdout
+    assert result.stderr == ""
+    assert bundle.xattr_calls() == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_status_130_is_ctrl_c_and_gets_no_signal_sentence(tmp_path, shell):
+    bundle = make_bundle(tmp_path, "exit 130\n")
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 130
+    assert "stopped unexpectedly" not in result.stdout
+    assert PROMPT in result.stdout
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -340,27 +423,35 @@ def test_outside_macos_the_script_never_calls_xattr(tmp_path, shell):
 
 @pytest.mark.parametrize("shell", SHELLS)
 def test_an_xattr_on_path_is_never_used(tmp_path, shell):
-    # A Python package named xattr installs a command with another command line; the script
-    # reads the mark with /usr/bin/xattr (absent outside macOS) and only tests replace it.
-    bundle = make_bundle(tmp_path, KILLED)
-    env = bundle.env()
-    del env["POLDER_TEST_ONLY_XATTR"]
+    # A Python package named xattr installs a command with another command line; the shipped
+    # script reads the mark with /usr/bin/xattr (absent outside macOS, so no hint there). Only
+    # the launcher dies, so the outcome is the same whether this file carries a real mark or not.
+    bundle = make_bundle(tmp_path, KILLED_LAUNCHER_ONLY, fake_xattr=False)
+    assert shutil.which("xattr", path=bundle.env()["PATH"]) == str(bundle.fakebin / "xattr")
 
-    result = subprocess.run(
-        [shell, str(bundle.script)],
-        input="\n",
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        cwd=bundle.root.parent,
-        timeout=60,
-        check=False,
-    )
+    result = bundle.run(shell)
 
     assert result.returncode == 137
+    assert HINT not in result.stdout
     assert bundle.xattr_calls() == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_relative_start_ignores_cdpath(tmp_path, shell):
+    # `sh polder-bundle/Polder.command` with CDPATH set: `cd polder-bundle` must not go to a
+    # folder of the same name elsewhere and run the Python found there.
+    bundle = make_bundle(tmp_path, "exit 0\n")
+    decoy = tmp_path / "decoy"
+    _executable(
+        decoy / bundle.root.name / "runtime" / "python" / "bin" / "python3",
+        "echo 'the decoy ran'\nexit 42\n",
+    )
+    env = {**bundle.env(), "CDPATH": str(decoy)}
+
+    result = bundle.run(shell, "status", script=f"{bundle.root.name}/Polder.command", env=env)
+
+    assert result.returncode == 0, result.stdout
+    assert "the decoy ran" not in result.stdout
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -430,6 +521,7 @@ def test_ctrl_c_still_stops_the_script(tmp_path, shell):
 
     assert process.returncode == -signal.SIGINT
     assert PROMPT.encode() not in stdout
+    assert b"stopped unexpectedly" not in stdout
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -460,6 +552,9 @@ def test_a_missing_python_in_a_folder_with_a_control_character_is_not_named(tmp_
 def test_the_script_never_removes_the_mark_itself():
     text = SCRIPT.read_text(encoding="utf-8")
     code = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+    # make_bundle swaps this one line for the fake; nothing else may choose the command.
+    assert text.splitlines().count(XATTR_LINE.decode()) == 1
+    assert [ln for ln in code if re.match(r"\s*xattr=", ln)] == [XATTR_LINE.decode()]
 
     for line in code:
         if re.search(r"xattr\"?\s+-[a-z]*[cdw]", line):
