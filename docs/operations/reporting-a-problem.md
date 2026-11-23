@@ -54,6 +54,9 @@ The only network traffic is one `GET` request without a body to each enabled ser
   directory `<data>`, and your user name `<user>`. Other accounts' folders under `/Users`,
   `/home`, and the Windows `Users` folders become `<user>` too. This holds for Windows paths in
   every spelling (backslashes, forward slashes, and the escaped form in JSON).
+- Windows account SIDs. A user, group, or computer SID such as `S-1-5-21-…-1001` (and an
+  `S-1-12-1-…` Microsoft Entra SID) becomes `<sid>`. Well-known SIDs such as `S-1-5-18` (SYSTEM)
+  are the same on every computer and stay.
 - Query strings, fragments, and passwords in URLs: `https://host/search?q=secret` becomes
   `https://host/search`, and so does a request line such as `GET /search?q=secret`.
 - Tokens and keys: the value after `token`, `api_key`, `secret`, `password`, `authorization`, or

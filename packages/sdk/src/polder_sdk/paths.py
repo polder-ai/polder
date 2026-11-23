@@ -41,7 +41,9 @@ Only ``~``, ``~/`` (and ``~\\`` on Windows) expand to the home directory, as in 
 :func:`ensure_private_dir` creates the data directory and its folders owner-only (0o700 on
 POSIX, a protected access list that grants only the current user on Windows);
 :func:`private_dir_problems` names a folder others could write to, one Windows could not make
-owner-only, or one whose access list lets in anyone else (on Windows).
+owner-only, or one whose access list lets in anyone else (on Windows). On Windows
+:func:`ensure_data_dir` also repairs an existing data folder whose access list is exactly the
+one Python's ``os.mkdir`` writes; it changes no other access list.
 
 Standard library only: ``tools/setup.py`` loads this file by path before the workspace
 environment exists. The API gateway mirrors these rules in ``apps/api/src/config/data-dir.ts``.
@@ -79,6 +81,10 @@ TOP_LEVEL_DIRS = (CONFIG_DIR_NAME, MODELS_DIR_NAME, INDEX_DIR_NAME, DB_DIR_NAME,
 #: deletes unattended (-y) only in a folder that carries it.
 MODELS_MARKER_NAME = ".polder-models"
 PRIVATE_MODE = 0o700
+#: How deep, and how many folders in all, :func:`ensure_data_dir` looks under ``<data>/config``
+#: for folders to repair (``config/agents/<id>`` is two levels deep). Safety caps, not settings.
+CONFIG_WALK_DEPTH = 4
+CONFIG_WALK_LIMIT = 200
 
 
 class DataDirError(ValueError):
@@ -364,6 +370,18 @@ def _folder_access_problems(path: Path) -> list[str]:
     return folder_access_problems(path)
 
 
+def _repair_python_default(path: Path) -> str:
+    """:func:`polder_sdk.runfile.repair_python_default`; ``""`` when the SDK is not importable.
+
+    Imported here for the reasons :func:`_restrict_to_owner` gives.
+    """
+    try:
+        from polder_sdk.runfile import repair_python_default
+    except ImportError:
+        return ""
+    return repair_python_default(path)
+
+
 def ensure_private_dir(
     path: Path,
     *,
@@ -377,7 +395,8 @@ def ensure_private_dir(
     :func:`polder_sdk.runfile.restrict_to_owner`): the SYSTEM, Administrators, and OWNER RIGHTS
     entries Python's ``os.mkdir`` adds are removed too. A folder where that fails is reported by
     :func:`private_dir_problems`. An existing folder is left as it is on either system:
-    :func:`private_dir_problems` reports it instead (with the command that repairs it).
+    :func:`private_dir_problems` reports it instead (with the command that repairs it), except
+    that :func:`ensure_data_dir` repairs Python's own default access list.
 
     ``windows`` and ``restrict`` (returns ``""`` or why it failed) are for tests.
     """
@@ -398,14 +417,71 @@ def ensure_private_dir(
     return path
 
 
-def ensure_data_dir(env: Mapping[str, str] | None = None) -> Path | None:
-    """Create ``<data>`` and its top-level folders owner-only; None in checkout mode."""
+def _config_folders(config: Path) -> list[Path]:
+    """The folders under ``config``, level by level and by name; never a link or a junction.
+
+    At most :data:`CONFIG_WALK_DEPTH` levels and :data:`CONFIG_WALK_LIMIT` folders. A folder
+    that cannot be listed is skipped, and so is ``config`` itself when it is a link or junction.
+    """
+    if config.is_symlink() or config.is_junction():
+        return []
+    found: list[Path] = []
+    level = [config]
+    for _depth in range(CONFIG_WALK_DEPTH):
+        below: list[Path] = []
+        for folder in level:
+            try:
+                with os.scandir(folder) as listing:
+                    entries = sorted(listing, key=lambda entry: entry.name)
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.is_symlink() or entry.is_junction():
+                    continue
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                if len(found) >= CONFIG_WALK_LIMIT:
+                    return found
+                found.append(Path(entry.path))
+                below.append(Path(entry.path))
+        level = below
+    return found
+
+
+def ensure_data_dir(
+    env: Mapping[str, str] | None = None,
+    *,
+    windows: bool | None = None,
+    repair: Callable[[Path], str] | None = None,
+) -> Path | None:
+    """Create ``<data>`` and its top-level folders owner-only; None in checkout mode.
+
+    On Windows a folder that already exists is repaired when its access list is exactly the
+    one Python's ``os.mkdir(path, 0o700)`` writes (SYSTEM, Administrators, OWNER RIGHTS):
+    setup creates these folders before the SDK is importable, so it cannot restrict them
+    itself. The folders under ``config`` are looked at too (setup's ``config/agents/<id>``),
+    without following links or junctions (see :func:`_config_folders`). The repair
+    (:func:`polder_sdk.runfile.repair_python_default`) leaves any other access list as it is,
+    for :func:`private_dir_problems` to report; a repair that fails is reported there too.
+    Without the SDK nothing is repaired.
+
+    ``windows`` and ``repair`` (returns ``""`` or why it failed) are for tests.
+    """
     base = data_dir(env)
     if base is None:
         return None
-    ensure_private_dir(base)
-    for name in TOP_LEVEL_DIRS:
-        ensure_private_dir(base / name)
+    on_windows = sys.platform == "win32" if windows is None else windows
+    existing: list[Path] = []
+    for folder in (base, *(base / name for name in TOP_LEVEL_DIRS)):
+        if folder.is_dir():
+            existing.append(folder)
+        ensure_private_dir(folder, windows=windows)
+    if not on_windows:
+        return base
+    for folder in (*existing, *_config_folders(base / CONFIG_DIR_NAME)):
+        problem = (repair or _repair_python_default)(folder)
+        if problem:
+            _UNRESTRICTED[_dir_key(folder)] = problem
     return base
 
 

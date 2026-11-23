@@ -453,6 +453,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Origin` (403 `untrusted_request`) and a write whose body is not JSON (415). `api.corsOrigins`
   is empty by default and counts only while the gateway does not serve the web app; `run-all
   --dev` sets it for the `ng serve` dev server.
+- On Windows, Polder's data directory and its folders are private to your account alone. Python
+  3.13 and later created them with entries for SYSTEM, Administrators and OWNER RIGHTS, which the
+  owner-only `icacls` call kept. run-all and setup's model download now repair folders (including
+  those under `config`) that still carry exactly that default, and setup, run-all and
+  `polder doctor` report any other account with the `icacls` commands that remove it. Diagnostics
+  reports also mask Windows account SIDs (part of #52).
 
 ## [0.1.0-alpha.3] - 2026-11-13
 

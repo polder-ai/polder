@@ -195,6 +195,29 @@ def test_real_email_addresses_are_masked_next_to_version_strings(text: str, expe
     assert Redactor().redact(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("owner S-1-5-21-1000-1000-1000-1001 here", "owner <sid> here"),
+        ("machine S-1-5-21-1000-1000-1000.", "machine <sid>."),
+        (
+            '/grant:r "*S-1-5-21-1111111111-2222222222-3333333333-1001:(OI)(CI)F"',
+            '/grant:r "*<sid>:(OI)(CI)F"',
+        ),
+        ("(A;OICI;FA;;;S-1-5-21-1000-1000-1000-1001)", "(A;OICI;FA;;;<sid>)"),
+        ("Entra s-1-12-1-1111111111-2222222222-3333333333-444444444", "Entra <sid>"),
+    ],
+)
+def test_user_and_machine_sids_are_masked(text: str, expected: str) -> None:
+    assert Redactor().redact(text) == expected
+
+
+def test_well_known_sids_are_kept() -> None:
+    text = "/remove:g *S-1-5-18 *S-1-5-32-544 *S-1-3-4; also S-1-5-11, S-1-1-0 and S-1-5-21"
+
+    assert Redactor().redact(text) == text
+
+
 def test_redact_value_walks_nested_structures_and_keeps_other_types() -> None:
     value = {"a": [f"{HOME}/x", {"b": "token=zzz", "n": 3, "ok": True, "none": None}]}
     result = redactor().redact_value(value)

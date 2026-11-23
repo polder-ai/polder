@@ -164,3 +164,182 @@ def test_on_windows_without_the_sdk_the_access_list_is_not_read(tmp_path, monkey
     monkeypatch.setitem(sys.modules, "polder_sdk.runfile", None)
 
     assert paths.private_dir_problems(tmp_path, windows=True) == []
+
+
+# ---------------------------------------------------------------------------
+# ensure_data_dir repairs Python's default access list, nothing else (#52, W1)
+# ---------------------------------------------------------------------------
+
+
+def _data_folders(data: Path) -> list[Path]:
+    return [data, *(data / name for name in paths.TOP_LEVEL_DIRS)]
+
+
+def _existing_data_dir(tmp_path: Path) -> Path:
+    data = tmp_path / "Polder"
+    for folder in _data_folders(data):
+        folder.mkdir(parents=True)
+    return data
+
+
+def test_on_windows_every_existing_data_folder_is_offered_for_repair(tmp_path):
+    data = _existing_data_dir(tmp_path)
+    seen: list[Path] = []
+
+    paths.ensure_data_dir(
+        {paths.ENV_DATA_DIR: str(data)}, windows=True, repair=lambda p: seen.append(p) or ""
+    )
+
+    assert seen == _data_folders(data)
+
+
+def test_a_folder_created_now_is_not_offered_for_repair(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "_restrict_to_owner", lambda _p: "")
+    data = tmp_path / "Polder"
+    data.mkdir()
+    seen: list[Path] = []
+
+    paths.ensure_data_dir(
+        {paths.ENV_DATA_DIR: str(data)}, windows=True, repair=lambda p: seen.append(p) or ""
+    )
+
+    assert seen == [data]
+
+
+def test_a_failed_repair_is_reported(tmp_path):
+    data = _existing_data_dir(tmp_path)
+    config = data / paths.CONFIG_DIR_NAME
+
+    paths.ensure_data_dir(
+        {paths.ENV_DATA_DIR: str(data)},
+        windows=True,
+        repair=lambda p: f"could not make {p} private to you" if p == config else "",
+    )
+
+    no_acl = {"windows": True, "read_acl": lambda _p: []}
+    assert paths.private_dir_problems(config, **no_acl) == [
+        f"could not make {config} private to you"
+    ]
+    assert paths.private_dir_problems(data, **no_acl) == []
+
+
+def test_outside_windows_nothing_is_repaired(tmp_path):
+    data = _existing_data_dir(tmp_path)
+
+    def repair(path: Path) -> str:
+        raise AssertionError(f"repaired {path}")
+
+    paths.ensure_data_dir({paths.ENV_DATA_DIR: str(data)}, windows=False, repair=repair)
+
+
+def test_the_repair_goes_through_the_sdk(tmp_path, monkeypatch):
+    data = _existing_data_dir(tmp_path)
+    seen: list[Path] = []
+    monkeypatch.setattr(runfile, "repair_python_default", lambda p: seen.append(p) or "")
+
+    paths.ensure_data_dir({paths.ENV_DATA_DIR: str(data)}, windows=True)
+
+    assert seen == _data_folders(data)
+
+
+def test_without_the_sdk_nothing_is_repaired_or_reported(tmp_path, monkeypatch):
+    data = _existing_data_dir(tmp_path)
+    monkeypatch.setitem(sys.modules, "polder_sdk.runfile", None)
+
+    assert paths.ensure_data_dir({paths.ENV_DATA_DIR: str(data)}, windows=True) == data
+    assert paths._UNRESTRICTED == {}
+
+
+# ---------------------------------------------------------------------------
+# ... and the folders under config/, such as config/agents/<id>/ from setup (#52, W1)
+# ---------------------------------------------------------------------------
+
+
+def _link_folder(target: Path, link: Path) -> None:
+    """A junction on Windows (no privilege needed), a symbolic link elsewhere."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def _offered(data: Path, **kwargs) -> list[Path]:
+    seen: list[Path] = []
+    paths.ensure_data_dir(
+        {paths.ENV_DATA_DIR: str(data)},
+        windows=True,
+        repair=lambda p: seen.append(p) or "",
+        **kwargs,
+    )
+    return seen
+
+
+def test_on_windows_the_folders_under_config_are_offered_too_but_no_files(tmp_path):
+    data = _existing_data_dir(tmp_path)
+    config = data / paths.CONFIG_DIR_NAME
+    (config / "agents" / "filesystem").mkdir(parents=True)
+    (config / "agents" / "web").mkdir()
+    (config / "agents" / "filesystem" / "config.yaml").write_text("x: 1\n", encoding="utf-8")
+    (config / "polder.yaml").write_text("x: 1\n", encoding="utf-8")
+
+    seen = _offered(data)
+
+    assert seen == [
+        *_data_folders(data),
+        config / "agents",
+        config / "agents" / "filesystem",
+        config / "agents" / "web",
+    ]
+
+
+def test_links_and_junctions_under_config_are_not_followed(tmp_path):
+    data = _existing_data_dir(tmp_path)
+    outside = tmp_path / "outside"
+    (outside / "inner").mkdir(parents=True)
+    _link_folder(outside, data / paths.CONFIG_DIR_NAME / "linked")
+
+    seen = _offered(data)
+
+    assert seen == _data_folders(data)
+
+
+def test_a_linked_config_folder_is_not_walked(tmp_path):
+    data = tmp_path / "Polder"
+    for folder in _data_folders(data):
+        if folder.name != paths.CONFIG_DIR_NAME:
+            folder.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    (outside / "inner").mkdir(parents=True)
+    _link_folder(outside, data / paths.CONFIG_DIR_NAME)
+
+    seen = _offered(data)
+
+    assert outside / "inner" not in seen
+    assert data / paths.CONFIG_DIR_NAME / "inner" not in seen
+
+
+def test_the_walk_under_config_stops_at_its_depth(tmp_path):
+    data = _existing_data_dir(tmp_path)
+    config = data / paths.CONFIG_DIR_NAME
+    deep = config.joinpath(*(f"d{n}" for n in range(paths.CONFIG_WALK_DEPTH + 2)))
+    deep.mkdir(parents=True)
+
+    seen = _offered(data)
+
+    under_config = [p for p in seen if p.is_relative_to(config) and p != config]
+    assert len(under_config) == paths.CONFIG_WALK_DEPTH
+    assert deep not in seen
+
+
+def test_the_walk_under_config_stops_at_its_count(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "CONFIG_WALK_LIMIT", 3)
+    data = _existing_data_dir(tmp_path)
+    config = data / paths.CONFIG_DIR_NAME
+    for name in ("a", "b", "c", "d", "e"):
+        (config / name).mkdir()
+
+    seen = _offered(data)
+
+    assert seen[len(_data_folders(data)) :] == [config / "a", config / "b", config / "c"]

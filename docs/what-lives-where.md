@@ -38,8 +38,11 @@ Setup and run-all create the data directory and its folders so that only you can
 SYSTEM, the Administrators group, or OWNER RIGHTS). They warn when `config/` or the models folder
 belongs to someone else or other users can write to it, and on Windows when its access list lets
 in any other account; `uv run polder doctor` checks the data directory and its folders the same
-way. Polder never changes the permissions of a folder that already exists: on Windows the
-warning names the `icacls` command that leaves it to you (see
+way. On Windows, run-all (and the model download in setup) repairs a data folder, or a folder under
+`config`, whose access list is exactly the one Python itself gives a private folder (SYSTEM,
+Administrators, and OWNER RIGHTS, with or without your account), as setup leaves it when it runs
+before the project's Python environment exists. Polder changes no other permissions of a folder that already exists:
+the warning names the `icacls` command that leaves it to you (see
 [Troubleshooting](troubleshooting.md)). An administrator can still take ownership of a folder and
 then open it: the access list keeps other accounts out, not the computer's administrators.
 

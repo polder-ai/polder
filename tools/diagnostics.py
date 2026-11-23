@@ -16,10 +16,11 @@ service to 127.0.0.1 (a redirect is reported, never followed); the report goes t
 ``--out``. It reads no document, index, database, or model content: a model file is checked for
 existence and size (and, with ``--verify``, hashed).
 
-Everything is redacted before it is printed: the home directory and the user name, the query
-string and credentials of URLs, tokens, keys and other long key-like strings. Settings appear only
-from a small allowlist (profile id, ports, enabled flags), and a log line that may carry a
-question, an answer or document text is withheld. Read the output once before you post it.
+Everything is redacted before it is printed: the home directory, the user name and the account
+SIDs of Windows, the query string and credentials of URLs, tokens, keys and other long key-like
+strings. Settings appear only from a small allowlist (profile id, ports, enabled flags), and a
+log line that may carry a question, an answer or document text is withheld. Read the output once
+before you post it.
 
 Configuration lives in ``tools/diagnostics.yaml``. PyYAML is needed for ``tools/run-all.yaml`` and
 ``tools/models.yaml``: run the tool with ``uv run`` (a missing PyYAML is reported, not fatal).
@@ -110,6 +111,10 @@ _KEY_PREFIX = re.compile(
 _LONG_RUN = re.compile(r"(?<![A-Za-z0-9_+\-])[A-Za-z0-9_+\-]{32,}(?![A-Za-z0-9_+\-])")
 # A dot and a TLD that starts with a letter keep `python@3.14` and `pkg@1.0.0-alpha` intact.
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9]")
+# A user, group, or machine SID names an account and its domain or computer:
+# S-1-5-21-<a>-<b>-<c>[-<rid>], and S-1-12-1-… for Microsoft Entra accounts. Well-known SIDs
+# (S-1-5-18, S-1-5-32-544, S-1-3-4) are the same everywhere and stay.
+_ACCOUNT_SID = re.compile(r"(?i)(?<![A-Za-z0-9_-])S-1-(?:5-21|12-1)(?:-\d{1,10}){3,4}(?![0-9-])")
 _WINDOWS_USER_DIR = re.compile(r"(?i)([A-Za-z]:[\\/]{1,2}Users[\\/]{1,2})[^\\/\s\"'<>:*?|]+")
 _POSIX_USER_DIR = re.compile(r"(?<![\w.])(/(?:Users|home))/[^/\s\"'<>:]+")
 # A log line with one of these field names may hold what a person typed or a document said.
@@ -168,7 +173,7 @@ class Redactor:
         )
 
     def redact(self, text: str) -> str:
-        """Return ``text`` with paths, the user name, URL queries, and secrets masked."""
+        """Return ``text`` with paths, the user name, SIDs, URL queries, and secrets masked."""
         text = _URL_USERINFO.sub(r"\1", text)
         text = _URL_QUERY.sub(r"\1", text)
         text = _REQUEST_LINE.sub(r"\1\2", text)
@@ -178,6 +183,7 @@ class Redactor:
         text = _POSIX_USER_DIR.sub(r"\1/<user>", text)
         if self._user_pattern is not None:
             text = self._user_pattern.sub("<user>", text)
+        text = _ACCOUNT_SID.sub("<sid>", text)
         text = _SECRET_ASSIGNMENT.sub(r"\1\2\3\4<redacted>", text)
         text = _BEARER.sub(r"\1 <redacted>", text)
         text = _BASIC.sub(r"\1 <redacted>", text)

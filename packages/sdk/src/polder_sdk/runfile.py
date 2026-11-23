@@ -319,15 +319,32 @@ def sddl_other_trustees(sddl: str, user_sid: str) -> list[str] | None:
     None as a problem (fail closed). Ported from the gateway's ``parseSddl``
     (``apps/api/src/admin/admin-token.ts``).
     """
+    entries = _other_entries(sddl, user_sid)
+    if entries is None:
+        return None
+    others: list[str] = []
+    for sid, _inherited in entries:
+        name = ACCOUNT_NAMES.get(sid, sid)
+        if name not in others:
+            others.append(name)
+    return others
+
+
+def _other_entries(sddl: str, user_sid: str) -> list[tuple[str, bool]] | None:
+    """(SID, inherited) of each allow entry in ``sddl`` for anyone but ``user_sid``.
+
+    The parse behind :func:`sddl_other_trustees`, with its None for text it cannot read. A
+    null DACL is one entry for Everyone. An unknown alias stays as written.
+    """
     text = sddl.strip()
     start = _DACL_START.match(text)
     if start is None:
         return None
     if "NO_ACCESS_CONTROL" in start.group(1):
-        return [ACCOUNT_NAMES["S-1-1-0"]]
+        return [("S-1-1-0", False)]
     rest = text[start.end() :]
     user = user_sid.upper()
-    others: list[str] = []
+    entries: list[tuple[str, bool]] = []
     while (entry := _ACE.match(rest)) is not None:
         rest = rest[entry.end() :]
         fields = entry.group(1).split(";")
@@ -337,12 +354,13 @@ def sddl_other_trustees(sddl: str, user_sid: str) -> list[str] | None:
             continue
         trustee = fields[_ACE_TRUSTEE_FIELD]
         sid = SDDL_ALIASES.get(trustee, trustee).upper()
-        name = ACCOUNT_NAMES.get(sid, sid)
-        if sid != user and name not in others:
-            others.append(name)
+        if sid != user:
+            flags = fields[1]
+            inherited = "ID" in (flags[i : i + 2] for i in range(0, len(flags), 2))
+            entries.append((sid, inherited))
     if rest and not rest.startswith("S:"):
         return None
-    return others
+    return entries
 
 
 def icacls_repair_command(path: Path, sid: str) -> str:
@@ -371,14 +389,96 @@ def folder_access_problems(
     except OSError as exc:
         return [f"could not read the permissions of {path} ({exc})"]
     others = sddl_other_trustees(sddl, user)
-    if others is None:
+    entries = _other_entries(sddl, user)
+    if others is None or entries is None:
         return [f'{path} has permissions Polder cannot check; look at them with: icacls "{path}"']
     if not others:
         return []
+    repair = icacls_repair_command(path, user)
+    standard = set(MKDIR_TRUSTEES)
+    extra = list(dict.fromkeys(sid for sid, inherited in entries if not inherited))
+    extra = [sid for sid in extra if sid not in standard]
+    inherited = any(inherited for _sid, inherited in entries)
+    if not extra and not inherited:
+        return [
+            f"{path} is also open to {', '.join(others)}; to leave it to you alone, run: {repair}"
+        ]
+    by_hand: list[str] = []
+    if extra:
+        accounts = " ".join(f"*{sid}" if sid.startswith("S-1-") else "<account>" for sid in extra)
+        by_hand.append(f'icacls "{path}" /remove:g {accounts}')
+    if inherited:
+        by_hand.append(f'icacls "{path}" /inheritance:r (for the entries inherited from above)')
     return [
-        f"{path} is also open to {', '.join(others)}; to leave it to you alone, run: "
-        f"{icacls_repair_command(path, user)}"
+        f"{path} is also open to {', '.join(others)}. Run {repair} for SYSTEM, Administrators, "
+        f"and OWNER RIGHTS (it also gives you full control), then remove the rest by hand: "
+        f"{'; '.join(by_hand)}. See Troubleshooting in the Polder docs."
     ]
+
+
+#: The DACL flags of a folder Python made: ``P`` (protected) as created, ``PAI`` once the
+#: pre-#52 ``icacls_owner_only`` added the user's entry.
+_PYTHON_MKDIR_FLAGS = frozenset({"P", "PAI"})
+#: The first five fields of each entry Python writes: allow, inherited by files and folders,
+#: full access, no object types.
+_PYTHON_MKDIR_ACE = ["A", "OICI", "FA", "", ""]
+
+
+def is_python_mkdir_default(sddl: str, user_sid: str) -> bool:
+    """True when the DACL in ``sddl`` is exactly the one ``os.mkdir(path, 0o700)`` writes.
+
+    That is Python 3.13+ on Windows: protected, and one ``(A;OICI;FA;;;<account>)`` entry each
+    for SYSTEM, Administrators, and OWNER RIGHTS, optionally one more of the same form for
+    ``user_sid``, and nothing else. Any other account, inherited entry, deny entry, other
+    rights, or text that does not parse makes it False. Without OWNER RIGHTS it is False too:
+    only the descriptor Python is known to write counts. Only such a folder is repaired without
+    asking (:func:`repair_python_default`); anything else is reported.
+    """
+    text = sddl.strip()
+    start = _DACL_START.match(text)
+    if start is None or start.group(1) not in _PYTHON_MKDIR_FLAGS:
+        return False
+    rest = text[start.end() :]
+    seen: list[str] = []
+    while (entry := _ACE.match(rest)) is not None:
+        rest = rest[entry.end() :]
+        fields = entry.group(1).split(";")
+        if (
+            len(fields) != _ACE_TRUSTEE_FIELD + 1
+            or fields[:_ACE_TRUSTEE_FIELD] != _PYTHON_MKDIR_ACE
+        ):
+            return False
+        trustee = fields[_ACE_TRUSTEE_FIELD]
+        seen.append(SDDL_ALIASES.get(trustee, trustee).upper())
+    if rest and not rest.startswith("S:"):
+        return False
+    required = set(MKDIR_TRUSTEES)
+    return len(seen) == len(set(seen)) and required <= set(seen) <= required | {user_sid.upper()}
+
+
+def repair_python_default(
+    path: Path,
+    *,
+    sid: str | None = None,
+    read: Callable[[Path], str] | None = None,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> str:
+    """Give the folder ``path`` an access list for the current user alone, if Python made it.
+
+    Only when :func:`is_python_mkdir_default` holds: then the same ``icacls`` call as for a new
+    folder (:func:`icacls_owner_only`) replaces the list, and grants the user, who may have had
+    no entry of their own. Any other access list, or one that cannot be read, is left exactly as
+    it is, for :func:`folder_access_problems` to report. Returns ``""``, or why the repair
+    failed. ``sid``, ``read`` (returns the SDDL), and ``run`` are for tests.
+    """
+    try:
+        user = sid or current_user_sid()
+        sddl = (read or _dacl_sddl)(path)
+    except OSError:
+        return ""
+    if not is_python_mkdir_default(sddl, user):
+        return ""
+    return restrict_to_owner(path, folder=True, windows=True, sid=user, run=run)
 
 
 # ---------------------------------------------------------------------------
