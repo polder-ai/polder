@@ -305,7 +305,7 @@ shell win, and values are never logged. Keep secrets there or in the shell, neve
 | `HF_HOME` | the Hugging Face cache; run-all sets it in data-directory mode unless it is already set |
 | `POLDER_MODE` | `prod` for the API gateway; set by the `api` entry under `--prod` |
 | `POLDER_UV_BIN`, `POLDER_OLLAMA_BIN`, `POLDER_CADDY_BIN` | binaries outside `PATH` |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | proxy for a remote model server, either case; run-all adds the loopback addresses to `NO_PROXY` for every service, so local traffic never goes through it. See [macOS](#macos) |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | proxy for a remote model server, either case (`HTTPS_PROXY` for `https://`, `HTTP_PROXY` for `http://`, `ALL_PROXY` for both); `NO_PROXY` from the shell or `.env` is merged with the loopback addresses run-all adds for every service. See [macOS](#macos) |
 | `POLDER_FILESYSTEM_API_KEY`, `POLDER_KEYCLOAK_CLIENT_SECRET` | examples of secrets for `.env` |
 
 ### Data directory
@@ -620,10 +620,16 @@ Run it from a terminal, or as a launchd agent with `ProgramArguments` set to
 `skip_if_listening` leaves it alone, and when it is not installed, `optional` skips it.
 
 **Proxies.** On every OS the services reach a remote model server through the proxy set in the
-environment (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, either case, also from
-`.env`); loopback traffic is never proxied. On macOS the agent servers and the index rebuilds
-do not read the proxy from System Settings, because that lookup can crash a process after
-`fork()`. When your network needs a proxy, set `HTTPS_PROXY` in the environment or in `.env`.
+environment or in `.env`, in either case: `HTTPS_PROXY` for an `https://` server, `HTTP_PROXY`
+for an `http://` one, `ALL_PROXY` for both. run-all adds the loopback addresses to `NO_PROXY`
+for every service and merges the entries from the shell and `.env` with them, so loopback
+traffic is never proxied. Write a local server URL with `127.0.0.1` or `localhost`, not
+`0.0.0.0` or a short form such as `127.1`: only the names on that list always go direct.
+Because `NO_PROXY` is always set, no service under run-all reads the proxy from the macOS
+System Settings; started without run-all, the agent servers and the index rebuilds do not read
+it either, because that lookup can crash a process after `fork()`. The rerank service never
+uses a proxy on macOS; it talks to loopback only. When your network needs a proxy, set it in
+the environment or in `.env`.
 
 ### Windows
 

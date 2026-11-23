@@ -129,6 +129,85 @@ def test_a_started_service_gets_no_proxy_also_over_its_own_env(monkeypatch) -> N
         assert env["no_proxy"] == env["NO_PROXY"]
 
 
+# --- NO_PROXY from .env (#103) -------------------------------------------------------------
+
+INTRANET = "llm.intranet.example.test"
+
+
+@pytest.fixture
+def started_no_proxy(monkeypatch) -> None:
+    """The NO_PROXY run-all's main() sets before it loads .env: the shell's entries + loopback."""
+    monkeypatch.setattr(run_all, "IS_WINDOWS", False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setenv("NO_PROXY", f"shell.example.test,{LOOPBACK}")
+    monkeypatch.setenv("no_proxy", f"shell.example.test,{LOOPBACK}")
+
+
+@pytest.mark.parametrize("key", ["NO_PROXY", "no_proxy", "No_Proxy"])
+def test_no_proxy_from_the_env_file_is_merged_after_the_loopback_names(
+    tmp_path, started_no_proxy, key
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"{key}={INTRANET},localhost\n", encoding="utf-8")
+
+    run_all.load_env_file(env_file)
+
+    expected = ["shell.example.test", "127.0.0.1", "localhost", "::1", INTRANET]
+    assert run_all.os.environ["NO_PROXY"].split(",") == expected
+    assert run_all.os.environ["no_proxy"] == run_all.os.environ["NO_PROXY"]
+    if run_all.os.name != "nt":  # no third spelling of its own
+        assert "No_Proxy" not in run_all.os.environ
+
+
+def test_every_child_gets_the_no_proxy_from_the_env_file(tmp_path, started_no_proxy) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"NO_PROXY={INTRANET}\n", encoding="utf-8")
+    run_all.load_env_file(env_file)
+
+    env = run_all.child_env(
+        run_all.ResolvedCommand(cmd=["x"], cwd=tmp_path, env={"POLDER_FUSION_PORT": "8001"})
+    )
+
+    entries = env["NO_PROXY"].split(",")
+    assert INTRANET in entries
+    assert set(LOOPBACK.split(",")) <= set(entries)
+    assert env["no_proxy"] == env["NO_PROXY"]
+
+
+def test_other_variables_from_the_env_file_still_lose_to_the_shell(
+    tmp_path, monkeypatch, started_no_proxy
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://shell-proxy.example.test:3128")
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"NO_PROXY={INTRANET}\nHTTPS_PROXY=http://file-proxy.example.test:3128\n",
+        encoding="utf-8",
+    )
+
+    added = run_all.load_env_file(env_file)
+
+    assert added == 0
+    assert run_all.os.environ["HTTPS_PROXY"] == "http://shell-proxy.example.test:3128"
+    assert INTRANET in run_all.os.environ["NO_PROXY"].split(",")
+
+
+def test_on_windows_no_proxy_from_the_env_file_lands_in_no_proxy_only(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(run_all, "IS_WINDOWS", True)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv("NO_PROXY", LOOPBACK)
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"no_proxy={INTRANET}\n", encoding="utf-8")
+
+    run_all.load_env_file(env_file)
+
+    assert run_all.os.environ["NO_PROXY"] == f"{LOOPBACK},{INTRANET}"
+    if run_all.os.name != "nt":  # on a real Windows both spellings are one variable
+        assert "no_proxy" not in run_all.os.environ
+
+
 # --- The reverse proxy needs sign-in -------------------------------------------------------
 
 _API = (

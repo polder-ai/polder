@@ -434,6 +434,10 @@ def load_env_file(path: Path) -> int:
     The variables run-all hands out itself for this run (RUN_OWNED_ENV: the control
     channel's address and token, the llama-server key) are never taken from the file: a
     stale value there would otherwise reach every child.
+
+    NO_PROXY, in any spelling, is the exception to "the shell wins" (#103): run-all has
+    already set NO_PROXY and no_proxy (the shell's entries, then the loopback names), so the
+    file's entries are merged in instead, in order and without duplicates.
     """
     if not path.is_file():
         return 0
@@ -444,26 +448,52 @@ def load_env_file(path: Path) -> int:
         warn(f"{path.name}: skipping malformed line (no =): {line[:40]}...")
     added_keys: list[str] = []
     skipped_keys: list[str] = []
+    no_proxy_keys: list[str] = []
     ignored = sorted(key for key in pairs if key in RUN_OWNED_ENV)
     if ignored:
         warn(f"{path.name}: ignoring {', '.join(ignored)}: run-all sets it for each run")
     for key, value in pairs.items():
         if key in RUN_OWNED_ENV:
             continue
+        if key.upper() == "NO_PROXY":  # any spelling: urllib reads them case-insensitively
+            no_proxy_keys.append(key)
+            continue
         if key in os.environ:
             skipped_keys.append(key)
             continue
         os.environ[key] = value
         added_keys.append(key)
+    if no_proxy_keys:
+        merge_no_proxy([pairs[key] for key in no_proxy_keys])
     info(
         f"loaded {len(added_keys)} env var(s) from {path} "
         f"({len(skipped_keys)} already set in shell)"
     )
     if added_keys:
         info(f"  added keys: {', '.join(sorted(added_keys))}")
+    if no_proxy_keys:
+        info(f"  merged with the loopback entries: {', '.join(no_proxy_keys)}")
     if skipped_keys:
         info(f"  shell-already-set: {', '.join(sorted(skipped_keys))}")
     return len(added_keys)
+
+
+def merge_no_proxy(values: list[str]) -> None:
+    """Add the comma-separated entries in ``values`` to NO_PROXY/no_proxy in ``os.environ``.
+
+    The existing entries come first and keep their order; new entries follow without
+    duplicates, and the loopback names stay (with_loopback_no_proxy). Only the spellings
+    with_loopback_no_proxy returns are written: on Windows, where the names are one variable,
+    that is NO_PROXY alone.
+    """
+    env = dict(os.environ)
+    env["NO_PROXY"] = ",".join(
+        [env.get("NO_PROXY") or "", env.pop("no_proxy", None) or "", *values]
+    )
+    merged = with_loopback_no_proxy(env)
+    for name in ("NO_PROXY", "no_proxy"):
+        if name in merged:
+            os.environ[name] = merged[name]
 
 
 # ---------------------------------------------------------------------------

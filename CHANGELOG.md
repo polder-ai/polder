@@ -436,7 +436,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On macOS the Confluence and Jira agent servers and the index rebuilds of all three agents use a
   proxy set in the environment (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, either case,
   also from `.env`) for a remote model server, as on Linux and Windows. They still ignore the proxy
-  in the macOS network settings. Importing their command modules no longer changes the
+  in the macOS network settings. run-all now merges `NO_PROXY` from `.env` with its loopback
+  entries instead of ignoring it. Importing the agents' command modules no longer changes the
   environment, so the test suite no longer depends on test order on macOS (#103).
 
 ### Security

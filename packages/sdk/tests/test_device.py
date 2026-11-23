@@ -52,7 +52,8 @@ def environ(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     env = {
         name: value
         for name, value in os.environ.items()
-        if not name.lower().endswith("_proxy") and name != "OBJC_DISABLE_INITIALIZE_FORK_SAFETY"
+        if not name.lower().endswith("_proxy")
+        and name not in ("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "REQUEST_METHOD")
     }
     monkeypatch.setattr(os, "environ", env)
     return env
@@ -66,8 +67,20 @@ def environ(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         ({"NO_PROXY": LOOPBACK}, False),
         ({}, True),
         ({"HTTPS_PROXY": ""}, True),
+        # An empty lowercase spelling cancels the uppercase one (lowercase wins).
+        ({"HTTPS_PROXY": PROXY, "https_proxy": ""}, True),
+        # As a CGI script urllib ignores HTTP_PROXY (CVE-2016-1000110).
+        ({"HTTP_PROXY": PROXY, "REQUEST_METHOD": "GET"}, True),
     ],
-    ids=["https-proxy", "lowercase-https-proxy", "no-proxy-only", "none", "empty-https-proxy"],
+    ids=[
+        "https-proxy",
+        "lowercase-https-proxy",
+        "no-proxy-only",
+        "none",
+        "empty-https-proxy",
+        "empty-lowercase-cancels-uppercase",
+        "cgi-ignores-http-proxy",
+    ],
 )
 def test_macos_fork_safety_sets_no_proxy_only_without_an_environment_proxy(
     environ: dict[str, str], proxies: dict[str, str], adds_no_proxy: bool

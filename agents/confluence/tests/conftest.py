@@ -10,6 +10,11 @@ import pytest
 
 from polder_sdk import net as polder_net
 
+# Offline by default for the whole session, on purpose (#103): the command modules used to set
+# this at import, during pytest collection, and now set it in main() only. A test that loads a
+# model by accident then fails on the local cache instead of downloading. A shell value wins.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
 
 @pytest.fixture(autouse=True)
 def _no_machine_profile(monkeypatch):
