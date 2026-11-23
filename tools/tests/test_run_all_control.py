@@ -1133,12 +1133,14 @@ def test_a_stale_run_file_is_replaced(children, tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 _CHANNEL = types.SimpleNamespace(port=40123, token="t" * 43)
+BOOT = "linux:7d2f3c1e-0b1a-4c5d-9e8f-123456789abc:4026531836"
 
 
 def _detached_control(children, monkeypatch, names=("inference", "fusion", "api")):
     """A --detached SupervisorControl on POSIX whose run-all leads its own session."""
     monkeypatch.setattr(run_all, "IS_WINDOWS", False)
     monkeypatch.setattr(run_all, "own_session", lambda: True)
+    monkeypatch.setattr(run_all, "current_boot", lambda: BOOT)
     runners = [_service(children, new_group=True, name=name) for name in names]
     return run_all.SupervisorControl(
         runners,
@@ -1160,6 +1162,7 @@ def test_detached_services_are_recorded_by_group_in_inventory_order(children, mo
     info = control._run_info(_CHANNEL)
 
     assert info.session is True
+    assert info.boot == BOOT
     assert info.groups == (
         RunGroup("inference", started[0].pid),
         RunGroup("api", started[2].pid),
@@ -1221,6 +1224,7 @@ def test_tick_rewrites_the_run_file_once_when_a_service_restarts(children, tmp_p
         assert len(writes) == 2
         written = json.loads(control.options.run_file.read_text(encoding="utf-8"))
         assert written["session"] is True
+        assert written["boot"] == BOOT
         assert written["groups"] == [
             {"name": "fusion", "pgid": started[0].pid},
             {"name": "api", "pgid": started[2].pid},

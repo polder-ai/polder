@@ -340,13 +340,14 @@ It holds the pid, the port, the token, the API key of the llama-servers (`llama_
 [The llama-server API key](#the-llama-server-api-key)), the profile, the gateway address, the
 grace period, and the log folder. When `polder start` started the run, it also holds
 `launch_id`, the id that `polder start` passed with `--launch-id`. The id identifies the run; it
-is not a secret and grants nothing, and the token and the key do. On macOS and Linux under
-`--detached` it also holds `session` (true only when run-all leads its own session) and `groups`
-(the name and process group id of each live service; a list of more than 64 is ignored as a
-whole). run-all rewrites the file when a service
-restarts or the inventory reloads, so `groups` stays current; see
-[Leftover processes](#leftover-processes). The file stays at version 1,
-and a reader ignores keys it does not know. run-all removes the file when it exits, and only
+is not a secret and grants nothing, and the token and the key do. It always writes `session` and `groups`
+(also on Windows): `session` is true and `groups` (the name and process group id of each live
+service; a list of more than 64 is ignored as a whole) is non-empty only under `--detached` on
+macOS and Linux. On macOS and Linux it also holds `boot`, which names the boot and pid namespace
+of the run (empty on Windows), so a reboot or another container never triggers a cleanup. run-all
+rewrites the file after the first start and whenever a service exits, restarts, or the inventory
+reloads, so `groups` stays current; see [Leftover processes](#leftover-processes). The file stays
+at version 1, and a reader ignores keys it does not know. run-all removes the file when it exits, and only
 while it still holds this run's pid and token. `polder` reads it, and so do the SDK's inference
 and embedding clients for the key when `POLDER_LLAMA_API_KEY` is not set. Both refuse a file
 that is not yours alone, and neither prints the token or the key.
@@ -485,9 +486,9 @@ its daily log is open, and at most 1 MB: service output goes only to the daily l
 A `run.json` whose run-all no longer runs, or whose port no longer answers, is stale (after a
 crash or a hard kill). `polder start` and `polder stop` remove it, `polder status` and
 `polder doctor` name it, and a new run-all replaces it. The exception is a stale file that still
-anchors living leftovers (see [Leftover processes](#leftover-processes)): a new run-all refuses to
-start over it, and `polder stop` or `polder start` removes it after it stopped them. When a second run-all starts while the
-first still answers (for example `--only` for one agent in another terminal), the second one opens
+anchors living leftovers (see [Leftover processes](#leftover-processes)): a new run-all does not
+replace it, and `polder stop` or `polder start` removes it after it stopped them. When a second
+run-all starts while the first still answers (for example `--only` for one agent in another terminal), the second one opens
 no channel and says so; `polder` keeps talking to the first.
 
 ## Stopping
@@ -657,16 +658,19 @@ its own session and records the process group of each service in `run.json` (`se
   stop. If any survive, it keeps `run.json`, prints `Polder did not start.`, and exits with 1. A
   port held by anything else still stops it (exit code 3).
 - `polder status` says that an earlier Polder was stopped without stopping its services, and
-  names them.
-- A run-all that you start while such a stale file exists refuses to start and keeps the file.
-  Under `--detached` it ends with `--detached needs the control channel; nothing is started`. Run
-  `polder stop`, then start again.
+  names them. `status` and `start` also show the real process name of each group's leader, so you
+  can see what would be stopped.
+- A run-all that you start while such a stale file exists does not replace the file. Under
+  `--detached` it does not start (a busy-port or control-channel message). A console run goes on
+  without a control channel. Run `polder stop`, then start again.
 - When the process table cannot be read, `polder stop` keeps `run.json`, says why, and exits with
   1; `polder start` warns and continues; `polder status` adds one line; a new run-all warns and
   replaces the file.
 
 A process counts as a leftover only when it is yours, its session id is the dead supervisor's pid,
-that pid is not alive, and at least one member of the session is a recorded service group. Polder
+that pid is not alive (a zombie supervisor that is not reaped yet counts as alive), the run's
+`boot` value matches the current boot and pid namespace, and at least one member of the session is
+a recorded service group. A reboot or another container therefore never triggers a cleanup. Polder
 then sends `SIGTERM` to every process group of that session, waits the grace period (1 to 120
 seconds), and sends `SIGKILL` to the groups still there. The recorded groups come first, the
 gateway first among them; groups of the session that the file does not name follow, by group id,

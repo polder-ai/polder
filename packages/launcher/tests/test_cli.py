@@ -26,6 +26,7 @@ from control_channel import ControlChannel, StopReport
 from polder_launcher import cli, client, runall
 from polder_launcher.cli import Context
 from polder_launcher.layout import Installation
+from polder_sdk import leftovers
 from polder_sdk.leftovers import LeftoverCheckError, LeftoverGroup, Leftovers, StopOutcome
 from polder_sdk.runfile import RunGroup, RunInfo, read_run_file, write_run_file
 
@@ -333,8 +334,14 @@ def test_stop_without_polder_removes_a_stale_run_file(installation):
 # ---------------------------------------------------------------------------
 
 LEFTOVERS = Leftovers(
-    4000, (LeftoverGroup(4300, "api"), LeftoverGroup(4100, "inference"), LeftoverGroup(4400))
+    4000,
+    (
+        LeftoverGroup(4300, "api", "node"),
+        LeftoverGroup(4100, "inference", "llama-server"),
+        LeftoverGroup(4400, "", "python3.12"),
+    ),
 )
+SHOWN = "api (node), inference (llama-server), process group 4400 (python3.12)"
 
 
 def _crashed_run(installation: Installation) -> RunInfo:
@@ -368,7 +375,7 @@ def test_status_names_the_leftovers_and_says_polder_stop(installation):
 
     assert cli.main(["status"], ctx) == cli.EXIT_NOT_RUNNING
     assert asked == [info]
-    assert "api, inference, process group 4400" in recorder.text
+    assert SHOWN in recorder.text, "each group with the command name of its leader"
     assert f"(pid {info.pid})" in recorder.text
     assert "`uv run polder stop`" in recorder.text
     assert installation.run_file.exists()
@@ -383,6 +390,36 @@ def test_status_strips_control_characters_from_leftover_names(installation):
 
     assert "\x1b" not in recorder.text
     assert "\x07" not in recorder.text
+
+
+def test_status_says_why_it_did_not_look_after_a_restart(installation):
+    _crashed_run(installation)
+    recorder = Recorder()
+    skipped = Leftovers(skipped=leftovers.SKIP_OTHER_BOOT)
+    ctx = _context(installation, recorder, find_leftovers=lambda found: skipped)
+
+    assert cli.main(["status"], ctx) == cli.EXIT_NOT_RUNNING
+    assert "uv run polder start` removes it" in recorder.text
+    assert f"Polder does not look for processes that run left running: {skipped.skipped}." in (
+        recorder.lines
+    )
+
+
+def test_status_says_when_the_processes_cannot_be_checked(installation):
+    _crashed_run(installation)
+    recorder = Recorder()
+
+    def broken(found: RunInfo) -> Leftovers:
+        raise LeftoverCheckError("/bin/ps failed (exit code 1)")
+
+    ctx = _context(installation, recorder, find_leftovers=broken)
+
+    assert cli.main(["status"], ctx) == cli.EXIT_NOT_RUNNING
+    assert recorder.lines[-1] == (
+        "Polder could not check whether that run left processes running: "
+        "/bin/ps failed (exit code 1)"
+    )
+    assert "removes it" not in recorder.text, "start keeps the file when it cannot check"
 
 
 def test_status_without_leftovers_says_what_it_said_before(installation):
@@ -414,6 +451,40 @@ def test_stop_stops_the_leftovers_then_removes_the_run_file(installation):
     assert "Stopped cleanly: api, inference" in recorder.text
     assert "Had to be stopped hard after the grace period: process group 4400" in recorder.text
     assert recorder.lines[-1] == "Polder has stopped."
+    # The grace period from run.json, and the wait after SIGKILL.
+    assert f"takes up to {5 + leftovers.KILL_WAIT_S:.0f} seconds" in recorder.text
+
+
+def test_stop_keeps_the_run_file_when_the_stop_cannot_finish(installation):
+    _crashed_run(installation)
+
+    def broken(found: Leftovers, grace_s: float) -> StopOutcome:
+        raise LeftoverCheckError("/bin/ps failed (exit code 1)")
+
+    recorder = Recorder()
+    ctx = _context(
+        installation, recorder, find_leftovers=lambda found: LEFTOVERS, stop_leftovers=broken
+    )
+
+    assert cli.main(["stop"], ctx) == cli.EXIT_FAILED
+    assert installation.run_file.exists(), "a retry must still find the run"
+    assert "Polder could not finish stopping them: /bin/ps failed (exit code 1)" in recorder.text
+    assert "`uv run polder stop` can try again" in recorder.text
+
+
+def test_stop_of_a_run_from_another_boot_only_removes_the_run_file(installation):
+    _crashed_run(installation)
+    recorder = Recorder()
+    skipped = Leftovers(skipped=leftovers.SKIP_OTHER_BOOT)
+    ctx = _context(
+        installation, recorder, find_leftovers=lambda found: skipped, stop_leftovers=_no_stop
+    )
+
+    assert cli.main(["stop"], ctx) == cli.EXIT_OK
+    assert not installation.run_file.exists()
+    assert f"Polder does not look for processes that run left running: {skipped.skipped}." in (
+        recorder.lines
+    )
 
 
 def test_stop_keeps_the_run_file_when_a_leftover_survives(installation):
@@ -447,20 +518,31 @@ def test_stop_keeps_the_run_file_when_the_processes_cannot_be_checked(installati
 
 
 def _start_after_a_crash(
-    installation: Installation, recorder: Recorder, monkeypatch, outcome: StopOutcome
+    installation: Installation,
+    recorder: Recorder,
+    monkeypatch,
+    outcome: StopOutcome | Exception,
+    find: Any = None,
+    api: dict[str, Any] | None = None,
 ) -> tuple[int, list[str]]:
-    """`polder start` with a crashed run's leftovers; returns its code and what ran in order."""
+    """`polder start` with a crashed run's leftovers; returns its code and what ran in order.
+
+    ``outcome`` is what the stop returns, or raises; ``find`` replaces the lookup.
+    """
     _crashed_run(installation)
     order: list[str] = []
-    preflight, _calls = _preflight_run(_report(_svc("api", 3000)))
+    preflight, _calls = _preflight_run(_report(api or _svc("api", 3000)))
 
     def run(cmd, **kwargs):
         order.append("preflight")
+        order.append(f"run file {'kept' if installation.run_file.exists() else 'removed'}")
         return preflight(cmd, **kwargs)
 
     def stop(found: Leftovers, grace_s: float) -> StopOutcome:
         order.append("stop")
         assert installation.run_file.exists(), "the run file is the record of the run"
+        if isinstance(outcome, Exception):
+            raise outcome
         return outcome
 
     def popen(cmd, **kwargs):
@@ -478,7 +560,7 @@ def _start_after_a_crash(
         recorder,
         run=run,
         popen=popen,
-        find_leftovers=lambda found: LEFTOVERS,
+        find_leftovers=find or (lambda found: LEFTOVERS),
         stop_leftovers=stop,
     )
     return cli.main(["start", "--no-browser"], ctx), order
@@ -494,8 +576,8 @@ def test_start_stops_verified_leftovers_before_the_preflight_and_continues(
     )
 
     assert code == cli.EXIT_OK
-    assert order == ["stop", "preflight", "spawn"]
-    assert "api, inference, process group 4400" in recorder.text
+    assert order == ["stop", "preflight", "run file removed", "spawn"]
+    assert SHOWN in recorder.text
     assert "Stopped cleanly: api, inference, process group 4400" in recorder.text
     assert "Polder is ready" in recorder.text
 
@@ -511,6 +593,62 @@ def test_start_does_not_go_on_when_a_leftover_survives(installation, monkeypatch
     assert order == ["stop"]
     assert installation.run_file.exists()
     assert "Still running: api" in recorder.text
+
+
+def test_start_does_not_go_on_when_the_stop_cannot_finish(installation, monkeypatch):
+    recorder = Recorder()
+
+    code, order = _start_after_a_crash(
+        installation, recorder, monkeypatch, LeftoverCheckError("/bin/ps failed (exit code 1)")
+    )
+
+    assert code == cli.EXIT_FAILED
+    assert order == ["stop"]
+    assert installation.run_file.exists()
+    assert "Polder could not finish stopping them: /bin/ps failed (exit code 1)" in recorder.text
+    assert recorder.lines[-1] == "Polder did not start."
+
+
+def test_start_keeps_the_run_file_when_the_processes_cannot_be_checked(installation, monkeypatch):
+    recorder = Recorder()
+
+    def broken(found: RunInfo) -> Leftovers:
+        raise LeftoverCheckError("/bin/ps failed (exit code 1)")
+
+    code, order = _start_after_a_crash(
+        installation,
+        recorder,
+        monkeypatch,
+        StopOutcome(),
+        find=broken,
+        api=_svc("api", 3000, busy=True, owner="node (pid 4301)"),
+    )
+
+    assert code == cli.EXIT_NOT_RUNNING
+    assert order == ["preflight", "run file kept"]
+    assert installation.run_file.exists(), "the only record of the run stays for `polder stop`"
+    assert (
+        "Warning: Polder could not check whether an earlier run left processes running: "
+        "/bin/ps failed (exit code 1)" in recorder.text
+    )
+    assert "Removed a run file" not in recorder.text
+    assert "Port 3000 is taken by node (pid 4301)" in recorder.text
+    assert "uv run polder stop" in recorder.text
+
+
+def test_start_after_a_restart_removes_the_run_file_and_says_why(installation, monkeypatch):
+    recorder = Recorder()
+    skipped = Leftovers(skipped=leftovers.SKIP_OTHER_BOOT)
+
+    code, order = _start_after_a_crash(
+        installation, recorder, monkeypatch, StopOutcome(), find=lambda found: skipped
+    )
+
+    assert code == cli.EXIT_OK
+    assert order == ["preflight", "run file removed", "spawn"]
+    assert f"Polder does not look for processes that run left running: {skipped.skipped}." in (
+        recorder.lines
+    )
 
 
 def test_index_reports_the_started_run(installation, supervisor):

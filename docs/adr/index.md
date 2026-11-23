@@ -22,6 +22,6 @@ A new ADR starts as a pull request and stays open for comments for at least five
 | [0013](0013-assistant-persona.md) | Assistant persona | Proposed |
 | [0014](0014-signing-and-distribution.md) | Signing and distribution | Proposed |
 | [0015](0015-process-model-and-stop-protocol.md) | Process model and stop protocol | Proposed |
-| [0016](0016-cleanup-after-a-supervisor-crash.md) | Cleaning up after a supervisor crash (macOS, Linux) | Accepted |
+| [0016](0016-cleanup-after-a-supervisor-crash.md) | Cleaning up after a supervisor crash (macOS, Linux) | Proposed |
 
 To add one, copy the structure of an existing ADR, take the next number, and open a PR.

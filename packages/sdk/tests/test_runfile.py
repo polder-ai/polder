@@ -141,13 +141,48 @@ def test_a_run_file_without_session_and_groups_reads_with_the_defaults(tmp_path)
     # Written by a run-all from before the fields (or on Windows): no cleanup after a crash.
     path = tmp_path / "run.json"
     raw = _info().to_dict()
-    del raw["session"], raw["groups"]
+    del raw["session"], raw["groups"], raw["boot"]
     _write_raw(path, raw)
 
     read = runfile.read_run_file(path)
 
     assert read is not None
-    assert (read.session, read.groups) == (False, ())
+    assert (read.session, read.groups, read.boot) == (False, (), "")
+
+
+def test_the_boot_round_trips(tmp_path):
+    path = tmp_path / "run.json"
+    info = _info(session=True, boot="darwin:0F8A1B2C-3D4E-5F60-7182-93A4B5C6D7E8")
+
+    runfile.write_run_file(path, info)
+
+    assert runfile.read_run_file(path) == info
+
+
+@pytest.mark.parametrize(
+    "boot",
+    [
+        "",
+        "7d2f3c1e-0b1a-4c5d",
+        "linux:",
+        "linux:abc def",
+        "linux:abc\x1b[2J",
+        "LINUX:abc",
+        "linux:" + "a" * 200,
+        12345,
+        None,
+        ["linux:abc"],
+    ],
+    ids=repr,
+)
+def test_an_invalid_boot_reads_as_unknown(tmp_path, boot):
+    path = tmp_path / "run.json"
+    _write_raw(path, _info().to_dict() | {"session": True, "boot": boot})
+
+    read = runfile.read_run_file(path)
+
+    assert read is not None
+    assert read.boot == ""
 
 
 @pytest.mark.parametrize(

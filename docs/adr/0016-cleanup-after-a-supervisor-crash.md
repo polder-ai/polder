@@ -1,6 +1,6 @@
 # 0016. Cleaning up after a supervisor crash (macOS, Linux)
 
-- **Status:** Accepted
+- **Status:** Proposed
 - **Date:** 2026-11-23
 
 ## Context
@@ -27,18 +27,24 @@ On macOS and Linux, Polder finds and stops the leftovers of a crashed run by its
 - **run-all leads its own session.** Under `polder start` (`--detached`) run-all is a session
   leader, so every service and everything a service starts belongs to one session whose id is
   run-all's pid. Each service already has its own process group (ADR 0015).
-- **Two optional fields in `run.json`.** `session` is true when run-all is its own session leader.
-  `groups` lists the name and the process group id of each live service. run-all rewrites the file
-  when a service restarts or the inventory reloads, so the list stays current. `session` is true
-  only for a `--detached` run that leads its own session. A list of more than 64 groups is ignored
-  as a whole, so no cleanup happens. The file stays at version 1, and a reader ignores keys it
-  does not know.
+- **Three optional fields in `run.json`.** `session` is true only for a `--detached` run that is
+  its own session leader. `groups` lists the name and the process group id of each live service.
+  `boot` identifies the boot and the pid namespace the run belongs to. On Linux it is
+  `/proc/sys/kernel/random/boot_id` plus the inode of the pid namespace; on macOS it is
+  `kern.bootsessionuuid`. run-all rewrites the file after the first start and whenever a service
+  exits, restarts, or the inventory reloads, so the list stays current. A list of more than 64
+  groups is ignored as a whole, so no cleanup happens. The file stays at version 1, and a reader
+  ignores keys it does not know.
 - **A stale run file is a possibly crashed run.** `polder stop`, `polder start`, and
   `polder status` treat it that way.
 - **What counts as a leftover.** A process is a leftover only when all of these hold:
   - it belongs to the current user;
   - its session id is the dead supervisor's pid;
-  - the supervisor pid is not alive;
+  - the supervisor pid is not alive (a supervisor that is a zombie, not yet reaped, counts as
+    alive, so nothing is cleaned up; that fails closed, and it matters for a future desktop shell
+    that keeps its `Popen` without reaping it);
+  - the run's `boot` value matches the current boot and pid namespace. A missing or different
+    value means no cleanup: an old run file, a reboot, or another container;
   - at least one member of that session is a recorded group (the anchor).
 
   Nothing is done while the supervisor is alive.
@@ -56,10 +62,11 @@ On macOS and Linux, Polder finds and stops the leftovers of a crashed run by its
   exits with 1. A port held by anything else still stops the start, as before.
 - **The process table cannot be read.** `polder stop` keeps `run.json`, says why, and exits with 1.
   `polder start` warns and continues as before. `polder status` adds one line.
-- **A new run-all refuses to start over a stale `run.json` that still anchors living leftovers.**
-  It keeps the file, because it is the only record that lets `polder stop` find them. Under
-  `--detached` it exits with "--detached needs the control channel; nothing is started". If the
-  process table cannot be read, it warns and replaces the file as before.
+- **A new run-all does not replace a stale `run.json` that still anchors living leftovers.** It
+  keeps the file, because it is the only record that lets `polder stop` find them. Under
+  `--detached` it does not start (a busy-port or control-channel message). A console run goes on
+  without a control channel. If the process table cannot be read, it warns and replaces the file
+  as before.
 - **Windows keeps the job object.** The two fields are empty there, and the cleanup does nothing.
 - **Console runs are not covered.** `tools/run-all.py` started in a terminal does not lead its own
   session. Use the manual steps in [Troubleshooting](../troubleshooting.md).
@@ -68,7 +75,7 @@ Security rules:
 
 - Polder uses `run.json` only when the trusted reader accepts it: a regular file, owned by you,
   mode 600, not a link.
-- It signals only processes of your own user id.
+- It signals only processes of your own user id, and only in the run's own boot and pid namespace.
 - It never signals a pid, group id, or session id of 1 or lower, or the launcher's own.
 - It ignores a run file with more than 64 groups, and it sanitizes the names before it prints
   them.
@@ -82,16 +89,17 @@ Security rules:
   only after the grace period.
 - Orphans keep running, and keep their memory (GPU memory included), until the next `polder`
   command finds them.
-- `run.json` now changes while Polder runs: on a service restart and on a reload.
+- `run.json` now changes while Polder runs: after the first start, and when a service exits or
+  restarts, and on a reload.
 - A run file from an earlier version has no `session` and no `groups`. It means "no cleanup", as
   before.
 - A process that a service moves into a process group of its own can survive a normal
   `polder stop` while the supervisor is alive. This gap predates this ADR. After a crash, the
   session lets the cleanup reach such a process anyway.
-- A residual risk remains, and it is very unlikely. All of this would have to happen: the whole
-  old session died, its pid was reused as the session id of a new session, and a recorded group id
-  was reused inside that new session. Then Polder could signal processes of that new session. They
-  would still be yours.
+- Pid reuse cannot fool the check. Within one boot and one pid namespace, the kernel never reuses
+  a pid while a process group or session with that id still exists. A reboot or another pid
+  namespace could reuse the numbers, and the `boot` value closes that case: it must match, or
+  nothing is cleaned up.
 
 ## Alternatives considered
 

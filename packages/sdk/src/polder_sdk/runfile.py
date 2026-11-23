@@ -27,7 +27,9 @@ reader ignores keys it does not know and gives a missing one its default.
 services of a supervisor that was killed: ``session`` is true when run-all leads a session of its
 own (POSIX, started by ``polder start``), and ``groups`` names the process group of each running
 service, in inventory order. Both are empty on Windows and in a console run. A reader drops any
-entry it cannot trust (see :func:`run_groups`).
+entry it cannot trust (see :func:`run_groups`). ``boot`` names this start of the computer (and,
+on Linux, the pid namespace) that the pids belong to (:func:`polder_sdk.leftovers.boot_id`):
+after a restart, or read from another system, the pids mean other processes.
 
 Standard library only (plus :mod:`polder_sdk.paths` and :mod:`polder_sdk.profile` for the
 location): the supervisor and the ``polder`` command both read and write it through here.
@@ -72,6 +74,13 @@ MAX_RUN_GROUPS = 64
 MAX_GROUP_NAME = 64
 #: Process group ids above 1 (never init's) and within a C ``pid_t``.
 _PGID_LIMIT = 2**31
+#: ``<system>:<id>``: ``linux:<boot_id>:<pid namespace inode>`` or ``darwin:<boot session uuid>``.
+_BOOT = re.compile(r"[a-z]{1,16}:[A-Za-z0-9][A-Za-z0-9:-]{0,110}")
+
+
+def valid_boot(value: str) -> bool:
+    """A boot identifier in the one format :func:`polder_sdk.leftovers.boot_id` writes."""
+    return _BOOT.fullmatch(value) is not None
 
 
 def channel_proof(token: str, nonce: str) -> str:
@@ -179,6 +188,8 @@ class RunInfo:
     session: bool = False
     #: The process group of each running service, in inventory order (empty when none).
     groups: tuple[RunGroup, ...] = ()
+    #: Which start of the computer (and pid namespace) the pids are from ("" when unknown).
+    boot: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": RUN_FILE_VERSION, **asdict(self)}
@@ -205,7 +216,7 @@ class RunInfo:
         grace = raw.get("grace_s", 20.0)
         launch_id = raw.get("launch_id")
         llama_key = raw.get("llama_api_key")
-        session = raw.get("session")
+        session, boot = raw.get("session"), raw.get("boot")
         return cls(
             pid=pid,
             port=port,
@@ -220,6 +231,7 @@ class RunInfo:
             llama_api_key=llama_key if isinstance(llama_key, str) and valid_key(llama_key) else "",
             session=session if isinstance(session, bool) else False,
             groups=run_groups(raw.get("groups")),
+            boot=boot if isinstance(boot, str) and valid_boot(boot) else "",
         )
 
 

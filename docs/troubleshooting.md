@@ -216,7 +216,10 @@ cleaning up, or something else entirely.
 On macOS and Linux, a run that `polder start` began and that ended in a crash, a `kill -9`, or a
 Force Quit of run-all leaves its services running. Polder finds them again from the run file:
 `uv run polder stop` stops them, and `uv run polder start` stops them by itself, says which it
-stopped, and goes on. It touches only processes of your own user that belong to that run. A port
+stopped, and goes on. It signals only processes of your own user, in the session that the dead run-all led, and only
+when the run file records a service group in it and its boot value matches this boot. `polder
+status` and `polder start` name each group by its service and by the process name of its leader.
+A port
 held by any other program still stops `polder start`, as above. If some of them survive the stop,
 `polder start` prints `Polder did not start.`; see
 [Still running](#still-running) below.
@@ -310,7 +313,7 @@ another user's processes, and neither should you. The names are services (such a
 `An earlier Polder (pid …) was stopped without stopping its services`:
 
 ```bash
-pgrep -l -s <sid>
+pgrep -l -s <sid> -u "$(id -u)"
 ```
 
 Ask each process to stop, and wait a few seconds:

@@ -193,7 +193,7 @@ from control_channel import (  # noqa: E402 - imports polder_sdk, importable onl
     stop_in_order,
 )
 from polder_sdk.bundle import console_script, detect_bundle, runner_args  # noqa: E402
-from polder_sdk.leftovers import LeftoverCheckError, find_leftovers  # noqa: E402
+from polder_sdk.leftovers import current_boot, find_leftovers  # noqa: E402
 from polder_sdk.net import ENV_LLAMA_API_KEY  # noqa: E402
 from polder_sdk.paths import (  # noqa: E402
     config_dir,
@@ -2762,6 +2762,7 @@ class SupervisorControl:
             llama_api_key=llama_api_key(),
             session=self.options.detached and own_session(),
             groups=self._live_groups(),
+            boot=current_boot(),
         )
 
     def open(self) -> bool:
@@ -2816,14 +2817,16 @@ class SupervisorControl:
         killed run-all left running. A check that cannot be made is only a warning."""
         try:
             found = find_leftovers(existing)
-        except LeftoverCheckError as exc:
+        except OSError as exc:  # LeftoverCheckError among them
             warn(f"could not check for processes the run of {path} left behind: {exc}")
             return False
+        if found.skipped:
+            info(f"not looking for processes the run of {path} left behind: {found.skipped}")
         if not found:
             return False
         err(
             f"an earlier run-all (pid {existing.pid}) was stopped without stopping its services; "
-            f"these still run: {', '.join(found.names)}. {path} is kept so `polder stop` can stop "
+            f"these still run: {', '.join(found.shown)}. {path} is kept so `polder stop` can stop "
             "them; run it, then start again"
         )
         return True

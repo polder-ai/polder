@@ -31,6 +31,8 @@ SID = 4000
 #: The launcher's own pid, process group, session, and parent.
 LAUNCHER = frozenset({9000, 9001, 9002, 9003})
 TERM, KILL = leftovers.SIGTERM, leftovers.SIGKILL
+#: This start of the computer, and the one the run file names unless a test says otherwise.
+BOOT = "linux:7d2f3c1e-0b1a-4c5d-9e8f-123456789abc:4026531836"
 
 INVENTORY = (
     RunGroup("inference", 4100),
@@ -47,6 +49,7 @@ def _info(**overrides: object) -> RunInfo:
         "session": True,
         "groups": INVENTORY,
         "grace_s": 20.0,
+        "boot": BOOT,
     }
     values.update(overrides)
     return RunInfo(**values)  # type: ignore[arg-type]
@@ -56,6 +59,7 @@ class FakeOS:
     """A process table that answers signals: a group listed in ``stubborn`` ignores SIGTERM."""
 
     def __init__(self, processes: list[Process], alive: set[int] | None = None) -> None:
+        self.boot = BOOT
         self.processes = list(processes)
         self.alive_pids = alive or set()
         self.stubborn: set[int] = set()
@@ -76,6 +80,13 @@ class FakeOS:
         if sig == KILL or pgid not in self.stubborn:
             self.processes = [p for p in self.processes if p.pgid != pgid]
 
+    def member_of(self, pid: int) -> tuple[int, int] | None:
+        """What getpgid and getsid answer right now, without a table read."""
+        for process in self.processes:
+            if process.pid == pid:
+                return process.pgid, process.sid
+        return None
+
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
@@ -85,26 +96,28 @@ class FakeOS:
             processes=self.table,
             killpg=self.killpg,
             alive=lambda pid: pid in self.alive_pids,
+            member_of=self.member_of,
             uid=ME,
             own=LAUNCHER,
+            boot=self.boot,
             clock=lambda: self.now,
             sleep=self.sleep,
         )
 
 
-def _proc(pid: int, pgid: int, sid: int = SID, uid: int = ME) -> Process:
-    return Process(pid=pid, uid=uid, pgid=pgid, sid=sid)
+def _proc(pid: int, pgid: int, sid: int = SID, uid: int = ME, command: str = "") -> Process:
+    return Process(pid=pid, uid=uid, pgid=pgid, sid=sid, command=command)
 
 
 def _crashed_run() -> list[Process]:
     """Eight leftovers of a crashed run, as `polder start` leaves them on macOS."""
     return [
-        _proc(4100, 4100),  # llama-server (inference)
-        _proc(4200, 4200),  # uv (fusion)
-        _proc(4201, 4200),  # its Python
-        _proc(4300, 4300),  # pnpm (api)
-        _proc(4301, 4300),  # node, a grandchild
-        _proc(4400, 4400),  # an index run: not in run.json
+        _proc(4100, 4100, command="llama-server"),  # inference
+        _proc(4200, 4200, command="uv"),  # fusion
+        _proc(4201, 4200, command="python3.12"),  # its Python
+        _proc(4300, 4300, command="node"),  # api: pnpm's node
+        _proc(4301, 4300, command="node"),  # a grandchild
+        _proc(4400, 4400, command="python3.12"),  # an index run: not in run.json
         _proc(4500, 4500),  # a restarted service run-all did not record yet
         _proc(7000, 7000, sid=7000),  # something else entirely
     ]
@@ -123,7 +136,71 @@ def test_an_anchored_session_is_found_gateway_first_with_its_unrecorded_groups()
     assert found.session == SID
     assert [g.pgid for g in found.groups] == [4300, 4200, 4100, 4400, 4500]
     assert found.names == ["api", "fusion", "inference", "process group 4400", "process group 4500"]
+    assert found.shown == [
+        "api (node)",
+        "fusion (uv)",
+        "inference (llama-server)",
+        "process group 4400 (python3.12)",
+        "process group 4500",
+    ]
     assert bool(found)
+    assert found.skipped == ""
+
+
+def test_the_command_shown_is_the_leaders_or_else_the_first_members():
+    fake = FakeOS(
+        [
+            _proc(4301, 4300, command="node"),
+            _proc(4302, 4300, command="esbuild"),
+            _proc(4100, 4100, command="llama-server"),
+            _proc(4101, 4100, command="helper"),
+        ]
+    )
+
+    found = leftovers.find_leftovers(_info(), fake.system())
+
+    assert found.shown == ["api (node)", "inference (llama-server)"]
+
+
+@pytest.mark.parametrize(
+    ("recorded", "current", "skipped"),
+    [
+        ("linux:aaaa-bbbb:4026531836", BOOT, leftovers.SKIP_OTHER_BOOT),
+        ("linux:7d2f3c1e-0b1a-4c5d-9e8f-123456789abc:4026532999", BOOT, leftovers.SKIP_OTHER_BOOT),
+        ("", BOOT, leftovers.SKIP_NO_BOOT),
+        (BOOT, "", leftovers.SKIP_UNKNOWN_BOOT),
+    ],
+    ids=["other-boot", "other-pid-namespace", "missing", "current-unknown"],
+)
+def test_a_run_file_from_another_boot_or_namespace_is_left_alone(recorded, current, skipped):
+    # After a restart (or in a container), the same pids belong to other processes.
+    fake = FakeOS(_crashed_run())
+    fake.boot = current
+
+    found = leftovers.find_leftovers(_info(boot=recorded), fake.system())
+
+    assert not found
+    assert found.skipped == skipped
+    assert fake.reads == 0
+    assert fake.signals == []
+
+
+def test_an_old_run_file_without_session_says_nothing_about_the_boot():
+    fake = FakeOS(_crashed_run())
+
+    found = leftovers.find_leftovers(_info(session=False, groups=(), boot=""), fake.system())
+
+    assert (bool(found), found.skipped) == (False, "")
+
+
+def test_at_most_64_unrecorded_groups_are_targets():
+    extra = [_proc(5000 + n, 5000 + n) for n in range(70)]
+    fake = FakeOS([_proc(4300, 4300), *extra])
+
+    found = leftovers.find_leftovers(_info(), fake.system())
+
+    assert len(found.groups) == 1 + leftovers.MAX_EXTRA_GROUPS
+    assert [g.pgid for g in found.groups[1:]] == list(range(5000, 5064))
 
 
 def test_a_recorded_service_that_is_gone_is_not_a_target():
@@ -243,6 +320,7 @@ def test_each_group_gets_one_sigterm_in_order_and_no_sigkill_when_all_go():
     outcome = leftovers.stop_leftovers(found, 20.0, fake.system())
 
     assert fake.signals == [(4300, TERM), (4200, TERM), (4100, TERM), (4400, TERM), (4500, TERM)]
+    assert fake.reads == 3, "one read to find, one before the SIGTERMs, one to see them gone"
     assert outcome.clean == found.names
     assert (outcome.killed, outcome.survived) == ([], [])
     assert [p.pid for p in fake.processes] == [7000], "the other session is untouched"
@@ -380,6 +458,31 @@ def test_the_grace_period_is_clamped(grace, waited):
     assert waited <= fake.now < waited + 2 * leftovers.POLL_S
 
 
+@pytest.mark.parametrize("session", [0, 1, *sorted(LAUNCHER)])
+def test_a_tampered_session_is_never_stopped(session):
+    fake = FakeOS([_proc(4300, 4300, sid=session)])
+    tampered = Leftovers(session, (LeftoverGroup(4300, "api"),))
+
+    outcome = leftovers.stop_leftovers(tampered, 1.0, fake.system())
+
+    assert fake.signals == []
+    assert fake.reads == 0
+    assert (outcome.clean, outcome.killed, outcome.survived) == ([], [], [])
+
+
+def test_a_table_that_cannot_be_read_during_the_stop_is_an_error():
+    fake = FakeOS(_crashed_run())
+    found = _found(fake)
+
+    def broken() -> list[Process]:
+        raise leftovers.LeftoverCheckError("/bin/ps failed (exit code 1)")
+
+    fake.table = broken  # type: ignore[method-assign]
+
+    with pytest.raises(leftovers.LeftoverCheckError):
+        leftovers.stop_leftovers(found, 1.0, fake.system())
+
+
 def test_nothing_found_means_nothing_signalled():
     fake = FakeOS(_crashed_run())
 
@@ -447,8 +550,8 @@ def test_the_proc_table_skips_zombies_vanished_and_foreign_entries(tmp_path):
     table = leftovers.proc_table(tmp_path)
 
     assert sorted(table, key=lambda p: p.pid) == [
-        Process(4300, uid, 4300, 4000),
-        Process(4301, uid, 4300, 4000),
+        Process(4300, uid, 4300, 4000, "pnpm"),
+        Process(4301, uid, 4300, 4000, "node (v22)"),
     ]
 
 
@@ -460,23 +563,99 @@ def test_a_missing_proc_folder_is_an_error(tmp_path):
 def test_ps_output_with_junk_lines_is_parsed():
     text = (
         "  PID   UID STAT\n"
-        "    1     0 Ss\n"
-        " 4300   501 S\n"
+        "    1     0 Ss   /sbin/launchd\n"
+        " 4300   501 S    /usr/bin/node\n"
         "\n"
-        " 4301   501 Z\n"
+        " 4301   501 Z    sh\n"
         "garbage here\n"
         " 4302 -1 S\n"
         " 4303   501\n"
         " -5   501 S\n"
         "\x1b[2J 4304 501 S\n"
+        " 4305   501 S    /tmp/evil\x1b]0;owned\x07" + "x" * 100 + "\n"
     )
 
     assert leftovers.parse_ps(text) == [
-        (1, 0, "Ss"),
-        (4300, 501, "S"),
-        (4301, 501, "Z"),
-        (4303, 501, ""),
+        (1, 0, "Ss", "launchd"),
+        (4300, 501, "S", "node"),
+        (4301, 501, "Z", "sh"),
+        (4303, 501, "", ""),
+        (4305, 501, "S", ("evil]0;owned" + "x" * 100)[: leftovers.MAX_COMMAND]),
     ]
+
+
+def test_a_hostile_command_name_in_proc_stat_is_cleaned_and_cut():
+    stat = "4301 (\x1b[31mred) x)" + "y" * 40 + ") S 1 4300 4000 0"
+
+    command = leftovers.proc_command(stat)
+
+    assert "\x1b" not in command
+    assert command == ("[31mred) x)" + "y" * 40)[: leftovers.MAX_COMMAND]
+    assert leftovers.parse_proc_stat(stat) == ("S", 4300, 4000)
+
+
+# ---------------------------------------------------------------------------
+# Which start of the computer this is
+# ---------------------------------------------------------------------------
+
+
+def _fake_proc(root: Path, boot: str) -> Path:
+    (root / "sys" / "kernel" / "random").mkdir(parents=True)
+    (root / "sys" / "kernel" / "random" / "boot_id").write_text(boot + "\n", encoding="ascii")
+    (root / "self" / "ns").mkdir(parents=True)
+    (root / "self" / "ns" / "pid").write_text("", encoding="ascii")
+    return root
+
+
+def test_on_linux_the_boot_names_the_boot_id_and_the_pid_namespace(tmp_path):
+    proc = _fake_proc(tmp_path, "7d2f3c1e-0b1a-4c5d-9e8f-123456789abc")
+    namespace = os.stat(proc / "self" / "ns" / "pid").st_ino
+
+    value = leftovers.boot_id("linux", proc=proc)
+
+    assert value == f"linux:7d2f3c1e-0b1a-4c5d-9e8f-123456789abc:{namespace}"
+
+
+def test_on_linux_without_proc_the_boot_is_unknown(tmp_path):
+    assert leftovers.boot_id("linux", proc=tmp_path / "missing") == ""
+
+
+def test_a_boot_id_of_another_shape_is_unknown(tmp_path):
+    proc = _fake_proc(tmp_path, "not a boot id; rm -rf ~")
+
+    assert leftovers.boot_id("linux", proc=proc) == ""
+
+
+def test_on_macos_the_boot_is_the_boot_session_uuid_from_sysctl():
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0, stdout="0F8A1B2C-3D4E-5F60-7182-93A4B5C6D7E8\n")
+
+    assert leftovers.boot_id("darwin", run=run) == "darwin:0F8A1B2C-3D4E-5F60-7182-93A4B5C6D7E8"
+    cmd, kwargs = calls[0]
+    assert cmd == ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"]
+    assert kwargs.get("shell", False) is False
+    assert kwargs["env"] == {"LC_ALL": "C"}
+    assert kwargs["timeout"] > 0
+
+
+@pytest.mark.parametrize("failure", ["oserror", "timeout", "exit-code", "empty"])
+def test_on_macos_a_failing_sysctl_leaves_the_boot_unknown(failure):
+    def run(cmd, **kwargs):
+        if failure == "oserror":
+            raise FileNotFoundError(cmd[0])
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 5)
+        return subprocess.CompletedProcess(cmd, 1 if failure == "exit-code" else 0, stdout="")
+
+    assert leftovers.boot_id("darwin", run=run) == ""
+
+
+def test_elsewhere_the_boot_is_unknown():
+    assert leftovers.boot_id("win32") == ""
+    assert leftovers.boot_id("freebsd14") == ""
 
 
 def test_the_ps_table_runs_bin_ps_without_a_shell_and_asks_for_sessions():
@@ -486,7 +665,13 @@ def test_the_ps_table_runs_bin_ps_without_a_shell_and_asks_for_sessions():
     def run(cmd, **kwargs):
         calls.append((cmd, kwargs))
         return subprocess.CompletedProcess(
-            cmd, 0, stdout=" 4300 501 S\n 4301 501 S\n 4302 501 Z\n 4303 502 S\n 4305 501 S\n"
+            cmd,
+            0,
+            stdout=(
+                " 4300 501 S    /opt/homebrew/bin/node\n"
+                " 4301 501 S    /Applications/My Tools/llama server\n"
+                " 4302 501 Z    sh\n 4303 502 S    zsh\n 4305 501 S    gone\n"
+            ),
         )
 
     def lookup(index: int):
@@ -499,7 +684,10 @@ def test_the_ps_table_runs_bin_ps_without_a_shell_and_asks_for_sessions():
 
     table = leftovers.ps_table(501, run=run, getsid=lookup(0), getpgid=lookup(1))
 
-    assert table == [Process(4300, 501, 4300, 4000), Process(4301, 501, 4300, 4000)]
+    assert table == [
+        Process(4300, 501, 4300, 4000, "node"),
+        Process(4301, 501, 4300, 4000, "llama server"),
+    ]
     cmd, kwargs = calls[0]
     assert cmd[0] == "/bin/ps"
     assert "-A" in cmd
@@ -613,6 +801,7 @@ def test_leftovers_of_a_killed_supervisor_are_stopped_and_nothing_else(tmp_path,
         # The decoy's group is listed too, but lives in another session: never a target.
         groups=(RunGroup("service", pids["service"]), RunGroup("decoy", decoy.pid)),
         grace_s=5.0,
+        boot=leftovers.current_boot(),
     )
 
     found = leftovers.find_leftovers(info)
