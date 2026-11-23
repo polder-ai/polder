@@ -985,6 +985,7 @@ def test_a_service_never_started_has_no_up_s(monkeypatch):
         "pydantic_core._pydantic_core.ValidationError: 1 validation error for Settings",
         "Error: listen EADDRINUSE: address already in use 127.0.0.1:3000",
         f"  [cause]: Error: {IDENTITY}",
+        "  [cause]: TypeError: Cannot read properties of undefined (reading 'enabled')",
     ],
 )
 def test_error_shaped_lines_are_kept(line):
@@ -1064,7 +1065,7 @@ def test_a_very_long_error_line_is_cut_before_it_is_redacted(monkeypatch):
 
 def test_the_last_error_masks_this_runs_own_secrets(monkeypatch):
     # Short values with dots: no other redaction rule would catch them.
-    monkeypatch.setattr(run_all, "_run_secrets", {"k3y.v4lue.x9", "t0k.en.q7w"})
+    monkeypatch.setattr(run_all, "_run_secrets", frozenset({"k3y.v4lue.x9", "t0k.en.q7w"}))
     service, _started = _printing(
         monkeypatch, ["ERROR: upstream refused k3y.v4lue.x9 and t0k.en.q7w"]
     )
@@ -1080,7 +1081,7 @@ def test_the_last_error_masks_this_runs_own_secrets(monkeypatch):
 def test_the_llama_key_and_the_channel_token_are_remembered_as_run_secrets(
     children, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(run_all, "_run_secrets", set())
+    monkeypatch.setattr(run_all, "_run_secrets", frozenset())
     monkeypatch.setattr(run_all, "_llama_key", "")
     key = run_all.llama_api_key()
     control = _control(children, [_spec("api", 3000)], running=("api",))

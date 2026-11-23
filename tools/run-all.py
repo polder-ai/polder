@@ -1478,24 +1478,27 @@ _ERROR_SHAPE = re.compile(
     r"|^[\w.]*(?:Error|Exception)\b:"
     r"|^\[Nest\]\s.*\s(?:ERROR|FATAL)\b"
 )
-_CAUSE_LINE = re.compile(r"^\s*\[cause\]: Error:")
+_CAUSE_LINE = re.compile(r"^\s*\[cause\]: [\w.]*(?:Error|Exception):")
 _STACK_FRAME = re.compile(r"^\s*(?:at\s|File \")")
 _ANSI_SEQUENCE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 LAST_ERROR_MAX_CHARS = 500
 # The values of this run's own secrets (the llama-server key, the control-channel token): masked
 # in `last_error` whatever the shape they appear in.
-_run_secrets: set[str] = set()
+# A frozenset that is replaced, never changed in place, so a pump thread can iterate it safely.
+_run_secrets: frozenset[str] = frozenset()
 
 
 def remember_secret(value: str) -> None:
     """Mask ``value`` in every `last_error` from now on."""
+    global _run_secrets
     if value:
-        _run_secrets.add(value)
+        _run_secrets = _run_secrets | {value}
 
 
 def mask_run_secrets(text: str) -> str:
     """``text`` with each value :func:`remember_secret` was given replaced by `<redacted>`."""
-    for value in sorted(_run_secrets, key=len, reverse=True):
+    secrets = _run_secrets
+    for value in sorted(secrets, key=len, reverse=True):
         text = text.replace(value, "<redacted>")
     return text
 
