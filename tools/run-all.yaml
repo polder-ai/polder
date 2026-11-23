@@ -211,8 +211,10 @@ services:
   # Each binds to server.host/server.port of its own config.yaml (loopback only). Ingestion
   # is not a service: run `uv run polder-<agent>-pipeline` (or the agent's own schedule)
   # when the source changed. An agent starts only once `agents/<id>/config.yaml` exists
-  # (`requires_config`): copy its config.example.yaml and edit it. Until then run-all skips it
-  # with a notice, so an agent you do not use never runs on placeholder settings.
+  # (`requires_config`): copy its config.example.yaml and edit it. With POLDER_DATA_DIR set the
+  # file is `<data>/config/agents/<id>/config.yaml` instead, and the notice names that path.
+  # Until then run-all skips it with a notice, so an agent you do not use never runs on
+  # placeholder settings.
   # HF_HUB_OFFLINE pins the offline default against whatever the
   # operator's shell exports; `--allow-network-bootstrap` sets it to 0 for one run.
   filesystem-agent:

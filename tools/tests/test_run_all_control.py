@@ -878,6 +878,28 @@ def test_preflight_reports_skips_prerequisites_and_taken_ports(tmp_path, monkeyp
     json.dumps(report)  # what --preflight prints
 
 
+def test_preflight_names_the_data_dir_config_with_a_data_dir(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "agents" / "jira").mkdir(parents=True)
+    (repo / "agents" / "jira" / "config.example.yaml").write_text("x: 1\n", encoding="utf-8")
+    data = tmp_path / "Zoe Muller" / "App Data" / "Polder"
+    monkeypatch.setattr(run_all, "REPO_ROOT", repo)
+    monkeypatch.delenv("POLDER_JIRA_CONFIG", raising=False)
+    monkeypatch.setenv("POLDER_DATA_DIR", str(data))
+    monkeypatch.setattr(run_all, "load_section", lambda name, path=None: {})
+    selected = [_spec("jira-agent", 9999, requires_config="agents/jira/config.yaml")]
+
+    report = run_all.preflight_report(selected, "cpu-16gb", listening=lambda a: False)
+
+    [jira] = report["services"]
+    target = str(data / "config" / "agents" / "jira" / "config.yaml")
+    assert jira["skipped"] == f"{target} does not exist"
+    assert (jira["skip_kind"], jira["config_path"]) == ("config", target)
+    assert jira["config_example"] == str(repo / "agents" / "jira" / "config.example.yaml")
+    assert Path(jira["config_example"]).is_absolute()
+    json.dumps(report)
+
+
 def test_main_preflight_prints_json_and_starts_nothing(tmp_path, monkeypatch, capsys):
     config = tmp_path / "inventory.yaml"
     config.write_text(

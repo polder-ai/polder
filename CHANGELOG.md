@@ -377,6 +377,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tools/diagnostics.py` no longer masks package versions as e-mail addresses (`python@3.14` in a
   Homebrew path, `name@1.2.3` in a pnpm path); real addresses are still replaced by `<email>`
   (part of #52).
+- With a data directory, the skip hints of run-all, `polder status` and `polder doctor` for an
+  agent without a config file name `<data>/config/agents/<id>/config.yaml` and the full path of
+  the example, instead of the repository-relative `agents/<id>/config.yaml` (part of #52).
 
 ### Security
 

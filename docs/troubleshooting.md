@@ -152,6 +152,25 @@ cp agents/filesystem/config.example.yaml agents/filesystem/config.yaml
 
 On Windows, use `copy` in place of `cp`. Then restart run-all.
 
+With a data directory (`POLDER_DATA_DIR`, as in an installed bundle), the message names the file
+under that directory instead (`<data>/config/agents/filesystem/config.yaml`), and `polder status`
+and `polder doctor` name it too. Copy the example there, using the full paths from the message.
+In PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force "<data>\config\agents\filesystem" | Out-Null
+Copy-Item "<polder folder>\agents\filesystem\config.example.yaml" "<data>\config\agents\filesystem\config.yaml"
+```
+
+In bash:
+
+```bash
+mkdir -p "<data>/config/agents/filesystem"
+cp "<polder folder>/agents/filesystem/config.example.yaml" "<data>/config/agents/filesystem/config.yaml"
+```
+
+Then restart run-all.
+
 The same message for `confluence-agent` or `jira-agent` is expected. Those agents need credentials
 and stay off until you configure them. The web app may then show "Confluence skipped" and "Jira
 skipped" while it answers.

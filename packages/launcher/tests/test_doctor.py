@@ -176,6 +176,34 @@ def test_a_missing_agent_config_says_which_example_to_copy(installation):
     assert "setup.py" not in check.fix
 
 
+def test_a_data_dir_config_skip_names_the_data_dir_file(installation):
+    target = str(Path(installation.env["POLDER_DATA_DIR"]) / "config" / "agents" / "jira")
+    target = str(Path(target) / "config.yaml")
+    example = str(Path(installation.root) / "agents" / "jira" / "config.example.yaml")
+    checks = doctor.run_checks(
+        installation,
+        [],
+        run=_preflight(
+            _svc(
+                "jira-agent",
+                skipped=f"{target} does not exist",
+                skip_kind="config",
+                config_path=target,
+                config_example=example,
+            )
+        ),
+        which=_which({}),
+    )
+
+    [check] = [c for c in checks if c.text.startswith("jira-agent")]
+    assert check.level == doctor.WARN
+    assert check.text == f"jira-agent does not start: {target} does not exist."
+    assert check.fix == (
+        f"Only needed if you use it: copy `{example}` to `{target}` and edit it, "
+        "then start Polder again."
+    )
+
+
 def test_a_service_a_named_program_serves_is_ok_without_a_fix(installation):
     checks = doctor.run_checks(
         installation,

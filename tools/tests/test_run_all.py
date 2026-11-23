@@ -2604,6 +2604,37 @@ def test_an_agent_configured_in_the_data_dir_counts_as_configured(tmp_path):
     assert run_all.missing_config_file(spec, root=tmp_path, environ={}) is not None
 
 
+def test_the_skip_notice_names_the_data_dir_config(data_dir, tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    (repo / "agents" / "jira").mkdir(parents=True)
+    (repo / "agents" / "jira" / "config.example.yaml").write_text("x: 1\n", encoding="utf-8")
+    monkeypatch.setattr(run_all, "REPO_ROOT", repo)
+    monkeypatch.delenv("POLDER_JIRA_CONFIG", raising=False)
+    target = str(data_dir / "config" / "agents" / "jira" / "config.yaml")
+    example = str(repo / "agents" / "jira" / "config.example.yaml")
+
+    planned = run_all.plan_services([("jira-agent", _agent_spec())], False)
+
+    assert planned.skipped == ["jira-agent"]
+    assert planned.skip_reasons == {"jira-agent": f"{target} does not exist"}
+    notice = capsys.readouterr().out
+    assert f"jira-agent skipped: {target} does not exist; copy {example} to it" in notice
+    assert "agents/jira/config.yaml" not in notice.replace(target, "")
+
+
+def test_the_skip_notice_names_the_repo_config_without_a_data_dir(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_all, "REPO_ROOT", tmp_path)
+    monkeypatch.delenv("POLDER_JIRA_CONFIG", raising=False)
+
+    planned = run_all.plan_services([("jira-agent", _agent_spec())], False)
+
+    assert planned.skip_reasons == {"jira-agent": "agents/jira/config.yaml does not exist"}
+    assert (
+        "jira-agent skipped: agents/jira/config.yaml does not exist; copy "
+        "agents/jira/config.example.yaml to it" in capsys.readouterr().out
+    )
+
+
 def test_the_log_dir_falls_back_to_the_data_dir_last(tmp_path):
     fallback = tmp_path / _AWKWARD / "logs" / "run-all"
     assert run_all.resolve_log_dir("", "", fallback) == (fallback, None)

@@ -2140,6 +2140,30 @@ def missing_config_file(
     return required
 
 
+def config_target(required: str, environ: Any = None) -> str:
+    """The configuration file to name in a hint: the one the user has to create.
+
+    With POLDER_DATA_DIR set that is the counterpart under <data>/config/ (where the agents
+    read it), as an absolute path in the platform's own separators; otherwise ``required``,
+    relative to the repository root, unchanged.
+    """
+    in_data_dir = config_file_for(required, os.environ if environ is None else environ)
+    return required if in_data_dir is None else str(in_data_dir)
+
+
+def config_example_target(required: str, environ: Any = None) -> str:
+    """The ``config.example.yaml`` next to ``required``, as named in a hint.
+
+    Relative to the repository root in a checkout, absolute with POLDER_DATA_DIR set (the
+    user copies it from the installation into the data directory, whatever the working
+    directory is).
+    """
+    example = Path(required).with_name("config.example.yaml")
+    if config_file_for(required, os.environ if environ is None else environ) is None:
+        return example.as_posix()
+    return str(REPO_ROOT / example)
+
+
 def service_roles(name: str, spec: dict[str, Any]) -> tuple[str, ...]:
     """The machine roles a service runs on: its `roles:` list, or every role without one.
 
@@ -2356,8 +2380,10 @@ def preflight_report(
     read this.
 
     A skip also has a kind: ``skip_kind`` is ``"config"`` (its configuration file is missing:
-    ``config_path``, relative to the repository root, and ``config_example``, the
-    ``config.example.yaml`` next to it when there is one), ``"served"`` (another program already
+    ``config_path``, relative to the repository root, or absolute under <data>/config/ with
+    POLDER_DATA_DIR set, and ``config_example``, the ``config.example.yaml`` next to the
+    repository file when there is one: relative, or absolute with POLDER_DATA_DIR set),
+    ``"served"`` (another program already
     listens on its address; ``owner`` names it when that can be learned, as for a taken port),
     ``"optional"`` (an optional service that is not installed; ``skipped`` says what needs it,
     and no prerequisite hint is given), or ``""``. The top-level ``launch_id`` says this run-all
@@ -2379,13 +2405,17 @@ def preflight_report(
             "owner": None,
         }
         services.append(entry)
-        needed = missing_config_file(spec, environ={**os.environ, **(spec.get("env") or {})})
+        env = {**os.environ, **(spec.get("env") or {})}
+        needed = missing_config_file(spec, environ=env)
         if needed:
             example = Path(needed).with_name("config.example.yaml").as_posix()
-            entry["skipped"] = f"{needed} does not exist"
+            target = config_target(needed, env)
+            entry["skipped"] = f"{target} does not exist"
             entry["skip_kind"] = "config"
-            entry["config_path"] = needed
-            entry["config_example"] = example if REPO_ROOT.joinpath(example).is_file() else ""
+            entry["config_path"] = target
+            entry["config_example"] = (
+                config_example_target(needed, env) if REPO_ROOT.joinpath(example).is_file() else ""
+            )
             continue
         address = str(spec.get("skip_if_listening") or "")
         if address and probe(address):
@@ -3086,15 +3116,17 @@ def plan_services(services_to_run: list[tuple[str, dict[str, Any]]], detached: b
         policy = parse_restart_policy(name, spec)
         # An agent without a configuration of its own would start on the example
         # placeholders. Say which file to create and move on.
-        needed = missing_config_file(spec, environ={**os.environ, **(spec.get("env") or {})})
+        env = {**os.environ, **(spec.get("env") or {})}
+        needed = missing_config_file(spec, environ=env)
         if needed:
+            target = config_target(needed, env)
             info(
-                f"{name} skipped: {needed} does not exist; copy "
-                f"{Path(needed).with_name('config.example.yaml').as_posix()} to it, "
+                f"{name} skipped: {target} does not exist; copy "
+                f"{config_example_target(needed, env)} to it, "
                 "edit it, and restart run-all to start this agent"
             )
             skipped.append(name)
-            skip_reasons[name] = f"{needed} does not exist"
+            skip_reasons[name] = f"{target} does not exist"
             continue
         # Something else already serves this port (for example the Ollama tray app):
         # leave it alone and do not supervise it either.
