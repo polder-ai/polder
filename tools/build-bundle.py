@@ -723,7 +723,8 @@ def launcher_allowlist(script: str) -> frozenset[str]:
     if match is None:
         raise BuildError("no `case $name in` list in only_bundle_files of Polder.command")
     names = frozenset(n.strip() for n in match.group(1).replace("\\\n", " ").split("|"))
-    if "" in names or any(set(n) & set("*?[]\\") for n in names):
+    # Plain file names only: no pattern, and nothing of another arm the lazy match ran into.
+    if not all(re.fullmatch(r"[A-Za-z0-9._-]+", n) for n in names):
         raise BuildError(f"only_bundle_files must list plain names: {sorted(names)}")
     return names
 

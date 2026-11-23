@@ -9,12 +9,15 @@ POLDER_ROOT=$(pwd -P) || exit 1
 export POLDER_ROOT
 python="$POLDER_ROOT/runtime/python/bin/python3"
 
-# True when $1 holds a control character: an escape sequence or a line break in a folder name
-# must not reach the terminal. Also true for the Unicode characters a terminal may act on or that
-# make a name read differently (UTF-8): C1 controls U+0080-U+009F, U+2028 and U+2029, and the
-# bidi controls U+061C, U+200E, U+200F, U+202A-U+202E and U+2066-U+2069. Other non-ASCII names
-# are fine. od prints the bytes as octal text, so no shell's locale or byte handling plays a
-# part; if od fails, the name counts as one with a control character.
+# True when $1 holds a control character: an escape sequence or a line break in a path must not
+# reach the terminal. In a UTF-8 locale, bash's [[:cntrl:]] also matches other invisible format
+# characters; that errs on the safe side. Also true for the Unicode characters a terminal may act
+# on or that make a name read differently (UTF-8): C1 controls U+0080-U+009F, U+2028 and U+2029,
+# and the bidi controls U+061C, U+200E, U+200F, U+202A-U+202E and U+2066-U+2069. Other non-ASCII
+# names are fine. For these, od prints the bytes as octal text, so no shell's locale or byte
+# handling plays a part in finding them; if od fails, the path counts as one with a control
+# character. Valid UTF-8 is assumed; invalid bytes are possible only on Linux and reach only the
+# missing-Python message.
 has_control() {
   case $1 in
     *[[:cntrl:]]*) return 0 ;;
@@ -59,10 +62,10 @@ killed_by_quarantine() {
 
 # True when every entry of this folder comes from the Polder ZIP. The ZIP has no folder of its
 # own, so it may have been extracted into a folder that holds other files too. The names are
-# the top level of a bundle (tools/build-bundle.py; tools/tests/test_build_bundle.py keeps the
-# two in step), and the .DS_Store of Finder. Only the top level is checked: files added inside a
-# folder Polder ships (examples/corpus, or the files of an old install a new ZIP was extracted
-# over) go unnoticed, so the install guide asks for a new, empty folder.
+# the top level of a bundle (tools/build-bundle.py refuses any other top-level name), and the
+# .DS_Store of Finder. Only the top level is checked: files added inside a folder Polder ships
+# (examples/corpus, or the files of an old install a new ZIP was extracted over) go unnoticed,
+# so the install guide asks for a new, empty folder.
 only_bundle_files() {
   for entry in "$POLDER_ROOT"/* "$POLDER_ROOT"/.[!.]* "$POLDER_ROOT"/..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
@@ -97,8 +100,8 @@ shared_folder() {
 
 # Explains the kill and prints the command that removes the mark from this folder. The user
 # runs it; this script does not. With -s it leaves the target of a link alone, wherever the link
-# points. The command is printed only for a folder that holds nothing but Polder, and never with
-# a folder name that has a control character in it.
+# points. The command is printed only for a folder that holds nothing but Polder, and never for
+# a folder whose path has a control character in it.
 explain_quarantine() {
   if shared_folder || ! only_bundle_files; then
     printf '%s\n' "" \
@@ -113,8 +116,8 @@ explain_quarantine() {
     "carry the quarantine mark macOS puts on downloads."
   if has_control "$POLDER_ROOT"; then
     printf '%s\n' \
-      "Its folder name contains control characters: rename the folder to ordinary" \
-      "characters and start Polder again." ""
+      "The path of its folder contains control characters: move Polder to a folder whose path" \
+      "has only ordinary characters, and start Polder again." ""
     return
   fi
   folder="'$(printf '%s' "$POLDER_ROOT" | LC_ALL=C sed "s/'/'\\\\''/g")'"

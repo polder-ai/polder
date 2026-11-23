@@ -504,8 +504,14 @@ def test_check_tree_leaves_a_windows_bundle_to_its_own_launcher(tmp_path: Path) 
             "plain names",
         ),
         ("only_bundle_files() {\n  case $name in\n    runtime | ) ;;\n  esac\n}\n", "plain names"),
+        # The lazy match runs on to the next arm: a name must not swallow `) return 1 ;;`.
+        (
+            "only_bundle_files() {\n  case $name in\n    foo | bar) return 1 ;;\n"
+            "    runtime) ;;\n  esac\n}\n",
+            "plain names",
+        ),
     ],
-    ids=["no-function", "no-case", "pattern", "empty"],
+    ids=["no-function", "no-case", "pattern", "empty", "arm-with-action"],
 )
 def test_launcher_allowlist_refuses_another_shape(script: str, message: str) -> None:
     with pytest.raises(bb.BuildError, match=message):

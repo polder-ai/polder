@@ -178,9 +178,10 @@ a new version over an old install folder. When the folder holds anything besides
 which is usually the case when you extracted straight into `Downloads`, `Desktop`, `Documents`,
 your home folder, or the root of an external drive, the window says Polder is not in a folder of
 its own and prints no command. Extract the ZIP again into a new, empty folder and start Polder
-from there. When the folder name contains control characters, including invisible Unicode
-characters that change how text is shown, such as direction marks, the window asks you to rename
-the folder and prints no command.
+from there. When the path of the install folder contains control characters, including invisible
+Unicode characters that change how text is shown, such as direction marks, the window asks you to
+move Polder to a folder whose path has only ordinary characters and prints no command. That path
+includes the names of the folders above the install folder.
 
 ### If macOS blocks Polder.command itself
 
