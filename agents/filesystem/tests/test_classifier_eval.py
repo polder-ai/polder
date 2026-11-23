@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import ModuleType
 from typing import Any
 
@@ -458,6 +458,67 @@ def test_redact_paths(ev, monkeypatch, tmp_path, text, expected):
     # The home folder written with forward slashes, as YAML and llama.cpp print it.
     text = text.replace("{home}", tmp_path.as_posix())
     assert ev.redact_paths(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("home", "text", "expected"),
+    [
+        (
+            PurePosixPath("/srv/home/Jan de Vries"),
+            "/srv/home/Jan de Vries/a b/x.pdf",
+            "~/a b/x.pdf",
+        ),
+        (
+            PurePosixPath("/srv/home/Jan de Vries"),
+            "write to /srv/home/Jan de Vries/bin failed",
+            "write to ~/bin failed",
+        ),
+        (
+            PureWindowsPath(r"\\server.example.test\share\Jan de Vries"),
+            r"open \\server.example.test\share\Jan de Vries\a b\x.pdf failed",
+            "open ~/a b\\x.pdf failed",
+        ),
+    ],
+)
+def test_redact_paths_home_with_spaces_on_every_os(ev, monkeypatch, home, text, expected):
+    """#101: a home with a space in its name is redacted whole, whatever the OS runs the test."""
+    monkeypatch.setattr(ev.Path, "home", classmethod(lambda cls: home))
+    assert ev.redact_paths(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("home", "repo", "text", "expected"),
+    [
+        # A repository inside the home folder: the repository root wins, so no `~/src/polder`.
+        (
+            PurePosixPath("/srv/home/Jan de Vries"),
+            PurePosixPath("/srv/home/Jan de Vries/src/polder"),
+            "/srv/home/Jan de Vries/src/polder/conf/x.yaml missing",
+            "conf/x.yaml missing",
+        ),
+        # A drive-letter home with a space, in the backslash form Windows prints.
+        (
+            PureWindowsPath(r"C:\Users\Jan de Vries"),  # hygiene: allow
+            PurePosixPath("/srv/repo/polder"),
+            r"open C:\Users\Jan de Vries\a b\x.pdf failed",  # hygiene: allow
+            "open ~/a b\\x.pdf failed",
+        ),
+        # A home that is only the start of a sibling folder's name is not a match.
+        (
+            PurePosixPath("/srv/home/Jan"),
+            PurePosixPath("/srv/repo/polder"),
+            "/srv/home/Janneke/x.pdf",
+            "x.pdf",
+        ),
+    ],
+)
+def test_redact_paths_roots_on_every_os(ev, monkeypatch, home, repo, text, expected):
+    """#101: the repository root, a drive-letter home, and a name prefix redact as intended."""
+    monkeypatch.setattr(ev.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(ev, "REPO_ROOT", repo)
+    redacted = ev.redact_paths(text)
+    assert redacted == expected
+    assert "Jan de Vries" not in redacted
 
 
 # --- Report ----------------------------------------------------------------------------------

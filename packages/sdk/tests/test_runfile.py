@@ -444,7 +444,9 @@ def test_on_windows_the_run_file_gets_an_owner_only_access_list(monkeypatch):
     ] == ("*S-1-5-21-1:(OI)(CI)F")
 
 
-def test_a_failing_icacls_is_reported_not_raised():
+def test_a_failing_icacls_is_reported_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runfile, "system_icacls", lambda: "icacls")
+
     def run(cmd, **kwargs):
         return subprocess.CompletedProcess(cmd, 5, "", "denied")
 
@@ -497,7 +499,11 @@ def test_a_temporary_file_that_cannot_be_removed_is_reported_and_the_error_kept(
     assert "held by another process" in problems[0]
 
 
-def test_an_unexpected_error_while_restricting_is_not_swallowed() -> None:
+def test_an_unexpected_error_while_restricting_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runfile, "system_icacls", lambda: "icacls")
+
     def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
         raise TypeError("unexpected")
 

@@ -400,7 +400,7 @@ def redact_paths(text: str) -> str:
         plain = str(root).rstrip("\\/")
         if len(plain) < 2:  # a home of "/" would match everything
             continue
-        parts = [re.escape(p) for p in re.split(r"[\\/]+", plain)]
+        parts = [re.escape(p) for p in re.split(r"[\\/]+", plain) if p]
         form = r"[\\/]+".join(parts)
         if plain.startswith(("\\", "/")):
             form = r"[\\/]+" + form
