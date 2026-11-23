@@ -80,9 +80,9 @@ export class IdentityMiddleware implements NestMiddleware {
     } else if (cookieValue && isUuid(cookieValue)) {
       userId = cookieValue;
       if (headerValue && headerValue !== cookieValue) {
-        this.logger.warn(
-          `X-User-Id header (${headerValue}) does not match cookie (${cookieValue}); cookie wins`,
-        );
+        // Neither value goes into the message: both are the anonymous identity, and pino's
+        // redaction only reaches structured fields, not message text.
+        this.logger.warn('X-User-Id header does not match the identity cookie; cookie wins');
       }
     } else if (headerValue && isUuid(headerValue)) {
       userId = headerValue;

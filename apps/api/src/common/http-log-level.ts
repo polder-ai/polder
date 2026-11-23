@@ -3,7 +3,8 @@
  *
  * The web app polls GET /healthz every 10 s per visible tab, so successful probes would otherwise
  * make up most of `polder logs`. They log at debug (POLDER_LOG_LEVEL=debug shows them). A probe
- * that fails (403 from the host check, 5xx, a thrown error) and every other request stay at info.
+ * that does not succeed (a redirect, 403 from the host check, 5xx, a thrown error) and every other
+ * request stay at info.
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -21,7 +22,8 @@ export function httpLogLevel(
   const quiet =
     (req.method === 'GET' || req.method === 'HEAD') &&
     HEALTH_PATH.test(url) &&
-    res.statusCode < 400 &&
+    // Only 2xx and 304: a redirect (plain HTTP to a TLS-only gateway) stays visible.
+    ((res.statusCode >= 200 && res.statusCode < 300) || res.statusCode === 304) &&
     err === undefined;
   return quiet ? 'debug' : 'info';
 }

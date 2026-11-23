@@ -93,7 +93,7 @@ describe('httpLogLevel through a real pino-http instance', () => {
       expect(done[0]?.level).toBe(LEVEL_INFO);
     });
 
-    it.each([403, 503])('still logs a /healthz probe that answers %i at info', async (status) => {
+    it.each([301, 403, 503])('still logs a /healthz probe that answers %i at info', async (status) => {
       const { server, lines } = startServer('info', () => status);
       await request(server).get('/healthz').expect(status);
       const done = completedFor(lines, '/healthz');
@@ -117,6 +117,19 @@ describe('httpLogLevel through a real pino-http instance', () => {
         expect(done[0]?.level).toBe(LEVEL_INFO);
       },
     );
+  });
+
+  describe('after a router rewrote req.url', () => {
+    const probe = (originalUrl: string, url: string) =>
+      httpLogLevel(
+        { method: 'GET', originalUrl, url } as unknown as IncomingMessage,
+        { statusCode: 200 } as ServerResponse,
+      );
+
+    it('judges the original path, not the rewritten one', () => {
+      expect(probe('/healthz', '/')).toBe('debug');
+      expect(probe('/api/healthz', '/healthz')).toBe('info');
+    });
   });
 
   describe('at debug level', () => {

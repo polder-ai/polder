@@ -115,6 +115,8 @@ describe('IdentityMiddleware', () => {
     expect((req as Request & { userId: string }).userId).toBe(VALID_UUID);
     expect(warnSpy).toHaveBeenCalled();
     expect(warnSpy.mock.calls[0][0]).toMatch(/cookie wins/i);
+    expect(warnSpy.mock.calls[0][0]).not.toContain(VALID_UUID);
+    expect(warnSpy.mock.calls[0][0]).not.toContain(OTHER_UUID);
   });
 
   it('appends Secure when requireHttps=true', async () => {

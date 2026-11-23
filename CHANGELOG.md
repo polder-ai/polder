@@ -383,7 +383,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `polder logs` shows the other services and indexing again: the gateway logs a successful
   `GET /healthz` (the web app's 10-second connectivity poll) at debug level instead of info. The
   request log now also censors the `X-User-Id` and `Proxy-Authorization` headers, like the
-  identity cookie (part of #52).
+  identity cookie, and the warning about an `X-User-Id` that does not match the cookie no longer
+  prints either value (part of #52).
 
 ### Security
 
