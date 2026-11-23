@@ -16,7 +16,8 @@ the console ([Running the platform](../operations/run-all.md)):
   back in.
 - On Windows the supervisor puts itself and its children in a job object that kills every member
   when the last handle closes (`tools/win_supervision.py`). That prevents orphans when the
-  supervisor dies, but it is a hard kill, not a clean stop.
+  supervisor dies, but it is a hard kill, not a clean stop. macOS and Linux have no such job; see
+  [ADR 0016](0016-cleanup-after-a-supervisor-crash.md) for how Polder cleans up there.
 
 A launcher or desktop shell ([ADR 0006](0006-packaging-and-desktop-shell.md)) has no console to
 press Ctrl+C in. On Windows a program without a console cannot easily send a console control event

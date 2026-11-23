@@ -211,14 +211,35 @@ uv run polder stop
 ```
 
 If that says `Polder is not running.`, the program is a leftover of a run that ended without
-cleaning up, or something else entirely. End it with Activity Monitor (macOS), Task Manager
-(Windows), or `kill 4242` (Linux, macOS), then run `uv run polder start` again.
+cleaning up, or something else entirely.
+
+On macOS and Linux, a run that `polder start` began and that ended in a crash, a `kill -9`, or a
+Force Quit of run-all leaves its services running. Polder finds them again from the run file:
+`uv run polder stop` stops them, and `uv run polder start` stops them by itself, says which it
+stopped, and goes on. It touches only processes of your own user that belong to that run. A port
+held by any other program still stops `polder start`, as above. If some of them survive the stop,
+`polder start` prints `Polder did not start.`; see
+[Still running](#still-running) below.
+
+Do it by hand only when Polder cannot: the run was started in a terminal with
+`tools/run-all.py`, the run file is gone, or the process is not yours. End the program with
+Activity Monitor (macOS), Task Manager (Windows), or `kill 4242` (Linux, macOS), then run
+`uv run polder start` again.
 
 ### Polder is not running. A run file from an earlier run (pid …) was left behind
 
 Polder ended without removing its run file `run.json`, for example after a crash, a forced quit,
 or a restart of the computer. Nothing is wrong: `uv run polder start` and `uv run polder stop`
 remove it. You can also delete the file yourself; the message names where it is.
+
+On macOS and Linux the services of that run may still be running. `polder status` then says
+`An earlier Polder (pid …) was stopped without stopping its services; these still run:` and the
+names. Run `uv run polder stop`, or
+simply `uv run polder start`: either one stops the leftovers first and removes the file after
+they are gone. If some survive, the file stays, and a second `uv run polder stop` finds them
+again. Delete the file yourself only after you checked that no service of the run is left. For the
+details, see
+[Leftover processes](operations/run-all.md#leftover-processes).
 
 ### Polder does not use …/run.json: … refusing it
 
@@ -274,6 +295,37 @@ group, not to you. Ask that account, or an administrator, to give it back to you
 data to a folder you created. When it says `could not read the permissions of …` or `… has
 permissions Polder cannot check`, look at the folder with `icacls "<folder>"`: every line should
 name your account only.
+
+### Still running: …
+
+macOS and Linux. `uv run polder stop` or `uv run polder start` tried to stop the services a crashed
+run left behind, and some of them did not end. Polder prints `Still running:` with the names,
+says that it keeps the run file, and says that `stop` can try again. `polder start` then adds
+`Polder did not start.` and exits with code 1. Polder keeps the run file on purpose: it is the
+record that lets the next attempt find the processes. Run the command again first.
+
+If a process still runs, stop it by hand. The processes must be yours; Polder never signals
+another user's processes, and neither should you. The names are services (such as `api`) or
+`process group N`. List the session of the run, where `<sid>` is the pid in the earlier message
+`An earlier Polder (pid …) was stopped without stopping its services`:
+
+```bash
+pgrep -l -s <sid>
+```
+
+Ask each process to stop, and wait a few seconds:
+
+```bash
+kill <pid>
+```
+
+Only when one is still there, use `kill -9 <pid>`. Then run `uv run polder stop` once more, which
+removes the run file when nothing is left. You can also delete the file yourself, once you have
+checked that no process of the session is left.
+
+Polder cannot always see what a run left behind. When the process table cannot be read,
+`polder stop` keeps the run file and says why, `polder start` warns and goes on, and
+`polder status` adds a line. Look for the processes yourself, as above.
 
 ### Warning: Polder could not be started outside this window's job; it may stop when this window closes.
 

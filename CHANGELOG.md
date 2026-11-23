@@ -394,6 +394,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   by default (`--dev` keeps `nest start --watch`), so a failed start ends the process. The
   diagnostics report now also withholds log lines with an `input`, `input_value` or `detail`
   field (part of #52).
+- On macOS and Linux, after a crash or `kill -9` of run-all, `polder stop` and `polder start` stop
+  the services it left running (SIGTERM gateway first, then SIGKILL after the grace period), and
+  `polder status` names them. `run.json` records the run's session and service process groups for
+  this; a process counts only if it is yours and in the dead supervisor's session. If any survive,
+  the run file is kept and `polder start` does not start (ADR 0016, part of #52).
 
 ### Security
 
