@@ -62,6 +62,21 @@ def _no_local_llama_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(polder_net, "run_file_key", lambda environ=None: "")
 
 
+@pytest.fixture
+def private_environ(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Replace ``os.environ`` with a copy for one test (#103).
+
+    A command's ``main()`` prepares the process environment (fork safety, thread counts,
+    ``HF_HUB_OFFLINE``); in-process, that would leak into the rest of the suite. Request this
+    fixture in every test that calls a ``main()`` or ``_prepare_environment()``. Deliberately not
+    autouse, and no session-wide environment restore: one taken before the package ``__init__``
+    ran would drop its ``KMP_DUPLICATE_LIB_OK``, and torch would then abort on macOS.
+    """
+    env = dict(os.environ)
+    monkeypatch.setattr(os, "environ", env)
+    return env
+
+
 class _TesseractNotFoundError(OSError):
     """Raised by the stub, like pytesseract does when the binary is missing."""
 

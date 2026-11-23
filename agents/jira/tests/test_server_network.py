@@ -16,7 +16,9 @@ from fastapi.testclient import TestClient
 from polder_agent_jira.cli import run_server
 
 
-def test_the_served_app_answers_only_loopback_host_names(monkeypatch: Any, tmp_path: Path) -> None:
+def test_the_served_app_answers_only_loopback_host_names(
+    monkeypatch: Any, tmp_path: Path, private_environ: dict[str, str]
+) -> None:
     config = tmp_path / "config.yaml"
     config.write_text(
         textwrap.dedent(f"""

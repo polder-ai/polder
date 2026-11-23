@@ -2,8 +2,9 @@
 
 Invoked as a SUBPROCESS by the pipeline command, the scheduler, and the
 /api/rebuild-index endpoint, never in-process: embedding libraries are not
-fork-safe on macOS, so the environment prelude below must run before any of
-them is imported. Also works standalone:
+fork-safe on macOS, so the environment prelude (``_prepare_environment``, the
+first statement of ``main()``) must run before any of them is imported. Importing
+this module leaves the environment alone. Also works standalone:
 
     polder-filesystem-rebuild-index                          # incremental, all dirty domains
     polder-filesystem-rebuild-index --domain FINANCE         # only FINANCE
@@ -17,51 +18,17 @@ are embedded. Every shard line reports the split as
 `N reused / M newly embedded`.
 """
 
-# === macOS fork-safety prelude: MUST run before ANY other import ===
+import argparse
 import contextlib
+import logging
 import multiprocessing
 import os
 import sys
-
-# sys.platform, not platform.system(): the latter routes through WMI on
-# Windows (Python 3.12+) and hangs indefinitely when Winmgmt is wedged.
-if sys.platform == "darwin":
-    os.environ["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
-    os.environ["no_proxy"] = "*"
-    with contextlib.suppress(RuntimeError):  # already set
-        multiprocessing.set_start_method("spawn")
-    # Fork-safety: single-threaded BLAS/torch on macOS only.
-    os.environ["OMP_NUM_THREADS"] = "1"
-    os.environ["MKL_NUM_THREADS"] = "1"
-else:
-    # No fork-safety concern off macOS: OMP=1 here would throttle CPU
-    # embedding to a single core (several times slower on a many-core
-    # machine; scaling saturates around 16 threads). A dedicated
-    # POLDER_FILESYSTEM_EMBED_THREADS always wins; otherwise a pre-set
-    # OMP_NUM_THREADS from the environment is respected.
-    if _threads := os.environ.get("POLDER_FILESYSTEM_EMBED_THREADS"):
-        os.environ["OMP_NUM_THREADS"] = _threads
-        os.environ["MKL_NUM_THREADS"] = _threads
-    else:
-        _threads = str(min(os.cpu_count() or 4, 16))
-        os.environ.setdefault("OMP_NUM_THREADS", _threads)
-        os.environ.setdefault("MKL_NUM_THREADS", _threads)
-    # An inherited OMP_THREAD_LIMIT (e.g. "1", meant for tesseract children
-    # of the pipeline process) silently overrides OMP_NUM_THREADS: libiomp
-    # then warns 'Cannot form a team with N threads, using 1 instead' and
-    # embeds single-threaded. Align it with the effective thread count;
-    # POLDER_FILESYSTEM_EMBED_THREADS=1 is the supported way to throttle.
-    os.environ["OMP_THREAD_LIMIT"] = os.environ["OMP_NUM_THREADS"]
-
-os.environ["LOKY_MAX_CPU_COUNT"] = "1"
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-
-import argparse
-import logging
 from datetime import UTC
 from pathlib import Path
 from typing import Any
+
+from polder_sdk.device import macos_fork_safety
 
 # Windows subprocess pipes default to cp1252: reconfigure so non-ASCII text and
 # glyphs in log lines survive the pipe back to the parent process.
@@ -244,8 +211,49 @@ def _explain_preflight_failure(
     return cause, None
 
 
+def _prepare_environment() -> None:
+    """macOS fork-safety prelude: the first statement of main(), before any heavy import.
+
+    Runs in main(), not at import, so importing this module (pytest collection, for one) leaves
+    the environment alone.
+    """
+    # sys.platform, not platform.system(): the latter routes through WMI on
+    # Windows (Python 3.12+) and hangs indefinitely when Winmgmt is wedged.
+    if sys.platform == "darwin":
+        macos_fork_safety(sys.platform)
+        with contextlib.suppress(RuntimeError):  # already set
+            multiprocessing.set_start_method("spawn")
+        # Fork-safety: single-threaded BLAS/torch on macOS only.
+        os.environ["OMP_NUM_THREADS"] = "1"
+        os.environ["MKL_NUM_THREADS"] = "1"
+    else:
+        # No fork-safety concern off macOS: OMP=1 here would throttle CPU
+        # embedding to a single core (several times slower on a many-core
+        # machine; scaling saturates around 16 threads). A dedicated
+        # POLDER_FILESYSTEM_EMBED_THREADS always wins; otherwise a pre-set
+        # OMP_NUM_THREADS from the environment is respected.
+        if threads := os.environ.get("POLDER_FILESYSTEM_EMBED_THREADS"):
+            os.environ["OMP_NUM_THREADS"] = threads
+            os.environ["MKL_NUM_THREADS"] = threads
+        else:
+            threads = str(min(os.cpu_count() or 4, 16))
+            os.environ.setdefault("OMP_NUM_THREADS", threads)
+            os.environ.setdefault("MKL_NUM_THREADS", threads)
+        # An inherited OMP_THREAD_LIMIT (e.g. "1", meant for tesseract children
+        # of the pipeline process) silently overrides OMP_NUM_THREADS: libiomp
+        # then warns 'Cannot form a team with N threads, using 1 instead' and
+        # embeds single-threaded. Align it with the effective thread count;
+        # POLDER_FILESYSTEM_EMBED_THREADS=1 is the supported way to throttle.
+        os.environ["OMP_THREAD_LIMIT"] = os.environ["OMP_NUM_THREADS"]
+
+    os.environ["LOKY_MAX_CPU_COUNT"] = "1"
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Rebuild the dirty (or the named) domain shards."""
+    _prepare_environment()
     parser = argparse.ArgumentParser(
         description="Per-domain incremental FAISS index builder (filesystem agent)"
     )

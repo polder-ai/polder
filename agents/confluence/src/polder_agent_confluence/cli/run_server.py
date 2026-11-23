@@ -9,31 +9,38 @@ other address stops the process (``polder_sdk.net.require_loopback``).
     polder-confluence-server --config my.yaml --port 8889
 """
 
-# === Fork-safety prelude: MUST run before ANY heavy import ===
+import argparse
 import contextlib
 import multiprocessing
 import os
 import sys
 
-# sys.platform, not platform.system(): the latter routes through WMI on
-# Windows (Python 3.12+) and hangs indefinitely when Winmgmt is wedged.
-if sys.platform == "darwin":
-    os.environ["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
-    os.environ["no_proxy"] = "*"
-    with contextlib.suppress(RuntimeError):  # already set
-        multiprocessing.set_start_method("spawn")
+from polder_sdk.device import macos_fork_safety
 
-os.environ.setdefault("LOKY_MAX_CPU_COUNT", "1")
-os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-os.environ.setdefault("OMP_NUM_THREADS", "1")
-os.environ.setdefault("MKL_NUM_THREADS", "1")
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
-import argparse
+def _prepare_environment() -> None:
+    """Fork-safety prelude: the first statement of main(), before any heavy import.
+
+    Runs in main(), not at import, so importing this module (pytest collection, for one) leaves
+    the environment alone.
+    """
+    # sys.platform, not platform.system(): the latter routes through WMI on
+    # Windows (Python 3.12+) and hangs indefinitely when Winmgmt is wedged.
+    if sys.platform == "darwin":
+        macos_fork_safety(sys.platform)
+        with contextlib.suppress(RuntimeError):  # already set
+            multiprocessing.set_start_method("spawn")
+
+    os.environ.setdefault("LOKY_MAX_CPU_COUNT", "1")
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    os.environ.setdefault("MKL_NUM_THREADS", "1")
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 
 def main(argv: list[str] | None = None) -> None:
     """Parse the command line, load the configuration, and serve until interrupted."""
+    _prepare_environment()
     parser = argparse.ArgumentParser(description="Confluence agent server")
     parser.add_argument(
         "--config",

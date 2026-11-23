@@ -2,8 +2,9 @@
 
 Invoked as a SUBPROCESS by the pipeline command (``python -m
 polder_agent_jira.cli.rebuild_index``), never in-process: FAISS and the embedding libraries
-are not fork-safe on macOS, so the environment prelude below must run before any of them is
-imported. Also works standalone:
+are not fork-safe on macOS, so the environment prelude (``_prepare_environment``, the first
+statement of ``main()``) must run before any of them is imported. Importing this module leaves
+the environment alone. Also works standalone:
 
     polder-jira-rebuild-index                            # incremental, all dirty projects
     polder-jira-rebuild-index --project PROJ             # only PROJ, incremental
@@ -17,42 +18,16 @@ previous shard, so only the chunks of changed or new issues are embedded. Every 
 reports the split as `N reused / M newly embedded`.
 """
 
-# === macOS fork-safety prelude: MUST run before ANY other import ===
+import argparse
 import contextlib
+import logging
 import multiprocessing
 import os
 import sys
-
-# sys.platform, not platform.system(): the latter routes through WMI on
-# Windows (Python 3.12+) and hangs indefinitely when Winmgmt is wedged.
-if sys.platform == "darwin":
-    os.environ["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
-    os.environ["no_proxy"] = "*"
-    with contextlib.suppress(RuntimeError):  # already set
-        multiprocessing.set_start_method("spawn")
-
-os.environ["LOKY_MAX_CPU_COUNT"] = "1"
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
-# Single-threaded BLAS is a macOS fork-safety measure, not a universal
-# requirement: pinning it everywhere would throttle bge-m3 to one core on a
-# many-core ingest machine. Elsewhere POLDER_JIRA_EMBED_THREADS wins,
-# otherwise min(cores, 16).
-if sys.platform == "darwin":
-    os.environ["OMP_NUM_THREADS"] = "1"
-    os.environ["MKL_NUM_THREADS"] = "1"
-else:
-    _THREADS = os.environ.get("POLDER_JIRA_EMBED_THREADS") or str(min(os.cpu_count() or 4, 16))
-    os.environ["OMP_NUM_THREADS"] = _THREADS
-    os.environ["MKL_NUM_THREADS"] = _THREADS
-# setdefault, not assignment: an operator can pass an explicit HF_HUB_OFFLINE=0
-# for a one-time model-cache warmup; the offline default still applies
-# whenever the variable is absent.
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-
-import argparse
-import logging
 from pathlib import Path
 from typing import Any
+
+from polder_sdk.device import macos_fork_safety
 
 # Child of the "jira" logger that logging_config.setup_logging() configures,
 # so every line below lands in the agent log file as well as on the console.
@@ -217,8 +192,41 @@ def _process_project(
     return "incremental", mgr.total_vectors, stats.reused, stats.embedded
 
 
+def _prepare_environment() -> None:
+    """macOS fork-safety prelude: the first statement of main(), before any heavy import.
+
+    Runs in main(), not at import, so importing this module (pytest collection, for one) leaves
+    the environment alone.
+    """
+    # sys.platform, not platform.system(): the latter routes through WMI on
+    # Windows (Python 3.12+) and hangs indefinitely when Winmgmt is wedged.
+    if sys.platform == "darwin":
+        macos_fork_safety(sys.platform)
+        with contextlib.suppress(RuntimeError):  # already set
+            multiprocessing.set_start_method("spawn")
+
+    os.environ["LOKY_MAX_CPU_COUNT"] = "1"
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    # Single-threaded BLAS is a macOS fork-safety measure, not a universal
+    # requirement: pinning it everywhere would throttle bge-m3 to one core on a
+    # many-core ingest machine. Elsewhere POLDER_JIRA_EMBED_THREADS wins,
+    # otherwise min(cores, 16).
+    if sys.platform == "darwin":
+        os.environ["OMP_NUM_THREADS"] = "1"
+        os.environ["MKL_NUM_THREADS"] = "1"
+    else:
+        threads = os.environ.get("POLDER_JIRA_EMBED_THREADS") or str(min(os.cpu_count() or 4, 16))
+        os.environ["OMP_NUM_THREADS"] = threads
+        os.environ["MKL_NUM_THREADS"] = threads
+    # setdefault, not assignment: an operator can pass an explicit HF_HUB_OFFLINE=0
+    # for a one-time model-cache warmup; the offline default still applies
+    # whenever the variable is absent.
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Rebuild the dirty (or the named) project shards."""
+    _prepare_environment()
     parser = argparse.ArgumentParser(
         description="Per-project incremental FAISS index builder (Jira agent)",
     )

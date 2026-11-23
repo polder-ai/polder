@@ -85,7 +85,9 @@ class _FakeDatabase:
 
 
 @pytest.fixture
-def failing_preflight(monkeypatch):
+def failing_preflight(monkeypatch, private_environ):
+    # main() prepares the environment; private_environ keeps that, and the setenv calls
+    # below, in a copy for this test.
     settings = SimpleNamespace(
         embeddings=SimpleNamespace(model="BAAI/bge-m3"),
         logging=None,

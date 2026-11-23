@@ -583,7 +583,9 @@ def test_the_rebuild_runs_as_a_module_subprocess(
 # --------------------------------------------------------------------------
 
 
-def test_rebuild_index_logs_to_the_agent_log_file(tmp_path: Path) -> None:
+def test_rebuild_index_logs_to_the_agent_log_file(
+    tmp_path: Path, private_environ: dict[str, str]
+) -> None:
     """With logging.basicConfig() an hour of embedding would leave no trace at all."""
     # An issue-free database keeps --force-full at zero shards, so the run
     # exercises the plan + summary logging without loading FAISS or a model.

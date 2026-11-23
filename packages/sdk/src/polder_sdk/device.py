@@ -3,7 +3,8 @@
 All agents that embed locally (for example with BAAI/bge-m3) share the same
 hardware. Centralizing device and batch-size detection here prevents divergence
 when new hardware (a new Apple Silicon generation, a new CUDA GPU) needs to be
-supported.
+supported. The macOS environment guards that must run before torch or FAISS load
+(``allow_duplicate_openmp``, ``macos_fork_safety``) live here for the same reason.
 
 Import ONLY AFTER the environment variables are set up and BEFORE importing
 torch or sentence_transformers.
@@ -144,3 +145,34 @@ def allow_duplicate_openmp(platform: str = sys.platform) -> None:
     """
     if platform == "darwin":
         os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
+
+def macos_fork_safety(platform: str = sys.platform) -> None:
+    """Keep the Objective-C runtime and the macOS proxy lookup out of a forked child.
+
+    Call it at the start of a command's ``main()``, before any heavy import. Off macOS it does
+    nothing.
+
+    - ``OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES``: FAISS, Apple Accelerate, and PyTorch can
+      otherwise make the Objective-C runtime abort a child after ``fork()``.
+    - ``no_proxy=*``, only when the environment sets no proxy variable. On macOS CPython's
+      ``urllib.request.getproxies()`` returns ``getproxies_environment() or
+      getproxies_macosx_sysconf()``, and ``proxy_bypass()`` falls back to the System Settings
+      lookup (``_scproxy``) only when ``getproxies_environment()`` is empty. That lookup can
+      crash after ``fork()``. httpx and requests resolve proxies through these functions, so any
+      non-empty ``*_proxy`` variable (``HTTPS_PROXY``, ``NO_PROXY``, either case) already keeps
+      ``_scproxy`` out. Only when there is none does ``no_proxy=*`` fill that role. Setting it
+      unconditionally would also override a configured ``NO_PROXY`` (lowercase wins) and bypass
+      an ``HTTPS_PROXY`` a remote server needs.
+
+    The proxy in the macOS network settings is therefore never used: set ``HTTPS_PROXY`` in the
+    environment (or ``.env``) instead, as on Linux and Windows.
+    """
+    if platform != "darwin":
+        return
+    os.environ["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
+
+    import urllib.request
+
+    if not urllib.request.getproxies_environment():
+        os.environ["no_proxy"] = "*"

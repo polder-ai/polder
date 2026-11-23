@@ -105,9 +105,9 @@ def test_a_started_service_gets_no_proxy_also_over_its_own_env(monkeypatch) -> N
         return started[-1]
 
     monkeypatch.setattr(run_all.subprocess, "Popen", fake_popen)
-    # Import-time prelude code of the agent CLIs sets a lowercase no_proxy in this process on
-    # macOS; run-all merges both spellings, so start from a clean slate. Delete the lowercase name
-    # first: on Windows both names are one variable.
+    # Pin the input: a developer shell can set a lowercase no_proxy (common on company Macs), and
+    # run-all merges both spellings, so start from a clean slate. Delete the lowercase name first:
+    # on Windows both names are one variable.
     monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.setenv("NO_PROXY", "intranet.example.test")
     service = run_all.Service(

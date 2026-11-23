@@ -38,7 +38,9 @@ def test_a_failed_rebuild_exits_with_its_code(monkeypatch, tmp_path) -> None:
     assert seen[0][1:3] == ["-m", run_pipeline.REBUILD_MODULE]
 
 
-def test_the_server_refuses_a_non_loopback_host(monkeypatch, tmp_path: Path) -> None:
+def test_the_server_refuses_a_non_loopback_host(
+    monkeypatch, tmp_path: Path, private_environ
+) -> None:
     config = tmp_path / "config.yaml"
     config.write_text(
         textwrap.dedent(f"""
@@ -55,7 +57,9 @@ def test_the_server_refuses_a_non_loopback_host(monkeypatch, tmp_path: Path) -> 
         run_server.main(["--config", str(config), "--host", "0.0.0.0"])
 
 
-def test_the_server_binds_to_the_configured_loopback_address(monkeypatch, tmp_path) -> None:
+def test_the_server_binds_to_the_configured_loopback_address(
+    monkeypatch, tmp_path, private_environ
+) -> None:
     config = tmp_path / "config.yaml"
     config.write_text(
         textwrap.dedent(f"""

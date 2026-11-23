@@ -305,6 +305,7 @@ shell win, and values are never logged. Keep secrets there or in the shell, neve
 | `HF_HOME` | the Hugging Face cache; run-all sets it in data-directory mode unless it is already set |
 | `POLDER_MODE` | `prod` for the API gateway; set by the `api` entry under `--prod` |
 | `POLDER_UV_BIN`, `POLDER_OLLAMA_BIN`, `POLDER_CADDY_BIN` | binaries outside `PATH` |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | proxy for a remote model server, either case; run-all adds the loopback addresses to `NO_PROXY` for every service, so local traffic never goes through it. See [macOS](#macos) |
 | `POLDER_FILESYSTEM_API_KEY`, `POLDER_KEYCLOAK_CLIENT_SECRET` | examples of secrets for `.env` |
 
 ### Data directory
@@ -617,6 +618,12 @@ Run it from a terminal, or as a launchd agent with `ProgramArguments` set to
 `.venv/bin/python tools/run-all.py --log-dir …`, `WorkingDirectory` set to the repository, and
 `RunAtLoad` set to true. When Ollama already runs as an app or a Homebrew service,
 `skip_if_listening` leaves it alone, and when it is not installed, `optional` skips it.
+
+**Proxies.** On every OS the services reach a remote model server through the proxy set in the
+environment (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, either case, also from
+`.env`); loopback traffic is never proxied. On macOS the agent servers and the index rebuilds
+do not read the proxy from System Settings, because that lookup can crash a process after
+`fork()`. When your network needs a proxy, set `HTTPS_PROXY` in the environment or in `.env`.
 
 ### Windows
 

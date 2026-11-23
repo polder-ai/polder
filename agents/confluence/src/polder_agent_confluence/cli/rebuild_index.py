@@ -1,8 +1,9 @@
 """Per-space incremental FAISS index builder: ``polder-confluence-rebuild-index``.
 
 Invoked as a SUBPROCESS by the pipeline command, never in-process: FAISS and the embedding
-libraries are not fork-safe on macOS, so the environment prelude below must run before any of
-them is imported. The pipeline runs it as
+libraries are not fork-safe on macOS, so the environment prelude (``_prepare_environment``, the
+first statement of ``main()``) must run before any of them is imported. Importing this module
+leaves the environment alone. The pipeline runs it as
 ``python -m polder_agent_confluence.cli.rebuild_index``. Also works standalone:
 
     polder-confluence-rebuild-index                           # incremental, all dirty spaces
@@ -20,46 +21,16 @@ existing shard, so only the chunks of changed or new documents are embedded. Eve
 reports the split as ``N reused / M newly embedded``.
 """
 
-# === macOS fork-safety prelude: MUST run before ANY other import ===
+import argparse
 import contextlib
+import logging
 import multiprocessing
 import os
 import sys
-
-# sys.platform, not platform.system(): the latter routes through WMI on
-# Windows (Python 3.12+) and hangs indefinitely when Winmgmt is wedged.
-if sys.platform == "darwin":
-    # FAISS + Apple Accelerate/PyTorch crash on fork() without these.
-    os.environ["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
-    os.environ["no_proxy"] = "*"
-    with contextlib.suppress(RuntimeError):  # already set
-        multiprocessing.set_start_method("spawn")
-
-# Keep loky/joblib from forking.
-os.environ["LOKY_MAX_CPU_COUNT"] = "1"
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
-# Single-threaded BLAS is a macOS fork-safety measure, not a universal
-# requirement: pinning it everywhere throttles bge-m3 to one core on a
-# many-core ingest machine. Elsewhere POLDER_CONFLUENCE_EMBED_THREADS wins,
-# otherwise min(cores, 16).
-if sys.platform == "darwin":
-    os.environ["OMP_NUM_THREADS"] = "1"
-    os.environ["MKL_NUM_THREADS"] = "1"
-else:
-    _THREADS = os.environ.get("POLDER_CONFLUENCE_EMBED_THREADS") or str(
-        min(os.cpu_count() or 4, 16)
-    )
-    os.environ["OMP_NUM_THREADS"] = _THREADS
-    os.environ["MKL_NUM_THREADS"] = _THREADS
-# setdefault, not assignment: an operator can pass HF_HUB_OFFLINE=0 explicitly
-# for the one-time model-cache warmup; the offline default applies whenever
-# the variable is absent.
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-
-import argparse
-import logging
 from pathlib import Path
 from typing import Any
+
+from polder_sdk.device import macos_fork_safety
 
 # Child of the "confluence" logger, so setup_logging()'s handlers (rotating
 # JSON file + console) pick these records up. logging.basicConfig would only
@@ -333,8 +304,45 @@ def _process_space(
     return "incremental", mgr.total_vectors, stats.reused, stats.embedded
 
 
+def _prepare_environment() -> None:
+    """macOS fork-safety prelude: the first statement of main(), before any heavy import.
+
+    Runs in main(), not at import, so importing this module (pytest collection, for one) leaves
+    the environment alone.
+    """
+    # sys.platform, not platform.system(): the latter routes through WMI on
+    # Windows (Python 3.12+) and hangs indefinitely when Winmgmt is wedged.
+    if sys.platform == "darwin":
+        # FAISS + Apple Accelerate/PyTorch crash on fork() without these.
+        macos_fork_safety(sys.platform)
+        with contextlib.suppress(RuntimeError):  # already set
+            multiprocessing.set_start_method("spawn")
+
+    # Keep loky/joblib from forking.
+    os.environ["LOKY_MAX_CPU_COUNT"] = "1"
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    # Single-threaded BLAS is a macOS fork-safety measure, not a universal
+    # requirement: pinning it everywhere throttles bge-m3 to one core on a
+    # many-core ingest machine. Elsewhere POLDER_CONFLUENCE_EMBED_THREADS wins,
+    # otherwise min(cores, 16).
+    if sys.platform == "darwin":
+        os.environ["OMP_NUM_THREADS"] = "1"
+        os.environ["MKL_NUM_THREADS"] = "1"
+    else:
+        threads = os.environ.get("POLDER_CONFLUENCE_EMBED_THREADS") or str(
+            min(os.cpu_count() or 4, 16)
+        )
+        os.environ["OMP_NUM_THREADS"] = threads
+        os.environ["MKL_NUM_THREADS"] = threads
+    # setdefault, not assignment: an operator can pass HF_HUB_OFFLINE=0 explicitly
+    # for the one-time model-cache warmup; the offline default applies whenever
+    # the variable is absent.
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Rebuild the dirty (or the named) space shards."""
+    _prepare_environment()
     parser = argparse.ArgumentParser(
         description="Per-space incremental FAISS index builder (Confluence agent)",
     )
