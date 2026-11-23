@@ -68,6 +68,10 @@ from polder_sdk.runfile import RunFileError, RunInfo, loopback_url, pid_alive, r
 EXIT_OK, EXIT_FAILED, EXIT_NOT_RUNNING = 0, 1, 3
 DEFAULT_START_TIMEOUT_S = 600.0
 PROGRESS_EVERY_S = 15.0
+#: How often `start` asks the supervisor whether the gateway has failed while it waits.
+STATE_EVERY_S = 2.0
+#: run-all's states of a service that exited: it restarts it, or its restart budget is spent.
+FAILED_STATES = ("restarting", "stays down")
 #: A packaged installation prepares its data directory with the helpers of setup.
 SETUP_TOOL = Path("tools") / "setup.py"
 _SETUP_MODULE = "polder_setup_for_launcher"
@@ -373,6 +377,10 @@ def _wait_until_ready(
 ) -> int:
     deadline = ctx.clock() + args.timeout
     next_progress = ctx.clock() + PROGRESS_EVERY_S
+    next_state = ctx.clock()
+    # Whether the supervisor ever reported the gateway as answering: one that answered and
+    # crashed later is restarted, and is not a start that failed.
+    answered = False
     while ctx.clock() < deadline:
         rc = proc.poll()
         if rc is not None:
@@ -404,9 +412,19 @@ def _wait_until_ready(
                 f"Polder with `{installation.polder_command('stop')}`."
             )
             return EXIT_OK
+        if mine and info is not None and ctx.clock() >= next_state:
+            next_state = ctx.clock() + STATE_EVERY_S
+            gateway = _gateway_service(_supervisor_status(info))
+            if gateway is not None and gateway.get("health") == "ok":
+                answered = True
+            elif gateway is not None and not answered and gateway.get("state") in FAILED_STATES:
+                # run-all saw the gateway exit: waiting longer only repeats the failure.
+                _say_gateway_failed(ctx, installation, gateway)
+                return EXIT_FAILED
         if ctx.clock() >= next_progress:
             next_progress = ctx.clock() + PROGRESS_EVERY_S
-            ctx.out(_progress(info if mine else None))
+            for line in _progress(info if mine else None):
+                ctx.out(line)
         ctx.sleep(1.0)
     ctx.out(
         f"Polder is still starting after {args.timeout:.0f} s and keeps going in the background. "
@@ -416,17 +434,75 @@ def _wait_until_ready(
     return EXIT_FAILED
 
 
-def _progress(info: Any) -> str:
-    if info is None:
-        return "Still starting (preparing the services)..."
+def _supervisor_status(info: RunInfo) -> dict[str, Any] | None:
+    """The supervisor's GET /status, or None when it does not answer."""
     try:
         _status, body = ControlClient(info, timeout_s=5).status()
     except ChannelError:
-        return "Still starting..."
+        return None
+    return body
+
+
+def _gateway_service(body: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The entry of ``services`` that serves the supervisor's gateway address (by its port)."""
+    if not body or not isinstance(body.get("gateway_url"), str):
+        return None
+    try:
+        parts = urlsplit(body["gateway_url"])
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    except ValueError:
+        return None
+    for service in body.get("services") or []:
+        if isinstance(service, dict) and port is not None and service.get("port") == port:
+            return service
+    return None
+
+
+def _last_error(service: dict[str, Any]) -> str:
+    """The service's last error line; "" from an older run-all that does not report one."""
+    value = service.get("last_error")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _error_label(service: dict[str, Any]) -> str:
+    """ "last error", marked when a process before the current one printed it."""
+    previous = service.get("last_error_from_previous_start") is True
+    return "last error (previous start)" if previous else "last error"
+
+
+def _say_gateway_failed(ctx: Context, installation: Installation, gateway: dict[str, Any]) -> None:
+    name, state = gateway.get("name", "?"), gateway.get("state")
+    error = _last_error(gateway)
+    if error:
+        ctx.out(f"The gateway ({name}) could not start ({state}). Its last error:")
+        ctx.out(f"  {error}")
+    else:
+        ctx.out(f"The gateway ({name}) could not start ({state}).")
+    ctx.out(
+        "Polder keeps running without it, so you can look: "
+        f"`{installation.polder_command('logs')}` shows what it printed, "
+        f"`{installation.polder_command('status')}` what runs. Fix the cause, then run "
+        f"`{installation.polder_command('stop')}` and start Polder again."
+    )
+
+
+def _progress(info: Any) -> list[str]:
+    if info is None:
+        return ["Still starting (preparing the services)..."]
+    body = _supervisor_status(info)
+    if body is None:
+        return ["Still starting..."]
     services = body.get("services") or []
     up = sum(1 for s in services if s.get("health") == "ok")
     with_port = sum(1 for s in services if s.get("health") in ("ok", "down"))
-    return f"Still starting: {up} of {with_port} services answer..."
+    lines = [f"Still starting: {up} of {with_port} services answer..."]
+    gateway = _gateway_service(body)
+    if gateway is not None and gateway.get("health") != "ok" and _last_error(gateway):
+        lines.append(
+            f"  The gateway ({gateway.get('name', '?')}) does not answer yet; "
+            f"its {_error_label(gateway)}: {_last_error(gateway)}"
+        )
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -467,6 +543,9 @@ def cmd_status(args: argparse.Namespace, ctx: Context) -> int:
             answers = {"ok": "yes", "down": "no"}.get(str(s.get("health")), "-")
             port = s.get("port") if s.get("port") is not None else "-"
             ctx.out(f"  {s.get('name', '?'):<20} {s.get('state', '?'):<11} {answers:<8} {port}")
+            error = _last_error(s)
+            if error and (answers == "no" or s.get("state") in FAILED_STATES):
+                ctx.out(f"    {_error_label(s)}: {error}")
     for s in body.get("skipped") or []:
         ctx.out(f"  {s.get('name')} does not run: {s.get('reason')}")
     for run in body.get("index") or []:

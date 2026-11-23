@@ -715,6 +715,261 @@ def test_status_reports_state_and_whether_the_port_answers(children, monkeypatch
     ]
 
 
+# What the gateway prints when its configuration check fails (#52, F1).
+IDENTITY = (
+    "identity.keycloak.enabled is not true, which leaves /api/* unauthenticated and keys every "
+    "thread and rate limit on a browser-supplied cookie or header. Enable Keycloak sign-in, or "
+    "set identity.allowAnonymousIdentity: true to run single-user on loopback."
+)
+GATEWAY_FAILS = [
+    "> @polder-ai/api@0.1.0 serve",
+    "[Nest] 4242  - 11/23/2026, 10:00:00 AM     LOG [NestFactory] Starting Nest application...",
+    "\x1b[31mError: Configuration validation failed\x1b[39m",
+    f"  [cause]: Error: {IDENTITY}",
+    "      at load (/srv/polder/apps/api/dist/config/error-handler.js:12:13)",
+    "      at async Promise.all (index 0)",
+    "Node.js v22.12.0",
+]
+
+
+def _printing(
+    monkeypatch,
+    *outputs: list[str],
+    gate: threading.Event | None = None,
+    clock: Callable[[], float] = time.monotonic,
+):
+    """A service whose n-th start prints ``outputs[n]``; ``gate`` holds back the first output.
+
+    Only single calls of the service's own methods: no run() loop (#56).
+    """
+    queue = list(outputs)
+    started: list[Child] = []
+
+    def lines(text: list[str], wait: threading.Event | None):
+        if wait is not None:
+            wait.wait(10)
+        for line in text:
+            yield f"{line}\n"
+
+    def fake_popen(cmd, **kwargs):
+        child = Child(cmd, [], **kwargs)
+        child.stdout = lines(queue.pop(0), gate if not started else None)
+        started.append(child)
+        return child
+
+    proxy = types.ModuleType("subprocess")
+    proxy.__dict__.update(vars(subprocess))
+    proxy.Popen = fake_popen  # type: ignore[attr-defined]
+    monkeypatch.setattr(run_all, "subprocess", proxy)
+    service = run_all.Service(
+        "api", run_all.ResolvedCommand(cmd=["api"], cwd=TOOLS_DIR, env={}), clock=clock
+    )
+    return service, started
+
+
+def _drained(service) -> None:
+    """Wait until the pump has read everything the fake child printed."""
+    assert service.reader is not None
+    service.reader.join(5)
+    assert not service.reader.is_alive(), "the pump thread did not finish"
+
+
+def _status_of(service, monkeypatch, listening: bool = False) -> dict[str, Any]:
+    monkeypatch.setattr(run_all, "is_listening", lambda address, timeout_s=1.0: listening)
+    control = run_all.SupervisorControl(
+        [service],
+        [_spec("api", 3000)],
+        {},
+        run_all.ControlOptions(),
+        grace_s=1.0,
+        request_stop=lambda reason: None,
+    )
+    _code, body = control.status()
+    [entry] = body["services"]
+    return entry
+
+
+def test_status_reports_the_last_error_line_of_a_service(monkeypatch):
+    service, started = _printing(monkeypatch, GATEWAY_FAILS)
+
+    assert service.start()
+    _drained(service)
+    started[0].rc = 1
+    entry = _status_of(service, monkeypatch)
+
+    # The last line that names an error, without its ANSI colors; stack frames and the Node
+    # version line after it do not count, and the identity advice survives the redaction.
+    assert entry["last_error"] == f"[cause]: Error: {IDENTITY}"
+    assert "allowAnonymousIdentity: true" in entry["last_error"]
+    assert isinstance(entry["up_s"], int | float)
+    assert entry["up_s"] >= 0
+
+
+def test_a_service_that_printed_no_error_has_an_empty_last_error(monkeypatch):
+    service, _started = _printing(monkeypatch, ["INFO:     Uvicorn running", "ready"])
+
+    assert service.start()
+    _drained(service)
+
+    assert _status_of(service, monkeypatch)["last_error"] == ""
+
+
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        ("Error: upstream refused, Authorization: Bearer abc123def456ghi789", "abc123def456"),
+        ("ERROR calling the model with api_key=s3cr3t-value-for-tests", "s3cr3t"),
+    ],
+    ids=["bearer", "api-key"],
+)
+def test_the_last_error_is_redacted_before_it_is_stored(monkeypatch, line, secret):
+    service, _started = _printing(monkeypatch, [line])
+
+    assert service.start()
+    _drained(service)
+
+    assert service.last_error
+    assert secret not in service.last_error
+    assert "<redacted>" in service.last_error
+
+
+def test_the_last_error_masks_the_checkout_path(monkeypatch):
+    path = run_all.REPO_ROOT / "apps" / "api" / "dist" / "main.js"
+    service, _started = _printing(monkeypatch, [f"Error: Cannot find module '{path}'"])
+
+    assert service.start()
+    _drained(service)
+
+    assert str(run_all.REPO_ROOT) not in service.last_error
+    assert "<repo>" in service.last_error
+
+
+def test_an_error_line_that_may_carry_a_question_is_withheld(monkeypatch):
+    service, _started = _printing(monkeypatch, ["ERROR answering question: what is my salary?"])
+
+    assert service.start()
+    _drained(service)
+
+    assert "salary" not in service.last_error
+    assert service.last_error.startswith("<line withheld")
+
+
+def test_an_error_survives_a_restart_marked_as_from_the_previous_start(monkeypatch):
+    service, started = _printing(monkeypatch, GATEWAY_FAILS, ["INFO starting again"])
+    assert service.start()
+    _drained(service)
+    started[0].rc = 1
+    assert _status_of(service, monkeypatch)["last_error_from_previous_start"] is False
+
+    assert service.start()
+    _drained(service)
+    entry = _status_of(service, monkeypatch)
+
+    assert entry["last_error"] == f"[cause]: Error: {IDENTITY}"
+    assert entry["last_error_from_previous_start"] is True
+
+
+def test_an_error_of_the_previous_start_is_cleared_once_the_service_answers(monkeypatch):
+    service, started = _printing(monkeypatch, GATEWAY_FAILS, ["INFO listening"])
+    assert service.start()
+    _drained(service)
+    started[0].rc = 1
+    assert service.start()
+    _drained(service)
+
+    entry = _status_of(service, monkeypatch, listening=True)
+
+    assert entry["health"] == "ok"
+    assert entry["last_error"] == ""
+    assert entry["last_error_from_previous_start"] is False
+    assert service.last_error == ""
+
+
+def test_an_error_of_the_current_process_stays_while_it_answers(monkeypatch):
+    service, _started = _printing(monkeypatch, ["ERROR: one request failed"])
+    assert service.start()
+    _drained(service)
+
+    entry = _status_of(service, monkeypatch, listening=True)
+
+    assert entry["last_error"] == "ERROR: one request failed"
+    assert entry["last_error_from_previous_start"] is False
+
+
+def test_an_error_of_the_new_process_replaces_the_previous_one(monkeypatch):
+    service, started = _printing(monkeypatch, GATEWAY_FAILS, ["Error: listen EADDRINUSE"])
+    assert service.start()
+    _drained(service)
+    started[0].rc = 1
+
+    assert service.start()
+    _drained(service)
+    entry = _status_of(service, monkeypatch)
+
+    assert entry["last_error"] == "Error: listen EADDRINUSE"
+    assert entry["last_error_from_previous_start"] is False
+
+
+def test_a_late_line_of_a_previous_process_never_replaces_a_newer_error(monkeypatch):
+    gate = threading.Event()
+    service, started = _printing(
+        monkeypatch, ["Error: from the old process"], ["Error: from the new process"], gate=gate
+    )
+    assert service.start()
+    old_pump = service.reader
+    started[0].rc = 1
+
+    assert service.start()
+    _drained(service)
+    gate.set()  # the first child's output arrives only now
+    assert old_pump is not None
+    old_pump.join(5)
+
+    assert not old_pump.is_alive()
+    assert service.last_error == "Error: from the new process"
+    assert _status_of(service, monkeypatch)["last_error_from_previous_start"] is False
+
+
+def test_a_late_line_of_a_previous_process_does_not_count_after_a_restart(monkeypatch):
+    gate = threading.Event()
+    service, started = _printing(monkeypatch, ["Error: from the old process"], [], gate=gate)
+    assert service.start()
+    old_pump = service.reader
+    started[0].rc = 1
+
+    assert service.start()
+    _drained(service)
+    gate.set()
+    assert old_pump is not None
+    old_pump.join(5)
+
+    assert not old_pump.is_alive()
+    assert service.last_error == ""
+
+
+def test_up_s_counts_from_the_last_start(monkeypatch):
+    now = [100.0]
+    service, started = _printing(monkeypatch, [], [], clock=lambda: now[0])
+    assert service.start()
+    now[0] = 130.0
+    assert _status_of(service, monkeypatch)["up_s"] == 30
+    started[0].rc = 1
+
+    assert service.start()
+    now[0] = 135.0
+
+    assert _status_of(service, monkeypatch)["up_s"] == 5
+
+
+def test_a_service_never_started_has_no_up_s(monkeypatch):
+    service, _started = _printing(monkeypatch)
+
+    entry = _status_of(service, monkeypatch)
+
+    assert entry["up_s"] is None
+    assert entry["last_error"] == ""
+
+
 def test_a_second_supervisor_leaves_a_live_run_file_alone(children, tmp_path, monkeypatch, capsys):
     run_file = tmp_path / "run.json"
     from polder_sdk.runfile import RunInfo, write_run_file

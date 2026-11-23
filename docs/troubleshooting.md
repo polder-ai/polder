@@ -289,6 +289,38 @@ output; the other headings on this page explain the usual ones, such as a failed
 missing model. The message names the full log. Fix the cause, then run `uv run polder start`
 again.
 
+### The gateway cannot start
+
+`polder start` stops waiting and prints `The gateway (api) could not start (restarting). Its last
+error:`, followed by the last error line the gateway printed. Polder keeps running without the
+gateway: run-all tries it a few more times and then reports `stays down`. `uv run polder status`
+shows the same error under the `api` line, and `uv run polder doctor` reports it as a problem.
+
+The error usually names a setting. For example, a `polder.yaml` without the `identity` section
+stops the gateway with:
+
+```text
+[cause]: Error: identity.keycloak.enabled is not true, which leaves /api/* unauthenticated and keys every thread and rate limit on a browser-supplied cookie or header. Enable Keycloak sign-in, or set identity.allowAnonymousIdentity: true to run single-user on loopback.
+```
+
+For one person on this computer, with the gateway on `127.0.0.1`, add this to `polder.yaml`
+(`<data>/config/polder.yaml` with a data directory, otherwise `polder.yaml` in the checkout):
+
+```yaml
+identity:
+  allowAnonymousIdentity: true
+```
+
+Then restart Polder:
+
+```bash
+uv run polder stop
+uv run polder start
+```
+
+`uv run polder logs` shows everything the gateway printed, for an error that the last line does
+not explain.
+
 ### Polder is still starting after 600 s and keeps going in the background.
 
 The first start builds the web app and loads the models, which can take long on a slow machine.

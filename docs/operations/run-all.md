@@ -116,7 +116,7 @@ The inventory is `tools/run-all.yaml`. As shipped:
 | `fusion` | `uv` | 8001 | `uv run polder-fusion` |
 | `rerank` | `uv` | 8004 | `uv run polder-rerank` |
 | `document-tools` | `uv` | 8007 | `uv run polder-document-tools` |
-| `api` | `pnpm` | 3000 | `pnpm --filter @polder-ai/api dev` (`start` with `--prod`); serves the built web app |
+| `api` | `pnpm` | 3000 | `pnpm --filter @polder-ai/api serve` (`dev` with `--dev`, `start` with `--prod`); serves the built web app |
 | `web` | `pnpm` | 4200 | `pnpm --filter @polder-ai/web dev`, the `ng serve` dev server (only with `--dev`) |
 | `proxy` | `caddy` | 443 | optional reverse proxy, disabled |
 
@@ -348,7 +348,7 @@ that is not yours alone, and neither prints the token or the key.
 
 | Route | Effect |
 |---|---|
-| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers), the skipped services and why, index runs, `mode` (`setup` or `running`), `setup` (what setup has done so far), and `reload` (how the last reload went) |
+| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers, `last_error`, `last_error_from_previous_start`, and `up_s`), the skipped services and why, index runs, `mode` (`setup` or `running`), `setup` (what setup has done so far), and `reload` (how the last reload went) |
 | `POST /stop` | the stop protocol (see [Stopping](#stopping)); answers with the report when it is done |
 | `POST /index` | starts indexing through each running service with an `index:` block |
 | `POST /jobs` | starts a setup job (see [Setup mode and setup jobs](#setup-mode-and-setup-jobs)); body `{"kind": ..., "args": {...}}` |
@@ -361,6 +361,18 @@ never logged. The channel also refuses a client that is not on loopback, a `Host
 than its own loopback address (DNS rebinding), any request with an `Origin` header (so a web page
 cannot reach it), a `Content-Length` that is not plain digits, a body over 16 KB, and a connection
 that has not sent its whole request within 15 seconds.
+
+A service's `last_error` is the last line it printed that names an error (`error`, `fatal`, or
+`critical`, in any case; stack frames do not count), without ANSI colors, and `""` when there is
+none. It is redacted before run-all stores it, as `tools/diagnostics.py` redacts a log line: paths
+become `<repo>`, `<data>`, and `~`, and secrets become `<redacted>`. A line that may carry a
+question, an answer, or document text is withheld. A restart keeps it, with
+`last_error_from_previous_start: true`, until the new process prints an error line of its own or
+the service answers. A line that an earlier process of the service prints later never counts.
+`up_s` is the number of seconds since the service last started (`null` before its first start).
+`polder start`, `polder status`, and `polder doctor` show the last error of a service that does
+not answer, marked `(previous start)` when an earlier process printed it. The gateway does not
+pass it to the browser.
 
 The gateway (the service with `gateway: true`) is the one service that gets the channel's address
 and token, as `POLDER_CONTROL_URL` and `POLDER_CONTROL_TOKEN` in its environment, for the setup
@@ -498,6 +510,11 @@ example by `kill` or launchd) runs the same protocol, and so does the exit of th
 terminates the services one by one instead; use `deploy\windows\stop-run-all.ps1` there.
 
 ## Development mode
+
+By default the gateway runs `nest start` without a file watcher: when it cannot start, it ends,
+and run-all restarts it and reports it as `restarting` and then `stays down`. `--dev` runs it with
+`nest start --watch`, which rebuilds and restarts it on a source change; a gateway that fails to
+start then waits for the next change instead of ending.
 
 `--dev` applies the `dev:` blocks: the `web` service starts the `ng serve` dev server on
 <http://127.0.0.1:4200>, which rebuilds and reloads the page on every change, and run-all skips

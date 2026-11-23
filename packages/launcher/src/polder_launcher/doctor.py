@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from polder_launcher.client import SupervisorState, find_supervisor
+from polder_launcher.client import ChannelError, ControlClient, SupervisorState, find_supervisor
 from polder_launcher.layout import (
     BUNDLE_COMMAND_POSIX,
     BUNDLE_COMMAND_WINDOWS,
@@ -23,7 +23,7 @@ from polder_launcher.runall import Preflight, Runner, preflight
 from polder_sdk import paths
 from polder_sdk.bundle import Bundle
 from polder_sdk.profile import ProfileError, check_recorded_profile, read_profile_state
-from polder_sdk.runfile import private_file_problems
+from polder_sdk.runfile import RunInfo, private_file_problems
 
 OK, WARN, PROBLEM = "ok", "warning", "problem"
 
@@ -223,7 +223,8 @@ def _data_dir(installation: Installation, entry: str | None = None) -> list[Chec
     return [Check(PROBLEM, problem, fix) for problem in problems]
 
 
-def _supervisor(installation: Installation) -> tuple[list[Check], bool]:
+def _supervisor(installation: Installation) -> tuple[list[Check], RunInfo | None]:
+    """The run file's checks, and the run of a supervisor that runs (None otherwise)."""
     path = installation.run_file
     found = find_supervisor(path)
     checks: list[Check] = []
@@ -242,7 +243,7 @@ def _supervisor(installation: Installation) -> tuple[list[Check], bool]:
                 "for you.",
             )
         )
-        return checks, False
+        return checks, None
     elif found.state is SupervisorState.STALE and found.info is not None:
         checks.append(
             Check(
@@ -260,7 +261,7 @@ def _supervisor(installation: Installation) -> tuple[list[Check], bool]:
         Check(PROBLEM, problem, f"Run `chmod 600 {path}`, or stop and start Polder.")
         for problem in private_file_problems(path)
     )
-    return checks, running
+    return checks, found.info if running else None
 
 
 _LISTENING = re.compile(r"^(?P<address>\S+) is already listening")
@@ -319,6 +320,65 @@ def _skipped(
     return Check(WARN, f"{name} does not start: {skipped}.", fix)
 
 
+#: run-all's states of a service that exited: it restarts it, or its restart budget is spent.
+_EXITED = ("restarting", "stays down")
+
+
+def _ask_status(info: RunInfo) -> Mapping[str, Any]:
+    _code, body = ControlClient(info).status()
+    return body
+
+
+def _service_health(
+    installation: Installation, info: RunInfo, status: Callable[[RunInfo], Mapping[str, Any]]
+) -> list[Check]:
+    """What the running supervisor says of its services: each one that does not answer, and why.
+
+    The last error line comes from run-all, redacted there; an older run-all sends none. The text
+    is untrusted: the CLI strips control characters from all output.
+    """
+    try:
+        body = status(info)
+    except ChannelError as exc:
+        return [Check(WARN, f"Polder (pid {info.pid}) did not report its services: {exc}.")]
+    logs = installation.polder_command("logs")
+    stop = installation.polder_command("stop")
+    checks: list[Check] = []
+    for service in body.get("services") or []:
+        if not isinstance(service, Mapping):
+            continue
+        name = str(service.get("name") or "?")
+        state = str(service.get("state") or "?")
+        exited = state in _EXITED
+        if service.get("health") != "down" and not exited:
+            continue
+        raw = service.get("last_error")
+        error = raw.strip() if isinstance(raw, str) else ""
+        fix = (
+            f"Fix what the error names, then run `{stop}` and start Polder again; `{logs}` shows "
+            f"everything {name} printed."
+        )
+        if error:
+            previous = service.get("last_error_from_previous_start") is True
+            label = "last error (previous start)" if previous else "last error"
+            checks.append(
+                Check(PROBLEM, f"{name} does not answer ({state}); its {label}: {error}", fix)
+            )
+        elif exited:
+            checks.append(Check(PROBLEM, f"{name} does not answer ({state}).", fix))
+        else:
+            up = service.get("up_s")
+            after = f" after {up:.0f} s" if isinstance(up, int | float) else ""
+            checks.append(
+                Check(
+                    WARN,
+                    f"{name} does not answer yet{after}; it may still be starting.",
+                    f"Wait a little and run the doctor again; `{logs}` shows what {name} prints.",
+                )
+            )
+    return checks
+
+
 def _services(
     result: Preflight,
     running: bool,
@@ -370,17 +430,23 @@ def run_checks(
     run: Runner = subprocess.run,
     which: Callable[[str], str | None] = shutil.which,
     detect: Callable[[], Any] | None = None,
+    status: Callable[[RunInfo], Mapping[str, Any]] | None = None,
 ) -> list[Check]:
-    """Every check, in the order they are shown."""
+    """Every check, in the order they are shown.
+
+    ``status`` asks a running supervisor for its GET /status (tests replace it).
+    """
     checks = [Check(OK, f"Polder installation: {installation.root}")]
     checks += _tools(installation, which)
     entry = bundle_entry(installation)
     checks += _profile(installation, detect, entry)
     checks += _data_dir(installation, entry)
-    supervisor, running = _supervisor(installation)
+    supervisor, info = _supervisor(installation)
     checks += supervisor
+    if info is not None:
+        checks += _service_health(installation, info, status or _ask_status)
     result = preflight(installation, run_all_args, run)
-    checks += _services(result, running, installation.polder_command("stop"), entry)
+    checks += _services(result, info is not None, installation.polder_command("stop"), entry)
     return checks
 
 

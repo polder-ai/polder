@@ -89,16 +89,28 @@ def _fail_popen(*args: Any, **kwargs: Any) -> Any:
 class FakeSupervisor:
     """The controller behind a real control channel."""
 
-    def __init__(self, run_file: Path, log_dir: str = "") -> None:
+    def __init__(self, run_file: Path, log_dir: str = "", publish: bool = True) -> None:
+        """``publish=False`` writes no run file yet: a start test does that from its popen."""
         self.run_file = run_file
+        self.log_dir = log_dir
         self.calls: list[str] = []
         self.index_answer: tuple[int, dict[str, Any]] = (
             202,
             {"results": [{"service": "filesystem-agent", "status": "started", "via": "agent"}]},
         )
+        self.services: list[dict[str, Any]] = [
+            {"name": "inference", "state": "running", "health": "down", "port": 8005},
+            {"name": "api", "state": "running", "health": "ok", "port": 3000},
+        ]
         self.channel = ControlChannel(self)
+        if publish:
+            self.publish()
+        self.channel.start()
+
+    def publish(self, launch_id: str = "") -> None:
+        """Write the run file that names this supervisor's channel."""
         write_run_file(
-            run_file,
+            self.run_file,
             RunInfo(
                 pid=os.getpid(),
                 port=self.channel.port,
@@ -108,10 +120,10 @@ class FakeSupervisor:
                 gateway_url=GATEWAY,
                 detached=True,
                 grace_s=2.0,
-                log_dir=log_dir,
+                log_dir=self.log_dir,
+                launch_id=launch_id,
             ),
         )
-        self.channel.start()
 
     def status(self) -> tuple[int, dict[str, Any]]:
         self.calls.append("status")
@@ -124,10 +136,7 @@ class FakeSupervisor:
                 "log_dir": "/logs",
             },
             "gateway_url": GATEWAY,
-            "services": [
-                {"name": "inference", "state": "running", "health": "down", "port": 8005},
-                {"name": "api", "state": "running", "health": "ok", "port": 3000},
-            ],
+            "services": self.services,
             "skipped": [{"name": "jira-agent", "reason": "agents/jira/config.yaml does not exist"}],
             "index": [{"service": "filesystem-agent", "via": "pipeline", "state": "done", "rc": 0}],
         }
@@ -173,6 +182,91 @@ def test_status_shows_services_skips_and_index_runs(installation, supervisor):
     assert "jira-agent does not run: agents/jira/config.yaml does not exist" in text
     assert "Indexing filesystem-agent (as a pipeline run): done, exit code 0" in text
     assert supervisor.channel.token not in text
+
+
+IDENTITY_ERROR = (
+    "[cause]: Error: identity.keycloak.enabled is not true, which leaves /api/* unauthenticated. "
+    "Enable Keycloak sign-in, or set identity.allowAnonymousIdentity: true to run single-user."
+)
+
+
+def test_status_shows_the_last_error_of_a_service_that_does_not_answer(installation, supervisor):
+    supervisor.services = [
+        {
+            "name": "fusion",
+            "state": "running",
+            "health": "ok",
+            "port": 8001,
+            "last_error": "Error: hiccup",
+        },
+        {
+            "name": "api",
+            "state": "restarting",
+            "health": "down",
+            "port": 3000,
+            "last_error": IDENTITY_ERROR,
+            "up_s": 4.2,
+        },
+    ]
+    recorder = Recorder()
+
+    assert cli.main(["status"], _context(installation, recorder)) == cli.EXIT_OK
+    assert "  api                  restarting  no       3000" in recorder.lines
+    assert f"    last error: {IDENTITY_ERROR}" in recorder.lines
+    # A service that answers keeps its old line: an error it printed once is not news.
+    assert "hiccup" not in recorder.text
+
+
+def test_status_of_an_older_run_all_without_last_error_is_unchanged(installation, supervisor):
+    supervisor.services = [
+        {"name": "inference", "state": "running", "health": "down", "port": 8005},
+        {"name": "api", "state": "stays down", "health": "down", "port": 3000},
+    ]
+    recorder = Recorder()
+
+    assert cli.main(["status"], _context(installation, recorder)) == cli.EXIT_OK
+    table = recorder.lines[recorder.lines.index(f"Address: {GATEWAY}") + 1 :][:4]
+    assert table == [
+        f"  {'service':<20} {'state':<11} {'answers':<8} port",
+        "  inference            running     no       8005",
+        "  api                  stays down  no       3000",
+        "  jira-agent does not run: agents/jira/config.yaml does not exist",
+    ]
+    assert "last error" not in recorder.text
+
+
+def test_status_marks_an_error_from_the_previous_start(installation, supervisor):
+    supervisor.services = [
+        {
+            "name": "api",
+            "state": "running",
+            "health": "down",
+            "port": 3000,
+            "last_error": IDENTITY_ERROR,
+            "last_error_from_previous_start": True,
+            "up_s": 3,
+        }
+    ]
+    recorder = Recorder()
+
+    assert cli.main(["status"], _context(installation, recorder)) == cli.EXIT_OK
+    assert f"    last error (previous start): {IDENTITY_ERROR}" in recorder.lines
+
+
+def test_status_strips_control_characters_from_the_last_error(installation, supervisor):
+    supervisor.services = [
+        {
+            "name": "api",
+            "state": "running",
+            "health": "down",
+            "port": 3000,
+            "last_error": "Error: \x1b]0;owned\x07boom",
+        }
+    ]
+    recorder = Recorder()
+
+    assert cli.main(["status"], _context(installation, recorder)) == cli.EXIT_OK
+    assert "    last error: Error: ]0;ownedboom" in recorder.lines
 
 
 def test_status_when_nothing_runs_exits_3(installation):
@@ -540,6 +634,137 @@ def test_start_gives_up_waiting_but_leaves_polder_starting(installation, monkeyp
     assert "Still starting (preparing the services)..." in recorder.text
     assert "keeps going in the background" in recorder.text
     assert recorder.opened == []
+
+
+@pytest.fixture
+def starting(installation):
+    """A supervisor that publishes its run file only when the launcher starts it."""
+    fake = FakeSupervisor(installation.run_file, publish=False)
+    yield fake
+    fake.close()
+
+
+def _start_with(installation, recorder, fake: FakeSupervisor, monkeypatch, timeout: str = "60"):
+    """Run `polder start` against ``fake``; the gateway never answers its health check."""
+    run, _calls = _preflight_run(_report(_svc("fusion", 8001), _svc("api", 3000)))
+
+    def popen(cmd, **kwargs):
+        fake.publish(_launch_id(cmd))
+        return Spawned(pid=os.getpid())
+
+    monkeypatch.setattr(cli, "gateway_ready", lambda url: False)
+    ctx = _context(installation, recorder, run=run, popen=popen)
+    code = cli.main(["start", "--no-browser", "--timeout", timeout], ctx)
+    return code, ctx.clock()
+
+
+def _gateway(state: str, **extra: Any) -> list[dict[str, Any]]:
+    return [
+        {"name": "fusion", "state": "running", "health": "ok", "port": 8001, "last_error": ""},
+        {"name": "api", "state": state, "health": "down", "port": 3000, **extra},
+    ]
+
+
+def test_start_progress_names_the_gateways_last_error(installation, starting, monkeypatch):
+    starting.services = _gateway("running", last_error=IDENTITY_ERROR, up_s=3)
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(installation, recorder, starting, monkeypatch, timeout="20")
+
+    # Log text alone never ends the wait: the gateway still runs.
+    assert code == cli.EXIT_FAILED
+    assert "keeps going in the background" in recorder.text
+    assert "Still starting: 1 of 2 services answer..." in recorder.lines
+    assert f"  The gateway (api) does not answer yet; its last error: {IDENTITY_ERROR}" in (
+        recorder.lines
+    )
+
+
+@pytest.mark.parametrize("state", ["restarting", "stays down"])
+def test_start_stops_waiting_when_the_gateway_fails_before_it_answered(
+    installation, starting, monkeypatch, state
+):
+    starting.services = _gateway(state, last_error=IDENTITY_ERROR, up_s=0)
+    recorder = Recorder()
+
+    code, elapsed = _start_with(installation, recorder, starting, monkeypatch, timeout="120")
+
+    assert code == cli.EXIT_FAILED
+    assert elapsed < 10, "the launcher waited for the timeout"
+    assert f"The gateway (api) could not start ({state}). Its last error:" in recorder.lines
+    assert f"  {IDENTITY_ERROR}" in recorder.lines
+    assert "`uv run polder stop`" in recorder.text
+    assert "keeps going in the background" not in recorder.text
+    assert recorder.opened == []
+    assert installation.run_file.exists(), "Polder keeps running for `polder status` and logs"
+    assert not any(call.startswith("stop") for call in starting.calls)
+
+
+def test_start_stops_waiting_without_an_error_line_and_points_at_the_logs(
+    installation, starting, monkeypatch
+):
+    starting.services = _gateway("stays down")
+    recorder = Recorder()
+
+    code, elapsed = _start_with(installation, recorder, starting, monkeypatch, timeout="120")
+
+    assert code == cli.EXIT_FAILED
+    assert elapsed < 10
+    assert "The gateway (api) could not start (stays down)." in recorder.lines
+    assert "`uv run polder logs`" in recorder.text
+    assert "`uv run polder stop`" in recorder.text
+
+
+def test_start_keeps_waiting_when_the_gateway_restarts_after_it_answered(
+    installation, starting, monkeypatch
+):
+    answered = [{**s, "health": "ok"} for s in _gateway("running")]
+    answers = iter([_gateway("running"), answered])
+    original = starting.status
+
+    def status() -> tuple[int, dict[str, Any]]:
+        starting.services = next(answers, _gateway("restarting", last_error="Error: later"))
+        return original()
+
+    starting.status = status  # type: ignore[method-assign]
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(installation, recorder, starting, monkeypatch, timeout="20")
+
+    assert code == cli.EXIT_FAILED
+    assert "could not start" not in recorder.text
+    assert "keeps going in the background" in recorder.text
+
+
+def test_start_progress_marks_an_error_from_the_previous_start(installation, starting, monkeypatch):
+    starting.services = _gateway(
+        "running", last_error=IDENTITY_ERROR, last_error_from_previous_start=True
+    )
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(installation, recorder, starting, monkeypatch, timeout="20")
+
+    assert code == cli.EXIT_FAILED
+    assert (
+        "  The gateway (api) does not answer yet; its last error (previous start): "
+        f"{IDENTITY_ERROR}" in recorder.lines
+    )
+
+
+def test_start_with_an_older_run_all_keeps_the_old_progress(installation, starting, monkeypatch):
+    starting.services = [
+        {"name": "fusion", "state": "running", "health": "ok", "port": 8001},
+        {"name": "api", "state": "running", "health": "down", "port": 3000},
+    ]
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(installation, recorder, starting, monkeypatch, timeout="20")
+
+    assert code == cli.EXIT_FAILED
+    progress = [line for line in recorder.lines if line.startswith("Still starting")]
+    assert progress == ["Still starting: 1 of 2 services answer..."]
+    assert "last error" not in recorder.text
+    assert "does not answer yet" not in recorder.text
 
 
 def test_start_when_polder_already_runs_only_opens_the_browser(installation, supervisor):

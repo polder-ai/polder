@@ -16,6 +16,7 @@ import pytest
 
 from polder_launcher import cli, doctor
 from polder_launcher.cli import Context
+from polder_launcher.client import Supervisor, SupervisorState
 from polder_launcher.layout import Installation
 from polder_sdk import paths
 from polder_sdk.runfile import RunInfo, write_run_file
@@ -401,6 +402,135 @@ def test_a_stale_run_file_is_a_warning(installation):
     [check] = [c for c in checks if "left over" in c.text]
     assert check.level == doctor.WARN
     assert "`polder start` removes it" in check.fix
+
+
+IDENTITY_ERROR = (
+    "[cause]: Error: identity.keycloak.enabled is not true. Enable Keycloak sign-in, or set "
+    "identity.allowAnonymousIdentity: true to run single-user on loopback."
+)
+
+
+def _running(installation, monkeypatch, services: list[dict[str, Any]]):
+    """Polder runs (a live supervisor), and its GET /status lists ``services``."""
+    info = RunInfo(pid=os.getpid(), port=1, token="x", gateway_url="http://127.0.0.1:3000/")
+    write_run_file(installation.run_file, info)
+    monkeypatch.setattr(
+        doctor,
+        "find_supervisor",
+        lambda path: Supervisor(SupervisorState.RUNNING, info),
+    )
+    asked: list[RunInfo] = []
+
+    def status(seen: RunInfo) -> dict[str, Any]:
+        asked.append(seen)
+        return {"gateway_url": "http://127.0.0.1:3000/", "services": services}
+
+    return status, asked
+
+
+@pytest.mark.parametrize("state", ["running", "restarting", "stays down"])
+def test_a_running_gateway_that_does_not_answer_is_reported_with_its_last_error(
+    installation, monkeypatch, state
+):
+    status, asked = _running(
+        installation,
+        monkeypatch,
+        [
+            {"name": "fusion", "state": "running", "health": "ok", "port": 8001},
+            {
+                "name": "api",
+                "state": state,
+                "health": "down",
+                "port": 3000,
+                "last_error": IDENTITY_ERROR,
+                "up_s": 40,
+            },
+        ],
+    )
+
+    checks = doctor.run_checks(
+        installation, [], run=_preflight(_svc("api")), which=_which({}), status=status
+    )
+    _lines, code = doctor.render(checks)
+
+    assert len(asked) == 1
+    [check] = [c for c in checks if c.text.startswith("api ")]
+    assert check.level == doctor.PROBLEM
+    assert IDENTITY_ERROR in check.text
+    assert "polder logs" in check.fix
+    assert code == 1
+    assert not [c for c in checks if c.text.startswith("fusion ")]
+
+
+def test_an_error_from_the_previous_start_is_reported_and_marked(installation, monkeypatch):
+    status, _asked = _running(
+        installation,
+        monkeypatch,
+        [
+            {
+                "name": "api",
+                "state": "running",
+                "health": "down",
+                "port": 3000,
+                "last_error": IDENTITY_ERROR,
+                "last_error_from_previous_start": True,
+                "up_s": 6,
+            }
+        ],
+    )
+
+    checks = doctor.run_checks(
+        installation, [], run=_preflight(_svc("api")), which=_which({}), status=status
+    )
+
+    [check] = [c for c in checks if c.text.startswith("api ")]
+    assert check.level == doctor.PROBLEM
+    assert f"its last error (previous start): {IDENTITY_ERROR}" in check.text
+
+
+def test_a_service_that_does_not_answer_yet_without_an_error_is_a_warning(
+    installation, monkeypatch
+):
+    status, _asked = _running(
+        installation,
+        monkeypatch,
+        [{"name": "inference", "state": "running", "health": "down", "port": 8005, "up_s": 12}],
+    )
+
+    checks = doctor.run_checks(
+        installation, [], run=_preflight(_svc("api")), which=_which({}), status=status
+    )
+
+    [check] = [c for c in checks if c.text.startswith("inference ")]
+    assert check.level == doctor.WARN
+    assert "still be starting" in check.text
+
+
+def test_an_older_run_all_without_last_error_still_names_a_service_that_stays_down(
+    installation, monkeypatch
+):
+    status, _asked = _running(
+        installation,
+        monkeypatch,
+        [{"name": "api", "state": "stays down", "health": "down", "port": 3000}],
+    )
+
+    checks = doctor.run_checks(
+        installation, [], run=_preflight(_svc("api")), which=_which({}), status=status
+    )
+
+    [check] = [c for c in checks if c.text.startswith("api ")]
+    assert check.level == doctor.PROBLEM
+    assert "last error" not in check.text
+
+
+def test_the_service_health_is_not_asked_when_polder_does_not_run(installation):
+    def status(info: RunInfo) -> dict[str, Any]:
+        raise AssertionError("no supervisor to ask")
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}), status=status)
+
+    assert "Polder is not running." in [c.text for c in checks]
 
 
 def test_when_run_all_cannot_check_the_error_is_shown(installation):

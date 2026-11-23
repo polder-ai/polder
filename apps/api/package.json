@@ -5,6 +5,7 @@
   "description": "Polder API gateway (NestJS): sign-in, roles and permissions, threads, and fan-out to the agents.",
   "scripts": {
     "dev": "nest start --watch",
+    "serve": "nest start",
     "build": "nest build",
     "start": "node dist/main.js",
     "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\"",

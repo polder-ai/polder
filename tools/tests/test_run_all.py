@@ -320,7 +320,7 @@ def test_pnpm_services_run_a_filtered_script_from_the_root(monkeypatch):
     api = run_all.resolve_command("api", services["api"])
     root_script = run_all.resolve_command("x", {"type": "pnpm", "script": "build"})
 
-    assert api.cmd == ["pnpm", "--silent", "--filter", "@polder-ai/api", "run", "dev"]
+    assert api.cmd == ["pnpm", "--silent", "--filter", "@polder-ai/api", "run", "serve"]
     assert api.cwd == run_all.REPO_ROOT
     assert root_script.cmd == ["pnpm", "--silent", "run", "build"]
 
@@ -516,8 +516,8 @@ def test_list_shows_port_type_and_command(capsys):
     assert re.search(
         r"fusion\s+yes\s+on-failure\s+uv\s+127\.0\.0\.1:8001  uv run polder-fusion", out
     )
-    assert "pnpm @polder-ai/api → dev  [serves the web build: apps/web/dist/web/browser]" in out
-    assert "[dev: web_build=false, env={'POLDER_API_CORS_ORIGINS'" in out
+    assert "pnpm @polder-ai/api → serve  [serves the web build: apps/web/dist/web/browser]" in out
+    assert "[dev: script=dev, web_build=false, env={'POLDER_API_CORS_ORIGINS'" in out
     assert "]  [prod: script=start" in out
     assert re.search(r"web\s+no\s+.*:4200  pnpm @polder-ai/web → dev  \[dev: enabled=true\]", out)
     assert re.search(r"proxy\s+no\s+", out)
@@ -886,7 +886,8 @@ def test_the_shipped_inventory_wires_prod_as_intended():
     # The web dev server never runs in production; the reverse proxy stays opt-in.
     assert "web" not in prod
     assert "proxy" not in prod
-    assert services["api"]["script"] == "dev"
+    # By default the gateway runs without a file watcher, so a failed start ends the process.
+    assert services["api"]["script"] == "serve"
     assert prod_services["api"]["script"] == "start"
     # The gateway picks identity.keycloakProd and api.publicUrl from this.
     assert prod_services["api"]["env"] == {"POLDER_MODE": "prod"}
@@ -925,7 +926,7 @@ def test_dev_starts_the_dev_server_and_skips_the_web_build():
         "POLDER_API_CORS_ORIGINS": '["http://127.0.0.1:4200"]',
         "POLDER_API_WEB_ROOT": "apps/web/dist/dev-mode-serves-no-build",
     }
-    # The gateway itself runs as in the default mode.
+    # Only --dev runs the gateway with a file watcher (`nest start --watch`).
     assert services["api"]["script"] == "dev"
     assert "proxy" not in dev
     assert all(mode not in spec for spec in services.values() for mode in run_all.RUN_MODES)
@@ -1689,7 +1690,7 @@ def test_the_pump_writes_service_output_through_emit(tmp_path, capsys):
     resolved = run_all.ResolvedCommand(cmd=["x"], cwd=TOOLS_DIR, env={})
     service = run_all.Service("ollama", resolved)
 
-    service._pump(child)
+    service._pump(child, generation=0)
 
     assert [ln.split(" ", 1)[1] for ln in _read_log(tmp_path / "logs")] == [
         "[ollama] first",

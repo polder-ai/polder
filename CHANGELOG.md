@@ -388,6 +388,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Ctrl-C during `tools/download-models.py` or `tools/model-pack.py` prints one line instead of a
   traceback and exits with code 130. A partial download is kept and the next run resumes it; an
   unfinished pack or extracted file is removed (part of #52).
+- `polder start` stops waiting as soon as the gateway fails to start and prints its last error
+  line; `polder status` and `polder doctor` show that redacted line for any service that does not
+  answer, marked when it comes from an earlier start. The gateway now runs without a file watcher
+  by default (`--dev` keeps `nest start --watch`), so a failed start ends the process (part of #52).
 
 ### Security
 

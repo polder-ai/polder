@@ -259,7 +259,7 @@ def test_a_checkout_still_runs_uv_and_pnpm(checkout, monkeypatch):
     api = run_all.resolve_command("api", services["api"])
 
     assert agent.cmd == ["/usr/bin/uv", "run", "--no-sync", "polder-filesystem-server"]
-    assert api.cmd == ["pnpm", "--silent", "--filter", "@polder-ai/api", "run", "dev"]
+    assert api.cmd == ["pnpm", "--silent", "--filter", "@polder-ai/api", "run", "serve"]
     assert api.cwd == checkout
 
 

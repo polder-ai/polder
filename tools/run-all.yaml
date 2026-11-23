@@ -294,15 +294,17 @@ services:
 
   # --- API gateway and web app (apps/*) ---------------------------------------------------
   # The gateway serves the built web app on its own origin, http://127.0.0.1:3000/ (api.webRoot
-  # in polder.yaml). Default and --dev: `nest start --watch`. With --prod: the built gateway
-  # (`node dist/main.js`) with POLDER_MODE=prod, which applies identity.keycloakProd and
-  # api.publicUrl.
+  # in polder.yaml). Default: `nest start`, without a file watcher, so a gateway that cannot
+  # start ends and the restart policy sees it. With --dev: `nest start --watch` (it rebuilds and
+  # restarts on a source change, and keeps running when the gateway fails). With --prod: the
+  # built gateway (`node dist/main.js`) with POLDER_MODE=prod, which applies
+  # identity.keycloakProd and api.publicUrl.
   api:
     enabled: true
     roles: [serving]
     type: pnpm
     filter: "@polder-ai/api"
-    script: dev
+    script: serve
     port: 3000
     restart: on-failure
     gateway: true
@@ -310,6 +312,7 @@ services:
     setup: true
     web_build: true
     dev:
+      script: dev
       # The dev server serves the app with live reload; no build needed. The gateway accepts
       # the dev server's origin (CORS, and the admin routes' Origin check), and serves no web
       # build of its own: a webRoot without an index.html keeps it an API only, so an older
