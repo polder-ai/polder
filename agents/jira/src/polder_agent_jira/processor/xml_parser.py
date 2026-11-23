@@ -76,11 +76,9 @@ class _SanitizingReader:
         if not chunk:
             return chunk
         cleaned = chunk.translate(_ILLEGAL_TRANSLATION)
-        # cheap diff count without scanning twice
-        if len(cleaned) == len(chunk):
-            # translate() of equal-length tables always returns equal length;
-            # count actual replacements
-            self.stripped += sum(1 for b in chunk if b in _ILLEGAL_XML_BYTES)
+        if cleaned != chunk:
+            # The count runs at C speed, and only for chunks that held an illegal byte.
+            self.stripped += len(chunk) - len(chunk.translate(None, _ILLEGAL_XML_BYTES))
         return cleaned
 
     def close(self) -> None:

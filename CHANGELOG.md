@@ -446,6 +446,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the build folder, which made the build refuse the bundle (#100).
 - Ingesting a large Jira backup no longer slows down with the square of the number of issues:
   status changes and links are grouped once instead of scanned for every issue (#115).
+- Ingesting a large Jira backup no longer spends about 18 seconds per GiB counting the control
+  bytes it strips from `entities.xml` (#116).
 
 ### Security
 
