@@ -164,6 +164,37 @@ def test_email_addresses_are_masked() -> None:
     assert Redactor().redact("mail bob@example.com now") == "mail <email> now"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/opt/homebrew/Cellar/python@3.14/3.14.3_1/Frameworks/Python.framework",
+        "/opt/homebrew/opt/openssl@3/lib",
+        "node_modules/.pnpm/pino-http@10.5.0/node_modules/pino-http",
+        "@angular/core@19.0.0-next.5",
+        "pkg@1.0.0-alpha",
+    ],
+)
+def test_package_versions_in_paths_are_not_mistaken_for_emails(text: str) -> None:
+    assert Redactor().redact(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("bob@example.com", "<email>"),
+        ("first.last+tag@mail.example.com", "<email>"),  # hygiene: allow
+        ("Alice@Example.COM", "<email>"),
+        ('{"email": "carol@example.com"}', '{"email": "<email>"}'),
+        ("<dave@example.com>", "<<email>>"),
+        ("mailto:erin@example.com", "mailto:<email>"),
+        ("frank@example.com.", "<email>."),
+        ("python@3.14 run by bob@example.com", "python@3.14 run by <email>"),
+    ],
+)
+def test_real_email_addresses_are_masked_next_to_version_strings(text: str, expected: str) -> None:
+    assert Redactor().redact(text) == expected
+
+
 def test_redact_value_walks_nested_structures_and_keeps_other_types() -> None:
     value = {"a": [f"{HOME}/x", {"b": "token=zzz", "n": 3, "ok": True, "none": None}]}
     result = redactor().redact_value(value)

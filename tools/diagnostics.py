@@ -108,7 +108,8 @@ _KEY_PREFIX = re.compile(
 )
 # 32 or more base64url or hex characters in a row: a token, a key, a digest.
 _LONG_RUN = re.compile(r"(?<![A-Za-z0-9_+\-])[A-Za-z0-9_+\-]{32,}(?![A-Za-z0-9_+\-])")
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+# A dot and a TLD that starts with a letter keep `python@3.14` and `pkg@1.0.0-alpha` intact.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9]")
 _WINDOWS_USER_DIR = re.compile(r"(?i)([A-Za-z]:[\\/]{1,2}Users[\\/]{1,2})[^\\/\s\"'<>:*?|]+")
 _POSIX_USER_DIR = re.compile(r"(?<![\w.])(/(?:Users|home))/[^/\s\"'<>:]+")
 # A log line with one of these field names may hold what a person typed or a document said.

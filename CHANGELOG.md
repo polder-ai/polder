@@ -374,6 +374,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that build as JSON (#60).
 - The gateway's CORS policy allows `PUT`, so the web app on its own port (development, the
   quickstart) can save a role edit and the settings.
+- `tools/diagnostics.py` no longer masks package versions as e-mail addresses (`python@3.14` in a
+  Homebrew path, `name@1.2.3` in a pnpm path); real addresses are still replaced by `<email>`
+  (part of #52).
 
 ### Security
 
