@@ -403,6 +403,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On macOS and Linux, `tools/build-bundle.py` removes the console-script launchers and scripts
   the package install writes to `runtime/python/bin` (it looked in `bin/bin`), so the build no
   longer stops with "files in the bundle name a folder of the build machine" (part of #49).
+- On macOS, when the bundled Python is stopped at launch because the extracted files still carry
+  the quarantine mark (`Killed: 9`), `Polder.command` says so. It prints the
+  `/usr/bin/xattr -dr com.apple.quarantine` command for its install folder only when that folder
+  holds nothing but Polder's own files, and never removes the mark itself. The install guide now
+  makes removing the mark, after the checksum check, a step of the macOS install (part of #49).
+- The admin sign-in docs, the web app's sign-out hint, and `polder.example.yaml` say how to get a
+  sign-in link in an installed Polder: start it again with the launcher, or run the bundled
+  Python with `POLDER_DATA_DIR`. `tools/admin-url.py` points to the launcher when it runs in a
+  bundle without that variable (part of #49).
 
 ### Security
 

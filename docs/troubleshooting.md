@@ -85,6 +85,17 @@ without a warning and without a second copy. On an older release, set `HF_HUB_DI
 
 ## Starting Polder
 
+### Killed: 9, or "macOS stopped the Python that comes with Polder"
+
+This happens on macOS with the downloaded bundle, not with a checkout. The extracted files still
+carry the quarantine mark that macOS puts on downloads, and macOS stops the bundled Python. Check
+the checksum of the ZIP, remove the mark from the install folder, and start Polder again. The
+steps and the `/usr/bin/xattr` command are in
+[macOS: Gatekeeper and quarantine](install.md#macos-gatekeeper-and-quarantine). The window
+prints the command for your install folder, but only when the folder holds nothing but Polder's
+own files. If it says Polder is not in a folder of its own, it prints no command: extract the ZIP
+into a new, empty folder and start it from there. Polder never runs the command for you.
+
 ### pnpm not found on PATH.
 
 run-all prints this when `pnpm` is not available in the terminal, for example because Corepack is

@@ -13,12 +13,13 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -415,6 +416,40 @@ def test_project_manifest_fails_on_a_missing_required_file(tmp_path: Path) -> No
     (root / "tools" / "llama.yaml").unlink()
     with pytest.raises(bb.BuildError, match=r"llama\.yaml is missing"):
         bb.project_manifest(root, _target(), tracked=None)
+
+
+def _launcher_allowlist() -> set[str]:
+    """The names ``only_bundle_files`` in Polder.command accepts at the top of its folder."""
+    text = (REPO_ROOT / bb.POSIX_LAUNCHER).read_text(encoding="utf-8")
+    body = text.split("only_bundle_files() {\n", 1)[1].split("\n}\n", 1)[0]
+    match = re.search(r"case \$name in\n(.*?)\)\s*;;", body, re.S)
+    assert match is not None, "no `case $name in` list in only_bundle_files"
+    return {name.strip() for name in match.group(1).replace("\\\n", " ").split("|")}
+
+
+def test_the_macos_launcher_knows_the_top_level_of_every_posix_bundle() -> None:
+    # Polder.command prints the command that removes the quarantine mark only when its folder
+    # holds nothing but these names. Offline, without a build: Polder's own files from the
+    # manifest, plus the paths Build.run writes (runtimes, apps, marker, licenses).
+    written = (
+        bb.MARKER_NAME, bb.SOURCES_FILE, bb.LICENSES_FILE, bb.PYTHON_DIR, bb.CPYTHON_LICENSES_DIR,
+        bb.NODE_DIR, bb.LLAMA_DIR, bb.API_DIR, bb.WEB_BUILD,
+    )  # fmt: skip
+    config = bb.load_config(TOOLS_DIR / "bundle.yaml")
+    posix = [target for target in config.targets.values() if not target.is_windows]
+    assert posix, "no macOS or Linux target in bundle.yaml"
+    top_level: set[str] = set()
+    for target in posix:
+        dests = [entry.dest for entry in bb.project_manifest(REPO_ROOT, target)]
+        top_level |= {PurePosixPath(path).parts[0] for path in (*dests, *written)}
+
+    allowed = _launcher_allowlist()
+
+    assert "Polder.command" in top_level
+    assert top_level <= allowed, f"add to Polder.command: {sorted(top_level - allowed)}"
+    # A name no bundle ships would let the command reach a file that is not Polder's.
+    stale = allowed - top_level - {".DS_Store"}
+    assert not stale, f"remove from Polder.command: {sorted(stale)}"
 
 
 # ---------------------------------------------------------------------------

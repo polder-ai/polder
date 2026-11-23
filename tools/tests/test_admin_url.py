@@ -257,3 +257,47 @@ def test_reads_the_config_in_the_data_directory(
     (root / "polder.yaml").write_text("api:\n  port: 3100\n", encoding="utf-8")
     write_token(data_dir / "admin-token")
     assert_link(admin_url.admin_url({"POLDER_DATA_DIR": str(data_dir)}, root), 3500)
+
+
+def _run_cli(
+    cwd: Path, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(TOOL)],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**_clean_env(), **(extra_env or {})},
+        check=False,
+    )
+
+
+def test_cli_points_an_installed_polder_at_the_launcher(root: Path) -> None:
+    (root / "bundle.json").write_text("{}\n", encoding="utf-8")
+    result = _run_cli(root)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "no admin token at" in result.stderr
+    assert "Polder.command" in result.stderr
+    assert "Polder.cmd" in result.stderr
+
+
+def test_cli_gives_no_launcher_hint_in_a_checkout(root: Path) -> None:
+    result = _run_cli(root)
+    assert result.returncode == 1
+    assert "no admin token at" in result.stderr
+    assert "Polder.command" not in result.stderr
+    assert "Polder.cmd" not in result.stderr
+
+
+def test_cli_gives_no_launcher_hint_when_the_data_folder_is_set(
+    root: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    (root / "bundle.json").write_text("{}\n", encoding="utf-8")
+    data_dir = tmp_path_factory.mktemp("polder-data")
+    result = _run_cli(root, {"POLDER_DATA_DIR": str(data_dir)})
+    assert result.returncode == 1
+    assert "no admin token at" in result.stderr
+    assert "Polder.command" not in result.stderr
+    assert "Polder.cmd" not in result.stderr

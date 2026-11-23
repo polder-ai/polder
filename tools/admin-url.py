@@ -35,7 +35,9 @@ one-line ``{...}`` mappings, ``${VAR:-default}`` references): this tool needs no
 standard library. When it misreads an unusual file, set the environment variables above.
 
 Exit status 1, with the reason on stderr, when no usable token exists (the gateway has not run
-yet, the database is in memory, or the file is not a valid token).
+yet, the database is in memory, or the file is not a valid token). In an installed Polder (the
+project root has ``bundle.json``) run by hand without ``POLDER_DATA_DIR``, the "no admin token"
+message also points at the launcher, which opens a sign-in link when it starts.
 
 A gateway that cannot check or keep the token file private does not use it: it logs a
 ``SECURITY:`` warning and keeps a token in memory for that run, and no sign-in link exists then.
@@ -66,6 +68,11 @@ TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,}$")
 MEMORY_MODE_NOTE = (
     "note: if the gateway logged a SECURITY warning that its admin token lives in memory, it "
     "does not use this file and this link will not work (see docs/operations/settings.md)"
+)
+#: Added to the "no admin token" error in an installed Polder when POLDER_DATA_DIR is not set.
+LAUNCHER_HINT = (
+    "In an installed Polder, start it again with Polder.command (macOS) or Polder.cmd "
+    "(Windows): it opens a sign-in link."
 )
 ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -250,10 +257,13 @@ def admin_url(env: dict[str, str], cwd: Path, now: float | None = None) -> str:
                 f"memory only; set {DATA_DIR_ENV} or {ADMIN_TOKEN_ENV} and restart the gateway"
             )
         if not file.is_file():
-            raise AdminUrlError(
+            message = (
                 f"no admin token at {file}: start the gateway once with sign-in off "
                 "(it creates the token), or set POLDER_DATA_DIR as the gateway has it"
             )
+            if (root / "bundle.json").is_file() and not env.get(DATA_DIR_ENV, "").strip():
+                message = f"{message}. {LAUNCHER_HINT}"
+            raise AdminUrlError(message)
         token = file.read_text(encoding="utf-8").strip()
         where = str(file)
     if not TOKEN_PATTERN.fullmatch(token):

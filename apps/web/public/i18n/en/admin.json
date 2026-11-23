@@ -299,6 +299,6 @@
     "save": "Save",
     "saved": "Saved.",
     "signOut": "Sign out of administration",
-    "signOutHint": "Ends the administrator session in every browser. Run tools/admin-url.py again for a new sign-in link."
+    "signOutHint": "Ends the administrator session in every browser. For a new sign-in link, start Polder again with the launcher (or run tools/admin-url.py in a developer checkout)."
   }
 }

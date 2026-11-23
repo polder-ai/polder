@@ -125,21 +125,46 @@ token can become the admin, and the admin manages these settings and also roles 
     admin token: /path/to/polder/data/admin-token; run `python3 tools/admin-url.py` for a sign-in link
     ```
 
-2. From the project root, print a sign-in link:
+2. Get a sign-in link. How depends on how you run Polder:
 
-    ```bash
-    python3 tools/admin-url.py
-    ```
+    - **Installed Polder** (the per-OS download): double-click `Polder.command` (macOS) or
+      `Polder.cmd` (Windows) again. While Polder runs, this opens a sign-in link in your browser
+      and does not print it. Do not rely on a system `python3` there: on a clean Mac,
+      `/usr/bin/python3` only offers to install developer tools.
+    - **Developer checkout:** from the project root, print a link:
 
-    It prints `http://127.0.0.1:3000/admin/claim?code=…` (the port of `api.port`; `https://`
+        ```bash
+        python3 tools/admin-url.py
+        ```
+
+    - **Advanced, installed Polder:** run the bundled Python on the tool, with
+      `POLDER_DATA_DIR` set to your data folder (the defaults are in
+      [Where your data lives](../install.md#where-your-data-lives)). Use your own value if you
+      set `POLDER_DATA_DIR` yourself. On macOS, from the install folder:
+
+        ```bash
+        POLDER_DATA_DIR="$HOME/Library/Application Support/Polder" ./runtime/python/bin/python3 -I tools/admin-url.py
+        ```
+
+        On Windows, in PowerShell in the install folder:
+
+        ```powershell
+        $env:POLDER_DATA_DIR = "$env:LOCALAPPDATA\Polder"; .\runtime\python\python.exe -I tools\admin-url.py
+        Remove-Item Env:POLDER_DATA_DIR
+        ```
+
+        The `$env:` assignment stays set for the rest of that PowerShell window. The last line
+        removes it, so a later `Polder.cmd` in the same window uses its own default again.
+
+    The tool prints `http://127.0.0.1:3000/admin/claim?code=…` (the port of `api.port`; `https://`
     when the gateway serves TLS or `identity.requireHttps` is on) on standard output, and
     nothing else there. A link made from the token file comes with a one-line note on standard
     error: the link does not work while the gateway keeps its token in memory (see
     [Where the token lives](#where-the-token-lives)). The code in
     the link is derived from the token, not the token itself; it works **once** and only for
     **five minutes**. Without a token (the gateway has not started yet, or keeps its database in
-    memory) the tool explains why and exits with status 1. It needs only Python's standard
-    library.
+    memory) the tool explains why and exits with status 1. In a developer checkout it needs only
+    Python's standard library.
 
 3. Open that link in the browser you use for Polder. The gateway sets an admin cookie and sends
    you to the start page: `/` on the gateway itself when it serves the web app (the default), or
@@ -171,6 +196,10 @@ table; it is the one documented place for the rule.
 Relative paths resolve like the gateway resolves them: `POLDER_DATA_DIR` against the working
 directory, the database path against the project root.
 
+In an installed Polder, the launcher sets `POLDER_DATA_DIR` to the per-user data folder, so the
+token is the file `admin-token` there (see
+[Where your data lives](../install.md#where-your-data-lives)).
+
 The token is only ever used from a file that only you can read:
 
 - **Linux and macOS.** The gateway creates the file with permissions `0600` (only your user can
@@ -194,7 +223,8 @@ The token is only ever used from a file that only you can read:
   (Linux and macOS: any group or other permission bit; Windows: any permission for another
   account, including inherited ones), the gateway writes a new token in its place and logs a
   `SECURITY:` warning. The old token, and every admin cookie issued under it, stops working; run
-  `python3 tools/admin-url.py` for a new link. On Windows the replacement fails while another
+  `python3 tools/admin-url.py` in a checkout, or start the installed Polder again, for a new
+  link. On Windows the replacement fails while another
   program holds the old file open (the warning then says `EPERM` or `EBUSY`); close that
   program and restart the gateway.
 - **Fail closed.** When the gateway cannot make a new file private, cannot replace an exposed
@@ -212,9 +242,13 @@ it like a password: do not copy it, or a sign-in link, into tickets, chats, or s
 
 ## Rotate the token
 
-1. Stop the gateway.
-2. Delete the token file (`data/admin-token`, or the one in `POLDER_DATA_DIR`).
-3. Start the gateway. It creates a new token; `python3 tools/admin-url.py` prints a new link.
+1. Stop the gateway. In an installed Polder, run `./Polder.command stop` (macOS) or
+   `.\Polder.cmd stop` (Windows) in the install folder.
+2. Delete the token file (`data/admin-token`, or the one in `POLDER_DATA_DIR`). In an installed
+   Polder, that is `admin-token` in the data folder.
+3. Start the gateway. It creates a new token. In a checkout, `python3 tools/admin-url.py` prints
+   a new link. In an installed Polder, starting Polder with `Polder.command` or `Polder.cmd`
+   opens a new link in the browser.
 
 Every admin cookie issued under the old token stops working at once. With `POLDER_ADMIN_TOKEN`,
 set a new value and restart instead. The gateway also rotates the token by itself when it finds

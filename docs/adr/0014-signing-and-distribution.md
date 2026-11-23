@@ -32,8 +32,10 @@ The beta testers are a small group who can follow written instructions for a war
 ## Decision
 
 - **macOS: no Developer ID signing or notarization until launch.** beta.1 and beta.2 ship
-  unsigned. The installation guide shows testers how to use "Open Anyway". Signing and
-  notarization, including a test that notarizes the full bundle, happen before launch.
+  unsigned. The installation guide shows testers how to open an unsigned build. On macOS that
+  means removing the quarantine mark from the install folder after the checksum check; see
+  Consequences. Signing and notarization, including a test that notarizes the full bundle,
+  happen before launch.
 - **Windows: unsigned in beta.1, signed through SignPath Foundation from beta.2.** SignPath
   requires a public source repository; we apply once the project meets its requirements. The
   installation guide for beta.1 explains the SmartScreen dialog.
@@ -52,6 +54,10 @@ The beta testers are a small group who can follow written instructions for a war
   instructed beta group only. Launch requires signed builds on macOS and Windows.
 - Some managed Windows machines, or machines with Smart App Control turned on, may refuse an
   unsigned installer outright. Those machines cannot join beta.1.
+- On macOS, "Open Anyway" is not enough for a bundle with many native binaries. Users must remove
+  the quarantine mark from the install folder after they verify the checksum, and the install
+  guide and `Polder.command` say so (#49). The mark protects the whole folder, so the guide warns
+  against running the command on a folder that holds other files.
 - Notarization problems with a large bundle surface late, just before launch. The packaging work
   keeps every nested binary signable so the launch work stays small.
 - Package managers become the preferred update path, which fits the network policy in

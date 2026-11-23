@@ -1,8 +1,10 @@
 # Install Polder (beta)
 
 This page is for people who want to run Polder without developer tools. You download one ZIP file
-for your operating system, extract it, and double-click one file. You do not install Python,
-Node.js, Git, or a compiler, and you do not need a terminal for the first start.
+for your operating system, extract it, and start one file. You do not install Python, Node.js,
+Git, or a compiler. On Windows you need no terminal. On macOS you run one command in Terminal
+once, before the first start (see [macOS: Gatekeeper and
+quarantine](#macos-gatekeeper-and-quarantine)).
 
 If you want to work on Polder itself, follow the [first-answer tutorial](first-answer.md)
 instead. It uses a Git checkout.
@@ -16,8 +18,10 @@ instead. It uses a Git checkout.
 !!! note "What has been verified"
     The Windows and macOS warning dialogs below follow the vendors' documentation. The author
     has not yet checked each step against a published release, and the wording of a dialog can
-    differ between operating-system versions. The downloads are built for Windows (x86-64) and
-    macOS (Apple silicon). Linux is not covered by this page.
+    differ between operating-system versions. The macOS quarantine step has been checked on the
+    author's Mac only. A real Gatekeeper stop that ends in the message `Polder.command` prints
+    has not been verified yet. The downloads are built for Windows (x86-64) and macOS (Apple
+    silicon). Linux is not covered by this page.
 
 ## What you need
 
@@ -95,12 +99,93 @@ characters.
 === "macOS"
 
     1. Move the ZIP to a short folder in your home folder, for example `~/Polder`.
-    2. Double-click the ZIP. Finder extracts it into a new folder named after the ZIP, such as
-       `~/Polder/polder-<release>-macos-arm64`.
+    2. Double-click the ZIP. Archive Utility extracts it into a new folder named after the ZIP,
+       such as `~/Polder/polder-<release>-macos-arm64`.
+
+    Do not move the files out of that folder. Do not extract into `Downloads`, `Desktop`,
+    `Documents`, your home folder, the root of an external drive, or a folder that a cloud
+    service syncs: the next section removes a security mark from the whole install folder, and
+    that must not touch your other files.
 
 The extracted folder is your **install folder**. It holds `Polder.cmd` (Windows) or
 `Polder.command` (macOS), a `runtime` folder with the Python, Node.js, and llama.cpp that come
 with Polder, and the application files.
+
+On macOS, go on with the next section. On Windows, skip it and go to
+[Start Polder for the first time](#start-polder-for-the-first-time).
+
+## macOS: Gatekeeper and quarantine
+
+This section is for macOS. It is required there. On Windows, skip it.
+
+When you extract the ZIP, macOS marks every extracted file as downloaded (a *quarantine*
+attribute, `com.apple.quarantine`). Polder's beta builds are unsigned, and the install folder
+holds many native programs and libraries that are unsigned or only ad-hoc signed. With the mark
+still on them, macOS stops the Python that comes with Polder, and the window shows only
+`Killed: 9`.
+
+**Open Anyway** in System Settings is not enough for this bundle: it ends in `Killed: 9`. Remove
+the mark from the install folder instead. Do the steps in this order:
+
+1. **Check the checksum of the ZIP.** Follow [Download and verify](#download-and-verify). Go on
+   only when the numbers match.
+2. **Remove the mark from the install folder.** Open Terminal: press Command-Space, type
+   `Terminal`, and press Return. Type the following command, then a space, and do not press
+   Return yet:
+
+    ```bash
+    /usr/bin/xattr -dr com.apple.quarantine
+    ```
+
+    Drag the install folder from Finder into the Terminal window. Terminal inserts the folder's
+    path, and it handles spaces in the path for you. Read the path, then press Return. The
+    command prints nothing when it works. For example, the finished line looks like this:
+
+    ```bash
+    /usr/bin/xattr -dr com.apple.quarantine ~/Polder/polder-<release>-macos-arm64
+    ```
+
+    Use the full path `/usr/bin/xattr`: a different `xattr` program on your `PATH` has other
+    options.
+
+3. **Start Polder** by double-clicking `Polder.command`, as described in
+   [Start Polder for the first time](#start-polder-for-the-first-time).
+
+!!! warning "Use this command with care"
+    It switches off macOS's download check for **every file** in that folder. Run it only on a
+    folder that you extracted from a ZIP whose checksum you verified, and check the path before
+    you press Return. Never run it on your home folder, `/Applications`, `Downloads`, `Desktop`,
+    `Documents`, the root of an external drive, or a folder that a cloud service syncs.
+
+    The checksum proves that your download is intact. It does not prove who built it: the
+    `.sha256` file comes from the same release page as the ZIP. The attestation check in
+    [Download and verify](#download-and-verify) (step 4) is meant to cover that, but it has not
+    been run against a published release yet.
+
+    This is a workaround for unsigned beta builds, not a fix. Signing and notarization are
+    planned for launch.
+
+Polder never runs this command for you. When macOS stops the Python and `Polder.command` finds
+the quarantine mark, it prints the command for its own install folder, but only when that folder
+holds nothing but Polder's own files. When Polder is not in a folder of its own, for example
+because you extracted it straight into `Downloads`, `Desktop`, or `Documents`, into your home
+folder, into the root of an external drive, or into a folder with other files, it says so and
+prints no command. Extract the ZIP again into a new, empty folder and start Polder from there.
+When the folder name contains control characters, it asks you to rename the folder and prints no
+command.
+
+### If macOS blocks Polder.command itself
+
+If you start `Polder.command` before you remove the mark, macOS can block that file first. Then:
+
+1. Double-click `Polder.command`. macOS says it cannot verify the file, or that it could not be
+   opened, and offers only **Done** (or **Move to Trash**). Choose **Done**.
+2. Open **System Settings**, then **Privacy & Security**. Scroll down to the **Security**
+   section. You see a message about `Polder.command` and a button **Open Anyway**. Click it.
+3. Confirm with your password or Touch ID, then choose **Open**.
+
+Terminal opens and runs the script, and the Python still stops with `Killed: 9`. Then remove the
+mark from the install folder with the command above and start Polder again.
 
 ## Start Polder for the first time
 
@@ -110,7 +195,10 @@ with Polder, and the application files.
 
 === "macOS"
 
-    Double-click `Polder.command` in the install folder. Terminal opens and runs it.
+    Double-click `Polder.command` in the install folder. Terminal opens and runs it. If you have
+    not yet removed the quarantine mark, do that first: see [macOS: Gatekeeper and
+    quarantine](#macos-gatekeeper-and-quarantine). Without it, macOS stops the Python that comes
+    with Polder and the window shows only `Killed: 9`.
 
 A window prints what Polder does. After a short wait your browser opens the **setup wizard**. The
 wizard guides you through the rest of the setup, including the models; see
@@ -120,7 +208,9 @@ Polder keeps running in the background after you close the window or the browser
 on `127.0.0.1` only, so other computers cannot reach it. Stop it as described in
 [Stop, status, and doctor](#stop-status-and-doctor).
 
-If a security dialog appears before the wizard opens, see the next two sections.
+If a security dialog appears before the wizard opens, see [Windows: SmartScreen and Smart App
+Control](#windows-smartscreen-and-smart-app-control) or [If macOS blocks
+Polder.command itself](#if-macos-blocks-poldercommand-itself).
 
 ## Windows: SmartScreen and Smart App Control
 
@@ -150,36 +240,6 @@ App Control settings**. If it is on and blocks Polder, the choices are:
 
 On a computer that your organization manages, ask your administrator before you change either
 setting.
-
-## macOS: Gatekeeper and quarantine
-
-macOS checks files that you download. A file that Apple has not checked is opened only after you
-allow it.
-
-1. Double-click `Polder.command`. macOS says it cannot verify the file, or that it could not be
-   opened, and offers only **Done** (or **Move to Trash**). Choose **Done**.
-2. Open **System Settings**, then **Privacy & Security**. Scroll down to the **Security**
-   section. You see a message about `Polder.command` and a button **Open Anyway**. Click it.
-3. Confirm with your password or Touch ID, then choose **Open**.
-
-macOS can ask again for other files in the install folder, such as the Python or Node.js program
-that Polder starts. Allow each one the same way.
-
-If many files trigger the dialog, or Polder stops with a message that a program "is damaged" or
-"cannot be opened", macOS has marked every extracted file as downloaded (a *quarantine*
-attribute). You can remove that mark from the whole install folder in one step. Run this in
-Terminal and replace the path with your install folder:
-
-```bash
-xattr -dr com.apple.quarantine ~/Polder/polder-<release>-macos-arm64
-```
-
-!!! warning "Use this command with care"
-    It switches off macOS's download check for **every file** in that folder. Run it only on a
-    folder that you extracted from a ZIP whose checksum you verified, and check the path before
-    you press Return. Never run it on a folder such as your home folder or `/Applications`. This
-    is a workaround for unsigned beta builds, not a fix; signing and notarization are planned
-    for launch.
 
 ## Where your data lives
 
@@ -237,8 +297,10 @@ it opens the browser again and does not start a second copy.
    **old** install folder.
 2. Optional but wise for a beta: copy your data folder somewhere safe.
 3. Download, verify, and extract the new version into a **new** folder, as above.
-4. Start Polder from the new folder.
-5. When it works, delete the old install folder.
+4. On macOS, remove the quarantine mark from the new folder too, after you verified the checksum
+   of the new ZIP: see [macOS: Gatekeeper and quarantine](#macos-gatekeeper-and-quarantine).
+5. Start Polder from the new folder.
+6. When it works, delete the old install folder.
 
 The new version uses the same data folder, so your configuration, models, and indices stay
 ([ADR 0007](adr/0007-per-user-data-directory.md)). Polder does not check for updates by itself.
@@ -270,6 +332,15 @@ update check and no telemetry. The rules are in
 did not finish, or security software removed a file. Delete the install folder, check the
 checksum of the ZIP, and extract it again. If your security software quarantines files, allow
 the install folder.
+
+**On macOS, the window shows `Killed: 9`, or says "macOS stopped the Python that comes with
+Polder".** The extracted files still carry the quarantine mark that macOS puts on downloads, and
+macOS stops the bundled Python. Check the checksum of the ZIP, then remove the mark from the
+install folder with the `/usr/bin/xattr -dr com.apple.quarantine` command in [macOS: Gatekeeper
+and quarantine](#macos-gatekeeper-and-quarantine), and start Polder again. The window prints that
+command for your install folder, but only when the folder holds nothing but Polder's own files.
+Polder never runs it for you. If the window says Polder is not in a folder of its own, it prints
+no command: extract the ZIP into a new, empty folder and start it from there.
 
 **The window says "Port ... is taken by ..."** Another program, or an earlier Polder, uses a
 port that Polder needs. If it is an earlier Polder, run `Polder.cmd stop` (Windows) or

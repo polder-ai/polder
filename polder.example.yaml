@@ -62,8 +62,8 @@ settings:
   # true: the settings above can only be changed in this file; the web form is read-only.
   locked: false
   # How long the admin cookie of single-user mode stays valid, in milliseconds (12 hours).
-  # `python3 tools/admin-url.py` prints a one-time admin sign-in link; see
-  # docs/operations/settings.md.
+  # In a checkout, `python3 tools/admin-url.py` prints a one-time admin sign-in link. In an
+  # installed Polder, start it again with the launcher instead; see docs/operations/settings.md.
   adminSessionMaxAgeMs: 43200000
 
 # --- Fusion: grounded answers with validated citations ------------------------------------

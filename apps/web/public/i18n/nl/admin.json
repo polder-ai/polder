@@ -299,6 +299,6 @@
     "save": "Opslaan",
     "saved": "Opgeslagen.",
     "signOut": "Afmelden bij beheer",
-    "signOutHint": "Beëindigt de beheersessie in elke browser. Voer tools/admin-url.py opnieuw uit voor een nieuwe aanmeldlink."
+    "signOutHint": "Beëindigt de beheersessie in elke browser. Start Polder opnieuw met het startprogramma voor een nieuwe aanmeldlink (of voer tools/admin-url.py uit in een ontwikkelkopie)."
   }
 }
