@@ -131,5 +131,7 @@ The eval reads only the files the set lists and sends their excerpts to the conf
 just as the pipeline does. The OpenAI-compatible backend refuses a non-loopback URL unless
 `openai_allow_remote=true`. The report holds file paths, domains, confidences, latencies, and
 error types. Model rationales and the text of invalid answers can quote a document, so they are
-left out unless you pass `--show-model-text`. Even without it, the report names the files of the
+left out unless you pass `--show-model-text`. Error texts show a path relative to the
+repository, as `~`, `~/<file name>` or `~/…/<file name>` below your home folder, and as its file
+name only anywhere else. Even without `--show-model-text`, the report names the files of the
 set: do not commit a report of a private set.

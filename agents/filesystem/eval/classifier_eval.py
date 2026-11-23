@@ -53,11 +53,13 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import combinations
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import yaml
 
@@ -376,36 +378,113 @@ def report_path(path: str | Path) -> str:
         return resolved.name
 
 
-#: An absolute path in free text: a drive letter, a UNC share, or a POSIX root. A quoted one (as
-#: ``repr`` and ``OSError`` print it) runs to its closing quote, spaces included; an unquoted one
-#: to whitespace. Not one that follows a word character, so ``and/or`` and ``http://host/x`` stay.
+#: An absolute path in free text: a drive letter, a UNC share, a POSIX root, or a ``file:`` URL
+#: without a host. A quoted one (as ``repr`` and ``OSError`` print it) runs to its closing quote,
+#: spaces included; an unquoted one to whitespace. Not one that follows a word character, or the
+#: ``~`` or ellipsis that redaction writes, so ``and/or`` and ``~/<ellipsis>/x.pdf`` stay; after
+#: a colon only when no ``//`` follows, so ``http://host/x`` stays too.
 _ABS_PATH = re.compile(
     r"(?<=(['\"]))(?:[A-Za-z]:[\\/]|[\\/])(?:(?!\1)[^\n])+(?=\1)"
-    r"|(?<![\w:/\\.~'\"])(?:[A-Za-z]:[\\/]|[\\/])[^\s'\"<>|]+"
+    r"|(?:(?<![\w:/\\.~'\"\u2026])|(?<=:)(?!//))(?:[A-Za-z]:[\\/]|[\\/])[^\s'\"<>|]+"
+    r"|(?<![\w+.-])(?i:file):(?://(?:localhost)?(?=/)|(?=/(?!/)))[^\s'\"<>|]+"
 )
+
+#: A run of path separators: either slash, doubled as ``repr`` prints a Windows path.
+_SEP = r"[\\/]+"
+#: Where a root ends when no separator follows it (#104 item 4).
+_ROOT_END = r"(?=$|[\s'\"`)\]},;:]|[.!?](?:\s|$))"
+#: An optional ``file:`` URL prefix in front of a root, dropped from the output (#104 item 6).
+_FILE_URL = r"(?:file:(?://(?:localhost)?)?/?)?"
+#: A folder below the home in unquoted text (single spaces inside), and the name that ends it.
+_SEGMENT = r"[^\s\\/'\"<>|]+(?: [^\s\\/'\"<>|]+)*"
+_NAME = r"[^\s\\/'\"<>|]*"
+
+
+def _char(c: str) -> str:
+    """A pattern for one character of a root: as is, percent-encoded, or percent-encoded NFD."""
+    forms = dict.fromkeys([c, quote(c, safe=""), quote(unicodedata.normalize("NFD", c), safe="")])
+    if len(forms) == 1:
+        return re.escape(c)
+    return "(?:" + "|".join(map(re.escape, forms)) + ")"
+
+
+def _root_form(root: str) -> str:
+    """A pattern for ``root`` with any run of separators between its parts."""
+    parts = [p for p in re.split(_SEP, root) if p]
+    form = _SEP.join("".join(_char(c) for c in p) for p in parts)
+    return _SEP + form if root.startswith(("\\", "/")) else form
+
+
+def _real_home(home: str) -> str:
+    """The home with its symlinks resolved (and, on Windows, its short names expanded)."""
+    return os.path.realpath(home) if os.path.isabs(home) else home
+
+
+def _roots() -> list[tuple[str, bool]]:
+    """The repository root and the home (as written and as its real path), longest first.
+
+    Each is NFC-normalized without trailing separators, and ``True`` marks a home. Longest first,
+    so a repository inside the home, or inside its real path, wins.
+    """
+    home = str(Path.home())
+    roots: dict[str, bool] = {}
+    for root, is_home in ((str(REPO_ROOT), False), (home, True), (_real_home(home), True)):
+        plain = unicodedata.normalize("NFC", root).rstrip("\\/")
+        if len(plain) >= 2:  # a home of "/" would match everything
+            roots.setdefault(plain, is_home)
+    return sorted(roots.items(), key=lambda item: len(item[0]), reverse=True)
+
+
+def _below_home(rest: str | None) -> str:
+    """``~`` for the home itself, ``~/<name>`` right below it, and ``~/\u2026/<name>`` deeper."""
+    parts = [p for p in re.split(_SEP, rest or "") if p]
+    if not parts:
+        return "~"
+    return "~/" + parts[0] if len(parts) == 1 else "~/\u2026/" + parts[-1]
 
 
 def redact_paths(text: str) -> str:
-    """``text`` with its absolute paths as the report shows them (#67).
+    """``text`` with its absolute paths as the report shows them (#67, #104).
 
     Error texts can name a file by its absolute path (an ``OSError`` does), which names the
-    user's folders. A path under the repository becomes relative to it, one under the home
-    folder starts with ``~``, and any other keeps its file name only. ``repr`` doubles the
-    backslashes of a Windows path, so that form is replaced too, as are forward slashes and, on
-    Windows, another case. An unquoted path with spaces outside these two folders is best effort:
-    the part after its first space can stay.
+    user's folders, and a report gets shared. A path under the repository becomes relative to it
+    (``conf/x.yaml``; the root itself is ``.``). The home folder becomes ``~``, a file right
+    below it ``~/x.pdf``, and a deeper one ``~/\u2026/x.pdf``: a folder below the home can name
+    an account, as ``GoogleDrive-<email>`` does. Any other path keeps its file name only.
+
+    The home is also recognized by its real path (a symlinked home, a Windows short name), and
+    both roots in another letter case, with forward slashes or (doubled) backslashes, in either
+    Unicode normalization, percent-encoded, and after a ``file:`` prefix, which is dropped. Case
+    folding is simple: ``\u00df`` does not match ``SS``. The result is NFC-normalized.
+
+    Accepted limits, each of which keeps at most a file name or redacts too much:
+
+    - In unquoted text, a root ends at a separator, whitespace, a quote, a closing bracket,
+      ``,``, ``;``, ``:``, or ``.``, ``!`` or ``?`` at the end of a word. A longer folder name
+      (``jan@example.test``, ``jan+1``) is not the home, so its path keeps its file name only.
+      A folder name with a space that starts with the home's name cannot be told from the words
+      after it: home ``/home/jan`` turns ``/home/jan smith/x`` into ``~ smith/x``. An unquoted
+      path with spaces outside the roots can keep the part after its first space.
+    - A ``file:`` URL with a host stays as it is, and so does a path right after a word
+      character (``-m/srv/x.gguf``, ``host:8005/v1``). A file name below the home keeps its
+      percent-encoding.
+    - Redaction can run text together: a repository root ``/app`` turns
+      ``http://127.0.0.1:8005/app/v1`` into ``http://127.0.0.1:8005v1``.
     """
-    flags = re.IGNORECASE if os.name == "nt" else 0
-    for root, label in ((REPO_ROOT, ""), (Path.home(), "~/")):
-        plain = str(root).rstrip("\\/")
-        if len(plain) < 2:  # a home of "/" would match everything
+    text = unicodedata.normalize("NFC", text)
+    for root, is_home in _roots():
+        form = _FILE_URL + _root_form(root)
+        if not is_home:
+            text = re.sub(form + _SEP, "", text, flags=re.IGNORECASE)
+            text = re.sub(form + _ROOT_END, ".", text, flags=re.IGNORECASE)
             continue
-        parts = [re.escape(p) for p in re.split(r"[\\/]+", plain) if p]
-        form = r"[\\/]+".join(parts)
-        if plain.startswith(("\\", "/")):
-            form = r"[\\/]+" + form
-        text = re.sub(form + r"[\\/]+", label, text, flags=flags)
-        text = re.sub(form + r"(?![\w.-])", label.rstrip("/") or ".", text, flags=flags)
+        # A quoted path runs to its closing quote, spaces included.
+        quoted = r"(?P<q>['\"])" + form + r"(?P<rest>[\\/](?:(?!(?P=q))[^\n])*)?(?P=q)"
+        text = re.sub(
+            quoted, lambda m: m["q"] + _below_home(m["rest"]) + m["q"], text, flags=re.IGNORECASE
+        )
+        unquoted = form + rf"(?:(?P<rest>{_SEP}(?:{_SEGMENT}{_SEP})*{_NAME})|{_ROOT_END})"
+        text = re.sub(unquoted, lambda m: _below_home(m["rest"]), text, flags=re.IGNORECASE)
     return _ABS_PATH.sub(lambda m: re.split(r"[\\/]+", m.group(0).rstrip("\\/"))[-1], text)
 
 
