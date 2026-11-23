@@ -440,7 +440,8 @@ def find_leftovers(
     ``skipped`` says so.
 
     Raises:
-        LeftoverCheckError: the process table could not be read.
+        LeftoverCheckError: the process table could not be read, or the run file names its boot
+            and the current one cannot be read.
     """
     if system is None:
         if sys.platform == "win32" if windows is None else windows:
@@ -450,6 +451,10 @@ def find_leftovers(
     if not info.session or not info.groups or sid <= 1 or sid in system.own:
         return Leftovers()
     skipped = _boot_problem(info.boot, system.boot)
+    if skipped == SKIP_UNKNOWN_BOOT and info.boot:
+        # The run file names its boot, but this one cannot be read now (a failing sysctl): that is
+        # a failed check, not "another boot", so the caller keeps the run file for a retry.
+        raise LeftoverCheckError(SKIP_UNKNOWN_BOOT)
     if skipped:
         return Leftovers(skipped=skipped)
     if system.alive(sid):

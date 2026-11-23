@@ -168,9 +168,9 @@ def test_the_command_shown_is_the_leaders_or_else_the_first_members():
         ("linux:aaaa-bbbb:4026531836", BOOT, leftovers.SKIP_OTHER_BOOT),
         ("linux:7d2f3c1e-0b1a-4c5d-9e8f-123456789abc:4026532999", BOOT, leftovers.SKIP_OTHER_BOOT),
         ("", BOOT, leftovers.SKIP_NO_BOOT),
-        (BOOT, "", leftovers.SKIP_UNKNOWN_BOOT),
+        ("", "", leftovers.SKIP_UNKNOWN_BOOT),
     ],
-    ids=["other-boot", "other-pid-namespace", "missing", "current-unknown"],
+    ids=["other-boot", "other-pid-namespace", "missing", "both-unknown"],
 )
 def test_a_run_file_from_another_boot_or_namespace_is_left_alone(recorded, current, skipped):
     # After a restart (or in a container), the same pids belong to other processes.
@@ -181,6 +181,17 @@ def test_a_run_file_from_another_boot_or_namespace_is_left_alone(recorded, curre
 
     assert not found
     assert found.skipped == skipped
+    assert fake.reads == 0
+    assert fake.signals == []
+
+
+def test_a_recorded_boot_that_cannot_be_compared_now_is_a_check_error():
+    # sysctl failing once must not cost the only record: the caller keeps run.json.
+    fake = FakeOS(_crashed_run())
+    fake.boot = ""
+
+    with pytest.raises(leftovers.LeftoverCheckError, match="cannot tell which start"):
+        leftovers.find_leftovers(_info(boot=BOOT), fake.system())
     assert fake.reads == 0
     assert fake.signals == []
 

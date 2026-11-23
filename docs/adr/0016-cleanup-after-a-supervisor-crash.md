@@ -67,7 +67,7 @@ On macOS and Linux, Polder finds and stops the leftovers of a crashed run by its
   `--detached` it does not start (a busy-port or control-channel message). A console run goes on
   without a control channel. If the process table cannot be read, it warns and replaces the file
   as before.
-- **Windows keeps the job object.** The two fields are empty there, and the cleanup does nothing.
+- **Windows keeps the job object.** The three fields are empty there, and the cleanup does nothing.
 - **Console runs are not covered.** `tools/run-all.py` started in a terminal does not lead its own
   session. Use the manual steps in [Troubleshooting](../troubleshooting.md).
 
@@ -96,10 +96,18 @@ Security rules:
 - A process that a service moves into a process group of its own can survive a normal
   `polder stop` while the supervisor is alive. This gap predates this ADR. After a crash, the
   session lets the cleanup reach such a process anyway.
-- Pid reuse cannot fool the check. Within one boot and one pid namespace, the kernel never reuses
-  a pid while a process group or session with that id still exists. A reboot or another pid
-  namespace could reuse the numbers, and the `boot` value closes that case: it must match, or
-  nothing is cleaned up.
+- Pid reuse is unlikely to fool the check. Within one boot and one pid namespace, the kernel never
+  reuses a pid while a process group or session with that id still exists, so while the leftovers
+  live, their session cannot be someone else's. A reboot or another pid namespace could reuse the
+  numbers, and the `boot` value closes that case: it must match, or nothing is cleaned up. When
+  the run file names a boot but the current one cannot be read, the check counts as failed and the
+  run file is kept.
+- Residual risk: if every leftover dies some other way (killed by hand, the OOM killer) and the run
+  file stays, a later session that reuses the dead supervisor's pid and also holds a group with a
+  recorded pgid would match. A destroyed pid namespace can also hand its inode number to a new one
+  within one boot, which falls in the same class. All of this needs the whole old session to die
+  first and two pid reuses in one boot, so it is very unlikely, and it only ever reaches your own
+  processes; `polder status` shows the real process names first.
 
 ## Alternatives considered
 
