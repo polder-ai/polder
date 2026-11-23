@@ -444,6 +444,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tools/build-bundle.py` passes `--no-compile-bytecode` to uv, so a `UV_COMPILE_BYTECODE` or
   `compile-bytecode` setting on the build machine can no longer make uv write bytecode that names
   the build folder, which made the build refuse the bundle (#100).
+- Ingesting a large Jira backup no longer slows down with the square of the number of issues:
+  status changes and links are grouped once instead of scanned for every issue (#115).
 
 ### Security
 

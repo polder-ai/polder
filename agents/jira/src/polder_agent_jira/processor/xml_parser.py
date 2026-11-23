@@ -407,6 +407,17 @@ def _child_text(el: Any, child_name: str) -> str | None:
 
 def iter_issues(snap: JiraSnapshot) -> Iterator[dict]:
     """Yield resolved issue dicts with names instead of ids."""
+    # Group the change items and links by issue in one pass, instead of scanning
+    # all of them again for every issue.
+    changes_by_issue: dict[Any, list[tuple[dict, dict]]] = {}
+    for ci in snap.change_items:
+        grp = snap.change_groups.get(ci.get("group_id") or "")
+        if grp:
+            changes_by_issue.setdefault(grp.get("issue_id"), []).append((ci, grp))
+    links_by_source: dict[Any, list[dict]] = {}
+    for lk in snap.links:
+        links_by_source.setdefault(lk.get("source"), []).append(lk)
+
     for iid, raw in snap.issues.items():
         ikey = raw["key"]
         project_id = raw.get("project_id")
@@ -417,26 +428,23 @@ def iter_issues(snap: JiraSnapshot) -> Iterator[dict]:
 
         # Resolve transitions for this issue
         transitions: list[dict] = []
-        for ci in snap.change_items:
-            grp = snap.change_groups.get(ci.get("group_id") or "")
-            if grp and grp.get("issue_id") == iid:
-                transitions.append(
-                    {
-                        "from_status": ci.get("oldstring") or None,
-                        "to_status": ci.get("newstring") or None,
-                        "at": grp.get("created"),
-                        "by": grp.get("author"),
-                    }
-                )
+        for ci, grp in changes_by_issue.get(iid, ()):
+            transitions.append(
+                {
+                    "from_status": ci.get("oldstring") or None,
+                    "to_status": ci.get("newstring") or None,
+                    "at": grp.get("created"),
+                    "by": grp.get("author"),
+                }
+            )
 
         # Resolve outgoing links for this issue
         links: list[tuple[str, str]] = []
-        for lk in snap.links:
-            if lk.get("source") == iid:
-                dest_key = snap.issue_id_to_key.get(lk.get("destination") or "")
-                lt = snap.link_types.get(lk.get("link_type_id") or "")
-                if dest_key and lt:
-                    links.append((dest_key, lt.get("outward") or lt.get("name") or "relates"))
+        for lk in links_by_source.get(iid, ()):
+            dest_key = snap.issue_id_to_key.get(lk.get("destination") or "")
+            lt = snap.link_types.get(lk.get("link_type_id") or "")
+            if dest_key and lt:
+                links.append((dest_key, lt.get("outward") or lt.get("name") or "relates"))
 
         # Resolve custom fields for this issue
         cfvs = snap.custom_field_values.get(iid, [])
