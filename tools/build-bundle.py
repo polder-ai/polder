@@ -709,6 +709,25 @@ def launcher_for(target: Target) -> str:
     return LAUNCHERS.get(target.os, POSIX_LAUNCHER)
 
 
+def launcher_allowlist(script: str) -> frozenset[str]:
+    """The names ``only_bundle_files`` in Polder.command accepts at the top of its folder.
+
+    That is the ``case $name in`` whose patterns start on the next line; the one-line ``case``
+    statements before it handle Finder and AppleDouble files.
+    """
+    parts = script.split("only_bundle_files() {\n", 1)
+    if len(parts) != 2:
+        raise BuildError("Polder.command has no only_bundle_files function")
+    body = parts[1].split("\n}\n", 1)[0]
+    match = re.search(r"case \$name in\n(.*?)\)\s*;;", body, re.S)
+    if match is None:
+        raise BuildError("no `case $name in` list in only_bundle_files of Polder.command")
+    names = frozenset(n.strip() for n in match.group(1).replace("\\\n", " ").split("|"))
+    if "" in names or any(set(n) & set("*?[]\\") for n in names):
+        raise BuildError(f"only_bundle_files must list plain names: {sorted(names)}")
+    return names
+
+
 def git_tracked(root: Path) -> set[str] | None:
     """The files git tracks in ``root`` (``/``-separated), or None outside a git checkout."""
     git = shutil.which("git")
@@ -1728,6 +1747,19 @@ class Build:
         if leaks:
             shown = "\n  ".join(leaks[:50])
             raise BuildError(f"files in the bundle name a folder of the build machine:\n  {shown}")
+        if launcher_for(self.target) == POSIX_LAUNCHER:
+            # Polder.command prints the command that removes the quarantine mark only when its
+            # folder holds nothing but these names: a name it does not know would hide it.
+            launcher = self.bundle / Path(POSIX_LAUNCHER).name
+            if not launcher.is_file():
+                raise BuildError(f"the bundle has no {launcher.name}")
+            allowed = launcher_allowlist(launcher.read_text(encoding="utf-8"))
+            unlisted = sorted(p.name for p in self.bundle.iterdir() if p.name not in allowed)
+            if unlisted:
+                raise BuildError(
+                    f"top-level names {POSIX_LAUNCHER} does not accept (add them to "
+                    f"only_bundle_files): {', '.join(unlisted)}"
+                )
         if self.target.is_windows:
             too_long = long_paths(self.bundle)
             if too_long:

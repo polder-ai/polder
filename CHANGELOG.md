@@ -412,6 +412,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   holds nothing but Polder's own files, and never removes the mark itself. The `-s` flag keeps the
   command off files that links point to outside the folder. The install guide now makes removing
   the mark, after the checksum check, a step of the macOS install (part of #49).
+- `Polder.command` also treats Unicode C1 controls (U+0080 to U+009F), the line and paragraph
+  separators (U+2028, U+2029) and bidi controls (U+061C, U+200E, U+200F, U+202A to U+202E,
+  U+2066 to U+2069) in its folder name as control characters: it asks you to rename the folder and
+  prints no command. `tools/build-bundle.py` refuses a macOS or Linux bundle whose top level has a
+  name `Polder.command` does not accept (#107).
 - The admin sign-in docs, the web app's sign-out hint, and `polder.example.yaml` say how to get a
   sign-in link in an installed Polder: start it again with the launcher, or run the bundled
   Python with `POLDER_DATA_DIR`. `tools/admin-url.py` points to the launcher when it runs in a

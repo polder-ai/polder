@@ -173,12 +173,14 @@ Polder never runs this command for you. When macOS stops the Python and `Polder.
 the quarantine mark, it prints the command for its own install folder, but only when that folder
 holds nothing but Polder's own files. It checks only the names at the top level of the folder, so
 the install folder must be a new, empty folder that you created by extracting the ZIP. Do not put
-your own files into it. When the folder holds anything besides Polder's files, which is usually
-the case when you extracted straight into `Downloads`, `Desktop`, `Documents`, your home folder,
-or the root of an external drive, the window says Polder is not in a folder of its own and prints
-no command. Extract the ZIP again into a new, empty folder and start Polder from there. When the
-folder name contains control characters, the window asks you to rename the folder and prints no
-command.
+your own files into it, also not into its subfolders such as `examples/corpus`, and do not extract
+a new version over an old install folder. When the folder holds anything besides Polder's files,
+which is usually the case when you extracted straight into `Downloads`, `Desktop`, `Documents`,
+your home folder, or the root of an external drive, the window says Polder is not in a folder of
+its own and prints no command. Extract the ZIP again into a new, empty folder and start Polder
+from there. When the folder name contains control characters, including invisible Unicode
+characters that change how text is shown, such as direction marks, the window asks you to rename
+the folder and prints no command.
 
 ### If macOS blocks Polder.command itself
 

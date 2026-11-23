@@ -10,10 +10,22 @@ export POLDER_ROOT
 python="$POLDER_ROOT/runtime/python/bin/python3"
 
 # True when $1 holds a control character: an escape sequence or a line break in a folder name
-# must not reach the terminal.
+# must not reach the terminal. Also true for the Unicode characters a terminal may act on or that
+# make a name read differently (UTF-8): C1 controls U+0080-U+009F, U+2028 and U+2029, and the
+# bidi controls U+061C, U+200E, U+200F, U+202A-U+202E and U+2066-U+2069. Other non-ASCII names
+# are fine. od prints the bytes as octal text, so no shell's locale or byte handling plays a
+# part; if od fails, the name counts as one with a control character.
 has_control() {
   case $1 in
     *[[:cntrl:]]*) return 0 ;;
+  esac
+  bytes=$(printf '%s' "$1" | LC_ALL=C od -An -v -to1) || return 0
+  # od starts a new line every 16 bytes; joined again, every byte has a space on both sides.
+  bytes=" $(printf '%s ' $bytes)"
+  case $bytes in
+    *" 302 2"[0-3][0-7]" "* | *" 342 200 25"[0-6]" "* \
+      | *" 342 201 24"[67]" "* | *" 342 201 25"[01]" "* \
+      | *" 330 234 "* | *" 342 200 21"[67]" "*) return 0 ;;
   esac
   return 1
 }
@@ -48,7 +60,9 @@ killed_by_quarantine() {
 # True when every entry of this folder comes from the Polder ZIP. The ZIP has no folder of its
 # own, so it may have been extracted into a folder that holds other files too. The names are
 # the top level of a bundle (tools/build-bundle.py; tools/tests/test_build_bundle.py keeps the
-# two in step), and the .DS_Store of Finder.
+# two in step), and the .DS_Store of Finder. Only the top level is checked: files added inside a
+# folder Polder ships (examples/corpus, or the files of an old install a new ZIP was extracted
+# over) go unnoticed, so the install guide asks for a new, empty folder.
 only_bundle_files() {
   for entry in "$POLDER_ROOT"/* "$POLDER_ROOT"/.[!.]* "$POLDER_ROOT"/..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
@@ -123,7 +137,9 @@ esac
 # ... Killed: 9", with the folder name raw, escape sequences included. That shell is the outer
 # subshell, whose stderr goes nowhere; the launcher writes to the real stderr through fd 3. The
 # inner subshell sets that up with exec: dash reports on the stderr of a command's own
-# redirections, so the shell that waits must not redirect the launcher itself.
+# redirections, so the shell that waits must not redirect the launcher itself. Python's own
+# startup errors and tracebacks, and the shell's message when the bundled Python cannot run at
+# all, can still show the folder name raw; that is accepted.
 exec 3>&2
 ( ( exec "$python" -I -m polder_launcher.cli "$@" 2>&3 3>&- ); exit "$?" ) 2>/dev/null
 status=$?

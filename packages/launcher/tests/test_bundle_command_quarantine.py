@@ -235,6 +235,88 @@ def test_a_control_character_in_the_path_gets_a_sentence_and_no_command(tmp_path
     _only_reads_the_mark(bundle)
 
 
+# Unicode characters a terminal may act on (C1 controls, line and paragraph separators) or that
+# make a name read differently (bidi controls). The folder name is UTF-8.
+UNICODE_CONTROLS = [
+    "\u0081",
+    "\u0085",
+    "\u009b",
+    "\u2028",
+    "\u2029",
+    "\u202a",
+    "\u202e",
+    "\u2066",
+    "\u2069",
+    "\u061c",
+    "\u200e",
+    "\u200f",
+]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("char", UNICODE_CONTROLS, ids=lambda c: f"U+{ord(c):04X}")
+def test_a_unicode_control_in_the_folder_name_gets_a_sentence_and_no_command(tmp_path, shell, char):
+    bundle = make_bundle(tmp_path, KILLED, folder=f"a{char}b")
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 137
+    assert HINT in result.stdout
+    assert RENAME in result.stdout
+    assert "xattr" not in result.stdout
+    assert char not in result.stdout
+    _only_reads_the_mark(bundle)
+
+
+# Non-ASCII names that are no control: accents, CJK, a typographic apostrophe (U+2019), a
+# no-break space (U+00A0) and a narrow one (U+202F), whose UTF-8 bytes sit next to those of the
+# controls above.
+ORDINARY_FOLDERS = ["Café", "Jan de Vries", "日本", "Zoë\u2019s files", "a\u00a0b", "a\u202fb"]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("folder", ORDINARY_FOLDERS)
+def test_an_ordinary_non_ascii_folder_name_gets_the_command(tmp_path, shell, folder):
+    bundle = make_bundle(tmp_path, KILLED, folder=folder)
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 137
+    assert RENAME not in result.stdout
+    assert _command_lines(result.stdout) == [f"{COMMAND}'{bundle.root}'"]
+    _only_reads_the_mark(bundle)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_control_across_an_od_line_break_is_still_found(tmp_path, shell):
+    # od prints 16 bytes per line. The padding puts the first byte of U+202E last on a line and
+    # the other two on the next one.
+    parent = (tmp_path / "home").resolve() / "Downloads-extract"
+    padding = "x" * (16 + (15 - len(f"{parent}/".encode())) % 16)
+    bundle = make_bundle(tmp_path, KILLED, folder=f"{padding}\u202eyy")
+    assert str(bundle.root).encode().index("\u202e".encode()) % 16 == 15
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 137
+    assert RENAME in result.stdout
+    assert "xattr" not in result.stdout
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_failing_od_counts_as_a_control_character(tmp_path, shell):
+    bundle = make_bundle(tmp_path, KILLED)
+    _executable(bundle.fakebin / "od", "exit 1\n")
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 137
+    assert HINT in result.stdout
+    assert RENAME in result.stdout
+    assert "xattr" not in result.stdout
+    _only_reads_the_mark(bundle)
+
+
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("python_body", [KILLED, KILLED_LAUNCHER_ONLY], ids=["probe", "no-probe"])
 def test_a_kill_reports_nothing_on_stderr_however_the_folder_is_named(tmp_path, shell, python_body):
@@ -547,6 +629,18 @@ def test_a_missing_python_in_a_folder_with_a_control_character_is_not_named(tmp_
     assert result.returncode == 1
     assert "Polder is incomplete: its Python is missing. Install Polder again." in result.stdout
     assert _no_control_characters(result.stdout)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_missing_python_in_a_folder_with_a_bidi_control_is_not_named(tmp_path, shell):
+    bundle = make_bundle(tmp_path, "exit 0\n", folder="a\u202eb")
+    bundle.python.unlink()
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 1
+    assert "Polder is incomplete: its Python is missing. Install Polder again." in result.stdout
+    assert "\u202e" not in result.stdout
 
 
 def test_the_script_never_removes_the_mark_itself():

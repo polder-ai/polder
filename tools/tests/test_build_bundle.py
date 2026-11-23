@@ -420,11 +420,7 @@ def test_project_manifest_fails_on_a_missing_required_file(tmp_path: Path) -> No
 
 def _launcher_allowlist() -> set[str]:
     """The names ``only_bundle_files`` in Polder.command accepts at the top of its folder."""
-    text = (REPO_ROOT / bb.POSIX_LAUNCHER).read_text(encoding="utf-8")
-    body = text.split("only_bundle_files() {\n", 1)[1].split("\n}\n", 1)[0]
-    match = re.search(r"case \$name in\n(.*?)\)\s*;;", body, re.S)
-    assert match is not None, "no `case $name in` list in only_bundle_files"
-    return {name.strip() for name in match.group(1).replace("\\\n", " ").split("|")}
+    return set(bb.launcher_allowlist((REPO_ROOT / bb.POSIX_LAUNCHER).read_text(encoding="utf-8")))
 
 
 def test_the_macos_launcher_knows_the_top_level_of_every_posix_bundle() -> None:
@@ -450,6 +446,70 @@ def test_the_macos_launcher_knows_the_top_level_of_every_posix_bundle() -> None:
     # A name no bundle ships would let the command reach a file that is not Polder's.
     stale = allowed - top_level - {".DS_Store"}
     assert not stale, f"remove from Polder.command: {sorted(stale)}"
+
+
+def test_the_allowlist_is_the_multi_line_case_and_not_the_finder_one_liners() -> None:
+    allowed = _launcher_allowlist()
+    assert {"Polder.command", "bundle.json", "runtime", ".DS_Store"} <= allowed
+    assert "._?*" not in allowed
+
+
+def _tree_build(tmp_path: Path, key: str) -> Any:
+    """A Build whose bundle folder holds the real Polder.command, bundle.json and a Python."""
+    config = bb.parse_config(_config())
+    build = bb.Build(REPO_ROOT, config, config.targets[key], "0", tmp_path)
+    build.bundle.mkdir(parents=True)
+    launcher = build.bundle / PurePosixPath(bb.POSIX_LAUNCHER).name
+    shutil.copyfile(REPO_ROOT / bb.POSIX_LAUNCHER, launcher)
+    bb.write_json(build.bundle / bb.MARKER_NAME, bb.bundle_marker("0", build.target))
+    _write(build.bundle / "runtime" / "python" / "bin" / "python3", "#!/bin/sh\n")
+    return build
+
+
+def test_check_tree_accepts_a_posix_bundle_the_launcher_knows(tmp_path: Path) -> None:
+    _tree_build(tmp_path, "macos-arm64").check_tree()
+
+
+@pytest.mark.parametrize("extra", ["notes.txt", ".extra"])
+def test_check_tree_refuses_a_top_level_name_the_launcher_does_not_know(
+    tmp_path: Path, extra: str
+) -> None:
+    # Polder.command would call every such bundle "not in a folder of its own".
+    build = _tree_build(tmp_path, "macos-arm64")
+    _write(build.bundle / extra)
+    with pytest.raises(bb.BuildError, match=re.escape(f"only_bundle_files): {extra}")):
+        build.check_tree()
+
+
+def test_check_tree_refuses_a_posix_bundle_without_its_launcher(tmp_path: Path) -> None:
+    build = _tree_build(tmp_path, "macos-arm64")
+    (build.bundle / "Polder.command").unlink()
+    with pytest.raises(bb.BuildError, match=r"the bundle has no Polder\.command"):
+        build.check_tree()
+
+
+def test_check_tree_leaves_a_windows_bundle_to_its_own_launcher(tmp_path: Path) -> None:
+    build = _tree_build(tmp_path, "windows-x86_64")
+    _write(build.bundle / "notes.txt")
+    build.check_tree()
+
+
+@pytest.mark.parametrize(
+    ("script", "message"),
+    [
+        ("#!/bin/sh\n", "no only_bundle_files function"),
+        ("only_bundle_files() {\n  return 0\n}\n", r"no `case \$name in` list"),
+        (
+            "only_bundle_files() {\n  case $name in\n    runtime | *.txt) ;;\n  esac\n}\n",
+            "plain names",
+        ),
+        ("only_bundle_files() {\n  case $name in\n    runtime | ) ;;\n  esac\n}\n", "plain names"),
+    ],
+    ids=["no-function", "no-case", "pattern", "empty"],
+)
+def test_launcher_allowlist_refuses_another_shape(script: str, message: str) -> None:
+    with pytest.raises(bb.BuildError, match=message):
+        bb.launcher_allowlist(script)
 
 
 # ---------------------------------------------------------------------------
