@@ -41,7 +41,7 @@ import { AskService } from './ask.service';
 const FUSION_UNAVAILABLE_BODY: ApiErrorBody = {
   statusCode: 503,
   code: 'fusion_unavailable',
-  message: 'Polder is still starting, or the answer service is not running. Try again in a moment.',
+  message: 'Polder is still starting, or the answer model is not running. Try again in a moment.',
 };
 
 @Controller('api')

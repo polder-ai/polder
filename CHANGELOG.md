@@ -417,8 +417,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`start_waits: true` in `tools/run-all.yaml`, set for fusion and rerank). It names the ones that
   still do not answer when it gives up, and stops waiting when one of them fails before it
   answered (#99).
-- `POST /api/ask` answers HTTP 503 `fusion_unavailable` ("Polder is still starting…") instead of
-  HTTP 500 while the fusion service is not reachable or not ready (#99).
+- `POST /api/ask` answers HTTP 503 `fusion_unavailable` ("Polder is still starting, or the answer
+  model is not running. Try again in a moment.") instead of HTTP 500 while the fusion service
+  refuses the connection or is not ready (#99).
 
 ### Security
 

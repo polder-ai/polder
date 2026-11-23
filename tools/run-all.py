@@ -4283,6 +4283,9 @@ def validate_selection(selected: list[tuple[str, dict[str, Any]]], profile: Prof
         waits = spec.get("start_waits", False)
         if not isinstance(waits, bool):
             raise ValueError(f"{name}: start_waits must be true or false, not {waits!r}")
+        if waits and service_port(spec) is None:
+            # GET /status says whether a port answers: without one it never does.
+            raise ValueError(f"{name}: start_waits needs a port")
         if spec.get("type") == "llama-server":
             try:
                 llama_settings(spec, profile)

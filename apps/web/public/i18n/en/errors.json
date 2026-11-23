@@ -7,7 +7,7 @@
     "invalid_request": "The request was incomplete or invalid.",
     "thread_not_found": "This conversation no longer exists.",
     "access_policy_unavailable": "The access settings cannot be read right now. Try again in a moment.",
-    "fusion_unavailable": "Polder is still starting, or the answer service is not running. Try again in a moment.",
+    "fusion_unavailable": "Polder is still starting, or the answer model is not running. Try again in a moment.",
     "document_tool_missing": "Choose an analysis for the document.",
     "document_file_missing": "The file is empty or missing. Choose another file.",
     "document_too_large": "The file is too large.",
@@ -102,7 +102,7 @@
       "body": "All sources were skipped or returned an error. Try again shortly."
     },
     "fusionUnavailable": {
-      "body": "The answer model does not respond yet. If Polder just started, try again in a moment; otherwise an administrator can check whether the fusion service is running."
+      "body": "The answer model does not respond yet. If Polder just started, try again in a moment. Otherwise an administrator can check whether the fusion service is running."
     },
     "fatal": {
       "body": "The question was not answered. Try again."

@@ -1158,7 +1158,7 @@ def test_start_names_every_service_that_does_not_answer_when_it_gives_up(
     )
 
     assert code == cli.EXIT_FAILED
-    assert "  The gateway answers; waiting for fusion, rerank." in recorder.lines
+    assert "  The gateway answers; waiting for fusion and rerank." in recorder.lines
     assert "keeps going in the background; fusion and rerank do not answer yet." in recorder.text
 
 
@@ -1200,7 +1200,7 @@ def test_start_stops_waiting_when_a_service_it_waits_for_fails_before_it_answere
 
     assert code == cli.EXIT_FAILED
     assert elapsed < 10, "the launcher waited for the timeout"
-    assert f"fusion could not start ({state}). Its last error:" in recorder.lines
+    assert f"The fusion service could not start ({state}). Its last error:" in recorder.lines
     assert "  Error: inference is not configured" in recorder.lines
     assert "Polder keeps running without it, so you can look:" in recorder.text
     assert "`uv run polder stop`" in recorder.text
@@ -1225,14 +1225,60 @@ def test_start_keeps_waiting_when_a_service_restarts_after_it_answered(
     starting.status = status  # type: ignore[method-assign]
     recorder = Recorder()
 
-    # The gateway answers only from the second look on: the first sees fusion answer.
-    ready = iter([False])
-    monkeypatch.setattr(cli, "gateway_ready", lambda url: next(ready, True))
+    # The gateway does not answer: the first look sees fusion answer, later ones its restart.
     code, _elapsed = _start_with(installation, recorder, starting, monkeypatch, timeout="20")
 
     assert code == cli.EXIT_FAILED
     assert "could not start" not in recorder.text
-    assert "fusion does not answer yet" in recorder.text
+    # Next to a service it waits for, the timeout names the gateway too.
+    assert (
+        "keeps going in the background; the gateway and fusion do not answer yet." in recorder.text
+    )
+
+
+def test_start_does_not_count_a_service_that_answers_but_restarts(
+    installation, starting, monkeypatch
+):
+    # Its port answers (another process, or one about to exit), but run-all restarts it.
+    _record(installation)
+    starting.services = _waits_for("restarting", "ok")
+    recorder = Recorder()
+
+    code, elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="120", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_FAILED
+    assert elapsed < 10
+    assert "The fusion service could not start (restarting)." in recorder.lines
+    assert "Polder is ready" not in recorder.text
+
+
+def test_start_keeps_waiting_when_status_fails_once_after_it_answered(
+    installation, starting, monkeypatch
+):
+    _record(installation)
+    recorder = Recorder()
+    bodies = iter([_waits_for("running", "down"), None, None, _waits_for("running", "ok")])
+    calls: list[int] = []
+
+    def supervisor_status(info: RunInfo) -> dict[str, Any] | None:
+        services = next(bodies)
+        calls.append(len(recorder.lines))
+        if services is None:
+            return None  # the control channel did not answer this time
+        starting.services = services
+        return starting.status()[1]
+
+    monkeypatch.setattr(cli, "_supervisor_status", supervisor_status)
+
+    code, _elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="20", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_OK
+    assert len(calls) == 4, "ready only at the status in which fusion answers"
+    assert recorder.lines.index(f"Polder is ready: {GATEWAY}") >= calls[3]
 
 
 def test_start_does_not_wait_for_a_service_an_older_run_all_does_not_mark(

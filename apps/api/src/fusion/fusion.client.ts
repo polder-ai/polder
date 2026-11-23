@@ -11,7 +11,8 @@
  * sent (any `[a-z][a-z0-9-]*` agent prefix) and strips the rest.
  *
  * `synthesize` throws FusionUnavailableError while fusion cannot answer at
- * all: it does not listen (not started yet, or restarting) or it answers 503.
+ * all: it refuses the connection (not started yet, or restarting) or it
+ * answers 503.
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
@@ -27,8 +28,8 @@ import { FUSION_CONFIG } from './fusion.tokens';
 /**
  * Fusion cannot answer now: nothing listens on its address (it is still
  * starting, restarting, or not running), or it answered 503 because its
- * inference server is not ready. `message` is for the gateway log; callers
- * answer with their own text.
+ * inference server is not ready. `message` is for the gateway log and never
+ * carries an upstream body; callers answer with their own text.
  */
 export class FusionUnavailableError extends Error {
   constructor(message: string, cause?: unknown) {
@@ -40,9 +41,24 @@ export class FusionUnavailableError extends Error {
   }
 }
 
-/** Native fetch reports a refused connection as `TypeError: fetch failed`. */
-function isConnectionFailure(err: unknown): boolean {
-  return err instanceof Error && err.name === 'TypeError' && /fetch failed/i.test(err.message);
+type CodedCause = { code?: unknown; errors?: unknown };
+
+/**
+ * The connection was refused: native fetch throws `TypeError: fetch failed`
+ * with undici's socket error as `cause`. For `localhost` (IPv6 and IPv4
+ * tried) the cause is an AggregateError whose `errors` hold one per address.
+ * Every other "fetch failed" (a reset mid-request, an unknown host, a
+ * headers timeout) is not "still starting".
+ */
+function isConnectionRefused(err: unknown): boolean {
+  if (!(err instanceof Error) || err.name !== 'TypeError' || !/fetch failed/i.test(err.message)) {
+    return false;
+  }
+  const cause = (err as Error & { cause?: unknown }).cause as CodedCause | undefined;
+  if (!cause || typeof cause !== 'object') return false;
+  if (cause.code === 'ECONNREFUSED') return true;
+  const errors = Array.isArray(cause.errors) ? (cause.errors as CodedCause[]) : [];
+  return errors.length > 0 && errors.every((e) => e?.code === 'ECONNREFUSED');
 }
 
 @Injectable()
@@ -66,19 +82,22 @@ export class FusionClient {
       });
     } catch (err) {
       // A timeout (AbortError, TimeoutError) is not "unavailable": fusion took the question.
-      if (isConnectionFailure(err)) {
+      if (isConnectionRefused(err)) {
         throw new FusionUnavailableError(
-          `fusion /synthesize is not reachable at ${this.cfg.endpoint}`,
+          `fusion /synthesize is not reachable at ${this.cfg.endpoint} (ECONNREFUSED)`,
           err,
         );
       }
       throw err;
     }
+    if (res.status === 503) {
+      // Fusion logs its own reason; its body stays out of the gateway log.
+      await res.body?.cancel().catch(() => undefined);
+      throw new FusionUnavailableError('fusion /synthesize returned HTTP 503');
+    }
     if (!res.ok) {
       const detail = await this.readErrorDetail(res);
-      const message = `fusion /synthesize returned HTTP ${res.status}${detail}`;
-      if (res.status === 503) throw new FusionUnavailableError(message);
-      throw new Error(message);
+      throw new Error(`fusion /synthesize returned HTTP ${res.status}${detail}`);
     }
     return (await res.json()) as FusionResponse;
   }

@@ -734,6 +734,13 @@ def test_validate_selection_refuses_a_start_waits_that_is_not_a_bool(value):
         run_all.validate_selection([_spec("fusion", 8001, start_waits=value)], None)
 
 
+def test_validate_selection_refuses_start_waits_without_a_port():
+    with pytest.raises(ValueError, match=r"^worker: start_waits needs a port$"):
+        run_all.validate_selection([_spec("worker", start_waits=True)], None)
+    # Without the key, or with false, a service needs no port.
+    run_all.validate_selection([_spec("worker"), _spec("other", start_waits=False)], None)
+
+
 def test_validate_selection_accepts_a_bool_start_waits():
     run_all.validate_selection(
         [_spec("fusion", 8001, start_waits=True), _spec("rerank", 8004, start_waits=False)], None

@@ -269,7 +269,7 @@ describe('AskController — fusion cannot answer yet', () => {
       statusCode: 503,
       code: 'fusion_unavailable',
       message:
-        'Polder is still starting, or the answer service is not running. Try again in a moment.',
+        'Polder is still starting, or the answer model is not running. Try again in a moment.',
     });
     const body = JSON.stringify(unavailable.getResponse());
     for (const leak of ['fetch failed', '127.0.0.1', '8001']) {

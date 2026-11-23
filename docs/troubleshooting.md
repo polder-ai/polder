@@ -514,8 +514,10 @@ curl http://127.0.0.1:8005/health
 `{"status":"ok"}` means ready. Ask again when it answers.
 
 The message also appears right after a start, before the fusion service answers, and while
-fusion restarts; `POST /api/ask` then answers HTTP 503 `fusion_unavailable`. Wait a moment and
-ask again.
+fusion restarts. Wait a moment and ask again.
+
+A question sent straight to `POST /api/ask` in that window gets HTTP 503 `fusion_unavailable`
+("Polder is still starting, or the answer model is not running. Try again in a moment.").
 
 ### All sources were skipped or returned an error. Try again shortly.
 

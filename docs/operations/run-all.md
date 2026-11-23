@@ -227,7 +227,9 @@ fallback; `--list` names the values that came from the profile. Every type also 
   (`restarting` or `stays down`), `polder start` stops waiting, names it with its last error, and
   exits 1; Polder keeps running for `polder status` and `polder logs`. At the `--timeout`,
   `polder start` names the services that do not answer yet. Absent or `false`: not waited for.
-  A value other than `true` or `false` stops run-all before anything starts. Setup mode waits
+  The service needs a `port`; a value other than `true` or `false`, or the key on a service
+  without a port, stops run-all before anything starts. With `restart: "no"` a service that
+  fails shows as `stopped`, and `polder start` waits for it until `--timeout`. Setup mode waits
   for the gateway only.
 - `index: {run_path, api_key_env, pipeline}`: `polder index` starts this agent's pipeline while
   the agent runs. When the variable named by `api_key_env` is set (shell or `.env`), run-all calls

@@ -475,8 +475,12 @@ def _wait_until_ready(
     # The services the supervisor ever reported as answering: one that answered and crashed
     # later is restarted, and is not a start that failed.
     answered: set[str] = set()
-    # The `start_waits` services that did not answer at the last look at the supervisor.
+    # The `start_waits` services that did not answer at the last look at the supervisor. It
+    # changes only when /status answers: until it ever does, the gateway alone decides, and a
+    # /status that fails later keeps what the last answer said.
     pending: list[str] = []
+    # Whether the gateway's health check was asked (the run file is this launch's).
+    gateway_asked = gateway_up = False
     while ctx.clock() < deadline:
         rc = proc.poll()
         if rc is not None:
@@ -492,12 +496,13 @@ def _wait_until_ready(
             info = None
         mine = _is_mine(info, launch_id, proc.pid)
         gateway_up = mine and (not url or gateway_ready(url))
+        gateway_asked = gateway_asked or mine
         # Once the gateway answers, every round asks the supervisor: ready needs a fresh look.
         if mine and info is not None and (gateway_up or ctx.clock() >= next_state):
             next_state = ctx.clock() + STATE_EVERY_S
             body = _supervisor_status(info)
             gateway = _gateway_service(body)
-            if gateway is not None and gateway.get("health") == "ok":
+            if gateway is not None and _answers(gateway):
                 answered.add(str(gateway.get("name")))
             elif (
                 not gateway_up
@@ -509,19 +514,20 @@ def _wait_until_ready(
                 name = gateway.get("name", "?")
                 _say_start_failed(ctx, installation, gateway, f"The gateway ({name})")
                 return EXIT_FAILED
-            # Setup mode runs only the gateway; nothing else is waited for.
-            waits = [] if setup else _start_waits(body)
-            pending = []
-            for service in waits:
-                name = str(service.get("name"))
-                if service.get("health") == "ok":
-                    answered.add(name)
-                    continue
-                if name not in answered and service.get("state") in FAILED_STATES:
-                    # As for the gateway: a service an answer needs cannot start.
-                    _say_start_failed(ctx, installation, service, name)
-                    return EXIT_FAILED
-                pending.append(name)
+            if body is not None:
+                # Setup mode runs only the gateway; nothing else is waited for.
+                waits = [] if setup else _start_waits(body)
+                pending = []
+                for service in waits:
+                    name = str(service.get("name"))
+                    if _answers(service):
+                        answered.add(name)
+                        continue
+                    if name not in answered and service.get("state") in FAILED_STATES:
+                        # As for the gateway: a service an answer needs cannot start.
+                        _say_start_failed(ctx, installation, service, f"The {name} service")
+                        return EXIT_FAILED
+                    pending.append(name)
         if gateway_up and not pending:
             if url:
                 ctx.out(f"Polder is ready: {url}")
@@ -544,10 +550,13 @@ def _wait_until_ready(
             for line in _progress(info if mine else None):
                 ctx.out(line)
         ctx.sleep(1.0)
-    not_yet = f"; {_in_words(pending)} {'does' if len(pending) == 1 else 'do'} not answer yet"
+    # The gateway is named only next to the services it waits for: an older run-all reports none.
+    gateway_down = bool(pending) and bool(url) and gateway_asked and not gateway_up
+    waiting = (["the gateway"] if gateway_down else []) + pending
+    not_yet = f"; {_in_words(waiting)} {'does' if len(waiting) == 1 else 'do'} not answer yet"
     ctx.out(
         f"Polder is still starting after {args.timeout:.0f} s and keeps going in the background"
-        f"{not_yet if pending else ''}. "
+        f"{not_yet if waiting else ''}. "
         f"`{installation.polder_command('status')}` shows what is up, "
         f"`{installation.polder_command('logs')}` what it prints."
     )
@@ -588,6 +597,11 @@ def _error_label(service: dict[str, Any]) -> str:
     """ "last error", marked when a process before the current one printed it."""
     previous = service.get("last_error_from_previous_start") is True
     return "last error (previous start)" if previous else "last error"
+
+
+def _answers(service: dict[str, Any]) -> bool:
+    """The service runs and its port answers: what run-all's GET /status counts as answered."""
+    return service.get("state") == "running" and service.get("health") == "ok"
 
 
 def _start_waits(body: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -649,9 +663,9 @@ def _progress(info: Any) -> list[str]:
             f"  The gateway ({gateway.get('name', '?')}) does not answer yet; "
             f"its {_error_label(gateway)}: {_last_error(gateway)}"
         )
-    pending = [str(s.get("name")) for s in _start_waits(body) if s.get("health") != "ok"]
-    if gateway is not None and gateway.get("health") == "ok" and pending:
-        lines.append(f"  The gateway answers; waiting for {', '.join(pending)}.")
+    pending = [str(s.get("name")) for s in _start_waits(body) if not _answers(s)]
+    if gateway is not None and _answers(gateway) and pending:
+        lines.append(f"  The gateway answers; waiting for {_in_words(pending)}.")
     return lines
 
 

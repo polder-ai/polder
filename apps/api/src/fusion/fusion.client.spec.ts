@@ -56,6 +56,16 @@ function collect(
 const sse = (body: ReadableStream<Uint8Array>): Response =>
   new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 
+/** undici's socket error: an Error with a `code`. */
+function socketError(code: string): Error {
+  return Object.assign(new Error(`connect ${code}`), { code });
+}
+
+/** What native fetch throws when the request did not get a response. */
+function fetchFailed(cause?: unknown): TypeError {
+  return new TypeError('fetch failed', cause === undefined ? undefined : { cause });
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -94,27 +104,75 @@ describe('FusionClient', () => {
     expect(err).not.toBeInstanceOf(FusionUnavailableError);
   });
 
-  it('throws FusionUnavailableError when nothing listens on the fusion address', async () => {
+  it('throws FusionUnavailableError when fusion refuses the connection (ECONNREFUSED)', async () => {
     const client = new FusionClient(cfg);
-    const refused = new TypeError('fetch failed');
+    const refused = fetchFailed(socketError('ECONNREFUSED'));
     fetchMock = jest.spyOn(globalThis, 'fetch').mockRejectedValueOnce(refused);
 
     const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(FusionUnavailableError);
+    expect((err as Error).message).toContain('ECONNREFUSED');
     expect((err as Error & { cause?: unknown }).cause).toBe(refused);
   });
 
-  it('throws FusionUnavailableError when fusion answers 503 (its inference is not ready)', async () => {
+  it('throws FusionUnavailableError when every address of localhost refuses (AggregateError)', async () => {
     const client = new FusionClient(cfg);
-    fetchMock = jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(jsonResponse({ detail: 'inference server unavailable' }, 503));
+    // What undici throws for `localhost`: it tries ::1 and 127.0.0.1.
+    const both = Object.assign(
+      new AggregateError([socketError('ECONNREFUSED'), socketError('ECONNREFUSED')]),
+      { code: 'ECONNREFUSED' },
+    );
+    fetchMock = jest.spyOn(globalThis, 'fetch').mockRejectedValueOnce(fetchFailed(both));
 
     const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(FusionUnavailableError);
-    expect((err as Error).message).toMatch(/HTTP 503/);
+  });
+
+  it('reads an AggregateError without its own code by the errors it holds', async () => {
+    const client = new FusionClient(cfg);
+    const both = new AggregateError([socketError('ECONNREFUSED'), socketError('ECONNREFUSED')]);
+    fetchMock = jest.spyOn(globalThis, 'fetch').mockRejectedValueOnce(fetchFailed(both));
+
+    const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(FusionUnavailableError);
+  });
+
+  it.each([
+    ['a reset mid-request', socketError('ECONNRESET')],
+    ['a closed socket', socketError('UND_ERR_SOCKET')],
+    ['an unknown host', socketError('ENOTFOUND')],
+    [
+      'a headers timeout',
+      Object.assign(new Error('Headers Timeout Error'), {
+        name: 'HeadersTimeoutError',
+        code: 'UND_ERR_HEADERS_TIMEOUT',
+      }),
+    ],
+    ['no cause at all', undefined],
+  ])('leaves "fetch failed" from %s as it is', async (_label, cause) => {
+    const client = new FusionClient(cfg);
+    const failed = fetchFailed(cause);
+    fetchMock = jest.spyOn(globalThis, 'fetch').mockRejectedValueOnce(failed);
+
+    const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
+
+    expect(err).toBe(failed);
+    expect(err).not.toBeInstanceOf(FusionUnavailableError);
+  });
+
+  it('throws FusionUnavailableError when fusion answers 503, without its body', async () => {
+    const client = new FusionClient(cfg);
+    fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ detail: 'inference at 127.0.0.1:8005 is down' }, 503));
+
+    const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(FusionUnavailableError);
+    expect((err as Error).message).toBe('fusion /synthesize returned HTTP 503');
   });
 
   it('leaves any other TypeError as it is', async () => {
