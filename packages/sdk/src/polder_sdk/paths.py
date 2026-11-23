@@ -39,13 +39,14 @@ letter with a root (``C:/Polder``) or a UNC share; ``C:x`` (drive-relative) and 
 Only ``~``, ``~/`` (and ``~\\`` on Windows) expand to the home directory, as in the gateway.
 
 :func:`ensure_private_dir` creates the data directory and its folders owner-only (0o700 on
-POSIX, a protected access list on Windows); :func:`private_dir_problems` names a folder others
-could write to, or one Windows could not make owner-only.
+POSIX, a protected access list that grants only the current user on Windows);
+:func:`private_dir_problems` names a folder others could write to, one Windows could not make
+owner-only, or one whose access list lets in anyone else (on Windows).
 
 Standard library only: ``tools/setup.py`` loads this file by path before the workspace
 environment exists. The API gateway mirrors these rules in ``apps/api/src/config/data-dir.ts``.
-On Windows the access list is set through :mod:`polder_sdk.runfile`, imported only when a
-folder is created, and only if the SDK is importable.
+On Windows the access list is set and read through :mod:`polder_sdk.runfile`, imported only
+when needed, and only if the SDK is importable.
 """
 
 from __future__ import annotations
@@ -350,6 +351,19 @@ def _restrict_to_owner(path: Path) -> str:
     return restrict_to_owner(path, folder=True)
 
 
+def _folder_access_problems(path: Path) -> list[str]:
+    """:func:`polder_sdk.runfile.folder_access_problems`; ``[]`` when the SDK is not importable.
+
+    Imported here for the reasons :func:`_restrict_to_owner` gives. Without the SDK the access
+    list is not read, as before this check existed.
+    """
+    try:
+        from polder_sdk.runfile import folder_access_problems
+    except ImportError:
+        return []
+    return folder_access_problems(path)
+
+
 def ensure_private_dir(
     path: Path,
     *,
@@ -360,9 +374,10 @@ def ensure_private_dir(
 
     On POSIX a newly created folder gets mode 0o700 whatever the umask. On Windows it gets a
     protected access list that grants only the current user (``icacls``, through
-    :func:`polder_sdk.runfile.restrict_to_owner`); a folder where that fails is reported by
+    :func:`polder_sdk.runfile.restrict_to_owner`): the SYSTEM, Administrators, and OWNER RIGHTS
+    entries Python's ``os.mkdir`` adds are removed too. A folder where that fails is reported by
     :func:`private_dir_problems`. An existing folder is left as it is on either system:
-    :func:`private_dir_problems` reports it instead.
+    :func:`private_dir_problems` reports it instead (with the command that repairs it).
 
     ``windows`` and ``restrict`` (returns ``""`` or why it failed) are for tests.
     """
@@ -394,20 +409,34 @@ def ensure_data_dir(env: Mapping[str, str] | None = None) -> Path | None:
     return base
 
 
-def private_dir_problems(path: Path) -> list[str]:
-    """Why others could change what is in ``path``: not yours, or group/world-writable.
+def private_dir_problems(
+    path: Path,
+    *,
+    windows: bool | None = None,
+    read_acl: Callable[[Path], list[str]] | None = None,
+) -> list[str]:
+    """Why others could get at what is in ``path``; nothing for a folder that does not exist.
 
-    POSIX checks the owner and the mode (nothing for a folder that does not exist yet). On
-    Windows the access list is not inspected; the list holds why :func:`ensure_private_dir`
-    could not make ``path`` owner-only when this process created it. For warnings, never a
-    refusal: a shared models disk may be set up that way on purpose.
+    POSIX checks the owner and the mode (not yours, or group/world-writable). On Windows the
+    list holds why :func:`ensure_private_dir` could not make ``path`` owner-only when this
+    process created it; else the access list is read
+    (:func:`polder_sdk.runfile.folder_access_problems`): an allow entry for anyone but the
+    current user is reported with the ``icacls`` command that repairs it, and so is an access
+    list that cannot be read. Nothing is changed. For warnings, never a refusal: a shared
+    models disk may be set up that way on purpose.
+
+    ``windows`` and ``read_acl`` (returns the problems of an access list) are for tests.
     """
-    if sys.platform == "win32":
-        problem = _UNRESTRICTED.get(_dir_key(path))
-        return [problem] if problem else []
     try:
         info = path.lstat()
     except OSError:
+        return []
+    if sys.platform == "win32" if windows is None else windows:
+        problem = _UNRESTRICTED.get(_dir_key(path))
+        if problem:
+            return [problem]
+        return (read_acl or _folder_access_problems)(path)
+    if sys.platform == "win32":  # windows=False on Windows, in a test: there is no uid here
         return []
     problems: list[str] = []
     if info.st_uid != os.getuid():

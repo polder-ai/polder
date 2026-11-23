@@ -6,9 +6,11 @@ The file names the supervisor's process id, the loopback port of the control cha
 random token every request must carry, and the API key of the run's local llama-servers
 (``llama_api_key``, see :mod:`polder_sdk.net`), so only the current user may read it: mode 0600
 on POSIX, and on Windows a protected access list that grants only the current user (set with
-``icacls``). The supervisor removes it when it exits. A file whose supervisor no longer runs is
-*stale*: :func:`supervisor_reachable` tells the two apart, and a client removes a stale file
-before it starts a new supervisor.
+``icacls``, which also removes the SYSTEM, Administrators, and OWNER RIGHTS entries Python's
+``os.mkdir`` adds). :func:`folder_access_problems` reads a folder's access list back and names
+anyone else it lets in. The supervisor removes it when it exits. A file whose supervisor no
+longer runs is *stale*: :func:`supervisor_reachable` tells the two apart, and a client removes a
+stale file before it starts a new supervisor.
 
 A run file is trusted only when it is a regular file owned by the current user that nobody else
 can read or change (POSIX), or whose owner is the current user (Windows). Anything else is
@@ -30,6 +32,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -189,15 +192,36 @@ def system_icacls() -> str:
     return _system_directory() + "\\icacls.exe"
 
 
+#: The accounts Python 3.13+ grants a folder made with ``os.mkdir(path, 0o700)`` on Windows:
+#: LocalSystem, the Administrators group, and OWNER RIGHTS. ``icacls_owner_only`` removes them.
+MKDIR_TRUSTEES = ("S-1-5-18", "S-1-5-32-544", "S-1-3-4")
+
+
+def _removed_trustees(sid: str) -> list[str]:
+    """``*<SID>`` of each of :data:`MKDIR_TRUSTEES`, except the user's own (Polder as SYSTEM)."""
+    return [f"*{other}" for other in MKDIR_TRUSTEES if other.upper() != sid.upper()]
+
+
 def icacls_owner_only(
     path: Path, sid: str, *, folder: bool = False, program: str | None = None
 ) -> list[str]:
     """The ``icacls`` argv that leaves ``path`` to the user ``sid`` alone (protected DACL).
 
-    ``program`` defaults to :func:`system_icacls`.
+    Inherited entries go (``/inheritance:r``), and so do the explicit grants Python's
+    ``os.mkdir`` adds (``/remove:g``, see :data:`MKDIR_TRUSTEES`; deny entries stay). The
+    user's own entry is replaced (``/grant:r``). Removing an account that has no entry is not
+    an error. ``program`` defaults to :func:`system_icacls`.
     """
     grant = f"*{sid}:(OI)(CI)F" if folder else f"*{sid}:F"
-    return [program or system_icacls(), str(path), "/inheritance:r", "/grant:r", grant]
+    return [
+        program or system_icacls(),
+        str(path),
+        "/inheritance:r",
+        "/remove:g",
+        *_removed_trustees(sid),
+        "/grant:r",
+        grant,
+    ]
 
 
 def restrict_to_owner(
@@ -230,6 +254,131 @@ def restrict_to_owner(
     if done.returncode != 0:
         return f"could not make {path} private to you (icacls exit code {done.returncode})"
     return ""
+
+
+# ---------------------------------------------------------------------------
+# Who else a folder's access list lets in (Windows)
+# ---------------------------------------------------------------------------
+
+#: SDDL writes these accounts as two-letter aliases; each maps to its SID, so a user who runs
+#: as one of them (a service as SYSTEM) is recognized as the user.
+SDDL_ALIASES: dict[str, str] = {
+    "SY": "S-1-5-18",
+    "LS": "S-1-5-19",
+    "NS": "S-1-5-20",
+    "BA": "S-1-5-32-544",
+    "BU": "S-1-5-32-545",
+    "BG": "S-1-5-32-546",
+    "WD": "S-1-1-0",
+    "AU": "S-1-5-11",
+    "IU": "S-1-5-4",
+    "NU": "S-1-5-2",
+    "AN": "S-1-5-7",
+    "OW": "S-1-3-4",
+    "CO": "S-1-3-0",
+    "CG": "S-1-3-1",
+    "AC": "S-1-15-2-1",
+}
+#: Fixed English names for messages, keyed by SID (whatever language Windows speaks). Any other
+#: account is named by its SID.
+ACCOUNT_NAMES: dict[str, str] = {
+    "S-1-5-18": "SYSTEM",
+    "S-1-5-19": "LOCAL SERVICE",
+    "S-1-5-20": "NETWORK SERVICE",
+    "S-1-5-32-544": "Administrators",
+    "S-1-5-32-545": "Users",
+    "S-1-5-32-546": "Guests",
+    "S-1-1-0": "Everyone",
+    "S-1-5-11": "Authenticated Users",
+    "S-1-5-4": "INTERACTIVE",
+    "S-1-5-2": "NETWORK",
+    "S-1-5-7": "ANONYMOUS LOGON",
+    "S-1-3-4": "OWNER RIGHTS",
+    "S-1-3-0": "CREATOR OWNER",
+    "S-1-3-1": "CREATOR GROUP",
+    "S-1-15-2-1": "ALL APPLICATION PACKAGES",
+}
+#: Access-allowed entry types. Deny entries (D, OD, XD) grant nothing.
+_ALLOW_ACE_TYPES = frozenset({"A", "OA", "XA", "ZA"})
+_TRUSTEE = r"(?:S-1-[0-9-]+|[A-Z]{2})"
+#: Optional owner and group, then the DACL's flags.
+_DACL_START = re.compile(rf"(?:O:{_TRUSTEE})?(?:G:{_TRUSTEE})?D:([A-Z_]*)")
+_ACE = re.compile(r"\(([^()]*)\)")
+#: The trustee is the sixth field of an entry: type;flags;rights;object;inherited object;SID.
+_ACE_TRUSTEE_FIELD = 5
+
+
+def sddl_other_trustees(sddl: str, user_sid: str) -> list[str] | None:
+    """The accounts other than ``user_sid`` that an allow entry of the DACL in ``sddl`` names.
+
+    Inherited and inherit-only entries count; deny entries do not. A null DACL
+    (``D:NO_ACCESS_CONTROL``) lets everyone in. Each account is named once, by
+    :data:`ACCOUNT_NAMES` or else by its SID, in the order of the entries. None when the text
+    cannot be read entirely: no DACL, an entry with nested parentheses (a conditional or
+    callback entry), or anything but the SACL (``S:``) after the last entry. A caller treats
+    None as a problem (fail closed). Ported from the gateway's ``parseSddl``
+    (``apps/api/src/admin/admin-token.ts``).
+    """
+    text = sddl.strip()
+    start = _DACL_START.match(text)
+    if start is None:
+        return None
+    if "NO_ACCESS_CONTROL" in start.group(1):
+        return [ACCOUNT_NAMES["S-1-1-0"]]
+    rest = text[start.end() :]
+    user = user_sid.upper()
+    others: list[str] = []
+    while (entry := _ACE.match(rest)) is not None:
+        rest = rest[entry.end() :]
+        fields = entry.group(1).split(";")
+        if len(fields) <= _ACE_TRUSTEE_FIELD:
+            return None
+        if fields[0] not in _ALLOW_ACE_TYPES:
+            continue
+        trustee = fields[_ACE_TRUSTEE_FIELD]
+        sid = SDDL_ALIASES.get(trustee, trustee).upper()
+        name = ACCOUNT_NAMES.get(sid, sid)
+        if sid != user and name not in others:
+            others.append(name)
+    if rest and not rest.startswith("S:"):
+        return None
+    return others
+
+
+def icacls_repair_command(path: Path, sid: str) -> str:
+    """The command a user runs to leave the folder ``path``, and all in it, to ``sid`` alone.
+
+    It grants the user first (a folder Python made with mode 0o700 may let the user in only
+    through OWNER RIGHTS), then removes the accounts of :data:`MKDIR_TRUSTEES`. Quoted so it
+    runs as shown in both PowerShell and Command Prompt.
+    """
+    removed = " ".join(_removed_trustees(sid))
+    return f'icacls "{path}" /grant:r "*{sid}:(OI)(CI)F" /remove:g {removed} /T /C'
+
+
+def folder_access_problems(
+    path: Path, *, sid: str | None = None, read: Callable[[Path], str] | None = None
+) -> list[str]:
+    """Why the access list of the folder ``path`` lets in anyone but the current user (Windows).
+
+    Empty when only the user (or nobody) has an allow entry. An access list that cannot be
+    read or checked is a problem too. ``sid`` (the user) and ``read`` (returns the SDDL) are for
+    tests.
+    """
+    try:
+        user = sid or current_user_sid()
+        sddl = (read or _dacl_sddl)(path)
+    except OSError as exc:
+        return [f"could not read the permissions of {path} ({exc})"]
+    others = sddl_other_trustees(sddl, user)
+    if others is None:
+        return [f'{path} has permissions Polder cannot check; look at them with: icacls "{path}"']
+    if not others:
+        return []
+    return [
+        f"{path} is also open to {', '.join(others)}; to leave it to you alone, run: "
+        f"{icacls_repair_command(path, user)}"
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +516,8 @@ if sys.platform == "win32":
     _ERROR_ACCESS_DENIED = 5
     _SE_FILE_OBJECT = 1
     _OWNER_SECURITY_INFORMATION = 0x1
+    _DACL_SECURITY_INFORMATION = 0x4
+    _SDDL_REVISION_1 = 1
     _TOKEN_QUERY = 0x0008
     _TOKEN_USER = 1
     _TOKEN_OWNER = 4
@@ -415,6 +566,14 @@ if sys.platform == "win32":
     _advapi32.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     _advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
     _advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    _advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+    _advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
 
     def _win_error(what: str) -> OSError:
         code = ctypes.get_last_error()
@@ -492,6 +651,38 @@ if sys.platform == "win32":
         finally:
             _kernel32.LocalFree(descriptor)
 
+    def _dacl_sddl(path: Path) -> str:
+        """The DACL of ``path`` as SDDL (``D:P(A;OICI;FA;;;S-1-5-21-…)``).
+
+        Raises:
+            OSError: the access list cannot be read (``win32 error N``).
+        """
+        descriptor = ctypes.c_void_p()
+        code = _advapi32.GetNamedSecurityInfoW(
+            str(path),
+            _SE_FILE_OBJECT,
+            _DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            ctypes.byref(descriptor),
+        )
+        if code != 0:
+            raise OSError(f"win32 error {code}")
+        try:
+            text = wintypes.LPWSTR()
+            if not _advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor, _SDDL_REVISION_1, _DACL_SECURITY_INFORMATION, ctypes.byref(text), None
+            ):
+                raise _win_error("ConvertSecurityDescriptorToStringSecurityDescriptor")
+            try:
+                return str(text.value or "")
+            finally:
+                _kernel32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+        finally:
+            _kernel32.LocalFree(descriptor)
+
     def current_user_sid() -> str:
         """The current user's SID as a string (``S-1-5-21-…``)."""
         _buffer, sid = _token_sids()[0]
@@ -526,6 +717,10 @@ else:
 
     def _windows_owner_problem(path: Path) -> str:
         return ""
+
+    def _dacl_sddl(path: Path) -> str:
+        """Windows only."""
+        raise OSError("access lists exist on Windows only")
 
 
 # ---------------------------------------------------------------------------

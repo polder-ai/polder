@@ -16,6 +16,7 @@ import pytest
 
 from polder_launcher import doctor
 from polder_launcher.layout import Installation
+from polder_sdk import paths
 
 REASON = "only needed for `classifier.backend: ollama` or vision OCR"
 
@@ -27,7 +28,7 @@ def installation(tmp_path) -> Installation:
     (root / "tools" / "run-all.py").write_text("# stub\n", encoding="utf-8")
     (root / ".venv").mkdir()
     data = tmp_path / "data"
-    data.mkdir(mode=0o700)
+    paths.ensure_private_dir(data)  # owner-only, also on Windows (a protected access list)
     return Installation(root=root, env={"POLDER_DATA_DIR": str(data)})
 
 

@@ -302,6 +302,10 @@ def test_on_windows_the_run_file_gets_an_owner_only_access_list(monkeypatch):
             "icacls",
             str(Path("C:/Users/x/AppData/Local/Polder/run.json")),
             "/inheritance:r",
+            "/remove:g",
+            "*S-1-5-18",
+            "*S-1-5-32-544",
+            "*S-1-3-4",
             "/grant:r",
             "*S-1-5-21-1:F",
         ]

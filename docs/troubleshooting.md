@@ -229,6 +229,29 @@ removes it. Look at the file named in the message. If Polder is not running and 
 expect it, delete it, then run `uv run polder start` again. If it is Polder's own file with a
 loosened mode (for example after copying the data directory), `chmod 600` it on macOS and Linux.
 
+### … is also open to SYSTEM, Administrators, OWNER RIGHTS; to leave it to you alone, run: icacls …
+
+Windows only. Polder keeps its data directory and the folders in it (`config`, `models`, `index`,
+`db`, `logs`) to your account alone. A folder made by an earlier version of Polder, or by setup
+before the project's Python environment existed, can also let in SYSTEM, the Administrators
+group, and OWNER RIGHTS: Python 3.13 and later add these three when they create a private folder.
+Setup, run-all, and `uv run polder doctor` name each such folder, but Polder does not change a
+folder that already exists. Run the command from the message in PowerShell or Command Prompt. It
+looks like this, with your own folder and your account's SID (`whoami /user` shows it):
+
+```powershell
+icacls "$env:LOCALAPPDATA\Polder" /grant:r "*S-1-5-21-…-1001:(OI)(CI)F" /remove:g *S-1-5-18 *S-1-5-32-544 *S-1-3-4 /T /C
+```
+
+It gives your account full control first, then removes the three other accounts from the folder
+and from everything in it (`/T`), and carries on past a file it cannot change (`/C`). Run
+`uv run polder doctor` again: the data directory line ends in `only you can change it`. An
+administrator can still take ownership of the folder and then open it: the access list keeps
+other accounts out, not the computer's administrators.
+
+When the message says `could not read the permissions of …` or `… has permissions Polder cannot
+check`, look at the folder with `icacls "<folder>"`: every line should name your account only.
+
 ### Warning: Polder could not be started outside this window's job; it may stop when this window closes.
 
 Windows only. The window `polder start` runs in keeps its programs in a job that ends them when

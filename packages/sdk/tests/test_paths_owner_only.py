@@ -57,7 +57,8 @@ def test_a_failure_is_reported_through_private_dir_problems(tmp_path):
     paths.ensure_private_dir(target, restrict=lambda p: f"could not make {p} private to you")
 
     assert paths.private_dir_problems(target) == [f"could not make {target} private to you"]
-    assert paths.private_dir_problems(tmp_path) == []
+    # The folder pytest made is not one this process failed on (its access list is not read).
+    assert paths.private_dir_problems(tmp_path, read_acl=lambda _p: []) == []
 
 
 @windows_only
@@ -84,8 +85,17 @@ def test_the_data_directory_and_its_folders_get_icacls_with_inheritance_removed(
     assert targets == [data, *(data / name for name in paths.TOP_LEVEL_DIRS)]
     for argv in seen:
         assert argv[0] == runfile.system_icacls()
-        assert argv[2:] == ["/inheritance:r", "/grant:r", f"*{FAKE_SID}:(OI)(CI)F"]
-    assert paths.private_dir_problems(data) == []
+        assert argv[2:] == [
+            "/inheritance:r",
+            "/remove:g",
+            "*S-1-5-18",
+            "*S-1-5-32-544",
+            "*S-1-3-4",
+            "/grant:r",
+            f"*{FAKE_SID}:(OI)(CI)F",
+        ]
+    # icacls did not really run: only the record of failures is checked here.
+    assert paths.private_dir_problems(data, read_acl=lambda _p: []) == []
 
 
 @windows_only
@@ -108,3 +118,49 @@ def test_an_icacls_failure_becomes_a_warning(tmp_path, monkeypatch):
     assert paths.private_dir_problems(config) == [
         f"could not make {config} private to you (icacls exit code 5)"
     ]
+
+
+# ---------------------------------------------------------------------------
+# private_dir_problems reads the access list on Windows (#52, W1)
+# ---------------------------------------------------------------------------
+
+
+def test_on_windows_an_access_list_open_to_others_is_reported(tmp_path):
+    seen: list[Path] = []
+
+    def read_acl(path: Path) -> list[str]:
+        seen.append(path)
+        return [f"{path} is also open to SYSTEM"]
+
+    problems = paths.private_dir_problems(tmp_path, windows=True, read_acl=read_acl)
+
+    assert problems == [f"{tmp_path} is also open to SYSTEM"]
+    assert seen == [tmp_path]
+
+
+def test_on_windows_a_missing_folder_has_no_problems_and_is_not_read(tmp_path):
+    def read_acl(path: Path) -> list[str]:
+        raise AssertionError(f"read {path}")
+
+    assert paths.private_dir_problems(tmp_path / "missing", windows=True, read_acl=read_acl) == []
+
+
+def test_on_windows_a_failed_restriction_is_reported_before_the_access_list(tmp_path):
+    target = tmp_path / "data"
+    paths.ensure_private_dir(target, windows=True, restrict=lambda p: f"could not make {p} private")
+
+    problems = paths.private_dir_problems(target, windows=True, read_acl=lambda _p: ["other"])
+
+    assert problems == [f"could not make {target} private"]
+
+
+def test_on_windows_the_access_list_is_read_through_the_sdk(tmp_path, monkeypatch):
+    monkeypatch.setattr(runfile, "folder_access_problems", lambda path: [f"{path}: open"])
+
+    assert paths.private_dir_problems(tmp_path, windows=True) == [f"{tmp_path}: open"]
+
+
+def test_on_windows_without_the_sdk_the_access_list_is_not_read(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "polder_sdk.runfile", None)
+
+    assert paths.private_dir_problems(tmp_path, windows=True) == []

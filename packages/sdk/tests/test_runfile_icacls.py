@@ -39,10 +39,29 @@ def test_the_argv_starts_with_the_system_icacls(monkeypatch):
             SYSTEM_ICACLS,
             str(Path("C:/Polder")),
             "/inheritance:r",
+            "/remove:g",
+            "*S-1-5-18",
+            "*S-1-5-32-544",
+            "*S-1-3-4",
             "/grant:r",
             "*S-1-5-21-1:(OI)(CI)F",
         ]
     ]
+
+
+def test_a_user_running_as_system_does_not_remove_itself(monkeypatch):
+    monkeypatch.setattr(runfile, "system_icacls", lambda: SYSTEM_ICACLS)
+    calls: list[list[str]] = []
+
+    problem = runfile.restrict_to_owner(
+        Path("C:/Polder"), folder=True, windows=True, sid="S-1-5-18", run=_recording_run(calls)
+    )
+
+    assert problem == ""
+    [argv] = calls
+    removed = argv[argv.index("/remove:g") + 1 : argv.index("/grant:r")]
+    assert removed == ["*S-1-5-32-544", "*S-1-3-4"]
+    assert argv[-1] == "*S-1-5-18:(OI)(CI)F"
 
 
 def test_no_system_directory_is_a_warning_and_nothing_runs(monkeypatch):

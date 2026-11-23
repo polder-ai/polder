@@ -214,20 +214,14 @@ def _data_dir(installation: Installation, entry: str | None = None) -> list[Chec
     for folder in (data, *(data / name for name in paths.TOP_LEVEL_DIRS)):
         problems.extend(paths.private_dir_problems(folder))
     if not problems:
-        if sys.platform == "win32":
-            # The folder's access list is not inspected here.
-            return [
-                Check(OK, f"data directory {data} (its permissions are not checked on Windows)")
-            ]
         return [Check(OK, f"data directory {data}: only you can change it")]
-    return [
-        Check(
-            PROBLEM,
-            problem,
-            "Make it yours only: `chmod 700 <folder>` on macOS and Linux (or `chown` it back).",
-        )
-        for problem in problems
-    ]
+    fix = (
+        "Make it yours only: run the `icacls` command in the message, in PowerShell or Command "
+        "Prompt."
+        if sys.platform == "win32"
+        else "Make it yours only: `chmod 700 <folder>` on macOS and Linux (or `chown` it back)."
+    )
+    return [Check(PROBLEM, problem, fix) for problem in problems]
 
 
 def _supervisor(installation: Installation) -> tuple[list[Check], bool]:

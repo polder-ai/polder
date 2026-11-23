@@ -17,6 +17,7 @@ import pytest
 from polder_launcher import cli, doctor
 from polder_launcher.cli import Context
 from polder_launcher.layout import Installation
+from polder_sdk import paths
 from polder_sdk.runfile import RunInfo, write_run_file
 
 REPO = Path(__file__).resolve().parents[3]
@@ -29,7 +30,7 @@ def installation(tmp_path) -> Installation:
     (root / "tools" / "run-all.py").write_text("# stub\n", encoding="utf-8")
     (root / ".venv").mkdir()
     data = tmp_path / "data"
-    data.mkdir(mode=0o700)
+    paths.ensure_private_dir(data)  # owner-only, also on Windows (a protected access list)
     return Installation(root=root, env={"POLDER_DATA_DIR": str(data)})
 
 
@@ -337,6 +338,34 @@ def test_a_data_dir_others_can_write_is_a_problem(installation):
     [problem] = [c for c in checks if "writable by other users" in c.text]
     assert problem.level == doctor.PROBLEM
     assert "chmod 700" in problem.fix
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="access lists are Windows-only")
+def test_on_windows_a_data_dir_open_to_others_is_a_problem_with_an_icacls_fix(
+    installation, monkeypatch
+):
+    data = installation.data_dir
+    message = f'{data} is also open to SYSTEM; to leave it to you alone, run: icacls "{data}" …'
+    monkeypatch.setattr(
+        doctor.paths, "private_dir_problems", lambda folder: [message] if folder == data else []
+    )
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+
+    [problem] = [c for c in checks if "is also open to" in c.text]
+    assert problem.level == doctor.PROBLEM
+    assert "icacls" in problem.fix
+    assert "chmod" not in problem.fix
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="access lists are Windows-only")
+def test_on_windows_a_private_data_dir_is_checked_and_ok(installation):
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+
+    [check] = [c for c in checks if c.text.startswith("data directory")]
+    assert check.level == doctor.OK
+    assert "not checked" not in check.text
+    assert "only you" in check.text
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")

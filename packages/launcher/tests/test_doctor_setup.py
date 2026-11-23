@@ -19,6 +19,7 @@ import pytest
 
 from polder_launcher import doctor
 from polder_launcher.layout import Installation
+from polder_sdk import paths
 
 SETUP_AUTO = "python3 tools/setup.py --profile auto"
 IN_BROWSER = "and finish the setup in the browser"
@@ -47,7 +48,7 @@ def _installation(root: Path, data: Path, *, bundled: bool) -> Installation:
         _write(root / "bundle.json", json.dumps(marker))
     else:
         (root / ".venv").mkdir(parents=True)
-    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    paths.ensure_private_dir(data)  # owner-only, also on Windows (a protected access list)
     return Installation(root=root, env={"POLDER_DATA_DIR": str(data)})
 
 
