@@ -105,6 +105,10 @@ def test_a_started_service_gets_no_proxy_also_over_its_own_env(monkeypatch) -> N
         return started[-1]
 
     monkeypatch.setattr(run_all.subprocess, "Popen", fake_popen)
+    # Import-time prelude code of the agent CLIs sets a lowercase no_proxy in this process on
+    # macOS; run-all merges both spellings, so start from a clean slate. Delete the lowercase name
+    # first: on Windows both names are one variable.
+    monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.setenv("NO_PROXY", "intranet.example.test")
     service = run_all.Service(
         "fusion",
@@ -121,6 +125,8 @@ def test_a_started_service_gets_no_proxy_also_over_its_own_env(monkeypatch) -> N
     env = started[0].kwargs["env"]
     assert env["NO_PROXY"].split(",") == ["other.example.test", "127.0.0.1", "localhost", "::1"]
     assert env["POLDER_FUSION_PORT"] == "8001"
+    if not run_all.IS_WINDOWS:
+        assert env["no_proxy"] == env["NO_PROXY"]
 
 
 # --- The reverse proxy needs sign-in -------------------------------------------------------

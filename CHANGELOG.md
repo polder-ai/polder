@@ -335,7 +335,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   report's Configuration and Labeled-set lines now show paths relative to the repository root,
   or the file name, instead of absolute paths (#59). Its error texts (a file that does not parse,
   a failed request, a backend that could not start) now show a path relative to the repository,
-  under `~`, or as its file name only (#67).
+  under `~`, or as its file name only, and the home folder and repository root are redacted on
+  macOS and Linux too, including a home with a space in its name (#67, #101).
 - Hardware detection infers `unified_memory: true` on Windows, where the pinned llama.cpp builds
   print no `uma` flag, for an AMD or Intel GPU whose firmware carve-out is its dedicated memory or
   whose llama.cpp device sees well beyond it, such as the AMD Ryzen AI Max (Radeon 8060S); a
