@@ -221,6 +221,14 @@ fallback; `--list` names the values that came from the profile. Every type also 
   already accepts connections (for example an Ollama started by its tray app).
 - `gateway: true`: the API gateway. `http://127.0.0.1:<port>/` (https when `api.tls` is set in
   `polder.yaml`) is the address `polder start` waits for and opens.
+- `start_waits: true`: `polder start` also waits until this service's port answers before it
+  says Polder is ready, so a question asked right then reaches it. The shipped `fusion` and
+  `rerank` entries have it: an answer needs them. When the service fails before it ever answered
+  (`restarting` or `stays down`), `polder start` stops waiting, names it with its last error, and
+  exits 1; Polder keeps running for `polder status` and `polder logs`. At the `--timeout`,
+  `polder start` names the services that do not answer yet. Absent or `false`: not waited for.
+  A value other than `true` or `false` stops run-all before anything starts. Setup mode waits
+  for the gateway only.
 - `index: {run_path, api_key_env, pipeline}`: `polder index` starts this agent's pipeline while
   the agent runs. When the variable named by `api_key_env` is set (shell or `.env`), run-all calls
   the agent's `run_path` (`POST /api/run`) with it as `X-API-Key`; otherwise, or when the agent
@@ -354,7 +362,7 @@ that is not yours alone, and neither prints the token or the key.
 
 | Route | Effect |
 |---|---|
-| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers, `last_error`, `last_error_from_previous_start`, and `up_s`), the skipped services and why, index runs, `mode` (`setup` or `running`), `setup` (what setup has done so far), and `reload` (how the last reload went) |
+| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers, `last_error`, `last_error_from_previous_start`, `up_s`, and `start_waits`), the skipped services and why, index runs, `mode` (`setup` or `running`), `setup` (what setup has done so far), and `reload` (how the last reload went) |
 | `POST /stop` | the stop protocol (see [Stopping](#stopping)); answers with the report when it is done |
 | `POST /index` | starts indexing through each running service with an `index:` block |
 | `POST /jobs` | starts a setup job (see [Setup mode and setup jobs](#setup-mode-and-setup-jobs)); body `{"kind": ..., "args": {...}}` |

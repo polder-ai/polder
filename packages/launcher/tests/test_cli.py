@@ -968,15 +968,25 @@ def starting(installation):
     fake.close()
 
 
-def _start_with(installation, recorder, fake: FakeSupervisor, monkeypatch, timeout: str = "60"):
-    """Run `polder start` against ``fake``; the gateway never answers its health check."""
+def _start_with(
+    installation,
+    recorder,
+    fake: FakeSupervisor,
+    monkeypatch,
+    timeout: str = "60",
+    gateway_answers: bool = False,
+):
+    """Run `polder start` against ``fake``; ``gateway_answers`` is its health check's answer.
+
+    Without a recorded profile (see ``_record``) the start runs in setup mode.
+    """
     run, _calls = _preflight_run(_report(_svc("fusion", 8001), _svc("api", 3000)))
 
     def popen(cmd, **kwargs):
         fake.publish(_launch_id(cmd))
         return Spawned(pid=os.getpid())
 
-    monkeypatch.setattr(cli, "gateway_ready", lambda url: False)
+    monkeypatch.setattr(cli, "gateway_ready", lambda url: gateway_answers)
     ctx = _context(installation, recorder, run=run, popen=popen)
     code = cli.main(["start", "--no-browser", "--timeout", timeout], ctx)
     return code, ctx.clock()
@@ -1089,6 +1099,203 @@ def test_start_with_an_older_run_all_keeps_the_old_progress(installation, starti
     assert progress == ["Still starting: 1 of 2 services answer..."]
     assert "last error" not in recorder.text
     assert "does not answer yet" not in recorder.text
+
+
+def _record(installation: Installation) -> None:
+    """A recorded profile: setup has finished, and `start` runs all of Polder."""
+    state = installation.state_file
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"profile": {"id": "cpu-16gb"}}), encoding="utf-8")
+
+
+def _waits_for(fusion_state: str, fusion_health: str, **extra: Any) -> list[dict[str, Any]]:
+    """The gateway answers; fusion (`start_waits`) is in ``fusion_state``."""
+    return [
+        {
+            "name": "fusion",
+            "state": fusion_state,
+            "health": fusion_health,
+            "port": 8001,
+            "start_waits": True,
+            **extra,
+        },
+        {"name": "api", "state": "running", "health": "ok", "port": 3000, "start_waits": False},
+    ]
+
+
+def test_start_is_not_ready_while_a_service_it_waits_for_does_not_answer(
+    installation, starting, monkeypatch
+):
+    _record(installation)
+    starting.services = _waits_for("running", "down")
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="20", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_FAILED
+    assert "Polder is ready" not in recorder.text
+    assert "  The gateway answers; waiting for fusion." in recorder.lines
+    assert (
+        "Polder is still starting after 20 s and keeps going in the background; fusion does "
+        "not answer yet. `uv run polder status` shows what is up, `uv run polder logs` what it "
+        "prints."
+    ) in recorder.lines
+    assert recorder.opened == []
+
+
+def test_start_names_every_service_that_does_not_answer_when_it_gives_up(
+    installation, starting, monkeypatch
+):
+    _record(installation)
+    rerank = {"name": "rerank", "state": "running", "health": "down", "port": 8004}
+    starting.services = [*_waits_for("running", "down"), {**rerank, "start_waits": True}]
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="20", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_FAILED
+    assert "  The gateway answers; waiting for fusion, rerank." in recorder.lines
+    assert "keeps going in the background; fusion and rerank do not answer yet." in recorder.text
+
+
+def test_start_is_ready_once_the_services_it_waits_for_answer(installation, starting, monkeypatch):
+    _record(installation)
+    answers = iter([_waits_for("running", "down"), _waits_for("running", "ok")])
+    original = starting.status
+    seen: list[int] = []
+
+    def status() -> tuple[int, dict[str, Any]]:
+        starting.services = next(answers, _waits_for("running", "ok"))
+        seen.append(len(recorder.lines))
+        return original()
+
+    starting.status = status  # type: ignore[method-assign]
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="20", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_OK
+    assert len(seen) == 2, "ready right after the status in which fusion answers"
+    ready = recorder.lines.index(f"Polder is ready: {GATEWAY}")
+    assert ready >= seen[1], "not ready before the second status"
+
+
+@pytest.mark.parametrize("state", ["restarting", "stays down"])
+def test_start_stops_waiting_when_a_service_it_waits_for_fails_before_it_answered(
+    installation, starting, monkeypatch, state
+):
+    _record(installation)
+    starting.services = _waits_for(state, "down", last_error="Error: inference is not configured")
+    recorder = Recorder()
+
+    code, elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="120", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_FAILED
+    assert elapsed < 10, "the launcher waited for the timeout"
+    assert f"fusion could not start ({state}). Its last error:" in recorder.lines
+    assert "  Error: inference is not configured" in recorder.lines
+    assert "Polder keeps running without it, so you can look:" in recorder.text
+    assert "`uv run polder stop`" in recorder.text
+    assert "Polder is ready" not in recorder.text
+    assert "keeps going in the background" not in recorder.text
+    assert recorder.opened == []
+    assert installation.run_file.exists(), "Polder keeps running for `polder status` and logs"
+    assert not any(call.startswith("stop") for call in starting.calls)
+
+
+def test_start_keeps_waiting_when_a_service_restarts_after_it_answered(
+    installation, starting, monkeypatch
+):
+    _record(installation)
+    answers = iter([_waits_for("running", "ok")])
+    original = starting.status
+
+    def status() -> tuple[int, dict[str, Any]]:
+        starting.services = next(answers, _waits_for("restarting", "down"))
+        return original()
+
+    starting.status = status  # type: ignore[method-assign]
+    recorder = Recorder()
+
+    # The gateway answers only from the second look on: the first sees fusion answer.
+    ready = iter([False])
+    monkeypatch.setattr(cli, "gateway_ready", lambda url: next(ready, True))
+    code, _elapsed = _start_with(installation, recorder, starting, monkeypatch, timeout="20")
+
+    assert code == cli.EXIT_FAILED
+    assert "could not start" not in recorder.text
+    assert "fusion does not answer yet" in recorder.text
+
+
+def test_start_does_not_wait_for_a_service_an_older_run_all_does_not_mark(
+    installation, starting, monkeypatch
+):
+    _record(installation)
+    starting.services = [
+        {"name": "fusion", "state": "running", "health": "down", "port": 8001},
+        {"name": "api", "state": "running", "health": "ok", "port": 3000},
+    ]
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="20", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_OK
+    assert f"Polder is ready: {GATEWAY}" in recorder.lines
+
+
+def test_start_decides_on_the_gateway_alone_when_the_supervisor_does_not_answer(
+    installation, monkeypatch
+):
+    _record(installation)
+    recorder = Recorder()
+    run, _calls = _preflight_run(_report(_svc("fusion", 8001), _svc("api", 3000)))
+
+    def popen(cmd, **kwargs):
+        # Port 1: no control channel answers there.
+        write_run_file(
+            installation.run_file,
+            RunInfo(pid=os.getpid(), port=1, token="t", launch_id=_launch_id(cmd)),
+        )
+        return Spawned(pid=os.getpid())
+
+    monkeypatch.setattr(cli, "gateway_ready", lambda url: True)
+    ctx = _context(installation, recorder, run=run, popen=popen)
+
+    assert cli.main(["start", "--no-browser", "--timeout", "20"], ctx) == cli.EXIT_OK
+    assert f"Polder is ready: {GATEWAY}" in recorder.lines
+
+
+@pytest.mark.parametrize(
+    "services",
+    [
+        [{"name": "api", "state": "running", "health": "ok", "port": 3000, "start_waits": False}],
+        _waits_for("running", "down"),
+    ],
+    ids=["only-the-gateway", "a-marked-service-down"],
+)
+def test_start_in_setup_mode_waits_for_the_gateway_only(
+    installation, starting, monkeypatch, services
+):
+    starting.services = services  # no profile recorded: setup mode
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="20", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_OK
+    assert f"Polder is ready: {GATEWAY}" in recorder.lines
+    assert "Finish the setup in your browser" in recorder.text
 
 
 def test_start_when_polder_already_runs_only_opens_the_browser(installation, supervisor):

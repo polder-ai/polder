@@ -2916,7 +2916,8 @@ class SupervisorControl:
     def status(self) -> tuple[int, dict[str, Any]]:
         services: list[dict[str, Any]] = []
         for r in self.runners:
-            port = service_port(dict(self.selected).get(r.name, {}))
+            spec = dict(self.selected).get(r.name, {})
+            port = service_port(spec)
             if r.running:
                 state = "running"
             elif r.gave_up:
@@ -2941,6 +2942,7 @@ class SupervisorControl:
                     "last_error": last_error,
                     "last_error_from_previous_start": previous,
                     "up_s": r.up_s,
+                    "start_waits": spec.get("start_waits") is True,
                 }
             )
         index = [
@@ -4278,6 +4280,9 @@ def validate_selection(selected: list[tuple[str, dict[str, Any]]], profile: Prof
         parse_restart_policy(name, spec)
         service_roles(name, spec)
         index_block(name, spec)
+        waits = spec.get("start_waits", False)
+        if not isinstance(waits, bool):
+            raise ValueError(f"{name}: start_waits must be true or false, not {waits!r}")
         if spec.get("type") == "llama-server":
             try:
                 llama_settings(spec, profile)

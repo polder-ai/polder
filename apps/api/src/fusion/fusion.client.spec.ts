@@ -2,7 +2,7 @@
  * Unit tests for FusionClient — happy path and timeout-error mapping.
  */
 
-import { FusionClient } from './fusion.client';
+import { FusionClient, FusionUnavailableError } from './fusion.client';
 import type { FusionConfig } from '../config/configuration';
 
 const cfg: FusionConfig = {
@@ -88,7 +88,43 @@ describe('FusionClient', () => {
   it('surfaces a non-2xx response as a thrown error', async () => {
     const client = new FusionClient(cfg);
     fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse({}, 502));
-    await expect(client.synthesize({ question: 'q', snippets: [] })).rejects.toThrow(/HTTP 502/);
+    const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/HTTP 502/);
+    expect(err).not.toBeInstanceOf(FusionUnavailableError);
+  });
+
+  it('throws FusionUnavailableError when nothing listens on the fusion address', async () => {
+    const client = new FusionClient(cfg);
+    const refused = new TypeError('fetch failed');
+    fetchMock = jest.spyOn(globalThis, 'fetch').mockRejectedValueOnce(refused);
+
+    const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(FusionUnavailableError);
+    expect((err as Error & { cause?: unknown }).cause).toBe(refused);
+  });
+
+  it('throws FusionUnavailableError when fusion answers 503 (its inference is not ready)', async () => {
+    const client = new FusionClient(cfg);
+    fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ detail: 'inference server unavailable' }, 503));
+
+    const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(FusionUnavailableError);
+    expect((err as Error).message).toMatch(/HTTP 503/);
+  });
+
+  it('leaves any other TypeError as it is', async () => {
+    const client = new FusionClient(cfg);
+    fetchMock = jest.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('Invalid URL'));
+
+    const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(TypeError);
+    expect(err).not.toBeInstanceOf(FusionUnavailableError);
   });
 
   it('synthesizeStream parses SSE frames into FusionStreamChunk events', async () => {
@@ -239,5 +275,16 @@ describe('FusionClient', () => {
       return Promise.reject(err);
     });
     await expect(client.synthesize({ question: 'q', snippets: [] })).rejects.toThrow(/aborted/);
+  });
+
+  it('does not take a timeout for an unavailable fusion', async () => {
+    const client = new FusionClient(cfg);
+    const timeout = new Error('The operation was aborted due to timeout');
+    timeout.name = 'TimeoutError';
+    fetchMock = jest.spyOn(globalThis, 'fetch').mockRejectedValueOnce(timeout);
+
+    const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
+
+    expect(err).toBe(timeout);
   });
 });

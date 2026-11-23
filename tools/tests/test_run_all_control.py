@@ -715,6 +715,39 @@ def test_status_reports_state_and_whether_the_port_answers(children, monkeypatch
     ]
 
 
+def test_status_reports_which_services_start_waits_for(children, monkeypatch):
+    _free_ports(monkeypatch)
+    selected = [_spec("fusion", 8001, start_waits=True), _spec("api", 3000, gateway=True)]
+    control = _control(children, selected, running=("fusion", "api"))
+
+    _code, body = control.status()
+
+    assert [(s["name"], s["start_waits"]) for s in body["services"]] == [
+        ("fusion", True),
+        ("api", False),
+    ]
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None], ids=repr)
+def test_validate_selection_refuses_a_start_waits_that_is_not_a_bool(value):
+    with pytest.raises(ValueError, match=r"fusion: start_waits must be true or false"):
+        run_all.validate_selection([_spec("fusion", 8001, start_waits=value)], None)
+
+
+def test_validate_selection_accepts_a_bool_start_waits():
+    run_all.validate_selection(
+        [_spec("fusion", 8001, start_waits=True), _spec("rerank", 8004, start_waits=False)], None
+    )
+
+
+def test_the_inventory_marks_the_services_an_answer_needs():
+    services = run_all.load_services(run_all.DEFAULT_CONFIG)
+
+    waits = sorted(name for name, spec in services.items() if spec.get("start_waits") is True)
+    assert waits == ["fusion", "rerank"]
+    run_all.validate_selection(list(services.items()), None)
+
+
 # What the gateway prints when its configuration check fails (#52, F1).
 IDENTITY = (
     "identity.keycloak.enabled is not true, which leaves /api/* unauthenticated and keys every "

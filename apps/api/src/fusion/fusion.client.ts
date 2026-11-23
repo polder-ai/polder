@@ -9,6 +9,9 @@
  *
  * The service validates every `[id]` citation against the snippets it was
  * sent (any `[a-z][a-z0-9-]*` agent prefix) and strips the rest.
+ *
+ * `synthesize` throws FusionUnavailableError while fusion cannot answer at
+ * all: it does not listen (not started yet, or restarting) or it answers 503.
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
@@ -21,6 +24,27 @@ import type { FusionConfig } from '../config/configuration';
 
 import { FUSION_CONFIG } from './fusion.tokens';
 
+/**
+ * Fusion cannot answer now: nothing listens on its address (it is still
+ * starting, restarting, or not running), or it answered 503 because its
+ * inference server is not ready. `message` is for the gateway log; callers
+ * answer with their own text.
+ */
+export class FusionUnavailableError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message);
+    this.name = 'FusionUnavailableError';
+    if (cause !== undefined) {
+      (this as Error & { cause?: unknown }).cause = cause;
+    }
+  }
+}
+
+/** Native fetch reports a refused connection as `TypeError: fetch failed`. */
+function isConnectionFailure(err: unknown): boolean {
+  return err instanceof Error && err.name === 'TypeError' && /fetch failed/i.test(err.message);
+}
+
 @Injectable()
 export class FusionClient {
   private readonly logger = new Logger(FusionClient.name);
@@ -32,15 +56,29 @@ export class FusionClient {
       { 'content-type': 'application/json', accept: 'application/json' },
       requestId,
     );
-    const res = await fetch(`${this.cfg.endpoint}/synthesize`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(req),
-      signal: AbortSignal.timeout(this.cfg.timeoutMs),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${this.cfg.endpoint}/synthesize`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(req),
+        signal: AbortSignal.timeout(this.cfg.timeoutMs),
+      });
+    } catch (err) {
+      // A timeout (AbortError, TimeoutError) is not "unavailable": fusion took the question.
+      if (isConnectionFailure(err)) {
+        throw new FusionUnavailableError(
+          `fusion /synthesize is not reachable at ${this.cfg.endpoint}`,
+          err,
+        );
+      }
+      throw err;
+    }
     if (!res.ok) {
       const detail = await this.readErrorDetail(res);
-      throw new Error(`fusion /synthesize returned HTTP ${res.status}${detail}`);
+      const message = `fusion /synthesize returned HTTP ${res.status}${detail}`;
+      if (res.status === 503) throw new FusionUnavailableError(message);
+      throw new Error(message);
     }
     return (await res.json()) as FusionResponse;
   }

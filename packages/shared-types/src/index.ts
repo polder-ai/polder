@@ -1108,6 +1108,9 @@ export interface AccessAdminErrorBody {
  *     `field` names it (POST /api/ask, POST /api/chat/stream, /api/threads);
  *   - `thread_not_found` (404): unknown thread id, or a thread of another user;
  *   - `access_policy_unavailable` (503): the role policy cannot be read;
+ *   - `fusion_unavailable` (503): POST /api/ask while the fusion service cannot
+ *     answer: it is still starting, restarting, or not running, or its
+ *     inference server is not ready;
  *   - `document_tool_missing` (400): POST /api/documents/extract without `tool_id`;
  *   - `document_file_missing` (400): no file, or an empty one;
  *   - `document_too_large` (413): above documentTools.maxFileSizeMb;
@@ -1131,6 +1134,7 @@ export const API_ERROR_CODES = [
   'invalid_request',
   'thread_not_found',
   'access_policy_unavailable',
+  'fusion_unavailable',
   'document_tool_missing',
   'document_file_missing',
   'document_too_large',

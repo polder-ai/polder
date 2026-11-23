@@ -402,7 +402,8 @@ uv run polder status
 uv run polder logs --follow
 ```
 
-Open <http://127.0.0.1:3000> once `status` shows `api` with `answers yes`.
+Open <http://127.0.0.1:3000> once `status` shows `answers yes` for `api` and for the services
+`polder start` waits for: `fusion` and `rerank` (`start_waits: true` in `tools/run-all.yaml`).
 
 ### Cannot index: no agent that can index runs in this Polder
 
@@ -511,6 +512,10 @@ curl http://127.0.0.1:8005/health
 ```
 
 `{"status":"ok"}` means ready. Ask again when it answers.
+
+The message also appears right after a start, before the fusion service answers, and while
+fusion restarts; `POST /api/ask` then answers HTTP 503 `fusion_unavailable`. Wait a moment and
+ask again.
 
 ### All sources were skipped or returned an error. Try again shortly.
 

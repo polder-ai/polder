@@ -69,7 +69,7 @@ from polder_sdk.runfile import RunFileError, RunInfo, loopback_url, pid_alive, r
 EXIT_OK, EXIT_FAILED, EXIT_NOT_RUNNING = 0, 1, 3
 DEFAULT_START_TIMEOUT_S = 600.0
 PROGRESS_EVERY_S = 15.0
-#: How often `start` asks the supervisor whether the gateway has failed while it waits.
+#: How often `start` asks the supervisor whether the gateway, or a service it waits for, failed.
 STATE_EVERY_S = 2.0
 #: run-all's states of a service that exited: it restarts it, or its restart budget is spent.
 FAILED_STATES = ("restarting", "stays down")
@@ -472,9 +472,11 @@ def _wait_until_ready(
     deadline = ctx.clock() + args.timeout
     next_progress = ctx.clock() + PROGRESS_EVERY_S
     next_state = ctx.clock()
-    # Whether the supervisor ever reported the gateway as answering: one that answered and
-    # crashed later is restarted, and is not a start that failed.
-    answered = False
+    # The services the supervisor ever reported as answering: one that answered and crashed
+    # later is restarted, and is not a start that failed.
+    answered: set[str] = set()
+    # The `start_waits` services that did not answer at the last look at the supervisor.
+    pending: list[str] = []
     while ctx.clock() < deadline:
         rc = proc.poll()
         if rc is not None:
@@ -489,7 +491,38 @@ def _wait_until_ready(
         except RunFileError:
             info = None
         mine = _is_mine(info, launch_id, proc.pid)
-        if mine and (not url or gateway_ready(url)):
+        gateway_up = mine and (not url or gateway_ready(url))
+        # Once the gateway answers, every round asks the supervisor: ready needs a fresh look.
+        if mine and info is not None and (gateway_up or ctx.clock() >= next_state):
+            next_state = ctx.clock() + STATE_EVERY_S
+            body = _supervisor_status(info)
+            gateway = _gateway_service(body)
+            if gateway is not None and gateway.get("health") == "ok":
+                answered.add(str(gateway.get("name")))
+            elif (
+                not gateway_up
+                and gateway is not None
+                and str(gateway.get("name")) not in answered
+                and gateway.get("state") in FAILED_STATES
+            ):
+                # run-all saw the gateway exit: waiting longer only repeats the failure.
+                name = gateway.get("name", "?")
+                _say_start_failed(ctx, installation, gateway, f"The gateway ({name})")
+                return EXIT_FAILED
+            # Setup mode runs only the gateway; nothing else is waited for.
+            waits = [] if setup else _start_waits(body)
+            pending = []
+            for service in waits:
+                name = str(service.get("name"))
+                if service.get("health") == "ok":
+                    answered.add(name)
+                    continue
+                if name not in answered and service.get("state") in FAILED_STATES:
+                    # As for the gateway: a service an answer needs cannot start.
+                    _say_start_failed(ctx, installation, service, name)
+                    return EXIT_FAILED
+                pending.append(name)
+        if gateway_up and not pending:
             if url:
                 ctx.out(f"Polder is ready: {url}")
             else:
@@ -506,22 +539,15 @@ def _wait_until_ready(
                 f"Polder with `{installation.polder_command('stop')}`."
             )
             return EXIT_OK
-        if mine and info is not None and ctx.clock() >= next_state:
-            next_state = ctx.clock() + STATE_EVERY_S
-            gateway = _gateway_service(_supervisor_status(info))
-            if gateway is not None and gateway.get("health") == "ok":
-                answered = True
-            elif gateway is not None and not answered and gateway.get("state") in FAILED_STATES:
-                # run-all saw the gateway exit: waiting longer only repeats the failure.
-                _say_gateway_failed(ctx, installation, gateway)
-                return EXIT_FAILED
         if ctx.clock() >= next_progress:
             next_progress = ctx.clock() + PROGRESS_EVERY_S
             for line in _progress(info if mine else None):
                 ctx.out(line)
         ctx.sleep(1.0)
+    not_yet = f"; {_in_words(pending)} {'does' if len(pending) == 1 else 'do'} not answer yet"
     ctx.out(
-        f"Polder is still starting after {args.timeout:.0f} s and keeps going in the background. "
+        f"Polder is still starting after {args.timeout:.0f} s and keeps going in the background"
+        f"{not_yet if pending else ''}. "
         f"`{installation.polder_command('status')}` shows what is up, "
         f"`{installation.polder_command('logs')}` what it prints."
     )
@@ -564,14 +590,41 @@ def _error_label(service: dict[str, Any]) -> str:
     return "last error (previous start)" if previous else "last error"
 
 
-def _say_gateway_failed(ctx: Context, installation: Installation, gateway: dict[str, Any]) -> None:
-    name, state = gateway.get("name", "?"), gateway.get("state")
-    error = _last_error(gateway)
+def _start_waits(body: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The entries of ``services`` that `start` waits for besides the gateway (`start_waits`).
+
+    An older run-all does not report the field: nothing is waited for then.
+    """
+    if not body:
+        return []
+    gateway = _gateway_service(body)
+    return [
+        service
+        for service in body.get("services") or []
+        if isinstance(service, dict)
+        and service is not gateway
+        and service.get("start_waits") is True
+    ]
+
+
+def _in_words(names: list[str]) -> str:
+    """ "a", "a and b", "a, b and c"."""
+    if len(names) <= 1:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _say_start_failed(
+    ctx: Context, installation: Installation, service: dict[str, Any], label: str
+) -> None:
+    """Why `start` stops waiting: ``label`` names the service that failed before it answered."""
+    state = service.get("state")
+    error = _last_error(service)
     if error:
-        ctx.out(f"The gateway ({name}) could not start ({state}). Its last error:")
+        ctx.out(f"{label} could not start ({state}). Its last error:")
         ctx.out(f"  {error}")
     else:
-        ctx.out(f"The gateway ({name}) could not start ({state}).")
+        ctx.out(f"{label} could not start ({state}).")
     ctx.out(
         "Polder keeps running without it, so you can look: "
         f"`{installation.polder_command('logs')}` shows what it printed, "
@@ -596,6 +649,9 @@ def _progress(info: Any) -> list[str]:
             f"  The gateway ({gateway.get('name', '?')}) does not answer yet; "
             f"its {_error_label(gateway)}: {_last_error(gateway)}"
         )
+    pending = [str(s.get("name")) for s in _start_waits(body) if s.get("health") != "ok"]
+    if gateway is not None and gateway.get("health") == "ok" and pending:
+        lines.append(f"  The gateway answers; waiting for {', '.join(pending)}.")
     return lines
 
 

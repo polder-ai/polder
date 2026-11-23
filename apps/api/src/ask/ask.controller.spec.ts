@@ -8,11 +8,16 @@
  * an allowed question ends with the no-results answer without fusion.
  */
 
-import { BadRequestException, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
 import { DataSource } from 'typeorm';
-import type { AgentSource } from '@polder-ai/shared-types';
+import type { AgentSource, Snippet } from '@polder-ai/shared-types';
 
 import { AccessDeniedException } from '../access/access.errors';
 import {
@@ -23,6 +28,7 @@ import {
   requestAs,
   testSettings,
 } from '../access/access.test-utils';
+import { FusionUnavailableError } from '../fusion/fusion.client';
 import type { FusionService } from '../fusion/fusion.service';
 import type { FanOutResult, GatewayService } from '../gateway/gateway.service';
 import { createInMemoryDataSource } from '../persistence/test-utils';
@@ -196,6 +202,90 @@ describe('AskController — roles and permissions', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(fanOut).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('AskController — fusion cannot answer yet', () => {
+  let ds: DataSource;
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    if (ds?.isInitialized) await ds.destroy();
+  });
+
+  /** One snippet found, so the question reaches fusion's `synthesize`. */
+  async function controllerWith(synthesize: jest.Mock): Promise<AskController> {
+    ds = await createInMemoryDataSource();
+    await ds.getRepository(UserEntity).insert({ id: USER_ID, createdAt: 1, lastSeenAt: 1 });
+    const h = await accessHarness(testSettings({ access: { enabled: false } }), { ds });
+    const hit: Snippet = {
+      id: 'fs-1',
+      source: 'filesystem',
+      title: 'Handbook',
+      url: 'http://example.com/handbook',
+      score: 1,
+      text: 'synthetic text',
+      metadata: {},
+    };
+    const found: FanOutResult = { snippets: [hit], latencies: {}, errors: {} };
+    const gateway = { fanOut: jest.fn().mockResolvedValue(found) } as unknown as GatewayService;
+    const rerank = {
+      rerank: jest.fn().mockImplementation(async (_q: string, snippets: Snippet[]) => ({
+        snippets,
+        applied: false,
+        latencyMs: null,
+        fallbackReason: 'disabled',
+      })),
+    } as unknown as RerankService;
+    const fusion = { synthesize } as unknown as FusionService;
+    const ask = new AskService(gateway, fusion, rerank, threadsService(ds));
+    return new AskController(ask, h.policy);
+  }
+
+  function req(): Request {
+    return Object.assign(requestAs([REQUIRED_GROUP], { url: '/api/ask' }), { userId: USER_ID });
+  }
+
+  it('answers 503 fusion_unavailable with fixed text, never the upstream error', async () => {
+    const refused = new FusionUnavailableError(
+      'fusion /synthesize is not reachable at http://127.0.0.1:8001',
+      new TypeError('fetch failed'),
+    );
+    const synthesize = jest.fn().mockRejectedValue(refused);
+    const controller = await controllerWith(synthesize);
+
+    const err = await controller.post({ question: 'q' }, req()).catch((e: unknown) => e);
+
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    const unavailable = err as ServiceUnavailableException;
+    expect(unavailable.getStatus()).toBe(503);
+    expect(unavailable.getResponse()).toEqual({
+      statusCode: 503,
+      code: 'fusion_unavailable',
+      message:
+        'Polder is still starting, or the answer service is not running. Try again in a moment.',
+    });
+    const body = JSON.stringify(unavailable.getResponse());
+    for (const leak of ['fetch failed', '127.0.0.1', '8001']) {
+      expect(body).not.toContain(leak);
+    }
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('is not reachable'));
+  });
+
+  it('passes any other fusion failure on as it was', async () => {
+    const broken = new Error('fusion /synthesize returned HTTP 502');
+    const controller = await controllerWith(jest.fn().mockRejectedValue(broken));
+
+    const err = await controller.post({ question: 'q' }, req()).catch((e: unknown) => e);
+
+    expect(err).toBe(broken);
+    expect(err).not.toBeInstanceOf(HttpException);
   });
 });
 

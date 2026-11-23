@@ -26,6 +26,9 @@ describe('error texts', () => {
     expect(httpErrorText(503, { code: 'document_service_unavailable' })).toEqual({
       key: 'errors.api.document_service_unavailable',
     });
+    expect(
+      httpErrorText(503, { statusCode: 503, code: 'fusion_unavailable', message: 'x' }),
+    ).toEqual({ key: 'errors.api.fusion_unavailable' });
   });
 
   it('maps a policy 403 to its access text and an auth 403 to errors.auth.forbidden.<code>', () => {

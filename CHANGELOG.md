@@ -413,6 +413,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sign-in link in an installed Polder: start it again with the launcher, or run the bundled
   Python with `POLDER_DATA_DIR`. `tools/admin-url.py` points to the launcher when it runs in a
   bundle without that variable (part of #49).
+- `polder start` reports Polder ready only once the services an answer needs answer too
+  (`start_waits: true` in `tools/run-all.yaml`, set for fusion and rerank). It names the ones that
+  still do not answer when it gives up, and stops waiting when one of them fails before it
+  answered (#99).
+- `POST /api/ask` answers HTTP 503 `fusion_unavailable` ("Polder is still starting…") instead of
+  HTTP 500 while the fusion service is not reachable or not ready (#99).
 
 ### Security
 
