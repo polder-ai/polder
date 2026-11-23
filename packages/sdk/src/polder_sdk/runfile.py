@@ -192,8 +192,9 @@ def system_icacls() -> str:
     return _system_directory() + "\\icacls.exe"
 
 
-#: The accounts Python 3.13+ grants a folder made with ``os.mkdir(path, 0o700)`` on Windows:
-#: LocalSystem, the Administrators group, and OWNER RIGHTS. ``icacls_owner_only`` removes them.
+#: The accounts Python 3.12.4+ grants a folder made with ``os.mkdir(path, 0o700)`` on Windows
+#: (CVE-2024-4030): LocalSystem, the Administrators group, and OWNER RIGHTS.
+#: ``icacls_owner_only`` removes them.
 MKDIR_TRUSTEES = ("S-1-5-18", "S-1-5-32-544", "S-1-3-4")
 
 
@@ -298,43 +299,70 @@ ACCOUNT_NAMES: dict[str, str] = {
     "S-1-3-1": "CREATOR GROUP",
     "S-1-15-2-1": "ALL APPLICATION PACKAGES",
 }
-#: Access-allowed entry types. Deny entries (D, OD, XD) grant nothing.
+#: Access-allowed entry types; deny entries grant nothing. Any other type in a DACL is not
+#: understood here, and the whole list is treated as unreadable (fail closed).
 _ALLOW_ACE_TYPES = frozenset({"A", "OA", "XA", "ZA"})
+_DENY_ACE_TYPES = frozenset({"D", "OD", "XD"})
 _TRUSTEE = r"(?:S-1-[0-9-]+|[A-Z]{2})"
 #: Optional owner and group, then the DACL's flags.
 _DACL_START = re.compile(rf"(?:O:{_TRUSTEE})?(?:G:{_TRUSTEE})?D:([A-Z_]*)")
 _ACE = re.compile(r"\(([^()]*)\)")
 #: The trustee is the sixth field of an entry: type;flags;rights;object;inherited object;SID.
 _ACE_TRUSTEE_FIELD = 5
+#: Characters PowerShell or Command Prompt would change inside a double-quoted path; Polder
+#: prints no command for such a path.
+_SHELL_CHANGES = ("$", "`", "%")
+
+#: Resolves an SDDL alias that :data:`SDDL_ALIASES` does not list (``LA``, ``LG``, ``DU``,
+#: ``DA`` …: they depend on the computer or domain) to its SID; None when it cannot.
+AliasResolver = Callable[[str], str | None]
 
 
-def sddl_other_trustees(sddl: str, user_sid: str) -> list[str] | None:
+def _trustee_sid(trustee: str, resolve: AliasResolver | None) -> str:
+    """The SID an entry names, in upper case; an alias nobody resolves stays as written."""
+    if trustee in SDDL_ALIASES:
+        return SDDL_ALIASES[trustee]
+    if not trustee.upper().startswith("S-1-") and resolve is not None:
+        resolved = resolve(trustee)
+        if resolved:
+            return resolved.upper()
+    return trustee.upper()
+
+
+def sddl_other_trustees(
+    sddl: str, user_sid: str, *, resolve: AliasResolver | None = None
+) -> list[str] | None:
     """The accounts other than ``user_sid`` that an allow entry of the DACL in ``sddl`` names.
 
     Inherited and inherit-only entries count; deny entries do not. A null DACL
     (``D:NO_ACCESS_CONTROL``) lets everyone in. Each account is named once, by
-    :data:`ACCOUNT_NAMES` or else by its SID, in the order of the entries. None when the text
-    cannot be read entirely: no DACL, an entry with nested parentheses (a conditional or
-    callback entry), or anything but the SACL (``S:``) after the last entry. A caller treats
-    None as a problem (fail closed). Ported from the gateway's ``parseSddl``
-    (``apps/api/src/admin/admin-token.ts``).
+    :data:`ACCOUNT_NAMES` or else by its SID, in the order of the entries; an alias that
+    ``resolve`` cannot turn into a SID is named as written. None when the text cannot be read
+    entirely: no DACL, an entry with nested parentheses (a conditional or callback entry), an
+    entry type that is neither allow nor deny, or anything but the SACL (``S:``) after the last
+    entry. A caller treats None as a problem (fail closed). Ported from the gateway's
+    ``parseSddl`` (``apps/api/src/admin/admin-token.ts``).
     """
-    entries = _other_entries(sddl, user_sid)
-    if entries is None:
-        return None
-    others: list[str] = []
-    for sid, _inherited in entries:
-        name = ACCOUNT_NAMES.get(sid, sid)
-        if name not in others:
-            others.append(name)
-    return others
+    entries = _other_entries(sddl, user_sid, resolve)
+    return None if entries is None else _account_names(entries)
 
 
-def _other_entries(sddl: str, user_sid: str) -> list[tuple[str, bool]] | None:
+def _account_names(entries: list[tuple[str, bool]]) -> list[str]:
+    names: list[str] = []
+    for entry_sid, _from_above in entries:
+        name = ACCOUNT_NAMES.get(entry_sid, entry_sid)
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _other_entries(
+    sddl: str, user_sid: str, resolve: AliasResolver | None = None
+) -> list[tuple[str, bool]] | None:
     """(SID, inherited) of each allow entry in ``sddl`` for anyone but ``user_sid``.
 
     The parse behind :func:`sddl_other_trustees`, with its None for text it cannot read. A
-    null DACL is one entry for Everyone. An unknown alias stays as written.
+    null DACL is one entry for Everyone.
     """
     text = sddl.strip()
     start = _DACL_START.match(text)
@@ -350,70 +378,111 @@ def _other_entries(sddl: str, user_sid: str) -> list[tuple[str, bool]] | None:
         fields = entry.group(1).split(";")
         if len(fields) <= _ACE_TRUSTEE_FIELD:
             return None
-        if fields[0] not in _ALLOW_ACE_TYPES:
+        if fields[0] in _DENY_ACE_TYPES:
             continue
-        trustee = fields[_ACE_TRUSTEE_FIELD]
-        sid = SDDL_ALIASES.get(trustee, trustee).upper()
-        if sid != user:
+        if fields[0] not in _ALLOW_ACE_TYPES:
+            return None
+        entry_sid = _trustee_sid(fields[_ACE_TRUSTEE_FIELD], resolve)
+        if entry_sid != user:
             flags = fields[1]
-            inherited = "ID" in (flags[i : i + 2] for i in range(0, len(flags), 2))
-            entries.append((sid, inherited))
+            from_above = "ID" in (flags[i : i + 2] for i in range(0, len(flags), 2))
+            entries.append((entry_sid, from_above))
     if rest and not rest.startswith("S:"):
         return None
     return entries
 
 
 def icacls_repair_command(path: Path, sid: str) -> str:
-    """The command a user runs to leave the folder ``path``, and all in it, to ``sid`` alone.
+    """The command a user runs to leave the folder ``path`` to ``sid`` alone.
 
     It grants the user first (a folder Python made with mode 0o700 may let the user in only
-    through OWNER RIGHTS), then removes the accounts of :data:`MKDIR_TRUSTEES`. Quoted so it
-    runs as shown in both PowerShell and Command Prompt.
+    through OWNER RIGHTS), then removes the accounts of :data:`MKDIR_TRUSTEES`. One folder, no
+    ``/T``: ``icacls /T`` follows junctions into folders elsewhere (``/L`` does not stop it),
+    while the change to this folder reaches the files and folders that inherit from it without
+    crossing a junction. Quoted so it runs as shown in both PowerShell and Command Prompt.
     """
     removed = " ".join(_removed_trustees(sid))
-    return f'icacls "{path}" /grant:r "*{sid}:(OI)(CI)F" /remove:g {removed} /T /C'
+    return f'icacls "{path}" /grant:r "*{sid}:(OI)(CI)F" /remove:g {removed}'
 
 
 def folder_access_problems(
-    path: Path, *, sid: str | None = None, read: Callable[[Path], str] | None = None
+    path: Path,
+    *,
+    sid: str | None = None,
+    read: Callable[[Path], str] | None = None,
+    owned: Callable[[Path], bool] | None = None,
+    resolve: AliasResolver | None = None,
 ) -> list[str]:
-    """Why the access list of the folder ``path`` lets in anyone but the current user (Windows).
+    """Why the folder ``path`` is not the current user's alone (Windows).
 
-    Empty when only the user (or nobody) has an allow entry. An access list that cannot be
-    read or checked is a problem too. ``sid`` (the user) and ``read`` (returns the SDDL) are for
-    tests.
+    Its owner must be the user (or the token's default owner), and its access list must let in
+    nobody else. An owner or access list that cannot be read or checked is a problem too. Each
+    command printed runs as shown, on its own between ``" ; "`` separators or at the end; a
+    path with ``$``, a backtick, or ``%`` gets no command at all. ``sid`` (the user), ``read``
+    (returns the SDDL), ``owned``, and ``resolve`` (see :data:`AliasResolver`) are for tests.
     """
+    problems: list[str] = []
+    try:
+        if not (owned or _owned_by_you)(path):
+            problems.append(f"{path} is not owned by you")
+    except OSError as exc:
+        problems.append(f"{path}: {exc}")
     try:
         user = sid or current_user_sid()
         sddl = (read or _dacl_sddl)(path)
     except OSError as exc:
-        return [f"could not read the permissions of {path} ({exc})"]
-    others = sddl_other_trustees(sddl, user)
-    entries = _other_entries(sddl, user)
-    if others is None or entries is None:
+        return [*problems, f"could not read the permissions of {path} ({exc})"]
+    resolver = resolve if resolve is not None else _resolve_alias
+    return [*problems, *_access_list_problems(path, sddl, user, resolver)]
+
+
+def _access_list_problems(path: Path, sddl: str, user: str, resolve: AliasResolver) -> list[str]:
+    entries = _other_entries(sddl, user, resolve)
+    printable = not any(character in str(path) for character in _SHELL_CHANGES)
+    troubleshooting = "see Troubleshooting in the Polder docs"
+    if entries is None:
+        if not printable:
+            return [f"{path} has permissions Polder cannot check; {troubleshooting}"]
         return [f'{path} has permissions Polder cannot check; look at them with: icacls "{path}"']
-    if not others:
+    if not entries:
         return []
+    names = ", ".join(_account_names(entries))
+    if not printable:
+        return [
+            f"{path} is also open to {names}; its name holds a character a shell would change "
+            f"($, ` or %), so Polder prints no command: {troubleshooting}"
+        ]
     repair = icacls_repair_command(path, user)
     standard = set(MKDIR_TRUSTEES)
-    extra = list(dict.fromkeys(sid for sid, inherited in entries if not inherited))
-    extra = [sid for sid in extra if sid not in standard]
-    inherited = any(inherited for _sid, inherited in entries)
-    if not extra and not inherited:
-        return [
-            f"{path} is also open to {', '.join(others)}; to leave it to you alone, run: {repair}"
-        ]
-    by_hand: list[str] = []
-    if extra:
-        accounts = " ".join(f"*{sid}" if sid.startswith("S-1-") else "<account>" for sid in extra)
-        by_hand.append(f'icacls "{path}" /remove:g {accounts}')
-    if inherited:
-        by_hand.append(f'icacls "{path}" /inheritance:r (for the entries inherited from above)')
-    return [
-        f"{path} is also open to {', '.join(others)}. Run {repair} for SYSTEM, Administrators, "
-        f"and OWNER RIGHTS (it also gives you full control), then remove the rest by hand: "
-        f"{'; '.join(by_hand)}. See Troubleshooting in the Polder docs."
+    explicit = list(
+        dict.fromkeys(
+            entry_sid
+            for entry_sid, from_above in entries
+            if not from_above and entry_sid not in standard
+        )
+    )
+    inherited = any(from_above for _entry_sid, from_above in entries)
+    if not explicit and not inherited:
+        return [f"{path} is also open to {names}; to leave it to you alone, run: {repair}"]
+    steps = [
+        "first give yourself full control and remove SYSTEM, Administrators, and OWNER RIGHTS: "
+        + repair
     ]
+    by_sid = [entry_sid for entry_sid in explicit if entry_sid.startswith("S-1-")]
+    unnamed = [entry_sid for entry_sid in explicit if not entry_sid.startswith("S-1-")]
+    if by_sid:
+        removed = " ".join(f"*{entry_sid}" for entry_sid in by_sid)
+        steps.append(f'then remove the other accounts: icacls "{path}" /remove:g {removed}')
+    if inherited:
+        steps.append(
+            f'then drop the entries inherited from the folder above: icacls "{path}" /inheritance:r'
+        )
+    if unnamed:
+        steps.append(
+            f"remove {', '.join(unnamed)} on the Security tab of the folder's Properties "
+            "(Polder cannot name the account)"
+        )
+    return [f"{path} is also open to {names}; " + " ; ".join(steps) + f" ; {troubleshooting}"]
 
 
 #: The DACL flags of a folder Python made: ``P`` (protected) as created, ``PAI`` once the
@@ -424,15 +493,18 @@ _PYTHON_MKDIR_FLAGS = frozenset({"P", "PAI"})
 _PYTHON_MKDIR_ACE = ["A", "OICI", "FA", "", ""]
 
 
-def is_python_mkdir_default(sddl: str, user_sid: str) -> bool:
+def is_python_mkdir_default(
+    sddl: str, user_sid: str, *, resolve: AliasResolver | None = None
+) -> bool:
     """True when the DACL in ``sddl`` is exactly the one ``os.mkdir(path, 0o700)`` writes.
 
-    That is Python 3.13+ on Windows: protected, and one ``(A;OICI;FA;;;<account>)`` entry each
-    for SYSTEM, Administrators, and OWNER RIGHTS, optionally one more of the same form for
-    ``user_sid``, and nothing else. Any other account, inherited entry, deny entry, other
-    rights, or text that does not parse makes it False. Without OWNER RIGHTS it is False too:
-    only the descriptor Python is known to write counts. Only such a folder is repaired without
-    asking (:func:`repair_python_default`); anything else is reported.
+    That is Python 3.12.4+ on Windows (CVE-2024-4030): protected, and one
+    ``(A;OICI;FA;;;<account>)`` entry each for SYSTEM, Administrators, and OWNER RIGHTS,
+    optionally one more of the same form for ``user_sid`` (also as an alias ``resolve`` turns
+    into it), and nothing else. Any other account, inherited entry, deny entry, other rights,
+    or text that does not parse makes it False. Without OWNER RIGHTS it is False too: only the
+    descriptor Python is known to write counts. Only such a folder is repaired without asking
+    (:func:`repair_python_default`); anything else is reported.
     """
     text = sddl.strip()
     start = _DACL_START.match(text)
@@ -448,8 +520,7 @@ def is_python_mkdir_default(sddl: str, user_sid: str) -> bool:
             or fields[:_ACE_TRUSTEE_FIELD] != _PYTHON_MKDIR_ACE
         ):
             return False
-        trustee = fields[_ACE_TRUSTEE_FIELD]
-        seen.append(SDDL_ALIASES.get(trustee, trustee).upper())
+        seen.append(_trustee_sid(fields[_ACE_TRUSTEE_FIELD], resolve))
     if rest and not rest.startswith("S:"):
         return False
     required = set(MKDIR_TRUSTEES)
@@ -462,21 +533,29 @@ def repair_python_default(
     sid: str | None = None,
     read: Callable[[Path], str] | None = None,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    owned: Callable[[Path], bool] | None = None,
+    resolve: AliasResolver | None = None,
 ) -> str:
     """Give the folder ``path`` an access list for the current user alone, if Python made it.
 
-    Only when :func:`is_python_mkdir_default` holds: then the same ``icacls`` call as for a new
-    folder (:func:`icacls_owner_only`) replaces the list, and grants the user, who may have had
-    no entry of their own. Any other access list, or one that cannot be read, is left exactly as
-    it is, for :func:`folder_access_problems` to report. Returns ``""``, or why the repair
-    failed. ``sid``, ``read`` (returns the SDDL), and ``run`` are for tests.
+    Only when the folder is the user's own (its owner is the user or the token's default owner,
+    so an administrator's elevated run never takes over another user's folder) and
+    :func:`is_python_mkdir_default` holds: then the same ``icacls`` call as for a new folder
+    (:func:`icacls_owner_only`) replaces the list, and grants the user, who may have had no
+    entry of their own. Any other folder, or one whose owner or access list cannot be read, is
+    left exactly as it is, for :func:`folder_access_problems` to report. Returns ``""``, or why
+    the repair failed. ``sid``, ``read`` (returns the SDDL), ``run``, ``owned``, and
+    ``resolve`` are for tests.
     """
     try:
+        if not (owned or _owned_by_you)(path):
+            return ""
         user = sid or current_user_sid()
         sddl = (read or _dacl_sddl)(path)
     except OSError:
         return ""
-    if not is_python_mkdir_default(sddl, user):
+    resolver = resolve if resolve is not None else _resolve_alias
+    if not is_python_mkdir_default(sddl, user, resolve=resolver):
         return ""
     return restrict_to_owner(path, folder=True, windows=True, sid=user, run=run)
 
@@ -666,6 +745,8 @@ if sys.platform == "win32":
     _advapi32.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     _advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
     _advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    _advapi32.ConvertStringSidToSidW.restype = wintypes.BOOL
+    _advapi32.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
     _advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
     _advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
         ctypes.c_void_p,
@@ -723,7 +804,13 @@ if sys.platform == "win32":
         finally:
             _kernel32.CloseHandle(token)
 
-    def _windows_owner_problem(path: Path) -> str:
+    def _owned_by_you(path: Path) -> bool:
+        """True when the owner of ``path`` is this process's user or the token's default owner.
+
+        Raises:
+            OSError: the owner (``its owner cannot be read (win32 error N)``) or this process's
+                account (``your account cannot be read (…)``) cannot be read.
+        """
         owner = ctypes.c_void_p()
         descriptor = ctypes.c_void_p()
         code = _advapi32.GetNamedSecurityInfoW(
@@ -737,19 +824,43 @@ if sys.platform == "win32":
             ctypes.byref(descriptor),
         )
         if code != 0:
-            return f"{path}: its owner cannot be read (win32 error {code}); refusing it"
+            raise OSError(f"its owner cannot be read (win32 error {code})")
         try:
             try:
                 sids = _token_sids()
             except OSError as exc:
-                return f"{path}: your account cannot be read ({exc}); refusing it"
+                raise OSError(f"your account cannot be read ({exc})") from exc
             # The user, or the token's default owner (an elevated administrator's files are
             # owned by the Administrators group).
-            if any(_advapi32.EqualSid(owner, sid) for _buffer, sid in sids):
-                return ""
-            return f"{path} is not owned by you; refusing it"
+            return any(_advapi32.EqualSid(owner, sid) for _buffer, sid in sids)
         finally:
             _kernel32.LocalFree(descriptor)
+
+    def _windows_owner_problem(path: Path) -> str:
+        try:
+            if _owned_by_you(path):
+                return ""
+        except OSError as exc:
+            return f"{path}: {exc}; refusing it"
+        return f"{path} is not owned by you; refusing it"
+
+    def _resolve_alias(alias: str) -> str | None:
+        """The SID Windows gives an SDDL alias (``LA`` → ``S-1-5-21-…-500``); None if none."""
+        if not (len(alias) == 2 and alias.isascii() and alias.isalpha() and alias.isupper()):
+            return None
+        sid = ctypes.c_void_p()
+        if not _advapi32.ConvertStringSidToSidW(alias, ctypes.byref(sid)):
+            return None
+        try:
+            text = wintypes.LPWSTR()
+            if not _advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+                return None
+            try:
+                return str(text.value) if text.value else None
+            finally:
+                _kernel32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+        finally:
+            _kernel32.LocalFree(sid)
 
     def _dacl_sddl(path: Path) -> str:
         """The DACL of ``path`` as SDDL (``D:P(A;OICI;FA;;;S-1-5-21-…)``).
@@ -817,6 +928,14 @@ else:
 
     def _windows_owner_problem(path: Path) -> str:
         return ""
+
+    def _owned_by_you(path: Path) -> bool:
+        """Windows only."""
+        raise OSError("its owner is read on Windows only")
+
+    def _resolve_alias(alias: str) -> str | None:
+        """Windows only: SDDL aliases are resolved by Windows."""
+        return None
 
     def _dacl_sddl(path: Path) -> str:
         """Windows only."""

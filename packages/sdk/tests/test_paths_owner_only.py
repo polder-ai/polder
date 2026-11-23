@@ -271,7 +271,7 @@ def _offered(data: Path, **kwargs) -> list[Path]:
         {paths.ENV_DATA_DIR: str(data)},
         windows=True,
         repair=lambda p: seen.append(p) or "",
-        **kwargs,
+        **{"check": lambda _p: [], **kwargs},
     )
     return seen
 
@@ -343,3 +343,64 @@ def test_the_walk_under_config_stops_at_its_count(tmp_path, monkeypatch):
     seen = _offered(data)
 
     assert seen[len(_data_folders(data)) :] == [config / "a", config / "b", config / "c"]
+
+
+def test_a_top_level_folder_that_is_a_link_is_not_repaired(tmp_path):
+    data = tmp_path / "Polder"
+    for folder in _data_folders(data):
+        if folder.name != paths.INDEX_DIR_NAME:
+            folder.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _link_folder(outside, data / paths.INDEX_DIR_NAME)
+
+    seen = _offered(data)
+
+    assert seen == [f for f in _data_folders(data) if f.name != paths.INDEX_DIR_NAME]
+
+
+@pytest.mark.parametrize("open_folder", ["data", "config"])
+def test_the_folders_under_config_wait_until_data_and_config_are_private(tmp_path, open_folder):
+    data = _existing_data_dir(tmp_path)
+    config = data / paths.CONFIG_DIR_NAME
+    (config / "agents" / "filesystem").mkdir(parents=True)
+    still_open = data if open_folder == "data" else config
+    checked: list[Path] = []
+
+    def check(path: Path) -> list[str]:
+        checked.append(path)
+        return [f"{path} is also open to Users"] if path == still_open else []
+
+    seen = _offered(data, check=check)
+
+    assert seen == _data_folders(data)
+    assert still_open in checked
+
+
+def test_the_folders_under_config_are_walked_once_data_and_config_are_private(tmp_path):
+    data = _existing_data_dir(tmp_path)
+    config = data / paths.CONFIG_DIR_NAME
+    (config / "agents").mkdir()
+    checked: list[Path] = []
+
+    seen = _offered(data, check=lambda p: checked.append(p) or [])
+
+    assert checked == [data, config]
+    assert seen == [*_data_folders(data), config / "agents"]
+
+
+def test_on_windows_a_linked_folder_is_checked_where_it_points(tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    link = tmp_path / "index"
+    _link_folder(outside, link)
+    seen: list[Path] = []
+
+    def read_acl(path: Path) -> list[str]:
+        seen.append(path)
+        return [f"{path} is also open to Users"]
+
+    problems = paths.private_dir_problems(link, windows=True, read_acl=read_acl)
+
+    assert seen == [outside.resolve()]
+    assert problems == [f"{outside.resolve()} is also open to Users"]

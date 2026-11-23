@@ -18,7 +18,8 @@ from polder_sdk import paths, runfile
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="access lists are Windows-only")
 USER = "S-1-5-21-1000-1000-1000-1001"
-#: What CPython 3.13+ gives a folder made with os.mkdir(path, 0o700) on Windows.
+#: What CPython 3.12.4+ gives a folder made with os.mkdir(path, 0o700) on Windows
+#: (CVE-2024-4030).
 CPYTHON_0700 = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
 
 
@@ -108,90 +109,195 @@ def test_an_unknown_account_is_named_by_its_sid_once():
 
 
 # ---------------------------------------------------------------------------
-# folder_access_problems: the message and its repair command
+# Aliases and entry types the parser must not guess at
 # ---------------------------------------------------------------------------
 
 
+def _resolve(table: dict[str, str]):
+    return lambda alias: table.get(alias)
+
+
+def test_an_alias_that_resolves_to_the_user_is_the_user():
+    sddl = "D:P(A;OICI;FA;;;LA)"
+
+    assert runfile.sddl_other_trustees(sddl, USER, resolve=_resolve({"LA": USER})) == []
+    assert runfile.sddl_other_trustees(sddl, USER) == ["LA"]
+
+
+def test_an_alias_that_resolves_to_another_account_is_named_by_its_sid():
+    other = "S-1-5-21-9-9-9-513"
+    sddl = f"D:P(A;OICI;FA;;;{USER})(A;OICI;FR;;;DU)"
+
+    assert runfile.sddl_other_trustees(sddl, USER, resolve=_resolve({"DU": other})) == [other]
+
+
+def test_pythons_default_with_the_user_as_an_alias_is_still_the_default():
+    sddl = CPYTHON_0700 + "(A;OICI;FA;;;LA)"
+
+    assert runfile.is_python_mkdir_default(sddl, USER, resolve=_resolve({"LA": USER})) is True
+    assert runfile.is_python_mkdir_default(sddl, USER) is False
+
+
+@pytest.mark.parametrize(
+    "ace", ["(AU;SA;FA;;;WD)", "(ML;;NW;;;LW)", "(AL;;FA;;;WD)", "(SP;;;;;WD)", "(Q;;FA;;;WD)"]
+)
+def test_an_unknown_entry_type_in_the_access_list_fails_closed(ace):
+    assert runfile.sddl_other_trustees(f"D:P(A;;FA;;;{USER}){ace}", USER) is None
+
+
+@pytest.mark.parametrize(
+    "ace",
+    ["(D;;FA;;;WD)", "(OD;;CC;bf967aba-0de6-11d0-a285-00aa003049e2;;WD)", "(XD;;FA;;;WD;(x))"],
+)
+def test_deny_entries_of_every_kind_grant_nothing(ace):
+    sddl = f"D:P(A;;FA;;;{USER}){ace}"
+
+    expected = None if "(x)" in ace else []  # a conditional entry has nested parentheses
+    assert runfile.sddl_other_trustees(sddl, USER) == expected
+
+
+# ---------------------------------------------------------------------------
+# folder_access_problems: the message and its commands
+# ---------------------------------------------------------------------------
+
+
+def _problems(path: Path, sddl: str, *, sid: str = USER, **kwargs) -> list[str]:
+    defaults = {"owned": lambda _p: True, "resolve": lambda _a: None}
+    return runfile.folder_access_problems(
+        path, sid=sid, read=lambda _p: sddl, **{**defaults, **kwargs}
+    )
+
+
+def _runnable(problem: str, command: str) -> bool:
+    """The command stands on its own: a space before, and the end or ' ;' after it."""
+    return f" {command} ;" in problem or problem.endswith(f" {command}")
+
+
+def test_the_repair_command_is_one_folder_and_never_follows_junctions(tmp_path):
+    assert runfile.icacls_repair_command(tmp_path, USER) == (
+        f'icacls "{tmp_path}" /grant:r "*{USER}:(OI)(CI)F" '
+        "/remove:g *S-1-5-18 *S-1-5-32-544 *S-1-3-4"
+    )
+
+
 def test_extra_accounts_are_named_with_a_repair_command(tmp_path):
-    [problem] = runfile.folder_access_problems(tmp_path, sid=USER, read=lambda _p: CPYTHON_0700)
+    [problem] = _problems(tmp_path, CPYTHON_0700)
 
     assert str(tmp_path) in problem
     assert "SYSTEM, Administrators, OWNER RIGHTS" in problem
-    assert (
-        f'icacls "{tmp_path}" /grant:r "*{USER}:(OI)(CI)F" '
-        "/remove:g *S-1-5-18 *S-1-5-32-544 *S-1-3-4 /T /C"
-    ) in problem
+    assert _runnable(problem, runfile.icacls_repair_command(tmp_path, USER))
 
 
 def test_only_the_three_standard_accounts_get_the_leave_it_to_you_wording(tmp_path):
-    [problem] = runfile.folder_access_problems(tmp_path, sid=USER, read=lambda _p: CPYTHON_0700)
+    [problem] = _problems(tmp_path, CPYTHON_0700)
 
     assert "to leave it to you alone, run:" in problem
     assert "by hand" not in problem
 
 
 def test_another_account_is_named_with_the_command_to_remove_it_by_hand(tmp_path):
-    sddl = CPYTHON_0700 + "(A;OICI;FR;;;BU)"
-
-    [problem] = runfile.folder_access_problems(tmp_path, sid=USER, read=lambda _p: sddl)
+    [problem] = _problems(tmp_path, CPYTHON_0700 + "(A;OICI;FR;;;BU)")
 
     assert "also open to SYSTEM, Administrators, OWNER RIGHTS, Users" in problem
     assert "to leave it to you alone" not in problem
-    assert runfile.icacls_repair_command(tmp_path, USER) in problem
-    assert f'icacls "{tmp_path}" /remove:g *S-1-5-32-545' in problem
+    assert _runnable(problem, runfile.icacls_repair_command(tmp_path, USER))
+    assert _runnable(problem, f'icacls "{tmp_path}" /remove:g *S-1-5-32-545')
     assert "/inheritance:r" not in problem
     assert "troubleshooting" in problem.lower()
 
 
 def test_an_inherited_entry_is_named_with_the_command_to_stop_inheriting(tmp_path):
-    sddl = f"D:AI(A;OICI;FA;;;{USER})(A;OICIID;FA;;;SY)"
-
-    [problem] = runfile.folder_access_problems(tmp_path, sid=USER, read=lambda _p: sddl)
+    [problem] = _problems(tmp_path, f"D:AI(A;OICI;FA;;;{USER})(A;OICIID;FA;;;SY)")
 
     assert "also open to SYSTEM" in problem
     assert "to leave it to you alone" not in problem
-    assert runfile.icacls_repair_command(tmp_path, USER) in problem
-    assert f'icacls "{tmp_path}" /inheritance:r' in problem
-    assert "/remove:g *S-1-5-18 " not in problem.replace(
+    assert _runnable(problem, runfile.icacls_repair_command(tmp_path, USER))
+    assert _runnable(problem, f'icacls "{tmp_path}" /inheritance:r')
+    assert "/remove:g *S-1-5-18" not in problem.replace(
         runfile.icacls_repair_command(tmp_path, USER), ""
     )
 
 
-def test_the_repair_command_never_removes_the_user_itself(tmp_path):
-    [problem] = runfile.folder_access_problems(
-        tmp_path, sid="S-1-5-18", read=lambda _p: "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+def test_an_alias_resolved_to_another_account_gets_a_command_by_sid(tmp_path):
+    other = "S-1-5-21-9-9-9-513"
+
+    [problem] = _problems(
+        tmp_path, CPYTHON_0700 + "(A;OICI;FR;;;DU)", resolve=_resolve({"DU": other})
     )
 
+    assert _runnable(problem, f'icacls "{tmp_path}" /remove:g *{other}')
+    assert "<account>" not in problem
+
+
+def test_an_alias_that_cannot_be_resolved_is_named_without_a_command(tmp_path):
+    [problem] = _problems(tmp_path, CPYTHON_0700 + "(A;OICI;FR;;;ZZ)")
+
+    assert "ZZ" in problem
+    assert "*ZZ" not in problem
+    assert "<account>" not in problem
+    assert "Security tab" in problem
+    assert _runnable(problem, runfile.icacls_repair_command(tmp_path, USER))
+
+
+def test_the_repair_command_never_removes_the_user_itself(tmp_path):
+    [problem] = _problems(tmp_path, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", sid="S-1-5-18")
+
     assert "Administrators" in problem
-    assert "/remove:g *S-1-5-32-544 *S-1-3-4 /T /C" in problem
+    assert problem.endswith("/remove:g *S-1-5-32-544 *S-1-3-4")
     assert "*S-1-5-18 " not in problem
 
 
 def test_a_folder_only_the_user_can_open_has_no_problems(tmp_path):
-    assert (
-        runfile.folder_access_problems(
-            tmp_path, sid=USER, read=lambda _p: f"D:PAI(A;OICI;FA;;;{USER})"
-        )
-        == []
-    )
+    assert _problems(tmp_path, f"D:PAI(A;OICI;FA;;;{USER})") == []
 
 
 def test_an_unreadable_access_list_is_a_problem(tmp_path):
     def unreadable(_path: Path) -> str:
         raise OSError("win32 error 5")
 
-    assert runfile.folder_access_problems(tmp_path, sid=USER, read=unreadable) == [
-        f"could not read the permissions of {tmp_path} (win32 error 5)"
-    ]
+    assert runfile.folder_access_problems(
+        tmp_path, sid=USER, read=unreadable, owned=lambda _p: True
+    ) == [f"could not read the permissions of {tmp_path} (win32 error 5)"]
 
 
 def test_an_access_list_that_cannot_be_checked_is_a_problem(tmp_path):
     sddl = f"D:P(A;OICI;FA;;;{USER})(XA;;FA;;;WD;(Member_of {{SID(BA)}}))"
 
-    [problem] = runfile.folder_access_problems(tmp_path, sid=USER, read=lambda _p: sddl)
+    [problem] = _problems(tmp_path, sddl)
 
     assert "cannot check" in problem
-    assert f'icacls "{tmp_path}"' in problem
+    assert _runnable(problem, f'icacls "{tmp_path}"')
+
+
+def test_a_folder_owned_by_another_account_is_a_problem(tmp_path):
+    problems = _problems(tmp_path, f"D:PAI(A;OICI;FA;;;{USER})", owned=lambda _p: False)
+
+    assert problems == [f"{tmp_path} is not owned by you"]
+
+
+def test_a_folder_whose_owner_cannot_be_read_is_a_problem(tmp_path):
+    def unreadable(_path: Path) -> bool:
+        raise OSError("its owner cannot be read (win32 error 5)")
+
+    problems = _problems(tmp_path, f"D:PAI(A;OICI;FA;;;{USER})", owned=unreadable)
+
+    assert problems == [f"{tmp_path}: its owner cannot be read (win32 error 5)"]
+
+
+@pytest.mark.parametrize("name", ["a$b", "a`b", "a%b%"])
+@pytest.mark.parametrize(
+    "sddl",
+    [
+        CPYTHON_0700,
+        CPYTHON_0700 + "(A;OICI;FR;;;BU)",
+        f"D:P(A;OICI;FA;;;{USER})(XA;;FA;;;WD;(Member_of {{SID(BA)}}))",
+    ],
+)
+def test_a_path_a_shell_would_change_gets_no_command(tmp_path, name, sddl):
+    [problem] = _problems(tmp_path / name, sddl)
+
+    assert "icacls" not in problem
+    assert "Troubleshooting" in problem
 
 
 def test_outside_windows_the_access_list_cannot_be_read(tmp_path):
@@ -199,6 +305,16 @@ def test_outside_windows_the_access_list_cannot_be_read(tmp_path):
         pytest.skip("the stub exists outside Windows only")
     with pytest.raises(OSError, match="Windows only"):
         runfile._dacl_sddl(tmp_path)
+
+
+@windows_only
+def test_windows_resolves_the_aliases_sddl_writes():
+    assert runfile._resolve_alias("BA") == "S-1-5-32-544"
+    local_admin = runfile._resolve_alias("LA")
+    assert local_admin is not None
+    assert local_admin.startswith("S-1-5-21-")
+    assert local_admin.endswith("-500")
+    assert runfile._resolve_alias("ZZ") is None
 
 
 # ---------------------------------------------------------------------------
@@ -248,7 +364,7 @@ def test_a_user_running_as_system_still_recognizes_the_default():
 
 
 # ---------------------------------------------------------------------------
-# repair_python_default: only Python's default is changed
+# repair_python_default: only Python's default, only on the user's own folder
 # ---------------------------------------------------------------------------
 
 
@@ -260,16 +376,32 @@ def _recording_run(calls: list[list[str]], code: int = 0):
     return run
 
 
+def _repair(path: Path, sddl: str, calls: list[list[str]], code: int = 0, **kwargs) -> str:
+    defaults = {"owned": lambda _p: True, "resolve": lambda _a: None}
+    return runfile.repair_python_default(
+        path,
+        sid=USER,
+        read=lambda _p: sddl,
+        run=_recording_run(calls, code),
+        **{**defaults, **kwargs},
+    )
+
+
 def test_pythons_default_is_reset_to_the_user_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(runfile, "system_icacls", lambda: "icacls")
     calls: list[list[str]] = []
 
-    problem = runfile.repair_python_default(
-        tmp_path, sid=USER, read=lambda _p: CPYTHON_0700, run=_recording_run(calls)
-    )
-
-    assert problem == ""
+    assert _repair(tmp_path, CPYTHON_0700, calls) == ""
     assert calls == [runfile.icacls_owner_only(tmp_path, USER, folder=True, program="icacls")]
+
+
+def test_pythons_default_with_the_user_as_an_alias_is_repaired(tmp_path, monkeypatch):
+    monkeypatch.setattr(runfile, "system_icacls", lambda: "icacls")
+    calls: list[list[str]] = []
+
+    _repair(tmp_path, CPYTHON_0700 + "(A;OICI;FA;;;LA)", calls, resolve=_resolve({"LA": USER}))
+
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -278,11 +410,24 @@ def test_pythons_default_is_reset_to_the_user_alone(tmp_path, monkeypatch):
 def test_any_other_access_list_is_left_alone(tmp_path, sddl):
     calls: list[list[str]] = []
 
-    problem = runfile.repair_python_default(
-        tmp_path, sid=USER, read=lambda _p: sddl, run=_recording_run(calls)
-    )
+    assert _repair(tmp_path, sddl, calls) == ""
+    assert calls == []
 
-    assert problem == ""
+
+def test_a_folder_owned_by_another_account_is_left_alone(tmp_path):
+    calls: list[list[str]] = []
+
+    assert _repair(tmp_path, CPYTHON_0700, calls, owned=lambda _p: False) == ""
+    assert calls == []
+
+
+def test_a_folder_whose_owner_cannot_be_read_is_left_alone(tmp_path):
+    def unreadable(_path: Path) -> bool:
+        raise OSError("its owner cannot be read (win32 error 5)")
+
+    calls: list[list[str]] = []
+
+    assert _repair(tmp_path, CPYTHON_0700, calls, owned=unreadable) == ""
     assert calls == []
 
 
@@ -294,7 +439,7 @@ def test_an_unreadable_access_list_is_left_for_the_report(tmp_path):
 
     assert (
         runfile.repair_python_default(
-            tmp_path, sid=USER, read=unreadable, run=_recording_run(calls)
+            tmp_path, sid=USER, read=unreadable, run=_recording_run(calls), owned=lambda _p: True
         )
         == ""
     )
@@ -304,9 +449,7 @@ def test_an_unreadable_access_list_is_left_for_the_report(tmp_path):
 def test_a_failed_repair_says_why(tmp_path, monkeypatch):
     monkeypatch.setattr(runfile, "system_icacls", lambda: "icacls")
 
-    problem = runfile.repair_python_default(
-        tmp_path, sid=USER, read=lambda _p: CPYTHON_0700, run=_recording_run([], code=5)
-    )
+    problem = _repair(tmp_path, CPYTHON_0700, [], code=5)
 
     assert problem == f"could not make {tmp_path} private to you (icacls exit code 5)"
 

@@ -423,7 +423,7 @@ def _config_folders(config: Path) -> list[Path]:
     At most :data:`CONFIG_WALK_DEPTH` levels and :data:`CONFIG_WALK_LIMIT` folders. A folder
     that cannot be listed is skipped, and so is ``config`` itself when it is a link or junction.
     """
-    if config.is_symlink() or config.is_junction():
+    if _is_link(config):
         return []
     found: list[Path] = []
     level = [config]
@@ -453,19 +453,24 @@ def ensure_data_dir(
     *,
     windows: bool | None = None,
     repair: Callable[[Path], str] | None = None,
+    check: Callable[[Path], list[str]] | None = None,
 ) -> Path | None:
     """Create ``<data>`` and its top-level folders owner-only; None in checkout mode.
 
     On Windows a folder that already exists is repaired when its access list is exactly the
     one Python's ``os.mkdir(path, 0o700)`` writes (SYSTEM, Administrators, OWNER RIGHTS):
     setup creates these folders before the SDK is importable, so it cannot restrict them
-    itself. The folders under ``config`` are looked at too (setup's ``config/agents/<id>``),
-    without following links or junctions (see :func:`_config_folders`). The repair
+    itself. A top-level folder that is a link or junction is never repaired (it is still
+    reported). The folders under ``config`` are looked at too (setup's ``config/agents/<id>``),
+    without following links or junctions (see :func:`_config_folders`), and only once
+    ``<data>`` and ``<data>/config`` themselves are private: a private parent chain means
+    nobody else can swap a folder below for a junction while it is repaired. The repair
     (:func:`polder_sdk.runfile.repair_python_default`) leaves any other access list as it is,
     for :func:`private_dir_problems` to report; a repair that fails is reported there too.
     Without the SDK nothing is repaired.
 
-    ``windows`` and ``repair`` (returns ``""`` or why it failed) are for tests.
+    ``windows``, ``repair`` (returns ``""`` or why it failed), and ``check`` (the access-list
+    problems of a folder) are for tests.
     """
     base = data_dir(env)
     if base is None:
@@ -473,16 +478,33 @@ def ensure_data_dir(
     on_windows = sys.platform == "win32" if windows is None else windows
     existing: list[Path] = []
     for folder in (base, *(base / name for name in TOP_LEVEL_DIRS)):
-        if folder.is_dir():
+        if folder.is_dir() and not _is_link(folder):
             existing.append(folder)
         ensure_private_dir(folder, windows=windows)
     if not on_windows:
         return base
-    for folder in (*existing, *_config_folders(base / CONFIG_DIR_NAME)):
-        problem = (repair or _repair_python_default)(folder)
-        if problem:
-            _UNRESTRICTED[_dir_key(folder)] = problem
+    fix = repair or _repair_python_default
+    for folder in existing:
+        _record_repair(folder, fix)
+    config = base / CONFIG_DIR_NAME
+    if _is_link(base) or _is_link(config):
+        return base
+    access_problems = check or _folder_access_problems
+    if access_problems(base) or access_problems(config):
+        return base
+    for folder in _config_folders(config):
+        _record_repair(folder, fix)
     return base
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _record_repair(folder: Path, repair: Callable[[Path], str]) -> None:
+    problem = repair(folder)
+    if problem:
+        _UNRESTRICTED[_dir_key(folder)] = problem
 
 
 def private_dir_problems(
@@ -497,9 +519,10 @@ def private_dir_problems(
     list holds why :func:`ensure_private_dir` could not make ``path`` owner-only when this
     process created it; else the access list is read
     (:func:`polder_sdk.runfile.folder_access_problems`): an allow entry for anyone but the
-    current user is reported with the ``icacls`` command that repairs it, and so is an access
-    list that cannot be read. Nothing is changed. For warnings, never a refusal: a shared
-    models disk may be set up that way on purpose.
+    current user is reported with the ``icacls`` command that repairs it, and so is an owner
+    other than the user and an owner or access list that cannot be read. For a link or
+    junction, the folder it points to is checked. Nothing is changed. For warnings, never a
+    refusal: a shared models disk may be set up that way on purpose.
 
     ``windows`` and ``read_acl`` (returns the problems of an access list) are for tests.
     """
@@ -511,7 +534,10 @@ def private_dir_problems(
         problem = _UNRESTRICTED.get(_dir_key(path))
         if problem:
             return [problem]
-        return (read_acl or _folder_access_problems)(path)
+        # A link or junction has an access list of its own (inherited from the folder it sits
+        # in); what others can reach is the folder it points to.
+        checked = path.resolve() if _is_link(path) else path
+        return (read_acl or _folder_access_problems)(checked)
     if sys.platform == "win32":  # windows=False on Windows, in a test: there is no uid here
         return []
     problems: list[str] = []
