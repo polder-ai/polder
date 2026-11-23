@@ -626,10 +626,10 @@ for every service and merges the entries from the shell and `.env` with them, so
 traffic is never proxied. Write a local server URL with `127.0.0.1` or `localhost`, not
 `0.0.0.0` or a short form such as `127.1`: only the names on that list always go direct.
 Because `NO_PROXY` is always set, no service under run-all reads the proxy from the macOS
-System Settings; started without run-all, the agent servers and the index rebuilds do not read
-it either, because that lookup can crash a process after `fork()`. The rerank service never
-uses a proxy on macOS; it talks to loopback only. When your network needs a proxy, set it in
-the environment or in `.env`.
+System Settings; started without run-all, the Confluence and Jira agent servers and the index
+rebuilds do not read it either, because that lookup can crash a process after `fork()`. The
+rerank service never uses a proxy on macOS; it talks to loopback only. When your network needs
+a proxy, set it in the environment or in `.env`.
 
 ### Windows
 
