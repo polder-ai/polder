@@ -105,8 +105,8 @@ can read the token is the admin, of these settings and of roles and permissions 
   logs where it lives, once at startup: "admin token: _path_; run `python3 tools/admin-url.py`
   for a sign-in link" (in an installed Polder, whose root has `bundle.json`, the line says to
   start Polder again with `Polder.command` or `Polder.cmd` instead). That stdlib-only tool reads
-  the token with the same rule and prints
-  `http(s)://127.0.0.1:<api.port>/admin/claim?code=…` to stdout: a claim code
+  the token with the same rule and prints `http(s)://127.0.0.1:<api.port>/admin/claim?code=…`
+  to stdout: a claim code
   `v1.<iat>.<nonce>.<HMAC-SHA256(token, "claim|iat|nonce")>`, valid for five minutes
   (`CLAIM_CODE_TTL_S`) and once (the gateway remembers used nonces until they expire).
   `https` when `api.tls` is set or `identity.requireHttps` is on.
@@ -115,7 +115,8 @@ can read the token is the admin, of these settings and of roles and permissions 
   `settings.adminSessionMaxAgeMs`, default 12 hours) and redirects (303) to the web app: `/` on
   the gateway's own origin when it serves the built app (`api.webRoot`), else the dev server on
   `web.port`. `/admin/claim` is a gateway path, so the app's fallback never shadows it. An
-  invalid, expired or used code is a 403 `admin_required` that says which.
+  invalid, expired or used code is a 403 `admin_required` that says which, and how to get a new
+  link: the tool in a checkout, the launcher in an installed Polder.
 - `POST /admin/logout` (the Settings page's "Sign out") raises the revocation epoch, stored as
   the internal `app_settings` row `admin.sessionEpoch`, which ends every admin session also
   across restarts, and clears the cookie.

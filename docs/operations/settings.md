@@ -176,7 +176,8 @@ token can become the admin, and the admin manages these settings and also roles 
 3. Open that link in the browser you use for Polder. The gateway sets an admin cookie and sends
    you to the start page: `/` on the gateway itself when it serves the web app (the default), or
    the development server on `web.port` when you run `ng serve`. The gear icon in the header now
-   opens the administration. A used or expired link says so: run the tool again for a new one.
+   opens the administration. A used or expired link says so and how to get a new one: run the
+   tool again in a checkout, or start the installed Polder again.
 
 The admin cookie is valid for 12 hours (`settings.adminSessionMaxAgeMs`). **Sign out of
 administration** on the Settings page ends the admin session in every browser at once (the

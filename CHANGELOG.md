@@ -421,7 +421,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   model is not running. Try again in a moment.") instead of HTTP 500 while the fusion service
   refuses the connection or is not ready (#99).
 - In an installed Polder, the gateway's startup line about the admin token, and its error for an
-  invalid or expired sign-in link, say to start Polder again with `Polder.command` (macOS) or
+  invalid, expired or used sign-in link, say to start Polder again with `Polder.command` (macOS) or
   `Polder.cmd` (Windows) for a sign-in link, instead of running `python3 tools/admin-url.py`,
   which does not work there. A checkout keeps the old text (#106).
 
