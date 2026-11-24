@@ -7,6 +7,13 @@
  * polder.yaml, read per request) as `persona`, so fusion's prompt introduces
  * the assistant by the name the gateway answers with. Only the name: the
  * gender never reaches fusion.
+ *
+ * While an admin has saved a language in the runtime settings (read per
+ * request), every request carries it as `language`, so fusion's prompt,
+ * abstain answer and uncited check follow the language the gateway answers
+ * in. Without a saved language the field is left out (JSON.stringify drops
+ * undefined) and fusion keeps its configured language, `fusion.language`
+ * included.
  */
 
 import { Inject, Injectable } from '@nestjs/common';
@@ -18,6 +25,7 @@ import type {
   Snippet,
 } from '@polder-ai/shared-types';
 
+import { type Language, SAVED_LANGUAGE } from '../common/answer-texts';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
 
@@ -35,6 +43,9 @@ export class FusionService {
     /** The effective assistant, read per request; the default serves hand-built specs. */
     @Inject(GATEWAY_ASSISTANT)
     private readonly assistant: SettingSource<AssistantConfig> = DEFAULT_ASSISTANT,
+    /** The saved language, read per request; undefined while polder.yaml applies. */
+    @Inject(SAVED_LANGUAGE)
+    private readonly savedLanguage: () => Language | undefined = () => undefined,
   ) {}
 
   /** The persona of this request: the assistant's name as it is now. */
@@ -50,7 +61,13 @@ export class FusionService {
   ): Promise<FusionResult> {
     const start = Date.now();
     const response = await this.client.synthesize(
-      { question, snippets, threadSummary, persona: this.persona() },
+      {
+        question,
+        snippets,
+        threadSummary,
+        persona: this.persona(),
+        language: this.savedLanguage(),
+      },
       requestId,
     );
     return { response, fusionLatencyMs: Date.now() - start };
@@ -65,7 +82,13 @@ export class FusionService {
     upstreamSignal?: AbortSignal,
   ): Observable<FusionStreamChunk> {
     return this.client.synthesizeStream(
-      { question, snippets, threadSummary, persona: this.persona() },
+      {
+        question,
+        snippets,
+        threadSummary,
+        persona: this.persona(),
+        language: this.savedLanguage(),
+      },
       requestId,
       upstreamSignal,
     );

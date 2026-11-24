@@ -17,6 +17,9 @@ AGENT_ID_PATTERN = r"^[a-z][a-z0-9-]*$"
 
 AgentId = Annotated[str, StringConstraints(pattern=AGENT_ID_PATTERN)]
 
+#: Languages a request may ask for: the catalogs in ``locales/`` (a test keeps them equal).
+RequestLanguage = Literal["en", "nl"]
+
 
 class SnippetImage(BaseModel):
     """Image that belongs to a snippet's source location.
@@ -77,6 +80,10 @@ class FusionRequest(BaseModel):
     threadSummary: str | None = None
     # Absent: the configured ``assistant.name`` (see config.AssistantSettings).
     persona: Persona | None = None
+    # The language an admin saved in the web app, sent by the gateway only while one is saved.
+    # Absent or null: the configured language (see config.FusionSettings.language). A closed
+    # set that selects a shipped catalog, never a path or prompt text.
+    language: RequestLanguage | None = None
 
 
 class FusionResponse(BaseModel):

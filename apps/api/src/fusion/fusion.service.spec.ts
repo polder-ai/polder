@@ -1,6 +1,7 @@
 /**
  * Tests for FusionService: every request to fusion carries the configured assistant name as
- * `persona` (only the name, never the gender), on both the synchronous and the streaming call.
+ * `persona` (only the name, never the gender), on both the synchronous and the streaming call,
+ * and the language an admin saved as `language`, only while one is saved (issue #124).
  */
 
 import { of } from 'rxjs';
@@ -65,6 +66,49 @@ describe('FusionService', () => {
       (c.synthesizeStream.mock.calls[0]![0] as { persona: unknown }).persona,
     ];
     expect(personas).toEqual([{ name: 'Fien' }, { name: 'Bram' }, { name: 'Bram' }]);
+  });
+
+  it('sends a saved language on /synthesize and /synthesize/stream', async () => {
+    const c = client();
+    const svc = new FusionService(c, { name: 'Fien', gender: 'neutral' }, () => 'nl');
+    await svc.synthesize('q', snippets, 'req-1');
+    svc.synthesizeStream('q', snippets, 'req-2');
+    expect(c.synthesize).toHaveBeenCalledWith(
+      {
+        question: 'q',
+        snippets,
+        threadSummary: undefined,
+        persona: { name: 'Fien' },
+        language: 'nl',
+      },
+      'req-1',
+    );
+    expect((c.synthesizeStream.mock.calls[0]![0] as { language?: unknown }).language).toBe('nl');
+  });
+
+  it('reads the saved language per request, so saving one applies without a restart', async () => {
+    const c = client();
+    let saved: 'en' | 'nl' | undefined;
+    const svc = new FusionService(c, undefined, () => saved);
+    await svc.synthesize('q', snippets);
+    saved = 'nl';
+    await svc.synthesize('q', snippets);
+    svc.synthesizeStream('q', snippets);
+    const languages = [
+      ...c.synthesize.mock.calls.map((call) => (call[0] as { language?: unknown }).language),
+      (c.synthesizeStream.mock.calls[0]![0] as { language?: unknown }).language,
+    ];
+    expect(languages).toEqual([undefined, 'nl', 'nl']);
+  });
+
+  it('sends no language while none is saved, so fusion keeps its configured one', async () => {
+    const c = client();
+    const svc = new FusionService(c, undefined, () => undefined);
+    await svc.synthesize('q', snippets);
+    svc.synthesizeStream('q', snippets);
+    for (const body of [c.synthesize.mock.calls[0]![0], c.synthesizeStream.mock.calls[0]![0]]) {
+      expect(JSON.stringify(body)).not.toContain('"language"');
+    }
   });
 
   it('never sends the gender, and defaults to Berta', async () => {

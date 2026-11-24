@@ -89,3 +89,14 @@ gateway follows `next` only when it exactly matches an entry of an allow-list in
 `/setup`), and always on its own origin or, in development, on the web app's dev server on the
 same loopback host. Any other value, including another origin, a protocol-relative URL, or a path
 with a query, opens the start page instead. The sign-in link is therefore never an open redirect.
+
+**Amendment (2026-11, issue #124).** The platform `language` is a runtime setting as well. While an
+admin has saved one, the gateway sends it with every fusion request as the optional `language`
+field of `FusionRequest`. Fusion uses that catalog for the system prompt, the abstain answer, and
+the uncited check, for that request only. Without the field, fusion keeps its configured language
+(`fusion.language`, else the top-level `language`, else `en`). A saved language therefore wins over
+`fusion.language`, as any stored override wins over `polder.yaml`, and a change applies without
+restarting fusion. This holds while `settings.locked` is on as well: a language saved before
+locking keeps reaching fusion until it is reset. The field is a closed set (`en`, `nl`: the catalogs fusion ships), and fusion
+answers any other value with 422. A request can only select a shipped catalog; it never carries
+text into the prompt.

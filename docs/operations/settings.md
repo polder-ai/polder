@@ -2,8 +2,9 @@
 
 Some settings can be changed in the web app, under **Administration > Settings**, without a
 restart: the product name, the logo, the four brand colors, the assistant's name and gender, and
-the language of the answers the gateway writes itself. This page explains who may change them, where
-the admin token of a single-user installation lives, and how to lock the settings.
+the language of the answers the gateway writes itself and of the instructions for the answer
+model. This page explains who may change them, where the admin token of a single-user
+installation lives, and how to lock the settings.
 
 ## Where a value comes from
 
@@ -14,8 +15,9 @@ Each setting has three sources. The first one that has a value wins:
 3. the built-in default (product name "Polder AI", assistant "Berta").
 
 Saving a field in the web app overrides the file for that field only. The gateway uses a saved
-value from the next request on. The fusion service reads its own language at startup, so a
-changed language reaches fusion's prompt after you restart fusion.
+value from the next request on. It also sends a saved language to the fusion service with each
+question, so fusion's prompt and its "nothing found" answer follow it without a restart. A saved
+language wins over `fusion.language`.
 
 ## Branding: product name and colors
 
@@ -272,8 +274,8 @@ settings:
 ```
 
 The settings page then shows the values read-only with a note, and the gateway refuses every
-change (HTTP 409 `locked`). Values saved earlier stay in effect; to drop them, unlock, reset the
-fields, and lock again.
+change (HTTP 409 `locked`). Values saved earlier stay in effect, a saved language that reaches
+fusion included; to drop them, unlock, reset the fields, and lock again.
 
 ## Requests the gateway refuses
 

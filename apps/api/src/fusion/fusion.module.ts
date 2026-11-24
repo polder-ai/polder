@@ -6,6 +6,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 
 import { gatewayAssistantProvider } from '../common/gateway-assistant.provider';
+import { savedLanguageProvider } from '../common/gateway-language.provider';
 import type { PolderConfig } from '../config/configuration';
 
 import { FusionClient } from './fusion.client';
@@ -21,6 +22,7 @@ import { FUSION_CONFIG } from './fusion.tokens';
       useFactory: (cfg: ConfigService) => cfg.getOrThrow<PolderConfig['fusion']>('fusion'),
     },
     gatewayAssistantProvider,
+    savedLanguageProvider,
     FusionClient,
     FusionService,
   ],

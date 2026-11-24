@@ -52,7 +52,9 @@ instead of using a pronoun.
   `/api/chat/stream`. A question that only contains such words ("what is the name of the
   policy?") goes to retrieval as before.
 - Every fusion request carries the name as `persona`, so fusion's prompt introduces the assistant
-  by it; `GET /api/config/capabilities` returns it as `assistantName` for the web app.
+  by it; `GET /api/config/capabilities` returns it as `assistantName` for the web app. While an
+  admin has saved a language (see [Runtime settings](#runtime-settings)), the request also carries
+  it as `language`.
 
 ### Runtime settings
 
@@ -69,8 +71,10 @@ code default:
 | `language`                                        | top-level `language`              | `en` or `nl`                 |
 
 - The gateway reads the effective language and assistant per request, so the identity answer, the
-  fixed answers and fusion's `persona` follow a change at once. Fusion's own `language` is read at
-  its start, so its prompt follows a changed language after a fusion restart.
+  fixed answers and fusion's `persona` follow a change at once. While a language is saved, the
+  gateway also sends it with every fusion request as `language`, so fusion's prompt, its "nothing
+  found" answer and its uncited check follow it without a restart, and it wins over
+  `fusion.language`. Without a saved language the field is left out and fusion uses its own.
 - `GET /api/branding` is public: the product name, the colors and the assistant's name, nothing
   else. The web app loads it at startup, with `public/branding.json` as the fallback.
 - `GET /api/settings` and `PUT /api/settings` are for admins. `PUT` takes a partial update by

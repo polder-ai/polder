@@ -9,7 +9,9 @@ value stops the service at startup.
 
 ``language`` is shared: ``fusion.language`` (or ``POLDER_FUSION_LANGUAGE``) applies to this service
 only; without it the service follows the platform-wide ``language`` at the top level of the file
-(or ``POLDER_LANGUAGE``), which the API gateway reads too, and else ``en``.
+(or ``POLDER_LANGUAGE``), which the API gateway reads too, and else ``en``. A request's
+``language``, which the gateway sends while an admin has saved one in the web app, wins over all
+of these for that request (see ``schema.FusionRequest``).
 
 The assistant persona is shared too, as its own top-level section ``assistant`` (``name``,
 ``gender``) that the API gateway reads as well: :class:`AssistantSettings`, with the environment
@@ -100,7 +102,8 @@ class FusionSettings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = Field(default=8001, ge=1, le=65535)
     # Language of the system prompt and fixed answer texts (a catalog in ``locales/``). Unset:
-    # the platform-wide ``language`` (see _SharedLanguageSource), else the default.
+    # the platform-wide ``language`` (see _SharedLanguageSource), else the default. A request's
+    # ``language`` (saved by an admin, sent by the gateway) wins for that request.
     language: str = DEFAULT_LANGUAGE
 
     # OpenAI-compatible inference server (llama.cpp-server, Ollama, LM Studio, vLLM, ...).

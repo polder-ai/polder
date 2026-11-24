@@ -346,6 +346,14 @@ export interface FusionRequest {
    * uses its own configured `assistant.name`.
    */
   persona?: FusionPersona;
+  /**
+   * The language an admin saved in the runtime settings (ADR 0011). Fusion
+   * uses its catalog for the prompt, the abstain answer and the uncited
+   * check. Optional: absent, fusion uses its configured language. The
+   * gateway sends it only while a language is saved, so it wins over
+   * `fusion.language`. Any other value is a 422.
+   */
+  language?: AppLanguage;
 }
 
 /**

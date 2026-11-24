@@ -12,7 +12,7 @@
  *   read are left alone.
  * - It reads one platform-wide top-level key: `language` (`en` or `nl`, default `en`), the
  *   language of the answers the gateway writes itself. Fusion follows it too unless
- *   `fusion.language` is set.
+ *   `fusion.language` is set; a language an admin saved reaches fusion per request.
  * - It reads the platform-wide `assistant` section (`name`, default "Berta"; `gender`, `female`,
  *   `male` or `neutral`, default `female`), which fusion reads and validates too. It is listed
  *   with the API's sections: an unknown key or an invalid value stops the boot (see

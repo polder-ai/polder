@@ -142,6 +142,11 @@ export class SettingsService implements OnModuleInit {
     return this.logo;
   }
 
+  /** Whether `key` has a stored override (an admin saved it), rather than polder.yaml's value. */
+  isOverridden(key: AppSettingKey): boolean {
+    return this.overrides.has(key);
+  }
+
   /** What GET /api/settings answers. */
   snapshot(): AppSettingsResponse {
     return {

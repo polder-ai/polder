@@ -28,6 +28,12 @@ export const DEFAULT_LANGUAGE: Language = 'en';
  */
 export const GATEWAY_LANGUAGE = Symbol('GATEWAY_LANGUAGE');
 
+/**
+ * DI token holding a reader of the saved `Language`: the runtime setting an admin saved, or
+ * undefined while polder.yaml applies. FusionService sends it to fusion only while one is saved.
+ */
+export const SAVED_LANGUAGE = Symbol('SAVED_LANGUAGE');
+
 const ANSWER_TEXTS: Readonly<Record<Language, Readonly<Record<AnswerCode, string>>>> = {
   en: {
     no_results: 'No information found in the sources.',

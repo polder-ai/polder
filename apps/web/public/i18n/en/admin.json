@@ -291,7 +291,7 @@
     },
     "languageGroup": "Language",
     "language": "Language of the answers",
-    "languageHint": "The language of the answers the server writes itself, such as \"nothing found\".",
+    "languageHint": "The language of the answer model's instructions and of the answers the server writes itself, such as \"nothing found\".",
     "languages": {
       "en": "English",
       "nl": "Dutch"

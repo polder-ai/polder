@@ -1,7 +1,7 @@
 /**
  * Tests for the gateway's fixed answer texts: the languages are fusion's, every code has a text
- * in every language, the `no_results` text matches fusion's abstain answer, and the provider
- * reads `language` from the config.
+ * in every language, the `no_results` text matches fusion's abstain answer, the provider reads
+ * `language` from the config, and the saved-language provider reads only a runtime override.
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
@@ -14,8 +14,15 @@ import * as yaml from 'js-yaml';
 import { SettingsService } from '../settings/settings.service';
 import { settingsHarness, TEST_ACTOR } from '../settings/settings.test-utils';
 
-import { answerText, GATEWAY_LANGUAGE, isLanguage, type Language, LANGUAGES } from './answer-texts';
-import { gatewayLanguageProvider } from './gateway-language.provider';
+import {
+  answerText,
+  GATEWAY_LANGUAGE,
+  isLanguage,
+  type Language,
+  LANGUAGES,
+  SAVED_LANGUAGE,
+} from './answer-texts';
+import { gatewayLanguageProvider, savedLanguageProvider } from './gateway-language.provider';
 import { readSetting, type SettingSource } from './setting-source';
 
 const FUSION_LOCALES = resolve(
@@ -115,6 +122,27 @@ describe('gatewayLanguageProvider', () => {
 
       await h.service.update({ language: 'en' }, TEST_ACTOR);
       expect(readSetting(language)).toBe('en');
+    } finally {
+      await h.ds.destroy();
+    }
+  });
+});
+
+describe('savedLanguageProvider', () => {
+  it('reads only a saved language: undefined while polder.yaml applies', async () => {
+    const h = await settingsHarness({ language: 'nl' });
+    try {
+      const moduleRef = await Test.createTestingModule({
+        providers: [{ provide: SettingsService, useValue: h.service }, savedLanguageProvider],
+      }).compile();
+      const saved = moduleRef.get<() => Language | undefined>(SAVED_LANGUAGE);
+      expect(saved()).toBeUndefined();
+
+      await h.service.update({ language: 'en' }, TEST_ACTOR);
+      expect(saved()).toBe('en');
+
+      await h.service.update({ language: null }, TEST_ACTOR);
+      expect(saved()).toBeUndefined();
     } finally {
       await h.ds.destroy();
     }

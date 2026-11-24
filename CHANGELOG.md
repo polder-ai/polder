@@ -299,6 +299,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A language saved under Administration > Settings now reaches the fusion service: the gateway
+  sends it with each question as the optional `language` of `FusionRequest`, and fusion's prompt,
+  its "nothing found" answer and the uncited check follow it at once. A saved language now takes
+  precedence over `fusion.language`; to keep fusion's own, reset the language under
+  Administration > Settings. Before, fusion kept the language from `polder.yaml` even after a
+  restart. An unknown `language` is a 422 (#124).
 - Indexing and search work again when the data folder path has characters outside the Windows
   code page (for example a user profile named Jörg): FAISS index files are opened through
   Python instead of the ANSI code page (#77).

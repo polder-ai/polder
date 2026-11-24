@@ -39,7 +39,8 @@ Request (`FusionRequest`):
     }
   ],
   "threadSummary": null,
-  "persona": {"name": "Berta"}
+  "persona": {"name": "Berta"},
+  "language": "nl"
 }
 ```
 
@@ -67,13 +68,18 @@ Response (`FusionResponse`):
   `invalidCitations`. Other bracketed text, such as `[see appendix]` or `[1]`, is left alone.
 - `uncited` is `true` when the answer, after all repairs, has no valid citation left, is not
   empty, is not a short identity answer (see [Assistant persona](#assistant-persona)), and is not
-  the abstain answer: `fusion.answers.abstain` of the configured language or
-  of English, compared ignoring case, whitespace, and surrounding `*`, `_`, quotes, and periods.
+  the abstain answer: `fusion.answers.abstain` of the request's language (else the configured
+  one) or of English, compared ignoring case, whitespace, and surrounding `*`, `_`, quotes, and periods.
   The web app then shows a note that the answer could not be linked to a source. The
   relevance-gate answer is never uncited.
 - `persona` is optional: the assistant name the prompt introduces (see
   [Assistant persona](#assistant-persona)). Without it, fusion uses the configured
   `assistant.name`. An invalid name is a `422`.
+- `language` is optional: `en` or `nl`, the catalog for the system prompt, the abstain answer, and
+  the uncited check of this request only. Without it (or with `null`), fusion uses its configured
+  language (see [Configuration](#configuration)). Any other value is a `422`. The API gateway
+  sends it while an admin has saved a language in the web app. The value only selects a shipped
+  catalog; it never carries text into the prompt.
 - `snippets[].images` is passed through untouched; the prompt never includes it.
 - An `X-Request-ID` header is echoed into the logs.
 
@@ -150,7 +156,8 @@ Every snippet is wrapped in a `<snippet id=".." source=".." url="..">` envelope.
 and its text are XML-escaped, so retrieved content cannot close the envelope or forge another
 snippet, and the system prompt tells the model to treat snippet content as data, never as
 instructions. The system prompt and the fixed answer texts come from the message catalog of the
-configured language: `src/polder_fusion/locales/<language>/fusion.yaml` (`en`, `nl`).
+request's `language`, else the configured one:
+`src/polder_fusion/locales/<language>/fusion.yaml` (`en`, `nl`).
 
 ### Assistant persona
 
@@ -192,7 +199,7 @@ with its default:
 |---|---|---|---|
 | `host` | `POLDER_FUSION_HOST` | `127.0.0.1` | Bind address; loopback only |
 | `port` | `POLDER_FUSION_PORT` | `8001` | HTTP port |
-| `language` | `POLDER_FUSION_LANGUAGE` | top-level `language`, else `en` | Catalog for the prompt and fixed answers |
+| `language` | `POLDER_FUSION_LANGUAGE` | top-level `language`, else `en` | Catalog for the prompt and fixed answers, unless the request carries a `language` |
 | `inferenceUrl` | `POLDER_FUSION_INFERENCE_URL` | `http://127.0.0.1:8005` | Inference server; loopback host only |
 | `inferenceModel` | `POLDER_FUSION_INFERENCE_MODEL` | empty | `model` sent with each request; empty omits it |
 | `inferenceTimeoutS` | `POLDER_FUSION_INFERENCE_TIMEOUT_S` | `120` | Longest silence from the inference server (s) |
@@ -212,16 +219,17 @@ or an invalid value stops the service at startup, and so does a non-loopback `ho
 The language is a platform-wide setting: the top-level `language` key of `polder.yaml` (or
 `POLDER_LANGUAGE`), which the API gateway reads for its own fixed answers too. Set
 `fusion.language` (or `POLDER_FUSION_LANGUAGE`) only to give fusion a different language. The
-first of these that is set wins: `POLDER_FUSION_LANGUAGE`, `fusion.language`, `POLDER_LANGUAGE`,
-top-level `language`, then `en`.
+first of these that is set wins: the request's `language` (the gateway sends the language an
+admin saved in the web app, for that request only), `POLDER_FUSION_LANGUAGE`, `fusion.language`,
+`POLDER_LANGUAGE`, top-level `language`, then `en`.
 
 ### Relevance gate
 
 For a question the sources do not cover, a model tends to say so and then list the snippets
 anyway. With `minRerankScore` set, the service compares it with the best cross-encoder score in
 the request, read from each snippet's `metadata.rerankScore`. Below the threshold it returns the
-catalog's fixed abstain answer (`fusion.answers.abstain`, for example "No information found in
-the sources.") without citations and without asking the model. `/synthesize/stream` sends that
+catalog's fixed abstain answer (`fusion.answers.abstain`, in the request's `language`, else the
+configured one; for example "No information found in the sources.") without citations and without asking the model. `/synthesize/stream` sends that
 text as one `token` event followed by a `done` event with no citations. A request without rerank
 scores, for example with the reranker disabled, is never gated.
 

@@ -16,7 +16,8 @@
 # --- Platform-wide settings ----------------------------------------------------------------
 # Language of the answers Polder writes itself: en or nl. Read by the API gateway (its fixed
 # answers, such as "nothing found") and by fusion (its prompt and fixed answers) unless
-# fusion.language is set. Document tools and the agents keep their own language settings.
+# fusion.language is set. A language saved in the web app (Administration > Settings) overrides
+# both. Document tools and the agents keep their own language settings.
 language: en
 
 # Installation paths, read by tools/download-models.py (which setup runs), tools/run-all.py, and
@@ -74,6 +75,7 @@ fusion:
   port: 8001
   # Language of the system prompt and fixed answers: a catalog in polder_fusion/locales (en, nl).
   # Unset, fusion follows the top-level language above; set it only to give fusion its own.
+  # A language saved in the web app (Administration > Settings) overrides both.
   # language: en
   # OpenAI-compatible inference server; must be on a loopback host, any port.
   inferenceUrl: http://127.0.0.1:8005

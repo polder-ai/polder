@@ -211,19 +211,28 @@ def _assistant_name(request: FusionRequest) -> str:
     return (state.assistant or get_assistant_settings()).name
 
 
+def _language(request: FusionRequest, settings: FusionSettings) -> str:
+    """This request's language: the one an admin saved (sent by the gateway), else the configured.
+
+    Per request; ``settings`` is never changed, so the next request without one is unaffected.
+    """
+    return request.language or settings.language
+
+
 def _render(request: FusionRequest, settings: FusionSettings) -> str | list[dict[str, str]]:
     """Render the request for ``settings.inference_mode``.
 
     ``chat`` yields system and user messages, ``completion`` the single raw prompt; both carry
     the same content (see ``prompt._context_parts``). The prompt introduces the assistant by the
-    request's persona, else by the configured ``assistant.name``.
+    request's persona, else by the configured ``assistant.name``, in the request's language, else
+    the configured one.
     """
     kwargs: dict[str, Any] = {
         "question": request.question,
         "snippets": request.snippets,
         "thread_summary": request.threadSummary,
         "token_budget_per_source": settings.token_budget_per_source,
-        "language": settings.language,
+        "language": _language(request, settings),
         "assistant_name": _assistant_name(request),
     }
     if settings.inference_mode == "chat":
@@ -254,9 +263,13 @@ def _best_rerank_score(snippets: list[Snippet]) -> float | None:
 
 
 def _gated_answer(
-    settings: FusionSettings, best_score: float | None, request_id: str, endpoint: str
+    settings: FusionSettings,
+    best_score: float | None,
+    request_id: str,
+    endpoint: str,
+    language: str,
 ) -> str | None:
-    """The abstain answer when the relevance gate fires, else None (ask the model).
+    """The abstain answer in ``language`` when the relevance gate fires, else None (ask the model).
 
     Fires only when ``min_rerank_score`` is set and the request carries rerank scores whose best
     is below it. Logs the scores only, never snippet text or the question.
@@ -273,7 +286,7 @@ def _gated_answer(
             "min_rerank_score": threshold,
         },
     )
-    return prompt_mod.abstain_phrase(settings.language)
+    return prompt_mod.abstain_phrase(language)
 
 
 def _fold(text: str) -> str:
@@ -282,7 +295,7 @@ def _fold(text: str) -> str:
 
 
 def _is_abstain(answer: str, language: str) -> bool:
-    """Whether ``answer`` is the catalog's abstain answer (configured or English catalog).
+    """Whether ``answer`` is the catalog's abstain answer (this request's language, or English).
 
     The model is not asked for it, but may still write it; it has nothing to cite, so it is
     never reported as uncited.
@@ -363,9 +376,10 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     """
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
     settings = state.settings or get_settings()
+    language = _language(request, settings)
 
     best_score = _best_rerank_score(request.snippets)
-    abstain = _gated_answer(settings, best_score, request_id, "synthesize")
+    abstain = _gated_answer(settings, best_score, request_id, "synthesize", language)
     if abstain is not None:
         return FusionResponse(answer=abstain, citations=[], invalidCitations=None, uncited=False)
 
@@ -385,6 +399,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "question_len": len(request.question),
             "snippets": len(request.snippets),
             "inference_mode": settings.inference_mode,
+            "language": language,
             "best_rerank_score": best_score,
             "prompt_preview": _preview(rendered),
         },
@@ -431,7 +446,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     cleaned = citations_mod.strip_invalid(answer, invalid_ids).strip()
     # A removed title slug is reported like a hallucinated id: both named no retrieved snippet.
     reported = invalid_ids + repaired.stripped
-    uncited = _is_uncited(cleaned, valid, settings.language, _assistant_name(request))
+    uncited = _is_uncited(cleaned, valid, language, _assistant_name(request))
 
     duration_ms = int((time.monotonic() - started) * 1000)
     logger.info(
@@ -485,9 +500,10 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
     """
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
     settings = state.settings or get_settings()
+    language = _language(request, settings)
 
     best_score = _best_rerank_score(request.snippets)
-    abstain = _gated_answer(settings, best_score, request_id, "synthesize_stream")
+    abstain = _gated_answer(settings, best_score, request_id, "synthesize_stream", language)
     if abstain is not None:
         abstain_text = abstain
 
@@ -520,6 +536,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             "question_len": len(request.question),
             "snippets": len(request.snippets),
             "inference_mode": settings.inference_mode,
+            "language": language,
             "best_rerank_score": best_score,
         },
     )
@@ -589,7 +606,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
             stripped = answer_filter.stripped
             reported = invalid_ids + stripped
-            uncited = _is_uncited(answer, valid, settings.language, _assistant_name(request))
+            uncited = _is_uncited(answer, valid, language, _assistant_name(request))
 
             duration_ms = int((time.monotonic() - started) * 1000)
             logger.info(
