@@ -458,6 +458,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   status changes and links are grouped once instead of scanned for every issue (#115).
 - Ingesting a large Jira backup no longer spends about 18 seconds per GiB counting the control
   bytes it strips from `entities.xml` (#116).
+- document-tools: the country lookup for text without an exact country name is about five to six
+  times faster. The fuzzy comparison runs inside rapidfuzz instead of once per word and country
+  name in Python; the results are the same (part of #117).
 - Jira agent: a backup that fails to parse no longer leaves `entities.xml` open (on Windows the
   file stayed locked until the process exited).
 

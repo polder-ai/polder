@@ -28,7 +28,7 @@ from pathlib import Path
 import pdfplumber
 import pycountry
 from pdfminer.pdfpage import PDFPage
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
 from polder_document_tools.config import get_settings
 from polder_sdk.imageguard import MAX_PIXELS_DEFAULT
@@ -129,6 +129,23 @@ def build_country_lexicon() -> dict[str, str]:
 
 COUNTRY_LEXICON = build_country_lexicon()
 
+
+def build_fuzzy_buckets(lexicon: dict[str, str]) -> dict[str, tuple[list[str], list[str]]]:
+    """Group lexicon keys by first character, in lexicon order, as (keys, iso2 codes)."""
+    buckets: dict[str, tuple[list[str], list[str]]] = {}
+    for key, code in lexicon.items():
+        if key:
+            keys, codes = buckets.setdefault(key[0], ([], []))
+            keys.append(key)
+            codes.append(code)
+    return buckets
+
+
+_FUZZY_BUCKETS = build_fuzzy_buckets(COUNTRY_LEXICON)
+
+# Minimum fuzz.ratio score (0-100) for a fuzzy country match.
+FUZZY_MIN_SCORE = 90
+
 NON_COUNTRIES = {
     normalize_for_lookup(x) for x in ["eu", "european union", "emea", "apac", "worldwide", "global"]
 }
@@ -188,17 +205,14 @@ def find_countries_in_text(text: str) -> list[tuple[str, str, int]]:
                 continue
             if cand in NON_COUNTRIES:
                 continue
-            best = None
-            best_score = 0.0
-            for name_key, iso2 in COUNTRY_LEXICON.items():
-                if not name_key or name_key[0] != cand[0]:
-                    continue
-                score = fuzz.ratio(cand, name_key)
-                if score > best_score:
-                    best_score = score
-                    best = (name_key, iso2)
-            if best and best_score >= 90:
-                results.append((cand, best[1], char_positions[i]))
+            bucket = _FUZZY_BUCKETS.get(cand[0])
+            if bucket is None:
+                continue
+            keys, codes = bucket
+            # extractOne keeps the first of equal scores, like the lexicon-order scan it replaces.
+            best = process.extractOne(cand, keys, scorer=fuzz.ratio, score_cutoff=FUZZY_MIN_SCORE)
+            if best is not None:
+                results.append((cand, codes[best[2]], char_positions[i]))
 
     for code in find_iso2_codes_raw(text):
         results.append((code, code, 0))
