@@ -163,6 +163,13 @@ rules are implemented in `polder_sdk.profile` and documented in
   they reach a prompt, and answers may only cite hits that were actually retrieved.
 - **Fail closed.** The gateway allows anonymous mode only on loopback; the file-share agent's
   admin endpoints are disabled when no API key is configured.
+- **Per-run tokens between local services.** Loopback alone does not keep other programs on the
+  machine out, so run-all creates random secrets for each run and hands them out through the
+  environment only. The document-tools service answers only `/healthz` without its token, which
+  only the service and the gateway get; without a token of its own it refuses everything else.
+  This keeps out other accounts on the machine and web pages in a browser. It is not a boundary
+  against programs that run as the same user, which can read a token from a service's
+  environment.
 - **No external LLM providers** in v0.1.
 
 ## Quality, safety, and observability (target)

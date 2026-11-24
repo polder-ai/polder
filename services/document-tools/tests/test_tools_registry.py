@@ -36,10 +36,11 @@ def test_tools_registry_lists_pdf_origin(client):
     assert tool["extractionVersion"] == 1
 
 
-def test_tool_texts_follow_the_language_setting(monkeypatch):
+def test_tool_texts_follow_the_language_setting(monkeypatch, service_token):
     monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_LANGUAGE", "nl")
     expected = load_catalog(PACKAGE, "nl")
-    with TestClient(tools_app.app) as client:
+    headers = {"Authorization": f"Bearer {service_token}"}
+    with TestClient(tools_app.app, headers=headers) as client:
         tool = client.get("/tools").json()["tools"][0]
     assert tool["label"] == expected.get("tools.pdf-origin.label")
     assert tool["description"] == expected.get("tools.pdf-origin.description")

@@ -6,6 +6,8 @@ it finds the countries of origin and the country of dispatch in a PDF, fully off
 any model.
 
 - **Loopback only:** binds to `127.0.0.1:8007` by default and refuses any non-loopback host.
+- **Token required:** every route except `GET /healthz` needs the per-run bearer token that
+  run-all hands to this service and the API gateway.
 - **Privacy:** uploads are deleted right after the tool has run, and raw filenames never reach the
   logs (only a short hash and the byte length).
 - **No ML imports** in the bundled tools.
@@ -19,6 +21,13 @@ uv sync --all-packages
 uv run polder-document-tools
 ```
 
+run-all (`polder start`) gives the service and the gateway the same random token in
+`POLDER_DOCUMENT_TOOLS_TOKEN`. When you start the service by hand, set that variable yourself, and
+set the same value in the shell of the gateway, or the gateway's document requests fail with 502.
+Any 16 to 512 characters from `A-Z a-z 0-9 . _ ~ + / = -` will do, for example the output of
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`. Without a valid token the service
+still starts, logs a warning, and refuses everything except `GET /healthz`.
+
 For OCR of scanned PDFs, also install the optional `ocr` extra and the Tesseract binary (plus the
 language data you need):
 
@@ -31,9 +40,14 @@ no text layer. Without the extra, the option is ignored and a warning is logged.
 
 ## Endpoints
 
+Every endpoint except `GET /healthz` needs `Authorization: Bearer <token>`, with the token from
+`POLDER_DOCUMENT_TOOLS_TOKEN`; so do `/docs` and `/openapi.json`. Without it the answer is 401
+`{"detail":"unauthorized"}` with `WWW-Authenticate: Bearer`, whatever was wrong, and an upload is
+refused before it is read.
+
 | Endpoint | Description |
 |---|---|
-| `GET /healthz` | Liveness: `{status, service, version}` |
+| `GET /healthz` | Liveness: `{status, service, version}`; the only route without the token |
 | `GET /tools` | The registry, with labels and descriptions in the configured language |
 | `POST /extract` | Multipart `file` plus form fields `tool_id` and optional `options` (a JSON object as a string). Returns a `jobId` |
 | `GET /jobs/{jobId}` | Job status; the final status is `done` or `error` |
@@ -158,6 +172,13 @@ uv run pytest services/document-tools/tests
   succeeded or failed. Leftover files in a configured `uploadDir` are removed at the next start.
 - The original filename is never logged; the log carries a SHA-256 fingerprint and the length.
 - The service binds to loopback only and makes no outbound network calls.
+- Loopback does not keep other programs on the machine out, so every route except `GET /healthz`
+  needs the per-run bearer token (`POLDER_DOCUMENT_TOOLS_TOKEN`), compared in constant time. The
+  check runs before the request body is read, so a refused upload never reaches the disk. The
+  token is read once at startup and never logged. It keeps out other accounts on the machine and
+  web pages in a browser; a program that runs as the same user can read it from the environment
+  of the service or the gateway. See
+  [The document-tools token](../../docs/operations/run-all.md#the-document-tools-token).
 
 ## Licenses
 

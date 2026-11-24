@@ -75,6 +75,12 @@
 #                 the control channel's address and token (POLDER_CONTROL_URL,
 #                 POLDER_CONTROL_TOKEN) in its environment, for the setup wizard, and a reload
 #                 (POST /reload) never stops it.
+#   document_tools_token: true
+#                 the service gets this run's random document-tools token in
+#                 POLDER_DOCUMENT_TOOLS_TOKEN (environment, never argv; not in run.json, not
+#                 logged), like the llama-server key above; a restart or a reload keeps it. The
+#                 document-tools service refuses every route except /healthz without it, and
+#                 the gateway sends it. Set it on exactly those two; absent = false.
 #   start_waits: true
 #                 `polder start` waits until this service's port answers too, not only the
 #                 gateway, before it says Polder is ready: the services an answer needs. When
@@ -297,6 +303,8 @@ services:
     type: uv
     command: polder-document-tools
     port: 8007
+    # Every route but /healthz needs this run's token; the gateway gets the same one.
+    document_tools_token: true
     env:
       HF_HUB_OFFLINE: "1"
     restart: on-failure
@@ -317,6 +325,8 @@ services:
     port: 3000
     restart: on-failure
     gateway: true
+    # Sent to the document-tools service, which refuses requests without it.
+    document_tools_token: true
     # A fresh install starts with the gateway alone: it serves the setup wizard.
     setup: true
     web_build: true

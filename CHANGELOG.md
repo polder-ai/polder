@@ -451,6 +451,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- Document tools: every route except `GET /healthz` (uploads, job results, the tool list, `/docs`
+  and `/openapi.json`) needs a random bearer token that run-all creates per run and hands only to
+  the service and the API gateway (`POLDER_DOCUMENT_TOOLS_TOKEN`, environment only, never logged).
+  A refused upload is never read. The gateway sends the token only to a loopback address, follows
+  no redirect, and reports a refusal as 502 `document_service_error`. A gateway started by hand,
+  or a service and gateway split over two runs with `--only`, needs the same token as the service.
+  The token keeps out other accounts on the machine and web pages, not programs that run as the
+  same user (#120).
 - Filesystem agent: a .docx or .xlsx file is skipped as oversized instead of decompressed when its
   zip holds more than 10,000 members, when its markup parts would inflate past 64 MB each or
   128 MB together (streamed worksheets excepted), or when the whole package would inflate past

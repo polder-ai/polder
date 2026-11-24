@@ -147,6 +147,7 @@ can read the token is the admin, of these settings and of roles and permissions 
 | `POLDER_DATA_DIR`               | Directory of the single-user admin token file (default: next to the threads DB)    |
 | `POLDER_ADMIN_TOKEN`            | Single-user admin token instead of the file, at least 32 characters                |
 | `POLDER_KEYCLOAK_CLIENT_SECRET` | OIDC client secret (the name is `identity.keycloak.clientSecretEnv`)               |
+| `POLDER_DOCUMENT_TOOLS_TOKEN`   | Token for document-tools, set by run-all; read once at startup, then unset         |
 
 ## Security defaults
 

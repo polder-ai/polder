@@ -34,6 +34,6 @@ def test_the_served_app_answers_only_loopback_host_names(served: list[Any]) -> N
             client.post("C:/Program Files/Git/extract", json={}, headers={"host": host}).status_code
             == 400
         )
-    # On loopback the request reaches the app, which has no such route.
+    # On loopback the request reaches the app (/healthz: the only route without the token).
     for host in ("127.0.0.1:8001", "localhost:8001", "[::1]:8001"):
-        assert client.post("/no-such-route", headers={"host": host}).status_code in (404, 405)
+        assert client.get("/healthz", headers={"host": host}).status_code == 200

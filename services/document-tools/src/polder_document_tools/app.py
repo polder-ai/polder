@@ -1,8 +1,9 @@
 """FastAPI application of the document-tools service.
 
-Loopback only (see :mod:`polder_document_tools.config`). Endpoints:
+Loopback only (see :mod:`polder_document_tools.config`). Every route except ``/healthz`` needs
+the per-run bearer token (see :mod:`polder_document_tools.auth`). Endpoints:
 
-* ``GET  /healthz``             liveness probe
+* ``GET  /healthz``             liveness probe, the only route without the token
 * ``GET  /tools``               the tool registry, with texts in the configured language
 * ``POST /extract`` (multipart) queue a tool run
 * ``GET  /jobs/{job_id}``       poll job status and result
@@ -35,6 +36,7 @@ from typing import Annotated, Any
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 
 from polder_document_tools import __version__
+from polder_document_tools import auth as auth_mod
 from polder_document_tools import queue as queue_mod
 from polder_document_tools import tools as tools_mod
 from polder_document_tools.config import DocumentToolsSettings, get_settings
@@ -83,6 +85,9 @@ class _AppState:
     owns_upload_dir: bool = False
     worker_task: asyncio.Task[None] | None = None
     janitor_task: asyncio.Task[None] | None = None
+    # The per-run bearer token (auth.ENV_TOKEN), read at startup. None = refuse every
+    # protected route.
+    token: str | None = None
 
 
 state = _AppState()
@@ -129,6 +134,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             logger,
         )
     )
+    state.token = auth_mod.read_token()
+    if state.token is None:
+        logger.warning(
+            "%s is unset or not a valid token: every route except /healthz is refused until "
+            "it is set",
+            auth_mod.ENV_TOKEN,
+        )
     logger.info(
         "service_ready",
         extra={
@@ -141,6 +153,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        state.token = None
         tasks = [task for task in (state.worker_task, state.janitor_task) if task is not None]
         for task in tasks:
             task.cancel()
@@ -155,6 +168,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Polder document-tools service", version=__version__, lifespan=lifespan)
+# Deny by default: every route but /healthz (the API docs and the OpenAPI schema included) needs
+# the bearer token, checked before a request body is read.
+app.add_middleware(auth_mod.BearerTokenMiddleware, token=lambda: state.token)
 
 
 # ---------------------------------------------------------------------------

@@ -13,6 +13,7 @@
  *   - PDF MIME with PNG-bytes → 415 document_content_mismatch
  *   - service down → 503 document_service_unavailable
  *   - service 4xx → passed through as document_service_rejected
+ *   - service 401/403 (it refused the gateway's token) → 502 document_service_error
  */
 
 import {
@@ -218,6 +219,30 @@ describe('DocumentsController', () => {
     expect(failed.body.code).toBe('document_service_error');
     expect(failed.body.message).not.toContain('boom');
   });
+
+  it.each([401, 403])(
+    'turns a %i from the service (it refused the gateway, not the user) into 502',
+    async (status) => {
+      const { controller, client } = build();
+      client.getJob.mockRejectedValueOnce(
+        new DocumentsSidecarHttpError(status, '{"detail":"unauthorized"}'),
+      );
+      const { err, body } = await rejection(
+        controller.job('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', fakeReq()),
+      );
+      expect(err.getStatus()).toBe(502);
+      expect(body).toEqual({
+        statusCode: 502,
+        code: 'document_service_error',
+        message: 'The document service failed unexpectedly.',
+      });
+
+      client.listTools.mockRejectedValueOnce(new DocumentsSidecarHttpError(status, ''));
+      const tools = await rejection(controller.tools(fakeReq()));
+      expect(tools.err.getStatus()).toBe(502);
+      expect(tools.body.code).toBe('document_service_error');
+    },
+  );
 
   it('GET /tools 503s when the service is unreachable', async () => {
     const { controller, client } = build();

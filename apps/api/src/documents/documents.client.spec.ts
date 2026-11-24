@@ -3,7 +3,8 @@
  * document-tools service (services/document-tools): `GET /tools` with
  * `label`/`description`, multipart `POST /extract` without the original
  * filename, `GET /jobs/{jobId}` with the `pdf-origin` payload, and the
- * unreachable / non-2xx mapping.
+ * unreachable / non-2xx mapping. Every call carries the service's bearer token
+ * (#120), only to a loopback endpoint, and never follows a redirect.
  */
 
 import type { DocumentJobStatus, DocumentToolsRegistryResponse } from '@polder-ai/shared-types';
@@ -15,6 +16,7 @@ import {
   DocumentsSidecarHttpError,
   DocumentsSidecarUnreachableError,
 } from './documents.client';
+import type { DocumentToolsAuth } from './documents.tokens';
 
 const cfg: DocumentToolsConfig = {
   endpoint: 'http://127.0.0.1:8007',
@@ -25,6 +27,62 @@ const cfg: DocumentToolsConfig = {
 };
 
 const JOB_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+const FAKE_TOKEN = 'fake-document-tools-token-for-tests';
+const auth: DocumentToolsAuth = { header: () => `Bearer ${FAKE_TOKEN}` };
+
+const EMPTY_JOB: DocumentJobStatus = {
+  jobId: JOB_ID,
+  toolId: 'pdf-origin',
+  status: 'queued',
+  fileSha256: 'a'.repeat(64),
+  fileSizeBytes: 1,
+  createdAt: 1,
+  startedAt: null,
+  finishedAt: null,
+  queueSeconds: 0,
+  runSeconds: 0,
+  totalSeconds: 0,
+  position: 0,
+  queueSize: 0,
+  isBusy: false,
+  result: null,
+  error: null,
+};
+
+/** One call of each kind, so a test can check what every request sends. */
+async function callAll(
+  client: DocumentsClient,
+  fetchMock: jest.SpyInstance,
+): Promise<RequestInit[]> {
+  fetchMock
+    .mockResolvedValueOnce(jsonResponse({ tools: [] }))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        jobId: JOB_ID,
+        toolId: 'pdf-origin',
+        status: 'queued',
+        position: 0,
+        queueSize: 1,
+        message: '',
+      }),
+    )
+    .mockResolvedValueOnce(jsonResponse(EMPTY_JOB));
+  await client.listTools('req-1');
+  await client.extract({
+    toolId: 'pdf-origin',
+    filename: 'upload.bin',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.7'),
+  });
+  await client.getJob(JOB_ID);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  return fetchMock.mock.calls.map((call) => call[1] as RequestInit);
+}
+
+function sentHeaders(init: RequestInit): Record<string, string> {
+  return init.headers as Record<string, string>;
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -138,5 +196,63 @@ describe('DocumentsClient', () => {
     expect(err).toBeInstanceOf(DocumentsSidecarHttpError);
     expect((err as DocumentsSidecarHttpError).status).toBe(404);
     expect((err as DocumentsSidecarHttpError).bodyText).toContain('job not found');
+  });
+
+  it('sends the bearer token on /tools, /extract and /jobs/{id}', async () => {
+    fetchMock = jest.spyOn(globalThis, 'fetch');
+    const inits = await callAll(new DocumentsClient(cfg, auth), fetchMock);
+    for (const init of inits) {
+      expect(sentHeaders(init)['Authorization']).toBe(`Bearer ${FAKE_TOKEN}`);
+    }
+    expect(sentHeaders(inits[0])['X-Request-ID']).toBe('req-1');
+  });
+
+  it('sends no token when none is configured', async () => {
+    fetchMock = jest.spyOn(globalThis, 'fetch');
+    // The control: with a token, the same calls do carry it.
+    const withToken = await callAll(new DocumentsClient(cfg, auth), fetchMock);
+    expect(sentHeaders(withToken[0])['Authorization']).toBe(`Bearer ${FAKE_TOKEN}`);
+    for (const configured of [undefined, null]) {
+      fetchMock.mockReset();
+      const inits = await callAll(new DocumentsClient(cfg, configured), fetchMock);
+      for (const init of inits) {
+        expect(Object.keys(sentHeaders(init)).map((k) => k.toLowerCase())).not.toContain(
+          'authorization',
+        );
+      }
+    }
+  });
+
+  it.each([
+    'http://192.0.2.10:8007',
+    'http://example.com:8007',
+    'http://127.0.0.1.example.com:8007',
+  ])('sends no token to an endpoint off loopback (%s)', async (endpoint) => {
+    fetchMock = jest.spyOn(globalThis, 'fetch');
+    // The control: the same client on loopback does send it.
+    const onLoopback = await callAll(new DocumentsClient(cfg, auth), fetchMock);
+    expect(sentHeaders(onLoopback[0])['Authorization']).toBe(`Bearer ${FAKE_TOKEN}`);
+    fetchMock.mockReset();
+    const inits = await callAll(new DocumentsClient({ ...cfg, endpoint }, auth), fetchMock);
+    for (const init of inits) {
+      expect(JSON.stringify(init.headers)).not.toContain(FAKE_TOKEN);
+    }
+  });
+
+  it.each(['http://localhost:8007', 'http://[::1]:8007'])(
+    'sends the token to the loopback endpoint %s',
+    async (endpoint) => {
+      fetchMock = jest.spyOn(globalThis, 'fetch');
+      const inits = await callAll(new DocumentsClient({ ...cfg, endpoint }, auth), fetchMock);
+      expect(
+        inits.every((init) => sentHeaders(init)['Authorization'] === `Bearer ${FAKE_TOKEN}`),
+      ).toBe(true);
+    },
+  );
+
+  it('refuses to follow a redirect on every call', async () => {
+    fetchMock = jest.spyOn(globalThis, 'fetch');
+    const inits = await callAll(new DocumentsClient(cfg, auth), fetchMock);
+    expect(inits.map((init) => init.redirect)).toEqual(['error', 'error', 'error']);
   });
 });

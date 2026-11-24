@@ -201,8 +201,11 @@ function mapClientError(err: unknown): HttpException {
   if (err instanceof DocumentsSidecarHttpError) {
     // Pass through 4xx (e.g. 404 unknown jobId or tool_id, 422 invalid
     // options) with the service's reason; collapse 5xx to 502 so the web app
-    // never sees a raw upstream code.
-    if (err.status >= 400 && err.status < 500) {
+    // never sees a raw upstream code. A 401 or 403 means the service refused
+    // the gateway's own token (#120), not the user: also 502, so the web app
+    // does not show its sign-in texts.
+    const refusedGateway = err.status === 401 || err.status === 403;
+    if (err.status >= 400 && err.status < 500 && !refusedGateway) {
       return new HttpException(
         errorBody(
           err.status,

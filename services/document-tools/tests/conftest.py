@@ -19,6 +19,9 @@ import polder_document_tools.app as tools_app
 PdfBuilder = Callable[[Iterable[str]], bytes]
 PdfRunner = Callable[..., dict[str, Any]]
 
+# The service's bearer token in the tests (#120): obviously fake, in the token format.
+SERVICE_TOKEN = "test-only-document-tools-token"
+
 
 def build_pdf(lines: Iterable[str]) -> bytes:
     """Create a PDF whose text content is the given lines."""
@@ -46,6 +49,14 @@ def _isolated_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in [key for key in os.environ if key.startswith("POLDER_DOCUMENT_TOOLS_")]:
         monkeypatch.delenv(name)
     monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_UPLOAD_DIR", str(tmp_path / "uploads"))
+    # Every route but /healthz needs the per-run token: the app reads it at startup.
+    monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_TOKEN", SERVICE_TOKEN)
+
+
+@pytest.fixture
+def service_token() -> str:
+    """The token the test app is started with."""
+    return SERVICE_TOKEN
 
 
 @pytest.fixture
@@ -55,7 +66,9 @@ def make_pdf() -> PdfBuilder:
 
 @pytest.fixture
 def client() -> Iterator[TestClient]:
-    with TestClient(tools_app.app) as test_client:
+    with TestClient(
+        tools_app.app, headers={"Authorization": f"Bearer {SERVICE_TOKEN}"}
+    ) as test_client:
         yield test_client
 
 

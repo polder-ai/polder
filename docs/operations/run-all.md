@@ -163,6 +163,31 @@ service with an API key:
 - A llama-server you start by hand without a key works as before: with `POLDER_LLAMA_API_KEY`
   unset and no running Polder, the clients send no key.
 
+### The document-tools token
+
+Without a credential, any program on the machine could upload files to the document-tools service
+and read the results. run-all therefore gives it a token. The token keeps out other accounts on
+the machine and web pages in a browser, which cannot send an `Authorization` header to the
+service. It is not a boundary against programs that run as the same user as Polder: those can
+read the token from the environment of the service or the gateway.
+
+- One random token per run, the same after a service restarts or a reload. The next run makes a
+  new one.
+- Only the services with `document_tools_token: true` get it, in `POLDER_DOCUMENT_TOOLS_TOKEN`:
+  in the shipped inventory `document-tools` and the gateway (`api`). It is passed in the
+  environment only, never on the command line, is never logged, and is not in the run file or in
+  `--list`. A service's `env:` cannot replace it. run-all drops a `POLDER_DOCUMENT_TOOLS_TOKEN` it
+  inherited and does not take it from `.env`.
+- The service answers only `GET /healthz` without `Authorization: Bearer <token>`; every other
+  route, `/docs` and `/openapi.json` included, answers 401. Without a valid token of its own it
+  still starts, logs one warning, and refuses everything but `/healthz`.
+- The gateway reads the token once at startup and removes it from its environment. It sends the
+  token only to a loopback `documentTools` address and never follows a redirect.
+- Both sides must come from the same run. A gateway you start by hand, or document-tools and the
+  gateway split over two run-all instances with `--only`, have different tokens (or none), and
+  the document tools in the web app then answer 502. To run the service by hand, set the same
+  `POLDER_DOCUMENT_TOOLS_TOKEN` in the shell of the service and of the gateway.
+
 ## Configuration file
 
 Each entry under `services:` has a `type`, which selects one handler in `SERVICE_TYPES` in
@@ -221,6 +246,10 @@ fallback; `--list` names the values that came from the profile. Every type also 
   already accepts connections (for example an Ollama started by its tray app).
 - `gateway: true`: the API gateway. `http://127.0.0.1:<port>/` (https when `api.tls` is set in
   `polder.yaml`) is the address `polder start` waits for and opens.
+- `document_tools_token: true`: the service gets this run's document-tools token in
+  `POLDER_DOCUMENT_TOOLS_TOKEN`; see [The document-tools token](#the-document-tools-token). The
+  shipped `document-tools` and `api` entries have it. A value other than `true` or `false` is a
+  configuration problem, and the service does not start.
 - `start_waits: true`: `polder start` also waits until this service's port answers before it
   says Polder is ready, so a question asked right then reaches it. The shipped `fusion` and
   `rerank` entries have it: an answer needs them. When the service fails before it ever answered
@@ -386,8 +415,8 @@ an exception (`Error:`, `ValueError:`, `pydantic_core.ValidationError:`). A line
 mentions an error does not count, and neither does a line that starts with whitespace (a stack
 frame, an echoed input), except Node's `[cause]: Error:`. The line is cut to 1000 characters and
 redacted before run-all stores it, as `tools/diagnostics.py` redacts a log line: paths become
-`<repo>`, `<data>`, and `~`, and secrets, including this run's llama-server key and control
-token, become `<redacted>`. A line that may carry a question, an answer, input, or document text
+`<repo>`, `<data>`, and `~`, and secrets, including this run's llama-server key, control
+token, and document-tools token, become `<redacted>`. A line that may carry a question, an answer, input, or document text
 is withheld, and the stored line is at most 500 characters. A restart keeps it, with
 `last_error_from_previous_start: true`, until the new process prints an error line of its own or
 the service answers. A line that an earlier process of the service prints later never counts.

@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 
-def test_too_large_file_returns_413(monkeypatch, make_pdf):
+def test_too_large_file_returns_413(monkeypatch, make_pdf, service_token):
     from fastapi.testclient import TestClient
 
     import polder_document_tools.app as tools_app
 
     monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_MAX_FILE_SIZE_MB", "1")
     too_large = b"%PDF-" + b"0" * (1024 * 1024)
-    with TestClient(tools_app.app) as client:
+    headers = {"Authorization": f"Bearer {service_token}"}
+    with TestClient(tools_app.app, headers=headers) as client:
         response = client.post(
             "/extract",
             files={"file": ("d.pdf", too_large, "application/pdf")},
