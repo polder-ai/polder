@@ -1531,7 +1531,10 @@ class Build:
 
     def install_python_packages(self, python: Path) -> None:
         uv = _uv()
-        env = {**os.environ, "UV_PYTHON_DOWNLOADS": "never", "UV_COMPILE_BYTECODE": "0"}
+        # Without UV_COMPILE_BYTECODE: uv refuses --no-compile-bytecode next to that variable,
+        # whatever its value (also "0"), so a build machine that sets it would stop the install.
+        env = {k: v for k, v in os.environ.items() if k.upper() != "UV_COMPILE_BYTECODE"}
+        env["UV_PYTHON_DOWNLOADS"] = "never"
         requirements = self.work / "requirements.txt"
         extras = [arg for extra in self.target.python_extras for arg in ("--extra", extra)]
         export = [
@@ -1554,8 +1557,8 @@ class Build:
         # Wheels only (--no-build), every one checked against a hash (--require-hashes). No
         # bytecode here: it would record this folder; compile_bytecode() runs at the end.
         # That holds even when the build machine sets UV_COMPILE_BYTECODE or a uv config
-        # `compile-bytecode`: the flag wins over a uv config, and the environment variable alone
-        # does not (the env above is a second guard).
+        # `compile-bytecode`: the flag wins over a uv config, and the variable is not passed on
+        # (see the env above).
         common = [
             "--python", str(python), "--break-system-packages", "--link-mode", "copy",
             "--no-deps", "--no-build", "--require-hashes", "--no-compile-bytecode",

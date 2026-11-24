@@ -299,6 +299,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `tools/build-bundle.py` no longer stops at the package install with "the argument
+  '--no-compile-bytecode' cannot be used with '--compile-bytecode'": uv refuses the flag next to
+  the `UV_COMPILE_BYTECODE` variable, whatever its value, and the build set that variable itself.
+  The build now passes the flag only and leaves the variable out (part of #49).
 - A language saved under Administration > Settings now reaches the fusion service: the gateway
   sends it with each question as the optional `language` of `FusionRequest`, and fusion's prompt,
   its "nothing found" answer and the uncited check follow it at once. A saved language now takes

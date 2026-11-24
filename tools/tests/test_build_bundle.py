@@ -789,11 +789,13 @@ def test_install_python_packages_never_lets_uv_compile_bytecode(
     assert calls
     for command, env in calls:
         assert env is not None, command
-        assert env["UV_COMPILE_BYTECODE"] == "0", command
+        # uv 0.11.22 stops with "'--no-compile-bytecode' cannot be used with
+        # '--compile-bytecode'" when the variable is set to any value, "0" included.
+        assert "UV_COMPILE_BYTECODE" not in {name.upper() for name in env}, command
         assert env["UV_PYTHON_DOWNLOADS"] == "never", command
     installs = [command for command, _ in calls if "pip" in command and "install" in command]
     assert len(installs) == 2
-    # The flag wins over a uv config `compile-bytecode`; the environment variable does not.
+    # The flag wins over a uv config `compile-bytecode`.
     for command in installs:
         assert "--no-compile-bytecode" in command, command
     # The build machine's own environment is left alone.
