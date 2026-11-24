@@ -83,6 +83,9 @@ export class DocumentsClient {
   /** The service's credential, or null: none configured, or an endpoint off loopback. */
   private readonly auth: DocumentToolsAuth | null;
 
+  /** Set after the one warning about a refused token (once per process, never reset). */
+  private refusalWarned = false;
+
   constructor(
     @Inject(DOCUMENT_TOOLS_CONFIG) private readonly cfg: DocumentToolsConfig,
     @Optional() @Inject(DOCUMENT_TOOLS_AUTH) auth?: DocumentToolsAuth | null,
@@ -94,6 +97,24 @@ export class DocumentsClient {
   private headers(requestId: string | undefined): Record<string, string> {
     const headers = withRequestId({ accept: 'application/json' }, requestId);
     return this.auth === null ? headers : { ...headers, Authorization: this.auth.header() };
+  }
+
+  /**
+   * The error for a non-2xx answer. The first 401 or 403 also logs one warning (without the
+   * token): the service and the gateway then most likely hold different tokens.
+   */
+  private async httpError(res: Response): Promise<DocumentsSidecarHttpError> {
+    const status = res.status;
+    if ((status === 401 || status === 403) && !this.refusalWarned) {
+      this.refusalWarned = true;
+      this.logger.warn(
+        `document-tools refused the gateway's token (HTTP ${status}). The service and the ` +
+          'gateway were not started with the same POLDER_DOCUMENT_TOOLS_TOKEN, which happens ' +
+          'after a split with --only or a hand-started gateway. Start both from the same ' +
+          'run-all run, or set the same POLDER_DOCUMENT_TOOLS_TOKEN for both.',
+      );
+    }
+    return new DocumentsSidecarHttpError(status, await safeBody(res));
   }
 
   async listTools(
@@ -115,7 +136,7 @@ export class DocumentsClient {
       throw err;
     }
     if (!res.ok) {
-      throw new DocumentsSidecarHttpError(res.status, await safeBody(res));
+      throw await this.httpError(res);
     }
     return (await res.json()) as DocumentToolsRegistryResponse;
   }
@@ -163,7 +184,7 @@ export class DocumentsClient {
       throw err;
     }
     if (!res.ok) {
-      throw new DocumentsSidecarHttpError(res.status, await safeBody(res));
+      throw await this.httpError(res);
     }
     return (await res.json()) as DocumentExtractResponse;
   }
@@ -189,7 +210,7 @@ export class DocumentsClient {
       throw err;
     }
     if (!res.ok) {
-      throw new DocumentsSidecarHttpError(res.status, await safeBody(res));
+      throw await this.httpError(res);
     }
     return (await res.json()) as DocumentJobStatus;
   }

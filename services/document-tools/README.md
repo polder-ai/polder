@@ -175,9 +175,10 @@ uv run pytest services/document-tools/tests
 - Loopback does not keep other programs on the machine out, so every route except `GET /healthz`
   needs the per-run bearer token (`POLDER_DOCUMENT_TOOLS_TOKEN`), compared in constant time. The
   check runs before the request body is read, so a refused upload never reaches the disk. The
-  token is read once at startup and never logged. It keeps out other accounts on the machine and
-  web pages in a browser; a program that runs as the same user can read it from the environment
-  of the service or the gateway. See
+  token is read once at startup, then removed from the service's environment, and never logged.
+  It keeps out other accounts on the machine and web pages in a browser. A program that runs as
+  the same user can still get it, from run-all or from the environment a process was started
+  with. See
   [The document-tools token](../../docs/operations/run-all.md#the-document-tools-token).
 
 ## Licenses

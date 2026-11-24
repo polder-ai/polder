@@ -38,6 +38,7 @@ keyed by issue_key. Downstream code (orchestrator) composes the final
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -152,186 +153,187 @@ def parse_entities_xml(path: str | Path) -> JiraSnapshot:
     # handful of these errors. huge_tree disables size limits for
     # multi-GB backups; resolve_entities is off because backups don't
     # define DTD entities.
-    reader = _SanitizingReader(open(path, "rb"))  # noqa: SIM115 - closed below
-    context = ET.iterparse(
-        reader,
-        events=("end",),
-        recover=True,
-        huge_tree=True,
-        resolve_entities=False,
-    )
-    for _, el in context:
-        tag = el.tag
-        if "}" in tag:
-            tag = tag.split("}", 1)[1]
+    with contextlib.closing(_SanitizingReader(open(path, "rb"))) as reader:
+        context = ET.iterparse(
+            reader,
+            events=("end",),
+            recover=True,
+            huge_tree=True,
+            resolve_entities=False,
+        )
+        for _, el in context:
+            tag = el.tag
+            if "}" in tag:
+                tag = tag.split("}", 1)[1]
 
-        if tag == "Project":
-            pid = _attr(el, "id")
-            key = _attr(el, "key", "originalkey", default="") or ""
-            if pid and key:
-                row = {
-                    "id": pid,
-                    "key": key,
-                    "name": _attr(el, "name", default="") or "",
-                    "lead": _attr(el, "lead", default=None),
-                }
-                snap.projects[pid] = row
-                snap.project_key_to_id[key] = pid
-                snap.project_id_to_key[pid] = key
+            if tag == "Project":
+                pid = _attr(el, "id")
+                key = _attr(el, "key", "originalkey", default="") or ""
+                if pid and key:
+                    row = {
+                        "id": pid,
+                        "key": key,
+                        "name": _attr(el, "name", default="") or "",
+                        "lead": _attr(el, "lead", default=None),
+                    }
+                    snap.projects[pid] = row
+                    snap.project_key_to_id[key] = pid
+                    snap.project_id_to_key[pid] = key
 
-        elif tag == "Issue":
-            iid = _attr(el, "id")
-            ikey = _attr(el, "key", default="") or ""
-            if iid and ikey:
-                row = {
-                    "id": iid,
-                    "key": ikey,
-                    "project_id": _attr(el, "project"),
-                    "type_id": _attr(el, "type"),
-                    "status_id": _attr(el, "status"),
-                    "priority_id": _attr(el, "priority"),
-                    "resolution_id": _attr(el, "resolution"),
-                    "reporter": _attr(el, "reporter", default="") or "",
-                    "assignee": _attr(el, "assignee", default="") or "",
-                    "summary": _attr(el, "summary", default="") or "",
-                    "description": _child_text(el, "description")
-                    or _attr(el, "description", default="")
-                    or "",
-                    "created": _attr(el, "created", default="") or "",
-                    "updated": _attr(el, "updated", default="") or "",
-                }
-                snap.issues[iid] = row
-                snap.issue_id_to_key[iid] = ikey
-                issue_count += 1
-                if issue_count % 1000 == 0:
-                    logger.info("parsed %d issues so far", issue_count)
+            elif tag == "Issue":
+                iid = _attr(el, "id")
+                ikey = _attr(el, "key", default="") or ""
+                if iid and ikey:
+                    row = {
+                        "id": iid,
+                        "key": ikey,
+                        "project_id": _attr(el, "project"),
+                        "type_id": _attr(el, "type"),
+                        "status_id": _attr(el, "status"),
+                        "priority_id": _attr(el, "priority"),
+                        "resolution_id": _attr(el, "resolution"),
+                        "reporter": _attr(el, "reporter", default="") or "",
+                        "assignee": _attr(el, "assignee", default="") or "",
+                        "summary": _attr(el, "summary", default="") or "",
+                        "description": _child_text(el, "description")
+                        or _attr(el, "description", default="")
+                        or "",
+                        "created": _attr(el, "created", default="") or "",
+                        "updated": _attr(el, "updated", default="") or "",
+                    }
+                    snap.issues[iid] = row
+                    snap.issue_id_to_key[iid] = ikey
+                    issue_count += 1
+                    if issue_count % 1000 == 0:
+                        logger.info("parsed %d issues so far", issue_count)
 
-        elif tag == "Action":
-            # Comments are Actions with type='comment'
-            atype = _attr(el, "type", default="") or ""
-            if atype.lower() == "comment":
-                comment_issue_id = _attr(el, "issue")
-                comment_key = (
-                    snap.issue_id_to_key.get(comment_issue_id) if comment_issue_id else None
+            elif tag == "Action":
+                # Comments are Actions with type='comment'
+                atype = _attr(el, "type", default="") or ""
+                if atype.lower() == "comment":
+                    comment_issue_id = _attr(el, "issue")
+                    comment_key = (
+                        snap.issue_id_to_key.get(comment_issue_id) if comment_issue_id else None
+                    )
+                    if comment_key:
+                        snap.comments.setdefault(comment_key, []).append(
+                            {
+                                "comment_id": _attr(el, "id") or "",
+                                "author": _attr(el, "author", default="") or "",
+                                "created": _attr(el, "created", default="") or "",
+                                "body": _child_text(el, "body")
+                                or _attr(el, "body", default="")
+                                or "",
+                            }
+                        )
+
+            elif tag == "FileAttachment":
+                # Buffer, resolve later. Attachments were once assumed to follow
+                # their issues in the backup, but real exports can list every
+                # FileAttachment before the first Issue; `issue_id_to_key` is
+                # then still empty and every attachment would be dropped without
+                # a trace. Element order in a Jira backup is not a contract:
+                # resolve when everything is in.
+                pending_attachments.append(
+                    {
+                        "attachment_id": _attr(el, "id") or "",
+                        "file_name": _attr(el, "filename", default="") or "",
+                        "mime": _attr(el, "mimetype", default="") or "",
+                        "issue_id": _attr(el, "issue") or "",
+                    }
                 )
-                if comment_key:
-                    snap.comments.setdefault(comment_key, []).append(
+
+            elif tag == "IssueLink":
+                snap.links.append(
+                    {
+                        "id": _attr(el, "id"),
+                        "source": _attr(el, "source"),
+                        "destination": _attr(el, "destination"),
+                        "link_type_id": _attr(el, "linktype", "type"),
+                    }
+                )
+
+            elif tag == "IssueLinkType":
+                tid = _attr(el, "id")
+                if tid:
+                    snap.link_types[tid] = {
+                        "name": _attr(el, "linkname", "name", default="") or "",
+                        "outward": _attr(el, "outward", default="") or "",
+                        "inward": _attr(el, "inward", default="") or "",
+                    }
+
+            elif tag == "ChangeGroup":
+                gid = _attr(el, "id")
+                if gid:
+                    snap.change_groups[gid] = {
+                        "issue_id": _attr(el, "issue"),
+                        "author": _attr(el, "author", default="") or "",
+                        "created": _attr(el, "created", default="") or "",
+                    }
+
+            elif tag == "ChangeItem":
+                field_name = (_attr(el, "field", default="") or "").lower()
+                if field_name == "status":
+                    snap.change_items.append(
                         {
-                            "comment_id": _attr(el, "id") or "",
-                            "author": _attr(el, "author", default="") or "",
-                            "created": _attr(el, "created", default="") or "",
-                            "body": _child_text(el, "body") or _attr(el, "body", default="") or "",
+                            "group_id": _attr(el, "group"),
+                            "field": "status",
+                            "oldstring": _attr(el, "oldstring", default="") or "",
+                            "newstring": _attr(el, "newstring", default="") or "",
                         }
                     )
 
-        elif tag == "FileAttachment":
-            # Buffer, resolve later. Attachments were once assumed to follow
-            # their issues in the backup, but real exports can list every
-            # FileAttachment before the first Issue; `issue_id_to_key` is
-            # then still empty and every attachment would be dropped without
-            # a trace. Element order in a Jira backup is not a contract:
-            # resolve when everything is in.
-            pending_attachments.append(
-                {
-                    "attachment_id": _attr(el, "id") or "",
-                    "file_name": _attr(el, "filename", default="") or "",
-                    "mime": _attr(el, "mimetype", default="") or "",
-                    "issue_id": _attr(el, "issue") or "",
-                }
+            elif tag == "IssueType":
+                tid = _attr(el, "id")
+                if tid:
+                    snap.issue_types[tid] = _attr(el, "name", default="") or ""
+
+            elif tag == "Status":
+                sid = _attr(el, "id")
+                if sid:
+                    snap.statuses[sid] = _attr(el, "name", default="") or ""
+
+            elif tag == "Priority":
+                pid = _attr(el, "id")
+                if pid:
+                    snap.priorities[pid] = _attr(el, "name", default="") or ""
+
+            elif tag == "Resolution":
+                rid = _attr(el, "id")
+                if rid:
+                    snap.resolutions[rid] = _attr(el, "name", default="") or ""
+
+            elif tag == "CustomField":
+                cid = _attr(el, "id")
+                if cid:
+                    snap.custom_fields[cid] = _attr(el, "name", default="") or ""
+
+            elif tag == "CustomFieldValue":
+                issue_id = _attr(el, "issue")
+                if issue_id:
+                    snap.custom_field_values.setdefault(issue_id, []).append(
+                        {
+                            "customfield": _attr(el, "customfield"),
+                            "value": (
+                                _attr(el, "stringvalue")
+                                or _attr(el, "textvalue")
+                                or _attr(el, "numbervalue")
+                                or _child_text(el, "textvalue")
+                                or ""
+                            ),
+                        }
+                    )
+
+            # Only clear handled top-level entity tags. Clearing arbitrary
+            # children would wipe their text before the parent reads it.
+            if tag in _HANDLED_TAGS:
+                el.clear()
+
+        if reader.stripped:
+            logger.warning(
+                "stripped %d illegal XML 1.0 control bytes from entities.xml",
+                reader.stripped,
             )
-
-        elif tag == "IssueLink":
-            snap.links.append(
-                {
-                    "id": _attr(el, "id"),
-                    "source": _attr(el, "source"),
-                    "destination": _attr(el, "destination"),
-                    "link_type_id": _attr(el, "linktype", "type"),
-                }
-            )
-
-        elif tag == "IssueLinkType":
-            tid = _attr(el, "id")
-            if tid:
-                snap.link_types[tid] = {
-                    "name": _attr(el, "linkname", "name", default="") or "",
-                    "outward": _attr(el, "outward", default="") or "",
-                    "inward": _attr(el, "inward", default="") or "",
-                }
-
-        elif tag == "ChangeGroup":
-            gid = _attr(el, "id")
-            if gid:
-                snap.change_groups[gid] = {
-                    "issue_id": _attr(el, "issue"),
-                    "author": _attr(el, "author", default="") or "",
-                    "created": _attr(el, "created", default="") or "",
-                }
-
-        elif tag == "ChangeItem":
-            field_name = (_attr(el, "field", default="") or "").lower()
-            if field_name == "status":
-                snap.change_items.append(
-                    {
-                        "group_id": _attr(el, "group"),
-                        "field": "status",
-                        "oldstring": _attr(el, "oldstring", default="") or "",
-                        "newstring": _attr(el, "newstring", default="") or "",
-                    }
-                )
-
-        elif tag == "IssueType":
-            tid = _attr(el, "id")
-            if tid:
-                snap.issue_types[tid] = _attr(el, "name", default="") or ""
-
-        elif tag == "Status":
-            sid = _attr(el, "id")
-            if sid:
-                snap.statuses[sid] = _attr(el, "name", default="") or ""
-
-        elif tag == "Priority":
-            pid = _attr(el, "id")
-            if pid:
-                snap.priorities[pid] = _attr(el, "name", default="") or ""
-
-        elif tag == "Resolution":
-            rid = _attr(el, "id")
-            if rid:
-                snap.resolutions[rid] = _attr(el, "name", default="") or ""
-
-        elif tag == "CustomField":
-            cid = _attr(el, "id")
-            if cid:
-                snap.custom_fields[cid] = _attr(el, "name", default="") or ""
-
-        elif tag == "CustomFieldValue":
-            issue_id = _attr(el, "issue")
-            if issue_id:
-                snap.custom_field_values.setdefault(issue_id, []).append(
-                    {
-                        "customfield": _attr(el, "customfield"),
-                        "value": (
-                            _attr(el, "stringvalue")
-                            or _attr(el, "textvalue")
-                            or _attr(el, "numbervalue")
-                            or _child_text(el, "textvalue")
-                            or ""
-                        ),
-                    }
-                )
-
-        # Only clear handled top-level entity tags. Clearing arbitrary
-        # children would wipe their text before the parent reads it.
-        if tag in _HANDLED_TAGS:
-            el.clear()
-
-    if reader.stripped:
-        logger.warning(
-            "stripped %d illegal XML 1.0 control bytes from entities.xml",
-            reader.stripped,
-        )
-    reader.close()
 
     error_log = getattr(context, "error_log", None)
     if error_log:

@@ -12,9 +12,11 @@ from __future__ import annotations
 import io
 import logging
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
+from polder_agent_jira.processor import xml_parser
 from polder_agent_jira.processor.xml_parser import _SanitizingReader, parse_entities_xml
 
 # Spelled out on purpose: the test pins the XML 1.0 rule, not the module's constant.
@@ -102,3 +104,29 @@ def test_parse_logs_the_stripped_count(tmp_path: Path, caplog: pytest.LogCapture
     assert snap.projects["20"]["name"] == "Gen eral project"
     messages = [r.getMessage() for r in caplog.records if "stripped" in r.getMessage()]
     assert messages == ["stripped 1 illegal XML 1.0 control bytes from entities.xml"]
+
+
+def test_the_reader_is_closed_when_parsing_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readers: list[_SanitizingReader] = []
+
+    class _RecordingReader(_SanitizingReader):
+        def __init__(self, fh: BinaryIO) -> None:
+            super().__init__(fh)
+            readers.append(self)
+
+    def _broken_attr(*args: object, **kwargs: object) -> str | None:
+        raise RuntimeError("parsing failed")
+
+    monkeypatch.setattr(xml_parser, "_SanitizingReader", _RecordingReader)
+    monkeypatch.setattr(xml_parser, "_attr", _broken_attr)
+    path = tmp_path / "entities.xml"
+    path.write_bytes(b'<entity-engine-xml><Project id="1" key="ABC"/></entity-engine-xml>')
+
+    with pytest.raises(RuntimeError):
+        parse_entities_xml(path)
+
+    [reader] = readers
+    assert reader._fh.closed
+    path.unlink()  # on Windows an open handle would block this

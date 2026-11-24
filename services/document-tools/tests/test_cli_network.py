@@ -30,10 +30,9 @@ def test_the_served_app_answers_only_loopback_host_names(served: list[Any]) -> N
 
     client = TestClient(app)
     for host in ("evil.example:3000", "127.0.0.1.evil.example:8001", "192.0.2.10:8001"):
-        assert (
-            client.post("C:/Program Files/Git/extract", json={}, headers={"host": host}).status_code
-            == 400
-        )
-    # On loopback the request reaches the app (/healthz: the only route without the token).
+        assert client.post("/extract", json={}, headers={"host": host}).status_code == 400
+    # On loopback the request reaches the app (/healthz: the only route without the token;
+    # /extract: refused, since without the lifespan the app has no token).
     for host in ("127.0.0.1:8001", "localhost:8001", "[::1]:8001"):
         assert client.get("/healthz", headers={"host": host}).status_code == 200
+        assert client.post("/extract", json={}, headers={"host": host}).status_code == 401

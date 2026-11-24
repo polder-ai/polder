@@ -169,7 +169,7 @@ Without a credential, any program on the machine could upload files to the docum
 and read the results. run-all therefore gives it a token. The token keeps out other accounts on
 the machine and web pages in a browser, which cannot send an `Authorization` header to the
 service. It is not a boundary against programs that run as the same user as Polder: those can
-read the token from the environment of the service or the gateway.
+still get the token, from run-all or from the environment a process was started with.
 
 - One random token per run, the same after a service restarts or a reload. The next run makes a
   new one.
@@ -181,8 +181,8 @@ read the token from the environment of the service or the gateway.
 - The service answers only `GET /healthz` without `Authorization: Bearer <token>`; every other
   route, `/docs` and `/openapi.json` included, answers 401. Without a valid token of its own it
   still starts, logs one warning, and refuses everything but `/healthz`.
-- The gateway reads the token once at startup and removes it from its environment. It sends the
-  token only to a loopback `documentTools` address and never follows a redirect.
+- The gateway reads the token once at startup and removes it from its environment, as the service
+  does. It sends the token only to a loopback `documentTools` address and never follows a redirect.
 - Both sides must come from the same run. A gateway you start by hand, or document-tools and the
   gateway split over two run-all instances with `--only`, have different tokens (or none), and
   the document tools in the web app then answer 502. To run the service by hand, set the same

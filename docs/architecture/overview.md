@@ -168,8 +168,8 @@ rules are implemented in `polder_sdk.profile` and documented in
   environment only. The document-tools service answers only `/healthz` without its token, which
   only the service and the gateway get; without a token of its own it refuses everything else.
   This keeps out other accounts on the machine and web pages in a browser. It is not a boundary
-  against programs that run as the same user, which can read a token from a service's
-  environment.
+  against programs that run as the same user, which can still get a token from run-all or from
+  the environment a process was started with.
 - **No external LLM providers** in v0.1.
 
 ## Quality, safety, and observability (target)

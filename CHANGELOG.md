@@ -448,6 +448,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   status changes and links are grouped once instead of scanned for every issue (#115).
 - Ingesting a large Jira backup no longer spends about 18 seconds per GiB counting the control
   bytes it strips from `entities.xml` (#116).
+- Jira agent: a backup that fails to parse no longer leaves `entities.xml` open (on Windows the
+  file stayed locked until the process exited).
 
 ### Security
 
@@ -458,7 +460,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no redirect, and reports a refusal as 502 `document_service_error`. A gateway started by hand,
   or a service and gateway split over two runs with `--only`, needs the same token as the service.
   The token keeps out other accounts on the machine and web pages, not programs that run as the
-  same user (#120).
+  same user. The service takes the token out of its own environment at startup, so a child process
+  such as Tesseract does not inherit it. The gateway logs one warning, naming the likely cause and
+  the fix, the first time the service refuses its token (#120).
 - Filesystem agent: a .docx or .xlsx file is skipped as oversized instead of decompressed when its
   zip holds more than 10,000 members, when its markup parts would inflate past 64 MB each or
   128 MB together (streamed worksheets excepted), or when the whole package would inflate past

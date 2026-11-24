@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import shutil
 import tempfile
 import time
@@ -135,6 +136,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         )
     )
     state.token = auth_mod.read_token()
+    # A child process such as Tesseract must not inherit the token.
+    os.environ.pop(auth_mod.ENV_TOKEN, None)
     if state.token is None:
         logger.warning(
             "%s is unset or not a valid token: every route except /healthz is refused until "

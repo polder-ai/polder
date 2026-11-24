@@ -7,6 +7,7 @@
  * (#120), only to a loopback endpoint, and never follows a redirect.
  */
 
+import { Logger } from '@nestjs/common';
 import type { DocumentJobStatus, DocumentToolsRegistryResponse } from '@polder-ai/shared-types';
 
 import type { DocumentToolsConfig } from '../config/configuration';
@@ -254,5 +255,61 @@ describe('DocumentsClient', () => {
     fetchMock = jest.spyOn(globalThis, 'fetch');
     const inits = await callAll(new DocumentsClient(cfg, auth), fetchMock);
     expect(inits.map((init) => init.redirect)).toEqual(['error', 'error', 'error']);
+  });
+
+  describe('when the service refuses the token', () => {
+    let warn: jest.SpyInstance;
+    beforeEach(() => {
+      warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    });
+    afterEach(() => warn.mockRestore());
+
+    const extractArgs = {
+      toolId: 'pdf-origin',
+      filename: 'upload.bin',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.7'),
+    };
+
+    it('warns once, without the token, when the service answers 401 or 403', async () => {
+      fetchMock = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(jsonResponse({ detail: 'unauthorized' }, 401))
+        .mockResolvedValueOnce(jsonResponse({ detail: 'unauthorized' }, 401))
+        .mockResolvedValueOnce(jsonResponse({ detail: 'forbidden' }, 403));
+      const client = new DocumentsClient(cfg, auth);
+
+      const errors = [
+        await client.listTools().catch((e: unknown) => e),
+        await client.extract(extractArgs).catch((e: unknown) => e),
+        await client.getJob(JOB_ID).catch((e: unknown) => e),
+      ];
+
+      expect(errors.map((e) => (e as DocumentsSidecarHttpError).status)).toEqual([401, 401, 403]);
+      for (const err of errors) {
+        expect(err).toBeInstanceOf(DocumentsSidecarHttpError);
+      }
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = String(warn.mock.calls[0][0]);
+      expect(message).toContain('POLDER_DOCUMENT_TOOLS_TOKEN');
+      expect(message).not.toContain(FAKE_TOKEN);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(FAKE_TOKEN);
+    });
+
+    it('does not warn on other non-2xx answers', async () => {
+      fetchMock = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(jsonResponse({ detail: 'job not found' }, 404))
+        .mockResolvedValueOnce(jsonResponse({ detail: 'boom' }, 500))
+        .mockResolvedValueOnce(jsonResponse({ detail: 'unauthorized' }, 401));
+      const client = new DocumentsClient(cfg, auth);
+
+      await expect(client.getJob(JOB_ID)).rejects.toBeInstanceOf(DocumentsSidecarHttpError);
+      await expect(client.listTools()).rejects.toBeInstanceOf(DocumentsSidecarHttpError);
+      expect(warn).not.toHaveBeenCalled();
+      // The control: a refusal after them still gets its one warning.
+      await expect(client.listTools()).rejects.toBeInstanceOf(DocumentsSidecarHttpError);
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
   });
 });

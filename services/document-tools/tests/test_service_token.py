@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import hmac
 import logging
+import os
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -215,6 +218,23 @@ def test_the_token_is_read_at_startup_and_dropped_at_shutdown(service_token: str
     with TestClient(tools_app.app):
         assert tools_app.state.token == service_token
     assert tools_app.state.token is None
+
+
+def test_a_child_process_started_after_startup_does_not_see_the_token(
+    service_token: str,
+) -> None:
+    with TestClient(tools_app.app):
+        assert tools_app.state.token == service_token
+        assert auth.ENV_TOKEN not in os.environ
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import os,sys; sys.exit(int('POLDER_DOCUMENT_TOOLS_TOKEN' in os.environ))",
+            ],
+            check=False,
+        )
+    assert child.returncode == 0
 
 
 # --- never logged --------------------------------------------------------------------------
