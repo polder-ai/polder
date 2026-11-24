@@ -159,10 +159,26 @@ keeps the current one until the user confirms. When the recommendation is the re
 `select` stays read-only and exits 0. run-all and `polder doctor` keep warning about the changed
 fingerprint until setup runs.
 
-Still to be measured on real machines: the visible memory Windows and Linux report on an AMD
-Ryzen AI Max per UMA frame buffer size (and so whether the carve-out rule under
-[Unified memory](#unified-memory) recognizes it at every setting), whether `--list-devices`
-reports `uma: 1` there on Linux, and DXGI's figures on such a machine.
+### Measured: UMA frame buffer size on an AMD Ryzen AI Max
+
+Measured on one machine: an AMD Ryzen AI Max+ PRO 395 with a Radeon 8060S and 128 GB, on
+Windows 11 with the Vulkan build of llama.cpp b11803. Sizes are in GB of 1024³ bytes.
+
+| UMA frame buffer | Visible memory | DXGI dedicated | DXGI shared | llama.cpp `Vulkan0` | `unified_memory` | `--profile auto` |
+|---|---|---|---|---|---|---|
+| 32 GB | 95.8 GB | 31.8 GB | 76.6 GB | 111227 MiB | `true`, inferred | `amd-unified-64gb` |
+| 64 GB | 63.8 GB | 63.8 GB | 47.8 GB | 114458 MiB | `true`, inferred | `amd-unified-64gb` |
+
+At both sizes, installed memory minus visible memory is 0.4 GB more than the dedicated memory,
+so the carve-out rule under [Unified memory](#unified-memory) recognizes the GPU. The llama.cpp
+rule holds as well: the device's total is 3.4 and 1.75 times the dedicated memory. At 64 GB the
+visible memory is just under the 64 GB that `amd-unified-64gb` asks for, and the profile matches
+through the 2 GB of slack of `memory_gb`. After the frame buffer changes, selection reports a
+hardware change and keeps the recorded profile, because the recommendation is the same.
+
+Still to be measured on real machines: other frame buffer sizes (a few hundred MB, 16 GB,
+96 GB, and the firmware's automatic setting), the same figures on Linux, and whether
+`--list-devices` reports `uma: 1` there on Linux.
 
 ## Privacy
 

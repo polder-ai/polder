@@ -17,11 +17,12 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   [System profiles](https://github.com/polder-ai/polder/blob/main/profiles/README.md).
 - **Linux is best effort.** The quickstart has not been verified on Linux. CI runs the Python and
   TypeScript checks there.
-- **Hardware detection has open measurements.** Still to be measured on real machines: the memory
-  that Windows and Linux report on an AMD Ryzen AI Max per UMA frame buffer size, whether
-  `--list-devices` reports `uma: 1` there on Linux, and the figures of the Windows graphics
-  interface (DXGI). If `--profile auto` recommends a surprising profile, say so in a report. See
-  [Hardware detection](operations/hardware-detection.md#unified-memory).
+- **Hardware detection has open measurements.** An AMD Ryzen AI Max is measured on Windows with a
+  UMA frame buffer of 32 GB and of 64 GB. Still to be measured on real machines: other frame
+  buffer sizes, the memory that Linux reports there, and whether `--list-devices` reports
+  `uma: 1` there on Linux. If `--profile auto` recommends a surprising profile, say so in a
+  report. See
+  [Hardware detection](operations/hardware-detection.md#measured-uma-frame-buffer-size-on-an-amd-ryzen-ai-max).
 - **The launcher and the stop protocol are not verified on Windows.** `polder start` runs under
   `uv run`, which may keep its children in a job that ends when the window closes. If Polder warns
   that it could not start outside the window's job, keep the window open. See
