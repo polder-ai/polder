@@ -349,8 +349,48 @@ function sameText(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-/** The channel's `error` text: printable, capped at 300 characters. */
+/** The longest error text taken from a channel answer. */
+const ERROR_TEXT_MAX = 300;
+/** At most this many `results` entries are read for an error text. */
+const ERROR_RESULTS_MAX = 16;
+
+/**
+ * The channel's reason for a refusal: printable, capped at 300 characters. That is its
+ * `error` text; without one (an older run-all's `POST /index` answers only
+ * `{"results": [{service, status, error}]}`), the services' own reasons, as
+ * `<service>: <error>` joined with `; `. Empty when the answer gives neither.
+ */
 export function errorText(body: Record<string, unknown>): string {
-  const raw = typeof body['error'] === 'string' ? body['error'] : '';
-  return raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 300);
+  const own = typeof body['error'] === 'string' ? printable(body['error']) : '';
+  if (own.trim()) return capped(own, ERROR_TEXT_MAX);
+  const results = body['results'];
+  if (!Array.isArray(results)) return '';
+  const reasons = results.slice(0, ERROR_RESULTS_MAX).flatMap((result: unknown): string[] => {
+    if (typeof result !== 'object' || result === null || Array.isArray(result)) return [];
+    const entry = result as Record<string, unknown>;
+    const error = typeof entry['error'] === 'string' ? printable(entry['error']).trim() : '';
+    if (!error) return [];
+    const service =
+      typeof entry['service'] === 'string' ? capped(printable(entry['service']).trim(), 64) : '';
+    return [service ? `${service}: ${error}` : error];
+  });
+  return capped(reasons.join('; '), ERROR_TEXT_MAX);
+}
+
+/**
+ * Characters that must not reach a page or a log line as they are: C0 and C1 controls, bidi
+ * marks and overrides (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069), zero-width
+ * characters (U+200B–U+200D, U+FEFF), and the line and paragraph separators (U+2028, U+2029).
+ */
+const UNPRINTABLE =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/g;
+
+/** Unprintable characters (UNPRINTABLE) replaced by a space. */
+function printable(text: string): string {
+  return text.replace(UNPRINTABLE, ' ');
+}
+
+/** At most `max` code points, so a cut never splits a surrogate pair. */
+function capped(text: string, max: number): string {
+  return Array.from(text).slice(0, max).join('');
 }

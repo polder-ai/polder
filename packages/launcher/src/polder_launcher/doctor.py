@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -247,6 +249,7 @@ def _profile(
         )
         return [Check(WARN, f"No profile is recorded for this computer ({path}).", fix)]
     checks = [Check(OK, f"profile {state.profile_id} (chosen {state.chosen}, {path})")]
+    checks += _index_started(installation)
     if detect is not None:
         try:
             warning = check_recorded_profile(state.profile_id, detect(), state)
@@ -261,6 +264,53 @@ def _profile(
             )
             checks.append(Check(WARN, warning, fix))
     return checks
+
+
+#: The most of ``index-state.json`` that is read; run-all writes well under 100 bytes.
+INDEX_STATE_MAX_BYTES = 4096
+
+
+def index_started_at(path: Path) -> datetime | None:
+    """When run-all last started an index run (``index-state.json``); None when it never did.
+
+    Only a regular file of at most :data:`INDEX_STATE_MAX_BYTES` is read, and its
+    ``index_started_at`` counts only when it is an ISO 8601 time. A file that is missing, not a
+    regular file, too large, unreadable, or without such a time counts as none.
+    """
+    try:
+        if not path.is_file():
+            return None
+        with path.open("rb") as handle:
+            raw = handle.read(INDEX_STATE_MAX_BYTES + 1)
+        if len(raw) > INDEX_STATE_MAX_BYTES:
+            return None
+        document = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    started_at = document.get("index_started_at") if isinstance(document, dict) else None
+    if not isinstance(started_at, str):
+        return None
+    try:
+        return datetime.fromisoformat(started_at)
+    except ValueError:
+        return None
+
+
+def _index_started(installation: Installation) -> list[Check]:
+    """With a profile recorded (setup done): a warning while no index run ever started."""
+    started_at = index_started_at(paths.index_state_file(installation.env, installation.root))
+    if started_at is not None:
+        # The parsed time, never the file's text: nothing from the file reaches the terminal.
+        return [Check(OK, f"an index run started at {started_at.isoformat()}")]
+    return [
+        Check(
+            WARN,
+            "No index run has started since the setup: questions find nothing until the "
+            "documents are indexed.",
+            f"Run `{installation.polder_command('index')}`; start Polder first with "
+            f"`{installation.polder_command('start')}` if it does not run.",
+        )
+    ]
 
 
 def _data_dir(installation: Installation, entry: str | None = None) -> list[Check]:

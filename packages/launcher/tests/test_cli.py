@@ -667,6 +667,7 @@ def test_index_explains_why_it_cannot_run(installation, supervisor):
 
 
 def test_index_names_an_agent_that_does_not_run(installation, supervisor):
+    # An older run-all: the reasons only in `results`.
     supervisor.index_answer = (
         409,
         {"results": [{"service": "filesystem-agent", "status": "not-running", "error": "why"}]},
@@ -674,7 +675,27 @@ def test_index_names_an_agent_that_does_not_run(installation, supervisor):
     recorder = Recorder()
 
     assert cli.main(["index"], _context(installation, recorder)) == cli.EXIT_FAILED
-    assert "Cannot index filesystem-agent: why" in recorder.text
+    assert recorder.lines == ["Cannot index filesystem-agent: why"]
+
+
+def test_a_refused_index_names_each_agent_once_without_the_summary(installation, supervisor):
+    supervisor.index_answer = (
+        409,
+        {
+            "error": "no agent could start indexing: filesystem-agent: why; notes-agent: off",
+            "results": [
+                {"service": "filesystem-agent", "status": "not-running", "error": "why"},
+                {"service": "notes-agent", "status": "not-running", "error": "off"},
+            ],
+        },
+    )
+    recorder = Recorder()
+
+    assert cli.main(["index"], _context(installation, recorder)) == cli.EXIT_FAILED
+    assert recorder.lines == [
+        "Cannot index filesystem-agent: why",
+        "Cannot index notes-agent: off",
+    ]
 
 
 def test_index_without_polder_says_to_start_it(installation):

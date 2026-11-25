@@ -649,6 +649,43 @@ describe('SetupPageComponent', () => {
     expect(q('action-error-message')!.textContent).toBe('no service with an index block runs');
   });
 
+  it('offers indexing again after a restart when no index run ever started', async () => {
+    gateway.status(running({ indexStarted: false, services: READY_SERVICES }));
+    let refuse = true;
+    gateway.on('POST /api/setup/index', () =>
+      refuse
+        ? {
+            status: 409,
+            body: {
+              statusCode: 409,
+              code: 'not_ready',
+              message: 'filesystem-agent: filesystem-agent is not running',
+            },
+          }
+        : ok({ index: 'started' }, 202),
+    );
+    render();
+    await until(() => step() === 'index', 'the index step');
+    expect(q('finished')).toBeNull();
+    // The admin can still leave for the chat without indexing.
+    expect(q<HTMLAnchorElement>('index-skip')!.getAttribute('href')).toBe('/');
+
+    // A refusal keeps the step and shows why.
+    await click('index');
+    await until(() => q('action-error') !== null, 'the refusal');
+    expect(q('action-error-message')!.textContent).toBe(
+      'filesystem-agent: filesystem-agent is not running',
+    );
+    await sleep(STATUS_MS * 2);
+    fixture!.detectChanges();
+    expect(step()).toBe('index');
+
+    refuse = false;
+    await click('index');
+    await until(() => step() === 'done', 'the done step');
+    expect(q('done')!.textContent).toContain('Indexing has started.');
+  });
+
   it('says when indexing already runs', async () => {
     gateway.status(running());
     gateway.on('POST /api/setup/index', ok({ index: 'already-running' }, 200));

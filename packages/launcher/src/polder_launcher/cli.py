@@ -793,10 +793,13 @@ def cmd_index(args: argparse.Namespace, ctx: Context) -> int:
     except ChannelError as exc:
         ctx.out(f"Polder did not answer: {exc}.")
         return EXIT_FAILED
-    if "error" in body:
+    results = body.get("results") or []
+    # A refused request names each agent's reason in `results` (and sums them up in `error`
+    # for the web app): one line per agent here, without the summary.
+    if "error" in body and not results:
         ctx.out(f"Cannot index: {body['error']}")
         return EXIT_FAILED
-    for result in body.get("results") or []:
+    for result in results:
         name, status = result.get("service"), result.get("status")
         how = "through the running agent" if result.get("via") == "agent" else "as a pipeline run"
         if status == "started":

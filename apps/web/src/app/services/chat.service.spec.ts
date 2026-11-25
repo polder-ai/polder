@@ -10,11 +10,34 @@
 import { TestBed } from '@angular/core/testing';
 import { Observable, Subject, of, throwError } from 'rxjs';
 import type { Mocked } from 'vitest';
-import type { AskRequest, CapabilitiesResponse, StreamEvent } from '@polder-ai/shared-types';
+import type {
+  AgentSource,
+  AskRequest,
+  CapabilitiesResponse,
+  StreamErrorCode,
+  StreamEvent,
+} from '@polder-ai/shared-types';
 
 import { ApiService, StreamHttpError } from './api.service';
 import { ChatService } from './chat.service';
 import { ThreadsService } from './threads.service';
+
+/**
+ * A non-fatal error of one agent. The gateway sends none today (a failed agent ends up in
+ * `meta.agentErrors`), but the contract allows an agent source; the web app keys the "source
+ * skipped" notice on the source, so the code here is one this web app does not know.
+ */
+function agentError(source: AgentSource, message: string): StreamEvent {
+  return { type: 'error', source, code: 'agent_failed' as StreamErrorCode, message };
+}
+
+/** What the gateway sends when no agent returned a snippet, before its `no_results` answer. */
+const NO_SOURCES_REACHED: StreamEvent = {
+  type: 'error',
+  source: 'gateway',
+  code: 'no_sources_reached',
+  message: 'No sources reached: every agent failed or returned nothing.',
+};
 
 interface PendingStream {
   subject: Subject<StreamEvent>;
@@ -400,12 +423,7 @@ describe('ChatService (streaming)', () => {
     capsSubject.next({});
 
     svc.submit('hello');
-    pending[0]!.subject.next({
-      type: 'error',
-      source: 'jira',
-      code: 'no_sources_reached',
-      message: 'jira agent down',
-    });
+    pending[0]!.subject.next(agentError('jira', 'jira agent down'));
     pending[0]!.subject.next({ type: 'token', text: 'still works' });
     expect(svc.streaming()).toBe(true);
     expect(svc.messages()[1].content).toBe('still works');
@@ -453,12 +471,7 @@ describe('ChatService (streaming)', () => {
       const svc = TestBed.inject(ChatService);
       capsSubject.next({});
       svc.submit('hi');
-      pending[0]!.subject.next({
-        type: 'error',
-        source: 'jira',
-        code: 'no_sources_reached',
-        message: 'jira boom',
-      });
+      pending[0]!.subject.next(agentError('jira', 'jira boom'));
       const state = svc.errorState();
       expect(state).not.toBeNull();
       expect(state!.kind).toBe('agent-skipped');
@@ -473,19 +486,9 @@ describe('ChatService (streaming)', () => {
       capsSubject.next({});
       svc.submit('hi');
       const subj = pending[0]!.subject;
-      subj.next({
-        type: 'error',
-        source: 'confluence',
-        code: 'no_sources_reached',
-        message: 'down',
-      });
-      subj.next({ type: 'error', source: 'jira', code: 'no_sources_reached', message: 'down' });
-      subj.next({
-        type: 'error',
-        source: 'filesystem',
-        code: 'no_sources_reached',
-        message: 'down',
-      });
+      subj.next(agentError('confluence', 'down'));
+      subj.next(agentError('jira', 'down'));
+      subj.next(agentError('filesystem', 'down'));
       subj.next({
         type: 'done',
         citations: [],
@@ -494,6 +497,46 @@ describe('ChatService (streaming)', () => {
       });
       subj.complete();
       expect(svc.errorState()!.kind).toBe('all-agents-failed');
+    });
+
+    it("leaves the gateway's no_sources_reached to the no_results answer", () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      svc.submit('hi');
+      const subj = pending[0]!.subject;
+      subj.next(NO_SOURCES_REACHED);
+      subj.next({ type: 'token', text: 'No relevant information was found.' });
+      subj.next({
+        type: 'done',
+        citations: [],
+        snippets: [],
+        meta: { requestId: 'r', durationMs: 1, agentLatencies: {}, fusionLatencyMs: 0 },
+        answerCode: 'no_results',
+      });
+      subj.complete();
+
+      expect(svc.errorState()).toBeNull();
+      expect(svc.nonFatalAgents().size).toBe(0);
+      expect(svc.messages()[1]).toEqual(
+        expect.objectContaining({
+          content: 'No relevant information was found.',
+          answerCode: 'no_results',
+          streaming: false,
+        }),
+      );
+    });
+
+    it('still tracks a skipped agent next to the gateway notice', () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      svc.submit('hi');
+      pending[0]!.subject.next(agentError('jira', 'jira boom'));
+      pending[0]!.subject.next(NO_SOURCES_REACHED);
+
+      expect([...svc.nonFatalAgents()]).toEqual(['jira']);
+      expect(svc.errorState()).toEqual(
+        expect.objectContaining({ kind: 'agent-skipped', source: 'jira', detail: 'jira boom' }),
+      );
     });
 
     it('emits a fusion-unavailable state for source: "fusion"', () => {
@@ -515,12 +558,7 @@ describe('ChatService (streaming)', () => {
       const svc = TestBed.inject(ChatService);
       capsSubject.next({});
       svc.submit('hi');
-      pending[0]!.subject.next({
-        type: 'error',
-        source: 'jira',
-        code: 'no_sources_reached',
-        message: 'jira boom',
-      });
+      pending[0]!.subject.next(agentError('jira', 'jira boom'));
       svc.clearError();
       expect(svc.errorState()).toBeNull();
       expect(svc.nonFatalAgents().size).toBe(0);

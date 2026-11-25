@@ -72,12 +72,24 @@ def _record_profile(installation: Installation) -> None:
     )
 
 
+def _record_index(installation: Installation, content: str | None = None) -> Path:
+    marker = paths.index_state_file(installation.env, installation.root)
+    marker.write_text(
+        content or json.dumps({"index_started_at": "2026-11-25T10:00:00+01:00"}), encoding="utf-8"
+    )
+    return marker
+
+
+INDEX_WARNING = "No index run has started since the setup"
+
+
 def _levels(checks: list[doctor.Check]) -> dict[str, str]:
     return {c.text: c.level for c in checks}
 
 
 def test_a_healthy_installation_has_no_problems(installation, monkeypatch):
     _record_profile(installation)
+    _record_index(installation)
     tools = {"uv": "/opt/uv", "pnpm": "/opt/pnpm", "node": "/bin/node"}
 
     checks = doctor.run_checks(installation, [], run=_preflight(_svc("api")), which=_which(tools))
@@ -90,6 +102,7 @@ def test_a_healthy_installation_has_no_problems(installation, monkeypatch):
     assert "profile cpu-16gb (chosen auto, " + str(installation.state_file) + ")" in texts
     assert "1 service(s) checked: prerequisites present, ports free" in texts
     assert "Polder is not running." in texts
+    assert "an index run started at 2026-11-25T10:00:00+01:00" in texts
 
 
 def test_missing_tools_are_problems_with_a_fix(installation):
@@ -315,6 +328,75 @@ def test_no_recorded_profile_is_a_warning_with_the_setup_command(installation):
     [check] = [c for c in checks if "No profile is recorded" in c.text]
     assert check.level == doctor.WARN
     assert "python3 tools/setup.py --profile auto" in check.fix
+
+
+def test_no_recorded_profile_does_not_ask_for_an_index_run(installation):
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+
+    assert not [c for c in checks if c.text.startswith(INDEX_WARNING)]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        None,
+        "{not json",
+        "[]",
+        "{}",
+        '{"index_started_at": ""}',
+        '{"index_started_at": 5}',
+        json.dumps({"index_started_at": "2026-11-25T10:00:00\x1b[2J"}),
+        json.dumps({"index_started_at": "2026-11-25T10:00:00+01:00", "pad": "x" * 5000}),
+    ],
+)
+def test_a_finished_setup_without_an_index_run_is_a_warning_with_the_index_command(
+    installation, marker
+):
+    _record_profile(installation)
+    if marker is not None:
+        _record_index(installation, marker)
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+
+    [check] = [c for c in checks if c.text.startswith(INDEX_WARNING)]
+    assert check.level == doctor.WARN
+    assert check.text == (
+        "No index run has started since the setup: questions find nothing until the documents "
+        "are indexed."
+    )
+    assert check.fix == (
+        "Run `uv run polder index`; start Polder first with `uv run polder start` if it does "
+        "not run."
+    )
+
+
+def test_a_marker_that_is_a_folder_or_a_pipe_is_no_index_run(installation):
+    marker = paths.index_state_file(installation.env, installation.root)
+    marker.mkdir()
+    assert doctor.index_started_at(marker) is None
+    if hasattr(os, "mkfifo"):
+        marker.rmdir()
+        os.mkfifo(marker)  # opening it to read would block
+        assert doctor.index_started_at(marker) is None
+
+
+def test_the_index_time_is_shown_as_parsed_never_as_written(installation):
+    _record_profile(installation)
+    _record_index(installation, json.dumps({"index_started_at": "2026-11-25 10:00:00+01:00"}))
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+
+    assert _levels(checks)["an index run started at 2026-11-25T10:00:00+01:00"] == doctor.OK
+
+
+def test_a_recorded_index_run_clears_the_warning(installation):
+    _record_profile(installation)
+    _record_index(installation)
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+
+    assert not [c for c in checks if c.text.startswith(INDEX_WARNING)]
+    assert _levels(checks)["an index run started at 2026-11-25T10:00:00+01:00"] == doctor.OK
 
 
 def test_a_hardware_change_since_setup_is_reported(installation):

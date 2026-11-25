@@ -232,6 +232,66 @@ describe('deriveStep', () => {
       memory({ profileId: 'cpu-16gb' }),
       'finished',
     ],
+    [
+      'never indexed, opened after a restart, services up',
+      view(running({ indexStarted: false, services: READY_SERVICES })),
+      memory(),
+      'index',
+    ],
+    [
+      'never indexed, opened after a restart, services coming up',
+      view(running({ indexStarted: false })),
+      memory(),
+      'finish',
+    ],
+    [
+      'never indexed, opened after a restart, the wait skipped',
+      view(running({ indexStarted: false })),
+      memory({ waitSkipped: true }),
+      'index',
+    ],
+    [
+      'never indexed, opened during this run, services up',
+      view(running({ reload: reload('succeeded'), indexStarted: false, services: READY_SERVICES })),
+      memory(),
+      'index',
+    ],
+    [
+      'never indexed, indexing started from this page',
+      view(running({ indexStarted: false, services: READY_SERVICES })),
+      memory({ indexRequested: true }),
+      'done',
+    ],
+    [
+      'indexed before, opened after a restart',
+      view(running({ indexStarted: true, services: READY_SERVICES })),
+      memory(),
+      'finished',
+    ],
+    [
+      'indexed before, opened during this run, services up',
+      view(running({ reload: reload('succeeded'), indexStarted: true, services: READY_SERVICES })),
+      memory(),
+      'finished',
+    ],
+    [
+      'never indexed, but no profile recorded',
+      view(
+        running({
+          indexStarted: false,
+          profile: { recorded: false, id: null },
+          services: READY_SERVICES,
+        }),
+      ),
+      memory(),
+      'finished',
+    ],
+    [
+      'never indexed, a folder change after setup',
+      view(running({ indexStarted: false, services: READY_SERVICES })),
+      memory({ runningJob: 'filesystem-root' }),
+      'finished',
+    ],
   ])('%s → %s', (_label, v, m, expected) => {
     expect(deriveStep(v, m)).toBe(expected);
   });

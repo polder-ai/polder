@@ -10,6 +10,7 @@ the installation are temporary folders with synthetic files.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -525,7 +526,82 @@ def test_a_fresh_install_has_nothing(install, tmp_path):
         "models": "missing",
         "configs": False,
         "filesystem_root": {"state": "missing", "path": None},
+        "index_started": False,
     }
+
+
+def test_index_started_follows_the_marker_run_all_writes(install, tmp_path):
+    data = tmp_path / "data"
+    _record(data)
+    marker = data / "index-state.json"
+
+    assert _status(install, data)["index_started"] is False
+    marker.write_text(json.dumps({"index_started_at": "2026-11-25T10:00:00+01:00"}), "utf-8")
+    assert _status(install, data)["index_started"] is True
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{not json",
+        "[]",
+        "{}",
+        '{"index_started_at": ""}',
+        '{"index_started_at": 5}',
+        '{"index_started_at": "yesterday"}',
+        # A terminal escape sequence after a valid time is not a time.
+        json.dumps({"index_started_at": "2026-11-25T10:00:00\x1b[2J"}),
+        # A valid time in a file larger than run-all ever writes: not read at all.
+        json.dumps({"index_started_at": "2026-11-25T10:00:00+01:00", "pad": "x" * 5000}),
+    ],
+)
+def test_a_marker_without_a_start_time_is_no_index_run(install, tmp_path, content):
+    data = tmp_path / "data"
+    _record(data)
+    (data / "index-state.json").write_text(content, encoding="utf-8")
+
+    status = _status(install, data)
+
+    assert status["index_started"] is False
+    assert "problem" not in status
+
+
+def test_a_marker_that_is_a_folder_is_no_index_run(install, tmp_path):
+    data = tmp_path / "data"
+    _record(data)
+    (data / "index-state.json").mkdir()
+
+    status = _status(install, data)
+
+    assert status["index_started"] is False
+    assert "problem" not in status
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX")
+def test_a_marker_that_is_a_pipe_is_never_opened(install, tmp_path):
+    data = tmp_path / "data"
+    _record(data)
+    os.mkfifo(data / "index-state.json")  # opening it to read would block
+
+    assert _status(install, data)["index_started"] is False
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="POSIX modes; root reads anything"
+)
+def test_an_unreadable_marker_is_no_index_run_and_a_problem(install, tmp_path):
+    data = tmp_path / "data"
+    _record(data)
+    marker = data / "index-state.json"
+    marker.write_text(json.dumps({"index_started_at": "2026-11-25T10:00:00"}), "utf-8")
+    marker.chmod(0)
+    try:
+        status = _status(install, data)
+    finally:
+        marker.chmod(0o600)
+
+    assert status["index_started"] is False
+    assert "index state:" in status["problem"]
 
 
 def test_a_recorded_profile_without_its_models_is_models_missing(install, tmp_path):

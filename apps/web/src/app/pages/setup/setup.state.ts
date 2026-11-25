@@ -20,6 +20,7 @@
  *     ready                  branding, folder, finish (a folder set already skips both)
  *   running mode:
  *     finished in this run   finish until the services answer, then index, then done
+ *     never indexed          the same: run-all says no index run ever started (indexStarted)
  *     otherwise              finished: setup was done before
  *
  * Polling ({@link Poller}): the status every {@link STATUS_POLL_MS}, a running job every
@@ -156,13 +157,17 @@ export function deriveStep(view: StatusView, memory: WizardMemory): SetupStep {
   if (!status.channel.available) return 'no-channel';
   const reload = status.reload?.state ?? null;
   if (status.channel.mode === 'running') {
+    if (memory.runningJob === 'filesystem-root') return 'finished';
     // Finished by this page, or by this run of Polder (a page opened during the reload).
     const justFinished = memory.finishRequested || reload === 'succeeded';
-    if (!justFinished || memory.runningJob === 'filesystem-root') return 'finished';
+    // run-all says no index run ever started (an older run-all does not say: undefined), so
+    // setup is not over yet, also on a page opened after a restart.
+    const neverIndexed = status.profile.recorded && status.indexStarted === false;
+    if (!justFinished && !neverIndexed) return 'finished';
     if (memory.indexRequested) return 'done';
     if (!servicesReady(status) && !memory.waitSkipped) return 'finish';
     // Another page started the reload: once everything answers, this one has nothing to wait for.
-    return memory.finishRequested || memory.waitSkipped ? 'index' : 'finished';
+    return memory.finishRequested || memory.waitSkipped || neverIndexed ? 'index' : 'finished';
   }
   // Setup mode (or a mode run-all did not name).
   if (memory.runningJob === 'hardware') return 'hardware';

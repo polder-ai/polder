@@ -552,6 +552,14 @@ INDEX = {
 }
 
 
+@pytest.fixture(autouse=True)
+def index_marker(monkeypatch, tmp_path) -> Path:
+    """Where run-all records that an index run started: a temporary folder, never the checkout."""
+    marker = tmp_path / "data" / "index-state.json"
+    monkeypatch.setattr(run_all, "index_state_file", lambda env=None, root=None: marker)
+    return marker
+
+
 def _control(children, selected, skipped=None, running=(AGENT,)):
     runners = []
     for name, _ignored in selected:
@@ -617,6 +625,9 @@ def test_index_names_why_the_agent_does_not_run(children):
     code, body = control.index()
 
     assert code == 409
+    assert body["error"] == (
+        f"no agent could start indexing: {AGENT}: agents/filesystem/config.yaml does not exist"
+    )
     assert body["results"] == [
         {
             "service": AGENT,
@@ -626,7 +637,26 @@ def test_index_names_why_the_agent_does_not_run(children):
     ]
 
 
-def test_index_goes_through_the_agent_when_its_key_is_set(children, agent_stub, monkeypatch):
+def test_a_refused_index_names_every_agent_once_and_records_nothing(children, index_marker):
+    other = "notes-agent"
+    selected = [_spec(AGENT, 7777, index=INDEX), _spec(other, 7778, index=INDEX)]
+    control = _control(children, selected, skipped={other: "it was turned off"})
+    started, _events, _honors = children
+    started[-1].rc = 1  # the agent exited
+
+    code, body = control.index()
+
+    assert code == 409
+    assert body["error"] == (
+        f"no agent could start indexing: {AGENT} is not running; {other}: it was turned off"
+    )
+    assert [r["service"] for r in body["results"]] == [AGENT, other]
+    assert not index_marker.exists(), "a refused request is not an index run"
+
+
+def test_index_goes_through_the_agent_when_its_key_is_set(
+    children, agent_stub, monkeypatch, index_marker
+):
     monkeypatch.setenv("POLDER_EXAMPLE_API_KEY", "k-123")
     control = _control(children, [_spec(AGENT, agent_stub, index=INDEX)])
 
@@ -636,6 +666,7 @@ def test_index_goes_through_the_agent_when_its_key_is_set(children, agent_stub, 
     assert body["results"] == [{"service": AGENT, "status": "started", "via": "agent"}]
     assert AgentStub.keys == ["k-123"]
     assert control.status()[1]["index"][0]["via"] == "agent"
+    assert json.loads(index_marker.read_text(encoding="utf-8"))["index_started_at"]
 
 
 def _pipeline(monkeypatch, resolved: list[str]):
@@ -657,6 +688,7 @@ def test_without_a_key_index_runs_the_pipeline_once(children, monkeypatch):
     second = control.index()
 
     assert first == (202, {"results": [{"service": AGENT, "status": "started", "via": "pipeline"}]})
+    assert second[0] == 200
     assert second[1]["results"][0]["status"] == "already-running"
     assert resolved == ["polder-example-pipeline"]
     assert started[-1].cmd == ["pipeline"]
@@ -683,6 +715,72 @@ def test_index_falls_back_to_the_pipeline_when_the_agent_refuses(
     assert "wrong" not in err, "the key is never logged"
 
 
+def test_an_index_run_that_starts_or_already_runs_is_recorded(children, monkeypatch, index_marker):
+    monkeypatch.delenv("POLDER_EXAMPLE_API_KEY", raising=False)
+    _pipeline(monkeypatch, [])
+    control = _control(children, [_spec(AGENT, 7777, index=INDEX)])
+
+    assert control.index()[0] == 202
+    first = json.loads(index_marker.read_text(encoding="utf-8"))
+    index_marker.unlink()
+    assert control.index()[0] == 200  # already-running
+    second = json.loads(index_marker.read_text(encoding="utf-8"))
+
+    for recorded in (first, second):
+        assert list(recorded) == ["index_started_at"]
+        assert run_all.datetime.fromisoformat(recorded["index_started_at"]).tzinfo is not None
+    assert not list(index_marker.parent.glob(".*.tmp")), "the temporary file is renamed"
+
+
+def test_a_marker_that_cannot_be_written_never_fails_the_index_request(
+    children, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.delenv("POLDER_EXAMPLE_API_KEY", raising=False)
+    _pipeline(monkeypatch, [])
+    blocker = tmp_path / "a-file"
+    blocker.write_text("not a folder", encoding="utf-8")
+    marker = blocker / "index-state.json"
+    monkeypatch.setattr(run_all, "index_state_file", lambda env=None, root=None: marker)
+    control = _control(children, [_spec(AGENT, 7777, index=INDEX)])
+
+    code, body = control.index()
+
+    assert code == 202
+    assert body["results"][0]["status"] == "started"
+    assert "could not record that indexing started" in capsys.readouterr().err
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_the_marker_is_owner_only(children, monkeypatch, index_marker):
+    monkeypatch.delenv("POLDER_EXAMPLE_API_KEY", raising=False)
+    _pipeline(monkeypatch, [])
+    control = _control(children, [_spec(AGENT, 7777, index=INDEX)])
+
+    assert control.index()[0] == 202
+    assert stat.S_IMODE(index_marker.stat().st_mode) == 0o600
+
+
+def test_a_failed_rename_removes_the_temporary_file_and_still_indexes(
+    children, monkeypatch, index_marker, capsys
+):
+    monkeypatch.delenv("POLDER_EXAMPLE_API_KEY", raising=False)
+    _pipeline(monkeypatch, [])
+    control = _control(children, [_spec(AGENT, 7777, index=INDEX)])
+
+    def busy(src, dst):  # as on Windows while a reader holds the file open
+        raise PermissionError(13, "the file is in use", str(dst))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run_all.os, "replace", busy)
+        code, _body = control.index()
+
+    assert code == 202
+    assert "could not record that indexing started" in capsys.readouterr().err
+    assert not index_marker.exists()
+    assert list(index_marker.parent.iterdir()) == [], "the temporary file is removed"
+
+
 def test_index_is_refused_while_stopping(children):
     control = _control(children, [_spec(AGENT, 7777, index=INDEX)])
     control.request_stop("test")
@@ -691,11 +789,12 @@ def test_index_is_refused_while_stopping(children):
     assert control.status()[1]["supervisor"]["state"] == "stopping"
 
 
-def test_a_stop_started_by_ctrl_c_also_closes_index(children):
+def test_a_stop_started_by_ctrl_c_also_closes_index(children, index_marker):
     control = _control(children, [_spec(AGENT, 7777, index=INDEX)])
     control.begin_stop()
 
     assert control.index() == (409, {"error": "Polder is stopping"})
+    assert not index_marker.exists()
 
 
 def test_status_reports_state_and_whether_the_port_answers(children, monkeypatch):

@@ -400,8 +400,9 @@ export class ChatService {
 
   /**
    * A stream `error` event: fusion failures get their own state, `fatal`
-   * ends the answer, anything else is a non-fatal agent or gateway warning
-   * the stream survives.
+   * ends the answer, the gateway's `no_sources_reached` is left to the
+   * `no_results` answer that follows it, and anything else is a non-fatal
+   * agent warning the stream survives.
    */
   private handleErrorEvent(evt: ErrorEvent): void {
     if (evt.source === 'fusion') {
@@ -409,6 +410,10 @@ export class ChatService {
       this.handleFusionUnavailable(evt.message);
     } else if (evt.source === 'fatal') {
       this.handleFatal(streamErrorText(evt.code), evt.message);
+    } else if (evt.source === 'gateway' && evt.code === 'no_sources_reached') {
+      // Not a skipped source: no agent returned a snippet, and the gateway's
+      // `no_results` answer that follows says so.
+      return;
     } else {
       // Non-fatal: the gateway keeps going. Tracked for the inline
       // "source skipped" notice above the answer.

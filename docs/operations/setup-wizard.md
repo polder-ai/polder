@@ -37,6 +37,29 @@ routes do not exist, and the page says that the operators set up such an install
 Then the wizard sends you to the chat. Answers grow as documents are indexed: a question asked
 early may find more after indexing has finished.
 
+### Indexing and restarts
+
+run-all records when an index run starts in `index-state.json`, next to `state.json` in your
+Polder data folder. It writes the file when the request starts at least one agent, or when an
+agent already runs its index. A refused request writes nothing.
+
+If Polder restarts after the profile was recorded but before any index run started, the wizard
+does not say that setup is finished. It comes back to the indexing step, after the waiting screen
+if the services do not answer yet. After an index run has started, a restart shows the finished
+page. An installation that indexed before `index-state.json` existed has no such file, so the
+wizard offers the indexing step once more; one click on it writes the file.
+
+An installation where no agent can index (for example, Polder started with `--only` and without
+the filesystem agent) sees the indexing step after every restart, because run-all always refuses
+the request. Leave the step with the **Go to the chat** link, or fix the cause and run
+`polder index`.
+
+When run-all refuses the request, the step shows its reason, for example
+`no agent could start indexing: filesystem-agent is not running`. (An older run-all sends only
+the per-agent reasons; the gateway then shows `filesystem-agent: filesystem-agent is not running`.)
+`polder index` prints one line per agent, `Cannot index filesystem-agent: <why>`. It prints
+`Cannot index: <error>` only when run-all lists no agents.
+
 ### Models: download or import
 
 The two ways are equal ([ADR 0008](../adr/0008-network-policy-and-model-provisioning.md)):
@@ -90,7 +113,9 @@ Once setup is finished, `/setup` shows that Polder is set up and how to change t
 | A pack is refused | The reason is shown under the path: it must be a full path to a `.zip` on this computer, not on a network share. |
 | The folder step warns about a network share | The folder works, but indexing is slower and stops while the share cannot be reached. |
 | A service does not start after "Finish setup and start" | `polder doctor` (or `Polder.cmd doctor`, `./Polder.command doctor`) says why; `polder logs` shows the log. **Continue anyway** goes on to indexing and the chat. |
-| Indexing says "Polder cannot do this yet" | The reason from the supervisor is shown below it, for example that no service that indexes runs yet. Wait until the services answer and try again. |
+| Indexing is refused | The step shows run-all's reason, for example `no agent could start indexing: filesystem-agent is not running`. Wait until the services answer and try again. |
+| The wizard opens at the indexing step after a restart | No index run has started yet, so setup is not over. Start indexing, or run `polder index`. |
+| A question finds nothing right after setup | No index run has started. `polder doctor` warns about it; see [Troubleshooting](../troubleshooting.md#no-relevant-information-was-found-in-the-connected-sources-try-rephrasing-your-question). |
 
 `polder doctor` in an installed Polder points to this wizard wherever a checkout would run
 `tools/setup.py`.

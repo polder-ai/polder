@@ -110,6 +110,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -198,10 +199,13 @@ from polder_sdk.env import resolve_env_refs  # noqa: E402
 from polder_sdk.leftovers import current_boot, find_leftovers  # noqa: E402
 from polder_sdk.net import ENV_LLAMA_API_KEY  # noqa: E402
 from polder_sdk.paths import (  # noqa: E402
+    DataDirError,
     config_dir,
     config_file_for,
     data_dir,
     ensure_data_dir,
+    ensure_private_dir,
+    index_state_file,
     logs_dir,
     model_path,
     private_dir_problems,
@@ -3435,7 +3439,8 @@ class SupervisorControl:
         elif "already-running" in statuses:
             code = 200
         else:
-            code = 409
+            return 409, {"error": refused_index_summary(results), "results": results}
+        record_index_started()  # outside the lock: a random temporary name per write
         return code, {"results": results}
 
     def _trigger(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
@@ -3482,6 +3487,60 @@ class SupervisorControl:
 def env_of(spec: dict[str, Any]) -> dict[str, str]:
     """A spec's `env:` block as strings."""
     return {str(k): str(v) for k, v in (spec.get("env") or {}).items()}
+
+
+def refused_index_summary(results: list[dict[str, Any]]) -> str:
+    """One sentence for a refused index request: every agent's reason, by name.
+
+    The gateway and ``polder index`` show a top-level ``error``; the per-agent ``results``
+    stay in the answer as well.
+    """
+    reasons: list[str] = []
+    for result in results:
+        name = str(result.get("service") or "")
+        why = str(result.get("error") or result.get("status") or "unknown")
+        reasons.append(why if why.startswith(name) else f"{name}: {why}")
+    return "no agent could start indexing: " + "; ".join(reasons)
+
+
+def record_index_started(now: datetime | None = None) -> Path | None:
+    """Write when an index run started to ``index-state.json`` next to ``state.json``.
+
+    The setup status (``index_started``) and ``polder doctor`` read it: without it, a finished
+    setup has never indexed anything. Written as ``run.json`` is (:func:`write_run_file`): a
+    temporary file with a random name, created exclusively and owner-only (0600 where the
+    system has file modes), then a rename; the temporary file is removed on any failure. Two
+    requests at once therefore need no lock. A failure is a warning and never fails the index
+    request: on Windows, a reader that holds the file open at that moment can make the rename
+    fail, and then this run is not recorded (harmless: the next index run records it).
+    Returns the file, or None when it could not be written.
+    """
+    started_at = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+    try:
+        path = index_state_file(os.environ, REPO_ROOT)
+        ensure_private_dir(path.parent)
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    except (OSError, DataDirError) as exc:
+        warn(f"could not record that indexing started: {exc}")
+        return None
+    temporary = Path(name)
+    try:
+        # Wrapped at once, so the file is closed before the cleanup below (Windows cannot
+        # remove an open file).
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            if hasattr(os, "fchmod"):
+                os.fchmod(out.fileno(), 0o600)
+            json.dump({"index_started_at": started_at}, out, indent=2)
+            out.write("\n")
+        os.replace(temporary, path)
+    except BaseException as exc:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        if not isinstance(exc, OSError):
+            raise
+        warn(f"could not record that indexing started: {exc}")
+        return None
+    return path
 
 
 def stop_after_console(

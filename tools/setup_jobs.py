@@ -588,6 +588,48 @@ def _platform_config_present(root: Path, env: Mapping[str, str]) -> bool:
     return target.is_file() or (root / PLATFORM_CONFIG).is_file()
 
 
+#: The most of ``index-state.json`` that is read; run-all writes well under 100 bytes.
+INDEX_STATE_MAX_BYTES = 4096
+
+
+def _index_started(root: Path, env: Mapping[str, str], problems: list[str]) -> bool:
+    """Whether run-all recorded an index run: ``index-state.json`` with an ``index_started_at``.
+
+    Only a regular file of at most :data:`INDEX_STATE_MAX_BYTES` is read, and its
+    ``index_started_at`` counts only when it is an ISO 8601 time. Anything else (missing, a
+    folder or pipe, too large, not JSON, no valid time) is False; a file that cannot be read for
+    another reason than not being there is False and a problem.
+    """
+    try:
+        path = paths.index_state_file(env, root)
+    except paths.DataDirError:  # already a problem: the recorded profile could not be read
+        return False
+    try:
+        if not path.is_file():
+            return False
+        with path.open("rb") as handle:
+            raw = handle.read(INDEX_STATE_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        problems.append(f"index state: {exc}")
+        return False
+    if len(raw) > INDEX_STATE_MAX_BYTES:
+        return False
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):  # not JSON or UTF-8: the next index run rewrites it
+        return False
+    started_at = document.get("index_started_at") if isinstance(document, dict) else None
+    if not isinstance(started_at, str):
+        return False
+    try:
+        datetime.fromisoformat(started_at)
+    except ValueError:
+        return False
+    return True
+
+
 def setup_status(
     root: Path,
     env: Mapping[str, str],
@@ -599,7 +641,8 @@ def setup_status(
 
     ``state`` is the first thing missing: ``models-missing`` (no profile recorded, which happens
     only once its models are verified, or its files are gone), ``configs-missing``, or ``ready``.
-    ``problem`` appears when something could not be read.
+    ``index_started`` says whether run-all ever started an index run here (its
+    ``index-state.json``). ``problem`` appears when something could not be read.
     """
     tools = tools_dir or root / "tools"
     problems: list[str] = []
@@ -642,6 +685,7 @@ def setup_status(
         "models": models,
         "configs": configs,
         "filesystem_root": {"state": fs_state, "path": fs_path},
+        "index_started": _index_started(root, env, problems),
     }
     if problems:
         status["problem"] = "; ".join(problems)

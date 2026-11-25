@@ -154,6 +154,16 @@ def test_relative_data_dir_is_refused() -> None:
         paths.data_dir({paths.ENV_DATA_DIR: "relative/polder"})
 
 
+def test_the_index_state_file_sits_next_to_state_json(tmp_path: Path) -> None:
+    data = tmp_path / AWKWARD
+    assert paths.index_state_file({paths.ENV_DATA_DIR: str(data)}) == data / "index-state.json"
+    assert paths.index_state_file({}, root=tmp_path) == tmp_path / "data" / "index-state.json"
+    # Without a root, the checkout is POLDER_ROOT (as for state.json).
+    assert paths.index_state_file({}) == tmp_path / "repo" / "data" / "index-state.json"
+    with pytest.raises(paths.DataDirError, match="absolute"):
+        paths.index_state_file({paths.ENV_DATA_DIR: "relative/polder"})
+
+
 @pytest.mark.parametrize(
     ("value", "folder", "rest"),
     [

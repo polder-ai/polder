@@ -271,6 +271,12 @@ export interface SetupStatus {
   folder: { state: SetupFolderState | null; path: string | null };
   reload: SetupReloadState | null;
   services: SetupServiceStatus[];
+  /**
+   * Whether an index run was ever started on this installation (run-all keeps a marker next to
+   * `state.json`). Absent when run-all did not say (an older run-all, or no channel): the
+   * wizard then cannot tell and assumes nothing.
+   */
+  indexStarted?: boolean;
   /** What run-all could not read, in English. */
   problem?: string;
 }

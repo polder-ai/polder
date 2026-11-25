@@ -16,6 +16,7 @@ import {
   ControlChannelUnavailableError,
   ControlChannelUntrustedError,
   controlChannelFromEnv,
+  errorText,
   loopbackPort,
 } from './control-channel.client';
 import { authorized, FAKE_TOKEN, type FakeChannel, startFakeChannel } from './setup.test-utils';
@@ -27,6 +28,96 @@ describe('channelProof', () => {
     expect(channelProof('T'.repeat(43), '0123456789abcdef0123456789abcdef')).toBe(
       'f78ee45dcb35a09054f3f232916afd1ed8a68996cb318411c7ed3b06319f2bc6',
     );
+  });
+});
+
+describe('errorText', () => {
+  it("takes run-all's own error text, printable", () => {
+    expect(errorText({ error: 'no profile\nis recorded', results: [] })).toBe(
+      'no profile is recorded',
+    );
+  });
+
+  it('builds the reason from the services when there is no error text (an older run-all)', () => {
+    expect(
+      errorText({
+        results: [
+          {
+            service: 'filesystem-agent',
+            status: 'not-running',
+            error: 'filesystem-agent is not running',
+          },
+          { service: 'other-agent', status: 'started', via: 'pipeline' },
+          { service: 'third\u0007agent', status: 'failed', error: 'could not\r\nstart' },
+          'not an object',
+          { status: 'failed', error: 'no pipeline configured' },
+        ],
+      }),
+    ).toBe(
+      'filesystem-agent: filesystem-agent is not running; third agent: could not start; ' +
+        'no pipeline configured',
+    );
+  });
+
+  it('prefers the error text over the services', () => {
+    expect(
+      errorText({
+        error: 'Polder is stopping',
+        results: [{ service: 'filesystem-agent', error: 'filesystem-agent is not running' }],
+      }),
+    ).toBe('Polder is stopping');
+  });
+
+  it('caps the reason at 300 characters', () => {
+    const results = Array.from({ length: 10 }, (_, i) => ({
+      service: `agent-${i}`,
+      error: 'x'.repeat(100),
+    }));
+    expect(errorText({ results })).toHaveLength(300);
+    expect(errorText({ error: 'y'.repeat(500) })).toHaveLength(300);
+  });
+
+  it('replaces C1 controls, bidi marks, zero-width characters and line separators', () => {
+    const hidden = [
+      '\u0085',
+      '\u009b',
+      '؜',
+      '​',
+      '‌',
+      '‍',
+      '‎',
+      '‏',
+      ' ',
+      ' ',
+      '‪',
+      '‮',
+      '⁦',
+      '⁩',
+      '﻿',
+    ];
+    for (const ch of hidden) {
+      expect(errorText({ error: `a${ch}b` })).toBe('a b');
+      expect(errorText({ results: [{ service: `x${ch}y`, error: `c${ch}d` }] })).toBe('x y: c d');
+    }
+    // Printable text outside those ranges stays.
+    expect(errorText({ error: 'café – 文書 ✓' })).toBe('café – 文書 ✓');
+  });
+
+  it('caps on code points, never splitting a surrogate pair', () => {
+    const emoji = '\u{1F4C1}'; // two UTF-16 code units
+    const own = errorText({ error: emoji.repeat(400) });
+    expect(Array.from(own)).toHaveLength(300);
+    expect(own).toBe(emoji.repeat(300));
+    const built = errorText({ results: [{ service: 'a', error: `x${emoji.repeat(400)}` }] });
+    expect(Array.from(built)).toHaveLength(300);
+    expect(built.endsWith(emoji)).toBe(true);
+    expect(/[\ud800-\udbff](?![\udc00-\udfff])/.test(built)).toBe(false);
+  });
+
+  it('is empty when the answer gives no reason', () => {
+    expect(errorText({})).toBe('');
+    expect(errorText({ error: '  ', results: [{ service: 'a', status: 'failed' }] })).toBe('');
+    expect(errorText({ results: 'filesystem-agent' })).toBe('');
   });
 });
 

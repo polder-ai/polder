@@ -575,6 +575,51 @@ describe('setup HTTP API', () => {
       });
     });
 
+    it("prefers run-all's own 409 text, not doubled with the services' reasons", async () => {
+      channel.routes.set('POST /index', () => ({
+        status: 409,
+        body: {
+          error: 'no agent could start indexing: filesystem-agent is not running',
+          results: [
+            {
+              service: 'filesystem-agent',
+              status: 'not-running',
+              error: 'filesystem-agent is not running',
+            },
+          ],
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/index'));
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({
+        code: 'not_ready',
+        message: 'no agent could start indexing: filesystem-agent is not running',
+      });
+    });
+
+    it("gives the services' reasons when run-all's 409 has no error text", async () => {
+      channel.routes.set('POST /index', () => ({
+        status: 409,
+        body: {
+          results: [
+            {
+              service: 'filesystem-agent',
+              status: 'not-running',
+              error: 'filesystem-agent is not running',
+            },
+          ],
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/index'));
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({
+        code: 'not_ready',
+        message: 'filesystem-agent: filesystem-agent is not running',
+      });
+    });
+
     it('maps another status to 502 `channel_error`', async () => {
       channel.routes.set('POST /index', () => ({ status: 500, body: { error: 'KeyError' } }));
       await start();
@@ -655,6 +700,31 @@ describe('setup HTTP API', () => {
         reload: null,
         services: [],
       });
+    });
+
+    it.each([true, false])('passes on index_started (%s)', async (started) => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: { mode: 'running', setup: { profile: 'cpu-16gb', index_started: started } },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body.indexStarted).toBe(started);
+    });
+
+    it.each([
+      ['absent', { setup: { profile: 'cpu-16gb' } }],
+      ['not a boolean', { setup: { profile: 'cpu-16gb', index_started: 'yes' } }],
+      ['outside the setup section', { setup: { profile: 'cpu-16gb' }, index_started: false }],
+    ])('leaves indexStarted out when run-all does not say (%s)', async (_label, extra) => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: { mode: 'running', ...extra },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.status).toBe(200);
+      expect(res.body).not.toHaveProperty('indexStarted');
     });
 
     const empty = {

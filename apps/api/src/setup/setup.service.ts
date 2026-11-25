@@ -2,9 +2,10 @@
  * SetupService: the setup wizard's actions (issue #48), run as jobs under run-all through its
  * control channel (ControlChannelClient), in single-user mode only.
  *
- *   - status(): run-all's `GET /status` (its `mode`, its `setup` and `reload` sections and the
- *     services), in the gateway's camelCase. Without a channel, or when it does not answer:
- *     `channel.available: false` and nulls, never an error.
+ *   - status(): run-all's `GET /status` (its `mode`, its `setup` and `reload` sections, the
+ *     services, and `setup.index_started` when run-all names it), in the gateway's camelCase.
+ *     Without a channel, or when it does not answer: `channel.available: false` and nulls,
+ *     never an error.
  *   - hardware(): reuses the hardware job of this gateway run while it runs or once it
  *     succeeded; otherwise starts one. Answers the job with its state.
  *   - downloadModels(), importPack(), setFolder(): start a job (202 `{id, kind, state}`).
@@ -284,6 +285,8 @@ function toStatus(body: Record<string, unknown>): SetupStatus {
     }
     const problem = text(setup['problem'], 300);
     if (problem) status.problem = problem;
+    // Whether an index run ever started; an older run-all does not say, and then neither do we.
+    if (typeof setup['index_started'] === 'boolean') status.indexStarted = setup['index_started'];
   }
   const reload = body['reload'];
   if (isRecord(reload)) {

@@ -299,6 +299,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The setup wizard returns to the indexing step after a restart until an index run has started;
+  run-all records it in `index-state.json`. The wizard now shows run-all's reason for a refused
+  index request instead of "run-all cannot do this yet" (#129).
+- `polder doctor` warns when no index run has started since the setup, because questions find
+  nothing until the documents are indexed (#129).
+- The chat no longer shows "Source gateway was skipped" when nothing was found (#129).
 - On macOS, `Polder.command` now checks for the quarantine mark before it runs the Python (every
   command except `stop`) and, if the mark is there, explains it and prints the `xattr` command
   without running the Python. Before, "Open Anyway" let the Python run on macOS 27 and macOS then

@@ -437,9 +437,9 @@ that is not yours alone, and neither prints the token or the key.
 
 | Route | Effect |
 |---|---|
-| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers, `last_error`, `last_error_from_previous_start`, `up_s`, and `start_waits`), the skipped services and why, index runs, `mode` (`setup` or `running`), `setup` (what setup has done so far), and `reload` (how the last reload went) |
+| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers, `last_error`, `last_error_from_previous_start`, `up_s`, and `start_waits`), the skipped services and why, index runs, `mode` (`setup` or `running`), `setup` (what setup has done so far, including `index_started`: true once an index run started, read from `index-state.json`), and `reload` (how the last reload went) |
 | `POST /stop` | the stop protocol (see [Stopping](#stopping)); answers with the report when it is done |
-| `POST /index` | starts indexing through each running service with an `index:` block |
+| `POST /index` | starts indexing through each running service with an `index:` block; answers 202 (started), 200 (already running), or 409 with a top-level `error` and the per-service `results`; on 202 and 200 it writes `<data>/index-state.json`, never on 409 |
 | `POST /jobs` | starts a setup job (see [Setup mode and setup jobs](#setup-mode-and-setup-jobs)); body `{"kind": ..., "args": {...}}` |
 | `GET /jobs/<id>` | a setup job's state, progress, result, and error |
 | `POST /jobs/<id>/cancel` | ends a running setup job; waits up to 5 seconds for it |

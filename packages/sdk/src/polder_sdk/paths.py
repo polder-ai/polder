@@ -80,6 +80,8 @@ TOP_LEVEL_DIRS = (CONFIG_DIR_NAME, MODELS_DIR_NAME, INDEX_DIR_NAME, DB_DIR_NAME,
 #: Written by tools/download-models.py into a models folder it downloads to; cleanup-models.py
 #: deletes unattended (-y) only in a folder that carries it.
 MODELS_MARKER_NAME = ".polder-models"
+#: Next to ``state.json``: when the last index run started (see :func:`index_state_file`).
+INDEX_STATE_FILE_NAME = "index-state.json"
 PRIVATE_MODE = 0o700
 #: How deep, and how many folders in all, :func:`ensure_data_dir` looks under ``<data>/config``
 #: for folders to repair (``config/agents/<id>`` is two levels deep). Safety caps, not settings.
@@ -236,6 +238,22 @@ def logs_dir(component: str | None = None, env: Mapping[str, str] | None = None)
 def branding_dir(env: Mapping[str, str] | None = None) -> Path | None:
     """``<data>/branding``: the uploaded logo's PNG files, written by the API gateway."""
     return _under(BRANDING_DIR_NAME, env)
+
+
+def index_state_file(env: Mapping[str, str] | None = None, root: Path | None = None) -> Path:
+    """``index-state.json`` next to ``state.json`` (see :func:`polder_sdk.profile.state_file`).
+
+    run-all writes it when an index run starts; the setup status and ``polder doctor`` read it.
+    Imported here, not at the top: :mod:`polder_sdk.profile` imports this module, and this file
+    must also load by file path before the SDK is importable (``tools/setup.py``), which never
+    calls this function.
+
+    Raises:
+        DataDirError: ``POLDER_DATA_DIR`` is set to a relative path.
+    """
+    from polder_sdk.profile import state_file
+
+    return state_file(env, root).parent / INDEX_STATE_FILE_NAME
 
 
 # ---------------------------------------------------------------------------
