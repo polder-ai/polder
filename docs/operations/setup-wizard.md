@@ -70,8 +70,56 @@ The two ways are equal ([ADR 0008](../adr/0008-network-policy-and-model-provisio
   start the download. Every file is checked against its pinned SHA-256. The progress shows the step,
   the file, the bytes so far against the size, the rate, and the time left. You can cancel; a
   later download resumes the files already started.
-- **Import a model pack.** Type the full path of a pack (`.zip`) on this computer. A pack on a
-  network share is refused: copy it to this computer first. Nothing goes over the network.
+- **Import a model pack.** Choose a pack from the list **Model packs found on this computer**, or
+  type the full path of a pack (`.zip`) on this computer. A pack on a Windows network share is
+  refused: copy it to this computer first. Nothing goes over the network.
+
+#### Model packs found on this computer
+
+The models step searches for packs when it opens, as long as no other setup job runs. It lists
+them newest first, with the folder, the size, the date, and the profile named in the file name.
+Choosing one fills the path field. The import then works as when you type the path. **Search
+again** repeats the search, for example after you copied a pack into one of the folders. The text
+field stays as the fallback.
+
+The search is read-only:
+
+- It looks for files named `polder-models-*.zip`, one level deep (not in subfolders), in the
+  Polder folder, the folder that holds it, and `Downloads` and `Desktop` in the home folder.
+- It lists at most 20 packs. It lists only regular files: links are left out. On macOS and Linux
+  it lists only files owned by the account that runs Polder. A file with a modification time in
+  the future sorts as "now". A path longer than the usual path limit is left out.
+- It recognizes only Windows network shares (UNC paths) and leaves them out, by the same rules as
+  the import. A network volume mounted on macOS or Linux (for example under `/Volumes` or
+  `/mnt`) counts as local, so a `Downloads` folder on a NAS is searched.
+- It never opens a pack. The import still checks every file in it.
+- A search that runs longer than `timeout_s` (20 seconds by default) is stopped and ends as
+  failed. The wizard also cancels a search that does not finish, and a search that is still
+  running when you leave the step.
+- It runs as the account that runs Polder (run-all), not as the browser's user. Where that is
+  another account, for example a Windows scheduled task running as SYSTEM or a launchd or
+  systemd service account, `Downloads` and `Desktop` are that account's folders, not yours. On
+  Windows, a `Downloads` folder moved through the Windows known folders is not followed; only
+  `%USERPROFILE%\Downloads` is searched. In these cases copy the pack into the Polder folder, or
+  type its path.
+- Which folders, which name pattern, and which limits apply are set in `tools/run-all.yaml` under
+  `setup_jobs.find_packs` ([Process supervisor](run-all.md#setup-jobs-configuration)).
+
+On macOS, the first search can make macOS ask whether Terminal (or Polder) may access the
+`Downloads` or `Desktop` folder. The prompt appears on the computer that Polder runs on. If you
+answer "Don't Allow", the search leaves those folders out; the other folders and the text field
+still work.
+
+A file that only lives in iCloud Drive or OneDrive (files on demand) is downloaded by the
+operating system when Polder imports it. Keep the pack on the computer itself for a fully offline
+import. This holds when you type the path too.
+
+The list comes from `POST /api/setup/models/find-packs`. Like `/api/setup/hardware`, it is for
+the administrator only. With an older run-all that does not know the search, the step shows the
+text field only.
+
+To copy the path of a pack: on macOS, hold Option, right-click the file, and choose **Copy as
+Pathname**. On Windows, hold Shift, right-click the file, and choose **Copy as path**.
 
 Known limitation: the wizard does not show the total size of a download before it starts. The
 size of each file appears in the progress once that file starts.
@@ -110,6 +158,7 @@ Once setup is finished, `/setup` shows that Polder is set up and how to change t
 | The page says your administrator session ended, or sends you to the chat | The one-time sign-in expired (the admin session lasts 12 hours). Start Polder again with the launcher; it opens the wizard with a fresh sign-in. |
 | "Polder is busy with another setup step" | One setup job runs at a time. Wait for it to finish, or cancel it in the step that shows its progress. |
 | A download fails | The step shows the reason. A host that is not on the allow-list, a checksum that does not match, or a lost connection stop the download; try again, or import a model pack instead. |
+| No pack is listed although you have one | The search looks only in the places above, one level deep. Copy the pack into the Polder folder and choose **Search again**, or type its path. |
 | A pack is refused | The reason is shown under the path: it must be a full path to a `.zip` on this computer, not on a network share. |
 | The folder step warns about a network share | The folder works, but indexing is slower and stops while the share cannot be reached. |
 | A service does not start after "Finish setup and start" | `polder doctor` (or `Polder.cmd doctor`, `./Polder.command doctor`) says why; `polder logs` shows the log. **Continue anyway** goes on to indexing and the chat. |

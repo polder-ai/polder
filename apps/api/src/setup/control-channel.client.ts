@@ -378,19 +378,21 @@ export function errorText(body: Record<string, unknown>): string {
 }
 
 /**
- * Characters that must not reach a page or a log line as they are: C0 and C1 controls, bidi
- * marks and overrides (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069), zero-width
- * characters (U+200B–U+200D, U+FEFF), and the line and paragraph separators (U+2028, U+2029).
+ * Characters that must not reach a page or a log line as they are: C0 and C1 controls, every
+ * format character (`\p{Cf}`: bidi marks and overrides, zero-width characters, U+2060–U+2064,
+ * U+FEFF, the tag characters U+E0000–U+E007F), the line and paragraph separators (U+2028,
+ * U+2029), the Hangul fillers that render blank (U+115F, U+1160, U+3164), and the variation
+ * selectors U+FE00–U+FE0F. Matched by code point (`u`), so a pair is replaced whole.
  */
 const UNPRINTABLE =
-  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/g;
+  /[\u0000-\u001f\u007f-\u009f\p{Cf}\u2028\u2029\u115f\u1160\u3164\ufe00-\ufe0f]+/gu;
 
 /** Unprintable characters (UNPRINTABLE) replaced by a space. */
-function printable(text: string): string {
+export function printable(text: string): string {
   return text.replace(UNPRINTABLE, ' ');
 }
 
 /** At most `max` code points, so a cut never splits a surrogate pair. */
-function capped(text: string, max: number): string {
+export function capped(text: string, max: number): string {
   return Array.from(text).slice(0, max).join('');
 }

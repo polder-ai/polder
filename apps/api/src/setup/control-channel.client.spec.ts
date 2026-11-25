@@ -18,6 +18,7 @@ import {
   controlChannelFromEnv,
   errorText,
   loopbackPort,
+  printable,
 } from './control-channel.client';
 import { authorized, FAKE_TOKEN, type FakeChannel, startFakeChannel } from './setup.test-utils';
 
@@ -101,6 +102,27 @@ describe('errorText', () => {
     }
     // Printable text outside those ranges stays.
     expect(errorText({ error: 'café – 文書 ✓' })).toBe('café – 文書 ✓');
+  });
+
+  it('replaces every format character, the Hangul fillers and the variation selectors', () => {
+    const hidden = [
+      '\u2060', // word joiner
+      '\u{E0041}', // tag latin capital letter A (a surrogate pair)
+      '\u{E0001}',
+      '\u00ad',
+      '\u2064',
+      '\u115f',
+      '\u1160',
+      '\u3164',
+      '\ufe00',
+      '\ufe0f',
+    ];
+    for (const ch of hidden) {
+      expect(errorText({ error: `a${ch}b` })).toBe('a b');
+      expect(printable(`x${ch}${ch}y`)).toBe('x y');
+    }
+    // Tag characters spelling text are hidden together, never half a pair.
+    expect(printable('ok\u{E0068}\u{E0069}!')).toBe('ok !');
   });
 
   it('caps on code points, never splitting a surrogate pair', () => {

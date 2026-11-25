@@ -3,7 +3,8 @@
  * the Host/Origin check, the admin cookie, JSON only, `confirmNetwork` required, strict input
  * validation (nothing reaches run-all on a refusal), the job routes (camelCase, reuse of the
  * hardware job, 409 passed through, cancel of a finished job), finish (reload only), index
- * (202/200/409 `not_ready`), status from the channel (and without one), and the rate limit:
+ * (202/200/409 `not_ready`), status from the channel (and without one), the search for model
+ * packs (its result checked entry by entry, an older run-all's refusal), and the rate limit:
  * the polled routes get more room than the routes that start something.
  */
 
@@ -137,6 +138,7 @@ describe('setup HTTP API', () => {
       ['post', '/api/setup/hardware', undefined],
       ['post', '/api/setup/models/download', download],
       ['post', '/api/setup/models/import', { profileId: 'cpu-16gb', path: ABSOLUTE }],
+      ['post', '/api/setup/models/find-packs', undefined],
       ['post', '/api/setup/folder', { path: ABSOLUTE }],
       ['get', '/api/setup/jobs/j1', undefined],
       ['post', '/api/setup/jobs/j1/cancel', undefined],
@@ -522,6 +524,203 @@ describe('setup HTTP API', () => {
       await asAdmin(request(server()).post('/api/setup/hardware'));
       const again = await asAdmin(request(server()).post('/api/setup/hardware'));
       expect(again.body.id).toBe('hw-2');
+    });
+  });
+
+  describe('POST /api/setup/models/find-packs', () => {
+    const PACK = join(tmpdir(), 'polder-models-cpu-16gb.zip');
+    const MODIFIED = '2026-11-20T09:30:00+01:00';
+    const pack = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+      path: PACK,
+      size: 4_200_000_000,
+      modified: MODIFIED,
+      profile: 'cpu-16gb',
+      ...over,
+    });
+
+    /** run-all answers every job as `find-packs` in `state`, with `result`. */
+    function findPacks(state: string, result: unknown): void {
+      let n = 0;
+      channel.routes.set('POST /jobs', () => ({
+        status: 202,
+        body: { id: `fp-${++n}`, kind: 'find-packs', state: 'running' },
+      }));
+      channel.routes.set('GET /jobs/*', (req) => ({
+        status: 200,
+        body: { id: req.path.split('/')[2], kind: 'find-packs', state, result },
+      }));
+    }
+
+    it('starts a find-packs job without arguments and answers its packs (202)', async () => {
+      findPacks('succeeded', { packs: [pack(), pack({ profile: null })] });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+      expect(res.status).toBe(202);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.body).toMatchObject({ id: 'fp-1', kind: 'find-packs', state: 'succeeded' });
+      expect(res.body.result).toEqual({
+        packs: [
+          { path: PACK, size: 4_200_000_000, modified: MODIFIED, profile: 'cpu-16gb' },
+          { path: PACK, size: 4_200_000_000, modified: MODIFIED, profile: null },
+        ],
+      });
+      const starts = authorized(channel).filter((r) => r.method === 'POST');
+      expect(starts.map((r) => r.body)).toEqual([{ kind: 'find-packs', args: {} }]);
+    });
+
+    it('drops malformed entries and keeps the order', async () => {
+      const good = (name: string) => pack({ path: join(tmpdir(), name) });
+      findPacks('succeeded', {
+        packs: [
+          good('polder-models-a.zip'),
+          'not an entry',
+          null,
+          pack({ path: 'relative/polder-models-cpu-16gb.zip' }),
+          pack({ path: `${PACK}\u0000x` }),
+          pack({ path: join(tmpdir(), 'polder-models-\u202egpj.zip') }),
+          pack({ path: 42 }),
+          pack({ path: undefined }),
+          pack({ size: '4200000000' }),
+          pack({ size: -1 }),
+          pack({ size: 1.5 }),
+          pack({ size: Number.MAX_SAFE_INTEGER * 2 }),
+          pack({ modified: 'yesterday' }),
+          pack({ modified: 1_763_628_600 }),
+          pack({ modified: undefined }),
+          good('polder-models-b.zip'),
+        ],
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+      expect(res.status).toBe(202);
+      expect(res.body.result.packs.map((p: { path: string }) => p.path)).toEqual([
+        join(tmpdir(), 'polder-models-a.zip'),
+        join(tmpdir(), 'polder-models-b.zip'),
+      ]);
+    });
+
+    it('turns a profile that is no profile id into null and cleans the date', async () => {
+      findPacks('succeeded', {
+        packs: [
+          pack({ profile: '../etc' }),
+          pack({ profile: 'CPU_16GB' }),
+          pack({ profile: 7 }),
+          pack({ modified: `${MODIFIED}\u200f` }),
+        ],
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+      const packs = res.body.result.packs as Array<{ profile: unknown; modified: string }>;
+      expect(packs.map((p) => p.profile)).toEqual([null, null, null, 'cpu-16gb']);
+      expect(packs[3]!.modified).toBe(MODIFIED);
+    });
+
+    it('answers at most 20 packs', async () => {
+      const many = Array.from({ length: 25 }, (_, i) =>
+        pack({ path: join(tmpdir(), `polder-models-${i}.zip`) }),
+      );
+      findPacks('succeeded', { packs: many });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+      expect(res.body.result.packs).toHaveLength(20);
+      expect(res.body.result.packs[19].path).toBe(join(tmpdir(), 'polder-models-19.zip'));
+    });
+
+    it('answers an empty list for a result without a list of packs', async () => {
+      findPacks('succeeded', { packs: 'none' });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+      expect(res.body.result).toEqual({ packs: [] });
+    });
+
+    it('checks the packs of a find-packs job read through GET /api/setup/jobs/:id too', async () => {
+      findPacks('succeeded', { packs: [pack({ path: 'relative.zip' }), pack()] });
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/fp-7'));
+      expect(res.status).toBe(200);
+      expect(res.body.result).toEqual({
+        packs: [{ path: PACK, size: 4_200_000_000, modified: MODIFIED, profile: 'cpu-16gb' }],
+      });
+    });
+
+    it('reuses a search while it runs, and starts a new one once it ended', async () => {
+      let state = 'running';
+      let n = 0;
+      channel.routes.set('POST /jobs', () => ({
+        status: 202,
+        body: { id: `fp-${++n}`, kind: 'find-packs', state: 'running' },
+      }));
+      channel.routes.set('GET /jobs/*', (req) => ({
+        status: 200,
+        body: { id: req.path.split('/')[2], kind: 'find-packs', state, result: null },
+      }));
+      await start();
+      const first = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+      const second = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+      expect([first.body.id, second.body.id]).toEqual(['fp-1', 'fp-1']);
+      state = 'succeeded';
+      const again = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+      expect(again.body.id).toBe('fp-2');
+      expect(authorized(channel).filter((r) => r.method === 'POST')).toHaveLength(2);
+    });
+
+    it('cancels a search that still runs after a minute, then starts a new one', async () => {
+      let clock = 1_000_000;
+      const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+      try {
+        let n = 0;
+        const cancelled: string[] = [];
+        channel.routes.set('POST /jobs', () => ({
+          status: 202,
+          body: { id: `fp-${++n}`, kind: 'find-packs', state: 'running' },
+        }));
+        channel.routes.set('POST /jobs/*/cancel', (req) => {
+          const id = req.path.split('/')[2]!;
+          cancelled.push(id);
+          return { status: 200, body: { id, kind: 'find-packs', state: 'cancelled' } };
+        });
+        channel.routes.set('GET /jobs/*', (req) => ({
+          status: 200,
+          body: { id: req.path.split('/')[2], kind: 'find-packs', state: 'running' },
+        }));
+        await start();
+        const first = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+        clock += 30_000;
+        const second = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+        expect([first.body.id, second.body.id]).toEqual(['fp-1', 'fp-1']);
+        expect(cancelled).toEqual([]);
+
+        clock += 31_000;
+        const third = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+        expect(third.status).toBe(202);
+        expect(third.body.id).toBe('fp-2');
+        expect(cancelled).toEqual(['fp-1']);
+        const calls = authorized(channel).map((r) => `${r.method} ${r.path}`);
+        expect(calls.indexOf('POST /jobs/fp-1/cancel')).toBeLessThan(
+          calls.lastIndexOf('POST /jobs'),
+        );
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it("maps an older run-all's refusal of the kind to 400 `invalid`", async () => {
+      channel.routes.set('POST /jobs', () => ({
+        status: 400,
+        body: { error: "unknown job kind 'find-packs'" },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/find-packs'));
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid');
+      expect(res.body.message).toContain('unknown job kind');
+    });
+
+    it('does not exist as a GET (a GET never starts a job)', async () => {
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/models/find-packs'));
+      expect(res.status).toBe(404);
+      expect(channel.requests).toHaveLength(0);
     });
   });
 

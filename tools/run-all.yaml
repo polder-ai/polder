@@ -169,6 +169,40 @@ shutdown:
   grace_s: 20
   step_s: 5
 
+# Setup jobs (tools/setup_jobs.py) that run-all runs for the setup wizard. Only the shared
+# run-all.yaml counts here, not a per-profile inventory.
+#   find_packs: where the wizard's models step looks for model packs (the `find-packs` job).
+#     pattern:  a file name with one `*`, which stands for the profile id
+#               (polder-models-cpu-16gb.zip names cpu-16gb; a name whose `*` part is no
+#               profile id is listed without one). The text after `*` matches in any case.
+#     places:   folders, looked in one level deep (no subfolders). Placeholders: {root} (the
+#               install folder), {root_parent} (the folder that holds it), {home} (the user's
+#               home folder). An entry `{path: ..., os: darwin}` (sys.platform names:
+#               darwin, linux, win32; one or a list) counts only there. A folder that does
+#               not exist is skipped. A folder other users can write to (/Users/Shared, /tmp)
+#               does not belong here.
+#     max_results:            the newest packs listed, at most (1 to 100)
+#     max_scanned_per_folder: entries read per folder at most, so a huge folder cannot hold
+#                             up the job; packs past it are not found
+#     timeout_s:  how long the whole search may take (1 to 300, default 20); then it is
+#                 stopped and the job fails, so a hung network mount cannot block setup
+#   Only regular files are listed: links and folders are left out, and on macOS and Linux
+#   files of another user too. A network share is recognized only as a UNC path
+#   (\\server\share, Windows), by the rules the pack import applies; a network volume
+#   mounted on macOS or Linux (/Volumes/..., /mnt/...) counts as local. No pack is opened;
+#   a modification time in the future sorts as now.
+setup_jobs:
+  find_packs:
+    pattern: "polder-models-*.zip"
+    places:
+      - "{root}"
+      - "{root_parent}"
+      - "{home}/Downloads"
+      - "{home}/Desktop"
+    max_results: 20
+    max_scanned_per_folder: 5000
+    timeout_s: 20
+
 services:
   # --- Ollama: vision OCR, and the file classifier with `classifier.backend: ollama` ------
   # Runs as a service so the platform comes back complete after a reboot without anyone

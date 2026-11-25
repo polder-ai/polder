@@ -87,6 +87,14 @@ export class SetupApiService {
     return this.json<SetupJobRef>('POST', '/models/import', { profileId, path }, signal);
   }
 
+  /**
+   * Starts the search for model packs on this computer, or answers the one that runs. An
+   * older run-all does not know it: a SetupApiError with code `invalid`.
+   */
+  findPacks(signal?: AbortSignal): Promise<SetupJob> {
+    return this.json<SetupJob>('POST', '/models/find-packs', undefined, signal);
+  }
+
   folder(path: string, signal?: AbortSignal): Promise<SetupJobRef> {
     return this.json<SetupJobRef>('POST', '/folder', { path }, signal);
   }

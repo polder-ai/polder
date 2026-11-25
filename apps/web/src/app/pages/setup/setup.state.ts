@@ -35,6 +35,8 @@ import { InjectionToken } from '@angular/core';
 import {
   SETUP_JOB_ID_PATTERN,
   SETUP_MAX_PATH_LENGTH,
+  type FoundPack,
+  type SetupFindPacksResult,
   type SetupHardwareResult,
   type SetupJob,
   type SetupJobKind,
@@ -52,6 +54,8 @@ export const JOB_POLL_MS = 1_500;
 export interface SetupPollIntervals {
   status: number;
   job: number;
+  /** How long one search for model packs may run; PACK_SEARCH_MAX_MS when absent. */
+  packSearchMax?: number;
 }
 
 export const SETUP_POLL_INTERVALS = new InjectionToken<SetupPollIntervals>('SETUP_POLL_INTERVALS', {
@@ -253,6 +257,83 @@ export function pathProblem(value: string): string | null {
   if (value.length > SETUP_MAX_PATH_LENGTH) return 'setup.path.tooLong';
   if (/[\u0000-\u001f\u007f]/.test(value)) return 'setup.path.control';
   return null;
+}
+
+/* ---- model packs on this computer ----------------------------------------------------- */
+
+/**
+ * Where the search for model packs (the `find-packs` job) stands:
+ *
+ *   - `idle`: not asked yet;
+ *   - `searching`: the job runs; the packs of the last search stay listed meanwhile;
+ *   - `done`: it answered; `packs` may be empty;
+ *   - `failed`: it did not answer (busy, a failed job, the gateway); "Search again" may help;
+ *   - `unsupported`: this Polder cannot search (an older run-all refuses the kind): the page
+ *     shows the path field only, without an error.
+ */
+export type PackSearchState = 'idle' | 'searching' | 'done' | 'failed' | 'unsupported';
+
+export interface PackSearch {
+  state: PackSearchState;
+  packs: readonly FoundPack[];
+}
+
+export const PACK_SEARCH_IDLE: PackSearch = { state: 'idle', packs: [] };
+
+/**
+ * How long the page waits for one search before it gives up quietly and cancels it, in ms.
+ * run-all ends a search itself after 20 s (`setup_jobs.find_packs.timeout_s`); this is the
+ * page's own limit for a run-all that does not.
+ */
+export const PACK_SEARCH_MAX_MS = 60_000;
+
+/** The packs of a succeeded `find-packs` job (none when it gave no list), else null. */
+export function foundPacks(job: SetupJob | null): readonly FoundPack[] | null {
+  if (job?.kind !== 'find-packs' || job.state !== 'succeeded') return null;
+  const packs = (job.result as Partial<SetupFindPacksResult> | null)?.packs;
+  return Array.isArray(packs) ? packs : [];
+}
+
+/**
+ * What a refused search means, by HTTP status and setup error code: `session` (401/403) as
+ * any request; `unsupported` when run-all refuses the kind (400 `invalid`) or the gateway has
+ * no such route (404 without a setup code); otherwise `failed`.
+ */
+export function packSearchFailure(
+  status: number,
+  code: string | null,
+): 'session' | 'unsupported' | 'failed' {
+  if (status === 401 || status === 403) return 'session';
+  if ((status === 400 && code === 'invalid') || (status === 404 && code === null)) {
+    return 'unsupported';
+  }
+  return 'failed';
+}
+
+/** The file name and the folder of a path, with `/` or `\` as the separator. */
+export function splitPath(path: string): { name: string; folder: string } {
+  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  if (cut < 0) return { name: path, folder: '' };
+  let folder = path.slice(0, cut);
+  // The root keeps its separator: `/`, `C:\`.
+  if (folder === '' || /^[A-Za-z]:$/.test(folder)) folder = path.slice(0, cut + 1);
+  return { name: path.slice(cut + 1), folder };
+}
+
+/** Bytes in GB (decimal), with one decimal, as the language writes it. */
+export function formatGigabytes(bytes: number, lang: string): string {
+  const number = new Intl.NumberFormat(lang, {
+    maximumFractionDigits: 1,
+    minimumFractionDigits: 1,
+  }).format(Math.max(0, bytes) / 1e9);
+  return `${number} GB`;
+}
+
+/** An ISO 8601 moment as the language writes a date and time; the text itself if it does not parse. */
+export function formatDateTime(iso: string, lang: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }
 
 /* ---- job progress --------------------------------------------------------------------- */

@@ -5,7 +5,10 @@
  *
  *   1. hardware   POST /api/setup/hardware; the recommendation, or another serving candidate
  *   2. models     download (only after a confirmation that names the network hosts) or import
- *                 a model pack from a path on this computer; the job's progress and errors
+ *                 a model pack from a path on this computer, typed or chosen from the packs
+ *                 the step finds by itself (POST /api/setup/models/find-packs, read-only; an
+ *                 older Polder that cannot search shows the path field only, without an
+ *                 error); the job's progress and errors
  *   3. branding   optional: names, colors through the contrast gate, the logo
  *   4. folder     POST /api/setup/folder, or keep the sample documents; its warnings
  *   5. finish     POST /api/setup/finish, then the reload and the services in the status
@@ -36,17 +39,21 @@ import {
 import { NgTemplateOutlet } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { TranslocoPipe } from '@jsverse/transloco';
-import type { SetupJob, SetupJobRef, SetupStatus } from '@polder-ai/shared-types';
+import type { FoundPack, SetupJob, SetupJobRef, SetupStatus } from '@polder-ai/shared-types';
 
 import { LanguageSwitchComponent } from '../../components/language-switch.component';
 import { ThemeToggleComponent } from '../../components/theme-toggle.component';
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
+import { LanguageService } from '../../i18n/language.service';
 import { CodeTextComponent } from '../admin/code-text.component';
 import { SetupApiError, SetupApiService } from './setup-api.service';
 import { SetupBrandingComponent } from './setup-branding.component';
 import { SetupJobComponent } from './setup-job.component';
 import {
+  PACK_SEARCH_IDLE,
+  PACK_SEARCH_MAX_MS,
+  type PackSearch,
   Poller,
   SETUP_FLOW,
   SETUP_POLL_INTERVALS,
@@ -55,9 +62,13 @@ import {
   type WizardMemory,
   deriveStep,
   folderWarnings,
+  formatDateTime,
+  formatGigabytes,
+  foundPacks,
   hardwareResult,
   initialMemory,
   modelProfile,
+  packSearchFailure,
   pathProblem,
   type PollResult,
   pollFailure,
@@ -65,6 +76,7 @@ import {
   readJobId,
   requiredServices,
   serviceFailures,
+  splitPath,
   storeJobId,
 } from './setup.state';
 
@@ -350,6 +362,63 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                   <section class="option" aria-labelledby="pack-title">
                     <h2 id="pack-title">{{ 'setup.steps.models.pack' | transloco }}</h2>
                     <p>{{ 'setup.steps.models.packBody' | transloco }}</p>
+                    @let ps = packSearch();
+                    @if (ps.state !== 'idle' && ps.state !== 'unsupported') {
+                      <div class="found" data-testid="pack-search" [attr.data-state]="ps.state">
+                        @if (foundPackChoices().length > 0) {
+                          <fieldset class="choices" data-testid="found-packs">
+                            <legend>{{ 'setup.steps.models.found.title' | transloco }}</legend>
+                            @for (c of foundPackChoices(); track $index) {
+                              <label class="choice pack">
+                                <input
+                                  type="radio"
+                                  name="foundPack"
+                                  [value]="c.pack.path"
+                                  [checked]="packPath() === c.pack.path"
+                                  [attr.data-testid]="'found-pack-' + $index"
+                                  (change)="choosePack(c.pack)"
+                                />
+                                <span class="pack-text">
+                                  <code data-testid="found-pack-name">{{ c.name }}</code>
+                                  <span class="muted" data-testid="found-pack-details"
+                                    >{{ c.folder }} · {{ c.size }} · {{ c.date }}</span
+                                  >
+                                  @if (c.pack.profile; as packProfile) {
+                                    <span class="muted" data-testid="found-pack-profile">
+                                      {{ 'setup.steps.models.found.profile' | transloco }}
+                                      <code>{{ packProfile }}</code>
+                                      @if (c.match) {
+                                        <strong class="match" data-testid="found-pack-match">{{
+                                          'setup.steps.models.found.match' | transloco
+                                        }}</strong>
+                                      }
+                                    </span>
+                                  }
+                                </span>
+                              </label>
+                            }
+                          </fieldset>
+                        }
+                        <p class="muted" role="status" data-testid="pack-search-status">
+                          @if (ps.state === 'searching') {
+                            {{ 'setup.steps.models.found.searching' | transloco }}
+                          } @else if (ps.state === 'done' && ps.packs.length === 0) {
+                            <span data-testid="pack-none">{{
+                              'setup.steps.models.found.none' | transloco
+                            }}</span>
+                          }
+                        </p>
+                        <button
+                          type="button"
+                          class="link"
+                          data-testid="pack-search-again"
+                          [disabled]="ps.state === 'searching'"
+                          (click)="searchPacks()"
+                        >
+                          {{ 'setup.steps.models.found.again' | transloco }}
+                        </button>
+                      </div>
+                    }
                     <form (submit)="$event.preventDefault(); importPack()" novalidate>
                       <label class="field">
                         <span>{{ 'setup.steps.models.packPath' | transloco }}</span>
@@ -760,6 +829,26 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
         gap: 8px;
         margin: 6px 0;
       }
+      .choice.pack {
+        align-items: flex-start;
+      }
+      .pack-text {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .match {
+        color: var(--pl-fg);
+        font-weight: 600;
+      }
+      .found {
+        margin: 12px 0;
+      }
+      .found p {
+        margin: 4px 0;
+      }
       .field {
         display: flex;
         flex-direction: column;
@@ -855,6 +944,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
 export class SetupPageComponent {
   private readonly api = inject(SetupApiService);
   private readonly intervals = inject(SETUP_POLL_INTERVALS);
+  private readonly language = inject(LanguageService);
   private readonly abort = new AbortController();
 
   protected readonly flow = SETUP_FLOW;
@@ -929,6 +1019,21 @@ export class SetupPageComponent {
   protected readonly folderChangedAfterSetup = signal(false);
   protected readonly indexAnswer = signal<'started' | 'already-running' | null>(null);
 
+  /** The model packs found on this computer, and whether the search runs. */
+  protected readonly packSearch = signal<PackSearch>(PACK_SEARCH_IDLE);
+  /** The found packs as the list shows them; `match`: made for the profile being installed. */
+  protected readonly foundPackChoices = computed(() => {
+    const lang = this.language.lang();
+    const profile = this.profile();
+    return this.packSearch().packs.map((pack) => ({
+      pack,
+      ...splitPath(pack.path),
+      size: formatGigabytes(pack.size, lang),
+      date: formatDateTime(pack.modified, lang),
+      match: pack.profile !== null && pack.profile === profile,
+    }));
+  });
+
   /** The gateway's reason for the path of the last request, as plain text. */
   protected readonly pathFieldError = computed(
     () => this.actionError()?.fieldErrors['path'] ?? null,
@@ -938,15 +1043,22 @@ export class SetupPageComponent {
 
   private readonly statusPoller: Poller;
   private readonly jobPoller: Poller;
+  private readonly packPoller: Poller;
   private followedJobId: string | null = null;
   private hardwareRequested = false;
+  /** The search for model packs: its job while it runs, and which search is the latest. */
+  private packJobId: string | null = null;
+  private packSearchRun = 0;
+  private packSearchDeadline = 0;
 
   constructor() {
     this.statusPoller = new Poller(() => this.pollStatus(), this.intervals.status);
     this.jobPoller = new Poller(() => this.pollJob(), this.intervals.job);
+    this.packPoller = new Poller(() => this.pollPackSearch(), this.intervals.job);
     inject(DestroyRef).onDestroy(() => {
       this.statusPoller.stop();
       this.jobPoller.stop();
+      this.stopPackSearch();
       this.abort.abort();
     });
 
@@ -961,6 +1073,18 @@ export class SetupPageComponent {
     // The hardware step starts the detection by itself: it reads this computer only.
     effect(() => {
       if (this.step() === 'hardware') untracked(() => this.maybeStartHardware());
+    });
+
+    // The model step looks for model packs by itself once its forms appear: the search reads
+    // this computer only. run-all runs one setup job at a time, so not while one runs, and a
+    // search still under way when the step goes is cancelled.
+    effect(() => {
+      const step = this.step();
+      const formsShown = step === 'models' && !this.jobRunning();
+      untracked(() => {
+        if (formsShown) this.maybeSearchPacks();
+        else if (step !== 'models') this.stopPackSearch();
+      });
     });
 
     // Focus the step's heading when the step changes, so keyboard and screen reader users
@@ -1020,6 +1144,7 @@ export class SetupPageComponent {
     this.sessionEnded.set(true);
     this.statusPoller.stop();
     this.jobPoller.stop();
+    this.packPoller.stop();
   }
 
   private async pollJob(): Promise<PollResult> {
@@ -1092,6 +1217,7 @@ export class SetupPageComponent {
     const runningMode = this.status()?.channel.mode === 'running';
     this.forgetJob();
     this.maybeStartHardware();
+    this.maybeSearchPacks();
     if (job.kind === 'filesystem-root' && job.state === 'succeeded') {
       if (runningMode) {
         this.folderChangedAfterSetup.set(true);
@@ -1173,6 +1299,114 @@ export class SetupPageComponent {
     await this.act(async () => {
       this.follow(await this.api.importPack(profile, path, this.abort.signal));
     });
+  }
+
+  /** Fills the path field with a found pack; the import itself stays the admin's click. */
+  protected choosePack(pack: FoundPack): void {
+    this.packPath.set(pack.path);
+    this.packProblem.set(null);
+  }
+
+  /**
+   * Searches for model packs in the model step while no setup job runs (run-all would refuse
+   * it: 409), unless a search runs or answered already, or this Polder cannot search. So a
+   * search refused while a job ran is made again once that job ended.
+   */
+  private maybeSearchPacks(): void {
+    const state = this.packSearch().state;
+    if (
+      this.step() === 'models' &&
+      !this.jobRunning() &&
+      this.followedJobId === null &&
+      (state === 'idle' || state === 'failed')
+    ) {
+      void this.searchPacks();
+    }
+  }
+
+  /**
+   * Looks for model packs on this computer (read-only), quietly: a failure (a 409 while
+   * another setup job runs, a failed job, the gateway) never shows an error; it leaves the
+   * path field and "Search again". Only the latest search's answer counts.
+   */
+  protected async searchPacks(): Promise<void> {
+    const run = ++this.packSearchRun;
+    this.packJobId = null;
+    this.packPoller.stop();
+    this.packSearchDeadline = Date.now() + (this.intervals.packSearchMax ?? PACK_SEARCH_MAX_MS);
+    this.packSearch.update((s) => ({ state: 'searching', packs: s.packs }));
+    try {
+      const job = await this.api.findPacks(this.abort.signal);
+      if (run !== this.packSearchRun) {
+        // Stopped meanwhile (the step or the page went): it must not hold run-all's job slot.
+        if (job.state === 'running') this.cancelPackJob(job.id);
+        return;
+      }
+      if (this.packSearchAnswered(job)) {
+        this.packJobId = job.id;
+        this.packPoller.start();
+      }
+    } catch (err) {
+      if (run === this.packSearchRun) this.packSearchFailed(err);
+    }
+  }
+
+  private async pollPackSearch(): Promise<PollResult> {
+    const id = this.packJobId;
+    const run = this.packSearchRun;
+    if (id === null) return false;
+    try {
+      const job = await this.api.job(id, this.abort.signal);
+      if (run !== this.packSearchRun) return false;
+      if (!this.packSearchAnswered(job)) return false;
+      if (Date.now() < this.packSearchDeadline) return true;
+      // Too long: give up quietly, and free run-all's job slot.
+      this.cancelPackJob(id);
+      this.packSearch.set({ state: 'failed', packs: [] });
+    } catch (err) {
+      if (run === this.packSearchRun) this.packSearchFailed(err);
+    }
+    this.packJobId = null;
+    return false;
+  }
+
+  /**
+   * Ends a search under way, if any: its answers no longer count and its job is cancelled,
+   * quietly. A later visit to the step searches again.
+   */
+  private stopPackSearch(): void {
+    if (this.packSearch().state !== 'searching') return;
+    this.packSearchRun++;
+    this.packPoller.stop();
+    this.cancelPackJob(this.packJobId);
+    this.packJobId = null;
+    this.packSearch.set({ state: 'failed', packs: [] });
+  }
+
+  /**
+   * Cancels a search's job in run-all, quietly. Without the page's abort signal: it must also
+   * reach run-all when the page goes.
+   */
+  private cancelPackJob(id: string | null): void {
+    if (id === null) return;
+    this.api.cancel(id).catch(() => undefined);
+  }
+
+  /** Shows a search's answer; true while it still runs. */
+  private packSearchAnswered(job: SetupJob): boolean {
+    if (job.state === 'running') return true;
+    const packs = foundPacks(job);
+    this.packSearch.set(packs === null ? { state: 'failed', packs: [] } : { state: 'done', packs });
+    return false;
+  }
+
+  private packSearchFailed(err: unknown): void {
+    if (isAbort(err)) return;
+    const failure =
+      err instanceof SetupApiError ? packSearchFailure(err.status, err.code) : 'failed';
+    this.packSearch.set({ state: failure === 'unsupported' ? 'unsupported' : 'failed', packs: [] });
+    // As any request: a lost admin session ends the wizard's polling and says so.
+    if (failure === 'session') this.showError(err);
   }
 
   protected async cancelJob(): Promise<void> {

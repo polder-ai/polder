@@ -157,8 +157,35 @@ export interface SetupFolderResult {
   warnings?: string[];
 }
 
+/**
+ * One model pack (`polder-models-*.zip`) the `find-packs` job found in the folders run-all
+ * searches (its setup-jobs config; by default the install folder and its parent, Downloads,
+ * and Desktop). Only regular files: a pack on a UNC share (Windows) is skipped, while a
+ * network volume mounted on macOS or Linux counts as local.
+ */
+export interface FoundPack {
+  /** Absolute path on the computer Polder runs on. */
+  path: string;
+  /** Size in bytes. */
+  size: number;
+  /** Last modification, ISO 8601. */
+  modified: string;
+  /** The profile id in the file name, or null when the name carries none. */
+  profile: string | null;
+}
+
+/**
+ * `result` of a succeeded `find-packs` job: newest first, at most SETUP_MAX_FOUND_PACKS. The
+ * gateway drops entries it cannot use (a path that is not absolute, a size that is not a
+ * number, a date that does not parse).
+ */
+export interface SetupFindPacksResult {
+  packs: FoundPack[];
+}
+
 /** What a job's `result` holds once it succeeded, by kind. */
-export type SetupJobResult = SetupHardwareResult | SetupModelsResult | SetupFolderResult;
+export type SetupJobResult =
+  SetupHardwareResult | SetupModelsResult | SetupFolderResult | SetupFindPacksResult;
 
 /* ---- job progress (run-all; download fields of download-models.py) -- */
 
@@ -190,8 +217,12 @@ export interface SetupJobProgress {
 
 /* ---- jobs ----------------------------------------------------------- */
 
-/** What a setup job does. */
-export type SetupJobKind = 'hardware' | 'download-models' | 'import-pack' | 'filesystem-root';
+/**
+ * What a setup job does. `find-packs` only lists model packs on this computer (read-only); an
+ * older run-all does not know it and refuses it (400 `invalid`).
+ */
+export type SetupJobKind =
+  'hardware' | 'download-models' | 'import-pack' | 'filesystem-root' | 'find-packs';
 
 export type SetupJobState = 'running' | 'succeeded' | 'failed' | 'cancelled';
 
@@ -202,14 +233,17 @@ export interface SetupJobRef {
   state: SetupJobState;
 }
 
-/** Answer of GET /api/setup/jobs/:id, POST /api/setup/hardware and of a cancel. */
+/**
+ * Answer of GET /api/setup/jobs/:id, POST /api/setup/hardware, POST /api/setup/models/find-packs
+ * and of a cancel.
+ */
 export interface SetupJob extends SetupJobRef {
   /** The latest progress, else null. */
   progress: SetupJobProgress | null;
   /**
    * The job's result once it succeeded, else null: `SetupHardwareResult` for `hardware`,
    * `SetupModelsResult` for `download-models` and `import-pack`, `SetupFolderResult` for
-   * `filesystem-root`.
+   * `filesystem-root`, `SetupFindPacksResult` for `find-packs`.
    */
   result: SetupJobResult | null;
   /** Why the job failed, in English; null otherwise. */

@@ -13,6 +13,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import type {
+  FoundPack,
   SetupHardwareResult,
   SetupJob,
   SetupJobProgress,
@@ -79,6 +80,20 @@ const HARDWARE: SetupHardwareResult = {
     errors: [],
     schema_version: 1,
   },
+};
+
+/** A pack for the profile the admin confirms (cpu-16gb), and one for another profile. */
+const PACK_MATCH: FoundPack = {
+  path: '/Users/example/Desktop/polder-models-cpu-16gb.zip',
+  size: 4_200_000_000,
+  modified: '2026-11-20T09:30:00+01:00',
+  profile: 'cpu-16gb',
+};
+const PACK_OTHER: FoundPack = {
+  path: '/Users/example/Downloads/polder-models-cpu-8gb.zip',
+  size: 2_500_000_000,
+  modified: '2026-11-21T10:00:00+01:00',
+  profile: 'cpu-8gb',
 };
 
 const READY_SERVICES: SetupStatus['services'] = [
@@ -192,12 +207,15 @@ describe('SetupPageComponent', () => {
   let originalFetch: typeof fetch;
   let gateway: Gateway;
   let fixture: ComponentFixture<SetupPageComponent> | null;
+  /** How long a search for model packs may run; the page's default unless a spec sets it. */
+  let packSearchMax: number | undefined;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
     gateway = new Gateway();
     gateway.install();
     fixture = null;
+    packSearchMax = undefined;
     localStorage.removeItem(SETUP_JOB_STORAGE_KEY);
   });
 
@@ -216,7 +234,10 @@ describe('SetupPageComponent', () => {
         provideRouter([]),
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: SETUP_POLL_INTERVALS, useValue: { status: STATUS_MS, job: JOB_MS } },
+        {
+          provide: SETUP_POLL_INTERVALS,
+          useValue: { status: STATUS_MS, job: JOB_MS, packSearchMax },
+        },
       ],
     });
     fixture = TestBed.createComponent(SetupPageComponent);
@@ -421,6 +442,288 @@ describe('SetupPageComponent', () => {
     const [request] = gateway.calls.filter((c) => c.path === '/api/setup/models/import');
     expect(request?.body).toEqual({ profileId: 'cpu-16gb', path: 'models.zip' });
     expect(q('action-error')!.textContent).toContain('Polder refused this request.');
+  });
+
+  it('lists the model packs it finds, and choosing one fills the path for the usual import', async () => {
+    gateway.status(status());
+    gateway.on(
+      'POST /api/setup/models/find-packs',
+      ok(
+        job({
+          id: 'fp-1',
+          kind: 'find-packs',
+          state: 'succeeded',
+          result: { packs: [PACK_OTHER, PACK_MATCH] },
+        }),
+        202,
+      ),
+    );
+    await throughHardware();
+    await until(() => q('found-packs') !== null, 'the found packs');
+
+    expect(q('found-packs')!.querySelector('legend')!.textContent).toContain(
+      'Model packs found on this computer',
+    );
+    const texts = (id: string) =>
+      [...el().querySelectorAll(`[data-testid="${id}"]`)].map((n) => n.textContent?.trim());
+    expect(texts('found-pack-name')).toEqual([
+      'polder-models-cpu-8gb.zip',
+      'polder-models-cpu-16gb.zip',
+    ]);
+    expect(texts('found-pack-details')[0]).toContain('/Users/example/Downloads');
+    expect(texts('found-pack-details')[0]).toContain('2.5 GB');
+    expect(texts('found-pack-details')[1]).toContain('4.2 GB');
+    expect(texts('found-pack-details')[1]).toContain('2026');
+    // Only the pack for the confirmed profile is marked.
+    const matches = el().querySelectorAll('[data-testid="found-pack-match"]');
+    expect(matches).toHaveLength(1);
+    expect(matches[0]!.closest('label')!.querySelector('input')!.value).toBe(PACK_MATCH.path);
+    expect(q('pack-none')).toBeNull();
+    expect(q('action-error')).toBeNull();
+
+    q<HTMLInputElement>('found-pack-1')!.click();
+    fixture!.detectChanges();
+    expect(q<HTMLInputElement>('pack-path')!.value).toBe(PACK_MATCH.path);
+    expect(q<HTMLInputElement>('found-pack-1')!.checked).toBe(true);
+    expect(gateway.count('POST /api/setup/models/import')).toBe(0);
+
+    gateway.on(
+      'POST /api/setup/models/import',
+      ok({ id: 'im-1', kind: 'import-pack', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/im-1',
+      ok(job({ id: 'im-1', kind: 'import-pack', progress: progress({ step: 'check the pack' }) })),
+    );
+    await click('pack-import');
+    await until(() => q('job-import-pack') !== null, 'the import progress');
+
+    const [request] = gateway.calls.filter((c) => c.path === '/api/setup/models/import');
+    expect(request?.body).toEqual({ profileId: 'cpu-16gb', path: PACK_MATCH.path });
+    expect(localStorage.getItem(SETUP_JOB_STORAGE_KEY)).toBe('im-1');
+    expect(gateway.count('POST /api/setup/models/find-packs')).toBe(1);
+  });
+
+  it('searches quietly, says when it found nothing, and searches again on request', async () => {
+    gateway.status(status());
+    let started = 0;
+    let polls = 0;
+    gateway.on('POST /api/setup/models/find-packs', () =>
+      ok(job({ id: `fp-${++started}`, kind: 'find-packs', state: 'running' }), 202),
+    );
+    gateway.on('GET /api/setup/jobs/fp-1', () =>
+      ++polls < 4
+        ? ok(job({ id: 'fp-1', kind: 'find-packs' }))
+        : ok(job({ id: 'fp-1', kind: 'find-packs', state: 'succeeded', result: { packs: [] } })),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/fp-2',
+      ok(
+        job({
+          id: 'fp-2',
+          kind: 'find-packs',
+          state: 'succeeded',
+          result: { packs: [PACK_MATCH] },
+        }),
+      ),
+    );
+    await throughHardware();
+
+    await until(() => q('pack-search')?.getAttribute('data-state') === 'searching', 'the search');
+    expect(q('pack-search-status')!.textContent).toContain('Searching for model packs');
+    expect(q('pack-search-status')!.getAttribute('role')).toBe('status');
+    expect(q<HTMLButtonElement>('pack-search-again')!.disabled).toBe(true);
+
+    await until(() => q('pack-none') !== null, 'nothing found');
+    expect(q('pack-none')!.textContent).toContain(
+      'No model packs found in Downloads, Desktop, or the Polder folder.',
+    );
+    expect(q('found-packs')).toBeNull();
+    expect(q('pack-path')).not.toBeNull();
+    expect(q('action-error')).toBeNull();
+    // The search does not follow the job as the step's job.
+    expect(localStorage.getItem(SETUP_JOB_STORAGE_KEY)).toBeNull();
+    expect(q('job-find-packs')).toBeNull();
+    const firstPolls = gateway.count('GET /api/setup/jobs/fp-1');
+
+    await click('pack-search-again');
+    await until(() => q('found-packs') !== null, 'the pack of the second search');
+
+    expect(gateway.count('POST /api/setup/models/find-packs')).toBe(2);
+    expect(q('pack-none')).toBeNull();
+    await sleep(JOB_MS * 4);
+    expect(gateway.count('GET /api/setup/jobs/fp-1')).toBe(firstPolls);
+  });
+
+  it('shows only the path field, without an error, when run-all cannot search (older run-all)', async () => {
+    gateway.status(status());
+    gateway.on('POST /api/setup/models/find-packs', {
+      status: 400,
+      body: { statusCode: 400, code: 'invalid', message: "unknown job kind 'find-packs'" },
+    });
+    await throughHardware();
+    await until(() => gateway.count('POST /api/setup/models/find-packs') === 1, 'the search');
+    await sleep(JOB_MS * 3);
+    fixture!.detectChanges();
+
+    expect(q('pack-search')).toBeNull();
+    expect(q('found-packs')).toBeNull();
+    expect(q('pack-search-again')).toBeNull();
+    expect(q('action-error')).toBeNull();
+    expect(el().querySelector('[role="alert"]')).toBeNull();
+    expect(q('pack-path')).not.toBeNull();
+    const hint = el().querySelector('#pack-hint')!.textContent!;
+    expect(hint).toContain('"Copy as Pathname"');
+    expect(hint).toContain('"Copy as path"');
+
+    // The typed path imports as it always did.
+    gateway.on(
+      'POST /api/setup/models/import',
+      ok({ id: 'im-2', kind: 'import-pack', state: 'running' }, 202),
+    );
+    gateway.on('GET /api/setup/jobs/im-2', ok(job({ id: 'im-2', kind: 'import-pack' })));
+    type('pack-path', PACK_OTHER.path);
+    await click('pack-import');
+    const [request] = gateway.calls.filter((c) => c.path === '/api/setup/models/import');
+    expect(request?.body).toEqual({ profileId: 'cpu-16gb', path: PACK_OTHER.path });
+  });
+
+  it('gives up a search that runs too long, quietly, and cancels its job', async () => {
+    packSearchMax = JOB_MS * 3;
+    gateway.status(status());
+    gateway.on(
+      'POST /api/setup/models/find-packs',
+      ok(job({ id: 'fp-9', kind: 'find-packs' }), 202),
+    );
+    gateway.on('GET /api/setup/jobs/fp-9', ok(job({ id: 'fp-9', kind: 'find-packs' })));
+    gateway.on(
+      'POST /api/setup/jobs/fp-9/cancel',
+      ok(job({ id: 'fp-9', kind: 'find-packs', state: 'cancelled' })),
+    );
+    await throughHardware();
+
+    await until(() => gateway.count('POST /api/setup/jobs/fp-9/cancel') === 1, 'the cancel');
+    await until(() => q('pack-search')?.getAttribute('data-state') === 'failed', 'the failure');
+    expect(q('action-error')).toBeNull();
+    expect(el().querySelector('[role="alert"]')).toBeNull();
+    expect(q<HTMLButtonElement>('pack-search-again')!.disabled).toBe(false);
+    const polls = gateway.count('GET /api/setup/jobs/fp-9');
+    await sleep(JOB_MS * 4);
+    expect(gateway.count('GET /api/setup/jobs/fp-9')).toBe(polls);
+  });
+
+  it('cancels a running search when the step or the page goes', async () => {
+    gateway.status(status());
+    const searchRuns = (id: string): void => {
+      gateway.on('POST /api/setup/models/find-packs', ok(job({ id, kind: 'find-packs' }), 202));
+      gateway.on(`GET /api/setup/jobs/${id}`, ok(job({ id, kind: 'find-packs' })));
+      gateway.on(
+        `POST /api/setup/jobs/${id}/cancel`,
+        ok(job({ id, kind: 'find-packs', state: 'cancelled' })),
+      );
+    };
+    searchRuns('fp-4');
+    await throughHardware();
+    await until(() => gateway.count('GET /api/setup/jobs/fp-4') > 0, 'the search');
+    expect(gateway.count('POST /api/setup/jobs/fp-4/cancel')).toBe(0);
+
+    await click('models-back');
+    await until(() => step() === 'hardware', 'the hardware step');
+    await until(() => gateway.count('POST /api/setup/jobs/fp-4/cancel') === 1, 'the cancel');
+    expect(q('action-error')).toBeNull();
+
+    // Back in the models step a new search starts; the page goes while it runs.
+    searchRuns('fp-5');
+    await click('confirm-profile');
+    await until(() => gateway.count('GET /api/setup/jobs/fp-5') > 0, 'the second search');
+    fixture!.destroy();
+    for (let i = 0; i < 100 && gateway.count('POST /api/setup/jobs/fp-5/cancel') === 0; i++) {
+      await sleep(5);
+    }
+    expect(gateway.count('POST /api/setup/jobs/fp-5/cancel')).toBe(1);
+    expect(gateway.count('POST /api/setup/jobs/fp-4/cancel')).toBe(1);
+  });
+
+  it('keeps a failed search quiet and lets the admin search again', async () => {
+    gateway.status(status());
+    gateway.on('POST /api/setup/models/find-packs', {
+      status: 409,
+      body: { statusCode: 409, code: 'busy', message: 'a setup job runs' },
+    });
+    await throughHardware();
+    await until(() => q('pack-search')?.getAttribute('data-state') === 'failed', 'the failure');
+
+    expect(q('action-error')).toBeNull();
+    expect(q('pack-none')).toBeNull();
+    expect(q<HTMLButtonElement>('pack-search-again')!.disabled).toBe(false);
+
+    gateway.on(
+      'POST /api/setup/models/find-packs',
+      ok(
+        job({
+          id: 'fp-3',
+          kind: 'find-packs',
+          state: 'succeeded',
+          result: { packs: [PACK_OTHER] },
+        }),
+        202,
+      ),
+    );
+    await click('pack-search-again');
+    await until(() => q('found-packs') !== null, 'the found pack');
+    expect(q('found-pack-match')).toBeNull();
+  });
+
+  it('waits for a running setup job before it searches, and searches once that job ended', async () => {
+    gateway.status(
+      status({ state: 'configs-missing', profile: { recorded: true, id: 'cpu-16gb' } }),
+    );
+    localStorage.setItem(SETUP_JOB_STORAGE_KEY, 'dl-5');
+    // The status answers before the followed job does: the page knows a job id, not yet
+    // that the job runs, and must not search meanwhile.
+    const fetchNow = globalThis.fetch;
+    let firstJobPoll = true;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (firstJobPoll && String(input).includes('/api/setup/jobs/dl-5')) {
+        firstJobPoll = false;
+        await sleep(STATUS_MS * 2);
+      }
+      return fetchNow(input, init);
+    }) as typeof fetch;
+    let ended = false;
+    gateway.on('GET /api/setup/jobs/dl-5', () =>
+      ok(
+        job({
+          id: 'dl-5',
+          kind: 'download-models',
+          state: ended ? 'failed' : 'running',
+          progress: progress(),
+          error: ended ? 'checksum mismatch' : null,
+        }),
+      ),
+    );
+    gateway.on(
+      'POST /api/setup/models/find-packs',
+      ok(
+        job({
+          id: 'fp-1',
+          kind: 'find-packs',
+          state: 'succeeded',
+          result: { packs: [PACK_MATCH] },
+        }),
+        202,
+      ),
+    );
+    render();
+    await until(() => q('job-bytes') !== null, 'the running download');
+    await sleep(JOB_MS * 3);
+
+    expect(gateway.count('POST /api/setup/models/find-packs')).toBe(0);
+
+    ended = true;
+    await until(() => q('found-packs') !== null, 'the search after the job');
+    expect(gateway.count('POST /api/setup/models/find-packs')).toBe(1);
+    expect(q('job-error-text')!.textContent).toBe('checksum mismatch');
   });
 
   it('shows how to change things later when a download is refused after setup', async () => {

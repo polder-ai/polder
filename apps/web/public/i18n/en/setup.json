@@ -75,7 +75,15 @@
       "pack": "Import a model pack",
       "packBody": "A model pack is a .zip with the same pinned files, made on another computer. Polder checks every file before it uses it. Nothing goes over the network.",
       "packPath": "Full path of the model pack on this computer",
-      "packHint": "On Windows it starts with the drive letter, on macOS with /, for example /Users/Shared/polder-models.zip. Copy a pack from a network share to this computer first; packs on a share are refused.",
+      "packHint": "On Windows it starts with the drive letter, on macOS with /, for example /Users/Shared/polder-models.zip. Copy a pack from a network share to this computer first; packs on a share are refused. To copy the path: on macOS, hold Option, right-click the file, and choose \"Copy as Pathname\"; on Windows, hold Shift, right-click the file, and choose \"Copy as path\".",
+      "found": {
+        "title": "Model packs found on this computer",
+        "searching": "Searching for model packs…",
+        "none": "No model packs found in Downloads, Desktop, or the Polder folder.",
+        "again": "Search again",
+        "profile": "Profile:",
+        "match": "(matches the chosen profile)"
+      },
       "packImport": "Import the pack",
       "back": "Choose another profile"
     },

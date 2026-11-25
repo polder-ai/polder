@@ -410,6 +410,22 @@ def test_hardware_and_the_folder_stay_allowed_after_setup(children, kind):
     assert seen == [kind]
 
 
+@pytest.mark.parametrize("setup_mode", [True, False], ids=["setup", "running"])
+def test_the_search_for_model_packs_is_allowed_in_setup_and_after(children, setup_mode):
+    control = _control([GATEWAY], setup_mode=setup_mode)
+    plans: list[Any] = []
+
+    def submit(kind: str, args: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        # Planned for real (the shipped run-all.yaml), but never started.
+        plans.append(control.plan_job(kind, args))
+        return 202, {}
+
+    control.jobs.submit = submit  # type: ignore[method-assign]
+
+    assert control.submit_job("find-packs", {})[0] == 202
+    assert [step.name for step in plans[0].steps] == ["find-packs"]
+
+
 # ---------------------------------------------------------------------------
 # Reload: from setup to the full selection, the gateway untouched
 # ---------------------------------------------------------------------------

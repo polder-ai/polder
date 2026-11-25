@@ -1398,6 +1398,7 @@ export const SETUP_JOB_KINDS: readonly SetupJobKind[] = [
   'download-models',
   'import-pack',
   'filesystem-root',
+  'find-packs',
 ];
 export const SETUP_JOB_STATES: readonly SetupJobState[] = [
   'running',
@@ -1405,6 +1406,9 @@ export const SETUP_JOB_STATES: readonly SetupJobState[] = [
   'failed',
   'cancelled',
 ];
+
+/** At most this many entries in a `find-packs` result (SetupFindPacksResult). */
+export const SETUP_MAX_FOUND_PACKS = 20;
 
 /** Every SetupErrorCode, so a client can tell the setup API's own errors from others. */
 export const SETUP_ERROR_CODES: readonly SetupErrorCode[] = [

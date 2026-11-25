@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The setup wizard lists the model packs it finds on this computer (`polder-models-*.zip` in the
+  Polder folder, its parent, Downloads, and Desktop), so you choose one instead of typing its
+  path. The path hint now says how to copy a path on macOS and Windows. The search is a read-only
+  run-all setup job, `find-packs`, behind the admin-only route `POST /api/setup/models/find-packs`;
+  its places and limits, including a time limit (`timeout_s`), are in `tools/run-all.yaml` under
+  `setup_jobs.find_packs` (#131).
 - A release workflow (`.github/workflows/release.yml`) that builds the Windows x64 and macOS arm64
   bundles from a tag on main and creates a draft release a maintainer publishes, and an install
   guide (`docs/install.md`) for downloading, checking, extracting, starting, updating and removing

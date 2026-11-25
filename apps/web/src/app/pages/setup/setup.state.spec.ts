@@ -8,6 +8,7 @@
 import {
   SETUP_JOB_ID_PATTERN,
   type SetupHardwareResult,
+  type SetupJob,
   type SetupStatus,
 } from '@polder-ai/shared-types';
 
@@ -26,16 +27,21 @@ import {
   pollFailure,
   folderWarnings,
   formatBytes,
+  formatDateTime,
   formatDuration,
+  formatGigabytes,
+  foundPacks,
   hardwareResult,
   initialMemory,
   modelProfile,
+  packSearchFailure,
   pathProblem,
   percentDone,
   profileChoices,
   readJobId,
   serviceFailures,
   servicesReady,
+  splitPath,
   storeJobId,
 } from './setup.state';
 
@@ -401,6 +407,73 @@ describe('pathProblem', () => {
 
   it.each(['/Users/Shared/Documents', '\\\\nas\\docs'])('leaves %j to the gateway', (value) => {
     expect(pathProblem(value)).toBeNull();
+  });
+});
+
+describe('model packs on this computer', () => {
+  const pack = {
+    path: '/Users/example/Downloads/polder-models-cpu-16gb.zip',
+    size: 4_200_000_000,
+    modified: '2026-11-20T09:30:00+01:00',
+    profile: 'cpu-16gb',
+  };
+  const findJob = (over: Partial<SetupJob>): SetupJob => ({
+    id: 'fp-1',
+    kind: 'find-packs',
+    state: 'succeeded',
+    progress: null,
+    result: { packs: [pack] },
+    error: null,
+    startedAt: null,
+    endedAt: null,
+    ...over,
+  });
+
+  it('reads the packs of a succeeded find-packs job only', () => {
+    expect(foundPacks(findJob({}))).toEqual([pack]);
+    expect(foundPacks(findJob({ result: null }))).toEqual([]);
+    expect(foundPacks(findJob({ state: 'running', result: null }))).toBeNull();
+    expect(foundPacks(findJob({ state: 'failed', result: null }))).toBeNull();
+    expect(foundPacks(findJob({ kind: 'import-pack' }))).toBeNull();
+    expect(foundPacks(null)).toBeNull();
+  });
+
+  it.each([
+    [400, 'invalid', 'unsupported'],
+    [404, null, 'unsupported'],
+    [401, null, 'session'],
+    [403, null, 'session'],
+    [409, 'busy', 'failed'],
+    [400, 'network_not_confirmed', 'failed'],
+    [404, 'job_not_found', 'failed'],
+    [503, 'unavailable', 'failed'],
+    [0, null, 'failed'],
+  ])('reads a refused search (%i %s) as %s', (status, code, expected) => {
+    expect(packSearchFailure(status, code)).toBe(expected);
+  });
+
+  // Windows paths on purpose: the wizard splits the paths run-all finds on a Windows computer.
+  const winPack = 'C:\\Users\\example\\Downloads\\polder-models.zip'; // hygiene: allow
+  const winFolder = 'C:\\Users\\example\\Downloads'; // hygiene: allow
+  const winRootPack = 'D:\\polder-models.zip'; // hygiene: allow
+  const winRoot = 'D:\\'; // hygiene: allow
+
+  it.each([
+    ['/Users/example/Downloads/polder-models.zip', 'polder-models.zip', '/Users/example/Downloads'],
+    [winPack, 'polder-models.zip', winFolder],
+    ['/polder-models.zip', 'polder-models.zip', '/'],
+    [winRootPack, 'polder-models.zip', winRoot],
+    ['polder-models.zip', 'polder-models.zip', ''],
+  ])('splits %s into its name and folder', (path, name, folder) => {
+    expect(splitPath(path)).toEqual({ name, folder });
+  });
+
+  it('writes the size in GB and the date in the language', () => {
+    expect(formatGigabytes(4_200_000_000, 'en')).toBe('4.2 GB');
+    expect(formatGigabytes(4_200_000_000, 'nl')).toBe('4,2 GB');
+    expect(formatGigabytes(350_000_000, 'en')).toBe('0.4 GB');
+    expect(formatDateTime('2026-11-20T09:30:00+01:00', 'en')).toMatch(/2026/);
+    expect(formatDateTime('not a date', 'en')).toBe('not a date');
   });
 });
 

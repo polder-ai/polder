@@ -75,7 +75,15 @@
       "pack": "Een modelpakket importeren",
       "packBody": "Een modelpakket is een .zip met dezelfde vastgelegde bestanden, gemaakt op een andere computer. Polder controleert elk bestand voordat het dat gebruikt. Er gaat niets over het netwerk.",
       "packPath": "Volledig pad van het modelpakket op deze computer",
-      "packHint": "Op Windows begint het met de stationsletter, op macOS met /, bijvoorbeeld /Users/Shared/polder-models.zip. Kopieer een pakket van een netwerkshare eerst naar deze computer; pakketten op een share worden geweigerd.",
+      "packHint": "Op Windows begint het met de stationsletter, op macOS met /, bijvoorbeeld /Users/Shared/polder-models.zip. Kopieer een pakket van een netwerkshare eerst naar deze computer; pakketten op een share worden geweigerd. Het pad kopiëren: houd op macOS Option ingedrukt, klik met de rechtermuisknop op het bestand en kies \"Kopieer als padnaam\"; houd op Windows Shift ingedrukt, klik met de rechtermuisknop op het bestand en kies \"Als pad kopiëren\".",
+      "found": {
+        "title": "Modelpakketten gevonden op deze computer",
+        "searching": "Zoeken naar modelpakketten…",
+        "none": "Geen modelpakketten gevonden in Downloads, Bureaublad of de map van Polder.",
+        "again": "Opnieuw zoeken",
+        "profile": "Profiel:",
+        "match": "(past bij het gekozen profiel)"
+      },
       "packImport": "Het pakket importeren",
       "back": "Een ander profiel kiezen"
     },

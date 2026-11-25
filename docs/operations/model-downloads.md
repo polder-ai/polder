@@ -225,6 +225,13 @@ moves it into place only when both match. GGUF files go to the models folder, sn
 the Hugging Face cache layout with its `refs/main` record, exactly where a download puts them. A
 file already in place and verified is skipped. The import never opens a network connection.
 
+In the [setup wizard](setup-wizard.md#model-packs-found-on-this-computer), you do not need to type
+the command or the path. The models step lists the packs it finds on this computer
+(`polder-models-*.zip` in the Polder folder, its parent folder, `Downloads`, and `Desktop`) and
+fills in the path when you choose one. The import is the same. Keep the pack on the computer
+itself: a file that only lives in iCloud Drive or OneDrive (files on demand) is downloaded by the
+operating system when you import it.
+
 A file that `tools/models.yaml` does not pin is refused unless you pass `--allow-unpinned`. The
 import then checks it against the hash in the pack's manifest and prints a warning. Use that only
 for a pack you built yourself or received from someone you trust.

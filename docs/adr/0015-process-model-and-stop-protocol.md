@@ -117,10 +117,11 @@ The gateway becomes a client: run-all passes it the channel's address and token 
 and the gateway uses them only in single-user mode.
 
 - The supervisor stays the single parent. A setup job (`hardware`, `download-models`,
-  `import-pack`, `filesystem-root`) runs as child processes of run-all, with run-all's interpreter
-  and a script of the installation; `tools/setup_jobs.py` validates each request and builds every
-  command line, so nothing from a request becomes a command line except a checked profile id,
-  license id, or absolute path. One job runs at a time, and a stop cancels it. Planning reads only
+  `import-pack`, `filesystem-root`, `find-packs`) runs as child processes of run-all, with
+  run-all's interpreter and a script of the installation; `tools/setup_jobs.py` validates each
+  request and builds every command line, so nothing from a request becomes a command line except
+  a checked profile id, license id, or absolute path. One job runs at a time, and a stop cancels
+  it. Planning reads only
   the request's text; what a path leads to (links followed, a share or not, whether it exists) is
   checked by the job's own first step, so an unreachable host cannot block the channel.
 - On a fresh install (`--profile auto`, no profile recorded) run-all starts only the services with

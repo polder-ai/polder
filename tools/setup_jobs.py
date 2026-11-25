@@ -22,6 +22,9 @@ it as one-off child processes under its own supervision. This module holds both 
 
   Both model jobs take only a profile whose ``role`` is ``serving``.
   ``filesystem-root``   point the filesystem agent at a folder (this script's ``filesystem-root``)
+  ``find-packs``        list the model packs on this computer (this script's ``find-packs``): a
+                        read-only listing of the places in ``setup_jobs.find_packs`` of
+                        ``tools/run-all.yaml``, for the wizard to choose from
 
   The profile is recorded, and the configs are created, only after every file is verified: a
   failed or cancelled download records nothing and leaves its ``.part`` files for the next try.
@@ -33,10 +36,11 @@ it as one-off child processes under its own supervision. This module holds both 
   control channel's address or token.
 
 * **Steps** (``python tools/setup_jobs.py <step>``): ``hardware``, ``configs`` (the data directory
-  and the configs setup creates, with tools/setup.py's own helpers), ``check-pack``, and
-  ``filesystem-root``. Planning only reads the request's text; what a path leads to (links and
-  junctions followed, a share or not, whether it exists) is checked by the job's own step, so a
-  path on an unreachable host cannot block the control channel.
+  and the configs setup creates, with tools/setup.py's own helpers), ``check-pack``,
+  ``filesystem-root``, and ``find-packs`` (:func:`find_packs`). Planning only reads the
+  request's text; what a path leads to (links and junctions followed, a share or not, whether it
+  exists) is checked by the job's own step, so a path on an unreachable host cannot block the
+  control channel.
 
 * **Derived status** (:func:`setup_status`): whether a profile is recorded, its models are there,
   the configs exist, and where the filesystem agent looks. Nothing of it is stored.
@@ -60,6 +64,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -76,7 +81,7 @@ from polder_sdk.profile import ProfileError, read_profile_state, state_file
 
 ROOT = Path(__file__).resolve().parent.parent
 
-KINDS = ("hardware", "download-models", "import-pack", "filesystem-root")
+KINDS = ("hardware", "download-models", "import-pack", "filesystem-root", "find-packs")
 #: The kinds that change the installation (models, the recorded profile): setup mode only.
 INSTALLING_KINDS = ("download-models", "import-pack")
 STATES = ("running", "succeeded", "failed", "cancelled")
@@ -136,6 +141,10 @@ class JobContext:
 class Step:
     name: str
     argv: tuple[str, ...]
+    #: Seconds the step may run; then the runner kills it and the job fails with
+    #: ``timeout_error``. None: no limit (a download takes as long as it takes).
+    timeout_s: float | None = None
+    timeout_error: str = ""
 
 
 @dataclass(frozen=True)
@@ -370,6 +379,17 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
         if server is not None:
             argv += ("--with-llama", str(server))
         return JobPlan(kind, (Step("hardware", argv),))
+    if kind == "find-packs":
+        _args(args, set(), set())
+        # Reads only this installation's own tools/run-all.yaml, never a place it names.
+        limit = load_find_packs(ctx.root).timeout_s
+        step = Step(
+            "find-packs",
+            (*py, jobs_script, "find-packs"),
+            timeout_s=limit,
+            timeout_error=f"the search for model packs did not finish within {limit:g} s",
+        )
+        return JobPlan(kind, (step,))
     if kind in ("download-models", "import-pack"):
         allowed = (
             {"profile", "accept_licenses"} if kind == "download-models" else {"profile", "path"}
@@ -693,6 +713,259 @@ def setup_status(
 
 
 # ---------------------------------------------------------------------------
+# Model packs on this computer (find-packs)
+# ---------------------------------------------------------------------------
+
+#: The file whose ``setup_jobs.find_packs`` block names the places and the name pattern.
+RUN_ALL_CONFIG = Path("tools") / "run-all.yaml"
+#: The shape of a profile id (profiles/schema.json, capped like the gateway's
+#: ``SETUP_PROFILE_ID_PATTERN``): the part of a pack's name its ``*`` stands for.
+_PACK_PROFILE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+_FIND_PACKS_KEYS = {"pattern", "places", "max_results", "max_scanned_per_folder"}
+_FIND_PACKS_OPTIONAL = {"timeout_s"}
+#: How long the search may take when ``timeout_s`` is not set, and its range.
+FIND_PACKS_TIMEOUT_S = 20.0
+FIND_PACKS_TIMEOUT_RANGE = (1.0, 300.0)
+_PLACE_KEYS = {"path", "os"}
+MAX_PACK_RESULTS = 100
+
+
+@dataclass(frozen=True)
+class PackPlace:
+    """One place to look in: a folder with placeholders, on the given ``sys.platform`` values."""
+
+    path: str
+    #: The ``sys.platform`` values the place applies to; empty: every one.
+    platforms: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FindPacksConfig:
+    """The ``setup_jobs.find_packs`` block of ``tools/run-all.yaml``."""
+
+    #: The name before the ``*`` (matched as it is) and after it (case-insensitive, ends .zip).
+    prefix: str
+    suffix: str
+    places: tuple[PackPlace, ...]
+    max_results: int
+    #: Entries listed per folder at most, matching or not: a huge folder cannot hold up the job.
+    max_scanned_per_folder: int
+    #: Seconds the whole search may take (a hung network mount, a privacy prompt): then the
+    #: runner ends it and the job fails.
+    timeout_s: float = FIND_PACKS_TIMEOUT_S
+
+
+def _positive(source: str, key: str, value: object, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+        raise JobError(f"{source}: find_packs.{key} must be a whole number from 1 to {maximum}")
+    return value
+
+
+def _place(source: str, item: object) -> PackPlace:
+    shape = "a folder, or a mapping with `path` and `os`"
+    if isinstance(item, str):
+        item = {"path": item}
+    if not isinstance(item, dict):
+        raise JobError(f"{source}: every find_packs.places entry must be {shape}")
+    unknown = set(item) - _PLACE_KEYS
+    if unknown:
+        keys = ", ".join(sorted(map(str, unknown)))
+        raise JobError(f"{source}: unknown key(s) in a find_packs.places entry: {keys}")
+    path = item.get("path")
+    if not isinstance(path, str) or not path.strip():
+        raise JobError(f"{source}: every find_packs.places entry needs a `path`")
+    for name in _PLACEHOLDER.findall(path):
+        if name not in ("root", "root_parent", "home"):
+            raise JobError(
+                f"{source}: unknown placeholder {{{name}}} in find_packs.places "
+                "(known: {root}, {root_parent}, {home})"
+            )
+    platforms = item.get("os", [])
+    if isinstance(platforms, str):
+        platforms = [platforms]
+    if not isinstance(platforms, list) or not all(
+        isinstance(p, str) and p.strip() for p in platforms
+    ):
+        raise JobError(f"{source}: find_packs.places `os` must be a sys.platform name or a list")
+    return PackPlace(path.strip(), tuple(p.strip() for p in platforms))
+
+
+def parse_find_packs(raw: object, source: str = str(RUN_ALL_CONFIG)) -> FindPacksConfig:
+    """Validate a ``find_packs`` block; raises :class:`JobError`."""
+    if not isinstance(raw, dict):
+        raise JobError(f"{source}: `setup_jobs.find_packs` must be a mapping")
+    unknown = set(raw) - _FIND_PACKS_KEYS - _FIND_PACKS_OPTIONAL
+    if unknown:
+        keys = ", ".join(sorted(map(str, unknown)))
+        raise JobError(f"{source}: unknown key(s) in `setup_jobs.find_packs`: {keys}")
+    missing = _FIND_PACKS_KEYS - set(raw)
+    if missing:
+        keys = ", ".join(sorted(missing))
+        raise JobError(f"{source}: `setup_jobs.find_packs` lacks {keys}")
+    pattern = raw["pattern"]
+    prefix, _, suffix = pattern.partition("*") if isinstance(pattern, str) else ("", "", "")
+    if (
+        not isinstance(pattern, str)
+        or pattern.count("*") != 1
+        or any(c in pattern for c in "?[]/\\:")
+        or not suffix.lower().endswith(".zip")
+    ):
+        raise JobError(
+            f"{source}: find_packs.pattern must be a file name with one `*` (the profile id) "
+            "that ends in .zip, such as polder-models-*.zip"
+        )
+    places = raw["places"]
+    if not isinstance(places, list):
+        raise JobError(f"{source}: find_packs.places must be a list")
+    timeout_s = raw.get("timeout_s", FIND_PACKS_TIMEOUT_S)
+    low, high = FIND_PACKS_TIMEOUT_RANGE
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, int | float)
+        or not low <= timeout_s <= high
+    ):
+        raise JobError(f"{source}: find_packs.timeout_s must be a number from {low:g} to {high:g}")
+    return FindPacksConfig(
+        prefix=prefix,
+        suffix=suffix,
+        places=tuple(_place(source, item) for item in places),
+        max_results=_positive(source, "max_results", raw["max_results"], MAX_PACK_RESULTS),
+        max_scanned_per_folder=_positive(
+            source, "max_scanned_per_folder", raw["max_scanned_per_folder"], 1_000_000
+        ),
+        timeout_s=float(timeout_s),
+    )
+
+
+def load_find_packs(root: Path) -> FindPacksConfig:
+    """The ``setup_jobs.find_packs`` block of the installation's ``tools/run-all.yaml``."""
+    source = str(RUN_ALL_CONFIG)
+    try:
+        raw = yaml.safe_load((root / RUN_ALL_CONFIG).read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise JobError(f"{source} is not valid YAML: {exc}") from exc
+    block = raw.get("setup_jobs") if isinstance(raw, dict) else None
+    if not isinstance(block, dict) or "find_packs" not in block:
+        raise JobError(f"{source} has no `setup_jobs.find_packs` block")
+    return parse_find_packs(block["find_packs"], source)
+
+
+def pack_folders(
+    config: FindPacksConfig, *, root: Path, home: Path | None, platform: str = sys.platform
+) -> list[Path]:
+    """The folders to look in on ``platform``, placeholders filled in, in the order configured.
+
+    A place under ``{home}`` is left out when the home folder is unknown, a place that is not
+    an absolute path once filled in is left out too.
+    """
+    values = {"root": str(root), "root_parent": str(root.parent)}
+    if home is not None:
+        values["home"] = str(home)
+    folders: list[Path] = []
+    for place in config.places:
+        if place.platforms and platform not in place.platforms:
+            continue
+        names = _PLACEHOLDER.findall(place.path)
+        if any(name not in values for name in names):
+            continue
+        folder = Path(_PLACEHOLDER.sub(lambda m: values[m.group(1)], place.path))
+        if folder.is_absolute():
+            folders.append(folder)
+    return folders
+
+
+def _pack_profile(name: str, config: FindPacksConfig) -> tuple[bool, str | None]:
+    """Whether ``name`` is a pack's name, and the profile id its ``*`` part names (or None)."""
+    if len(name) < len(config.prefix) + len(config.suffix):
+        return False, None
+    if not name.startswith(config.prefix):
+        return False, None
+    if name[len(name) - len(config.suffix) :].lower() != config.suffix.lower():
+        return False, None
+    middle = name[len(config.prefix) : len(name) - len(config.suffix)]
+    return True, middle if _PACK_PROFILE.fullmatch(middle) else None
+
+
+def _packs_in(folder: Path, config: FindPacksConfig) -> list[tuple[float, dict[str, Any]]]:
+    """The packs directly in ``folder`` as ``(mtime, entry)``; [] for a folder it cannot use.
+
+    Lists names and their own metadata only: no pack is opened. A link is never followed (a
+    link to a share would pass for a local file), the folder itself only when it resolves to a
+    local place (the rules of :func:`check_pack`). On POSIX only files of the user run-all runs
+    as count (in a shared folder another user could plant one). A path longer than
+    :data:`MAX_PATH_CHARS` is left out (the import would refuse it). Listing stops after
+    ``max_scanned_per_folder`` entries; a folder that is missing, no folder, or not readable
+    is skipped.
+    """
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    try:
+        real = Path(_resolved(folder))
+    except (OSError, RuntimeError):
+        return []
+    if _location_problem(str(real), "model pack", share_ok=False):
+        return []
+    found: list[tuple[float, dict[str, Any]]] = []
+    try:
+        with os.scandir(real) as entries:
+            for scanned, entry in enumerate(entries, start=1):
+                if scanned > config.max_scanned_per_folder:
+                    break
+                matches, profile = _pack_profile(entry.name, config)
+                if not matches:
+                    continue
+                try:
+                    if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    modified = datetime.fromtimestamp(info.st_mtime).astimezone()
+                except (OSError, OverflowError, ValueError):
+                    continue
+                if uid is not None and info.st_uid != uid:
+                    continue
+                path = str(real / entry.name)
+                if len(path) > MAX_PATH_CHARS:
+                    continue
+                if _location_problem(path, "model pack", share_ok=False):
+                    continue
+                pack = {
+                    "path": path,
+                    "size": info.st_size,
+                    "modified": modified.isoformat(timespec="seconds"),
+                    "profile": profile,
+                }
+                found.append((info.st_mtime, pack))
+    except OSError:  # missing, no folder, no permission, or gone while listing
+        pass
+    return found
+
+
+def find_packs(
+    config: FindPacksConfig, *, root: Path, home: Path | None, platform: str = sys.platform
+) -> list[dict[str, Any]]:
+    """The model packs in the configured places: newest first, at most ``max_results``.
+
+    Each entry is ``{"path", "size", "modified", "profile"}``: the full path, the size in
+    bytes, the modification time (ISO 8601 to the second, local time with its offset), and the
+    profile id from the name (None when the name holds none). A pack found through two places
+    (the install folder's parent can be the Downloads folder) is listed once. A modification
+    time in the future sorts as now, so a planted time cannot push a pack to the top; its
+    ``modified`` stays the real one.
+    """
+    now = time.time()
+    seen: set[str] = set()
+    found: list[tuple[float, dict[str, Any]]] = []
+    for folder in pack_folders(config, root=root, home=home, platform=platform):
+        for mtime, pack in _packs_in(folder, config):
+            key = os.path.normcase(pack["path"])
+            if key not in seen:
+                seen.add(key)
+                found.append((min(mtime, now), pack))
+    found.sort(key=lambda item: (-item[0], item[1]["path"]))
+    return [pack for _, pack in found[: config.max_results]]
+
+
+# ---------------------------------------------------------------------------
 # Running
 # ---------------------------------------------------------------------------
 
@@ -754,6 +1027,8 @@ class Job:
     # downloader or the pack import, and the first output line that reads as a failure.
     failed_event: str | None = None
     failure_line: str | None = None
+    #: The current step ran past its ``timeout_s`` and was killed.
+    timed_out: bool = False
     tail: deque[str] = field(default_factory=lambda: deque(maxlen=20))
 
     def to_dict(self) -> dict[str, Any]:
@@ -883,6 +1158,9 @@ class JobRunner:
                 rc = self._run_step(job, index, step)
                 if job.cancel.is_set():
                     break
+                if job.timed_out:
+                    state, error = "failed", step.timeout_error or f"{step.name} took too long"
+                    break
                 if rc != 0:
                     state, error = "failed", self._failure(job, step, rc)
                     break
@@ -908,6 +1186,7 @@ class JobRunner:
         popen = self._popen or subprocess.Popen
         job.step_result, job.step_error = None, None
         job.failed_event, job.failure_line = None, None
+        job.timed_out = False
         job.tail.clear()
         proc = popen(
             list(step.argv),
@@ -927,12 +1206,25 @@ class JobRunner:
             cancelled = job.cancel.is_set()
         if cancelled:
             self._kill(proc)
+        timer: threading.Timer | None = None
+        if step.timeout_s is not None:
+
+            def expire() -> None:
+                if proc.poll() is None:  # a step that just ended in time did not time out
+                    job.timed_out = True
+                    self._kill(proc)
+
+            timer = threading.Timer(step.timeout_s, expire)
+            timer.daemon = True
+            timer.start()
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
                 self._line(job, index, step, line)
             return proc.wait()
         finally:
+            if timer is not None:
+                timer.cancel()
             with self._lock:
                 job.proc = None
 
@@ -1002,7 +1294,7 @@ class JobRunner:
 
 
 # ---------------------------------------------------------------------------
-# Steps: python tools/setup_jobs.py hardware | configs | filesystem-root PATH
+# Steps: python tools/setup_jobs.py hardware | configs | filesystem-root PATH | find-packs
 # ---------------------------------------------------------------------------
 
 
@@ -1039,6 +1331,16 @@ def _step_configs(root: Path) -> int:
     return 0
 
 
+def _step_find_packs(root: Path) -> int:
+    config = load_find_packs(root)
+    try:
+        home: Path | None = Path.home()
+    except RuntimeError:  # no home folder known: the places under {home} are left out
+        home = None
+    _emit("result", {"packs": find_packs(config, root=root, home=home)})
+    return 0
+
+
 def _step_filesystem_root(root: Path, folder: str) -> int:
     warnings = check_folder(folder)
     setup = _load_tool(root / "tools", "setup.py", "polder_setup_for_jobs")
@@ -1060,12 +1362,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     root.add_argument("folder")
     pack = steps.add_parser("check-pack", help="check that a model pack is a local .zip file")
     pack.add_argument("pack")
+    steps.add_parser("find-packs", help="list the model packs in the configured places")
     args = parser.parse_args(argv)
     try:
         if args.step == "hardware":
             return _step_hardware(args.with_llama)
         if args.step == "configs":
             return _step_configs(ROOT)
+        if args.step == "find-packs":
+            return _step_find_packs(ROOT)
         if args.step == "check-pack":
             check_pack(args.pack)
             return 0

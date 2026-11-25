@@ -8,6 +8,12 @@
  *     never an error.
  *   - hardware(): reuses the hardware job of this gateway run while it runs or once it
  *     succeeded; otherwise starts one. Answers the job with its state.
+ *   - findPacks(): the same for the `find-packs` job (model packs on this computer), reused
+ *     only while it runs, so a new search finds a pack copied meanwhile, and only for
+ *     FIND_PACKS_STALE_MS: run-all runs one setup job at a time, so a search that hangs is
+ *     cancelled before a new one starts. Its result is checked
+ *     entry by entry (toFindPacksResult): an entry the import route would refuse is dropped.
+ *     An older run-all does not know the kind and refuses it: 400 `invalid`.
  *   - downloadModels(), importPack(), setFolder(): start a job (202 `{id, kind, state}`).
  *   - job(), cancel(): poll and cancel any job by id. A cancel of a job that already finished
  *     (run-all's 409) answers the job as it is.
@@ -25,6 +31,8 @@
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type {
+  FoundPack,
+  SetupFindPacksResult,
   SetupFinishResponse,
   SetupFolderRequest,
   SetupFolderState,
@@ -47,9 +55,18 @@ import {
   ControlChannelHttpError,
   ControlChannelTimeoutError,
   ControlChannelUnavailableError,
+  capped,
   errorText,
+  printable,
 } from './control-channel.client';
-import { SETUP_JOB_ID_PATTERN, SETUP_JOB_KINDS, SETUP_JOB_STATES } from './setup.dto';
+import {
+  SETUP_JOB_ID_PATTERN,
+  SETUP_JOB_KINDS,
+  SETUP_JOB_STATES,
+  SETUP_MAX_FOUND_PACKS,
+  SETUP_PROFILE_ID_PATTERN,
+  pathProblem,
+} from './setup.dto';
 import { SetupException } from './setup.errors';
 
 /** DI token: the ControlChannelClient, or null when run-all set no channel. */
@@ -57,6 +74,13 @@ export const CONTROL_CHANNEL_CLIENT = Symbol('POLDER_CONTROL_CHANNEL_CLIENT');
 
 const NO_CHANNEL =
   'Setup runs only when Polder was started by run-all (`polder start`); no control channel';
+
+/**
+ * A running search older than this (ms since this gateway started it) is cancelled, not reused:
+ * it would hold run-all's only job slot. run-all ends a search itself after its step time
+ * limit (`setup_jobs.find_packs.timeout_s`, 20 s by default).
+ */
+export const FIND_PACKS_STALE_MS = 60_000;
 
 /** A refusal of these routes means "not yet" (`not_ready`), not "another job runs". */
 const READINESS_ROUTES: ReadonlySet<string> = new Set(['finish', 'index']);
@@ -80,8 +104,8 @@ const MAX_SERVICES = 64;
 @Injectable()
 export class SetupService {
   private readonly logger = new Logger(SetupService.name);
-  /** The hardware job of this gateway run, reused while it runs or once it succeeded. */
-  private hardwareJobId: string | null = null;
+  /** Per kind, the last job of this gateway run that hardware() or findPacks() started. */
+  private readonly reusableJobs = new Map<SetupJobKind, { id: string; startedAt: number }>();
 
   constructor(
     @Inject(CONTROL_CHANNEL_CLIENT) private readonly channel: ControlChannelClient | null,
@@ -100,22 +124,12 @@ export class SetupService {
   }
 
   async hardware(): Promise<SetupJob> {
-    const channel = this.requireChannel();
-    if (this.hardwareJobId !== null) {
-      const id = this.hardwareJobId;
-      const current = await this.guard('hardware', () => channel.getJob(id)).catch((err) => {
-        // run-all forgot it (restarted): start a new one.
-        if (err instanceof SetupException && err.body.code === 'job_not_found') return null;
-        throw err;
-      });
-      if (current !== null) {
-        const job = toJob(current);
-        if (job.state === 'running' || job.state === 'succeeded') return job;
-      }
-    }
-    const started = toRef(await this.guard('hardware', () => channel.startJob('hardware', {})));
-    this.hardwareJobId = started.id;
-    return toJob(await this.guard('hardware', () => channel.getJob(started.id)));
+    return this.startOrReuse('hardware', 'hardware', ['running', 'succeeded']);
+  }
+
+  /** Lists the model packs on this computer; a search that still runs is answered again. */
+  async findPacks(): Promise<SetupJob> {
+    return this.startOrReuse('find-packs', 'models/find-packs', ['running'], FIND_PACKS_STALE_MS);
   }
 
   async downloadModels(request: SetupModelsDownloadRequest): Promise<SetupJobRef> {
@@ -191,6 +205,46 @@ export class SetupService {
       'index',
       new ControlChannelHttpError(answer.status, errorText(answer.body)),
     );
+  }
+
+  /**
+   * The last job of `kind` this gateway run started, while its state is one of `reuse`;
+   * otherwise a new one (without arguments). A job that still runs `staleAfterMs` after it was
+   * started is cancelled first (a 409, already finished, is fine). Answers the job with its
+   * state.
+   */
+  private async startOrReuse(
+    kind: SetupJobKind,
+    route: string,
+    reuse: readonly SetupJob['state'][],
+    staleAfterMs = Number.POSITIVE_INFINITY,
+  ): Promise<SetupJob> {
+    const channel = this.requireChannel();
+    const last = this.reusableJobs.get(kind);
+    if (last !== undefined) {
+      const { id } = last;
+      const current = await this.guard(route, () => channel.getJob(id)).catch((err) => {
+        // run-all forgot it (restarted): start a new one.
+        if (err instanceof SetupException && err.body.code === 'job_not_found') return null;
+        throw err;
+      });
+      if (current !== null) {
+        const job = toJob(current);
+        const stale = job.state === 'running' && Date.now() - last.startedAt >= staleAfterMs;
+        if (!stale && reuse.includes(job.state)) return job;
+        if (stale) {
+          this.logger.warn(`setup ${route}: job ${id} still runs; cancelling it`);
+          await channel.cancelJob(id).catch((err: unknown) => {
+            if (!(err instanceof ControlChannelHttpError && err.status === 409)) {
+              throw this.mapError(route, err);
+            }
+          });
+        }
+      }
+    }
+    const started = toRef(await this.guard(route, () => channel.startJob(kind, {})));
+    this.reusableJobs.set(kind, { id: started.id, startedAt: Date.now() });
+    return toJob(await this.guard(route, () => channel.getJob(started.id)));
   }
 
   private requireChannel(): ControlChannelClient {
@@ -348,13 +402,58 @@ function toJob(body: Record<string, unknown>): SetupJob {
   const ref = toRef(body);
   const progress = body['progress'];
   const result = body['result'];
+  let mapped: SetupJobResult | null = null;
+  if (isRecord(result)) {
+    // Passed on as run-all gives it (snake_case), typed by the contract; a list of paths the
+    // wizard offers to import is checked entry by entry.
+    mapped =
+      ref.kind === 'find-packs' ? toFindPacksResult(result) : (result as unknown as SetupJobResult);
+  }
   return {
     ...ref,
     // Passed on as run-all gives them (snake_case), typed by the contract.
     progress: isRecord(progress) ? (progress as unknown as SetupJobProgress) : null,
-    result: isRecord(result) ? (result as unknown as SetupJobResult) : null,
+    result: mapped,
     error: typeof body['error'] === 'string' ? body['error'] : null,
     startedAt: typeof body['started_at'] === 'string' ? body['started_at'] : null,
     endedAt: typeof body['ended_at'] === 'string' ? body['ended_at'] : null,
+  };
+}
+
+/** Longest `modified` text taken from run-all (an ISO 8601 date with time and zone). */
+const MAX_DATE_LENGTH = 64;
+
+/**
+ * The `find-packs` result: at most SETUP_MAX_FOUND_PACKS entries, in run-all's order (newest
+ * first). An entry is dropped unless its path is one the import route takes (pathProblem) and
+ * holds no unprintable character, its size is a whole number of bytes, and its date parses.
+ * A profile that is no profile id becomes null.
+ */
+export function toFindPacksResult(result: Record<string, unknown>): SetupFindPacksResult {
+  const raw = result['packs'];
+  const packs: FoundPack[] = [];
+  if (!Array.isArray(raw)) return { packs };
+  for (const entry of raw) {
+    if (packs.length >= SETUP_MAX_FOUND_PACKS) break;
+    const pack = toFoundPack(entry);
+    if (pack !== null) packs.push(pack);
+  }
+  return { packs };
+}
+
+function toFoundPack(entry: unknown): FoundPack | null {
+  if (!isRecord(entry)) return null;
+  const { path, size, modified, profile } = entry;
+  // A path is not repaired: a changed path would name another file.
+  if (pathProblem(path) !== null || printable(path as string) !== path) return null;
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) return null;
+  if (typeof modified !== 'string') return null;
+  const date = capped(printable(modified), MAX_DATE_LENGTH).trim();
+  if (!date || Number.isNaN(Date.parse(date))) return null;
+  return {
+    path: path as string,
+    size,
+    modified: date,
+    profile: typeof profile === 'string' && SETUP_PROFILE_ID_PATTERN.test(profile) ? profile : null,
   };
 }

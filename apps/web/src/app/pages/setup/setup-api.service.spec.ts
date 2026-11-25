@@ -94,11 +94,13 @@ describe('SetupApiService', () => {
 
     await api.finish();
     await api.hardware();
+    await api.findPacks();
     await api.cancel('job-1');
 
     expect(calls.map((c) => [c.method, new URL(c.url).pathname, c.body])).toEqual([
       ['POST', '/api/setup/finish', undefined],
       ['POST', '/api/setup/hardware', undefined],
+      ['POST', '/api/setup/models/find-packs', undefined],
       ['POST', '/api/setup/jobs/job-1/cancel', undefined],
     ]);
   });

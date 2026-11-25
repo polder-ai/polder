@@ -318,6 +318,10 @@ The top-level `shutdown:` block sets how long a stop may take: `grace_s` (20) in
 `step_s` (5), how long a stop through the control channel gives each service before it asks the
 next one. `--shutdown-grace` wins over `grace_s`.
 
+The top-level `setup_jobs:` block configures the setup jobs. For now it holds `find_packs`, the
+places and the name the `find-packs` job looks for (see
+[Setup jobs configuration](#setup-jobs-configuration)).
+
 An invalid value stops run-all before anything starts. Adding a type means adding one
 `ServiceType` (resolve, describe, prerequisites) to `SERVICE_TYPES`. Discovering agents from
 their manifests instead of this static list is planned for a later release.
@@ -491,12 +495,13 @@ invalid arguments get 400.
 | `hardware` | none | detects the hardware and recommends a profile; the result is what `python -m polder_sdk.profile select --json` prints, plus the hardware report under `hardware` |
 | `download-models` | `profile`, `accept_licenses` (a list of license ids) | `tools/download-models.py download --profile <id>`, which verifies every file against its pin; then creates the configs; then records the profile |
 | `import-pack` | `profile`, `path` (an absolute path to a `.zip` on this computer, not on a network share) | checks the pack, `tools/model-pack.py import`, then `download-models.py verify --profile <id>`; then the configs and the record |
+| `find-packs` | none | lists the model packs on this computer (`{"packs": [...]}`, each with `path`, `size`, `modified`, `profile`); read-only, opens no pack; see [Setup jobs configuration](#setup-jobs-configuration) |
 | `filesystem-root` | `path` (an existing folder; a network share works, with a warning in the result) | points the filesystem agent at the folder |
 
 `download-models` and `import-pack` change the installation, so run-all accepts them only in
 setup mode (409 otherwise; to change the profile or the models later, run `tools/setup.py`).
-`hardware` and `filesystem-root` work in both modes. The profile must be a file in `profiles/`
-whose `role` is `serving`; an ingest profile gets 400 ("this profile only indexes; set it up with
+`hardware`, `filesystem-root`, and `find-packs` work in both modes. The profile must be a file in
+`profiles/` whose `role` is `serving`; an ingest profile gets 400 ("this profile only indexes; set it up with
 tools/setup.py").
 
 Paths are checked twice. When the request arrives, only its text is read, so a path on a host that
@@ -573,6 +578,41 @@ anchors living leftovers (see [Leftover processes](#leftover-processes)): a new 
 replace it, and `polder stop` or `polder start` removes it after it stopped them. When a second
 run-all starts while the first still answers (for example `--only` for one agent in another terminal), the second one opens
 no channel and says so; `polder` keeps talking to the first.
+
+### Setup jobs configuration
+
+The `setup_jobs:` block of `tools/run-all.yaml` holds the settings of the setup jobs. Only the
+shared `run-all.yaml` counts, not a per-profile inventory. It has one entry today, `find_packs`,
+for the `find-packs` job that the setup wizard uses to list model packs
+([Setup wizard](setup-wizard.md#model-packs-found-on-this-computer)):
+
+| Key | Meaning |
+|---|---|
+| `pattern` | A file name with one `*` that ends in `.zip`. The `*` stands for the profile id: `polder-models-cpu-16gb.zip` names `cpu-16gb`. A name whose `*` part is no profile id is listed without a profile. The text after the `*` matches in any case. Shipped: `polder-models-*.zip`. |
+| `places` | The folders to look in, one level deep (no subfolders). A place is a path or a mapping with `path` and `os`. `{root}` is the install folder, `{root_parent}` the folder that holds it, and `{home}` the home folder of the account run-all runs as. `os` names `sys.platform` values (`darwin`, `linux`, `win32`) where the place counts. A folder that does not exist is skipped. |
+| `max_results` | The most packs listed, newest first (1 to 100). Shipped: 20. |
+| `max_scanned_per_folder` | The most entries read per folder, so a huge folder cannot hold up the job. A pack past that limit is not found. Shipped: 5000. |
+| `timeout_s` | The longest a search may run (1 to 300 seconds). A search that runs longer is stopped and ends as failed. Shipped: 20. |
+
+The shipped places are `{root}`, `{root_parent}`, `{home}/Downloads`, and `{home}/Desktop`. A
+shared folder such as `/Users/Shared` is not searched, because any account can write there.
+
+The job lists regular files only: links and folders are left out. On macOS and Linux it lists
+only files owned by the account run-all runs as. A modification time in the future sorts as
+"now". A path longer than the usual path limit is left out. Only Windows network shares (UNC
+paths) are recognized and left out, by the rules the pack import applies; a network volume
+mounted on macOS or Linux (for example under `/Volumes` or `/mnt`) counts as local. The job never
+opens a pack. Each entry has the full `path`,
+the `size` in bytes, `modified` (ISO 8601, local time with its offset), and the `profile` from the
+file name (`null` if none). A pack that two places lead to is listed once. An unknown key, an
+unknown placeholder, or a value out of range makes the job fail with a message that names the
+key.
+
+`{home}` is the home folder of the account run-all runs as. When run-all runs as another account
+than the browser user's (a Windows scheduled task as SYSTEM, or a launchd or systemd service
+account), `Downloads` and `Desktop` are that account's folders. On Windows, a `Downloads` folder
+moved through the Windows known folders is not followed; only `%USERPROFILE%\Downloads` counts.
+Then copy the pack into the Polder folder, or type its path in the wizard.
 
 ## Stopping
 

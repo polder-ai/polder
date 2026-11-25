@@ -9,6 +9,8 @@
  *   - POST /api/setup/hardware          starts or reuses the hardware job (SetupJob); 202
  *   - POST /api/setup/models/download   {profileId, acceptLicenses, confirmNetwork: true}; 202
  *   - POST /api/setup/models/import     {profileId, path}; 202
+ *   - POST /api/setup/models/find-packs starts or reuses the search for model packs on this
+ *                                       computer (SetupJob, result SetupFindPacksResult); 202
  *   - POST /api/setup/folder            {path}; 202
  *   - GET  /api/setup/jobs/:id          a job's state, progress and result
  *   - POST /api/setup/jobs/:id/cancel   cancels it; answers the job as it is now
@@ -91,6 +93,13 @@ export class SetupController {
   @Header('Cache-Control', 'no-store')
   importPack(@Body() body: unknown): Promise<SetupJobRef> {
     return this.setup.importPack(parseImportRequest(body));
+  }
+
+  @Post('models/find-packs')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Header('Cache-Control', 'no-store')
+  findPacks(): Promise<SetupJob> {
+    return this.setup.findPacks();
   }
 
   @Post('folder')
