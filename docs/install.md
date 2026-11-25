@@ -122,11 +122,18 @@ This section is for macOS. It is required there. On Windows, skip it.
 When you extract the ZIP, macOS marks every extracted file as downloaded (a *quarantine*
 attribute, `com.apple.quarantine`). Polder's beta builds are unsigned, and the install folder
 holds many native programs and libraries that are unsigned or only ad-hoc signed. With the mark
-still on them, macOS stops the Python that comes with Polder. The window then explains what
-happened and shows the command below for your install folder. If the explanation does not appear,
-the window says "Polder stopped unexpectedly (signal 9)." In both cases, follow this section.
+still on them, macOS refuses to run them. `Polder.command` checks for the mark before it runs the
+Python, for every command except `stop`. If the mark is there, it does not start the Python: the window begins with "Polder did not
+start:", explains the mark, shows the command below for your install folder, and waits for you to
+press Return. If the window says
+instead "Polder stopped unexpectedly (signal 9).", the mark is still the cause. In both cases,
+follow this section.
 
-**Open Anyway** in System Settings is not enough for this bundle: macOS still stops the Python.
+**Open Anyway** in System Settings is not enough for this bundle. It approves one file only. On
+macOS 27, the Python runs after you allow it, and then macOS blocks each native library with its
+own dialog, which says Apple could not verify that a `.so` file is free of malware. In one test run, macOS refused 17
+libraries and the services stayed down. Clicking through these dialogs does not get Polder
+running, so do not do it. Earlier macOS versions can stop the Python itself instead.
 Remove the mark from the install folder instead. Do the steps in this order:
 
 1. **Check the checksum of the ZIP.** Follow [Download and verify](#download-and-verify). Go on
@@ -169,9 +176,10 @@ Remove the mark from the install folder instead. Do the steps in this order:
     This is a workaround for unsigned beta builds, not a fix. Signing and notarization are
     planned for launch.
 
-Polder never runs this command for you. When macOS stops the Python and `Polder.command` finds
-the quarantine mark, it prints the command for its own install folder, but only when that folder
-holds nothing but Polder's own files. It checks only the names at the top level of the folder, so
+Polder never runs this command for you. When `Polder.command` finds the quarantine mark, before
+it starts Polder or after macOS stopped the Python, it prints the command for its own install
+folder, but only when that folder holds nothing but Polder's own files. It reads the mark on
+`bundle.json` in the install folder, and it checks only the names at the top level of the folder, so
 the install folder must be a new, empty folder that you created by extracting the ZIP. Do not put
 your own files into it, also not into its subfolders such as `examples/corpus`, and do not extract
 a new version over an old install folder. When the folder holds anything besides Polder's files,
@@ -193,8 +201,10 @@ If you start `Polder.command` before you remove the mark, macOS can block that f
    section. You see a message about `Polder.command` and a button **Open Anyway**. Click it.
 3. Confirm with your password or Touch ID, then choose **Open**.
 
-Terminal opens and runs the script, and macOS still stops the Python. Then remove the mark from
-the install folder with the command above and start Polder again.
+Terminal opens and runs the script. The window explains the quarantine mark and prints the
+command for your install folder. Do not use **Open Anyway** again for `python3` or for any
+library: it approves one file only. Remove the mark from the install folder with the command
+above, then start Polder again.
 
 ## Start Polder for the first time
 
@@ -206,8 +216,9 @@ the install folder with the command above and start Polder again.
 
     Double-click `Polder.command` in the install folder. Terminal opens and runs it. If you have
     not yet removed the quarantine mark, do that first: see [macOS: Gatekeeper and
-    quarantine](#macos-gatekeeper-and-quarantine). Without it, macOS stops the Python that comes
-    with Polder, and the window explains this or says "Polder stopped unexpectedly (signal 9)."
+    quarantine](#macos-gatekeeper-and-quarantine). If the mark is still there, `Polder.command`
+    does not start Polder. The window explains the mark, prints the command, and waits for
+    Return.
 
 A window prints what Polder does. After a short wait your browser opens the **setup wizard**. The
 wizard guides you through the rest of the setup, including the models; see
@@ -342,18 +353,27 @@ did not finish, or security software removed a file. Delete the install folder, 
 checksum of the ZIP, and extract it again. If your security software quarantines files, allow
 the install folder.
 
-**On macOS, the window says "macOS stopped the Python that comes with Polder", or "Polder stopped
+**On macOS, the window says "Polder did not start:" and names the quarantine mark, or "macOS stopped the Python that comes with Polder", or "Polder stopped
 unexpectedly (signal 9)", or shows `Killed: 9`.** The extracted files still carry the quarantine
-mark that macOS puts on downloads, and macOS stops the bundled Python. Check the checksum of the
-ZIP, then remove the mark from the install folder with the
-`/usr/bin/xattr -drs com.apple.quarantine` command in [macOS: Gatekeeper and
-quarantine](#macos-gatekeeper-and-quarantine), and start Polder again. The window prints that
+mark that macOS puts on downloads. Check the checksum of the ZIP, then remove the mark from the
+install folder with the `/usr/bin/xattr -drs com.apple.quarantine` command in [macOS: Gatekeeper
+and quarantine](#macos-gatekeeper-and-quarantine), and start Polder again. The window prints that
 command for your install folder, but only when the folder holds nothing but Polder's own files.
 Polder never runs it for you. If the window says Polder is not in a folder of its own, it prints
 no command: extract the ZIP into a new, empty folder and start it from there. If the window shows
 only "Polder stopped unexpectedly (signal 9)", it did not print the command: run it yourself on
 the folder that contains `Polder.command`, after you check the checksum. `Killed: 9` appears in
 older builds and when you run the bundled Python from a terminal yourself.
+
+**On macOS, dialogs say Apple could not verify that a library is free of malware, or `doctor` reports
+"library load disallowed by system policy".** The files still carry the quarantine mark. **Open
+Anyway** approves one file only, so do not click it for each library: macOS refuses many
+libraries (`.so`, `.dylib`, `.node`), and the services stay down. Stop Polder if it runs, check
+the checksum of the ZIP, and remove the mark from the install folder with the
+`/usr/bin/xattr -drs com.apple.quarantine` command in [macOS: Gatekeeper and
+quarantine](#macos-gatekeeper-and-quarantine). Then start Polder again. The same warnings about
+the command apply. While the install folder still carries the mark, `./Polder.command` and
+`./Polder.command doctor` explain it instead of starting the Python.
 
 **The window says "Port ... is taken by ..."** Another program, or an earlier Polder, uses a
 port that Polder needs. If it is an earlier Polder, run `Polder.cmd stop` (Windows) or

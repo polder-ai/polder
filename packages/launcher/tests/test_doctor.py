@@ -578,3 +578,28 @@ def test_the_doctor_command_prints_the_report_and_exits_1_on_a_problem(installat
         "[problem] port 3000 (api) is already taken by another program." in line for line in lines
     )
     assert code == 1
+
+
+def test_a_checkout_gets_no_quarantine_advice_for_a_refused_library(installation, monkeypatch):
+    # Only a bundle comes from a download that carries the mark; in a checkout the advice and the
+    # "prints the command" sentence would both be wrong.
+    error = "ImportError: code signature in <x.so> not valid for use in process: library load "
+    error += "disallowed by system policy"
+    status, _asked = _running(
+        installation,
+        monkeypatch,
+        [{"name": "fusion", "state": "stays down", "health": "down", "last_error": error}],
+    )
+
+    checks = doctor.run_checks(
+        installation,
+        [],
+        run=_preflight(_svc("api")),
+        which=_which({}),
+        status=status,
+        platform="darwin",
+    )
+
+    [check] = [c for c in checks if c.text.startswith("fusion ")]
+    assert check.fix.startswith("Fix what the error names, then run `uv run polder stop`")
+    assert "quarantine" not in check.fix

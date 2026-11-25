@@ -89,7 +89,71 @@ def _runtime(what: str, path: Path | None, *, needed_for: str) -> Check:
     return Check(PROBLEM, f"the bundled {what} is missing: {path}", REINSTALL)
 
 
-def _bundle_tools(bundle: Bundle) -> list[Check]:
+QUARANTINE_ATTRIBUTE = "com.apple.quarantine"
+XATTR = "/usr/bin/xattr"
+_XATTR_TIMEOUT_S = 5
+
+#: Part of the error macOS gives for a library it refuses under its policy. dyld's wider "not
+#: valid for use in process" also covers other signature failures, so it is not matched.
+_QUARANTINE_ERROR = "library load disallowed by system policy"
+
+#: No command of its own: only Polder.command checks that the folder holds nothing but Polder
+#: before it prints one, and a command for a shared folder would remove every download's mark.
+_QUARANTINE_GUIDE = (
+    'follow "macOS: Gatekeeper and quarantine" in the install guide: verify the ZIP checksum, '
+    "then remove the mark from the install folder only"
+)
+
+
+def has_quarantine_mark(path: Path) -> bool:
+    """Whether ``path`` carries the quarantine mark (macOS only; any failure to read means no).
+
+    ``xattr -p`` exits 0 when the attribute exists. The doctor only reads the mark, never removes
+    it.
+    """
+    try:
+        result = subprocess.run(
+            [XATTR, "-p", QUARANTINE_ATTRIBUTE, str(path)],
+            capture_output=True,
+            timeout=_XATTR_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def _quarantine(
+    bundle: Bundle, entry: str, platform: str, marked: Callable[[Path], bool]
+) -> list[Check]:
+    """A bundle whose marker still carries the quarantine mark: macOS blocks its libraries.
+
+    ``bundle.json`` is a data file Gatekeeper never approves, so the mark is gone only after the
+    folder's mark was removed.
+    """
+    if platform != "darwin" or bundle.marker.is_symlink():
+        return []
+    try:
+        present = marked(bundle.marker)
+    except Exception:  # a check that cannot read the mark says nothing
+        return []
+    if not present:
+        return []
+    return [
+        Check(
+            PROBLEM,
+            "The install folder still carries the quarantine mark macOS puts on downloads "
+            f"(found on {bundle.marker.name}); macOS will block its Python and each native "
+            'library, and "Open Anyway" does not get past that.',
+            f"Stop Polder if it runs and {_QUARANTINE_GUIDE}. `{entry}` explains the mark and "
+            "prints the command, when this folder holds nothing but Polder's own files.",
+        )
+    ]
+
+
+def _bundle_tools(
+    bundle: Bundle, platform: str, marked: Callable[[Path], bool] = has_quarantine_mark
+) -> list[Check]:
     """A packaged installation: its own runtimes instead of uv, Node.js, pnpm, and a venv."""
     release = f" {bundle.release}" if bundle.release else ""
     return [
@@ -97,15 +161,24 @@ def _bundle_tools(bundle: Bundle) -> list[Check]:
         _runtime("Python", bundle.python, needed_for="Polder"),
         _runtime("Node.js", bundle.node, needed_for="the gateway"),
         _runtime("llama.cpp", bundle.llama_cpp_dir, needed_for="the local models"),
+        *_quarantine(bundle, BUNDLE_COMMAND_POSIX, platform, marked),
     ]
 
 
-def _tools(installation: Installation, which: Callable[[str], str | None]) -> list[Check]:
+def _tools(
+    installation: Installation,
+    which: Callable[[str], str | None],
+    *,
+    platform: str | None = None,
+    marked: Callable[[Path], bool] = has_quarantine_mark,
+) -> list[Check]:
     # Resolved here, not by loading tools/bootstrap_helpers.py: the doctor runs no code of the
     # installation it checks.
     detection = installation.bundle
     if detection.bundle is not None:
-        return _bundle_tools(detection.bundle)
+        return _bundle_tools(
+            detection.bundle, sys.platform if platform is None else platform, marked
+        )
     if detection.problem:
         # Not a usable bundle, and not a checkout either: uv and pnpm advice would mislead.
         return [Check(PROBLEM, detection.problem, REINSTALL)]
@@ -330,12 +403,16 @@ def _ask_status(info: RunInfo) -> Mapping[str, Any]:
 
 
 def _service_health(
-    installation: Installation, info: RunInfo, status: Callable[[RunInfo], Mapping[str, Any]]
+    installation: Installation,
+    info: RunInfo,
+    status: Callable[[RunInfo], Mapping[str, Any]],
+    platform: str | None = None,
 ) -> list[Check]:
     """What the running supervisor says of its services: each one that does not answer, and why.
 
     The last error line comes from run-all, redacted there; an older run-all sends none. The text
-    is untrusted: the CLI strips control characters from all output.
+    is untrusted: the CLI strips control characters from all output. Only a bundle on macOS
+    (``platform``, a ``sys.platform`` value) gets the quarantine advice for a refused library.
     """
     try:
         body = status(info)
@@ -343,6 +420,10 @@ def _service_health(
         return [Check(WARN, f"Polder (pid {info.pid}) did not report its services: {exc}.")]
     logs = installation.polder_command("logs")
     stop = installation.polder_command("stop")
+    quarantine = (sys.platform if platform is None else platform) == "darwin" and (
+        installation.bundle.is_bundle
+    )
+    start = installation.polder_command("start")
     checks: list[Check] = []
     for service in body.get("services") or []:
         if not isinstance(service, Mapping):
@@ -354,10 +435,19 @@ def _service_health(
             continue
         raw = service.get("last_error")
         error = raw.strip() if isinstance(raw, str) else ""
-        fix = (
-            f"Fix what the error names, then run `{stop}` and start Polder again; `{logs}` shows "
-            f"everything {name} printed."
-        )
+        if quarantine and _QUARANTINE_ERROR in error.lower():
+            fix = (
+                "macOS refused a library because the install folder still carries the quarantine "
+                'mark macOS puts on downloads; "Open Anyway" does not get past that. Stop Polder '
+                f"(`{stop}`) and {_QUARANTINE_GUIDE}. `{start}` then explains the mark and prints "
+                "the command, when this folder holds nothing but Polder's own files; "
+                f"`{logs}` shows everything {name} printed."
+            )
+        else:
+            fix = (
+                f"Fix what the error names, then run `{stop}` and start Polder again; `{logs}` "
+                f"shows everything {name} printed."
+            )
         if error:
             previous = service.get("last_error_from_previous_start") is True
             label = "last error (previous start)" if previous else "last error"
@@ -440,20 +530,23 @@ def run_checks(
     which: Callable[[str], str | None] = shutil.which,
     detect: Callable[[], Any] | None = None,
     status: Callable[[RunInfo], Mapping[str, Any]] | None = None,
+    platform: str | None = None,
+    marked: Callable[[Path], bool] = has_quarantine_mark,
 ) -> list[Check]:
     """Every check, in the order they are shown.
 
-    ``status`` asks a running supervisor for its GET /status (tests replace it).
+    ``status`` asks a running supervisor for its GET /status; ``platform`` (a ``sys.platform``
+    value) and ``marked`` (reads the quarantine mark of a path) are replaced by tests.
     """
     checks = [Check(OK, f"Polder installation: {installation.root}")]
-    checks += _tools(installation, which)
+    checks += _tools(installation, which, platform=platform, marked=marked)
     entry = bundle_entry(installation)
     checks += _profile(installation, detect, entry)
     checks += _data_dir(installation, entry)
     supervisor, info = _supervisor(installation)
     checks += supervisor
     if info is not None:
-        checks += _service_health(installation, info, status or _ask_status)
+        checks += _service_health(installation, info, status or _ask_status, platform)
     result = preflight(installation, run_all_args, run)
     checks += _services(result, info is not None, installation.polder_command("stop"), entry)
     return checks

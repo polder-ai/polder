@@ -31,6 +31,7 @@ SHELLS = [
     if (path := shutil.which(name)) is not None
 ]
 HINT = "macOS stopped the Python that comes with Polder"
+BEFORE = "Polder did not start: "
 OWN_FOLDER = "Polder is not in a folder of its own"
 RENAME = "The path of its folder contains control characters: move Polder to a folder whose path"
 PROMPT = "Press Return to close this window."
@@ -100,6 +101,7 @@ def make_bundle(
     in_home: bool = False,
     parent: Path | None = None,
     fake_xattr: bool = True,
+    bundle_json: str | None = None,
 ) -> Bundle:
     home = (tmp_path / "home").resolve()
     home.mkdir(exist_ok=True)
@@ -121,12 +123,18 @@ def make_bundle(
     script.chmod(0o755)
     _executable(root / "runtime" / "python" / "bin" / "python3", python_body)
 
+    # bundle_json: None, no bundle.json (the check before the start does not apply); "marked"
+    # or "clean", whether the fake finds the mark on it.
+    if bundle_json is not None:
+        (root / "bundle.json").write_text("{}\n", encoding="utf-8")
+    json_status = 0 if bundle_json == "marked" else 1
     _executable(fakebin / "uname", f"echo {uname}\n")
     probe_status = 0 if marked else 1
     _executable(
         fakebin / "xattr",
         f"printf '%s\\0' \"$@\" >> {shlex.quote(str(log))}\n"
         f"printf '\\0' >> {shlex.quote(str(log))}\n"
+        f'case "$3" in */bundle.json) exit {json_status} ;; esac\n'
         f'if [ "$1" = -p ]; then exit {probe_status}; fi\n'
         "exit 0\n",
     )
@@ -724,5 +732,149 @@ def test_the_script_never_removes_the_mark_itself():
             # Only the text printed for the user, never a command the script runs.
             assert line.lstrip().startswith(f'"{COMMAND}'), line
     assert '"$xattr" -p com.apple.quarantine "$python"' in text
+    assert '"$xattr" -p com.apple.quarantine "$POLDER_ROOT/bundle.json"' in text
     assert '"$python" -I -S -c pass' in text, "the probe skips site and .pth files"
     assert os.access(SCRIPT, os.X_OK)
+
+
+# -- the check before the start (#128) -------------------------------------------------------
+# On macOS 27, "Open Anyway" lets the Python run, and macOS then refuses each native library: no
+# kill, so the check above never fires. A start therefore looks at the mark first.
+
+
+def _ran(tmp_path: Path) -> str:
+    """A fake Python that leaves a file behind when it runs, and exits 0."""
+    return f"touch {shlex.quote(str(tmp_path / 'ran'))}\nexit 0\n"
+
+
+def _only_reads_bundle_json(bundle: Bundle) -> None:
+    for call in bundle.xattr_calls():
+        assert call == ["-p", "com.apple.quarantine", str(bundle.root / "bundle.json")], call
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("args", [(), ("start",), ("start", "--no-browser"), ("--no-browser",)])
+def test_a_marked_folder_is_explained_before_the_python_runs(tmp_path, shell, args):
+    bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="marked")
+
+    result = bundle.run(shell, *args)
+
+    assert result.returncode == 1
+    assert not (tmp_path / "ran").exists(), "the Python must not run: macOS would block it"
+    assert BEFORE in result.stdout
+    assert '"Open Anyway" does not get past that.' in result.stdout
+    assert HINT not in result.stdout
+    assert _command_lines(result.stdout) == [f"{COMMAND}'{bundle.root}'"]
+    assert PROMPT in result.stdout
+    assert result.stderr == ""
+    assert bundle.xattr_calls(), "the script reads the mark"
+    _only_reads_bundle_json(bundle)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_clean_folder_starts(tmp_path, shell):
+    bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="clean")
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 0
+    assert (tmp_path / "ran").exists()
+    assert BEFORE not in result.stdout
+    assert PROMPT not in result.stdout
+    assert bundle.xattr_calls() == [
+        ["-p", "com.apple.quarantine", str(bundle.root / "bundle.json")]
+    ]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("command", ["status", "index", "logs", "doctor"])
+def test_other_commands_are_explained_before_the_python_runs_too(tmp_path, shell, command):
+    # Each loads native modules of the Python, which macOS would refuse one dialog at a time.
+    bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="marked")
+
+    result = bundle.run(shell, command)
+
+    assert result.returncode == 1
+    assert not (tmp_path / "ran").exists()
+    assert BEFORE in result.stdout
+    assert _command_lines(result.stdout) == [f"{COMMAND}'{bundle.root}'"]
+    _only_reads_bundle_json(bundle)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_stop_runs_without_the_check(tmp_path, shell):
+    bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="marked")
+
+    result = bundle.run(shell, "stop")
+
+    assert result.returncode == 0
+    assert (tmp_path / "ran").exists()
+    assert BEFORE not in result.stdout
+    assert bundle.xattr_calls() == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_linked_bundle_json_is_not_looked_at(tmp_path, shell):
+    # The mark of a link's target says nothing about this folder; the check after a kill stays.
+    bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="marked")
+    target = tmp_path / "elsewhere.json"
+    (bundle.root / "bundle.json").replace(target)
+    (bundle.root / "bundle.json").symlink_to(target)
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 0
+    assert (tmp_path / "ran").exists()
+    assert bundle.xattr_calls() == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_outside_macos_a_start_does_not_check(tmp_path, shell):
+    bundle = make_bundle(tmp_path, _ran(tmp_path), uname="Linux", bundle_json="marked")
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 0
+    assert (tmp_path / "ran").exists()
+    assert bundle.xattr_calls() == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_marked_shared_folder_gets_no_command_before_the_start(tmp_path, shell):
+    bundle = make_bundle(tmp_path, _ran(tmp_path), in_home=True, bundle_json="marked")
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 1
+    assert not (tmp_path / "ran").exists()
+    assert BEFORE in result.stdout
+    assert OWN_FOLDER in result.stdout
+    assert "xattr" not in result.stdout
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_marked_folder_with_other_files_gets_no_command_before_the_start(tmp_path, shell):
+    bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="marked")
+    (bundle.root / "notes.txt").write_text("not Polder's\n", encoding="utf-8")
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 1
+    assert OWN_FOLDER in result.stdout
+    assert "xattr" not in result.stdout
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_marked_folder_with_a_control_character_gets_no_command_before_the_start(tmp_path, shell):
+    bundle = make_bundle(
+        tmp_path, _ran(tmp_path), folder="esc\x1b]0;PWNED\x07name", bundle_json="marked"
+    )
+
+    result = bundle.run(shell)
+
+    assert result.returncode == 1
+    assert BEFORE in result.stdout
+    assert RENAME in result.stdout
+    assert "xattr" not in result.stdout
+    assert _no_control_characters(result.stdout)
+    assert result.stderr == ""

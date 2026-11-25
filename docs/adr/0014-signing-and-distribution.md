@@ -54,10 +54,16 @@ The beta testers are a small group who can follow written instructions for a war
   instructed beta group only. Launch requires signed builds on macOS and Windows.
 - Some managed Windows machines, or machines with Smart App Control turned on, may refuse an
   unsigned installer outright. Those machines cannot join beta.1.
-- On macOS, "Open Anyway" is not enough for a bundle with many native binaries. Users must remove
-  the quarantine mark from the install folder after they verify the checksum, and the install
-  guide and `Polder.command` say so (#49). The mark protects the whole folder, so the guide warns
-  against running the command on a folder that holds other files.
+- On macOS, "Open Anyway" approves one file only, so it is not enough for a bundle with many
+  native binaries. On macOS 27.2.1 the Python runs after the user allows it, and then macOS blocks
+  each native library with its own dialog (17 in one run) while the services stay down. Users
+  must remove the quarantine mark from the install folder after they verify the checksum.
+  `Polder.command` checks the mark before it runs the Python, explains it, and prints the
+  command without starting the Python (#128); the install guide says so (#49). That check holds
+  for unsigned builds only: a notarized bundle runs with the mark, so the check must go, or
+  depend on the build, when signed builds ship. The mark protects the
+  whole folder, so the guide warns against running the command on a folder that holds other
+  files.
 - Notarization problems with a large bundle surface late, just before launch. The packaging work
   keeps every nested binary signable so the launch work stays small.
 - Package managers become the preferred update path, which fits the network policy in

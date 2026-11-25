@@ -299,6 +299,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- On macOS, `Polder.command` now checks for the quarantine mark before it runs the Python (every
+  command except `stop`) and, if the mark is there, explains it and prints the `xattr` command without running the Python. Before,
+  "Open Anyway" let the Python run on macOS 27 and macOS then refused each native library, so the
+  services stayed down with no explanation. `polder doctor` now reports the mark and points to the
+  install guide for a "library load disallowed by system policy" error (#128).
 - `tools/build-bundle.py` no longer stops at the package install with "the argument
   '--no-compile-bytecode' cannot be used with '--compile-bytecode'": uv refuses the flag next to
   the `UV_COMPILE_BYTECODE` variable, whatever its value, and the build set that variable itself.

@@ -60,6 +60,21 @@ killed_by_quarantine() {
   [ "$?" -eq 137 ]
 }
 
+# True on macOS when the files of this folder still carry the quarantine mark. "Open Anyway"
+# approves only the one file the user allowed; on macOS 27 the bundled Python then runs, and
+# macOS refuses each native library it loads, each with its own dialog (#128). bundle.json is a
+# data file that Gatekeeper never approves, so its mark is gone only once the mark was removed
+# from the folder. Checked before the Python runs, so no dialog appears at all. A bundle.json
+# that is a link is not looked at: the mark of its target says nothing about this folder.
+# This holds for unsigned builds only: a notarized bundle runs with the mark, so this check
+# must go, or depend on the build, once signed builds ship (ADR 0014).
+folder_marked() {
+  [ "$(uname -s 2>/dev/null)" = Darwin ] || return 1
+  [ -x "$xattr" ] || return 1
+  [ -f "$POLDER_ROOT/bundle.json" ] && [ ! -L "$POLDER_ROOT/bundle.json" ] || return 1
+  "$xattr" -p com.apple.quarantine "$POLDER_ROOT/bundle.json" >/dev/null 2>&1
+}
+
 # True when every entry of this folder comes from the Polder ZIP. The ZIP has no folder of its
 # own, so it may have been extracted into a folder that holds other files too. The names are
 # the top level of a bundle (tools/build-bundle.py refuses any other top-level name), and the
@@ -98,22 +113,38 @@ shared_folder() {
   return 1
 }
 
-# Explains the kill and prints the command that removes the mark from this folder. The user
-# runs it; this script does not. With -s it leaves the target of a link alone, wherever the link
+# Explains the mark and prints the command that removes it from this folder: after a kill
+# ($1 = killed), or before a run that macOS would block ($1 = before). The user runs the
+# command; this script does not. With -s it leaves the target of a link alone, wherever the link
 # points. The command is printed only for a folder that holds nothing but Polder, and never for
 # a folder whose path has a control character in it.
 explain_quarantine() {
   if shared_folder || ! only_bundle_files; then
-    printf '%s\n' "" \
-      "macOS stopped the Python that comes with Polder: its files carry the quarantine" \
-      "mark macOS puts on downloads. Polder is not in a folder of its own. Extract the ZIP" \
-      "into a new, empty folder, check the install guide under" \
-      "\"macOS: Gatekeeper and quarantine\", and start Polder from there." ""
+    if [ "$1" = before ]; then
+      printf '%s\n' "" \
+        "Polder did not start: its files carry the quarantine mark macOS puts on downloads," \
+        "and macOS would block its Python and each of its libraries."
+    else
+      printf '%s\n' "" \
+        "macOS stopped the Python that comes with Polder: its files carry the quarantine" \
+        "mark macOS puts on downloads."
+    fi
+    printf '%s\n' \
+      "Polder is not in a folder of its own. Extract the ZIP into a new, empty folder, check" \
+      "the install guide under \"macOS: Gatekeeper and quarantine\", and start Polder from" \
+      "there." ""
     return
   fi
-  printf '%s\n' "" \
-    "macOS stopped the Python that comes with Polder: the files in this folder still" \
-    "carry the quarantine mark macOS puts on downloads."
+  if [ "$1" = before ]; then
+    printf '%s\n' "" \
+      "Polder did not start: the files in this folder still carry the quarantine mark macOS" \
+      "puts on downloads. macOS would block its Python and then each of its libraries, one" \
+      "dialog at a time; \"Open Anyway\" does not get past that."
+  else
+    printf '%s\n' "" \
+      "macOS stopped the Python that comes with Polder: the files in this folder still" \
+      "carry the quarantine mark macOS puts on downloads."
+  fi
   if has_control "$POLDER_ROOT"; then
     printf '%s\n' \
       "The path of its folder contains control characters: move Polder to a folder whose path" \
@@ -134,6 +165,14 @@ case "${1:-}" in
   *) set -- start "$@" ;;
 esac
 
+# Every command but stop: each loads native modules of the Python. A stop must always be possible.
+if [ "$1" != stop ] && folder_marked; then
+  explain_quarantine before
+  printf 'Press Return to close this window. '
+  read -r _
+  exit 1
+fi
+
 # -I: the launcher ignores PYTHON* variables, the user's site-packages, and this folder
 # on sys.path; it starts run-all with -E -s and every service with -I, for the same reason.
 # A killed launcher makes the shell that waits for it report "<path of this script>: line N:
@@ -148,7 +187,7 @@ exec 3>&2
 status=$?
 exec 3>&-
 if [ "$status" -eq 137 ] && killed_by_quarantine; then
-  explain_quarantine
+  explain_quarantine killed
 elif [ "$status" -gt 128 ] && [ "$status" -ne 130 ]; then
   # A signal (status 128 + its number) ended the launcher; 130 is Ctrl-C, which the user chose.
   printf '\nPolder stopped unexpectedly (signal %s).\n\n' "$((status - 128))"

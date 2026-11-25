@@ -85,21 +85,34 @@ without a warning and without a second copy. On an older release, set `HF_HUB_DI
 
 ## Starting Polder
 
-### `Killed: 9`, "Polder stopped unexpectedly (signal 9)", or "macOS stopped the Python"
+### "Polder did not start:", `Killed: 9`, "Polder stopped unexpectedly (signal 9)", or "macOS stopped the Python"
 
 This happens on macOS with the downloaded bundle, not with a checkout. The extracted files still
-carry the quarantine mark that macOS puts on downloads, and macOS stops the bundled Python. Check
-the checksum of the ZIP, remove the mark from the install folder, and start Polder again. The
-steps and the `/usr/bin/xattr` command are in
-[macOS: Gatekeeper and quarantine](install.md#macos-gatekeeper-and-quarantine). The window
-explains the stop and prints the command for your install folder, but only when the folder holds
-nothing but Polder's own files. If it says Polder is not in a folder of its own, it prints no
-command: extract the ZIP into a new, empty folder and start it from there. If the window shows
-only "Polder stopped unexpectedly (signal 9)", it did not print the command: follow the Gatekeeper
-section and run the command on the folder that contains `Polder.command`, after you check the
-checksum. `Killed: 9` appears in older builds and when you run the bundled Python from a terminal.
-The full message is "macOS stopped the Python that comes with Polder". Polder never runs the
-command for you.
+carry the quarantine mark that macOS puts on downloads. Check the checksum of the ZIP, remove the
+mark from the install folder, and start Polder again. The steps and the `/usr/bin/xattr` command
+are in [macOS: Gatekeeper and quarantine](install.md#macos-gatekeeper-and-quarantine).
+
+`Polder.command` checks for the mark before it runs the Python, for every command except `stop`.
+If the mark is there, it does not start the Python: the window begins with "Polder did not
+start:", explains the mark, and prints the command for your install folder, but only when the
+folder holds nothing but Polder's own files. If it says Polder is not in a folder of its own, it
+prints no command: extract the ZIP into a new, empty folder and start it from there. When macOS
+stops the Python anyway, the window says "macOS stopped the Python that
+comes with Polder" with the same command. If the window shows only "Polder stopped unexpectedly
+(signal 9)", it did not print the command: follow the Gatekeeper section and run the command on
+the folder that contains `Polder.command`, after you check the checksum. `Killed: 9` appears in
+older builds and when you run the bundled Python from a terminal. Polder never runs the command
+for you.
+
+### Dialogs say Apple could not verify a library, or `doctor` reports "library load disallowed by system policy"
+
+The install folder still carries the quarantine mark. **Open Anyway** approves one file only. On
+macOS 27, the Python then runs, and macOS blocks each native library (`.so`, `.dylib`, `.node`)
+with its own dialog; the services stay down. Do not click through these dialogs. Stop Polder,
+check the checksum of the ZIP, and remove the mark from the install folder as described in
+[macOS: Gatekeeper and quarantine](install.md#macos-gatekeeper-and-quarantine). Then start Polder
+again. While the install folder still carries the mark, `./Polder.command` and
+`./Polder.command doctor` explain it instead of starting the Python.
 
 ### pnpm not found on PATH.
 
