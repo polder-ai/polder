@@ -208,6 +208,15 @@ skipped" while it answers.
 
 Nothing is wrong. Ollama already runs, from its app or as a service, so run-all leaves it alone.
 
+### ollama skipped: not started: no configured service uses it (classifier.backend: ollama or vision OCR)
+
+Nothing is wrong. run-all starts Ollama only when a configured component uses it, and none does.
+The message lists the settings it checked. To use Ollama, set one of them (for example
+`classifier.backend: ollama` in `agents/filesystem/config.yaml`) and start again. Naming `ollama`
+in `--only` starts it even when nothing uses it, but only alongside the other services you name:
+`uv run python tools/run-all.py --only ollama` starts Ollama alone.
+See [When run-all starts Ollama](operations/run-all.md#when-run-all-starts-ollama).
+
 ### ollama skipped: not installed; only needed for `classifier.backend: ollama` or vision OCR (optional)
 
 Nothing is wrong. The `ollama` service in `tools/run-all.yaml` is `optional`: when the

@@ -31,7 +31,10 @@ choose the optional Ollama backend).
 The filesystem classifier calls the strict inference tier on `:8005` by default. Run Ollama only
 for `classifier.backend: ollama` (the `apple-silicon-36gb` and `strix-halo-128gb` profiles set it)
 or for vision OCR, and keep it on loopback too: set `OLLAMA_HOST=127.0.0.1:11434` for its
-service.
+service. `tools/run-all.py` starts Ollama only when a configured component needs it, with
+`OLLAMA_NO_CLOUD=1` so Ollama makes no connection to ollama.com on its own (see
+[Ollama and the network](operations/run-all.md#ollama-and-the-network)). An Ollama you start
+yourself keeps its own cloud setting.
 
 ## 1. Bootstrap
 

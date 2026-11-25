@@ -107,7 +107,7 @@ The inventory is `tools/run-all.yaml`. As shipped:
 
 | Service | Type | Port | Runs |
 |---|---|---|---|
-| `ollama` | `ollama` | 11434 | `ollama serve`, optional: skipped when something already listens or the binary is not installed |
+| `ollama` | `ollama` | 11434 | `ollama serve`, optional: started only when a configured component uses Ollama, and skipped when something already listens or the binary is not installed |
 | `inference` | `llama-server` | 8005 | OpenAI-compatible inference server |
 | `embedding-shared` | `llama-server` | 8010 | shared query-embedding server |
 | `filesystem-agent` | `uv` | 7777 | `uv run polder-filesystem-server` |
@@ -123,6 +123,44 @@ The inventory is `tools/run-all.yaml`. As shipped:
 Everything binds to `127.0.0.1`. Services start without ordering; each consumer retries a
 dependency that comes up late. Ingestion is not a service: run `uv run polder index` (the
 filesystem agent) or `uv run polder-<agent>-pipeline` when a source changed.
+
+### When run-all starts Ollama
+
+run-all starts the `ollama` service only when a configured component uses Ollama. It reads the
+config of each configured agent, with the active profile's overlay, and checks these keys. The
+rules live in `tools/run-all.yaml` under the service's `needed_when:`.
+
+| Agent | Key | Needs Ollama when |
+|---|---|---|
+| `filesystem` | `classifier.backend` | `ollama`, or the key is absent (the filesystem agent's default) |
+| `filesystem` | `parsers.ocr.vlm_enabled` | `true` |
+| `confluence` | `ocr.vlm_enabled` | `true` |
+| `jira` | `media.vlm_enabled` | `true` |
+
+A rule counts whether or not the agent's own service runs, so an ingest machine that runs
+pipelines by hand still gets Ollama. An agent without a config file does not count. A config that
+run-all cannot read counts as needing Ollama.
+
+When no rule matches, run-all logs `ollama skipped: not started: no configured service uses it
+(classifier.backend: ollama or vision OCR)`; the text in parentheses is the service's
+`needed_for:`. This check comes before `skip_if_listening`, so its reason is the one shown.
+`polder doctor` and `polder status` show the same reason. To run the platform with Ollama,
+configure a component to use it (for example `classifier.backend: ollama`). Naming `ollama` in
+`--only` starts it even when nothing uses it, alongside the other services you name:
+`uv run python tools/run-all.py --only ollama` starts Ollama alone.
+
+### Ollama and the network
+
+When Polder starts Ollama, it sets `OLLAMA_NO_CLOUD=1`. That turns off Ollama's cloud features
+(cloud models and web search) and its fetch of model recommendations from ollama.com, which
+otherwise repeats about every 4 hours and is signed with a per-install key. Without it, Ollama
+0.32.1 on macOS opened an HTTPS connection to ollama.com within half a second of starting. Pulls
+from the Ollama registry (`ollama pull`) still work.
+
+An Ollama that already listens on `127.0.0.1:11434`, such as the tray app or a system service, is
+left alone. Polder does not start, stop, or configure it, so its cloud setting is yours. To turn
+the cloud features off there, set `OLLAMA_NO_CLOUD=1` for that Ollama, or set
+`"disable_ollama_cloud": true` in `~/.ollama/server.json` (see Ollama's FAQ).
 
 ### The llama-server API key
 
@@ -243,7 +281,12 @@ fallback; `--list` names the values that came from the profile. Every type also 
   optional service that is not installed as OK: for Ollama, "not installed; only needed for
   `classifier.backend: ollama` or vision OCR".
 - `skip_if_listening: "host:port"`: skip the service, and do not supervise it, when that address
-  already accepts connections (for example an Ollama started by its tray app).
+  already accepts connections (for example an Ollama started by its tray app). Polder does not
+  start, stop, or configure that program, so its cloud setting stays yours; see
+  [Ollama and the network](#ollama-and-the-network).
+- `needed_when`: a list of rules that decide whether run-all starts the service at all. The
+  shipped `ollama` entry has four; see [When run-all starts Ollama](#when-run-all-starts-ollama).
+  `needed_for` is the short text the skip notice shows in parentheses.
 - `gateway: true`: the API gateway. `http://127.0.0.1:<port>/` (https when `api.tls` is set in
   `polder.yaml`) is the address `polder start` waits for and opens.
 - `document_tools_token: true`: the service gets this run's document-tools token in
@@ -284,7 +327,7 @@ their manifests instead of this static list is planned for a later release.
 | Option | Effect |
 |---|---|
 | `--list` | print the inventory and exit |
-| `--only a,b` / `--skip a,b` | start a subset |
+| `--only a,b` / `--skip a,b` | start a subset; a service named in `--only` with `needed_when` starts even when no configured component uses it |
 | `--profile <id>` | machine profile (see below); `auto` for the one `tools/setup.py` recorded |
 | `--config <file>` | a different inventory |
 | `--dev` | development mode: the `ng serve` dev server on :4200 (see below) |
@@ -646,7 +689,8 @@ WantedBy=multi-user.target
 Run it from a terminal, or as a launchd agent with `ProgramArguments` set to
 `.venv/bin/python tools/run-all.py --log-dir …`, `WorkingDirectory` set to the repository, and
 `RunAtLoad` set to true. When Ollama already runs as an app or a Homebrew service,
-`skip_if_listening` leaves it alone, and when it is not installed, `optional` skips it.
+`skip_if_listening` leaves it alone, when it is not installed, `optional` skips it, and when no
+configured component uses it, `needed_when` skips it.
 
 **Proxies.** On every OS the services reach a remote model server through the proxy set in the
 environment or in `.env`, in either case: `HTTPS_PROXY` for an `https://` server, `HTTP_PROXY`

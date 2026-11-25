@@ -300,10 +300,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - On macOS, `Polder.command` now checks for the quarantine mark before it runs the Python (every
-  command except `stop`) and, if the mark is there, explains it and prints the `xattr` command without running the Python. Before,
-  "Open Anyway" let the Python run on macOS 27 and macOS then refused each native library, so the
-  services stayed down with no explanation. `polder doctor` now reports the mark and points to the
-  install guide for a "library load disallowed by system policy" error (#128).
+  command except `stop`) and, if the mark is there, explains it and prints the `xattr` command
+  without running the Python. Before, "Open Anyway" let the Python run on macOS 27 and macOS then
+  refused each native library, so the services stayed down with no explanation. `polder doctor`
+  now reports the mark and points to the install guide for a "library load disallowed by system
+  policy" error (#128).
+- run-all no longer starts Ollama when no configured component uses it, and starts it with
+  `OLLAMA_NO_CLOUD=1`. Before, every start launched Ollama, which on macOS opened a connection to
+  ollama.com within half a second to fetch model recommendations. Ollama now starts only for
+  `classifier.backend: ollama`, or for vision OCR in the filesystem, Confluence, or Jira agent.
+  Naming `ollama` in `--only` starts it even when nothing uses it, alongside the other services
+  you name. A `tools/run-all.<profile>.yaml` without `needed_when` still starts Ollama as before,
+  now with `OLLAMA_NO_CLOUD=1`. An Ollama you run yourself is not touched (#130).
 - `tools/build-bundle.py` no longer stops at the package install with "the argument
   '--no-compile-bytecode' cannot be used with '--compile-bytecode'": uv refuses the flag next to
   the `UV_COMPILE_BYTECODE` variable, whatever its value, and the build set that variable itself.

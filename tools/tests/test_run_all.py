@@ -1553,7 +1553,7 @@ def test_ollama_service_resolves_to_serve_on_loopback(monkeypatch):
     resolved = run_all.resolve_command("ollama", spec)
 
     assert resolved.cmd == ["/usr/bin/ollama", "serve"]
-    assert resolved.env == {"OLLAMA_HOST": "127.0.0.1:11434"}
+    assert resolved.env == {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_NO_CLOUD": "1"}
 
 
 def test_a_missing_ollama_binary_is_a_configuration_problem(monkeypatch):
@@ -1596,7 +1596,8 @@ def test_the_shipped_ollama_service_is_loopback_only_and_supervised():
 
     assert spec["enabled"] is True
     assert spec["type"] == "ollama"
-    assert spec["env"] == {"OLLAMA_HOST": "127.0.0.1:11434"}
+    # OLLAMA_NO_CLOUD: an Ollama that Polder starts does not contact ollama.com (#130).
+    assert spec["env"] == {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_NO_CLOUD": "1"}
     assert policy.on_failure
     assert policy.skip_if_listening == "127.0.0.1:11434"
 

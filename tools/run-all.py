@@ -182,6 +182,7 @@ _ensure_dependencies()
 
 import yaml  # noqa: E402
 
+import agent_discovery  # noqa: E402 - imports PyYAML, importable only from here
 import setup_jobs  # noqa: E402 - imports polder_sdk, importable only from here
 from control_channel import (  # noqa: E402 - imports polder_sdk, importable only from here
     ENV_CONTROL_TOKEN,
@@ -193,6 +194,7 @@ from control_channel import (  # noqa: E402 - imports polder_sdk, importable onl
     stop_in_order,
 )
 from polder_sdk.bundle import console_script, detect_bundle, runner_args  # noqa: E402
+from polder_sdk.env import resolve_env_refs  # noqa: E402
 from polder_sdk.leftovers import current_boot, find_leftovers  # noqa: E402
 from polder_sdk.net import ENV_LLAMA_API_KEY  # noqa: E402
 from polder_sdk.paths import (  # noqa: E402
@@ -1210,7 +1212,10 @@ def _resolve_ollama(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     if ollama is None:
         raise FileNotFoundError(f"{name}: {_ollama_missing_hint()}")
     cmd = [ollama, *(_str_args(spec) or ["serve"])]
-    return ResolvedCommand(cmd=cmd, cwd=REPO_ROOT, env=spec.get("env") or {})
+    # OLLAMA_NO_CLOUD by default, so an inventory or a dev:/prod: block whose env: replaces the
+    # shipped one still keeps Ollama from contacting ollama.com; an explicit value wins.
+    env = {"OLLAMA_NO_CLOUD": "1", **(spec.get("env") or {})}
+    return ResolvedCommand(cmd=cmd, cwd=REPO_ROOT, env=env)
 
 
 def _describe_ollama(spec: dict[str, Any]) -> str:
@@ -2551,6 +2556,152 @@ def optional_skip(name: str, spec: dict[str, Any]) -> str:
     return f"not installed; {reason}" if reason else "not installed"
 
 
+@dataclass(frozen=True)
+class NeedRule:
+    """One `needed_when:` rule: ``key`` in ``service``'s effective configuration is ``equals``."""
+
+    service: str
+    key: str
+    equals: Any
+    default: Any = None
+
+
+# The in-memory key bind_needed_when() adds to a spec: the specs its rules name, by name.
+NEEDED_WHEN_SERVICES = "_needed_when_services"
+
+
+def needed_when_rules(name: str, spec: dict[str, Any]) -> list[NeedRule]:
+    """The service's `needed_when:` rules; [] without the key. Raises ValueError when invalid."""
+    raw = spec.get("needed_when")
+    if raw is None:
+        return []
+    shape = "a list of {service, key, equals, default} mappings"
+    if not isinstance(raw, list):
+        raise ValueError(f"{name}: `needed_when` must be {shape}")
+    rules: list[NeedRule] = []
+    for item in raw:
+        if not isinstance(item, dict) or "equals" not in item:
+            raise ValueError(f"{name}: `needed_when` must be {shape}")
+        unknown = set(item) - {"service", "key", "equals", "default"}
+        if unknown:
+            keys = ", ".join(sorted(unknown))
+            raise ValueError(f"{name}: unknown key(s) in `needed_when`: {keys}")
+        service, key = item.get("service"), item.get("key")
+        if not isinstance(service, str) or not service.strip():
+            raise ValueError(f"{name}: every `needed_when` rule needs a `service`")
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError(f"{name}: every `needed_when` rule needs a dotted `key`")
+        rules.append(NeedRule(service.strip(), key.strip(), item["equals"], item.get("default")))
+    return rules
+
+
+def bind_needed_when(
+    selected: list[tuple[str, dict[str, Any]]],
+    inventory: dict[str, dict[str, Any]],
+    only: set[str] | None,
+) -> None:
+    """Point every selected service's `needed_when:` rules at the inventory's specs, in memory.
+
+    A rule counts whether or not the service it names runs in this run (pipelines run by hand
+    still use what its configuration names), so it is resolved against the whole inventory,
+    not the selection. A service ``--only`` names explicitly stays unbound: it starts whether
+    or not anything uses it. A rule that names a service the inventory lacks (a trimmed
+    per-profile inventory), or one without `requires_config` (nothing says when it is
+    configured), is left out with a warning; the other rules still decide.
+    """
+    for name, spec in selected:
+        rules = needed_when_rules(name, spec)
+        if not rules or (only is not None and name in only):
+            continue
+        consumers: dict[str, dict[str, Any]] = {}
+        for rule in rules:
+            consumer = inventory.get(rule.service)
+            if not isinstance(consumer, dict):
+                warn(
+                    f"{name}: `needed_when` names {rule.service}, which is not in the "
+                    "inventory; that rule is left out"
+                )
+                continue
+            if not str(consumer.get("requires_config") or "").strip():
+                warn(
+                    f"{name}: `needed_when` names {rule.service}, which has no "
+                    "`requires_config`; that rule is left out"
+                )
+                continue
+            consumers[rule.service] = consumer
+        spec[NEEDED_WHEN_SERVICES] = consumers
+
+
+def _config_value(data: dict[str, Any], key: str, default: Any) -> Any:
+    """The value at dotted ``key`` in ``data``; ``default`` when a part is absent or empty."""
+    node: Any = data
+    for part in key.split("."):
+        if not isinstance(node, dict) or node.get(part) is None:
+            return default
+        node = node[part]
+    return node
+
+
+def unneeded_skip(name: str, spec: dict[str, Any], log: Callable[[str], None] = warn) -> str:
+    """Why a service with `needed_when:` does not start, or "" when it starts.
+
+    It starts when a rule matches a service that is configured (its `requires_config` file
+    exists, see missing_config_file): that agent's effective configuration, its config file
+    with the active profile's overlay, has the rule's value at the rule's key. A configuration
+    that cannot be read counts as a match (fail open, as before the key existed) and ``log``
+    says so. A service without the key, or one bind_needed_when() left unbound (an explicit
+    ``--only``), always starts.
+    """
+    try:
+        rules = needed_when_rules(name, spec)
+    except ValueError:
+        return ""  # validate_selection reports it
+    consumers = spec.get(NEEDED_WHEN_SERVICES)
+    if not rules or not isinstance(consumers, dict):
+        return ""
+    loaded: dict[str, agent_discovery.AgentConfig] = {}
+    for rule in rules:
+        consumer = consumers.get(rule.service)
+        if not isinstance(consumer, dict):
+            continue  # left out by bind_needed_when, which warned
+        env = {**os.environ, **(consumer.get("env") or {})}
+        if missing_config_file(consumer, environ=env):
+            continue  # not configured: it uses nothing yet
+        component = Path(str(consumer["requires_config"]).strip()).parent.name
+        if component not in loaded:
+            try:
+                loaded[component] = agent_discovery.load_agent_config(
+                    REPO_ROOT, component, profile=ACTIVE_PROFILE
+                )
+            except (OSError, ValueError) as exc:
+                loaded[component] = agent_discovery.AgentConfig(agent=component, problem=str(exc))
+        config = loaded[component]
+        try:
+            if config.problem:
+                raise ValueError(config.problem)
+            value = _config_value(config.data, rule.key, rule.default)
+            if isinstance(value, str) and "${" in value:
+                value = resolve_env_refs(value, env)
+        except ValueError:
+            # Not the reason itself: a YAML error quotes a line of the file, which may hold a
+            # secret. The agent reports the problem when it starts.
+            where = f" ({config.path})" if config.path else ""
+            log(
+                f"{name}: cannot read the configuration of {rule.service}{where}; starting "
+                f"{name} in case it uses it"
+            )
+            return ""
+        if isinstance(rule.equals, bool) and isinstance(value, str):
+            # As the agents read a bool field: their dataclasses do not convert, so any
+            # non-empty string (even "false" from a ${VAR:-false}) is true.
+            value = bool(value.strip())
+        if value == rule.equals:
+            return ""
+    needed_for = str(spec.get("needed_for") or "").strip()
+    reason = "not started: no configured service uses it"
+    return f"{reason} ({needed_for})" if needed_for else reason
+
+
 def preflight_report(
     selected: list[tuple[str, dict[str, Any]]],
     profile_id: str,
@@ -2570,8 +2721,9 @@ def preflight_report(
     repository file when there is one: relative, or absolute with POLDER_DATA_DIR set),
     ``"served"`` (another program already
     listens on its address; ``owner`` names it when that can be learned, as for a taken port),
-    ``"optional"`` (an optional service that is not installed; ``skipped`` says what needs it,
-    and no prerequisite hint is given), or ``""``. The top-level ``launch_id`` says this run-all
+    ``"optional"`` (an optional service that is not installed, or one with `needed_when:` that
+    no configured service uses; ``skipped`` says what needs it, and no prerequisite hint is
+    given), or ``""``. The top-level ``launch_id`` says this run-all
     accepts ``--launch-id``.
     """
     probe = listening or is_listening
@@ -2602,6 +2754,11 @@ def preflight_report(
                 config_example_target(needed, env) if REPO_ROOT.joinpath(example).is_file() else ""
             )
             continue
+        unneeded = unneeded_skip(name, spec)
+        if unneeded:
+            entry["skipped"] = unneeded
+            entry["skip_kind"] = "optional"
+            continue
         address = str(spec.get("skip_if_listening") or "")
         if address and probe(address):
             entry["skipped"] = f"{address} is already listening (another instance serves it)"
@@ -2625,8 +2782,8 @@ def preflight_report(
                 entry["prereqs"] = handler.prereqs(name, spec)
             except KeyError as exc:
                 entry["prereqs"] = [f"{name}: missing key {exc}"]
-        for _name, _port, who in busy_ports([(name, spec)], probe, owner):
-            entry["busy"], entry["owner"] = True, who
+        for _name, _port, taken_by in busy_ports([(name, spec)], probe, owner):
+            entry["busy"], entry["owner"] = True, taken_by
     return {
         "profile": profile_id,
         "gateway_url": gateway_url(selected),
@@ -3389,6 +3546,13 @@ def plan_services(services_to_run: list[tuple[str, dict[str, Any]]], detached: b
             skipped.append(name)
             skip_reasons[name] = f"{target} does not exist"
             continue
+        # No configured service uses it (`needed_when:`): do not start a program for nothing.
+        unneeded = unneeded_skip(name, spec)
+        if unneeded:
+            info(f"{name} skipped: {unneeded}")
+            skipped.append(name)
+            skip_reasons[name] = unneeded
+            continue
         # Something else already serves this port (for example the Ollama tray app):
         # leave it alone and do not supervise it either.
         if policy.skip_if_listening and is_listening(policy.skip_if_listening):
@@ -3607,7 +3771,7 @@ def cmd_list(
     apply_mode_overrides); in the default mode, a service's `dev:` and `prod:` blocks
     are shown as trailing notes so the difference is visible there too. A service that
     serves the web build says so. With a profile, a service its role does not run is
-    marked as such.
+    marked as such, and a service with `needed_when:` says it starts only when used.
     """
     if mode:
         print(f"(--{mode}: {mode} overrides applied)", flush=True)
@@ -3633,6 +3797,9 @@ def cmd_list(
         listening = spec.get("skip_if_listening")
         if listening:
             bind += f"  [skip if listening: {listening}]"
+        if spec.get("needed_when"):
+            needed_for = str(spec.get("needed_for") or "").strip()
+            bind += f"  [only when used: {needed_for or 'needed_when'}]"
         if profile is not None:
             try:
                 roles = service_roles(name, spec)
@@ -3656,7 +3823,8 @@ def _missing_prereqs(
     Gives the operator ONE consolidated hint list instead of N scattered resolve-time
     errors. Starts nothing; each type's prereqs() only stats the filesystem and PATH.
     Identical hints (for example "uv not found" for every agent) are reported once. An
-    optional service that is not installed is left out: run-all skips it with a notice.
+    optional service that is not installed, and one no configured service needs
+    (`needed_when:`), are left out: run-all skips them with a notice.
     """
     missing: list[str] = []
     seen: set[str] = set()
@@ -3664,7 +3832,8 @@ def _missing_prereqs(
         handler = SERVICE_TYPES.get(str(spec.get("type")))
         if handler is None:
             continue  # resolve_command reports the unknown type
-        if optional_skip(name, spec):
+        # Quiet: plan_services evaluates it again and gives the warning once.
+        if unneeded_skip(name, spec, log=lambda _message: None) or optional_skip(name, spec):
             continue
         try:
             hints = handler.prereqs(name, spec)
@@ -4206,6 +4375,7 @@ def main() -> int:
 
     try:
         validate_selection(selected, ACTIVE_PROFILE)
+        bind_needed_when(selected, services, only_set)
     except ValueError as exc:
         err(f"{config_path.name}: {exc}")
         return 1
@@ -4326,6 +4496,7 @@ def reselect_services(
     selected = filter_services(services, only & set(services) if only else None, skip)
     try:
         validate_selection(selected, profile)
+        bind_needed_when(selected, services, only)
     except ValueError as exc:
         raise ValueError(f"{config_path.name}: {exc}") from exc
     ACTIVE_PROFILE = profile
@@ -4355,6 +4526,7 @@ def validate_selection(selected: list[tuple[str, dict[str, Any]]], profile: Prof
         parse_restart_policy(name, spec)
         service_roles(name, spec)
         index_block(name, spec)
+        needed_when_rules(name, spec)
         waits = spec.get("start_waits", False)
         if not isinstance(waits, bool):
             raise ValueError(f"{name}: start_waits must be true or false, not {waits!r}")
