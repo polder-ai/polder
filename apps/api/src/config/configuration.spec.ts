@@ -12,9 +12,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import * as yaml from 'js-yaml';
+import { PROJECT_DOCUMENT_EXTENSIONS } from '@polder-ai/shared-types';
 
 import {
   API_SECTIONS,
+  PROJECT_EXTENSIONS,
   SHARED_READS,
   accessStatusLine,
   applyEnvOverrides,
@@ -326,6 +328,89 @@ describe('validate()', () => {
       expect(() => validate({ ...MINIMAL, settings: { lock: true } }, 'dev', ROOT)).toThrow(
         'settings.lock is not a known key',
       );
+    });
+  });
+
+  describe('projects', () => {
+    it('defaults: on, 25 MB, every file type, the limits of ADR 0017, no score floor', () => {
+      expect(validate(MINIMAL, 'dev', ROOT).projects).toEqual({
+        enabled: true,
+        maxFileSizeMb: 25,
+        allowedExtensions: ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html'],
+        maxDocumentsPerProject: 200,
+        maxProjectsPerUser: 50,
+        maxBytesPerUser: 1024 * 1024 * 1024,
+        timeoutMs: 30_000,
+        topK: 8,
+        scoreFloor: null,
+      });
+    });
+
+    it('knows exactly the file types of shared-types', () => {
+      expect([...PROJECT_EXTENSIONS]).toEqual([...PROJECT_DOCUMENT_EXTENSIONS]);
+    });
+
+    it('reads every key; a repeated file type counts once', () => {
+      const cfg = validate(
+        {
+          ...MINIMAL,
+          projects: {
+            enabled: false,
+            maxFileSizeMb: 5,
+            allowedExtensions: ['pdf', 'md', 'pdf'],
+            maxDocumentsPerProject: 3,
+            maxProjectsPerUser: 2,
+            maxBytesPerUser: 1000,
+            timeoutMs: 500,
+            topK: 50,
+            scoreFloor: 0.25,
+          },
+        },
+        'dev',
+        ROOT,
+      );
+      expect(cfg.projects).toEqual({
+        enabled: false,
+        maxFileSizeMb: 5,
+        allowedExtensions: ['pdf', 'md'],
+        maxDocumentsPerProject: 3,
+        maxProjectsPerUser: 2,
+        maxBytesPerUser: 1000,
+        timeoutMs: 500,
+        topK: 50,
+        scoreFloor: 0.25,
+      });
+    });
+
+    it.each([
+      [
+        { allowedExtensions: ['pdf', 'doc'] },
+        /projects\.allowedExtensions must only hold pdf, docx/,
+      ],
+      [{ allowedExtensions: ['PDF'] }, /projects\.allowedExtensions must only hold/],
+      [{ allowedExtensions: [] }, /projects\.allowedExtensions must be a non-empty array/],
+      [{ topK: 51 }, /projects\.topK must be an integer between 1 and 50/],
+      [
+        { maxDocumentsPerProject: 0 },
+        /projects\.maxDocumentsPerProject must be a positive integer/,
+      ],
+      [{ maxBytesPerUser: 1.5 }, /projects\.maxBytesPerUser must be a positive integer/],
+      [{ enabled: 'no' }, /projects\.enabled must be true or false/],
+      [{ enable: true }, /projects\.enable is not a known key/],
+    ])('stops the boot on %j', (projects, why) => {
+      expect(() => validate({ ...MINIMAL, projects }, 'dev', ROOT)).toThrow(why);
+    });
+
+    it('takes POLDER_PROJECTS_* overrides', () => {
+      const raw: Record<string, unknown> = {};
+      applyEnvOverrides(raw, {
+        POLDER_PROJECTS_ENABLED: 'false',
+        POLDER_PROJECTS_ALLOWED_EXTENSIONS: '["pdf"]',
+        POLDER_PROJECTS_MAX_BYTES_PER_USER: '2048',
+      });
+      expect(raw).toEqual({
+        projects: { enabled: false, allowedExtensions: ['pdf'], maxBytesPerUser: 2048 },
+      });
     });
   });
 
@@ -964,7 +1049,7 @@ describe('environment overrides (POLDER_<SECTION>_<KEY>)', () => {
       ]),
     );
     expect(names.every((n) => /^POLDER_[A-Z0-9_]+$/.test(n))).toBe(true);
-    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(16);
+    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(17);
   });
 
   it('parses values by the type of the key and creates missing mappings', () => {
@@ -1036,6 +1121,8 @@ describe('loadConfig()', () => {
     expect(cfg.api.webRoot).toBe(join(repoRoot, 'apps', 'web', 'dist', 'web', 'browser'));
     expect(cfg.language).toBe('en');
     expect(cfg.assistant).toEqual({ name: 'Berta', gender: 'female' });
+    // The example documents the projects section with the defaults.
+    expect(cfg.projects).toEqual(validate(MINIMAL, 'dev', ROOT).projects);
   });
 
   it('reads the assistant section; POLDER_ASSISTANT_* win; an invalid name names the file', () => {

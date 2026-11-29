@@ -15,6 +15,8 @@ import { MessageEntity } from './entities/message.entity';
 import { AccessRoleEntity } from './entities/access-role.entity';
 import { AccessAuditEntity } from './entities/access-audit.entity';
 import { AppSettingEntity } from './entities/app-setting.entity';
+import { ProjectEntity } from './entities/project.entity';
+import { ProjectDocumentEntity } from './entities/project-document.entity';
 
 export async function createInMemoryDataSource(): Promise<DataSource> {
   const ds = new DataSource({
@@ -27,6 +29,8 @@ export async function createInMemoryDataSource(): Promise<DataSource> {
       AccessRoleEntity,
       AccessAuditEntity,
       AppSettingEntity,
+      ProjectEntity,
+      ProjectDocumentEntity,
     ],
     synchronize: true, // tests only — production uses migrations
     logging: false,

@@ -5,6 +5,7 @@
 
 import { ConfigService } from '@nestjs/config';
 import { NotFoundException } from '@nestjs/common';
+import type { Snippet } from '@polder-ai/shared-types';
 import { DataSource } from 'typeorm';
 
 import { ThreadsService } from './threads.service';
@@ -126,5 +127,78 @@ describe('ThreadsService', () => {
     const summary = await svc.buildThreadSummary(t.id);
     expect(summary).toContain('Previous question: first question');
     expect(summary).toContain('Previous answer: first answer');
+  });
+
+  describe('purgeProjectSnippets', () => {
+    const PID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+    const projectSnippet = (id: string, projectId: string): Snippet => ({
+      id,
+      source: 'project',
+      title: 'Synthetic report.pdf',
+      url: '',
+      score: 0.9,
+      text: 'synthetic project text',
+      metadata: { projectId, documentId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+    });
+    const agentSnippet: Snippet = {
+      id: 'fs-0-1',
+      source: 'filesystem',
+      title: 'Handbook',
+      url: '',
+      score: 0.5,
+      // An agent snippet that merely mentions the id is not a project snippet.
+      text: `see ${PID}`,
+      metadata: {},
+    };
+
+    async function answer(userId: string, snippets: Snippet[]): Promise<string> {
+      const { svc } = buildSvc(ds);
+      const thread = await svc.create(userId, 'with snippets');
+      const row = await svc.persistMessage({
+        threadId: thread.id,
+        role: 'assistant',
+        content: 'Answer text [prj-0-1].',
+        citations: [{ snippetId: 'prj-0-1', positions: [12] }],
+        snippets,
+      });
+      return row.id;
+    }
+
+    async function stored(id: string): Promise<MessageEntity> {
+      return ds.getRepository(MessageEntity).findOneByOrFail({ id });
+    }
+
+    it('drops only that project’s snippets from the caller’s messages; answers and citations stay', async () => {
+      const { svc } = buildSvc(ds);
+      const mixed = await answer('user-a', [
+        projectSnippet('prj-0-1', PID),
+        projectSnippet('prj-1-2', OTHER),
+        agentSnippet,
+      ]);
+      const only = await answer('user-a', [projectSnippet('prj-0-1', PID)]);
+      const untouched = await answer('user-a', [agentSnippet]);
+      const foreign = await answer('user-b', [projectSnippet('prj-0-1', PID)]);
+
+      expect(await svc.purgeProjectSnippets('user-a', PID)).toBe(2);
+
+      const m = await stored(mixed);
+      expect((JSON.parse(m.snippets) as Snippet[]).map((s) => s.id)).toEqual(['prj-1-2', 'fs-0-1']);
+      expect(m.content).toBe('Answer text [prj-0-1].');
+      expect(m.citations).toContain('prj-0-1');
+      expect((await stored(only)).snippets).toBe('');
+      expect(JSON.parse((await stored(untouched)).snippets) as Snippet[]).toHaveLength(1);
+      // Another user's messages are never touched, even with the same project id in them.
+      expect(JSON.parse((await stored(foreign)).snippets) as Snippet[]).toHaveLength(1);
+    });
+
+    it('changes nothing when no message holds the project, and skips unparsable rows', async () => {
+      const { svc } = buildSvc(ds);
+      const id = await answer('user-a', [agentSnippet]);
+      await ds.getRepository(MessageEntity).update({ id }, { snippets: `{broken ${PID}` });
+      expect(await svc.purgeProjectSnippets('user-a', PID)).toBe(0);
+      expect((await stored(id)).snippets).toBe(`{broken ${PID}`);
+    });
   });
 });

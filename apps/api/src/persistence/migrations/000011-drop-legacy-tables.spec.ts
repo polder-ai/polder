@@ -23,6 +23,8 @@ type MigrationClass = new () => MigrationInterface;
 
 const ALL = [...MIGRATIONS] as unknown as MigrationClass[];
 const BEFORE = ALL.slice(0, ALL.indexOf(DropLegacyTables0000111700000000000));
+/** The chain up to and including 000011, so later migrations do not change what is tested. */
+const THROUGH = ALL.slice(0, ALL.indexOf(DropLegacyTables0000111700000000000) + 1);
 
 /**
  * The legacy tables as older versions of migrations 000002, 000003, 000004, 000006, and 000007
@@ -148,7 +150,7 @@ describe('migration 000011 drop-legacy-tables', () => {
 
   /** A database that ran the whole chain from scratch. */
   async function fresh(): Promise<DataSource> {
-    const ds = source(join(dir, 'fresh.db'), ALL);
+    const ds = source(join(dir, 'fresh.db'), THROUGH);
     await ds.initialize();
     await ds.runMigrations({ transaction: 'each' });
     return ds;
@@ -207,8 +209,8 @@ describe('migration 000011 drop-legacy-tables', () => {
     }
   }
 
-  it('is the last migration of the chain the app runs and follows 000010', () => {
-    expect(ALL[ALL.length - 1]).toBe(DropLegacyTables0000111700000000000);
+  it('is in the chain the app runs and follows 000010', () => {
+    expect(THROUGH[THROUGH.length - 1]).toBe(DropLegacyTables0000111700000000000);
     expect(BEFORE[BEFORE.length - 1]).toBe(AppSettings0000101700000000000);
   });
 
@@ -229,7 +231,7 @@ describe('migration 000011 drop-legacy-tables', () => {
     const file = join(dir, 'upgraded.db');
     await withLegacyTables(file);
 
-    const upgraded = source(file, ALL);
+    const upgraded = source(file, THROUGH);
     await upgraded.initialize();
     const clean = await fresh();
     try {
@@ -267,7 +269,7 @@ describe('migration 000011 drop-legacy-tables', () => {
     const file = join(dir, 'filled.db');
     await withLegacyTables(file);
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-    const ds = source(file, ALL);
+    const ds = source(file, THROUGH);
     await ds.initialize();
     try {
       await ds.runMigrations({ transaction: 'each' });

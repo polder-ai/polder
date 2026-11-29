@@ -27,8 +27,8 @@ The gateway reads the shared platform file with the same rules as the Python SDK
 3. otherwise `polder.example.yaml` there, with a warning.
 
 It owns the sections `api`, `agents`, `threads`, `identity`, `rateLimit`, `observability`,
-`persistence`, `media`, `access`, `branding` and `settings`; in them an unknown key or an invalid
-value stops the boot.
+`persistence`, `media`, `access`, `projects`, `branding` and `settings`; in them an unknown key or
+an invalid value stops the boot.
 From `web`, `fusion`, `rerank` and `documentTools` it reads only the address and shared limits
 (the owners validate the rest). It also reads the top-level `language` (`en` or `nl`, default
 `en`), which it shares with fusion: the gateway writes its fixed answers in it, such as the
@@ -190,6 +190,7 @@ can read the token is the admin, of these settings and of roles and permissions 
 | `POST`                           | `/api/chat/stream`            | The same question as a Server-Sent Events stream         |
 | `GET`, `POST`, `PATCH`, `DELETE` | `/api/threads/*`              | Thread history of the current user                       |
 | `GET`, `POST`                    | `/api/documents/*`            | Document tools (local service)                           |
+| `GET`, `POST`, `PATCH`, `DELETE` | `/api/projects/*`             | Private projects, indexed by the filesystem agent        |
 | `GET`                            | `/api/media/:source/:mediaId` | Images referenced by hits, proxied from the owning agent |
 | `GET`                            | `/api/config/capabilities`    | The assistant's name and the current user's access       |
 | `GET`                            | `/api/branding`               | Product name, colors and assistant name (public)         |

@@ -8,6 +8,9 @@
  *     what the resolver gives the session while it is true, for the bases
  *     admin, role and default; basis none is the 403 `no_access_role` of
  *     every enforced route;
+ *   - `projects`: what ProjectsService.capability gives for the user's
+ *     `documents` feature (granted while access.enabled is false), absent when
+ *     it gives nothing (projects turned off);
  *   - `Cache-Control: no-store` on the answer, the 403 included.
  */
 
@@ -32,6 +35,7 @@ import {
 
 import type { AdminSessionService } from '../admin/admin-session.service';
 import { GATEWAY_ASSISTANT } from '../common/assistant';
+import type { ProjectsService } from '../projects/projects.service';
 
 import { CapabilitiesController } from './capabilities.controller';
 
@@ -85,6 +89,53 @@ describe('CapabilitiesController', () => {
       expect((await controller.capabilities(requestAs([]))).assistantName).toBe('Fien');
       name = 'Bram';
       expect((await controller.capabilities(requestAs([]))).assistantName).toBe('Bram');
+    });
+  });
+
+  describe('projects', () => {
+    const CAPABILITY = { available: true, maxFileSizeMb: 25, allowedExtensions: ['pdf'] };
+
+    function projects(result: unknown): ProjectsService & { capability: jest.Mock } {
+      return { capability: jest.fn(async () => result) } as unknown as ProjectsService & {
+        capability: jest.Mock;
+      };
+    }
+
+    it('access off: the projects capability for a user who has documents', async () => {
+      const p = projects(CAPABILITY);
+      const res = await new CapabilitiesController(flagOff(), undefined, undefined, p).capabilities(
+        requestAs([]),
+      );
+      expect(res).toEqual({ assistantName: 'Berta', projects: CAPABILITY });
+      expect(p.capability).toHaveBeenCalledWith(true);
+    });
+
+    it('absent when projects are turned off', async () => {
+      const res = await new CapabilitiesController(
+        flagOff(),
+        undefined,
+        undefined,
+        projects(undefined),
+      ).capabilities(requestAs([]));
+      expect(res).not.toHaveProperty('projects');
+    });
+
+    it('access on: asks with the role’s documents feature', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const h = await accessHarness(testSettings());
+      try {
+        await h.policy.createRole(customRole(), ACTOR);
+        const p = projects({ ...CAPABILITY, available: false });
+        const controller = new CapabilitiesController(h.policy, undefined, undefined, p);
+        // Finance has no documents.
+        const finance = await controller.capabilities(requestAs(['Team_Finance']));
+        expect(finance.projects?.available).toBe(false);
+        expect(p.capability).toHaveBeenLastCalledWith(false);
+        await controller.capabilities(requestAs([REQUIRED_GROUP]));
+        expect(p.capability).toHaveBeenLastCalledWith(true);
+      } finally {
+        await h.ds.destroy();
+      }
     });
   });
 

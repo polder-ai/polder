@@ -9,6 +9,11 @@
  * `polder_admin` cookie (AdminSessionService), for the web app's admin entry
  * and route guard; RoleGuard decides.
  *
+ * `projects`: absent while `projects.enabled` is false; else the upload
+ * limits and `available`, true when the user has the `documents` feature, the
+ * gateway holds the filesystem agent's projects token, and the agent says it
+ * serves projects (ProjectsService.capability, briefly cached).
+ *
  * `access`: the effective access of
  * THIS user — exactly what enforcement resolves for the session — and only
  * while access.enabled is true; without it the web app keeps its pre-RBAC
@@ -28,6 +33,7 @@ import type { AccessRequest } from '../access/access.types';
 import { AdminSessionService } from '../admin/admin-session.service';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
+import { ProjectsService } from '../projects/projects.service';
 
 @Controller('api/config')
 export class CapabilitiesController {
@@ -40,6 +46,8 @@ export class CapabilitiesController {
     private readonly assistant: SettingSource<AssistantConfig> = DEFAULT_ASSISTANT,
     /** Single-user admin; absent in specs that build the controller by hand. */
     @Optional() private readonly adminSessions?: AdminSessionService,
+    /** Projects; absent in specs that build the controller by hand. */
+    @Optional() private readonly projects?: ProjectsService,
   ) {}
 
   @Get('capabilities')
@@ -49,7 +57,7 @@ export class CapabilitiesController {
       assistantName: readSetting(this.assistant).name,
     };
     if (this.adminSessions?.isAdmin(req)) response.admin = true;
-    if (!this.policy.enabled) return response;
+    if (!this.policy.enabled) return this.withProjects(response, true);
 
     const access = await this.policy.forRequest(req);
     if (access.basis === 'none') {
@@ -60,6 +68,15 @@ export class CapabilitiesController {
       );
       throw AccessDeniedException.noAccessRole();
     }
-    return { ...response, access };
+    return this.withProjects({ ...response, access }, access.features.documents === true);
+  }
+
+  /** `response` with the projects capability, when projects are turned on. */
+  private async withProjects(
+    response: CapabilitiesResponse,
+    documentsGranted: boolean,
+  ): Promise<CapabilitiesResponse> {
+    const projects = await this.projects?.capability(documentsGranted);
+    return projects ? { ...response, projects } : response;
   }
 }

@@ -230,6 +230,44 @@ export class ThreadsService {
     return parts.length > 0 ? parts.join('\n') : undefined;
   }
 
+  /**
+   * Removes the snippets of project `projectId` (source `project`, `metadata.projectId`) from
+   * the stored messages of `userId`'s threads, after the project was deleted (ADR 0017). The
+   * answer text and the citations stay; a citation whose snippet is gone shows no source.
+   * Returns how many messages changed. Messages whose snippets do not parse are left alone.
+   */
+  async purgeProjectSnippets(userId: string, projectId: string): Promise<number> {
+    // A LIKE on the serialized JSON narrows the rows; the parse below decides.
+    const rows = await this.messages
+      .createQueryBuilder('m')
+      .innerJoin(ThreadEntity, 't', 't.id = m.threadId')
+      .where('t.userId = :userId', { userId })
+      .andWhere(`m.snippets LIKE :pattern ESCAPE '\\'`, {
+        pattern: `%${escapeLike(projectId)}%`,
+      })
+      .getMany();
+    let changed = 0;
+    for (const row of rows) {
+      let snippets: Snippet[];
+      try {
+        snippets = JSON.parse(row.snippets) as Snippet[];
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(snippets)) continue;
+      const kept = snippets.filter(
+        (s) => !(s?.source === 'project' && s.metadata?.['projectId'] === projectId),
+      );
+      if (kept.length === snippets.length) continue;
+      await this.messages.update(
+        { id: row.id },
+        { snippets: kept.length > 0 ? JSON.stringify(kept) : '' },
+      );
+      changed += 1;
+    }
+    return changed;
+  }
+
   private async pruneOldest(userId: string): Promise<void> {
     const lastN = this.threadsCfg().lastN;
     const total = await this.threads.count({ where: { userId } });
@@ -250,6 +288,11 @@ export class ThreadsService {
     }
     await this.threads.delete(ids);
   }
+}
+
+/** `value` for a LIKE pattern with `ESCAPE '\'`: its own `%`, `_` and `\` match literally. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
 function toThreadDto(row: ThreadEntity): Thread {
