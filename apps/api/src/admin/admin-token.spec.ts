@@ -32,6 +32,7 @@ import {
   parseSddl,
   powershellPath,
   readSddl,
+  restrictToOwner,
   runWithoutShell,
   whoamiPath,
   windowsUser,
@@ -63,15 +64,38 @@ function whoamiOutput(admin = false, sid = USER_SID): string {
  * expects a written token fails with this text, so a CI log shows the cause.
  */
 function windowsDiagnosis(warnings: readonly string[], paths: readonly string[]): string {
+  const env = process.env;
+  const user = windowsUser(env, runWithoutShell);
   const lines = [
     `warnings: ${JSON.stringify(warnings)}`,
-    `windowsUser: ${JSON.stringify(windowsUser(process.env, runWithoutShell))}`,
-    `PSModulePath: ${process.env['PSModulePath'] ?? '(unset)'}`,
+    `windowsUser: ${JSON.stringify(user)}`,
+    `PSModulePath: ${env['PSModulePath'] ?? '(unset)'}`,
   ];
   for (const path of paths) {
-    lines.push(
-      `readSddl(${path}): ${JSON.stringify(readSddl(path, process.env, runWithoutShell))}`,
+    lines.push(`readSddl(${path}): ${JSON.stringify(readSddl(path, env, runWithoutShell))}`);
+  }
+  // A folder made like a staging folder, in the first path: how its list reads at each step.
+  const probe = join(paths[0] ?? tmpdir(), `.probe-${process.pid}`);
+  try {
+    mkdirSync(probe);
+    lines.push(`probe made: ${JSON.stringify(readSddl(probe, env, runWithoutShell))}`);
+    const limited = restrictToOwner(
+      probe,
+      '(OI)(CI)F',
+      env,
+      runWithoutShell,
+      (m) => lines.push(m),
+      user?.sid ?? null,
     );
+    const sddl = readSddl(probe, env, runWithoutShell);
+    lines.push(`probe limited (${limited}): ${JSON.stringify(sddl)}`);
+    if (user !== null && sddl !== null) {
+      lines.push(`probe parsed: ${JSON.stringify(parseSddl(sddl, user.sid, [], user.aliases))}`);
+    }
+  } catch (err) {
+    lines.push(`probe failed: ${String(err)}`);
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
   }
   return lines.join('\n');
 }
