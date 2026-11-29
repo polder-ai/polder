@@ -34,6 +34,8 @@ import { MessageEntity } from './entities/message.entity';
 import { AccessRoleEntity } from './entities/access-role.entity';
 import { AccessAuditEntity } from './entities/access-audit.entity';
 import { AppSettingEntity } from './entities/app-setting.entity';
+import { ProjectEntity } from './entities/project.entity';
+import { ProjectDocumentEntity } from './entities/project-document.entity';
 
 export const DATA_SOURCE = Symbol('POLDER_DATA_SOURCE');
 export const USER_REPOSITORY = Symbol('POLDER_USER_REPOSITORY');
@@ -44,6 +46,9 @@ export const ACCESS_ROLE_REPOSITORY = Symbol('POLDER_ACCESS_ROLE_REPOSITORY');
 export const ACCESS_AUDIT_REPOSITORY = Symbol('POLDER_ACCESS_AUDIT_REPOSITORY');
 /** Runtime settings (ADR 0011). */
 export const APP_SETTING_REPOSITORY = Symbol('POLDER_APP_SETTING_REPOSITORY');
+/** Projects (ADR 0017). */
+export const PROJECT_REPOSITORY = Symbol('POLDER_PROJECT_REPOSITORY');
+export const PROJECT_DOCUMENT_REPOSITORY = Symbol('POLDER_PROJECT_DOCUMENT_REPOSITORY');
 
 const logger = new Logger('Persistence');
 
@@ -109,6 +114,8 @@ export class PersistenceModule implements OnApplicationShutdown {
         repositoryProvider(ACCESS_ROLE_REPOSITORY, AccessRoleEntity),
         repositoryProvider(ACCESS_AUDIT_REPOSITORY, AccessAuditEntity),
         repositoryProvider(APP_SETTING_REPOSITORY, AppSettingEntity),
+        repositoryProvider(PROJECT_REPOSITORY, ProjectEntity),
+        repositoryProvider(PROJECT_DOCUMENT_REPOSITORY, ProjectDocumentEntity),
       ],
       exports: [
         DATA_SOURCE,
@@ -118,6 +125,8 @@ export class PersistenceModule implements OnApplicationShutdown {
         ACCESS_ROLE_REPOSITORY,
         ACCESS_AUDIT_REPOSITORY,
         APP_SETTING_REPOSITORY,
+        PROJECT_REPOSITORY,
+        PROJECT_DOCUMENT_REPOSITORY,
       ],
     };
   }
@@ -138,6 +147,8 @@ export class PersistenceModule implements OnApplicationShutdown {
         repositoryProvider(ACCESS_ROLE_REPOSITORY, AccessRoleEntity),
         repositoryProvider(ACCESS_AUDIT_REPOSITORY, AccessAuditEntity),
         repositoryProvider(APP_SETTING_REPOSITORY, AppSettingEntity),
+        repositoryProvider(PROJECT_REPOSITORY, ProjectEntity),
+        repositoryProvider(PROJECT_DOCUMENT_REPOSITORY, ProjectDocumentEntity),
       ],
       exports: [
         DATA_SOURCE,
@@ -147,6 +158,8 @@ export class PersistenceModule implements OnApplicationShutdown {
         ACCESS_ROLE_REPOSITORY,
         ACCESS_AUDIT_REPOSITORY,
         APP_SETTING_REPOSITORY,
+        PROJECT_REPOSITORY,
+        PROJECT_DOCUMENT_REPOSITORY,
       ],
     };
   }

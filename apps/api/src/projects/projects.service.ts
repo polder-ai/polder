@@ -1,0 +1,623 @@
+/**
+ * ProjectsService — private, user-uploaded document collections (ADR 0017).
+ *
+ * The gateway owns the names, the owner and the limits (tables `projects` and
+ * `project_documents`); the filesystem agent owns the files, their parsing and the index
+ * (ProjectsAgentClient). Rules:
+ *   - Ownership: every method takes the caller's userId and answers 404 `project_not_found`
+ *     for an unknown id, a malformed one, and a project of another user alike.
+ *   - Upload order (after the route's auth, feature and ownership guards and multer's size
+ *     cap): size → extension allow-list → content sniff → per-project and per-user limits →
+ *     document id (UUIDv4) → row → raw bytes to the agent. A refused or failed store removes
+ *     the row again.
+ *   - Delete project: the agent first (unreachable → 503, nothing deleted), then the project's
+ *     snippets in the caller's stored messages, then the rows.
+ *   - Changes of one user (create, upload, deletes) run one at a time, so two parallel uploads
+ *     cannot both slip under a limit.
+ *   - Logs carry ids, sizes and sha256 only: never a project or document name, never text.
+ *
+ * At startup the service removes the agent's projects that have no row any more (best effort,
+ * in the background; see cleanupOrphans).
+ *
+ * For the chat and ask integration: `requireProject` (the 404 checks, before any SSE header)
+ * and `searchProject` (the project's best chunks as Snippets).
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+
+import { Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import {
+  PROJECT_ID_PATTERN,
+  type Project,
+  type ProjectDetailResponse,
+  type ProjectDocument,
+  type ProjectDocumentExtension,
+  type ProjectsCapability,
+  type Snippet,
+  type UploadProjectDocumentResponse,
+  type DeleteProjectDocumentResponse,
+  type DeleteProjectResponse,
+} from '@polder-ai/shared-types';
+import { In, Repository } from 'typeorm';
+
+import { AGENT_TOP_K_MAX, type ProjectsConfig } from '../config/configuration';
+import { applyScoreFloor } from '../gateway/score-floor';
+import { contentMatchesExtension } from '../documents/magic-bytes';
+import { ProjectDocumentEntity } from '../persistence/entities/project-document.entity';
+import { ProjectEntity } from '../persistence/entities/project.entity';
+import { PROJECT_DOCUMENT_REPOSITORY, PROJECT_REPOSITORY } from '../persistence/persistence.module';
+import { ThreadsService } from '../threads/threads.service';
+
+import {
+  normalizeProjectName,
+  projectDocumentDisplayName,
+  projectDocumentExtension,
+} from './project-names';
+import {
+  ProjectsAgentClient,
+  ProjectsAgentHttpError,
+  ProjectsAgentUnavailableError,
+  type ProjectsCallOptions,
+} from './projects.client';
+import {
+  mapAgentError,
+  projectAgentUnavailable,
+  projectContentMismatch,
+  projectDocumentNotFound,
+  projectError,
+  projectFileTooLarge,
+  projectNotFound,
+  projectsDisabled,
+  projectTypeNotAllowed,
+} from './projects.errors';
+import { PROJECTS_CONFIG } from './projects.tokens';
+
+/** An uploaded file as the controller hands it over (multer's memory storage). */
+export interface ProjectUpload {
+  /** The client's file name: only its extension and a cleaned display name are kept. */
+  originalName: string;
+  buffer: Buffer;
+}
+
+/** How long the agent's `GET /projects/status` answer is reused for the capability. */
+export const PROJECTS_STATUS_CACHE_MS = 15_000;
+
+/** Startup orphan cleanup: tries while the agent is still starting, then gives up. */
+const ORPHAN_CLEANUP_ATTEMPTS = 5;
+const ORPHAN_CLEANUP_RETRY_MS = 10_000;
+
+const MIB = 1024 * 1024;
+
+/** Runs the tasks of one key one after the other; different keys run in parallel. */
+class KeyedQueue {
+  private readonly tails = new Map<string, Promise<unknown>>();
+
+  run<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.tails.get(key) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    const tail = next.catch(() => undefined);
+    this.tails.set(key, tail);
+    void tail.then(() => {
+      if (this.tails.get(key) === tail) this.tails.delete(key);
+    });
+    return next;
+  }
+}
+
+function sha256(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+/** The numeric tail of a snippet id for an agent chunk id: its digits, else 0. */
+function chunkTail(chunkId: string | number): string {
+  const text = String(chunkId);
+  return /^[0-9]{1,12}$/.test(text) ? text : '0';
+}
+
+@Injectable()
+export class ProjectsService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(ProjectsService.name);
+
+  private readonly queue = new KeyedQueue();
+
+  /** Documents whose bytes are on their way to the agent: `queued` until it lists them. */
+  private readonly storing = new Set<string>();
+
+  private statusCache: { at: number; ready: Promise<boolean> } | null = null;
+
+  constructor(
+    @Inject(PROJECTS_CONFIG) private readonly cfg: ProjectsConfig,
+    @Inject(PROJECT_REPOSITORY) private readonly projects: Repository<ProjectEntity>,
+    @Inject(PROJECT_DOCUMENT_REPOSITORY)
+    private readonly documents: Repository<ProjectDocumentEntity>,
+    private readonly agent: ProjectsAgentClient,
+    private readonly threads: ThreadsService,
+  ) {}
+
+  /** `projects.enabled` in polder.yaml. */
+  get enabled(): boolean {
+    return this.cfg.enabled;
+  }
+
+  /** 404 `projects_disabled` while projects are turned off. */
+  assertEnabled(): void {
+    if (!this.cfg.enabled) throw projectsDisabled();
+  }
+
+  /* ---- reads ---------------------------------------------------------------------------- */
+
+  async list(userId: string): Promise<Project[]> {
+    this.assertEnabled();
+    const rows = await this.projects.find({ where: { userId }, order: { updatedAt: 'DESC' } });
+    return this.toProjects(rows);
+  }
+
+  /**
+   * The caller's project `projectId`, or 404 `project_not_found` (also for a malformed id and
+   * for a project of another user), or 404 `projects_disabled`. For the chat and ask routes,
+   * before any SSE header.
+   */
+  async requireProject(userId: string, projectId: string): Promise<Project> {
+    return (await this.toProjects([await this.owned(userId, projectId)]))[0];
+  }
+
+  /** The project with its documents (oldest upload first) and their live status. */
+  async detail(
+    userId: string,
+    projectId: string,
+    options: ProjectsCallOptions = {},
+  ): Promise<ProjectDetailResponse> {
+    const project = await this.owned(userId, projectId);
+    const rows = await this.documents.find({
+      where: { projectId },
+      order: { createdAt: 'ASC' },
+    });
+    let live: Map<
+      string,
+      { status: ProjectDocument['status']; errorCode: ProjectDocument['errorCode'] }
+    >;
+    try {
+      live = new Map((await this.agent.listDocuments(projectId, options)).map((d) => [d.id, d]));
+    } catch (err) {
+      throw mapAgentError(err);
+    }
+    const documents = rows.map((row) => {
+      const state =
+        live.get(row.id) ??
+        (this.storing.has(row.id)
+          ? { status: 'queued' as const, errorCode: null }
+          : { status: 'failed' as const, errorCode: 'file_missing' as const });
+      return toDocument(row, state.status, state.errorCode);
+    });
+    return { project: this.toProject(project, rows), documents };
+  }
+
+  /* ---- writes ----------------------------------------------------------------------------- */
+
+  async create(userId: string, rawName: unknown): Promise<Project> {
+    this.assertEnabled();
+    const name = this.validName(rawName);
+    return this.queue.run(userId, async () => {
+      const count = await this.projects.count({ where: { userId } });
+      if (count >= this.cfg.maxProjectsPerUser) {
+        throw projectError(
+          409,
+          'project_limit_reached',
+          `You already have the maximum of ${this.cfg.maxProjectsPerUser} projects.`,
+        );
+      }
+      const now = Date.now();
+      const row = Object.assign(new ProjectEntity(), {
+        id: randomUUID(),
+        userId,
+        name,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await this.projects.insert(row);
+      this.logger.log({ msg: 'project created', userId, projectId: row.id });
+      return this.toProject(row, []);
+    });
+  }
+
+  async rename(userId: string, projectId: string, rawName: unknown): Promise<Project> {
+    const project = await this.owned(userId, projectId);
+    const name = this.validName(rawName);
+    project.name = name;
+    project.updatedAt = Date.now();
+    await this.projects.update({ id: project.id }, { name, updatedAt: project.updatedAt });
+    return (await this.toProjects([project]))[0];
+  }
+
+  /**
+   * Deletes the project: the agent first (cancels its jobs, removes files and index), then the
+   * project's snippets in the caller's stored thread messages (the answers stay), then the
+   * rows. Agent unreachable → 503 and nothing is deleted. Snippets go before the rows so a
+   * failure there leaves the project in place and the delete can simply be repeated.
+   */
+  async remove(
+    userId: string,
+    projectId: string,
+    options: ProjectsCallOptions = {},
+  ): Promise<DeleteProjectResponse> {
+    await this.owned(userId, projectId);
+    return this.queue.run(userId, async () => {
+      await this.owned(userId, projectId);
+      const deletedDocuments = await this.documents.count({ where: { projectId } });
+      try {
+        await this.agent.deleteProject(projectId, options);
+      } catch (err) {
+        this.logger.warn({ msg: 'project delete refused: agent failed', userId, projectId });
+        throw mapAgentError(err);
+      }
+      const messages = await this.threads.purgeProjectSnippets(userId, projectId);
+      await this.documents.delete({ projectId });
+      await this.projects.delete({ id: projectId });
+      this.logger.log({
+        msg: 'project deleted',
+        userId,
+        projectId,
+        documents: deletedDocuments,
+        messagesPurged: messages,
+      });
+      return { id: projectId, deletedDocuments };
+    });
+  }
+
+  /**
+   * Stores an uploaded document and hands its bytes to the agent, which queues it for parsing
+   * and indexing. 202 with the document (normally `queued`) and the project's new counts.
+   */
+  async upload(
+    userId: string,
+    projectId: string,
+    file: ProjectUpload | undefined,
+    options: ProjectsCallOptions = {},
+  ): Promise<UploadProjectDocumentResponse> {
+    await this.owned(userId, projectId);
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      throw projectError(400, 'project_file_missing', 'No file received.', 'file');
+    }
+    const size = file.buffer.length;
+    if (size > this.cfg.maxFileSizeMb * MIB) {
+      throw projectFileTooLarge(this.cfg.maxFileSizeMb);
+    }
+    const extension = projectDocumentExtension(file.originalName);
+    if (extension === null || !this.cfg.allowedExtensions.includes(extension)) {
+      throw projectTypeNotAllowed();
+    }
+    if (!contentMatchesExtension(file.buffer, extension)) {
+      throw projectContentMismatch();
+    }
+    if (!this.agent.configured) throw projectAgentUnavailable();
+    const displayName = projectDocumentDisplayName(file.originalName, extension);
+    const digest = sha256(file.buffer);
+
+    return this.queue.run(userId, async () => {
+      const project = await this.owned(userId, projectId);
+      await this.assertRoomFor(userId, projectId, size);
+      const row = Object.assign(new ProjectDocumentEntity(), {
+        id: randomUUID(),
+        projectId,
+        displayName,
+        extension,
+        size,
+        sha256: digest,
+        createdAt: Date.now(),
+      });
+      await this.documents.insert(row);
+      this.storing.add(row.id);
+      const startedAt = Date.now();
+      let stored;
+      try {
+        stored = await this.agent.putDocument(projectId, row.id, extension, file.buffer, options);
+      } catch (err) {
+        await this.documents.delete({ id: row.id });
+        this.forgetOnAgent(projectId, row.id, err);
+        this.logger.warn({
+          msg: 'project upload failed',
+          userId,
+          projectId,
+          documentId: row.id,
+          sizeBytes: size,
+          sha256: digest,
+          durationMs: Date.now() - startedAt,
+          outcome: err instanceof Error ? err.name : 'unknown',
+        });
+        throw mapAgentError(err);
+      } finally {
+        this.storing.delete(row.id);
+      }
+      if (stored.sha256 !== digest || stored.sizeBytes !== size) {
+        this.logger.warn({
+          msg: 'project upload: the agent stored different bytes',
+          projectId,
+          documentId: row.id,
+          sizeBytes: size,
+          agentSizeBytes: stored.sizeBytes,
+        });
+      }
+      project.updatedAt = Date.now();
+      await this.projects.update({ id: projectId }, { updatedAt: project.updatedAt });
+      this.logger.log({
+        msg: 'project upload accepted',
+        userId,
+        projectId,
+        documentId: row.id,
+        extension,
+        sizeBytes: size,
+        sha256: digest,
+        durationMs: Date.now() - startedAt,
+      });
+      return {
+        document: toDocument(row, stored.status, null),
+        project: (await this.toProjects([project]))[0],
+      };
+    });
+  }
+
+  /** Deletes one document: the agent first (an unknown one there is fine), then the row. */
+  async removeDocument(
+    userId: string,
+    projectId: string,
+    documentId: string,
+    options: ProjectsCallOptions = {},
+  ): Promise<DeleteProjectDocumentResponse> {
+    await this.owned(userId, projectId);
+    return this.queue.run(userId, async () => {
+      const project = await this.owned(userId, projectId);
+      const doc = PROJECT_ID_PATTERN.test(documentId)
+        ? await this.documents.findOne({ where: { id: documentId, projectId } })
+        : null;
+      if (!doc) throw projectDocumentNotFound();
+      try {
+        await this.agent.deleteDocument(projectId, documentId, options);
+      } catch (err) {
+        throw mapAgentError(err);
+      }
+      await this.documents.delete({ id: documentId });
+      project.updatedAt = Date.now();
+      await this.projects.update({ id: projectId }, { updatedAt: project.updatedAt });
+      this.logger.log({ msg: 'project document deleted', userId, projectId, documentId });
+      return { id: documentId, project: (await this.toProjects([project]))[0] };
+    });
+  }
+
+  /* ---- search (chat and ask) ---------------------------------------------------------------- */
+
+  /**
+   * The best chunks of the caller's project for `query`, as Snippets: ids `prj-<n>-<chunk>`,
+   * source `project`, title the document's display name, url '', metadata `{projectId,
+   * documentId}`; below `projects.scoreFloor` dropped. Hits of documents the gateway no longer
+   * knows are dropped too.
+   *
+   * Throws the 404s of requireProject before the agent is called; a failing agent call throws
+   * the client's error (ProjectsAgentUnavailableError, ProjectsAgentHttpError,
+   * ProjectsAgentResponseError), which mapAgentError turns into an HTTP error if needed.
+   */
+  async searchProject(
+    userId: string,
+    projectId: string,
+    query: string,
+    topK?: number,
+    options: ProjectsCallOptions = {},
+  ): Promise<Snippet[]> {
+    await this.owned(userId, projectId);
+    const k = Math.min(Math.max(Math.trunc(topK ?? this.cfg.topK), 1), AGENT_TOP_K_MAX);
+    const hits = await this.agent.search(projectId, query, k, options);
+    if (hits.length === 0) return [];
+    const docs = await this.documents.find({
+      where: { projectId, id: In([...new Set(hits.map((h) => h.documentId))]) },
+    });
+    const names = new Map(docs.map((d) => [d.id, d.displayName]));
+    const snippets: Snippet[] = [];
+    for (const hit of hits) {
+      const title = names.get(hit.documentId);
+      if (title === undefined) continue;
+      snippets.push({
+        id: `prj-${snippets.length}-${chunkTail(hit.chunkId)}`,
+        source: 'project',
+        title,
+        url: '',
+        score: hit.score,
+        text: hit.text,
+        metadata: { projectId, documentId: hit.documentId },
+      });
+    }
+    return applyScoreFloor(snippets, this.cfg.scoreFloor, this.logger, 'project');
+  }
+
+  /* ---- capability --------------------------------------------------------------------------- */
+
+  /**
+   * CapabilitiesResponse.projects for a user: absent while projects are turned off; else
+   * available when the user has the `documents` feature, the gateway holds the agent's token,
+   * and the agent says it serves projects (cached for PROJECTS_STATUS_CACHE_MS).
+   */
+  async capability(documentsGranted: boolean): Promise<ProjectsCapability | undefined> {
+    if (!this.cfg.enabled) return undefined;
+    const limits = {
+      maxFileSizeMb: this.cfg.maxFileSizeMb,
+      allowedExtensions: [...this.cfg.allowedExtensions],
+    };
+    const available = documentsGranted && this.agent.configured && (await this.agentReady());
+    return { available, ...limits };
+  }
+
+  private agentReady(): Promise<boolean> {
+    const now = Date.now();
+    if (this.statusCache && now - this.statusCache.at < PROJECTS_STATUS_CACHE_MS) {
+      return this.statusCache.ready;
+    }
+    const ready = this.agent.status();
+    this.statusCache = { at: now, ready };
+    return ready;
+  }
+
+  /* ---- startup orphan cleanup --------------------------------------------------------------- */
+
+  onApplicationBootstrap(): void {
+    if (!this.cfg.enabled || !this.agent.configured) return;
+    this.scheduleOrphanCleanup(1);
+  }
+
+  private scheduleOrphanCleanup(attempt: number): void {
+    this.cleanupOrphans().catch((err: unknown) => {
+      if (err instanceof ProjectsAgentUnavailableError && attempt < ORPHAN_CLEANUP_ATTEMPTS) {
+        setTimeout(() => this.scheduleOrphanCleanup(attempt + 1), ORPHAN_CLEANUP_RETRY_MS).unref();
+        return;
+      }
+      this.logger.warn(
+        `project orphan cleanup skipped: ${err instanceof Error ? err.name : 'unknown error'}`,
+      );
+    });
+  }
+
+  /**
+   * Deletes the agent's projects that have no row in the gateway's database (left behind by a
+   * crash between the agent's store and the row, or a restored database). Best effort: one
+   * failing delete is logged and the rest go on. Returns how many were deleted. Throws when
+   * the agent cannot list its projects.
+   */
+  async cleanupOrphans(): Promise<number> {
+    const listed = (await this.agent.listProjects()).filter((id) => PROJECT_ID_PATTERN.test(id));
+    if (listed.length === 0) return 0;
+    const known = new Set(
+      (await this.projects.find({ select: { id: true }, where: { id: In(listed) } })).map(
+        (p) => p.id,
+      ),
+    );
+    let deleted = 0;
+    for (const projectId of listed) {
+      if (known.has(projectId)) continue;
+      try {
+        await this.agent.deleteProject(projectId);
+        deleted += 1;
+        this.logger.log({ msg: 'orphan project removed from the agent', projectId });
+      } catch (err) {
+        this.logger.warn({
+          msg: 'orphan project could not be removed',
+          projectId,
+          outcome: err instanceof Error ? err.name : 'unknown',
+        });
+      }
+    }
+    return deleted;
+  }
+
+  /* ---- helpers ------------------------------------------------------------------------------ */
+
+  /** The caller's project row, or the 404s. */
+  private async owned(userId: string, projectId: string): Promise<ProjectEntity> {
+    this.assertEnabled();
+    if (typeof projectId !== 'string' || !PROJECT_ID_PATTERN.test(projectId)) {
+      throw projectNotFound();
+    }
+    const row = await this.projects.findOne({ where: { id: projectId } });
+    if (!row || row.userId !== userId) throw projectNotFound();
+    return row;
+  }
+
+  private validName(raw: unknown): string {
+    const name = normalizeProjectName(raw);
+    if (name === null) {
+      throw projectError(
+        400,
+        'project_name_invalid',
+        'A project name needs 1 to 80 characters and no control characters.',
+        'name',
+      );
+    }
+    return name;
+  }
+
+  /** 409 when one more document of `size` bytes would break a per-project or per-user limit. */
+  private async assertRoomFor(userId: string, projectId: string, size: number): Promise<void> {
+    const inProject = await this.documents.count({ where: { projectId } });
+    if (inProject >= this.cfg.maxDocumentsPerProject) {
+      throw projectError(
+        409,
+        'project_document_limit_reached',
+        `This project already holds the maximum of ${this.cfg.maxDocumentsPerProject} documents.`,
+      );
+    }
+    const row = await this.documents
+      .createQueryBuilder('d')
+      .innerJoin(ProjectEntity, 'p', 'p.id = d.projectId')
+      .where('p.userId = :userId', { userId })
+      .select('COALESCE(SUM(d.size), 0)', 'total')
+      .getRawOne<{ total: number | string }>();
+    const used = Number(row?.total ?? 0);
+    if (used + size > this.cfg.maxBytesPerUser) {
+      throw projectError(
+        409,
+        'project_storage_limit_reached',
+        'This upload would take your documents above the storage limit.',
+      );
+    }
+  }
+
+  /**
+   * After a failed store, asks the agent to drop the document too (in the background, errors
+   * ignored): a timeout can strike after the agent kept the bytes. Not after the agent's own
+   * refusals of the upload, which store nothing.
+   */
+  private forgetOnAgent(projectId: string, documentId: string, err: unknown): void {
+    if (err instanceof ProjectsAgentHttpError && [409, 413, 415].includes(err.status)) return;
+    this.agent.deleteDocument(projectId, documentId).catch(() => undefined);
+  }
+
+  private async toProjects(rows: ProjectEntity[]): Promise<Project[]> {
+    if (rows.length === 0) return [];
+    const totals: { projectId: string; count: number | string; bytes: number | string }[] =
+      await this.documents
+        .createQueryBuilder('d')
+        .select('d.projectId', 'projectId')
+        .addSelect('COUNT(*)', 'count')
+        .addSelect('COALESCE(SUM(d.size), 0)', 'bytes')
+        .where('d.projectId IN (:...ids)', { ids: rows.map((r) => r.id) })
+        .groupBy('d.projectId')
+        .getRawMany();
+    const byId = new Map(totals.map((t) => [t.projectId, t]));
+    return rows.map((row) => {
+      const t = byId.get(row.id);
+      return toProjectDto(row, Number(t?.count ?? 0), Number(t?.bytes ?? 0));
+    });
+  }
+
+  private toProject(row: ProjectEntity, docs: ProjectDocumentEntity[]): Project {
+    return toProjectDto(
+      row,
+      docs.length,
+      docs.reduce((sum, d) => sum + d.size, 0),
+    );
+  }
+}
+
+function toProjectDto(row: ProjectEntity, documentCount: number, totalBytes: number): Project {
+  return {
+    id: row.id,
+    name: row.name,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    documentCount,
+    totalBytes,
+  };
+}
+
+function toDocument(
+  row: ProjectDocumentEntity,
+  status: ProjectDocument['status'],
+  errorCode: ProjectDocument['errorCode'],
+): ProjectDocument {
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    name: row.displayName,
+    extension: row.extension as ProjectDocumentExtension,
+    sizeBytes: row.size,
+    createdAt: row.createdAt,
+    status,
+    errorCode: status === 'failed' ? errorCode : null,
+  };
+}

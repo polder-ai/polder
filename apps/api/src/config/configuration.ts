@@ -4,8 +4,8 @@
  *
  * - The file is found like the Python SDK finds it (see platform-config.ts).
  * - The API owns these top-level sections: `api`, `agents`, `threads`, `identity`, `rateLimit`,
- *   `observability`, `persistence`, `media` and `access`. In them an unknown key or an invalid
- *   value stops the boot, so a typo never leaves a setting silently at its default.
+ *   `observability`, `persistence`, `media`, `access` and `projects`. In them an unknown key or an
+ *   invalid value stops the boot, so a typo never leaves a setting silently at its default.
  * - It also reads a few keys of sections other components own: `web` (the web app's port, for
  *   the sign-in redirects), and the address and shared limits of `fusion`, `rerank` and
  *   `documentTools`. Those sections are validated by their owners, so keys the API does not
@@ -39,7 +39,11 @@
 import { isAbsolute, resolve } from 'node:path';
 
 import { Logger } from '@nestjs/common';
-import type { AccessAdmission, AgentSource } from '@polder-ai/shared-types';
+import type {
+  AccessAdmission,
+  AgentSource,
+  ProjectDocumentExtension,
+} from '@polder-ai/shared-types';
 
 import { DEFAULT_LANGUAGE, isLanguage, type Language, LANGUAGES } from '../common/answer-texts';
 import {
@@ -292,6 +296,43 @@ export interface AccessConfig {
   sessionsNotBefore: number | null;
 }
 
+/**
+ * Every file type a project can hold. Local rather than a runtime import from shared-types (see
+ * ACCESS_ADMISSIONS below); `satisfies` rejects an entry the shared type does not know, and a
+ * spec pins that it equals PROJECT_DOCUMENT_EXTENSIONS.
+ */
+export const PROJECT_EXTENSIONS = [
+  'pdf',
+  'docx',
+  'xlsx',
+  'txt',
+  'md',
+  'html',
+] as const satisfies readonly ProjectDocumentExtension[];
+
+/**
+ * Projects: private, user-uploaded document collections (ADR 0017). The filesystem agent at
+ * `agents.filesystem.endpoint` stores and indexes them; the gateway keeps the names and limits.
+ */
+export interface ProjectsConfig {
+  /** false: every /api/projects route answers 404 `projects_disabled`, no capability. */
+  enabled: boolean;
+  /** Largest upload in MiB. */
+  maxFileSizeMb: number;
+  /** File types that may be uploaded: a subset of PROJECT_EXTENSIONS. */
+  allowedExtensions: ProjectDocumentExtension[];
+  maxDocumentsPerProject: number;
+  maxProjectsPerUser: number;
+  /** Sum of the sizes of one user's documents across all projects, in bytes. */
+  maxBytesPerUser: number;
+  /** Timeout of one call to the agent's /projects routes, in ms. */
+  timeoutMs: number;
+  /** Hits requested per project search (1 to 50). */
+  topK: number;
+  /** Hits scoring below this are dropped before rerank; null keeps every hit. */
+  scoreFloor: number | null;
+}
+
 /** The `settings` section: how the runtime settings and the single-user admin behave. */
 export interface SettingsConfig {
   /** true: GET /api/settings still answers, every PUT gets a 409 and the web form is read-only. */
@@ -374,6 +415,7 @@ export interface PolderConfig {
   documentTools: DocumentToolsConfig;
   media: MediaConfig;
   access: AccessConfig;
+  projects: ProjectsConfig;
 }
 
 /* ---- schema: the keys the API knows, for unknown-key checks and env overrides ---------- */
@@ -457,6 +499,17 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     admission: 'string',
     roleGroupPrefixes: 'strings',
     sessionsNotBefore: 'string',
+  },
+  projects: {
+    enabled: 'boolean',
+    maxFileSizeMb: 'number',
+    allowedExtensions: 'strings',
+    maxDocumentsPerProject: 'number',
+    maxProjectsPerUser: 'number',
+    maxBytesPerUser: 'number',
+    timeoutMs: 'number',
+    topK: 'number',
+    scoreFloor: 'number',
   },
   // Shared with fusion, which validates it the same way; listed here so the gateway rejects an
   // unknown key too.
@@ -1239,6 +1292,9 @@ export function validate(
     timeoutMs: mediaRaw.num('timeoutMs', 15_000, POSITIVE),
   };
 
+  // ---- projects (the filesystem agent stores them; its address is agents.filesystem) ----
+  const projects = validateProjects(new Section('projects', cfg['projects']));
+
   return {
     mode,
     root,
@@ -1261,6 +1317,35 @@ export function validate(
     media,
     // Roles and permissions: off unless the block says otherwise, see validateAccess.
     access: validateAccess(cfg['access']),
+    projects,
+  };
+}
+
+/** Default of projects.maxBytesPerUser: 1 GiB. */
+export const DEFAULT_PROJECT_MAX_BYTES_PER_USER = 1024 * 1024 * 1024;
+
+/** The `projects` section: every key has a default; an unknown file type stops the boot. */
+function validateProjects(p: Section): ProjectsConfig {
+  const extensions = p.strs('allowedExtensions', [...PROJECT_EXTENSIONS]);
+  for (const ext of extensions) {
+    if (!(PROJECT_EXTENSIONS as readonly string[]).includes(ext)) {
+      p.fail(
+        'allowedExtensions',
+        `must only hold ${PROJECT_EXTENSIONS.join(', ')} (lowercase, without the dot), ` +
+          `got ${JSON.stringify(ext)}`,
+      );
+    }
+  }
+  return {
+    enabled: p.bool('enabled', true),
+    maxFileSizeMb: p.num('maxFileSizeMb', 25, POSITIVE),
+    allowedExtensions: [...new Set(extensions)] as ProjectDocumentExtension[],
+    maxDocumentsPerProject: p.num('maxDocumentsPerProject', 200, POSITIVE_INT),
+    maxProjectsPerUser: p.num('maxProjectsPerUser', 50, POSITIVE_INT),
+    maxBytesPerUser: p.num('maxBytesPerUser', DEFAULT_PROJECT_MAX_BYTES_PER_USER, POSITIVE_INT),
+    timeoutMs: p.num('timeoutMs', 30_000, POSITIVE),
+    topK: p.num('topK', 8, AGENT_TOP_K),
+    scoreFloor: p.has('scoreFloor') ? p.num('scoreFloor', 0) : null,
   };
 }
 

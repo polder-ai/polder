@@ -336,3 +336,26 @@ access:
   roleGroupPrefixes: [Polder_]
   # Force everyone to sign in again after this moment (quoted ISO-8601 with offset); empty is off.
   sessionsNotBefore: ""
+
+# --- API gateway: projects (private, user-uploaded document collections) ------------------
+# The filesystem agent (agents.filesystem.endpoint) stores and indexes the uploads; it needs the
+# POLDER_FILESYSTEM_PROJECTS_TOKEN that run-all sets. Uploads need the documents feature.
+projects:
+  # Offer projects; false answers every /api/projects route with 404 and hides them in the app.
+  enabled: true
+  # Largest upload in megabytes; bigger files are rejected with HTTP 413.
+  maxFileSizeMb: 25
+  # File types that may be uploaded: any of pdf, docx, xlsx, txt, md, html.
+  allowedExtensions: [pdf, docx, xlsx, txt, md, html]
+  # Documents one project may hold.
+  maxDocumentsPerProject: 200
+  # Projects one user may have.
+  maxProjectsPerUser: 50
+  # Bytes all of one user's documents may take together (1 GiB).
+  maxBytesPerUser: 1073741824
+  # Timeout of one call to the agent's project routes, in milliseconds.
+  timeoutMs: 30000
+  # Hits requested per question asked of a project (1 to 50).
+  topK: 8
+  # Drop hits scoring below this before rerank; leave out to keep every hit.
+  # scoreFloor: 0.2
