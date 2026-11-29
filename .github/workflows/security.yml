@@ -84,5 +84,6 @@ jobs:
             Unlicense, Zlib
           # The dependency graph reads uv.lock and does not tell optional extras from the default
           # install, so PyMuPDF (AGPL-3.0, extra `pdf-fallback-agpl`, never installed by default)
-          # is exempted by name rather than by license.
-          allow-dependencies-licenses: pkg:pypi/pymupdf
+          # is exempted by name rather than by license. caniuse-lite (CC-BY-4.0, browser support
+          # data) is a build-time dependency of browserslist and is not part of what Polder runs.
+          allow-dependencies-licenses: pkg:pypi/pymupdf, pkg:npm/caniuse-lite
