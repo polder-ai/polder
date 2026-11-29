@@ -31,6 +31,7 @@ import {
 import { FusionUnavailableError } from '../fusion/fusion.client';
 import type { FusionService } from '../fusion/fusion.service';
 import type { FanOutResult, GatewayService } from '../gateway/gateway.service';
+import type { ProjectsService } from '../projects/projects.service';
 import { createInMemoryDataSource } from '../persistence/test-utils';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
@@ -39,13 +40,17 @@ import type { RerankService } from '../rerank/rerank.service';
 import { ThreadsService } from '../threads/threads.service';
 
 import { AskController } from './ask.controller';
-import { AskRequestValidationError, parseAskRequest } from './ask.dto';
+import { AskRequestValidationError, invalidRequestBody, parseAskRequest } from './ask.dto';
 import { AskService } from './ask.service';
 
 const USER_ID = 'user-a';
 const FINANCE = 'Team_Finance';
 const DOCS_ONLY = 'Team_Docs';
 const ALL_SOURCES: AgentSource[] = ['confluence', 'jira', 'filesystem'];
+const PROJECT_ID = '0b6f3c1e-2a4d-4f5b-9c8d-7e6f5a4b3c2d';
+
+/** These suites ask no project question; ask.project.spec.ts covers that path. */
+const noProjects = {} as unknown as ProjectsService;
 
 const passthroughRerank = {
   rerank: jest.fn(),
@@ -95,7 +100,7 @@ describe('AskController — roles and permissions', () => {
     const gateway = { fanOut } as unknown as GatewayService;
     const fusion = { synthesize: jest.fn() } as unknown as FusionService;
     const ask = new AskService(gateway, fusion, passthroughRerank, threadsService(ds));
-    controller = new AskController(ask, h.policy);
+    controller = new AskController(ask, h.policy, noProjects);
   }
 
   afterEach(async () => {
@@ -244,7 +249,7 @@ describe('AskController — fusion cannot answer yet', () => {
     } as unknown as RerankService;
     const fusion = { synthesize } as unknown as FusionService;
     const ask = new AskService(gateway, fusion, rerank, threadsService(ds));
-    return new AskController(ask, h.policy);
+    return new AskController(ask, h.policy, noProjects);
   }
 
   function req(): Request {
@@ -298,5 +303,56 @@ describe('parseAskRequest — sources', () => {
     expect(() => parseAskRequest({ question: 'q', sources: ['sharepoint'] })).toThrow(
       AskRequestValidationError,
     );
+  });
+});
+
+describe('parseAskRequest — projectId', () => {
+  function failure(body: unknown): AskRequestValidationError {
+    let caught: unknown;
+    try {
+      parseAskRequest(body);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(AskRequestValidationError);
+    return caught as AskRequestValidationError;
+  }
+
+  it('accepts a project id (lowercase UUIDv4)', () => {
+    expect(parseAskRequest({ question: 'q', projectId: PROJECT_ID })).toEqual({
+      question: 'q',
+      projectId: PROJECT_ID,
+    });
+  });
+
+  it.each([
+    ['uppercase', PROJECT_ID.toUpperCase()],
+    ['not a v4', '0b6f3c1e-2a4d-1f5b-9c8d-7e6f5a4b3c2d'],
+    ['a path', '../etc/passwd'],
+    ['empty', ''],
+    ['a number', 42],
+    ['null', null],
+  ])('rejects a malformed projectId (%s) as invalid_request', (_label, projectId) => {
+    const err = failure({ question: 'q', projectId });
+    expect(invalidRequestBody(err)).toEqual({
+      statusCode: 400,
+      code: 'invalid_request',
+      field: 'projectId',
+      message: 'projectId must be a project id (UUIDv4)',
+    });
+  });
+
+  it('projectId together with sources is a 400 project_sources_conflict', () => {
+    const err = failure({ question: 'q', projectId: PROJECT_ID, sources: ['filesystem'] });
+    expect(invalidRequestBody(err)).toEqual({
+      statusCode: 400,
+      code: 'project_sources_conflict',
+      field: 'projectId',
+      message: 'projectId and sources cannot be combined: a project question queries no agent',
+    });
+  });
+
+  it('other validation errors keep the invalid_request code', () => {
+    expect(invalidRequestBody(failure({ question: '' })).code).toBe('invalid_request');
   });
 });

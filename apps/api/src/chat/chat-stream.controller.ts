@@ -19,16 +19,25 @@
  * is a plain JSON 403 (AccessDeniedBody) the web app can read. The resolved
  * sources are handed to the service explicitly. With access.enabled false
  * the policy grants everything, so the checks are no-ops.
+ *
+ * A question about a project (`projectId`, ADR 0017) skips the source
+ * resolution: it searches only the user's own project, whatever sources the
+ * role grants. Instead it needs the `documents` feature and a project of the
+ * caller (assertProjectAccess: 404 `projects_disabled`, 403, 404
+ * `project_not_found`), again before the first SSE header, so the web app
+ * reads a plain JSON error.
  */
 
 import { BadRequestException, Body, Controller, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { Subscription } from 'rxjs';
-import type { StreamEvent } from '@polder-ai/shared-types';
+import type { AgentSource, StreamEvent } from '@polder-ai/shared-types';
 
 import { AccessPolicyService } from '../access/access-policy.service';
 import { requestIdFromHeaders } from '../common/request-context';
 import { AskRequestValidationError, invalidRequestBody, parseAskRequest } from '../ask/ask.dto';
+import { assertProjectAccess } from '../ask/project-retrieval';
+import { ProjectsService } from '../projects/projects.service';
 
 import { ChatStreamService } from './chat-stream.service';
 
@@ -37,12 +46,13 @@ export class ChatStreamController {
   constructor(
     private readonly chat: ChatStreamService,
     private readonly policy: AccessPolicyService,
+    private readonly projects: ProjectsService,
   ) {}
 
   @Post('chat/stream')
   async stream(@Body() body: unknown, @Req() req: Request, @Res() res: Response): Promise<void> {
     // Nothing may be written to `res` before these checks: once the SSE
-    // headers are out, a 403 can no longer be sent.
+    // headers are out, a 403 or 404 can no longer be sent.
     const access = await this.policy.forRequest(req);
     this.policy.assertFeature(access, 'localChat', req);
 
@@ -55,7 +65,12 @@ export class ChatStreamController {
       }
       throw err;
     }
-    const sources = this.policy.resolveSources(access, parsed.sources, req);
+    let sources: AgentSource[] | undefined;
+    if (parsed.projectId !== undefined) {
+      await assertProjectAccess(this.projects, this.policy, access, req, parsed.projectId);
+    } else {
+      sources = this.policy.resolveSources(access, parsed.sources, req);
+    }
     const requestId = requestIdFromHeaders(req);
 
     res.setHeader('content-type', 'text/event-stream');

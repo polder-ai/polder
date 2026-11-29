@@ -7,7 +7,11 @@
  *   2a. if the question asks who the assistant is ("what is your name?", see
  *      common/assistant-intent.ts), answer with the configured name
  *      (`answerCode: 'identity'`, no retrieval, no fusion call) and persist it
- *   3. fan out the question across the granted agents (parallel)
+ *   3. fan out the question across the granted agents (parallel); with a
+ *      `projectId`, search only that project instead (one `project`
+ *      retrieval, no agent; the controller checked ownership). A failed
+ *      project search counts as a failed agent: `agentErrors.project`, and
+ *      with nothing retrieved the `no_results` answer
  *   4. if no snippets came back, short-circuit with the `no_results`
  *      fallback answer in the configured `language` (answerCode set, so the
  *      web app can show its own text)
@@ -21,7 +25,7 @@
  * A `no_results` or `identity` answer is the gateway's own and is never uncited.
  */
 
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { AnswerCode, AskRequest, AskResponse, Snippet } from '@polder-ai/shared-types';
 
 import {
@@ -35,8 +39,11 @@ import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { GatewayService } from '../gateway/gateway.service';
 import { FusionService } from '../fusion/fusion.service';
+import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadsService } from '../threads/threads.service';
+
+import { projectSearch } from './project-retrieval';
 
 export const NO_RESULTS_ANSWER_CODE: AnswerCode = 'no_results';
 export const IDENTITY_ANSWER_CODE: AnswerCode = 'identity';
@@ -58,6 +65,8 @@ export class AskService {
     /** The assistant for identity answers, read per request; the default serves specs as above. */
     @Inject(GATEWAY_ASSISTANT)
     private readonly assistant: SettingSource<AssistantConfig> = DEFAULT_ASSISTANT,
+    /** Project questions (AskRequest.projectId); absent in hand-built specs without projects. */
+    @Optional() private readonly projects?: ProjectsService,
   ) {}
 
   async ask(
@@ -105,6 +114,13 @@ export class AskService {
       sources: req.sources,
       topK: req.topK,
       requestId,
+      project:
+        req.projectId === undefined
+          ? undefined
+          : projectSearch(this.projects, ctx.userId, req.projectId, req.question, {
+              topK: req.topK,
+              requestId,
+            }),
     });
 
     if (fan.snippets.length === 0) {
