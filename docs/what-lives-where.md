@@ -60,12 +60,13 @@ the computer's administrators.
 | The platform configuration, `polder.yaml`, a copy of `polder.example.yaml`; edit it to change the platform settings | you, optionally, in checkout mode; `tools/setup.py` in data-directory mode, unless `POLDER_CONFIG` is set or the checkout has a `polder.yaml` | `polder.yaml` | `<data>/config/polder.yaml` | none |
 | The filesystem agent's configuration, a copy of `config.example.yaml`; edit it to change what the agent indexes | `tools/setup.py` | `agents/filesystem/config.yaml` | `<data>/config/agents/filesystem/config.yaml` | none (a few kilobytes) |
 | `filesystem.db` (extracted text), one `fsdocs_<DOMAIN>.faiss` index file per topic with a metadata file beside it, and `media/` for images | `uv run polder-filesystem-pipeline` | `agents/filesystem/data/` | `<data>/index/filesystem/` | grows with your corpus |
+| Projects: one folder per project, named by its id (a UUID), with `project.db` (the documents' status and extracted text), `files/` (the uploads, stored as `<document id>.<extension>`), `index/` (the project's search index) and `media/` (images read from the documents; Polder never shows them) | the filesystem agent, when you upload the first document into a project | `agents/filesystem/data/projects/<id>/` | `<data>/index/filesystem/projects/<id>/` | grows with your uploads |
 | `filesystem.log` and the `potential-domains` files | the filesystem agent | `agents/filesystem/logs/` | `<data>/logs/filesystem/` | grows with use |
 | The Confluence and Jira agents' database, index files, media, and exports, once you configure them | their pipelines | `agents/<id>/data/` and `agents/<id>/exports/` | `<data>/index/<id>/` | grows with your corpus |
 | Their log files | the agents | `agents/<id>/logs/` | `<data>/logs/<id>/` | grows with use |
 | `state.json`: the chosen system profile and a fingerprint of the hardware it was chosen for (OS, CPU and GPU names, memory) | `tools/setup.py`, after a successful run with a profile (`python -m polder_sdk.profile record`) | `data/state.json` | `<data>/state.json` | none (under a kilobyte) |
 | `index-state.json`: when run-all last started an index run (`index_started_at`); the setup wizard and `polder doctor` read it | `tools/run-all.py`, when an index request starts an agent or finds one running; never on a refused request | `data/index-state.json`, next to `state.json` | `<data>/index-state.json` | none (under a kilobyte) |
-| `threads.db` (chat threads, roles, saved settings, audit log) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
+| `threads.db` (chat threads, roles, saved settings, audit log, and the names, owners, and document names of projects) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
 | `admin-token` (single-user mode only; see [Settings and the admin token](operations/settings.md)) | the API gateway, on first start | `data/` | `<data>/admin-token` | none (a few bytes) |
 | The uploaded logo: one folder with a random name, holding the logo and its icons as PNG files (see [The logo](operations/settings.md#the-logo)); a new upload replaces it | the API gateway, when an admin uploads a logo | `data/branding/` | `<data>/branding/` | none (at most about 8 MB) |
 | `api.log`, only after you set `observability.logRotation.enabled` to `true` | the API gateway | `data/` | `<data>/logs/api/` | grows with use |
@@ -80,6 +81,24 @@ In checkout mode the paths come from the files that configure them. The agent pa
 paths come from `polder.example.yaml` (`threads.databasePath`, `observability.logRotation.file`)
 and resolve against the repository root. The models come from `target_path` in
 `tools/models.yaml` and `model` in `tools/run-all.yaml`, relative to the repository root.
+
+## Projects
+
+The documents you upload into a [project](projects.md) live in a folder of their own for each
+project, under the `projects.dir` setting of the filesystem agent (`data/projects` by default).
+In the table above that is the Projects row. Two rules follow from it:
+
+- **The shared file index never includes them.** The pipeline scan always skips the projects
+  folder, even when a source root contains it, for example when you index your home folder and
+  the data directory is inside it. Project uploads are never classified into the shared domains,
+  and a question asked without a project never searches them.
+- **The gateway keeps the names.** The project name, its owner, and the display name of each
+  document are in `threads.db`. The filesystem agent only knows ids. Deleting a project in the
+  web app removes both sides. If you delete a project's folder by hand, the project stays in the
+  list and its documents show as failed with "The stored file is missing on the server".
+
+Everything in the project folder is plain, so keep the data directory private to your operating
+system account.
 
 ## How data-directory mode finds and moves files
 

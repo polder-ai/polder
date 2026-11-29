@@ -86,6 +86,7 @@ Key settings:
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
 | `server.*` | Host (loopback only; anything else is refused), port, and the API key for the operator endpoints |
+| `projects.*` | Private document collections that users upload through the web app; see [Projects](#projects) |
 
 Secrets are `${ENV_VAR}` references; an unset variable stops the process at startup. Relative
 paths resolve against the configuration file's directory, so all commands find the same database
@@ -106,6 +107,7 @@ uv run polder-filesystem-server                # HTTP server on server.host:serv
 uv run polder-filesystem-rebuild-index         # rebuild dirty shards (normally run for you)
 uv run polder-filesystem-rebuild-index --force-full   # after an EMBEDDING_VERSION bump
 uv run polder-filesystem-pipeline --rollback --extension pdf   # restore the previous generation
+uv run polder-filesystem-project-ingest --project <project id>  # parse and index one project's queued documents
 ```
 
 `--dry-run` opens the database read-only and records no run. `polder-filesystem-purge-full-text`
@@ -124,9 +126,65 @@ to apply), for example before backing up the database.
 | `GET /status` | Last pipeline run, counters, potential new domains |
 | `POST /api/run` | Start a pipeline run (requires the `X-API-Key` header) |
 | `POST /api/rebuild-index` | Rebuild dirty shards in a subprocess (requires the `X-API-Key` header) |
+| `/projects/...` | Store, list, delete, and search the documents of one project; for the API gateway only (bearer token; see [Projects](#projects)) |
 
 The agent manifest is [`agent.yaml`](agent.yaml). These endpoints move under `/v1/` when the
 agent contract in `docs/architecture/overview.md` is finalized.
+
+## Projects
+
+Projects are private collections of documents that signed-in users, or the single user of this
+browser, upload through the web app. See [Projects](../../docs/projects.md) for the user's view and
+[ADR 0017](../../docs/adr/0017-projects.md) for the design. This agent stores, parses, indexes,
+and searches the files. The API gateway owns the names and owners; the agent knows only ids.
+
+Each project gets a folder of its own under `projects.dir`, with its own database, one index
+shard, its stored files, and its images. Uploads are never classified, no language model runs
+while they are indexed, and a question without a project never searches them. The pipeline
+scan always skips `projects.dir`, also when a source root contains it.
+
+```yaml
+projects:
+  enabled: true
+  dir: "data/projects"
+  max_file_size_mb: 25
+  allowed_extensions: ["pdf", "docx", "xlsx", "txt", "md", "html"]
+  max_concurrent_jobs: 1
+```
+
+| Key | Meaning |
+|---|---|
+| `enabled` | `false` turns every `/projects` route off: they answer 503 |
+| `dir` | Where the project folders live. Relative paths resolve like the other data paths: `agents/filesystem/data/projects` in a checkout, `<data>/index/filesystem/projects` with `POLDER_DATA_DIR` set. It must not be the media directory, the index directory, or a parent of either. |
+| `max_file_size_mb` | Largest upload in megabytes (at least 1), checked while the file streams in. Keep it in line with `projects.maxFileSizeMb` in `polder.yaml`. |
+| `allowed_extensions` | A non-empty subset of `pdf`, `docx`, `xlsx`, `txt`, `md`, `html`. Keep it in line with `projects.allowedExtensions` in `polder.yaml`. |
+| `max_concurrent_jobs` | Ingest processes at the same time (at least 1). They compete for CPU with pipeline runs. |
+
+**Token.** The `/projects` routes need `Authorization: Bearer <token>`, and the token comes from
+the `POLDER_FILESYSTEM_PROJECTS_TOKEN` environment variable. `tools/run-all.py` creates one per
+run and gives it to this agent and to the API gateway only; see
+[The projects token](../../docs/operations/run-all.md#the-projects-token). Without a valid token
+the agent still starts, logs one warning, and answers every `/projects` route with 503
+(`projects_unavailable`). If you start the agent by hand, set the same value in the gateway's shell.
+
+**Indexing jobs.** Every upload queues a job that runs `polder-filesystem-project-ingest` as a
+subprocess, as the index rebuild does. The job parses each queued document, then adds it to the
+project's shard. A document moves through `queued`, `parsing`, and `indexing` to `ready`, or ends
+`failed` with a reason code. The agent queues documents that a crash left half-done again when it
+starts. Scanned PDFs need OCR: Tesseract, the `ocr` extra, and the `pdf-fallback-agpl` extra
+(see [Install](#install)); without them such a document fails with `no_text`.
+
+You can run one job by hand, for example to see its log output. Do it only while the server runs
+no job for that project, and give it the same configuration as the server (`--config`, or
+`POLDER_FILESYSTEM_CONFIG`, and `POLDER_DATA_DIR` if you use a data directory):
+
+```bash
+uv run polder-filesystem-project-ingest --project 0b6f3f5e-1c2d-4e5f-8a9b-0c1d2e3f4a5b
+```
+
+The id is a lowercase UUID, the name of the project's folder. The command exits with 0 even when
+documents failed, because each document's status says why. It exits with 2 for an invalid id and
+with 1 for an unexpected error.
 
 ## Limitations
 

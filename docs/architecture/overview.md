@@ -77,6 +77,16 @@
    FAISS shard plus a metadata sidecar per source unit (domain, space, or project). Vectors of
    unchanged chunks are reused.
 
+### Projects (today)
+
+A project is a private collection of documents that one user uploads (see
+[Projects](../projects.md) and [ADR 0017](../adr/0017-projects.md)). The API gateway owns the
+project names, the owners, and the limits, in its own database. The filesystem agent stores the
+files and keeps one search index per project, in a folder of its own that the shared index never
+reads. The agent sees only ids. Only the gateway may call the agent's `/projects` routes, over
+loopback with a per-run bearer token that run-all hands to those two processes. When a user picks
+a project in the composer, the answer draws only on that project's documents, with citations.
+
 ## Agents and the agent contract
 
 **Today.** Each agent ships an `agent.yaml` manifest (id, port, entry points, config file and
@@ -92,6 +102,7 @@ The gateway, however, still has one hand-written client per agent and a fixed li
 | `GET /status` | ✓ | ✓ | — |
 | `GET /media/{id}` | ✓ | ✓ | ✓ |
 | `POST /api/run`, `/api/rebuild-index` | ✓ (API key; disabled without one) | — | — |
+| `/projects/...` (private documents) | ✓ (bearer token; gateway only) | — | — |
 | `GET /` (status page) | ✓ | ✓ | ✓ |
 
 Adding an agent today therefore touches the gateway, shared types, web app, and tooling. The
@@ -167,7 +178,8 @@ rules are implemented in `polder_sdk.profile` and documented in
   machine out, so run-all creates random secrets for each run and hands them out through the
   environment only. The document-tools service answers only `/healthz` without its token, which
   only the service and the gateway get; without a token of its own it refuses everything else.
-  This keeps out other accounts on the machine and web pages in a browser. It is not a boundary
+  This keeps out other accounts on the machine and web pages in a browser. The filesystem
+  agent's `/projects` routes work the same way with their own token. Neither token is a boundary
   against programs that run as the same user, which can still get a token from run-all or from
   the environment a process was started with.
 - **No external LLM providers** in v0.1.

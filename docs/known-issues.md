@@ -64,6 +64,25 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   run `uv run polder-filesystem-rebuild-index --force-full` with `POLDER_PROFILE` set. Chunks
   with unchanged text keep their vectors.
 
+## Projects
+
+- **Text files in a project must be UTF-8.** A `.txt`, `.md`, or `.html` file in another encoding,
+  including UTF-16, is refused with "The content of the file does not match its file type".
+  Save the file as UTF-8 and upload it again. See [Projects](projects.md).
+- **Deleting one document does not remove its excerpts from earlier answers.** The document
+  leaves the project and the search at once, but an answer you received before keeps the excerpt
+  it quoted, and its citation still shows it. Deleting the whole project does remove the sources
+  from its answers; their text stays.
+- **Scanned PDFs need three extra parts.** Tesseract, the `ocr` extra, and the AGPL-licensed
+  `pdf-fallback-agpl` extra. Without them such a PDF ends as failed with "No text could be found
+  in this file". See [Scanned PDFs](projects.md#scanned-pdfs).
+- **Deleting a project has not been checked on Windows.** Windows refuses to delete a folder
+  while a program holds a file in it. The agent keeps its database connections short and retries
+  the removal, but nobody has run it on real hardware yet. If a delete fails there, try it again
+  and report it.
+- **OCR and embedding quality are not measured for projects.** The tests run offline with
+  generated documents, so how well your own scans and languages index is untested.
+
 ## Dependencies
 
 - **`pnpm audit --prod` reports two moderate advisories** in `glob` and `minimatch`, through

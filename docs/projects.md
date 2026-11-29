@@ -1,0 +1,178 @@
+# Projects: ask about your own documents
+
+A project is a private, named collection of documents that you upload. When you pick a project in
+the chat, Polder answers from that project's documents only, and the answer cites them. Nothing
+leaves your machine: Polder reads, indexes, and searches the files locally.
+
+Use a project for a contract, a report, or a folder of notes that does not belong on the shared
+file share. The [first-answer tutorial](first-answer.md) covers the shared sources.
+
+## Who can see a project
+
+A project is private to the person who created it.
+
+- With sign-in on, the project belongs to your account. Other users cannot open it, and a
+  request for it answers "not found".
+- Without sign-in (single-user mode), the project belongs to this browser, the same way your chat
+  threads do. If you clear the browser's cookies or switch browsers, you lose access to the
+  project. Sign-in avoids this. See [Settings and the admin token](operations/settings.md) for
+  single-user mode.
+- The files, the text Polder extracts from them, and the search index sit unencrypted on the
+  machine that runs Polder (see [What lives where](what-lives-where.md#projects)). Anyone who
+  can read that folder can read them. Keep the data directory private to your operating system
+  account.
+
+## Before you start
+
+You need Polder running, and projects have to be available to you. The folder icon in the chat
+header, which opens the projects page, appears only when they are. If it is missing:
+
+- `projects.enabled` is `false` in your `polder.yaml`.
+- Role-based access is on (`access.enabled`) and your role lacks the documents feature.
+- The filesystem agent is not running, or it has no projects token. Start Polder with
+  `uv run polder start` so [run-all](operations/run-all.md#the-projects-token) sets the token
+  for you. Without the token the agent answers every projects request with 503.
+
+## Create a project
+
+1. Open the projects page with the folder icon in the chat header.
+2. Type a name under "Name of the new project" and choose "Create project".
+
+A name has 1 to 80 characters and no control characters. Names need not be unique. You can
+rename a project later.
+
+## Add documents
+
+Open the project, then drag files onto the page or choose "Choose files".
+
+| Allowed type | Notes |
+|---|---|
+| `pdf` | Text is read directly. A scanned PDF needs OCR, see [Scanned PDFs](#scanned-pdfs). |
+| `docx`, `xlsx` | Word and Excel files in the current format. The older `.doc` and `.xls` formats are not accepted. |
+| `txt`, `md`, `html` | Must be UTF-8 (a byte-order mark is fine). See [Known issues](known-issues.md#projects). |
+
+The default size limit is 25 MB per file. The page shows the limits that apply on your server.
+Archives and other file types are refused.
+
+Polder checks each file before it stores it. It looks at the extension and at the first bytes of
+the content, so a renamed file does not get through. A refused file shows one of these messages:
+
+| Message | Meaning |
+|---|---|
+| This file type is not allowed | The extension is not in the allowed list |
+| The content of the file does not match its file type | For example a `.pdf` that is not a PDF, or a text file that is not UTF-8 |
+| The file is too large | The file is above the size limit |
+| The file is empty or missing | There was nothing to upload |
+| You have reached the maximum number of projects | See [Limits](#limits) |
+| This project holds the maximum number of documents | See [Limits](#limits) |
+| Your projects have reached the storage limit | See [Limits](#limits) |
+| The document service for projects cannot be reached | The filesystem agent is down. Nothing was changed. Try again later. |
+
+### Status of a document
+
+A stored file is read and indexed in the background. The page shows the
+status of each document and refreshes it until nothing is pending. You can ask questions as
+soon as a document is ready.
+
+| Status | Meaning |
+|---|---|
+| Waiting (`queued`) | Stored, waiting for its turn |
+| Reading (`parsing`) | Polder extracts the text, and runs OCR on images |
+| Indexing (`indexing`) | Polder embeds the text with the local embedding server |
+| Ready (`ready`) | You can search it |
+| Failed (`failed`) | It will not become searchable. The page shows the reason. |
+
+If Polder stops while it reads or indexes a document, it queues that document again when the
+filesystem agent starts.
+
+### Why a document failed
+
+| Reason on the page | What to do |
+|---|---|
+| No text could be found in this file | The file has no readable text, or it is a scan and OCR is not set up. See [Scanned PDFs](#scanned-pdfs). |
+| The content of this file does not match its file type | The file is not what its extension says. Convert it and upload it again. |
+| The content of this file is too large to process | The file passed the upload limit, but what is inside is too big, for example a DOCX or XLSX that unpacks to a huge size, or an image with too many pixels. Split or shrink it. |
+| The file could not be read | It may be damaged or protected with a password. Remove the password and upload it again. |
+| The text was read but could not be indexed | Usually the local embedding server is not running. Start Polder, delete the document, and add it again. |
+| The stored file is missing on the server | The agent's data was restored or cleaned without the file. Delete the document and add it again. |
+
+### Scanned PDFs
+
+A scanned PDF has no text layer, so Polder has to run OCR on its pages. That needs three things
+on the machine that runs the filesystem agent:
+
+- The Tesseract program, installed and on `PATH`, with the language data you need
+  (`parsers.ocr.languages` in the agent's `config.yaml`, `eng` by default).
+- The `ocr` extra of the filesystem agent.
+- The `pdf-fallback-agpl` extra, which installs PyMuPDF. It is licensed under the AGPL-3.0, so
+  read the license first. Polder never installs it for you.
+
+[Deployment](deployment.md#1-bootstrap) lists the extras and how to add them. Polder reads
+only the first `parsers.ocr.max_pages` pages of a scan (10 by default). Without these parts a
+scanned PDF ends as failed with "No text could be found in this file". Files that carry a text
+layer need none of this.
+
+## Ask a question
+
+1. Open the chat.
+2. In the composer, choose your project under "Answer from". The default is "All sources".
+3. Ask your question.
+
+The answer comes only from that project's documents, with citations. Polder does not search the
+other sources while a project is selected, and a project cannot be combined with them yet. A
+citation shows the document's name and the excerpt. It shows no file path and no download link.
+
+As with every answer, check what matters: a small local model can be wrong, and it can answer
+without a citation. See [Known issues](known-issues.md#answers-and-sources).
+
+## Delete documents and projects
+
+- **Delete a document.** Choose "Delete" next to it. The document disappears from search at once,
+  and Polder removes its file and its text. Answers you received earlier keep the excerpts they
+  quoted from it ([Known issues](known-issues.md#projects)).
+- **Delete a project.** Choose "Delete" next to the project and confirm. Polder removes the
+  documents, the stored files, and the index for good. Answers you received earlier keep their
+  text, but lose their sources from this project.
+
+If the filesystem agent cannot be reached, a delete fails and nothing is half-deleted. Try again
+when the agent runs. When the gateway starts, it also removes any project on the agent that the
+gateway no longer knows.
+
+## Limits
+
+These defaults come from `projects:` in `polder.example.yaml`. Change them in your `polder.yaml`
+(a copy of that file, see [What lives where](what-lives-where.md#moving-the-models-to-another-disk)
+for how the copy works), then restart Polder.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `projects.enabled` | `true` | Turns projects on or off. Off answers every `/api/projects` route with 404 and hides the page. |
+| `projects.maxFileSizeMb` | `25` | Largest upload in megabytes |
+| `projects.allowedExtensions` | `pdf, docx, xlsx, txt, md, html` | File types you accept. Only these six exist; leave out the ones you do not want. |
+| `projects.maxDocumentsPerProject` | `200` | Documents in one project |
+| `projects.maxProjectsPerUser` | `50` | Projects per user |
+| `projects.maxBytesPerUser` | `1073741824` (1 GiB) | Total size of one user's documents |
+| `projects.timeoutMs` | `30000` | Timeout of one call to the filesystem agent |
+| `projects.topK` | `8` | Passages taken from the project for each question (1 to 50) |
+| `projects.scoreFloor` | not set | Drops passages that score below this value |
+
+The filesystem agent checks the file size and the file types again, with its own `projects:`
+section in `agents/filesystem/config.yaml` (`max_file_size_mb`, `allowed_extensions`). Keep the
+two in line: when you raise the size limit, raise it in both files. See the
+[agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#projects).
+
+Indexing runs one job at a time by default (`max_concurrent_jobs: 1` in the agent's
+configuration), and it competes with other work for the CPU. On a small machine, a large upload
+makes the rest of Polder slower until it is done.
+
+## Not available yet
+
+These are planned and not part of this release:
+
+- images from project documents in answers
+- downloading the original document
+- a thread that remembers its project
+- sharing a project with other users
+- a project combined with the other sources
+
+For the reasoning behind projects, read [ADR 0017](adr/0017-projects.md).
