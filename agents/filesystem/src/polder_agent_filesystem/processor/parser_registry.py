@@ -294,6 +294,36 @@ def _sniff_ooxml(path: Path, marker: str) -> bool:
         return False
 
 
+def _sniff_text(path: Path) -> bool:
+    """Text as parse_text reads it: a UTF-16 byte-order mark, or no NUL in the first bytes."""
+    with open(path, "rb") as f:
+        head = f.read(_TEXT_SNIFF_BYTES)
+    return head[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" not in head
+
+
+def sniff_matches_extension(path: str | Path, extension: str) -> bool:
+    """True when the leading bytes of ``path`` fit ``extension``; the parsers' own checks.
+
+    Covers the file types a project can hold (pdf, docx, xlsx, txt, md, html) with the same
+    tests the parsers run before parsing, so an upload that passes here is not refused later
+    for its type. Any other extension, and an unreadable file, is False.
+    """
+    ext = extension.lower().lstrip(".")
+    p = Path(path)
+    try:
+        if ext == "pdf":
+            return _sniff_pdf(p)
+        if ext == "docx":
+            return _sniff_ooxml(p, "word/")
+        if ext == "xlsx":
+            return _sniff_ooxml(p, "xl/")
+        if ext in ("txt", "md", "html"):
+            return _sniff_text(p)
+    except OSError:
+        return False
+    return False
+
+
 def _ooxml_cap_bytes(cfg: ParserExtensionConfig, max_file_size_mb: int | None = None) -> int:
     """The size cap of one OOXML file in bytes: the extension's max_bytes_mb, else
     sources.max_file_size_mb when the caller passes it, else the fallback."""

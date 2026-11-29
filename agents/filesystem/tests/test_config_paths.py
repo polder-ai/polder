@@ -292,6 +292,7 @@ def test_checkout_mode_keeps_every_example_path_inside_the_agent(example_setting
     assert Path(s.embeddings.index_dir) == agent / "data"
     assert Path(s.storage.database_path) == agent / "data" / "filesystem.db"
     assert Path(s.media.dir) == agent / "data" / "media"
+    assert Path(s.projects.dir) == agent / "data" / "projects"
     assert Path(s.logging.file) == agent / "logs" / "filesystem.log"
     assert Path(s.potential_domains.log_file) == agent / "logs" / "potential-domains.log"
     assert Path(s.potential_domains.summary_file) == agent / "logs" / "potential-domains.csv"
@@ -313,6 +314,7 @@ def _assert_state_in_data_dir(s, data: Path) -> None:
     assert Path(s.embeddings.index_dir) == index
     assert Path(s.storage.database_path) == index / "filesystem.db"
     assert Path(s.media.dir) == index / "media"
+    assert Path(s.projects.dir) == index / "projects"
     assert Path(s.logging.file) == logs / "filesystem.log"
     assert Path(s.potential_domains.log_file) == logs / "potential-domains.log"
     assert Path(s.potential_domains.summary_file) == logs / "potential-domains.csv"

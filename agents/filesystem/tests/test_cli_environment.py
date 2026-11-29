@@ -20,12 +20,12 @@ from types import ModuleType
 
 import pytest
 
-from polder_agent_filesystem.cli import rebuild_index
+from polder_agent_filesystem.cli import project_ingest, rebuild_index
 
 PACKAGE = "polder_agent_filesystem"
 # Not run_server: it has no fork-safety prelude, and sets only TOKENIZERS_PARALLELISM and
 # HF_HUB_OFFLINE at import.
-MODULES = [rebuild_index]
+MODULES = [rebuild_index, project_ingest]
 # Every variable a command's _prepare_environment() may set.
 PREPARED = (
     "OBJC_DISABLE_INITIALIZE_FORK_SAFETY",

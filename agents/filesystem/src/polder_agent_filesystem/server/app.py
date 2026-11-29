@@ -10,6 +10,8 @@ Endpoints:
     POST /api/run             trigger a pipeline run (essential when the scheduler
                               is disabled with schedule.enabled: false)
     POST /api/rebuild-index   rebuild dirty shards in a subprocess
+    /projects/...             private project documents, for the API gateway only
+                              (bearer token; see polder_agent_filesystem.projects.api)
 
 The status page text comes from the message catalog of ``settings.language``; every value
 interpolated into its HTML is escaped. JSON responses and error details are English API text.
@@ -29,10 +31,22 @@ from pydantic import BaseModel, Field
 
 from polder_agent_filesystem.config import Settings, message_catalog
 from polder_agent_filesystem.pipeline.scheduler import PipelineScheduler
+from polder_agent_filesystem.projects.api import (
+    PATH_PREFIX as PROJECTS_PATH_PREFIX,
+)
+from polder_agent_filesystem.projects.api import (
+    UNAVAILABLE_DETAIL as PROJECTS_UNAVAILABLE,
+)
+from polder_agent_filesystem.projects.api import (
+    ProjectsService,
+    build_router,
+)
+from polder_agent_filesystem.projects.jobs import JobRunner
 from polder_agent_filesystem.rag import search as search_mod
 from polder_agent_filesystem.rag.media_filter import filter_boilerplate_images
 from polder_agent_filesystem.rag.synthesize import synthesize
 from polder_agent_filesystem.storage.database import Database
+from polder_sdk.bearer import BearerTokenMiddleware
 from polder_sdk.mediastore import (
     VARIANT_MIME,
     MediaStore,
@@ -71,9 +85,30 @@ class AskRequest(BaseModel):
 
 
 def create_app(
-    settings: Settings, db: Database, scheduler: PipelineScheduler | None = None
+    settings: Settings,
+    db: Database,
+    scheduler: PipelineScheduler | None = None,
+    *,
+    projects_token: str | None = None,
+    projects_runner: JobRunner | None = None,
 ) -> FastAPI:
-    app = FastAPI(title=settings.pipeline.name)
+    """Build the agent's app.
+
+    ``projects_token`` is the per-run token of the /projects routes (the caller reads it from
+    ``POLDER_FILESYSTEM_PROJECTS_TOKEN``); None leaves them answering 503. ``projects_runner``
+    replaces the ingest subprocess (tests).
+    """
+    projects = ProjectsService(settings, projects_token, runner=projects_runner)
+    app = FastAPI(title=settings.pipeline.name, lifespan=projects.lifespan)
+    app.state.projects = projects
+    # Checked before any /projects body is read; every other route keeps its own rules.
+    app.add_middleware(
+        BearerTokenMiddleware,
+        token=projects.active_token,
+        path_prefix=PROJECTS_PATH_PREFIX,
+        unavailable_detail=PROJECTS_UNAVAILABLE,
+    )
+    app.include_router(build_router(projects))
     ask_lock = asyncio.Lock()
     media_store = MediaStore(Path(settings.media.dir))
     messages = message_catalog(settings.language)

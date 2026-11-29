@@ -42,8 +42,10 @@ def main(argv: list[str] | None = None) -> None:
     from polder_agent_filesystem.config import SERVICE_NAME, load_config
     from polder_agent_filesystem.logging_config import setup_logging
     from polder_agent_filesystem.pipeline.scheduler import PipelineScheduler
+    from polder_agent_filesystem.projects import ENV_TOKEN as PROJECTS_ENV_TOKEN
     from polder_agent_filesystem.server.app import create_app
     from polder_agent_filesystem.storage.database import Database
+    from polder_sdk.bearer import read_token
     from polder_sdk.net import loopback_hosts_only, require_loopback
 
     settings = load_config(args.config)
@@ -54,19 +56,26 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"[error] {exc}") from exc
     port = args.port or settings.server.port
 
+    # Read once, then dropped from the environment: no child process (the index rebuild, a
+    # project ingest job, Tesseract) inherits it.
+    projects_token = read_token(PROJECTS_ENV_TOKEN)
+    os.environ.pop(PROJECTS_ENV_TOKEN, None)
+
     db = Database(settings.storage.database_path)
     db.initialize()
 
     scheduler = PipelineScheduler(settings, db)
+    app = create_app(settings, db, scheduler, projects_token=projects_token)
+    projects_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         scheduler.start()
-        yield
+        async with projects_lifespan(app):
+            yield
         scheduler.stop()
         db.close()
 
-    app = create_app(settings, db, scheduler)
     app.router.lifespan_context = lifespan
 
     logger.info(

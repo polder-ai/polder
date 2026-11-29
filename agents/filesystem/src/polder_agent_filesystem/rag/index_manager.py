@@ -26,6 +26,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -148,12 +149,19 @@ class IndexManager:
         config: EmbeddingsConfig,
         domain: str,
         max_images_per_chunk: int = _DEFAULT_MAX_IMAGES_PER_CHUNK,
+        doc_key_fn: Callable[[dict], str | None] = doc_key_for_record,
     ):
+        """``doc_key_fn`` attributes a chunk record to its document for vector reuse.
+
+        The default keys on the file's abspath; a project shard keys on its document id
+        (projects/ingest.py), because its records carry no path.
+        """
         if not domain:
             raise ValueError("IndexManager requires a non-empty domain")
         self.config = config
         self.domain = domain
         self.max_images_per_chunk = max(0, max_images_per_chunk)
+        self.doc_key_fn = doc_key_fn
         self.index_path, self.meta_path = _shard_paths(config, domain)
         # Resolved on first use — see the `embedder` property.
         self._embedder: Any = None
@@ -262,9 +270,11 @@ class IndexManager:
                 getattr(self.config, "chunk_overlap_chars", 0) or 0,
                 getattr(self.config, "chunk_pack_chars", 0) or 0,
             )
-            doc_key = doc_key_for_record(base_meta)
+            doc_key = self.doc_key_fn(base_meta)
             for i, para in enumerate(paragraphs):
-                chunk_text = f"### {title}\n\n{para}"
+                # Without a title (project uploads: the agent never sees display names)
+                # the chunk is the paragraph alone, not an empty heading.
+                chunk_text = f"### {title}\n\n{para}" if title else para
                 meta = {
                     **base_meta,
                     "title": title,
@@ -427,7 +437,7 @@ class IndexManager:
         pool, reason = build_reuse_pool(
             index=self._index,
             records=self._metadata,
-            doc_key_fn=doc_key_for_record,
+            doc_key_fn=self.doc_key_fn,
             dimension=self.embedder.dimension,
             format_version=self._metadata_format,
         )

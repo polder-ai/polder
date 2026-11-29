@@ -25,7 +25,37 @@ from pathlib import Path
 
 logger = logging.getLogger("filesystem.storage")
 
-SCHEMA = """
+#: Media bookkeeping, shared with the project databases (projects/store.py).
+MEDIA_SCHEMA = """
+-- Harvested embedded images. The bytes live in the content-addressed
+-- store on disk (polder_sdk.mediastore, data/media/); these
+-- tables only carry the bookkeeping, so a media_id is stable across re-ingests
+-- and an image shared by ten documents is stored once with ten refs.
+CREATE TABLE IF NOT EXISTS media (
+    media_id  TEXT PRIMARY KEY,   -- sha256 of the image bytes
+    ext       TEXT NOT NULL,
+    mime      TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    width INTEGER, height INTEGER,
+    ocr_text  TEXT NOT NULL DEFAULT '',
+    caption   TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_refs (
+    media_id  TEXT NOT NULL,
+    ref_kind  TEXT NOT NULL,   -- 'file' for this agent ('page'/'issue' elsewhere)
+    ref_id    TEXT NOT NULL,   -- abspath of the source file (project databases: document id)
+    file_name TEXT NOT NULL,
+    position  INTEGER,
+    UNIQUE(media_id, ref_kind, ref_id, file_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_refs_ref ON media_refs(ref_kind, ref_id);
+"""
+
+SCHEMA = (
+    """
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     root_key TEXT NOT NULL,
@@ -90,38 +120,14 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     error_message TEXT
 );
 
--- Harvested embedded images. The bytes live in the content-addressed
--- store on disk (polder_sdk.mediastore, data/media/); these
--- tables only carry the bookkeeping, so a media_id is stable across re-ingests
--- and an image shared by ten documents is stored once with ten refs.
-CREATE TABLE IF NOT EXISTS media (
-    media_id  TEXT PRIMARY KEY,   -- sha256 of the image bytes
-    ext       TEXT NOT NULL,
-    mime      TEXT NOT NULL,
-    byte_size INTEGER NOT NULL,
-    width INTEGER, height INTEGER,
-    ocr_text  TEXT NOT NULL DEFAULT '',
-    caption   TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS media_refs (
-    media_id  TEXT NOT NULL,
-    ref_kind  TEXT NOT NULL,   -- 'file' for this agent ('page'/'issue' elsewhere)
-    ref_id    TEXT NOT NULL,   -- abspath of the document the image came from
-    file_name TEXT NOT NULL,
-    position  INTEGER,
-    UNIQUE(media_id, ref_kind, ref_id, file_name)
-);
-
-CREATE INDEX IF NOT EXISTS idx_media_refs_ref ON media_refs(ref_kind, ref_id);
-
 CREATE INDEX IF NOT EXISTS idx_files_root ON files(root_key);
 CREATE INDEX IF NOT EXISTS idx_files_domain ON files(domain, status);
 CREATE INDEX IF NOT EXISTS idx_files_embed ON files(embedding_version, domain);
 CREATE INDEX IF NOT EXISTS idx_versions_file ON file_versions(file_id, archived_at);
 CREATE INDEX IF NOT EXISTS idx_potential_domain ON potential_domains(suggested_domain);
 """
+    + MEDIA_SCHEMA
+)
 
 
 # SQLite's default SQLITE_MAX_VARIABLE_NUMBER is 999 on older builds; stay
