@@ -366,6 +366,9 @@ projects:
   max_file_size_mb: 25                    # largest upload, checked while it streams in
   allowed_extensions: ["pdf", "docx", "xlsx", "txt", "md", "html"]
   max_concurrent_jobs: 1                  # ingest processes at the same time (they compete for CPU)
+  job_timeout_s: 600                      # per document a job works on; a job running longer is killed
+  max_attempts: 3                         # failed jobs a document may take part in before it ends failed
+  shard_cache_size: 8                     # project indexes kept in memory (least recently searched out)
 
 logging:
   level: "INFO"

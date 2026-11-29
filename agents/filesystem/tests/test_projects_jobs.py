@@ -135,6 +135,162 @@ async def test_cancel_kills_a_running_subprocess_and_waits_for_it(tmp_path, monk
         await queue.stop()
 
 
+def _sleeper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: float = 60) -> None:
+    """Make every job a real subprocess that sleeps (a minute by default)."""
+    script = tmp_path / "sleeper.py"
+    script.write_text(f"import time\ntime.sleep({seconds})\n", encoding="utf-8")
+    from polder_agent_filesystem.projects import jobs as jobs_mod
+
+    monkeypatch.setattr(
+        jobs_mod,
+        "ingest_command",
+        lambda project_id, config_path=None: [sys.executable, str(script)],
+    )
+
+
+class _AfterJob:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, bool]] = []
+
+    async def __call__(self, project_id: str, failed: bool) -> None:
+        self.calls.append((project_id, failed))
+
+
+@pytest.mark.asyncio
+async def test_a_job_over_the_time_limit_is_killed_and_counts_as_failed(tmp_path, monkeypatch):
+    _sleeper(tmp_path, monkeypatch)
+    after = _AfterJob()
+    queue = ProjectJobQueue(1, timeout_s=0.5, after_job=after)
+    queue.start()
+    try:
+        queue.request(PID)
+        await _until(lambda: queue._running.get(PID) is not None)
+        proc = queue._running[PID]
+        await _until(lambda: after.calls, timeout=15)
+        assert proc is not None
+        assert proc.returncode is not None
+        assert proc.returncode != 0
+        assert after.calls == [(PID, True)]
+        await queue.wait_idle()
+    finally:
+        await queue.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_time_limit_grows_with_the_documents_of_the_job(tmp_path, monkeypatch):
+    """A large upload that is merely slow is not killed: the limit is per document."""
+    _sleeper(tmp_path, monkeypatch, seconds=1.0)
+    after = _AfterJob()
+    sizes: list[str] = []
+
+    def job_size(project_id: str) -> int:
+        sizes.append(project_id)
+        return 4
+
+    queue = ProjectJobQueue(1, timeout_s=0.5, job_size=job_size, after_job=after)
+    queue.start()
+    try:
+        queue.request(PID)
+        await _until(lambda: after.calls, timeout=15)
+        assert sizes == [PID]
+        assert after.calls == [(PID, False)]
+    finally:
+        await queue.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_job_is_no_failure_and_the_hook_runs_before_cancel_returns(
+    tmp_path, monkeypatch
+):
+    _sleeper(tmp_path, monkeypatch)
+    after = _AfterJob()
+    queue = ProjectJobQueue(1, timeout_s=60, after_job=after)
+    queue.start()
+    try:
+        queue.request(PID)
+        await _until(lambda: queue._running.get(PID) is not None)
+        await asyncio.wait_for(queue.cancel(PID), 10)
+        assert after.calls == [(PID, False)]
+    finally:
+        await queue.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("code", "failed"), [(0, False), (1, True), (-9, True)])
+async def test_the_hook_learns_whether_the_job_failed(code, failed):
+    async def runner(project_id: str) -> int:
+        return code
+
+    after = _AfterJob()
+    queue = ProjectJobQueue(1, runner=runner, after_job=after)
+    queue.start()
+    try:
+        queue.request(PID)
+        await _until(lambda: after.calls)
+        await queue.wait_idle()
+        assert after.calls == [(PID, failed)]
+    finally:
+        await queue.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_request_from_the_hook_runs_the_project_once_more():
+    runs: list[str] = []
+
+    async def runner(project_id: str) -> int:
+        runs.append(project_id)
+        return 1
+
+    queue: ProjectJobQueue
+
+    async def after(project_id: str, failed: bool) -> None:
+        if len(runs) < 3:
+            queue.request(project_id)
+
+    queue = ProjectJobQueue(1, runner=runner, after_job=after)
+    queue.start()
+    try:
+        queue.request(PID)
+        await _until(lambda: len(runs) == 3)
+        await queue.wait_idle()
+        assert runs == [PID, PID, PID]
+    finally:
+        await queue.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_child_output_goes_to_the_null_device(tmp_path, monkeypatch):
+    """Nothing the job prints is buffered by the server (it logs to its own file)."""
+    from polder_agent_filesystem.projects import jobs as jobs_mod
+
+    script = tmp_path / "noisy.py"
+    script.write_text("import sys\nsys.stderr.write('x' * 1000)\n", encoding="utf-8")
+    monkeypatch.setattr(
+        jobs_mod,
+        "ingest_command",
+        lambda project_id, config_path=None: [sys.executable, str(script)],
+    )
+    seen: dict[str, object] = {}
+    real_exec = asyncio.create_subprocess_exec
+
+    async def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return await real_exec(*args, **kwargs)
+
+    monkeypatch.setattr(jobs_mod.asyncio, "create_subprocess_exec", spy)
+    after = _AfterJob()
+    queue = ProjectJobQueue(1, after_job=after)
+    queue.start()
+    try:
+        queue.request(PID)
+        await _until(lambda: after.calls, timeout=15)
+        assert seen["stdout"] == asyncio.subprocess.DEVNULL
+        assert seen["stderr"] == asyncio.subprocess.DEVNULL
+        assert after.calls == [(PID, False)]
+    finally:
+        await queue.stop()
+
+
 def test_a_request_before_start_is_ignored():
     queue = ProjectJobQueue(1)
     queue.request(PID)  # no event loop, no queue: projects are not served
@@ -203,6 +359,9 @@ def test_projects_defaults(tmp_path):
     assert p.max_file_size_mb == 25
     assert p.allowed_extensions == list(PROJECT_EXTENSIONS)
     assert p.max_concurrent_jobs == 1
+    assert p.job_timeout_s == 600
+    assert p.max_attempts == 3
+    assert p.shard_cache_size == 8
 
 
 def test_projects_settings_are_read_and_normalized(tmp_path):
@@ -215,12 +374,18 @@ def test_projects_settings_are_read_and_normalized(tmp_path):
               max_file_size_mb: 10
               allowed_extensions: [".PDF", "txt", "pdf"]
               max_concurrent_jobs: 2
+              job_timeout_s: 120
+              max_attempts: 5
+              shard_cache_size: 3
             """,
         )
     )
     assert Path(settings.projects.dir) == Path("/srv/polder/projects")
     assert settings.projects.allowed_extensions == ["pdf", "txt"]
     assert settings.projects.max_concurrent_jobs == 2
+    assert settings.projects.job_timeout_s == 120
+    assert settings.projects.max_attempts == 5
+    assert settings.projects.shard_cache_size == 3
 
 
 @pytest.mark.parametrize(
@@ -231,6 +396,9 @@ def test_projects_settings_are_read_and_normalized(tmp_path):
         "projects:\n  allowed_extensions: []\n",
         "projects:\n  max_file_size_mb: 0\n",
         "projects:\n  max_concurrent_jobs: 0\n",
+        "projects:\n  job_timeout_s: 0\n",
+        "projects:\n  max_attempts: 0\n",
+        "projects:\n  shard_cache_size: 0\n",
         "projects:\n  dir: data/media\n",
         "projects:\n  dir: data/media/projects\n",
         "projects:\n  dir: data\n",

@@ -460,6 +460,7 @@ def test_deleting_a_project_removes_everything_and_is_idempotent(client, project
     assert not project_dir.exists()
     assert list(Path(projects_settings.projects.dir).iterdir()) == []
     assert not any(str(project_dir) in key for key in search_mod._shard_cache)
+    assert not any(str(project_dir) in key for key in search_mod._bounded_cache)
     assert client.get("/projects", headers=AUTH).json() == {"projects": []}
     assert _documents(client) == []
     assert _search(client, "kiwi") == []
@@ -519,6 +520,198 @@ def test_documents_left_mid_job_are_queued_again_at_start(projects_settings, run
     assert set(runner.runs) == {PID}
     assert not stray.exists()
     assert not tombstone.exists()
+
+
+class _Crash(BaseException):
+    """Ends the in-process job the way a hard crash ends the subprocess (not an Exception)."""
+
+
+def test_a_document_that_keeps_crashing_the_job_fails_and_spares_the_others(
+    projects_settings, bow_embedder, monkeypatch
+):
+    """No endless retries: a failed job counts against the document it was parsing only."""
+    from polder_agent_filesystem.projects import ingest as ingest_mod
+
+    projects_settings.projects.max_attempts = 2
+    real_parse = ingest_mod._parse
+
+    def parse(settings, paths, doc):
+        if doc["id"] == DID2:
+            raise _Crash
+        return real_parse(settings, paths, doc)
+
+    monkeypatch.setattr(ingest_mod, "_parse", parse)
+    runs: list[str] = []
+
+    async def crashing_runner(project_id: str) -> int:
+        runs.append(project_id)
+        try:
+            await asyncio.to_thread(
+                ingest_project, projects_settings, project_id, embedder=bow_embedder
+            )
+        except _Crash:
+            return 1
+        return 0
+
+    with _client(projects_settings, crashing_runner) as client:
+        assert _put(client, KIWI.encode()).status_code == 202
+        assert _put(client, BRIDGE.encode(), did=DID2).status_code == 202
+        docs = _wait_settled(client)
+
+    assert {d["id"]: (d["status"], d["errorCode"]) for d in docs} == {
+        DID: ("ready", None),
+        DID2: ("failed", "parse_failed"),
+    }
+    assert 2 <= len(runs) <= 4  # bounded: two failures, then the rest finishes
+    with open_project_db(_project_dir(projects_settings) / "project.db", create=False) as db:
+        rows = db._query("SELECT id, attempts FROM project_documents")
+    assert {r["id"]: r["attempts"] for r in rows} == {DID: 0, DID2: 2}
+
+
+def test_the_server_limits_each_job_per_pending_document(projects_settings, runner):
+    projects_settings.projects.job_timeout_s = 120
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    with open_project_db(paths.db_path, create=True) as db:
+        for did, status in ((DID, "queued"), (DID2, "parsing"), (PID2, "ready")):
+            db.add_document(did, "txt", 1, "0" * 64)
+            db.set_status(did, status)
+    runner.enabled = False
+
+    with _client(projects_settings, runner) as client:
+        service = client.app.state.projects
+        assert service.queue._timeout_s == 120
+        assert service.queue._job_size == service.pending_documents
+        assert service.pending_documents(PID) == 2
+        assert service.pending_documents(PID2) == 1  # no such project: the plain limit
+
+
+def test_a_job_that_dies_while_indexing_counts_against_the_batch(projects_settings):
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    with open_project_db(paths.db_path, create=True) as db:
+        db.add_document(DID, "txt", 1, "0" * 64)
+        db.add_document(DID2, "txt", 1, "1" * 64)
+        db.set_status(DID, "indexing")
+        db.set_status(DID2, "ready")
+        assert db.record_failed_job(2) == (1, 0)
+        assert db.get_document(DID)["status"] == "indexing"
+        assert db.record_failed_job(2) == (1, 1)
+        assert db.list_documents() == [
+            {"id": DID, "status": "failed", "errorCode": "index_failed"},
+            {"id": DID2, "status": "ready", "errorCode": None},
+        ]
+        assert db.requeue_interrupted() == 0  # a document that gave up is never taken again
+
+
+def test_an_older_project_database_gains_the_attempts_column(projects_settings):
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.root.mkdir(parents=True)
+    conn = sqlite3.connect(paths.db_path)
+    conn.execute(
+        "CREATE TABLE project_documents (id TEXT PRIMARY KEY, extension TEXT NOT NULL, "
+        "size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, status TEXT NOT NULL, "
+        "error_code TEXT, full_text TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO project_documents VALUES (?, 'txt', 1, ?, 'parsing', NULL, NULL, 't', 't')",
+        (DID, "0" * 64),
+    )
+    conn.commit()
+    conn.close()
+
+    with open_project_db(paths.db_path, create=False) as db:
+        assert db.record_failed_job(1) == (1, 1)
+        assert db.list_documents() == [{"id": DID, "status": "failed", "errorCode": "parse_failed"}]
+    with open_project_db(paths.db_path, create=False) as db:  # the migration runs only once
+        assert db.get_document(DID)["status"] == "failed"
+
+
+_KNOWN_MEDIA = "a" * 64
+_STRAY_MEDIA = "b" * 64
+
+
+def _media_files(paths) -> tuple[list[Path], list[Path]]:
+    """One recorded image and the leftovers of a killed job; returns (kept, strays)."""
+    known = paths.media_dir / "aa" / f"{_KNOWN_MEDIA}.png"
+    strays = [
+        paths.media_dir / "bb" / f"{_STRAY_MEDIA}.png",
+        paths.media_dir / "bb" / f"{_STRAY_MEDIA}.ocr.txt",
+        paths.media_dir / "bb" / f"{_STRAY_MEDIA}.w256.webp",
+        paths.media_dir / "aa" / "tmpq1w2e3.part",
+    ]
+    for path in [known, *strays]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"synthetic")
+    return [known], strays
+
+
+def _project_with_a_recorded_image(settings) -> Any:
+    paths = ProjectStore(settings.projects).paths(PID)
+    paths.files_dir.mkdir(parents=True)
+    paths.file_path(DID, "txt").write_text(KIWI, encoding="utf-8")
+    with open_project_db(paths.db_path, create=True) as db:
+        db.add_document(DID, "txt", len(KIWI), "0" * 64)
+        db.upsert_media_for_file(DID, [{"media_id": _KNOWN_MEDIA, "ext": "png"}])
+    return paths
+
+
+def test_images_a_killed_job_left_behind_are_removed_at_start(projects_settings, runner):
+    paths = _project_with_a_recorded_image(projects_settings)
+    kept, strays = _media_files(paths)
+    runner.enabled = False
+
+    with _client(projects_settings, runner):
+        pass
+
+    assert all(p.exists() for p in kept)
+    assert not any(p.exists() for p in strays)
+
+
+def test_images_a_killed_job_left_behind_are_removed_after_the_job(projects_settings):
+    paths = _project_with_a_recorded_image(projects_settings)
+    leftovers: list[list[Path]] = []
+
+    async def killed_runner(project_id: str) -> int:
+        leftovers.append(_media_files(paths)[1])  # written while the job "runs"
+        return -9
+
+    with _client(projects_settings, killed_runner) as client:
+        assert _put(client, BRIDGE.encode(), did=DID2).status_code == 202
+        service = client.app.state.projects
+        deadline = time.monotonic() + 10
+        while (not leftovers or service.queue.is_running(PID)) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert leftovers
+        assert not any(p.exists() for p in leftovers[0])
+    assert (paths.media_dir / "aa" / f"{_KNOWN_MEDIA}.png").exists()
+
+
+def test_the_lock_map_holds_no_entry_once_a_project_is_deleted(client):
+    assert _put(client, KIWI.encode()).status_code == 202
+    _wait_settled(client)
+    assert client.delete(f"/projects/{PID}/documents/{DID}", headers=AUTH).status_code == 200
+    assert client.delete(f"/projects/{PID}", headers=AUTH).status_code == 200
+    assert client.app.state.projects._locks == {}
+
+
+def test_a_parse_error_logs_its_type_never_its_message(projects_settings, caplog, monkeypatch):
+    from polder_agent_filesystem.processor.parser_registry import ParseError
+    from polder_agent_filesystem.projects import ingest as ingest_mod
+
+    def broken(*args, **kwargs):
+        raise ParseError("quoted from the document: kiwi orchard secrets")
+
+    monkeypatch.setattr(ingest_mod, "extract_document", broken)
+    caplog.set_level(logging.DEBUG, logger="filesystem.projects.ingest")
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.files_dir.mkdir(parents=True)
+    paths.file_path(DID, "txt").write_text(KIWI, encoding="utf-8")
+    with open_project_db(paths.db_path, create=True) as db:
+        db.add_document(DID, "txt", len(KIWI), "0" * 64)
+
+    ingest_project(projects_settings, PID, embedder=None)
+
+    assert "ParseError" in caplog.text
+    assert "kiwi" not in caplog.text.lower()
 
 
 def test_a_stored_file_that_went_missing_fails_with_file_missing(projects_settings, bow_embedder):

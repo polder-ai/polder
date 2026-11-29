@@ -10,14 +10,14 @@
  *     cap): size → extension allow-list → content sniff → per-project and per-user limits →
  *     document id (UUIDv4) → row → raw bytes to the agent. A refused or failed store removes
  *     the row again.
- *   - Delete project: the agent first (unreachable → 503, nothing deleted), then the project's
- *     snippets in the caller's stored messages, then the rows.
+ *   - Delete project or document: the agent first (unreachable → 503, nothing deleted), then
+ *     the project's (or the document's) snippets in the caller's stored messages, then the rows.
  *   - Changes of one user (create, upload, deletes) run one at a time, so two parallel uploads
  *     cannot both slip under a limit.
  *   - Logs carry ids, sizes and sha256 only: never a project or document name, never text.
  *
  * At startup the service removes the agent's projects that have no row any more (best effort,
- * in the background; see cleanupOrphans).
+ * in the background; skipped when the gateway has no projects at all; see cleanupOrphans).
  *
  * For the chat and ask integration: `requireProject` (the 404 checks, before any SSE header)
  * and `searchProject` (the project's best chunks as Snippets).
@@ -356,7 +356,12 @@ export class ProjectsService implements OnApplicationBootstrap {
     });
   }
 
-  /** Deletes one document: the agent first (an unknown one there is fine), then the row. */
+  /**
+   * Deletes one document: the agent first (an unknown one there is fine), then the document's
+   * snippets in the caller's stored thread messages (the answers stay), then the row. Snippets
+   * go before the row for the reason given at `remove`: a failure leaves the row, and the
+   * delete can be repeated.
+   */
   async removeDocument(
     userId: string,
     projectId: string,
@@ -375,10 +380,17 @@ export class ProjectsService implements OnApplicationBootstrap {
       } catch (err) {
         throw mapAgentError(err);
       }
+      const messages = await this.threads.purgeProjectSnippets(userId, projectId, documentId);
       await this.documents.delete({ id: documentId });
       project.updatedAt = Date.now();
       await this.projects.update({ id: projectId }, { updatedAt: project.updatedAt });
-      this.logger.log({ msg: 'project document deleted', userId, projectId, documentId });
+      this.logger.log({
+        msg: 'project document deleted',
+        userId,
+        projectId,
+        documentId,
+        messagesPurged: messages,
+      });
       return { id: documentId, project: (await this.toProjects([project]))[0] };
     });
   }
@@ -476,12 +488,28 @@ export class ProjectsService implements OnApplicationBootstrap {
   /**
    * Deletes the agent's projects that have no row in the gateway's database (left behind by a
    * crash between the agent's store and the row, or a restored database). Best effort: one
-   * failing delete is logged and the rest go on. Returns how many were deleted. Throws when
-   * the agent cannot list its projects.
+   * failing delete is logged and the rest go on. Returns how many were deleted, and logs it.
+   * Throws when the agent cannot list its projects.
+   *
+   * Does nothing (and warns, with counts only) when the gateway has no project rows at all
+   * while the agent has projects: that is a gateway started against an empty or wrong
+   * database, not a set of orphans, and deleting would destroy every user's uploads.
    */
   async cleanupOrphans(): Promise<number> {
     const listed = (await this.agent.listProjects()).filter((id) => PROJECT_ID_PATTERN.test(id));
-    if (listed.length === 0) return 0;
+    if (listed.length === 0) {
+      this.logger.log({ msg: 'project orphan cleanup done', agentProjects: 0, removed: 0 });
+      return 0;
+    }
+    const gatewayProjects = await this.projects.count();
+    if (gatewayProjects === 0) {
+      this.logger.warn({
+        msg: 'project orphan cleanup skipped: the gateway has no projects but the agent has some',
+        agentProjects: listed.length,
+        gatewayProjects,
+      });
+      return 0;
+    }
     const known = new Set(
       (await this.projects.find({ select: { id: true }, where: { id: In(listed) } })).map(
         (p) => p.id,
@@ -502,6 +530,12 @@ export class ProjectsService implements OnApplicationBootstrap {
         });
       }
     }
+    this.logger.log({
+      msg: 'project orphan cleanup done',
+      agentProjects: listed.length,
+      orphans: listed.length - known.size,
+      removed: deleted,
+    });
     return deleted;
   }
 

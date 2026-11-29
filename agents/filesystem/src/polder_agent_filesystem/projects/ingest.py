@@ -4,7 +4,9 @@ Runs inside ``polder-filesystem-project-ingest --project <id>`` (``cli/project_i
 subprocess the server's job queue starts: embedding libraries are not fork-safe on macOS, and a
 separate process keeps the server's memory flat. The queue runs at most one job per project, so
 a document in ``parsing`` or ``indexing`` when a job starts was left there by a job that died; it
-is simply processed again.
+is processed again. Endless retries cannot happen: the server counts each failed or timed-out job
+against the documents it was working on, and a document that reached ``projects.max_attempts``
+is already ``failed`` (``ProjectDatabase.record_failed_job``).
 
 One job:
 
@@ -128,8 +130,8 @@ def _parse(
     except EmptyContentError:
         return ERROR_NO_TEXT, "", []
     except ParseError as exc:
-        # The message names the failure, not the content; DEBUG keeps it out of normal logs.
-        logger.debug("Project document %s: parse error %s", document_id, exc)
+        # Only the exception type: a parser's message may quote the document.
+        logger.debug("Project document %s: parse error %s", document_id, type(exc).__name__)
         return ERROR_PARSE_FAILED, "", []
     except Exception as exc:  # one bad file must never end the job
         logger.debug("Project document %s: unexpected %s", document_id, type(exc).__name__)

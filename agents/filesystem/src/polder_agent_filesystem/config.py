@@ -514,6 +514,9 @@ class ProjectsConfig:
     max_file_size_mb: int = 25  # the largest upload, enforced while the body streams
     allowed_extensions: list[str] = field(default_factory=lambda: list(PROJECT_EXTENSIONS))
     max_concurrent_jobs: int = 1  # ingest subprocesses running at the same time
+    job_timeout_s: int = 600  # per pending document; an ingest job running longer is killed
+    max_attempts: int = 3  # failed jobs a document may take part in before it ends failed
+    shard_cache_size: int = 8  # project shards the server keeps in memory (least recent out)
 
 
 @dataclass
@@ -678,10 +681,12 @@ def _build_projects(
     projects.allowed_extensions = list(dict.fromkeys(extensions))
     if int(projects.max_file_size_mb) < 1:
         raise ValueError("projects.max_file_size_mb must be at least 1")
-    if int(projects.max_concurrent_jobs) < 1:
-        raise ValueError("projects.max_concurrent_jobs must be at least 1")
+    for name in ("max_concurrent_jobs", "job_timeout_s", "max_attempts", "shard_cache_size"):
+        value = int(getattr(projects, name))
+        if value < 1:
+            raise ValueError(f"projects.{name} must be at least 1")
+        setattr(projects, name, value)
     projects.max_file_size_mb = int(projects.max_file_size_mb)
-    projects.max_concurrent_jobs = int(projects.max_concurrent_jobs)
     projects.dir = state(str(projects.dir or ProjectsConfig.dir))
 
     own = Path(projects.dir).resolve()

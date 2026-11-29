@@ -232,18 +232,24 @@ export class ThreadsService {
 
   /**
    * Removes the snippets of project `projectId` (source `project`, `metadata.projectId`) from
-   * the stored messages of `userId`'s threads, after the project was deleted (ADR 0017). The
-   * answer text and the citations stay; a citation whose snippet is gone shows no source.
-   * Returns how many messages changed. Messages whose snippets do not parse are left alone.
+   * the stored messages of `userId`'s threads, after the project was deleted (ADR 0017). With
+   * `documentId`, only that document's snippets (`metadata.documentId`), after the document was
+   * deleted. The answer text and the citations stay; a citation whose snippet is gone shows no
+   * source. Returns how many messages changed. Messages whose snippets do not parse are left
+   * alone.
    */
-  async purgeProjectSnippets(userId: string, projectId: string): Promise<number> {
+  async purgeProjectSnippets(
+    userId: string,
+    projectId: string,
+    documentId?: string,
+  ): Promise<number> {
     // A LIKE on the serialized JSON narrows the rows; the parse below decides.
     const rows = await this.messages
       .createQueryBuilder('m')
       .innerJoin(ThreadEntity, 't', 't.id = m.threadId')
       .where('t.userId = :userId', { userId })
       .andWhere(`m.snippets LIKE :pattern ESCAPE '\\'`, {
-        pattern: `%${escapeLike(projectId)}%`,
+        pattern: `%${escapeLike(documentId ?? projectId)}%`,
       })
       .getMany();
     let changed = 0;
@@ -256,7 +262,12 @@ export class ThreadsService {
       }
       if (!Array.isArray(snippets)) continue;
       const kept = snippets.filter(
-        (s) => !(s?.source === 'project' && s.metadata?.['projectId'] === projectId),
+        (s) =>
+          !(
+            s?.source === 'project' &&
+            s.metadata?.['projectId'] === projectId &&
+            (documentId === undefined || s.metadata?.['documentId'] === documentId)
+          ),
       );
       if (kept.length === snippets.length) continue;
       await this.messages.update(
