@@ -15,6 +15,11 @@ updates:
     groups:
       python-minor-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # The optional AGPL extra `pdf-fallback-agpl` pins PyMuPDF below 2: version 2 pulls in
+      # further AGPL packages (pymupdf4llm, pymupdf-layout) and needs a license review first.
+      - dependency-name: "pymupdf"
+        versions: [">=2"]
 
   - package-ecosystem: npm
     directory: "/"
