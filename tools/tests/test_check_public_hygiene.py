@@ -44,10 +44,15 @@ def test_flags_real_looking_email() -> None:
         f"noreply{AT}vendor.com",
         f"git{AT}github.com",
         f"123+dev{AT}users.noreply.github.com",
+        f"conduct{AT}polder-ai.org",
     ],
 )
 def test_allows_reserved_and_noreply_emails(address: str) -> None:
     assert rules(f"contact {address}") == []
+
+
+def test_only_the_published_contact_of_the_project_domain_is_allowed() -> None:
+    assert rules(f"owner: someone{AT}polder-ai.org") == ["email"]
 
 
 def test_ignores_package_specifiers_and_decorators() -> None:

@@ -38,7 +38,7 @@ The founding maintainer serves as project lead until the maintainers adopt a dif
 
 | Purpose | Contact |
 |---|---|
-| Code of Conduct reports (confidential) | `CONDUCT-CONTACT-TO-BE-SET` — a dedicated alias that reaches every maintainer |
+| Code of Conduct reports (confidential) | [conduct@polder-ai.org](mailto:conduct@polder-ai.org), an alias that reaches every maintainer |
 | Security vulnerabilities | Private advisory, see [SECURITY.md](SECURITY.md) |
 | Everything else | [GitHub Discussions](https://github.com/polder-ai/polder/discussions) |
 

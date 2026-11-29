@@ -48,7 +48,8 @@ DRIVE_PATH = re.compile(r"(?<![\w])[A-Za-z]:\\(?:\\)?[\w.$%-]")
 ALLOWED_EMAIL_DOMAINS = {"example.com", "example.org", "example.net", "users.noreply.github.com"}
 ALLOWED_EMAIL_TLDS = {"example", "test", "invalid", "localhost"}
 ALLOWED_EMAIL_LOCAL_PARTS = {"noreply", "no-reply"}
-ALLOWED_EMAILS = {"git@github.com"}
+# The project's own published contact addresses.
+ALLOWED_EMAILS = {"git@github.com", "conduct@polder-ai.org"}
 
 
 @dataclass(frozen=True)
