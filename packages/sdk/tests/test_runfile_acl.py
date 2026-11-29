@@ -459,6 +459,18 @@ def test_a_failed_repair_says_why(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def _others(sddl: str, user: str) -> list[str] | None:
+    """Who else ``sddl`` lets in, read as Polder reads it: an alias Windows resolves to the user
+    is the user (a runner may run as the built-in Administrator, which SDDL writes as ``LA``)."""
+    return runfile.sddl_other_trustees(sddl, user, resolve=runfile._resolve_alias)
+
+
+def _names_the_user(sddl: str, user: str) -> bool:
+    """Whether an allow entry of ``sddl`` names ``user``, by SID or by an alias of it."""
+    nobody = "S-1-0-0"  # the NULL SID: no entry is for it, so every account is listed
+    return user.upper() in (_others(sddl, nobody) or [])
+
+
 @windows_only
 def test_a_folder_made_with_mode_0700_is_reported_with_its_extra_accounts(tmp_path):
     folder = tmp_path / "made-0700"
@@ -483,9 +495,9 @@ def test_the_data_directory_ends_up_open_to_the_user_alone(tmp_path):
     created.write_text("synthetic\n", encoding="utf-8")
 
     for folder in (data, *(data / name for name in paths.TOP_LEVEL_DIRS)):
-        assert runfile.sddl_other_trustees(runfile._dacl_sddl(folder), user) == [], folder
+        assert _others(runfile._dacl_sddl(folder), user) == [], folder
         assert paths.private_dir_problems(folder) == [], folder
-    assert runfile.sddl_other_trustees(runfile._dacl_sddl(created), user) == []
+    assert _others(runfile._dacl_sddl(created), user) == []
 
 
 def _made_by_setup_without_the_sdk(data: Path) -> None:
@@ -511,12 +523,12 @@ def test_a_data_directory_setup_made_without_the_sdk_is_repaired(tmp_path):
     agents = data / paths.CONFIG_DIR_NAME / "agents"
     for folder in (data, *(data / name for name in paths.TOP_LEVEL_DIRS), agents):
         sddl = runfile._dacl_sddl(folder)
-        assert runfile.sddl_other_trustees(sddl, user) == [], folder
-        assert user in sddl, folder
+        assert _others(sddl, user) == [], folder
+        assert _names_the_user(sddl, user), folder
         assert paths.private_dir_problems(folder) == [], folder
     filesystem = agents / "filesystem"
-    assert runfile.sddl_other_trustees(runfile._dacl_sddl(filesystem), user) == []
-    assert runfile.sddl_other_trustees(runfile._dacl_sddl(created), user) == []
+    assert _others(runfile._dacl_sddl(filesystem), user) == []
+    assert _others(runfile._dacl_sddl(created), user) == []
 
 
 @windows_only

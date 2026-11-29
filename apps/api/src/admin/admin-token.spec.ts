@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import {
+  ADMINISTRATORS_SID,
   ADMIN_TOKEN_FILE,
   type RunProgram,
   adminTokenPath,
@@ -43,14 +44,16 @@ const windowsIt = posix ? it.skip : it;
 const USER_SID = 'S-1-5-21-1000000001-1000000002-1000000003-1001';
 const OTHER_SID = 'S-1-5-21-1000000001-1000000002-1000000003-1002';
 const OWNER_ONLY_SDDL = `O:${USER_SID}G:DUD:PAI(A;;FA;;;${USER_SID})`;
+/** This computer's built-in Administrator (RID 500), which SDDL writes as `LA`. */
+const BUILTIN_ADMIN_SID = 'S-1-5-21-1000000001-1000000002-1000000003-500';
 const WIN_ENV = { SystemRoot: 'D:\\WinRoot', USERNAME: 'alex', USERDOMAIN: 'EXAMPLE' }; // hygiene: allow
 
-function whoamiOutput(admin = false): string {
+function whoamiOutput(admin = false, sid = USER_SID): string {
   const groups = [
     '"Everyone","Well-known group","S-1-1-0","Mandatory group"',
     admin ? '"BUILTIN\\Administrators","Alias","S-1-5-32-544","Group used for deny only"' : '',
   ];
-  return `"EXAMPLE\\alex","${USER_SID}"\r\n\r\n${groups.filter(Boolean).join('\r\n')}\r\n`;
+  return `"EXAMPLE\\alex","${sid}"\r\n\r\n${groups.filter(Boolean).join('\r\n')}\r\n`;
 }
 
 interface FakeWindows {
@@ -70,12 +73,15 @@ const isStaging = (path: string): boolean => /\.admin-token\.[0-9a-f]{16}\.stagi
  * Fake whoami, PowerShell Get-Acl and icacls (exit code `icacls`, or per call: `icaclsStatus(n)`
  * for the n-th icacls, 0-based). Get-Acl answers `sddl` for the token file and `stagingSddl`
  * for a staging folder (both owner-only by default; null: PowerShell fails). `onIcacls` and
- * `onGetAcl` run first, to play another account acting at that moment.
+ * `onGetAcl` run first, to play another account acting at that moment. `sid` is the account
+ * whoami reports; `aliasSid` what PowerShell resolves an SDDL alias to (null: it fails).
  */
 function fakeWindows(
   options: {
     whoami?: boolean;
     admin?: boolean;
+    sid?: string;
+    aliasSid?: string | null;
     sddl?: string | null;
     stagingSddl?: string | null;
     icacls?: number;
@@ -90,7 +96,11 @@ function fakeWindows(
     if (command === whoamiPath(WIN_ENV)) {
       return options.whoami === false
         ? { status: 1 }
-        : { status: 0, stdout: whoamiOutput(options.admin) };
+        : { status: 0, stdout: whoamiOutput(options.admin, options.sid) };
+    }
+    if (command === powershellPath(WIN_ENV) && extraEnv?.['POLDER_SID_ALIAS'] !== undefined) {
+      const resolved = options.aliasSid === undefined ? OTHER_SID : options.aliasSid;
+      return resolved === null ? { status: 1 } : { status: 0, stdout: `${resolved}\r\n` };
     }
     if (command === powershellPath(WIN_ENV)) {
       const target = extraEnv?.['POLDER_ACL_PATH'] ?? '';
@@ -516,11 +526,80 @@ describe('admin token', () => {
 
     it('reads SIDs and the Administrators membership from whoami', () => {
       const run: RunProgram = () => ({ status: 0, stdout: whoamiOutput(true) });
-      expect(windowsUser(WIN_ENV, run)).toEqual({ sid: USER_SID, admin: true });
+      expect(windowsUser(WIN_ENV, run)).toEqual({ sid: USER_SID, admin: true, aliases: [] });
       const plain: RunProgram = () => ({ status: 0, stdout: whoamiOutput(false) });
-      expect(windowsUser(WIN_ENV, plain)).toEqual({ sid: USER_SID, admin: false });
+      expect(windowsUser(WIN_ENV, plain)).toEqual({ sid: USER_SID, admin: false, aliases: [] });
       expect(windowsUser(WIN_ENV, () => ({ status: 1 }))).toBeNull();
       expect(windowsUser(WIN_ENV, () => ({ status: 0, stdout: '"x","y"' }))).toBeNull();
+    });
+
+    it('asks Windows which account LA is only for a built-in account (RID 500 or 501)', () => {
+      const fake = fakeWindows();
+      windowsUser(WIN_ENV, fake.run);
+      expect(fake.calls.map((c) => c.command)).toEqual([whoamiPath(WIN_ENV)]);
+    });
+
+    it.each([
+      ['LA is this account', BUILTIN_ADMIN_SID, ['LA']],
+      ["LA is another account (a domain's Administrator runs here)", OTHER_SID, []],
+      ['PowerShell fails or is blocked', null, []],
+    ])('knows the built-in Administrator by its alias: %s', (_label, aliasSid, aliases) => {
+      const fake = fakeWindows({ sid: BUILTIN_ADMIN_SID, admin: true, aliasSid });
+      expect(windowsUser(WIN_ENV, fake.run)).toEqual({
+        sid: BUILTIN_ADMIN_SID,
+        admin: true,
+        aliases,
+      });
+      // The alias travels in the environment, never in the command text.
+      const resolve = fake.calls.find((c) => c.extraEnv?.['POLDER_SID_ALIAS'] !== undefined);
+      expect(resolve?.command).toBe(powershellPath(WIN_ENV));
+      expect(resolve?.extraEnv).toEqual({ POLDER_SID_ALIAS: 'LA' });
+      expect(resolve?.args.join(' ')).not.toContain("'LA'");
+    });
+
+    it('reads the built-in Administrator written as LA as the user', () => {
+      const sddl = 'O:LAG:DUD:PAI(A;OICI;FA;;;LA)';
+      expect(parseSddl(sddl, BUILTIN_ADMIN_SID, [], ['LA'])).toEqual({
+        owner: BUILTIN_ADMIN_SID,
+        grantsOthers: false,
+      });
+      // Without the alias, LA is someone else: fail closed.
+      expect(parseSddl(sddl, BUILTIN_ADMIN_SID)).toEqual({ owner: 'LA', grantsOthers: true });
+      // The Guest (LG) is not the user.
+      const withGuest = `${sddl}(A;;FR;;;LG)`;
+      expect(parseSddl(withGuest, BUILTIN_ADMIN_SID, [], ['LA'])?.grantsOthers).toBe(true);
+    });
+
+    it('keeps the token file of the built-in Administrator, whose entries read as LA', () => {
+      const asLa = 'O:LAG:DUD:PAI(A;OICI;FA;;;LA)';
+      const fake = fakeWindows({
+        sid: BUILTIN_ADMIN_SID,
+        admin: true,
+        aliasSid: BUILTIN_ADMIN_SID,
+        sddl: asLa,
+        stagingSddl: asLa,
+      });
+      const warn = jest.fn();
+      const folder = join(dir, 'builtin-admin');
+      const first = load(fake, folder, warn);
+      expect(first.source).toBe('generated');
+      expect(readFileSync(first.path!, 'utf-8').trim()).toBe(first.value);
+      expect(load(fake, folder, warn)).toEqual({ ...first, source: 'file' });
+      expect(warn).not.toHaveBeenCalledWith(expect.stringMatching(/^SECURITY/));
+    });
+
+    it('keeps the token in memory when LA cannot be resolved for the built-in Administrator', () => {
+      const asLa = 'O:LAG:DUD:PAI(A;OICI;FA;;;LA)';
+      const fake = fakeWindows({
+        sid: BUILTIN_ADMIN_SID,
+        admin: true,
+        aliasSid: null,
+        sddl: asLa,
+        stagingSddl: asLa,
+      });
+      const warn = jest.fn();
+      expect(load(fake, join(dir, 'unresolved'), warn).source).toBe('memory');
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^SECURITY: .*not private/));
     });
 
     it.each([
@@ -559,6 +638,22 @@ describe('admin token', () => {
       expect(parseSddl(sddl, USER_SID, ['S-1-5-18', 'S-1-5-32-544'])?.grantsOthers).toBe(false);
     });
 
+    /**
+     * The real access list grants only this user, read as the gateway reads it: the user also by
+     * alias (a runner may run as the built-in Administrator, `LA`), and the owner the user or,
+     * for an elevated member, Administrators.
+     */
+    const expectOwnerOnly = (
+      sddl: string | undefined,
+      user: ReturnType<typeof windowsUser>,
+    ): void => {
+      expect(user).not.toBeNull();
+      const acl = parseSddl(sddl ?? '', user!.sid, [], user!.aliases);
+      expect(acl?.grantsOthers).toBe(false);
+      const owners = user!.admin ? [user!.sid, ADMINISTRATORS_SID] : [user!.sid];
+      expect(owners).toContain(acl?.owner);
+    };
+
     windowsIt(
       'on this host: a token file that inherited a broader list is replaced, owner-only',
       () => {
@@ -581,7 +676,7 @@ describe('admin token', () => {
           ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:P).Sddl'],
           { P: path },
         ).stdout;
-        expect(parseSddl(sddl ?? '', user!.sid)).toEqual({ owner: user!.sid, grantsOthers: false });
+        expectOwnerOnly(sddl, user);
         expect(readdirSync(dir)).toEqual([ADMIN_TOKEN_FILE]);
       },
       30_000,
@@ -602,8 +697,7 @@ describe('admin token', () => {
           ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:P).Sddl'],
           { P: token.path! },
         ).stdout;
-        expect(user).not.toBeNull();
-        expect(parseSddl(sddl ?? '', user!.sid)).toEqual({ owner: user!.sid, grantsOthers: false });
+        expectOwnerOnly(sddl, user);
         expect(readdirSync(folder)).toEqual([ADMIN_TOKEN_FILE]);
       },
       30_000,

@@ -380,7 +380,8 @@ def test_projects_settings_are_read_and_normalized(tmp_path):
             """,
         )
     )
-    assert Path(settings.projects.dir) == Path("/srv/polder/projects")
+    # On Windows a path with a root but no drive lands on the drive of the configuration file.
+    assert Path(settings.projects.dir) == Path(tmp_path.resolve().anchor, "srv/polder/projects")
     assert settings.projects.allowed_extensions == ["pdf", "txt"]
     assert settings.projects.max_concurrent_jobs == 2
     assert settings.projects.job_timeout_s == 120

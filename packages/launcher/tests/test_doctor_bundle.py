@@ -248,6 +248,19 @@ def test_other_errors_and_systems_keep_the_generic_fix(complete, error, platform
     assert "quarantine" not in check.fix
 
 
+@pytest.mark.parametrize(
+    ("platform", "entry", "other"),
+    [("win32", "Polder.cmd", "Polder.command"), ("darwin", "./Polder.command", "Polder.cmd")],
+)
+def test_the_advice_names_the_entry_of_the_system_it_is_about(complete, platform, entry, other):
+    # Whatever system the doctor itself runs on.
+    check = _health(complete, "boom", platform)
+
+    assert f"`{entry} stop`" in check.fix
+    assert f"`{entry} logs`" in check.fix
+    assert other not in check.fix
+
+
 def test_the_whole_doctor_reports_a_marked_bundle(complete):
     report = {"profile": None, "gateway_url": "http://127.0.0.1:3000/", "services": []}
 

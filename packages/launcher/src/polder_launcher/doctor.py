@@ -463,17 +463,19 @@ def _service_health(
     The last error line comes from run-all, redacted there; an older run-all sends none. The text
     is untrusted: the CLI strips control characters from all output. Only a bundle on macOS
     (``platform``, a ``sys.platform`` value) gets the quarantine advice for a refused library.
+    The commands in the advice are those of ``platform`` too, so the advice about a macOS
+    bundle names ``./Polder.command``.
     """
     try:
         body = status(info)
     except ChannelError as exc:
         return [Check(WARN, f"Polder (pid {info.pid}) did not report its services: {exc}.")]
-    logs = installation.polder_command("logs")
-    stop = installation.polder_command("stop")
-    quarantine = (sys.platform if platform is None else platform) == "darwin" and (
-        installation.bundle.is_bundle
-    )
-    start = installation.polder_command("start")
+    system = sys.platform if platform is None else platform
+    windows = system == "win32"
+    logs = installation.polder_command("logs", windows=windows)
+    stop = installation.polder_command("stop", windows=windows)
+    quarantine = system == "darwin" and installation.bundle.is_bundle
+    start = installation.polder_command("start", windows=windows)
     checks: list[Check] = []
     for service in body.get("services") or []:
         if not isinstance(service, Mapping):

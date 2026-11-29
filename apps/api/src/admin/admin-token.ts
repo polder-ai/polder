@@ -153,12 +153,51 @@ export interface WindowsUser {
   sid: string;
   /** A member of the local Administrators group (enabled or deny-only). */
   admin: boolean;
+  /**
+   * The SDDL aliases Windows writes for this account instead of its SID (see USER_ALIASES):
+   * `['LA']` for the computer's built-in Administrator, else empty.
+   */
+  aliases: readonly string[];
+}
+
+/**
+ * SDDL writes the computer's built-in Administrator (RID 500) as `LA` and its Guest (RID 501)
+ * as `LG`, never by SID. Someone who runs as one of them (the Administrator of Windows Server
+ * and of many cloud images) would not recognize their own entries in an access list without
+ * this, and their token file would never count as private.
+ */
+const USER_ALIASES: Readonly<Record<string, string>> = { '500': 'LA', '501': 'LG' };
+
+/**
+ * The SID Windows gives the SDDL alias `alias` (ConvertStringSidToSid through .NET's
+ * SecurityIdentifier), from Windows PowerShell; null when PowerShell fails or prints no SID.
+ * The alias travels in an environment variable, never in the command text.
+ */
+function resolveAlias(alias: string, env: NodeJS.ProcessEnv, run: RunProgram): string | null {
+  const result = run(
+    powershellPath(env),
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      '(New-Object -TypeName System.Security.Principal.SecurityIdentifier ' +
+        '-ArgumentList $env:POLDER_SID_ALIAS).Value',
+    ],
+    { POLDER_SID_ALIAS: alias },
+  );
+  const sid = (result.stdout ?? '').trim();
+  if (result.error || result.status !== 0 || !SID_PATTERN.test(sid)) return null;
+  return sid;
 }
 
 /**
  * The current user's SID, and whether it is in Administrators, from `whoami /user /groups /fo
  * csv /nh`: SIDs read the same in every display language, names and attributes do not. Null
- * when whoami fails or prints no SID.
+ * when whoami fails or prints no SID. Only for an account SDDL may write as an alias (RID 500
+ * or 501, see USER_ALIASES) does Windows also say which account that alias stands for here; the
+ * alias counts as the user only when it resolves to the user's own SID (a domain's
+ * Administrator is not this computer's).
  */
 export function windowsUser(env: NodeJS.ProcessEnv, run: RunProgram): WindowsUser | null {
   const result = run(whoamiPath(env), ['/user', '/groups', '/fo', 'csv', '/nh']);
@@ -174,7 +213,13 @@ export function windowsUser(env: NodeJS.ProcessEnv, run: RunProgram): WindowsUse
       admin = true;
     }
   }
-  return sid === null ? null : { sid, admin };
+  if (sid === null) return null;
+  const alias = USER_ALIASES[/-(\d+)$/.exec(sid)?.[1] ?? ''];
+  const aliases =
+    alias !== undefined && resolveAlias(alias, env, run)?.toUpperCase() === sid.toUpperCase()
+      ? [alias]
+      : [];
+  return { sid, admin, aliases };
 }
 
 /**
@@ -218,7 +263,7 @@ export function restrictToOwner(
 
 /** Owner and access list of a file, read from its security descriptor in SDDL. */
 export interface WindowsAcl {
-  /** A SID; an SDDL alias when it is not one of SDDL_ALIASES. */
+  /** A SID; an SDDL alias when it is neither one of SDDL_ALIASES nor one of the user's. */
   owner: string;
   /** An entry of the access list grants a trustee other than the user, or the DACL is null. */
   grantsOthers: boolean;
@@ -250,14 +295,17 @@ const ALLOW_ACE_TYPES = new Set(['A', 'OA', 'XA', 'ZA']);
  * trustee other than `userSid` (and `alsoAllowed`), for a null DACL (`NO_ACCESS_CONTROL`), and
  * whenever the entries cannot all be read: a conditional or callback ACE with nested
  * parentheses, or anything else between the last entry and the end (or the SACL, `S:`), fails
- * closed instead of hiding the entries after it.
+ * closed instead of hiding the entries after it. `userAliases` (WindowsUser.aliases) are the
+ * SDDL aliases that stand for the user, as owner or trustee.
  */
 export function parseSddl(
   sddl: string,
   userSid: string,
   alsoAllowed: readonly string[] = [],
+  userAliases: readonly string[] = [],
 ): WindowsAcl | null {
-  const sid = (trustee: string): string => SDDL_ALIASES[trustee] ?? trustee;
+  const sid = (trustee: string): string =>
+    userAliases.includes(trustee) ? userSid : (SDDL_ALIASES[trustee] ?? trustee);
   const text = sddl.trim();
   const owner = /^O:(S-1-[0-9-]+|[A-Z]{2})(?=G:|D:|S:|$)/.exec(text)?.[1];
   const dacl = /D:([A-Z_]*)/.exec(text);
@@ -289,7 +337,7 @@ export function windowsAcl(
 ): WindowsAcl | null {
   if (user === null) return null;
   const sddl = readSddl(path, env, run);
-  return sddl === null ? null : parseSddl(sddl, user.sid, alsoAllowed);
+  return sddl === null ? null : parseSddl(sddl, user.sid, alsoAllowed, user.aliases);
 }
 
 /**
