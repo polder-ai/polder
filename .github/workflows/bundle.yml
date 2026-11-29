@@ -72,12 +72,14 @@ jobs:
       - run: uv sync --locked --all-packages
       - run: pnpm install --frozen-lockfile
       - name: Build the bundle
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           # The ZIP timestamp is the commit time, as in release.yml. The checkout is clean, so
           # the build needs no override. The release name is the SDK version.
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
-          uv run --no-sync python tools/build-bundle.py --target ${{ matrix.target }}
+          uv run --no-sync python tools/build-bundle.py --target "$TARGET"
       - name: Check the ZIP
         env:
           TARGET: ${{ matrix.target }}

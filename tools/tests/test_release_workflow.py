@@ -148,7 +148,7 @@ def test_build_covers_windows_x64_and_macos_arm64(workflow: dict[str, Any]) -> N
     entries = job["strategy"]["matrix"]["include"]
     assert {(entry["os"], entry["target"]) for entry in entries} == {
         ("windows-latest", "windows-x86_64"),
-        ("macos-14", "macos-arm64"),
+        ("macos-15", "macos-arm64"),
     }
     assert job["runs-on"] == "${{ matrix.os }}"
 

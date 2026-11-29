@@ -28,7 +28,7 @@ SECRET_REF = re.compile(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)")
 
 #: What the issue names, and what the build reads besides: the bundle build's own inputs.
 ISSUE_PATHS = {"tools/build-bundle.py", "tools/bundle.yaml", "tools/llama.yaml", "uv.lock"}
-BUILD_COMMAND = "uv run --no-sync python tools/build-bundle.py --target macos-arm64"
+BUILD_COMMAND = 'uv run --no-sync python tools/build-bundle.py --target "$TARGET"'
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -226,10 +226,13 @@ def test_toolchain_setup_is_the_one_release_uses(
 def test_builds_on_the_runner_release_builds_macos_arm64_on(
     workflow: dict[str, Any], release: dict[str, Any]
 ) -> None:
-    entries = _build_job(release)["strategy"]["matrix"]["include"]
-    macos = [entry for entry in entries if entry["target"] == "macos-arm64"]
-    assert len(macos) == 1
-    assert _build_job(workflow)["runs-on"] == macos[0]["os"]
+    # bundle.yml builds every target release.yml builds, on the same runner image.
+    released = _build_job(release)["strategy"]["matrix"]["include"]
+    checked = _build_job(workflow)["strategy"]["matrix"]["include"]
+    assert sorted((e["target"], e["os"]) for e in checked) == sorted(
+        (e["target"], e["os"]) for e in released
+    )
+    assert _build_job(workflow)["runs-on"] == "${{ matrix.os }}"
 
 
 def test_installs_from_the_lockfiles(workflow: dict[str, Any], release: dict[str, Any]) -> None:
@@ -296,13 +299,15 @@ def test_no_dependency_cache_is_used(workflow: dict[str, Any], text: str) -> Non
 def test_the_last_step_checks_the_zip_and_its_checksum(workflow: dict[str, Any]) -> None:
     steps = _steps(_build_job(workflow))
     last = str(steps[-1].get("run", ""))
-    assert "shasum -a 256 --check" in last
-    assert 'unzip -tq "${zips[0]}"' in last
-    # Info-ZIP unzip 6.0 reads `--` as a modifier, not as the end of options.
-    assert "unzip -tq --" not in last
-    # One clean ZIP: a "-dirty" bundle does not match the name.
-    assert "polder-*-macos-arm64.zip" in last
-    assert "-ne 1" in last
+    # A cross-platform check in the synced Python: the SHA-256 against the .sha256 file and a
+    # CRC test of every member (unzip and shasum differ between the macOS and Windows runners).
+    assert "uv run --no-sync python -" in last
+    assert "hashlib.sha256" in last
+    assert ".testzip()" in last
+    # One clean ZIP per target: a "-dirty" bundle does not match the name.
+    assert 'glob(f"polder-*-{os.environ[\'TARGET\']}.zip")' in last
+    assert "len(zips) != 1" in last
+    assert steps[-1]["env"]["TARGET"] == "${{ matrix.target }}"
     # After the build step.
     build = next(i for i, s in enumerate(steps) if "tools/build-bundle.py" in str(s.get("run")))
     assert build < len(steps) - 1

@@ -1860,7 +1860,7 @@ def leak_folders(
 
     Home is left out on a GitHub-hosted runner (``GITHUB_ACTIONS`` is ``true`` and
     ``RUNNER_ENVIRONMENT`` is ``github-hosted``). There it is a public, generic account
-    (``C:\\Users\\runneradmin``, ``/Users/runner``) that upstream wheels and llama.cpp were built
+    (``runneradmin`` on Windows, ``runner`` on macOS) that upstream wheels and llama.cpp were built
     under too, so their compiled files name it without any of this build's paths leaking. A
     self-hosted runner or a maintainer's machine keeps the home check.
     """
