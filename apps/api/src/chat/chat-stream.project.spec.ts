@@ -1,0 +1,356 @@
+/**
+ * POST /api/chat/stream with a projectId (ADR 0017), in a real Nest application: the real
+ * ChatStreamController and ChatStreamService over the real GatewayService (agent clients that
+ * fail the test when queried), the real ProjectsService and ThreadsService on an in-memory
+ * database with a fake agent client, and the real AccessPolicyService (flag on). Fusion is
+ * mocked. A middleware stands in for the AuthGuard and IdentityMiddleware.
+ *
+ * Pins down: every refusal (400 conflict, 404 projects_disabled, 403 documents, 404
+ * project_not_found) is plain JSON before any SSE header, with nothing stored or searched; the
+ * stream carries `agent.project.*` phases instead of the agent phases; the project's snippets
+ * reach fusion, the done event and the thread; meta has only the `project` key; a failing
+ * agent is a skipped project step followed by `no_sources_reached` and the no-results answer.
+ */
+
+import { INestApplication, Logger } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import type { NextFunction, Request, Response } from 'express';
+import { of } from 'rxjs';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import type { FusionStreamChunk, Snippet, StreamEvent } from '@polder-ai/shared-types';
+
+import { AccessPolicyService } from '../access/access-policy.service';
+import { ACTOR, accessHarness, customRole, testSettings } from '../access/access.test-utils';
+import {
+  type AgentSpies,
+  type FakeProjectsAgent,
+  fakeProjectsAgent,
+  gatewayWithoutAgents,
+  passthroughRerank,
+  projectsOn,
+  seedProject,
+  threadsOn,
+} from '../ask/project-retrieval.test-utils';
+import type { FusionService } from '../fusion/fusion.service';
+import { MessageEntity } from '../persistence/entities/message.entity';
+import { ThreadEntity } from '../persistence/entities/thread.entity';
+import { UserEntity } from '../persistence/entities/user.entity';
+import { createInMemoryDataSource } from '../persistence/test-utils';
+import { ProjectsAgentUnavailableError } from '../projects/projects.client';
+import { ProjectsService } from '../projects/projects.service';
+import type { ThreadRelevanceService } from '../threads/thread-relevance.service';
+import type { ThreadsService } from '../threads/threads.service';
+
+import { ChatStreamController } from './chat-stream.controller';
+import { ChatStreamService } from './chat-stream.service';
+
+const USER_A = 'user-a';
+const USER_B = 'user-b';
+/** Chat and documents, but of the agents only Confluence: the project must not depend on it. */
+const PROJECTS_GROUP = 'Team_Projects';
+/** Chat without the `documents` feature. */
+const CHAT_ONLY_GROUP = 'Team_Finance';
+const SYNTHETIC_TEXT = 'Synthetic chunk about a fictional budget.';
+
+const passthroughRelevance = {
+  filter: async (_q: string, summary?: string) => summary,
+} as unknown as ThreadRelevanceService;
+
+/** Stands in for the AuthGuard (groups and user from test headers) and IdentityMiddleware. */
+function fakeSession(req: Request, _res: Response, next: NextFunction): void {
+  const groups = req.header('x-test-groups') ?? '';
+  const userId = req.header('x-test-user') ?? USER_A;
+  (req as Request & { session?: unknown }).session = {
+    sub: `sub-${userId}`,
+    authorized: true,
+    groups: groups ? groups.split(',') : [],
+    iat: 0,
+    exp: 0,
+  };
+  (req as Request & { userId?: string }).userId = userId;
+  next();
+}
+
+/** The SSE body as events, in order. */
+function parseSse(text: string): StreamEvent[] {
+  return text
+    .split('\n\n')
+    .map((frame) => frame.split('\n').find((line) => line.startsWith('data: ')))
+    .filter((line): line is string => line !== undefined)
+    .map((line) => JSON.parse(line.slice('data: '.length)) as StreamEvent);
+}
+
+describe('POST /api/chat/stream — project questions', () => {
+  let ds: DataSource;
+  let app: INestApplication | undefined;
+  let agent: FakeProjectsAgent;
+  let agents: AgentSpies;
+  let threads: ThreadsService;
+  let projects: ProjectsService;
+  let policy: AccessPolicyService;
+  let synthesizeStream: jest.Mock;
+  let warn: jest.SpyInstance;
+
+  beforeEach(async () => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    ds = await createInMemoryDataSource();
+    for (const id of [USER_A, USER_B]) {
+      await ds.getRepository(UserEntity).insert({ id, createdAt: 1, lastSeenAt: 1 });
+    }
+    const h = await accessHarness(testSettings({ access: { enabled: true } }), { ds });
+    policy = h.policy;
+    await policy.createRole(
+      customRole({
+        groupName: PROJECTS_GROUP,
+        label: 'Projects',
+        sources: ['confluence'],
+        features: { localChat: true, documents: true },
+      }),
+      ACTOR,
+    );
+    await policy.createRole(customRole({ groupName: CHAT_ONLY_GROUP }), ACTOR);
+    agent = fakeProjectsAgent();
+    threads = threadsOn(ds);
+    projects = projectsOn(ds, agent, threads);
+  });
+
+  afterEach(async () => {
+    await app?.close();
+    app = undefined;
+    jest.restoreAllMocks();
+    if (ds?.isInitialized) await ds.destroy();
+  });
+
+  async function boot(enabled = true): Promise<void> {
+    const served = projectsOn(ds, agent, threads, { enabled });
+    const g = gatewayWithoutAgents();
+    agents = g.agents;
+    synthesizeStream = jest.fn((_q: string, snippets: Snippet[]) => {
+      const chunks: FusionStreamChunk[] = [
+        { type: 'token', text: `The budget is fictional [${snippets[0].id}].` },
+        { type: 'done', citations: [{ snippetId: snippets[0].id, positions: [24] }] },
+      ];
+      return of(...chunks);
+    });
+    const fusion = { synthesizeStream } as unknown as FusionService;
+    const chat = new ChatStreamService(
+      g.gateway,
+      fusion,
+      passthroughRerank,
+      threads,
+      passthroughRelevance,
+      undefined,
+      undefined,
+      served,
+    );
+    const moduleRef = await Test.createTestingModule({
+      controllers: [ChatStreamController],
+      providers: [
+        { provide: ChatStreamService, useValue: chat },
+        { provide: AccessPolicyService, useValue: policy },
+        { provide: ProjectsService, useValue: served },
+      ],
+    }).compile();
+    app = moduleRef.createNestApplication({ logger: false });
+    app.use(fakeSession);
+    await app.init();
+  }
+
+  function post(
+    body: Record<string, unknown>,
+    over: { user?: string; groups?: string[] } = {},
+  ): request.Test {
+    if (!app) throw new Error('boot() first');
+    return request(app.getHttpServer())
+      .post('/api/chat/stream')
+      .set('x-test-user', over.user ?? USER_A)
+      .set('x-test-groups', (over.groups ?? [PROJECTS_GROUP]).join(','))
+      .send(body);
+  }
+
+  async function stored(): Promise<{ threads: number; messages: number }> {
+    return {
+      threads: await ds.getRepository(ThreadEntity).count(),
+      messages: await ds.getRepository(MessageEntity).count(),
+    };
+  }
+
+  /** A refusal: plain JSON with this body, no SSE header, nothing stored or searched. */
+  async function expectRefused(
+    res: request.Response,
+    status: number,
+    body: Record<string, unknown>,
+  ): Promise<void> {
+    expect(res.status).toBe(status);
+    expect(res.headers['content-type']).toMatch(/^application\/json/);
+    expect(res.headers['x-accel-buffering']).toBeUndefined();
+    expect(res.text).not.toContain('event:');
+    expect(res.body).toMatchObject(body);
+    expect(agent.search).not.toHaveBeenCalled();
+    expect(await stored()).toEqual({ threads: 0, messages: 0 });
+  }
+
+  function expectNoAgentQueried(): void {
+    expect(agents.confluence).not.toHaveBeenCalled();
+    expect(agents.jira).not.toHaveBeenCalled();
+    expect(agents.filesystem).not.toHaveBeenCalled();
+  }
+
+  function phases(events: StreamEvent[]): string[] {
+    return events.flatMap((e) => (e.type === 'phase' ? [e.phase] : []));
+  }
+
+  function done(events: StreamEvent[]): Extract<StreamEvent, { type: 'done' }> {
+    const last = events[events.length - 1];
+    expect(last.type).toBe('done');
+    return last as Extract<StreamEvent, { type: 'done' }>;
+  }
+
+  it("streams an answer from the user's project only, with agent.project.* phases", async () => {
+    await boot();
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    agent.search.mockResolvedValue([{ documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 }]);
+
+    const res = await post({ question: 'What is the budget?', projectId });
+
+    expect(res.status).toBe(201);
+    expect(res.headers['content-type']).toMatch(/^text\/event-stream/);
+    const events = parseSse(res.text);
+    expect(phases(events)).toEqual([
+      'gateway.start',
+      'agent.project.fetching',
+      'agent.project.done',
+      'fusion.start',
+      'fusion.streaming',
+    ]);
+    const projectDone = events.find(
+      (e) => e.type === 'phase' && e.phase === 'agent.project.done',
+    ) as Extract<StreamEvent, { type: 'phase' }>;
+    expect(projectDone.meta).toMatchObject({ snippetCount: 1, latencyMs: expect.any(Number) });
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expectNoAgentQueried();
+    expect(agent.search).toHaveBeenCalledWith(
+      projectId,
+      'What is the budget?',
+      8,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+
+    const expected: Snippet = {
+      id: 'prj-0-3',
+      source: 'project',
+      title: 'Synthetic notes.txt',
+      url: '',
+      score: 0.8,
+      text: SYNTHETIC_TEXT,
+      metadata: { projectId, documentId },
+    };
+    expect(synthesizeStream.mock.calls[0][1]).toEqual([expected]);
+    const final = done(events);
+    expect(final.snippets).toEqual([expected]);
+    expect(final.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
+    expect(Object.keys(final.meta.agentLatencies)).toEqual(['project']);
+    expect(final.meta.agentErrors).toBeUndefined();
+    expect(final.answerCode).toBeUndefined();
+
+    // The thread stores the project snippets like agent snippets, and deleting the project
+    // purges them again (ThreadsService.purgeProjectSnippets).
+    const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
+    expect(JSON.parse(assistant.snippets)).toEqual([expected]);
+    await projects.remove(USER_A, projectId);
+    const purged = await ds.getRepository(MessageEntity).findOneByOrFail({ id: assistant.id });
+    expect(purged.snippets).toBe('');
+  });
+
+  it('a failing agent is a skipped project step, then no_sources_reached and no-results', async () => {
+    await boot();
+    const { projectId } = await seedProject(projects, USER_A);
+    agent.search.mockRejectedValue(
+      new ProjectsAgentUnavailableError('connect ECONNREFUSED 127.0.0.1:8003'),
+    );
+
+    const res = await post({ question: 'q', projectId });
+
+    expect(res.status).toBe(201);
+    expect(res.text).not.toContain('127.0.0.1');
+    const events = parseSse(res.text);
+    expect(phases(events)).toEqual([
+      'gateway.start',
+      'agent.project.fetching',
+      'agent.project.skipped',
+      'fusion.start',
+    ]);
+    const skipped = events.find(
+      (e) => e.type === 'phase' && e.phase === 'agent.project.skipped',
+    ) as Extract<StreamEvent, { type: 'phase' }>;
+    expect(skipped.meta).toMatchObject({ reason: 'project_agent_unavailable' });
+    expect(events).toContainEqual({
+      type: 'error',
+      source: 'gateway',
+      code: 'no_sources_reached',
+      message: 'No sources reached: the project search failed or returned nothing.',
+    });
+    const final = done(events);
+    expect(final.answerCode).toBe('no_results');
+    expect(final.meta.agentLatencies).toEqual({ project: null });
+    expect(final.meta.agentErrors).toEqual({ project: 'project_agent_unavailable' });
+    expect(synthesizeStream).not.toHaveBeenCalled();
+    expectNoAgentQueried();
+    expect(warn).toHaveBeenCalledWith('agent project failed: project_agent_unavailable');
+    expect(await stored()).toEqual({ threads: 1, messages: 2 });
+  });
+
+  it("another user's project is a JSON 404 project_not_found before any SSE header", async () => {
+    await boot();
+    const { projectId } = await seedProject(projects, USER_A);
+
+    const res = await post({ question: 'q', projectId }, { user: USER_B });
+
+    await expectRefused(res, 404, {
+      statusCode: 404,
+      code: 'project_not_found',
+      message: 'Project not found.',
+    });
+  });
+
+  it('projects turned off is a JSON 404 projects_disabled before any SSE header', async () => {
+    const { projectId } = await seedProject(projects, USER_A);
+    await boot(false);
+
+    const res = await post({ question: 'q', projectId });
+
+    await expectRefused(res, 404, { statusCode: 404, code: 'projects_disabled' });
+  });
+
+  it('a role without `documents` gets a JSON 403 before any SSE header', async () => {
+    await boot();
+    const { projectId } = await seedProject(projects, USER_A);
+
+    const res = await post({ question: 'q', projectId }, { groups: [CHAT_ONLY_GROUP] });
+
+    await expectRefused(res, 403, { code: 'feature_not_granted', feature: 'documents' });
+  });
+
+  it('projectId with sources is a JSON 400 project_sources_conflict', async () => {
+    await boot();
+    const { projectId } = await seedProject(projects, USER_A);
+
+    const res = await post({ question: 'q', projectId, sources: ['confluence'] });
+
+    await expectRefused(res, 400, {
+      statusCode: 400,
+      code: 'project_sources_conflict',
+      field: 'projectId',
+    });
+  });
+
+  it('a malformed projectId is a JSON 400 invalid_request', async () => {
+    await boot();
+
+    const res = await post({ question: 'q', projectId: '../../etc' });
+
+    await expectRefused(res, 400, { code: 'invalid_request', field: 'projectId' });
+  });
+});

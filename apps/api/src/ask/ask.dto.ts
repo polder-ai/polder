@@ -10,12 +10,18 @@
  * known source is the controller's check against their access (roles and
  * permissions), a 403.
  *
+ * `projectId` (ADR 0017) must have the shape of a project id
+ * (PROJECT_ID_PATTERN), else a 400 `invalid_request`. Together with `sources`
+ * it is a 400 `project_sources_conflict`: a project question queries no agent.
+ * Whether the project exists and is the caller's is the controller's check, a
+ * 404.
+ *
  * A validation failure is a 400 ApiErrorBody with code `invalid_request`
- * and `field` set (see invalidRequestBody).
+ * (or `project_sources_conflict`) and `field` set (see invalidRequestBody).
  */
 
-import { AGENT_SOURCES } from '@polder-ai/shared-types';
-import type { AgentSource, ApiErrorBody, AskRequest } from '@polder-ai/shared-types';
+import { AGENT_SOURCES, PROJECT_ID_PATTERN } from '@polder-ai/shared-types';
+import type { AgentSource, ApiErrorBody, ApiErrorCode, AskRequest } from '@polder-ai/shared-types';
 
 const VALID_SOURCES: ReadonlySet<string> = new Set<string>(AGENT_SOURCES);
 
@@ -23,6 +29,10 @@ export class AskRequestValidationError extends Error {
   constructor(
     public readonly field: string,
     message: string,
+    public readonly code: Extract<
+      ApiErrorCode,
+      'invalid_request' | 'project_sources_conflict'
+    > = 'invalid_request',
   ) {
     super(message);
     this.name = 'AskRequestValidationError';
@@ -30,8 +40,17 @@ export class AskRequestValidationError extends Error {
 }
 
 /** The 400 body for a request that failed validation (shared with the threads routes). */
-export function invalidRequestBody(err: { field: string; message: string }): ApiErrorBody {
-  return { statusCode: 400, code: 'invalid_request', field: err.field, message: err.message };
+export function invalidRequestBody(err: {
+  field: string;
+  message: string;
+  code?: ApiErrorCode;
+}): ApiErrorBody {
+  return {
+    statusCode: 400,
+    code: err.code ?? 'invalid_request',
+    field: err.field,
+    message: err.message,
+  };
 }
 
 export function parseAskRequest(body: unknown): AskRequest {
@@ -87,6 +106,21 @@ export function parseAskRequest(body: unknown): AskRequest {
       }
     }
     out.sources = sources as AgentSource[];
+  }
+
+  if (b['projectId'] !== undefined) {
+    const projectId = b['projectId'];
+    if (typeof projectId !== 'string' || !PROJECT_ID_PATTERN.test(projectId)) {
+      throw new AskRequestValidationError('projectId', 'projectId must be a project id (UUIDv4)');
+    }
+    if (out.sources !== undefined) {
+      throw new AskRequestValidationError(
+        'projectId',
+        'projectId and sources cannot be combined: a project question queries no agent',
+        'project_sources_conflict',
+      );
+    }
+    out.projectId = projectId;
   }
 
   return out;

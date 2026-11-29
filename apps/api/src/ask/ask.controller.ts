@@ -13,6 +13,12 @@
  * explicitly. With access.enabled false the policy grants everything, so
  * the checks are no-ops.
  *
+ * A question about a project (`projectId`, ADR 0017) skips the source
+ * resolution: it searches only the user's own project, whatever sources the
+ * role grants. Instead it needs the `documents` feature and a project of the
+ * caller (assertProjectAccess: 404 `projects_disabled`, 403, 404
+ * `project_not_found`), checked here before anything is stored.
+ *
  * A fusion service that cannot answer yet (still starting, restarting, or its
  * inference server not ready) is a 503 `fusion_unavailable` with fixed text,
  * never the upstream error.
@@ -28,14 +34,16 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { Request } from 'express';
-import type { ApiErrorBody, AskResponse } from '@polder-ai/shared-types';
+import type { AgentSource, ApiErrorBody, AskResponse } from '@polder-ai/shared-types';
 
 import { AccessPolicyService } from '../access/access-policy.service';
 import { requestIdFromHeaders } from '../common/request-context';
 import { FusionUnavailableError } from '../fusion/fusion.client';
+import { ProjectsService } from '../projects/projects.service';
 
 import { AskRequestValidationError, invalidRequestBody, parseAskRequest } from './ask.dto';
 import { AskService } from './ask.service';
+import { assertProjectAccess } from './project-retrieval';
 
 /** What POST /api/ask answers while fusion cannot answer. */
 const FUSION_UNAVAILABLE_BODY: ApiErrorBody = {
@@ -51,6 +59,7 @@ export class AskController {
   constructor(
     private readonly ask: AskService,
     private readonly policy: AccessPolicyService,
+    private readonly projects: ProjectsService,
   ) {}
 
   @Post('ask')
@@ -67,7 +76,12 @@ export class AskController {
       }
       throw err;
     }
-    const sources = this.policy.resolveSources(access, parsed.sources, req);
+    let sources: AgentSource[] | undefined;
+    if (parsed.projectId !== undefined) {
+      await assertProjectAccess(this.projects, this.policy, access, req, parsed.projectId);
+    } else {
+      sources = this.policy.resolveSources(access, parsed.sources, req);
+    }
 
     const requestId = requestIdFromHeaders(req);
     const userId = (req as Request & { userId?: string }).userId;

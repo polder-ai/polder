@@ -35,6 +35,7 @@ import { createInMemoryDataSource } from '../persistence/test-utils';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
 import { UserEntity } from '../persistence/entities/user.entity';
+import { ProjectsService } from '../projects/projects.service';
 import type { RerankService } from '../rerank/rerank.service';
 import type { ThreadRelevanceService } from '../threads/thread-relevance.service';
 import { ThreadsService } from '../threads/threads.service';
@@ -134,6 +135,8 @@ describe('POST /api/chat/stream — roles and permissions', () => {
       providers: [
         { provide: ChatStreamService, useValue: chat },
         { provide: AccessPolicyService, useValue: policy },
+        // No project questions here; chat-stream.project.spec.ts covers them.
+        { provide: ProjectsService, useValue: {} },
       ],
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });

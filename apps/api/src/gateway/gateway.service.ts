@@ -11,11 +11,18 @@
  * (fetching → done | skipped) so that the streaming SSE endpoint can forward
  * them to the client. The synchronous `fanOut` collects the same events for
  * the /api/ask flow.
+ *
+ * A question about a user's project (AskRequest.projectId, ADR 0017) passes
+ * the project search as `options.project`: it then replaces the agent fan-out
+ * (no agent is queried, `sources` is ignored) and runs as one retrieval of
+ * source `project`, with `agent.project.*` events and the same failure
+ * isolation. The search comes from the caller (ProjectsService.searchProject),
+ * so this module does not depend on the projects module.
  */
 
 import { Injectable, Logger } from '@nestjs/common';
 import { Observable, Subject } from 'rxjs';
-import type { AgentSource, Snippet, StreamPhase } from '@polder-ai/shared-types';
+import type { AgentSource, RetrievalSource, Snippet, StreamPhase } from '@polder-ai/shared-types';
 
 import { ConfluenceClient } from './confluence.client';
 import { JiraClient } from './jira.client';
@@ -23,8 +30,8 @@ import { FilesystemClient } from './filesystem.client';
 
 export interface FanOutResult {
   snippets: Snippet[];
-  latencies: Partial<Record<AgentSource, number | null>>;
-  errors: Partial<Record<AgentSource, string>>;
+  latencies: Partial<Record<RetrievalSource, number | null>>;
+  errors: Partial<Record<RetrievalSource, string>>;
 }
 
 interface FanOutOptions {
@@ -33,11 +40,17 @@ interface FanOutOptions {
   requestId?: string;
   /** Optional abort signal — when triggered, in-flight agent calls are canceled. */
   signal?: AbortSignal;
+  /**
+   * A user's project search: when set, the only retrieval (source `project`); no agent is
+   * queried. It owns its abort signal and must reject with a message that is safe to show:
+   * the message becomes the skipped reason and `errors.project`.
+   */
+  project?: () => Promise<Snippet[]>;
 }
 
 /** Single transition event emitted by `fanOutObservable`. */
 export interface FanOutEvent {
-  source: AgentSource;
+  source: RetrievalSource;
   phase: StreamPhase;
   /** Wall-clock latency in ms. Present on `done` and `skipped`. */
   latencyMs?: number;
@@ -48,7 +61,7 @@ export interface FanOutEvent {
 }
 
 interface AgentTask {
-  source: AgentSource;
+  source: RetrievalSource;
   invoke: () => Promise<Snippet[]>;
 }
 
@@ -94,10 +107,12 @@ export class GatewayService {
    *
    * The optional `signal` is forwarded to every agent client so that an
    * upstream client disconnect (SSE unsubscribe) cancels in-flight calls.
+   * With `options.project` the project search is the only task.
    */
   fanOutObservable(question: string, options: FanOutOptions = {}): Observable<FanOutEvent> {
     const enabled: AgentSource[] = options.sources ?? ['confluence', 'jira', 'filesystem'];
-    const sourcesSet = new Set<AgentSource>(enabled);
+    // A project question queries no agent.
+    const sourcesSet = new Set<AgentSource>(options.project ? [] : enabled);
     const callOptions = {
       topK: options.topK,
       requestId: options.requestId,
@@ -105,6 +120,9 @@ export class GatewayService {
     };
 
     const tasks: AgentTask[] = [];
+    if (options.project) {
+      tasks.push({ source: 'project', invoke: options.project });
+    }
     if (sourcesSet.has('confluence')) {
       tasks.push({
         source: 'confluence',
@@ -126,7 +144,7 @@ export class GatewayService {
       const sub = subject.subscribe(subscriber);
 
       // Emit fetching events synchronously, then kick off the calls.
-      const starts = new Map<AgentSource, number>();
+      const starts = new Map<RetrievalSource, number>();
       const promises = tasks.map((t) => {
         starts.set(t.source, Date.now());
         subject.next({ source: t.source, phase: this.phaseFor(t.source, 'fetching') });
@@ -164,7 +182,7 @@ export class GatewayService {
     });
   }
 
-  private phaseFor(source: AgentSource, kind: 'fetching' | 'done' | 'skipped'): StreamPhase {
+  private phaseFor(source: RetrievalSource, kind: 'fetching' | 'done' | 'skipped'): StreamPhase {
     return `agent.${source}.${kind}` as StreamPhase;
   }
 }

@@ -9,7 +9,11 @@
  *   3. fan out the question across the RAG agents in parallel — exactly the
  *      sources the controller resolved against the user's access
  *      (`ctx.sources`) — forwarding each `agent.<source>.fetching` and
- *      `agent.<source>.done|skipped` transition as it happens
+ *      `agent.<source>.done|skipped` transition as it happens. With a
+ *      `projectId`, search only that project instead (one `project`
+ *      retrieval, `agent.project.*` phases, no agent; the controller checked
+ *      ownership); a failed project search is a skipped step like a failed
+ *      agent
  *   4. emit `fusion.start` with the total snippet count
  *   5. if 0 snippets: emit the `no_results` fallback answer (in the
  *      configured `language`) and a `done` carrying
@@ -34,18 +38,20 @@
  * `interrupted`, so a reload shows it as a partial answer.
  */
 
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import type {
   AgentSource,
   AskRequest,
   Citation,
   DoneEvent,
+  RetrievalSource,
   Snippet,
   StreamEvent,
 } from '@polder-ai/shared-types';
 
 import { IDENTITY_ANSWER_CODE, NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
+import { projectSearch } from '../ask/project-retrieval';
 import {
   answerText,
   DEFAULT_LANGUAGE,
@@ -57,6 +63,7 @@ import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { GatewayService } from '../gateway/gateway.service';
 import { FusionService } from '../fusion/fusion.service';
+import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadRelevanceService } from '../threads/thread-relevance.service';
 import { ThreadsService } from '../threads/threads.service';
@@ -88,6 +95,8 @@ export class ChatStreamService {
     /** The assistant for identity answers, read per request; the default serves specs as above. */
     @Inject(GATEWAY_ASSISTANT)
     private readonly assistant: SettingSource<AssistantConfig> = DEFAULT_ASSISTANT,
+    /** Project questions (AskRequest.projectId); absent in hand-built specs without projects. */
+    @Optional() private readonly projects?: ProjectsService,
   ) {}
 
   stream(req: AskRequest, requestId: string, ctx: ChatStreamContext = {}): Observable<StreamEvent> {
@@ -95,8 +104,8 @@ export class ChatStreamService {
       const start = Date.now();
       const controller = new AbortController();
 
-      const latencies: Partial<Record<AgentSource, number | null>> = {};
-      const errors: Partial<Record<AgentSource, string>> = {};
+      const latencies: Partial<Record<RetrievalSource, number | null>> = {};
+      const errors: Partial<Record<RetrievalSource, string>> = {};
       const snippets: Snippet[] = [];
 
       // Accumulator for the assistant tokens — used both to emit the final
@@ -192,13 +201,21 @@ export class ChatStreamService {
           return;
         }
 
-        // 2) Fan out across the granted agents.
+        // 2) Fan out across the granted agents, or search only the project.
         const fanOutSub = this.gateway
           .fanOutObservable(req.question, {
             sources: ctx.sources ?? req.sources,
             topK: req.topK,
             requestId,
             signal: controller.signal,
+            project:
+              req.projectId === undefined
+                ? undefined
+                : projectSearch(this.projects, userId, req.projectId, req.question, {
+                    topK: req.topK,
+                    requestId,
+                    signal: controller.signal,
+                  }),
           })
           .subscribe({
             next: (evt) => {
@@ -277,7 +294,10 @@ export class ChatStreamService {
               type: 'error',
               source: 'gateway',
               code: 'no_sources_reached',
-              message: 'No sources reached: every agent failed or returned nothing.',
+              message:
+                req.projectId === undefined
+                  ? 'No sources reached: every agent failed or returned nothing.'
+                  : 'No sources reached: the project search failed or returned nothing.',
             });
             const noResults = answerText(NO_RESULTS_ANSWER_CODE, readSetting(this.language));
             subscriber.next({ type: 'token', text: noResults });
@@ -454,8 +474,8 @@ export class ChatStreamService {
   private assembleMeta(
     requestId: string,
     startMs: number,
-    latencies: Partial<Record<AgentSource, number | null>>,
-    errors: Partial<Record<AgentSource, string>>,
+    latencies: Partial<Record<RetrievalSource, number | null>>,
+    errors: Partial<Record<RetrievalSource, string>>,
     fusionLatencyMs: number,
   ): DoneEvent['meta'] {
     const meta: DoneEvent['meta'] = {
