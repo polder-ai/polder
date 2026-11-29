@@ -7,6 +7,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Logger } from '@nestjs/common';
 import { DataSource, MigrationInterface } from 'typeorm';
 
 import { MIGRATIONS } from '../data-source-options';
@@ -259,6 +260,36 @@ describe('migration 000011 drop-legacy-tables', () => {
     } finally {
       await upgraded.destroy();
       await clean.destroy();
+    }
+  });
+
+  it('warns with table names and row counts, never contents, before dropping filled tables', async () => {
+    const file = join(dir, 'filled.db');
+    await withLegacyTables(file);
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const ds = source(file, ALL);
+    await ds.initialize();
+    try {
+      await ds.runMigrations({ transaction: 'each' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = String(warn.mock.calls[0][0]);
+      expect(message).toContain('specials_quota (1)');
+      expect(message).toContain('specials_audit_log (1)');
+      expect(message).not.toContain('u1');
+    } finally {
+      warn.mockRestore();
+      await ds.destroy();
+    }
+  });
+
+  it('logs nothing when the legacy tables are absent', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const ds = await fresh();
+    try {
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      await ds.destroy();
     }
   });
 

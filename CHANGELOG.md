@@ -265,7 +265,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A fresh install no longer creates database tables that no code uses. A new migration (000011)
   drops those tables from existing databases if they are present, so upgraded and fresh
   databases end with the same schema. The migration chain keeps every name and number, so
-  existing databases upgrade as usual.
+  existing databases upgrade as usual. If a dropped table still held rows, the API logs a
+  warning with the table names and row counts at startup.
 - The fusion evaluation set, the embedding-parity check, and the example configuration no longer
   use real-world names: the `legislation` source kind is now `policy`, laws, bodies, and tickets
   are fictional, and the parity sentences match the bundled sample corpus. The evaluation set
