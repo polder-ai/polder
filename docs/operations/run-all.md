@@ -226,6 +226,17 @@ still get the token, from run-all or from the environment a process was started 
   the document tools in the web app then answer 502. To run the service by hand, set the same
   `POLDER_DOCUMENT_TOOLS_TOKEN` in the shell of the service and of the gateway.
 
+### The projects token
+
+The filesystem agent's `/projects` routes need a token of their own, handled the same way as the
+document-tools token: one random token per run, kept across restarts and reloads, passed only in
+the environment as `POLDER_FILESYSTEM_PROJECTS_TOKEN` to the services with `projects_token: true`
+(in the shipped inventory `filesystem-agent` and the gateway, `api`), never logged, and not in the
+run file or in `--list`. run-all drops an inherited value and does not take it from `.env`.
+Without a valid token the agent still starts, logs one warning, and answers every `/projects`
+route 503. To run the agent and the gateway by hand, set the same
+`POLDER_FILESYSTEM_PROJECTS_TOKEN` in both shells.
+
 ## Configuration file
 
 Each entry under `services:` has a `type`, which selects one handler in `SERVICE_TYPES` in
@@ -292,6 +303,10 @@ fallback; `--list` names the values that came from the profile. Every type also 
 - `document_tools_token: true`: the service gets this run's document-tools token in
   `POLDER_DOCUMENT_TOOLS_TOKEN`; see [The document-tools token](#the-document-tools-token). The
   shipped `document-tools` and `api` entries have it. A value other than `true` or `false` is a
+  configuration problem, and the service does not start.
+- `projects_token: true`: the service gets this run's projects token in
+  `POLDER_FILESYSTEM_PROJECTS_TOKEN`; see [The projects token](#the-projects-token). The shipped
+  `filesystem-agent` and `api` entries have it. A value other than `true` or `false` is a
   configuration problem, and the service does not start.
 - `start_waits: true`: `polder start` also waits until this service's port answers before it
   says Polder is ready, so a question asked right then reaches it. The shipped `fusion` and

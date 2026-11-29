@@ -81,6 +81,12 @@
 #                 logged), like the llama-server key above; a restart or a reload keeps it. The
 #                 document-tools service refuses every route except /healthz without it, and
 #                 the gateway sends it. Set it on exactly those two; absent = false.
+#   projects_token: true
+#                 the service gets this run's random projects token in
+#                 POLDER_FILESYSTEM_PROJECTS_TOKEN, handled like document_tools_token (environment
+#                 only, not in run.json, not logged, kept across a restart or a reload). The
+#                 filesystem agent refuses every /projects route without it, and the gateway
+#                 sends it. Set it on exactly those two; absent = false.
 #   start_waits: true
 #                 `polder start` waits until this service's port answers too, not only the
 #                 gateway, before it says Polder is ready: the services an answer needs. When
@@ -317,6 +323,8 @@ services:
     port: 7777
     requires_config: agents/filesystem/config.yaml
     config_env: POLDER_FILESYSTEM_CONFIG
+    # Every /projects route needs this run's token; the gateway gets the same one.
+    projects_token: true
     env:
       HF_HUB_OFFLINE: "1"
     restart: on-failure
@@ -405,6 +413,8 @@ services:
     gateway: true
     # Sent to the document-tools service, which refuses requests without it.
     document_tools_token: true
+    # Sent to the filesystem agent's /projects routes, which refuse requests without it.
+    projects_token: true
     # A fresh install starts with the gateway alone: it serves the setup wizard.
     setup: true
     web_build: true

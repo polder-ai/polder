@@ -303,15 +303,29 @@ _SECRET_ARG_FLAGS = ("--api-key",)
 # API gateway, which sends it). It is never logged, never on argv, and not in run.json: no program
 # outside the run needs it. A restart or a reload keeps the token of the run.
 ENV_DOCUMENT_TOOLS_TOKEN = "POLDER_DOCUMENT_TOOLS_TOKEN"
+# The bearer token of the filesystem agent's /projects routes. Without one, any local process
+# could create and change projects there. Handled like the document-tools token: one random
+# token per run (projects_token()), through the environment only, to the services whose spec has
+# `projects_token: true` (in the shipped inventory: the filesystem agent and the API gateway,
+# which sends it). Never logged, never on argv, not in run.json; a restart or a reload keeps it.
+ENV_FILESYSTEM_PROJECTS_TOKEN = "POLDER_FILESYSTEM_PROJECTS_TOKEN"
 # Variables run-all sets for each run itself; main() drops inherited ones and the .env file
 # cannot set them.
 RUN_OWNED_ENV = frozenset(
-    {ENV_CONTROL_URL, ENV_CONTROL_TOKEN, ENV_LLAMA_API_KEY, ENV_DOCUMENT_TOOLS_TOKEN}
+    {
+        ENV_CONTROL_URL,
+        ENV_CONTROL_TOKEN,
+        ENV_LLAMA_API_KEY,
+        ENV_DOCUMENT_TOOLS_TOKEN,
+        ENV_FILESYSTEM_PROJECTS_TOKEN,
+    }
 )
 _llama_key_lock = threading.Lock()
 _llama_key = ""
 _document_tools_token_lock = threading.Lock()
 _document_tools_token = ""
+_projects_token_lock = threading.Lock()
+_projects_token = ""
 
 # After Ctrl+C a service gets this long to finish its own shutdown before it is
 # killed: uvicorn drains requests and runs its lifespan shutdown, and SQLite
@@ -449,8 +463,8 @@ def load_env_file(path: Path) -> int:
     logged).
 
     The variables run-all hands out itself for this run (RUN_OWNED_ENV: the control
-    channel's address and token, the llama-server key, the document-tools token) are never
-    taken from the file: a stale value there would otherwise reach every child.
+    channel's address and token, the llama-server key, the document-tools and projects tokens)
+    are never taken from the file: a stale value there would otherwise reach every child.
 
     NO_PROXY, in any spelling, is the exception to "the shell wins" (#103): run-all has
     already set NO_PROXY and no_proxy (the shell's entries, then the loopback names), so the
@@ -530,6 +544,9 @@ class ResolvedCommand:
     # document_tools_token()); "" = none. Set by resolve_command() for a spec with
     # `document_tools_token: true`, and likewise added only when the child starts.
     document_tools_token_env: str = ""
+    # Likewise for this run's projects token (see projects_token()), for a spec with
+    # `projects_token: true`.
+    projects_token_env: str = ""
 
 
 # tools/setup-llama.py installs llama.cpp under install_dir (tools/llama.yaml) and records the
@@ -1324,7 +1341,8 @@ def resolve_command(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     """Translate a YAML spec into a concrete subprocess argv + cwd + env.
 
     A spec with `document_tools_token: true` gets this run's document-tools token when it starts
-    (ResolvedCommand.document_tools_token_env), whatever its type.
+    (ResolvedCommand.document_tools_token_env), and one with `projects_token: true` this run's
+    projects token (ResolvedCommand.projects_token_env), whatever its type.
     """
     spec_type = spec.get("type")
     handler = SERVICE_TYPES.get(str(spec_type))
@@ -1334,9 +1352,16 @@ def resolve_command(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     wants_token = spec.get("document_tools_token", False)
     if not isinstance(wants_token, bool):
         raise ValueError(f"{name}: document_tools_token must be true or false, not {wants_token!r}")
+    wants_projects_token = spec.get("projects_token", False)
+    if not isinstance(wants_projects_token, bool):
+        raise ValueError(
+            f"{name}: projects_token must be true or false, not {wants_projects_token!r}"
+        )
     resolved = handler.resolve(name, spec)
     if wants_token:
         resolved = replace(resolved, document_tools_token_env=ENV_DOCUMENT_TOOLS_TOKEN)
+    if wants_projects_token:
+        resolved = replace(resolved, projects_token_env=ENV_FILESYSTEM_PROJECTS_TOKEN)
     return resolved
 
 
@@ -1492,6 +1517,20 @@ def document_tools_token() -> str:
         return _document_tools_token
 
 
+def projects_token() -> str:
+    """This run's projects token: random (``secrets.token_urlsafe(32)``), made once.
+
+    Every child whose spec has `projects_token: true` gets the same token, after a restart and a
+    reload too. Never log it.
+    """
+    global _projects_token
+    with _projects_token_lock:
+        if not _projects_token:
+            _projects_token = secrets.token_urlsafe(32)
+            remember_secret(_projects_token)
+        return _projects_token
+
+
 def loggable_cmd(cmd: list[str]) -> str:
     """``cmd`` as one line for the log, with the value of a secret flag (`--api-key`) hidden."""
     parts: list[str] = []
@@ -1513,14 +1552,17 @@ def loggable_cmd(cmd: list[str]) -> str:
 
 def child_env(resolved: ResolvedCommand) -> dict[str, str]:
     """The environment a child starts with: run-all's own, the service's `env`, the loopback
-    names in NO_PROXY, this run's llama-server API key under ``resolved.llama_key_env``, and
-    this run's document-tools token under ``resolved.document_tools_token_env`` (both last, so a
-    service's `env` cannot replace them)."""
+    names in NO_PROXY, this run's llama-server API key under ``resolved.llama_key_env``, this
+    run's document-tools token under ``resolved.document_tools_token_env``, and this run's
+    projects token under ``resolved.projects_token_env`` (all last, so a service's `env` cannot
+    replace them)."""
     env = {**os.environ, **resolved.env}
     if resolved.llama_key_env:
         env[resolved.llama_key_env] = llama_api_key()
     if resolved.document_tools_token_env:
         env[resolved.document_tools_token_env] = document_tools_token()
+    if resolved.projects_token_env:
+        env[resolved.projects_token_env] = projects_token()
     return with_loopback_no_proxy(env)
 
 
@@ -1566,7 +1608,7 @@ _STACK_FRAME = re.compile(r"^\s*(?:at\s|File \")")
 _ANSI_SEQUENCE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 LAST_ERROR_MAX_CHARS = 500
 # The values of this run's own secrets (the llama-server key, the control-channel token, the
-# document-tools token): masked in `last_error` whatever the shape they appear in.
+# document-tools and projects tokens): masked in `last_error` whatever the shape they appear in.
 # A frozenset that is replaced, never changed in place, so a pump thread can iterate it safely.
 _run_secrets: frozenset[str] = frozenset()
 
@@ -4317,6 +4359,9 @@ def main() -> int:
     # And the document-tools token: only the flagged children get this run's (#120).
     os.environ.pop(ENV_DOCUMENT_TOOLS_TOKEN, None)
     document_tools_token()
+    # And the projects token: only the flagged children get this run's.
+    os.environ.pop(ENV_FILESYSTEM_PROJECTS_TOKEN, None)
+    projects_token()
     # Loopback is never proxied, for every child: services, setup jobs and builds (#53).
     no_proxy = with_loopback_no_proxy(dict(os.environ))
     for name in ("NO_PROXY", "no_proxy"):
