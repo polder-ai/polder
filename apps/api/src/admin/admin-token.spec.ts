@@ -5,6 +5,7 @@
  * PowerShell runs, and once for real on a Windows host).
  */
 
+import { spawnSync } from 'node:child_process';
 import fs, {
   mkdirSync,
   mkdtempSync,
@@ -31,6 +32,7 @@ import {
   loadOrCreateAdminToken,
   parseSddl,
   powershellPath,
+  readSddl,
   runWithoutShell,
   whoamiPath,
   windowsUser,
@@ -54,6 +56,52 @@ function whoamiOutput(admin = false, sid = USER_SID): string {
     admin ? '"BUILTIN\\Administrators","Alias","S-1-5-32-544","Group used for deny only"' : '',
   ];
   return `"EXAMPLE\\alex","${sid}"\r\n\r\n${groups.filter(Boolean).join('\r\n')}\r\n`;
+}
+
+/**
+ * On a Windows host, why a token was not written: the warnings, the account, and how the access
+ * lists of `paths` read (SDDL and SIDs only; the warnings never hold the token). A spec that
+ * expects a written token fails with this text, so a CI log shows the cause.
+ */
+function windowsDiagnosis(warnings: readonly string[], paths: readonly string[]): string {
+  const lines = [
+    `warnings: ${JSON.stringify(warnings)}`,
+    `windowsUser: ${JSON.stringify(windowsUser(process.env, runWithoutShell))}`,
+    `PSModulePath: ${process.env['PSModulePath'] ?? '(unset)'}`,
+  ];
+  for (const path of paths) {
+    lines.push(
+      `readSddl(${path}): ${JSON.stringify(readSddl(path, process.env, runWithoutShell))}`,
+    );
+    const getAcl = spawnSync(
+      powershellPath(process.env),
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '(Get-Acl -LiteralPath $env:P).Sddl',
+      ],
+      { env: { ...process.env, P: path }, encoding: 'utf-8', windowsHide: true, timeout: 30_000 },
+    );
+    lines.push(
+      `Get-Acl(${path}): exit ${getAcl.status}, stdout ${JSON.stringify(getAcl.stdout?.trim())}, ` +
+        `stderr ${JSON.stringify(getAcl.stderr?.trim().slice(0, 800))}`,
+    );
+  }
+  return lines.join('\n');
+}
+
+/** Expects a token written to disk; on Windows a failure says why (windowsDiagnosis). */
+function expectGenerated(
+  source: string,
+  warnings: readonly string[],
+  paths: readonly string[],
+): void {
+  if (source !== 'generated' && process.platform === 'win32') {
+    throw new Error(`source "${source}", not "generated"\n${windowsDiagnosis(warnings, paths)}`);
+  }
+  expect(source).toBe('generated');
 }
 
 interface FakeWindows {
@@ -153,8 +201,13 @@ describe('admin token', () => {
   });
 
   it('creates the file once, then reads it back', () => {
-    const first = loadOrCreateAdminToken({ env: {}, databasePath: db });
-    expect(first.source).toBe('generated');
+    const warnings: string[] = [];
+    const first = loadOrCreateAdminToken({
+      env: {},
+      databasePath: db,
+      warn: (message) => warnings.push(message),
+    });
+    expectGenerated(first.source, warnings, [dir, join(dir, 'state')]);
     expect(first.path).toBe(join(dir, 'state', ADMIN_TOKEN_FILE));
     expect(readFileSync(first.path!, 'utf-8').trim()).toBe(first.value);
 
@@ -661,13 +714,13 @@ describe('admin token', () => {
         const path = join(dir, ADMIN_TOKEN_FILE);
         const old = generateAdminToken();
         writeFileSync(path, `${old}\n`);
-        const warn = jest.fn();
+        const warnings: string[] = [];
         const token = loadOrCreateAdminToken({
           env: { ...process.env, POLDER_DATA_DIR: dir, POLDER_ADMIN_TOKEN: '' },
           databasePath: db,
-          warn,
+          warn: (message) => warnings.push(message),
         });
-        expect(token.source).toBe('generated');
+        expectGenerated(token.source, warnings, [dir, path]);
         expect(token.value).not.toBe(old);
         expect(readFileSync(path, 'utf-8').trim()).toBe(token.value);
         const user = windowsUser(process.env, runWithoutShell);
@@ -686,11 +739,13 @@ describe('admin token', () => {
       'on this host: the new file grants only the current user',
       () => {
         const folder = join(dir, 'real-acl');
+        const warnings: string[] = [];
         const token = loadOrCreateAdminToken({
           env: { ...process.env, POLDER_DATA_DIR: folder, POLDER_ADMIN_TOKEN: '' },
           databasePath: db,
+          warn: (message) => warnings.push(message),
         });
-        expect(token.source).toBe('generated');
+        expectGenerated(token.source, warnings, [dir, folder]);
         const user = windowsUser(process.env, runWithoutShell);
         const sddl = runWithoutShell(
           powershellPath(process.env),

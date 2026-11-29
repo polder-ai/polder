@@ -343,7 +343,7 @@ export function windowsAcl(
  * The SDDL of `path` from `Get-Acl` in Windows PowerShell. The path travels in an environment
  * variable, never in the command text. Null when PowerShell fails or prints no SDDL.
  */
-function readSddl(path: string, env: NodeJS.ProcessEnv, run: RunProgram): string | null {
+export function readSddl(path: string, env: NodeJS.ProcessEnv, run: RunProgram): string | null {
   const result = run(
     powershellPath(env),
     [
