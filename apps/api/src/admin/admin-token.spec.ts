@@ -32,7 +32,6 @@ import {
   parseSddl,
   powershellPath,
   readSddl,
-  restrictToOwner,
   runWithoutShell,
   whoamiPath,
   windowsUser,
@@ -74,28 +73,52 @@ function windowsDiagnosis(warnings: readonly string[], paths: readonly string[])
   for (const path of paths) {
     lines.push(`readSddl(${path}): ${JSON.stringify(readSddl(path, env, runWithoutShell))}`);
   }
-  // A folder made like a staging folder, in the first path: how its list reads at each step.
-  const probe = join(paths[0] ?? tmpdir(), `.probe-${process.pid}`);
+  // Folders made like a staging folder, in the first path: how icacls variants leave them.
+  const base = paths[0] ?? tmpdir();
+  const grant = `*${user?.sid ?? 'S-1-0-0'}:(OI)(CI)F`;
+  const variants: [string, string, string[][]][] = [
+    ['combined', base, [['/inheritance:r', '/grant:r', grant]]],
+    ['inheritance only', base, [['/inheritance:r']]],
+    ['grant, then inheritance', base, [['/grant:r', grant], ['/inheritance:r']]],
+    [
+      'with remove:g',
+      base,
+      [
+        [
+          '/inheritance:r',
+          '/remove:g',
+          '*S-1-5-18',
+          '*S-1-5-32-544',
+          '*S-1-3-4',
+          '/grant:r',
+          grant,
+        ],
+      ],
+    ],
+    [
+      'combined, nested',
+      join(base, `.probe-${process.pid}-combined`),
+      [['/inheritance:r', '/grant:r', grant]],
+    ],
+  ];
+  const made: string[] = [];
   try {
-    mkdirSync(probe);
-    lines.push(`probe made: ${JSON.stringify(readSddl(probe, env, runWithoutShell))}`);
-    const limited = restrictToOwner(
-      probe,
-      '(OI)(CI)F',
-      env,
-      runWithoutShell,
-      (m) => lines.push(m),
-      user?.sid ?? null,
-    );
-    const sddl = readSddl(probe, env, runWithoutShell);
-    lines.push(`probe limited (${limited}): ${JSON.stringify(sddl)}`);
-    if (user !== null && sddl !== null) {
-      lines.push(`probe parsed: ${JSON.stringify(parseSddl(sddl, user.sid, [], user.aliases))}`);
+    for (const [label, parent, calls] of variants) {
+      const probe = join(parent, `.probe-${process.pid}-${label.replace(/[^a-z]+/g, '-')}`);
+      mkdirSync(probe);
+      made.unshift(probe);
+      for (const args of calls) {
+        const r = runWithoutShell(icaclsPath(env), [probe, ...args]);
+        lines.push(
+          `probe ${label}: icacls ${args.join(' ')} -> ${r.status} ${JSON.stringify(r.stdout?.trim())}`,
+        );
+      }
+      lines.push(`probe ${label}: ${JSON.stringify(readSddl(probe, env, runWithoutShell))}`);
     }
   } catch (err) {
     lines.push(`probe failed: ${String(err)}`);
   } finally {
-    rmSync(probe, { recursive: true, force: true });
+    for (const probe of made) rmSync(probe, { recursive: true, force: true });
   }
   return lines.join('\n');
 }
