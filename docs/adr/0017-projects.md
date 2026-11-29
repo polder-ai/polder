@@ -97,8 +97,11 @@ only.
   remove that project's snippets from the owner's stored thread messages. The answer text stays.
 - **If the agent is unreachable,** the delete fails with 503 and nothing is half-deleted.
 - **Orphans.** When the gateway starts, it lists the agent's projects and deletes any that have no
-  gateway row.
-- **If the filesystem agent is down,** every Projects route answers 503 and says so.
+  gateway row. It deletes nothing, and logs the counts, when its own database has no projects or
+  when more than half of the agent's projects would be removed: both point to a wrong or restored
+  database rather than to leftovers.
+- **If the filesystem agent is down,** every Projects route that needs it (detail, upload, and
+  the deletes) answers 503 and says so; listing, creating, and renaming projects keep working.
 
 ## Consequences
 
