@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import pickle
 from pathlib import Path
 
 import numpy as np
@@ -78,13 +77,6 @@ def test_invalid_json_raises(tmp_path: Path) -> None:
         load_shard_metadata(path)
 
 
-def test_pkl_path_maps_to_json(tmp_path: Path) -> None:
-    save_shard_metadata(RECORDS, tmp_path / "meta.pkl")
-    assert (tmp_path / "meta.json").exists()
-    assert not (tmp_path / "meta.pkl").exists()
-    assert load_metadata(tmp_path / "meta.pkl") == RECORDS
-
-
 def test_numpy_values_are_serialized(tmp_path: Path) -> None:
     path = tmp_path / "meta.json"
     record = {"i": np.int64(3), "f": np.float32(0.5), "v": np.array([1, 2])}
@@ -97,12 +89,13 @@ def test_unsupported_values_still_raise(tmp_path: Path) -> None:
         save_metadata([{"x": object()}], tmp_path / "meta.json")
 
 
-def test_legacy_pickle_is_migrated_once(tmp_path: Path) -> None:
+def test_a_pkl_file_next_to_the_sidecar_is_never_read(tmp_path: Path) -> None:
+    """Only JSON is loaded: a .pkl file is neither deserialized nor removed."""
     pkl = tmp_path / "meta.pkl"
-    pkl.write_bytes(pickle.dumps(RECORDS))
+    pkl.write_bytes(b"not a sidecar")
 
     shard = load_shard_metadata(tmp_path / "meta.json")
-    assert shard.records == RECORDS
-    assert shard.format_version == LEGACY_SHARD_METADATA_FORMAT_VERSION
-    assert not pkl.exists()
-    assert json.loads((tmp_path / "meta.json").read_text(encoding="utf-8")) == RECORDS
+    assert shard.records == []
+    assert shard.format_version == SHARD_METADATA_FORMAT_VERSION
+    assert pkl.read_bytes() == b"not a sidecar"
+    assert not (tmp_path / "meta.json").exists()

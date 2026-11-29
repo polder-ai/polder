@@ -16,8 +16,7 @@ KNOWN LIMITATION: this path harvests no images at all.
     Unlike ZipFetcher, this fetcher calls ``extract_page_text(html)`` WITHOUT an image
     lookup, and it never downloads attachments. Pages synced through the REST API
     therefore get:
-      - no image markers in ``full_text`` (the legacy ``[afbeelding: …]`` markers, which
-        keep their historical spelling for index compatibility),
+      - no image markers (``[image: …]``) in ``full_text``,
       - no bytes in the MediaStore and no ``media`` / ``media_refs`` rows,
       - consequently an empty ``images[]`` in ``/ask`` sources.
     Since ``api.enabled`` is false by default this is harmless, but enabling it would

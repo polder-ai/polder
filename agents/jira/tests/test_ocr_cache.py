@@ -53,10 +53,12 @@ class OcrSpy:
     def __init__(self, text: str = OCR_TEXT) -> None:
         self.text = text
         self.calls = 0
+        self.langs: list[str] = []
         self.error: Exception | None = None
 
     def __call__(self, *args, **kwargs) -> str:
         self.calls += 1
+        self.langs.append(kwargs.get("lang", ""))
         if self.error is not None:
             raise self.error
         return self.text
@@ -233,7 +235,6 @@ def test_changed_ocr_parameters_invalidate_the_cache(
     tmp_path: Path,
     db: Database,
     spy: OcrSpy,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     exports = tmp_path / "exports"
     _build_backup_zip(exports)
@@ -241,13 +242,16 @@ def test_changed_ocr_parameters_invalidate_the_cache(
 
     ZipFetcher(settings, db, exports_dir=exports).fetch()
     assert spy.calls == 1
+    assert spy.langs == ["eng"]
 
     # A different language set produces a different fingerprint.
-    monkeypatch.setattr("polder_agent_jira.fetcher.zip_fetcher._TESS_LANG", "deu")
-    second = ZipFetcher(settings, db, exports_dir=exports)
+    second = ZipFetcher(
+        _settings(tmp_path / "media", ocr_languages=["eng", "deu"]), db, exports_dir=exports
+    )
     second.fetch()
 
     assert spy.calls == 2
+    assert spy.langs == ["eng", "eng+deu"]
     assert second.media_counters.ocr_cache_hits == 0
     assert second.media_counters.ocr_ran == 1
 
@@ -255,8 +259,9 @@ def test_changed_ocr_parameters_invalidate_the_cache(
 def test_fingerprint_names_engine_language_and_psm() -> None:
     fingerprint = ocr_params_fingerprint()
     assert fingerprint.startswith("tesseract-")
-    assert "eng+nld" in fingerprint
+    assert "|eng|" in fingerprint
     assert "--psm 6" in fingerprint
+    assert "|eng+deu|" in ocr_params_fingerprint(languages=["eng", "deu"])
 
 
 def test_ocr_disabled_never_touches_the_cache(

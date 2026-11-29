@@ -11,19 +11,12 @@ locale catalog (``locales/<language>/rag.yaml``), not from this module.
 
 import functools
 import logging
-import sys
-from pathlib import Path
 
 from polder_agent_filesystem.config import Settings
 from polder_agent_filesystem.rag.media_filter import filter_boilerplate_images
 from polder_agent_filesystem.storage.database import Database
-
-# Legacy import shim from the pre-package layout: put the agent root on sys.path.
-_REPO_ROOT = str(Path(__file__).resolve().parents[3])
-if _REPO_ROOT not in sys.path:
-    sys.path.insert(0, _REPO_ROOT)
-from polder_sdk.inference_client import InferenceClient, InferenceError  # noqa: E402
-from polder_sdk.locale import Catalog, load_catalog  # noqa: E402
+from polder_sdk.inference_client import InferenceClient, InferenceError
+from polder_sdk.locale import Catalog, load_catalog
 
 logger = logging.getLogger("filesystem.rag.synthesize")
 

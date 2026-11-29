@@ -16,6 +16,7 @@ import re
 import shutil
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -29,9 +30,9 @@ logger = logging.getLogger("confluence.processor.content_extractor")
 # pytesseract reports a clear "not found" error that is logged per image.
 _TESSERACT_EXE = shutil.which("tesseract") or "tesseract"
 _OCR_ENGINE = "tesseract"
-# English plus Dutch traineddata. Part of the OCR cache fingerprint: changing it
-# invalidates every cached OCR result.
-_TESS_LANG = "eng+nld"
+# Tesseract languages when ocr.languages is not set. The language set is part of
+# the OCR cache fingerprint: changing it invalidates every cached OCR result.
+DEFAULT_OCR_LANGUAGES: tuple[str, ...] = ("eng",)
 _TESS_PSM = "6"
 
 ATTACH_EXT_ALLOW: frozenset[str] = frozenset({".pdf", ".docx", ".svg", ".png", ".jpg", ".jpeg"})
@@ -59,22 +60,30 @@ class OcrCache(Protocol):
     def put(self, text: str) -> None: ...
 
 
+def _tess_lang(languages: Sequence[str] | None) -> str:
+    """Tesseract ``lang`` argument for ``ocr.languages`` (``eng+deu`` style)."""
+    return "+".join(languages or DEFAULT_OCR_LANGUAGES)
+
+
 def ocr_params_fingerprint(
-    vlm_enabled: bool = False, vlm_model: str = "", vlm_min_chars: int = 0
+    vlm_enabled: bool = False,
+    vlm_model: str = "",
+    vlm_min_chars: int = 0,
+    languages: Sequence[str] | None = None,
 ) -> str:
     """Fingerprint of the OCR settings a cached result was produced with.
 
     Cached text stays valid only while the engine and its parameters are
-    unchanged; bump-free config changes (a different ``lang``, another page
-    segmentation mode) must invalidate the cache instead of silently having
-    no effect.
+    unchanged; bump-free config changes (another ``ocr.languages``, another
+    page segmentation mode) must invalidate the cache instead of silently
+    having no effect.
 
     The VLM second pass joins the fingerprint ONLY while it is enabled: with
     the defaults the string is byte-identical to what it was before the VLM
     existed, so merely shipping the feature does not invalidate a single
     cached result — flipping ``ocr.vlm_enabled`` does.
     """
-    base = f"{_OCR_ENGINE}|lang={_TESS_LANG}|psm={_TESS_PSM}"
+    base = f"{_OCR_ENGINE}|lang={_tess_lang(languages)}|psm={_TESS_PSM}"
     if vlm_enabled:
         return f"{base}|vlm|{vlm_model}|{vlm_min_chars}"
     return base
@@ -144,16 +153,15 @@ def _vlm_second_pass(text: str, img_path: str, vlm: VlmSecondPass | None) -> tup
 # Every harvested image leaves a readable, embeddable marker behind at its
 # original position in full_text:
 #
-#     [afbeelding: screenshot.png — first 200 characters of OCR text]
+#     [image: screenshot.png — first 200 characters of OCR text]
 #
-# The literal "afbeelding" prefix is a legacy (Dutch) spelling. It is stored in
-# the indexed text, so it stays as is for index compatibility and will be
-# renamed together with the next embedding version.
+# The marker is stored in the indexed text: changing its spelling changes
+# full_text and calls for an EXTRACTION_VERSION bump.
 #
 # The OCR excerpt (and the separating em dash) is omitted when the image
 # produced no text. rag/index_manager.py maps the markers back to media ids with
 # IMAGE_MARKER_RE, so both sides must stay in sync.
-IMAGE_MARKER_RE = re.compile(r"\[afbeelding: (?P<name>[^\n\]]+?)(?: — [^\]]*)?\]")
+IMAGE_MARKER_RE = re.compile(r"\[image: (?P<name>[^\n\]]+?)(?: — [^\]]*)?\]")
 MARKER_EXCERPT_CHARS: int = 200
 
 
@@ -161,8 +169,8 @@ def build_image_marker(file_name: str, ocr_text: str = "") -> str:
     """Render the image marker for one image."""
     excerpt = " ".join((ocr_text or "").split())[:MARKER_EXCERPT_CHARS].strip()
     if excerpt:
-        return f"[afbeelding: {file_name} — {excerpt}]"
-    return f"[afbeelding: {file_name}]"
+        return f"[image: {file_name} — {excerpt}]"
+    return f"[image: {file_name}]"
 
 
 def extract_page_text(
@@ -290,6 +298,7 @@ def extract_attachment_text(
     ocr_cache: OcrCache | None = None,
     vlm: VlmSecondPass | None = None,
     max_pixels: int | None = None,
+    ocr_languages: Sequence[str] | None = None,
 ) -> str:
     """Extract text from an attachment file.
 
@@ -315,6 +324,9 @@ def extract_attachment_text(
             RGBA, composites onto white and converts back — three full buffers,
             so an oversized image is a host memory event rather than one failed
             attachment.
+        ocr_languages: Tesseract languages (``ocr.languages``); None means
+            DEFAULT_OCR_LANGUAGES. Callers with an OCR cache must use the same
+            list for its fingerprint (``ocr_params_fingerprint``).
     """
     path = str(path)
     fname_ext = _lower_ext(file_name)
@@ -339,7 +351,7 @@ def extract_attachment_text(
     if fmt in ("png", "jpeg"):
         if not _ocr_size_allowed(path, file_name, max_pixels):
             return ""
-        return _ocr_cached(path, ocr_cache, vlm)
+        return _ocr_cached(path, ocr_cache, vlm, ocr_languages)
 
     return ""
 
@@ -464,7 +476,12 @@ def _detect_raster_format(path: str) -> str | None:
     return None
 
 
-def _ocr_cached(img_path: str, cache: OcrCache | None, vlm: VlmSecondPass | None = None) -> str:
+def _ocr_cached(
+    img_path: str,
+    cache: OcrCache | None,
+    vlm: VlmSecondPass | None = None,
+    languages: Sequence[str] | None = None,
+) -> str:
     """OCR one image, reusing the content-addressed cache when there is one.
 
     A failed OCR run is deliberately NOT cached: a missing Tesseract binary
@@ -473,7 +490,7 @@ def _ocr_cached(img_path: str, cache: OcrCache | None, vlm: VlmSecondPass | None
     A failed VLM second pass is not cached either (see _vlm_second_pass).
     """
     if cache is None:
-        return _ocr_tesseract(img_path, vlm)
+        return _ocr_tesseract(img_path, vlm, languages)
 
     cached = cache.get()
     if cached is not None:
@@ -481,7 +498,7 @@ def _ocr_cached(img_path: str, cache: OcrCache | None, vlm: VlmSecondPass | None
         return cached
 
     try:
-        text = _run_tesseract(img_path)
+        text = _run_tesseract(img_path, _tess_lang(languages))
     except Exception as exc:
         logger.warning("OCR failed | %s | %s", img_path, exc)
         return ""
@@ -493,10 +510,14 @@ def _ocr_cached(img_path: str, cache: OcrCache | None, vlm: VlmSecondPass | None
     return text
 
 
-def _ocr_tesseract(img_path: str, vlm: VlmSecondPass | None = None) -> str:
+def _ocr_tesseract(
+    img_path: str,
+    vlm: VlmSecondPass | None = None,
+    languages: Sequence[str] | None = None,
+) -> str:
     """OCR one image; returns '' when Tesseract is unavailable or fails."""
     try:
-        text = _run_tesseract(img_path)
+        text = _run_tesseract(img_path, _tess_lang(languages))
     except Exception as exc:
         logger.warning("OCR failed | %s | %s", img_path, exc)
         return ""
@@ -504,8 +525,11 @@ def _ocr_tesseract(img_path: str, vlm: VlmSecondPass | None = None) -> str:
     return text
 
 
-def _run_tesseract(img_path: str) -> str:
-    """Run Tesseract on one image. Raises when OCR is unavailable or fails."""
+def _run_tesseract(img_path: str, lang: str) -> str:
+    """Run Tesseract on one image with ``lang`` (``eng+deu`` style).
+
+    Raises when OCR is unavailable or fails.
+    """
     import pytesseract
     from PIL import Image
 
@@ -520,7 +544,7 @@ def _run_tesseract(img_path: str) -> str:
             im = opened.convert("RGB")
         text = pytesseract.image_to_string(
             im,
-            lang=_TESS_LANG,
+            lang=lang,
             config=f"--psm {_TESS_PSM}",
         )
     logger.debug("OCR done | %s | chars=%d", img_path, len(text))

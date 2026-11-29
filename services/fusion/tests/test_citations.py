@@ -348,7 +348,7 @@ BACKUP = _snippet("fs-0-0", "back-upschema.html")
 TRAVEL = _snippet(
     "fs-1-0",
     "reiskosten.html",
-    text=f"### reiskosten.html\n\n[titel] {HTML_TITLE}\nDe vergoeding is € 0,23.",
+    text=f"### reiskosten.html\n\n[title] {HTML_TITLE}\nDe vergoeding is € 0,23.",
 )
 
 
@@ -748,7 +748,7 @@ LEAVE = _snippet("fs-0-0", "verlofregeling.txt")  # stem of 14 characters
 EXPENSES = _snippet(
     "fs-1-0",
     "acme-financien-2026.html",
-    text="[titel] Acme — Financiën — Declaratierichtlijn herzien\n[h1] Declaratierichtlijn\nBody.",
+    text="[title] Acme — Financiën — Declaratierichtlijn herzien\n[h1] Declaratierichtlijn\nBody.",
 )
 TRAVEL_RULES = _snippet("fs-2-0", "x", metadata={"relpath": "finance/reiskostenregeling.html"})
 WORKPLACE = _snippet("fs-3-0", "Werkplekgids")  # exactly 12 characters

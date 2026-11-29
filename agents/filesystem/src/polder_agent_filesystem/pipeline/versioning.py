@@ -99,19 +99,36 @@ _LABELED_REDACTION_BUMP = (
     "'polder-filesystem-rebuild-index --force-full'."
 )
 
+# Shared history text: every marker and label the parsers write into full_text
+# moved to plain English in ONE bump, so an existing index is re-parsed once.
+# txt/md write no markers and keep their version.
+_NEUTRAL_MARKERS_BUMP = (
+    "2026-11-29 — language-neutral markers in full_text: every marker and label "
+    "the parsers write was Dutch and is now plain English. Image markers read "
+    "'[image: name — OCR excerpt]', PDF page headers '[page N]' and "
+    "'[page N (OCR)]', the OCR-only image blocks of docx/xlsx '[image N (OCR)]', "
+    "and harvested PDF images are named 'pageN-imageM.png' and 'pageN-scan.png'. "
+    "HTML titles are labeled '[title]'. The structured flattener writes 'flow "
+    "overview', 'node i of N', 'connected to', 'receives from', 'unknown node', "
+    "'api overview', 'required', '(part N)' and the default block title "
+    "'contents'. rag.index_manager only reads the new image marker, so the "
+    "re-parse this bump triggers is what keeps per-chunk images[] in the rebuilt "
+    "shards."
+)
+
 # Version per file extension: bump the single extension whose parser changed.
 PARSER_VERSIONS: dict[str, int] = {
-    "pdf": 5,
-    "docx": 5,
-    "xlsx": 5,
-    "doc": 4,
-    "xls": 4,
-    "json": 2,
-    "xml": 2,
-    "xsl": 2,
-    "xslt": 2,
-    "html": 2,
-    "htm": 2,
+    "pdf": 6,
+    "docx": 6,
+    "xlsx": 6,
+    "doc": 5,
+    "xls": 5,
+    "json": 3,
+    "xml": 3,
+    "xsl": 3,
+    "xslt": 3,
+    "html": 3,
+    "htm": 3,
     "txt": 2,
     "md": 2,
 }
@@ -123,6 +140,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         3: _MEDIA_HARVEST_BUMP,
         4: _RELEVANCE_CAP_BUMP,
         5: _LABELED_REDACTION_BUMP,
+        6: _NEUTRAL_MARKERS_BUMP,
     },
     "docx": {
         1: "2026-07-08 — initial python-docx extractor (paragraphs + tables)",
@@ -130,6 +148,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         3: _MEDIA_HARVEST_BUMP,
         4: _RELEVANCE_CAP_BUMP,
         5: _LABELED_REDACTION_BUMP,
+        6: _NEUTRAL_MARKERS_BUMP,
     },
     "xlsx": {
         1: "2026-07-08 — initial openpyxl extractor (read-only, per-sheet rows)",
@@ -137,45 +156,57 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         3: _MEDIA_HARVEST_BUMP,
         4: _RELEVANCE_CAP_BUMP,
         5: _LABELED_REDACTION_BUMP,
+        6: _NEUTRAL_MARKERS_BUMP,
     },
     "doc": {
         1: "2026-07-08 — initial LibreOffice headless pre-conversion (optional)",
         2: _REDACTION_BUMP,
         3: _LEGACY_MEDIA_BUMP,
         4: _LABELED_REDACTION_BUMP,
+        5: _NEUTRAL_MARKERS_BUMP,
     },
     "xls": {
         1: "2026-07-08 — initial LibreOffice headless pre-conversion (optional)",
         2: _REDACTION_BUMP,
         3: _LEGACY_MEDIA_BUMP,
         4: _LABELED_REDACTION_BUMP,
+        5: _NEUTRAL_MARKERS_BUMP,
     },
     "json": {
         1: "2026-07-15 — initial structure-aware flattener (structured.py): shape "
         "detection for Node-RED flows and OpenAPI/Swagger, generic leaf-path "
         "fallback, JSONL fallback, blocks packed under block_max_chars",
         2: _LABELED_REDACTION_BUMP,
+        3: _NEUTRAL_MARKERS_BUMP,
     },
     "xml": {
         1: "2026-07-15 — initial structure-aware flattener via defusedxml (XML "
         "normalized to the same node model as JSON: @attributes, #text, repeated "
         "siblings as lists); refuses remote-desktop connection-manager credential stores",
         2: _LABELED_REDACTION_BUMP,
+        3: _NEUTRAL_MARKERS_BUMP,
     },
     "xsl": {
         1: "2026-07-15 — same parser as xml (XSL is XML)",
         2: _LABELED_REDACTION_BUMP,
+        3: _NEUTRAL_MARKERS_BUMP,
     },
     "xslt": {
         1: "2026-07-15 — same parser as xml (XSLT is XML)",
         2: _LABELED_REDACTION_BUMP,
+        3: _NEUTRAL_MARKERS_BUMP,
     },
     "html": {
         1: "2026-07-15 — initial BeautifulSoup text extractor (script/style "
         "stripped, headings kept as [h1..h4] section markers)",
         2: _LABELED_REDACTION_BUMP,
+        3: _NEUTRAL_MARKERS_BUMP,
     },
-    "htm": {1: "2026-07-15 — same parser as html", 2: _LABELED_REDACTION_BUMP},
+    "htm": {
+        1: "2026-07-15 — same parser as html",
+        2: _LABELED_REDACTION_BUMP,
+        3: _NEUTRAL_MARKERS_BUMP,
+    },
     "txt": {
         1: "2026-11-13 — initial plain-text reader (UTF-8/UTF-16 BOM/cp1252, line "
         "endings normalized, NUL-byte files reported as not text)",

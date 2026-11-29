@@ -23,7 +23,7 @@ def _page(db: Database, space_key: str = "HANDBOOK", page_id: str = "12345") -> 
         space_key=space_key,
         page_id=page_id,
         title="Set up a signature",
-        full_text="[afbeelding: shot.png — Outlook]",
+        full_text="[image: shot.png — Outlook]",
         extraction_version=2,
     )
     return db_id

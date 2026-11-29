@@ -19,7 +19,7 @@ Per issue, the agent composes one plain-text document from:
 - custom fields, outgoing issue links, and status transitions;
 - the attachment list with mimetypes;
 - image attachments: stored content-addressed, OCR'd with Tesseract, and placed as an
-  image marker with an OCR excerpt where the issue text references them.
+  image marker, `[image: name — OCR excerpt]`, where the issue text references them.
 
 `entities.xml` is parsed as a stream (`lxml.iterparse`), so multi-gigabyte backups stay
 memory-bounded. Project keys come from the backup itself; `projects.known` only adds
@@ -35,8 +35,9 @@ uv sync --extra ocr                      # optional: OCR (also needs the tessera
 uv sync --extra local-models             # optional: in-process embeddings and generation
 ```
 
-OCR uses the Tesseract languages `eng+nld`, so install the English and Dutch traineddata
-next to the binary. Without the binary, images are still stored, just without OCR text.
+OCR uses the Tesseract languages in `media.ocr_languages` (default `["eng"]`), so install the
+traineddata for each of them next to the binary. Without the binary, images are still stored,
+just without OCR text.
 
 Models are never downloaded at runtime (`HF_HUB_OFFLINE=1`). Either point
 `embeddings.service_url` and `research.qa_inference_url` at servers you run, or fetch the
@@ -75,7 +76,7 @@ cp agents/jira/config.example.yaml agents/jira/config.yaml
 | `storage.database_path` | SQLite database |
 | `embeddings.*` | Embedding model, chunk size, shard directory, optional shared embedding server |
 | `research.*` | Answer synthesis backend and limits |
-| `media.*` | Image harvest filters, OCR, optional VLM second pass |
+| `media.*` | Image harvest filters, OCR (`media.ocr_languages`), optional VLM second pass |
 | `server.host`, `server.port` | Bind address (loopback) and port (default `127.0.0.1:9999`) |
 | `logging.*` | Log level, format, and rotating log file |
 
@@ -201,11 +202,6 @@ refactors that leave `full_text` unchanged need no bump.
   paragraph longer than `embeddings.chunk_max_chars` at that length; the rest of the
   paragraph is not embedded. Fixing it changes the chunk set, so it is deferred to the next
   `EMBEDDING_VERSION`.
-- **The image marker label is Dutch.** Image markers in `full_text` read
-  `[afbeelding: name — OCR excerpt]` ("afbeelding" is Dutch for "image"). The label is part
-  of the stored corpus format shared with the other agents; renaming it needs an
-  `EXTRACTION_VERSION` bump and a re-ingest.
-- **OCR languages are fixed** at `eng+nld`. They are part of the OCR cache fingerprint.
 - **No REST API sync.** Only system XML backups are ingested; the `api` section is a
   placeholder and must stay disabled.
 - **No authentication and unversioned endpoints.** The agent relies on the API gateway for

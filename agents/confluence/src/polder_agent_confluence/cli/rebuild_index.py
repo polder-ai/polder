@@ -13,9 +13,6 @@ leaves the environment alone. The pipeline runs it as
     polder-confluence-rebuild-index --force-full              # wipe + rebuild ALL shards
     polder-confluence-rebuild-index --migrate-metadata        # sidecars -> format 2, no embedding
 
-A legacy unified ``data/bge-m3-confluence.index`` is renamed to ``.legacy`` automatically, so
-the search layer never picks up the old monolithic index.
-
 Shard rebuilds are reconstruct-based: vectors of unchanged documents are read back out of the
 existing shard, so only the chunks of changed or new documents are embedded. Every shard line
 reports the split as ``N reused / M newly embedded``.
@@ -39,10 +36,8 @@ from polder_sdk.device import macos_fork_safety
 logger = logging.getLogger("confluence.rebuild_index")
 
 # Title of an attachment document that has neither a file name nor an id. It
-# lands in the chunk header ("### (bijlage)"), i.e. in the embedded text, so it
-# keeps its legacy Dutch spelling ("attachment") for index compatibility until
-# the next EMBEDDING_VERSION bump.
-_UNNAMED_ATTACHMENT = "(bijlage)"
+# lands in the chunk header ("### (attachment)"), i.e. in the embedded text.
+_UNNAMED_ATTACHMENT = "(attachment)"
 
 
 def _images_by_name(db: Any, page: dict) -> dict[str, dict]:
@@ -125,26 +120,6 @@ def _page_docs(db: Any, pages: list[dict]) -> list[dict]:
         )
         for p in pages
     ]
-
-
-def _rename_legacy_index(settings: Any) -> None:
-    """Rename the legacy unified index to .legacy when it is still present.
-
-    For example: `data/bge-m3-confluence.index` → `data/bge-m3-confluence.index.legacy`
-    """
-    index_dir = Path(settings.embeddings.index_dir)
-    legacy_names = [
-        "bge-m3-confluence.index",
-        "bge-m3-confluence.faiss",
-        "confluence.faiss",
-    ]
-    for name in legacy_names:
-        legacy_path = index_dir / name
-        if legacy_path.exists() and not str(legacy_path).endswith(".legacy"):
-            new_path = legacy_path.with_suffix(legacy_path.suffix + ".legacy")
-            if not new_path.exists():
-                legacy_path.rename(new_path)
-                logger.info("[migration] Renamed: %s -> %s", name, new_path.name)
 
 
 def _known_spaces_from_disk(settings: Any) -> list[str]:
@@ -402,9 +377,6 @@ def main(argv: list[str] | None = None) -> None:
     from polder_agent_confluence.rag.embedder import get_corpus_embedder
 
     get_corpus_embedder(settings.embeddings)
-
-    # Move the legacy unified index out of the way
-    _rename_legacy_index(settings)
 
     db = Database(Path(settings.storage.database_path))
     db.initialize()

@@ -107,15 +107,16 @@ media:
   # time, so changing it costs no re-ingest. 0 disables the filter.
   boilerplate_ref_threshold: 20
 
-# --- OCR: only the optional VLM second pass --------------------------------------
-# Tesseract itself (found through PATH, languages eng+nld, psm 6) is fixed in
-# processor/content_extractor.py on purpose: moving it into configuration would
-# invalidate every cached OCR text. The VLM pass (a local Ollama vision model)
+# --- OCR: Tesseract languages and the optional VLM second pass --------------------
+# Tesseract is found through PATH and needs the traineddata for every language
+# listed. The language set is part of the OCR cache fingerprint: changing it
+# re-OCRs every image on the next run. The VLM pass (a local Ollama vision model)
 # only runs for images where Tesseract extracts next to nothing: Tesseract is
 # ALWAYS the first pass, and the VLM only runs when the stripped Tesseract text
 # is shorter than vlm_min_tesseract_chars. Turning it on changes full_text, so
 # it calls for an EXTRACTION_VERSION bump and a re-ingest.
 ocr:
+  languages: ["eng"]                      # Tesseract language codes, e.g. ["eng", "deu"]
   vlm_enabled: false
   vlm_host: "http://localhost:11434"
   vlm_model: "qwen3-vl:8b"

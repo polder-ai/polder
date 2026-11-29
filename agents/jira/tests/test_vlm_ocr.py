@@ -27,7 +27,7 @@ MEDIA_ID = "a" * 64
 # version pinned by the fixture below). If this assertion starts failing, the
 # change is invalidating the whole OCR cache, which the default configuration
 # must never do.
-LEGACY_FINGERPRINT = "tesseract-5.0.0-test|eng+nld|--psm 6"
+LEGACY_FINGERPRINT = "tesseract-5.0.0-test|eng|--psm 6"
 
 _TESS_TEXT_LONG = "Plenty of text from tesseract, well above the threshold."
 _TESS_TEXT_SHORT = "barely any"
@@ -72,7 +72,7 @@ def _fetcher(tmp_path: Path, db: Database, **media_overrides) -> ZipFetcher:
 
 
 def _fake_tesseract(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
-    monkeypatch.setattr(zip_fetcher_module, "_ocr_image_bytes", lambda data: text)
+    monkeypatch.setattr(zip_fetcher_module, "_ocr_image_bytes", lambda data, lang: text)
 
 
 # --- Fingerprint stability (the no-bump guarantee) ---------------------------
@@ -203,7 +203,7 @@ def test_tesseract_engine_failure_still_returns_empty_without_vlm(
     monkeypatch,
 ) -> None:
     """None from the engine means failure: no VLM, no cache (unchanged rule)."""
-    monkeypatch.setattr(zip_fetcher_module, "_ocr_image_bytes", lambda data: None)
+    monkeypatch.setattr(zip_fetcher_module, "_ocr_image_bytes", lambda data, lang: None)
     fetcher = _fetcher(tmp_path, db, vlm_enabled=True)
     fetcher._vlm = FakeVlmClient()
     store = MediaStore(tmp_path / "media")

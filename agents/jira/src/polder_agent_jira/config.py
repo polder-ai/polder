@@ -182,6 +182,9 @@ class MediaConfig:
     # Tesseract binary: an absolute path or a name looked up on PATH.
     # "" = look up "tesseract" on PATH.
     tesseract_path: str = ""
+    # Tesseract language codes; install the traineddata for each one. Part of
+    # the OCR cache fingerprint: changing them re-OCRs every image.
+    ocr_languages: list[str] = field(default_factory=lambda: ["eng"])
     # Extensions accepted on the octet-stream fallback path. Older Jira
     # versions record a pasted screenshot as application/octet-stream, so the
     # mimetype cannot select those attachments; the file name narrows the

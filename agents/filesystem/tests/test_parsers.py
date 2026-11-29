@@ -398,10 +398,10 @@ def test_pdf_text_layer_is_extracted_without_pymupdf(tmp_path, parsers, media_cf
 
     parsed = extract_document(str(f), "pdf", parsers, media_cfg)
 
-    assert "[pagina 1]\nBilling manual text" in parsed.text
+    assert "[page 1]\nBilling manual text" in parsed.text
     assert "Second page text" in parsed.text
     assert parsed.media == []
-    assert "[afbeelding:" not in parsed.text
+    assert "[image:" not in parsed.text
 
 
 def test_pdf_without_text_and_without_pymupdf_is_empty_not_an_import_error(
@@ -445,11 +445,11 @@ def test_missing_pymupdf_is_reported_once_per_process(
 
 # --- Embedded image harvesting ------------------------------------------------
 # The parsers ALWAYS harvest embedded raster images, not only in the zero-text
-# OCR fallback: bytes to the MediaStore, a [afbeelding: ...] marker at the
+# OCR fallback: bytes to the MediaStore, a [image: ...] marker at the
 # position of the image, metadata back to the orchestrator.
 
 # Same shape as rag.index_manager._IMAGE_MARKER_RE, which parses these markers.
-_MARKER_RE = re.compile(r"\[afbeelding: (?P<name>[^\n\]]+?)(?: — [^\]]*)?\]")
+_MARKER_RE = re.compile(r"\[image: (?P<name>[^\n\]]+?)(?: — [^\]]*)?\]")
 
 
 def _stored_files(media_cfg: MediaConfig) -> list[Path]:
@@ -489,7 +489,7 @@ def test_docx_embedded_image_is_harvested_and_marked(tmp_path, parsers, media_cf
     parsed = extract_document(str(f), "docx", parsers, media_cfg)
 
     assert "Step 1: open the menu." in parsed.text
-    assert "[afbeelding: image1.png]" in parsed.text
+    assert "[image: image1.png]" in parsed.text
     assert len(parsed.media) == 1
     item = parsed.media[0]
     assert re.fullmatch(r"[a-f0-9]{64}", item["media_id"])
@@ -512,7 +512,7 @@ def test_xlsx_embedded_image_is_harvested_and_marked(tmp_path, parsers, media_cf
     parsed = extract_document(str(f), "xlsx", parsers, media_cfg)
 
     assert "[sheet: Webservices]" in parsed.text  # cell text still extracted
-    assert "[afbeelding: image1.png]" in parsed.text
+    assert "[image: image1.png]" in parsed.text
     assert len(parsed.media) == 1
     assert len(_stored_files(media_cfg)) == 1
 
@@ -520,23 +520,23 @@ def test_xlsx_embedded_image_is_harvested_and_marked(tmp_path, parsers, media_cf
 @pytest.mark.agpl
 @pytest.mark.usefixtures("require_fitz")
 def test_pdf_image_marker_lands_on_its_own_page(tmp_path, parsers, media_cfg):
-    """The marker must sit in the [pagina 2] block, not drift to the end."""
+    """The marker must sit in the [page 2] block, not drift to the end."""
     f = tmp_path / "manual.pdf"
     _make_pdf_with_image_on_page_two(f, _png_bytes())
 
     parsed = extract_document(str(f), "pdf", parsers, media_cfg)
 
     assert len(parsed.media) == 1
-    assert parsed.media[0]["file_name"] == "pagina2-afbeelding1.png"
-    page_two = parsed.text.split("[pagina 2]", 1)[1]
-    assert "[afbeelding: pagina2-afbeelding1.png]" in page_two
-    assert "[afbeelding:" not in parsed.text.split("[pagina 2]", 1)[0]
+    assert parsed.media[0]["file_name"] == "page2-image1.png"
+    page_two = parsed.text.split("[page 2]", 1)[1]
+    assert "[image: page2-image1.png]" in page_two
+    assert "[image:" not in parsed.text.split("[page 2]", 1)[0]
 
 
 @pytest.mark.agpl
 @pytest.mark.usefixtures("require_fitz")
 def test_image_only_pdf_page_still_gets_a_page_header(tmp_path, parsers, media_cfg):
-    """A page with no text layer keeps its position via a bare [pagina N]."""
+    """A page with no text layer keeps its position via a bare [page N]."""
     import fitz
 
     f = tmp_path / "image-only.pdf"
@@ -549,7 +549,7 @@ def test_image_only_pdf_page_still_gets_a_page_header(tmp_path, parsers, media_c
     doc.close()
 
     text = extract_document(str(f), "pdf", parsers, media_cfg).text
-    assert "[pagina 2]\n[afbeelding: pagina2-afbeelding1.png]" in text
+    assert "[page 2]\n[image: page2-image1.png]" in text
 
 
 def test_marker_carries_the_ocr_excerpt(tmp_path, parsers, media_cfg, monkeypatch):
@@ -561,7 +561,7 @@ def test_marker_carries_the_ocr_excerpt(tmp_path, parsers, media_cfg, monkeypatc
     _make_docx(f, ["Introduction."], images=[_png_bytes()])
     parsed = extract_document(str(f), "docx", parsers, media_cfg)
 
-    assert f"[afbeelding: image1.png — {fake.text}]" in parsed.text
+    assert f"[image: image1.png — {fake.text}]" in parsed.text
     assert parsed.media[0]["ocr_text"] == fake.text
     # The excerpt is capped; the full OCR text goes to the media row.
     assert _MARKER_RE.search(parsed.text).group("name") == "image1.png"
@@ -582,7 +582,7 @@ def test_marker_keeps_filename_only_when_ocr_is_unavailable(
     _make_docx(f, ["Introduction."], images=[_png_bytes()])
     parsed = extract_document(str(f), "docx", parsers, media_cfg)
 
-    assert "[afbeelding: image1.png]" in parsed.text
+    assert "[image: image1.png]" in parsed.text
     assert " — " not in parsed.text
     assert fake.calls == 0
     assert parsed.media[0]["ocr_text"] == ""
@@ -604,8 +604,8 @@ def test_ocr_of_a_screenshot_only_docx_runs_once_not_twice(
     _make_docx(f, [], images=[_png_bytes()])
     parsed = extract_document(str(f), "docx", parsers, media_cfg)
 
-    assert "[afbeelding 1 (OCR)]" in parsed.text  # fallback text still there
-    assert "[afbeelding: image1.png — " in parsed.text
+    assert "[image 1 (OCR)]" in parsed.text  # fallback text still there
+    assert "[image: image1.png — " in parsed.text
     assert fake.calls == 1, "the image must not be sent through Tesseract twice"
 
 
@@ -620,7 +620,7 @@ def test_decorative_image_below_min_bytes_is_not_harvested(
     parsed = extract_document(str(f), "docx", parsers, media_cfg)
 
     assert parsed.media == []
-    assert "[afbeelding:" not in parsed.text
+    assert "[image:" not in parsed.text
     assert _stored_files(media_cfg) == []
 
 
@@ -632,7 +632,7 @@ def test_image_below_min_dimensions_is_not_harvested(tmp_path, parsers, media_cf
     parsed = extract_document(str(f), "docx", parsers, media_cfg)
 
     assert parsed.media == []
-    assert "[afbeelding:" not in parsed.text
+    assert "[image:" not in parsed.text
 
 
 def test_harvest_stops_at_max_per_doc(tmp_path, parsers, media_cfg):
@@ -643,7 +643,7 @@ def test_harvest_stops_at_max_per_doc(tmp_path, parsers, media_cfg):
     parsed = extract_document(str(f), "docx", parsers, media_cfg)
 
     assert len(parsed.media) == 2
-    assert parsed.text.count("[afbeelding: ") == 2
+    assert parsed.text.count("[image: ") == 2
 
 
 def test_identical_images_share_one_media_id_and_one_file(
@@ -672,7 +672,7 @@ def test_without_media_config_nothing_is_harvested(tmp_path, parsers, media_cfg)
 
     text = extract_text(str(f), "docx", parsers)
 
-    assert "[afbeelding:" not in text
+    assert "[image:" not in text
     assert not Path(media_cfg.dir).exists()
 
 
@@ -797,7 +797,7 @@ def test_counter_reports_how_many_images_the_cap_left_behind(
 
     assert parsed.media_stats.harvested == 2
     assert parsed.media_stats.dropped == {"max_per_doc": 3}
-    assert parsed.text.count("[afbeelding: ") == 2  # full_text unchanged
+    assert parsed.text.count("[image: ") == 2  # full_text unchanged
 
 
 @pytest.mark.agpl
@@ -826,7 +826,7 @@ def test_pdf_counts_the_images_beyond_the_cap_on_later_pages(
 
     assert parsed.media_stats.harvested == 1
     assert parsed.media_stats.dropped == {"max_per_doc": 2}
-    assert parsed.text.count("[afbeelding: ") == 1  # full_text unchanged
+    assert parsed.text.count("[image: ") == 1  # full_text unchanged
 
 
 def test_counters_survive_a_document_that_yields_no_text(
@@ -990,7 +990,7 @@ def test_nothing_is_cached_while_the_ocr_engine_is_unavailable(
     parsed = extract_document(str(f), "docx", parsers, media_cfg)
 
     assert fake.calls == 1
-    assert f"[afbeelding: image1.png — {fake.text}]" in parsed.text
+    assert f"[image: image1.png — {fake.text}]" in parsed.text
 
 
 def test_a_failing_cache_write_costs_the_cache_not_the_image(
@@ -1013,7 +1013,7 @@ def test_a_failing_cache_write_costs_the_cache_not_the_image(
     parsed = extract_document(str(f), "docx", parsers, media_cfg)
 
     assert len(parsed.media) == 1
-    assert f"[afbeelding: image1.png — {fake.text}]" in parsed.text
+    assert f"[image: image1.png — {fake.text}]" in parsed.text
 
 
 # --- LibreOffice environment -------------------------------------------------
@@ -1234,9 +1234,9 @@ def test_selection_spreads_over_the_pages_of_a_pdf(tmp_path, parsers, media_cfg)
     parsed = extract_document(str(f), "pdf", parsers, media_cfg)
 
     assert [m["file_name"] for m in parsed.media] == [
-        "pagina1-afbeelding1.png",
-        "pagina2-afbeelding1.png",
-        "pagina3-afbeelding1.png",
+        "page1-image1.png",
+        "page2-image1.png",
+        "page3-image1.png",
     ]
     assert parsed.media_stats.dropped == {"max_per_doc": 3}
 
@@ -1264,8 +1264,8 @@ def test_the_per_page_quota_is_relaxed_rather_than_leaving_the_cap_unfilled(
 
     names = [m["file_name"] for m in parsed.media]
     assert len(names) == 4
-    assert sum(n.startswith("pagina1-") for n in names) == 3
-    assert names[-1] == "pagina2-afbeelding1.png"
+    assert sum(n.startswith("page1-") for n in names) == 3
+    assert names[-1] == "page2-image1.png"
     assert parsed.media_stats.dropped == {"max_per_doc": 2}
 
 
@@ -1376,8 +1376,8 @@ def test_a_page_without_text_or_images_is_harvested_as_a_render(
 
     parsed = extract_document(str(f), "pdf", parsers, media_cfg)
 
-    assert [m["file_name"] for m in parsed.media] == ["pagina1-scan.png"]
-    assert "[afbeelding: pagina1-scan.png]" in parsed.text
+    assert [m["file_name"] for m in parsed.media] == ["page1-scan.png"]
+    assert "[image: page1-scan.png]" in parsed.text
     assert len(_stored_files(media_cfg)) == 1
 
 
@@ -1400,8 +1400,8 @@ def test_the_page_render_is_ocred_once_and_reused_as_the_page_text(
 
     parsed = extract_document(str(f), "pdf", parsers, media_cfg)
 
-    assert "[pagina 1 (OCR)]" in parsed.text
-    assert f"[afbeelding: pagina1-scan.png — {fake.text}]" in parsed.text
+    assert "[page 1 (OCR)]" in parsed.text
+    assert f"[image: page1-scan.png — {fake.text}]" in parsed.text
     assert fake.calls == 1, "the page must not be rendered and OCR'd twice"
 
 
@@ -1414,7 +1414,7 @@ def test_no_page_render_when_the_page_has_a_text_layer(tmp_path, parsers, media_
     parsed = extract_document(str(f), "pdf", parsers, media_cfg)
 
     assert parsed.media == []
-    assert "[afbeelding:" not in parsed.text
+    assert "[image:" not in parsed.text
 
 
 @pytest.mark.agpl
@@ -1431,7 +1431,7 @@ def test_no_page_render_when_the_page_has_an_extractable_image(
 
     parsed = extract_document(str(f), "pdf", parsers, media_cfg)
 
-    assert [m["file_name"] for m in parsed.media] == ["pagina1-afbeelding1.png"]
+    assert [m["file_name"] for m in parsed.media] == ["page1-image1.png"]
     assert "-scan.png" not in parsed.text
 
 
@@ -1452,7 +1452,7 @@ def test_a_blank_page_does_not_become_an_image(tmp_path, parsers, media_cfg):
     parsed = extract_document(str(f), "pdf", parsers, media_cfg)
 
     assert parsed.media == []
-    assert "[afbeelding:" not in parsed.text
+    assert "[image:" not in parsed.text
 
 
 @pytest.mark.agpl
@@ -1473,7 +1473,7 @@ def test_a_nearly_empty_page_does_not_become_an_image(tmp_path, parsers, media_c
     parsed = extract_document(str(f), "pdf", parsers, media_cfg)
 
     assert parsed.media == []
-    assert "[afbeelding:" not in parsed.text
+    assert "[image:" not in parsed.text
 
 
 @pytest.mark.agpl
@@ -1496,7 +1496,7 @@ def test_page_renders_obey_the_cap(tmp_path, parsers, media_cfg):
 
     parsed = extract_document(str(f), "pdf", parsers, media_cfg)
 
-    assert [m["file_name"] for m in parsed.media] == ["pagina1-scan.png", "pagina2-scan.png"]
+    assert [m["file_name"] for m in parsed.media] == ["page1-scan.png", "page2-scan.png"]
 
 
 # --- Legacy .doc/.xls harvest their images too -------------------------------
@@ -1570,4 +1570,4 @@ def test_legacy_office_without_media_config_still_has_no_markers(
     f = tmp_path / "legacy.doc"
     f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
 
-    assert "[afbeelding:" not in extract_text(str(f), "doc", cfg)
+    assert "[image:" not in extract_text(str(f), "doc", cfg)

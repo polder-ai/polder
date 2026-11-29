@@ -5,13 +5,8 @@ fake so tests never load bge-m3. Shard paths come from this agent's
 index_dir/index_prefix config shape instead of direct path fields.
 """
 
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from polder_agent_filesystem.config import EmbeddingsConfig
 from polder_agent_filesystem.rag import embedder as embedder_module
@@ -307,13 +302,13 @@ def test_marker_maps_only_the_chunk_it_appears_in(tmp_config):
     mgr.add_documents_incremental(
         [
             _doc_with_images(
-                "Step 1: open the menu.\n\n[afbeelding: image1.png — Save button]",
+                "Step 1: open the menu.\n\n[image: image1.png — Save button]",
                 {"image1.png": _image("a" * 64, "image1.png")},
             )
         ]
     )
 
-    with_marker = _meta_for(mgr, "[afbeelding: image1.png")
+    with_marker = _meta_for(mgr, "[image: image1.png")
     without = _meta_for(mgr, "Step 1")
     assert with_marker["images"] == [_image("a" * 64, "image1.png")]
     assert "images" not in without
@@ -324,12 +319,12 @@ def test_marker_without_ocr_excerpt_also_maps(tmp_config):
     mgr.add_documents_incremental(
         [
             _doc_with_images(
-                "[afbeelding: image1.png]",
+                "[image: image1.png]",
                 {"image1.png": _image("a" * 64, "image1.png")},
             )
         ]
     )
-    assert _meta_for(mgr, "afbeelding")["images"][0]["media_id"] == "a" * 64
+    assert _meta_for(mgr, "[image:")["images"][0]["media_id"] == "a" * 64
 
 
 def test_unknown_marker_name_is_ignored(tmp_config):
@@ -337,7 +332,7 @@ def test_unknown_marker_name_is_ignored(tmp_config):
     mgr.add_documents_incremental(
         [
             _doc_with_images(
-                "[afbeelding: missing.png — old text]",
+                "[image: missing.png — old text]",
                 {"image1.png": _image("a" * 64, "image1.png")},
             )
         ]
@@ -350,7 +345,7 @@ def test_repeated_marker_is_deduped_by_media_id(tmp_config):
     mgr.add_documents_incremental(
         [
             _doc_with_images(
-                "[afbeelding: image1.png — a]\n[afbeelding: copy.png — b]",
+                "[image: image1.png — a]\n[image: copy.png — b]",
                 {
                     "image1.png": _image("a" * 64, "image1.png"),
                     "copy.png": _image("a" * 64, "copy.png"),
@@ -358,7 +353,7 @@ def test_repeated_marker_is_deduped_by_media_id(tmp_config):
             )
         ]
     )
-    assert len(_meta_for(mgr, "afbeelding")["images"]) == 1
+    assert len(_meta_for(mgr, "[image:")["images"]) == 1
 
 
 def test_images_per_chunk_are_capped(tmp_config):
@@ -367,18 +362,18 @@ def test_images_per_chunk_are_capped(tmp_config):
     mgr.add_documents_incremental(
         [
             _doc_with_images(
-                "\n".join(f"[afbeelding: {n}]" for n in names),
+                "\n".join(f"[image: {n}]" for n in names),
                 {n: _image(f"{i}" * 64, n) for i, n in enumerate(names)},
             )
         ]
     )
-    assert len(_meta_for(mgr, "afbeelding")["images"]) == 4
+    assert len(_meta_for(mgr, "[image:")["images"]) == 4
 
 
 def test_images_by_name_is_never_persisted_into_the_shard(tmp_config):
     mgr = IndexManager(tmp_config, domain="general")
     doc = _doc_with_images(
-        "[afbeelding: image1.png — button]",
+        "[image: image1.png — button]",
         {"image1.png": _image("a" * 64, "image1.png")},
     )
     doc["metadata"]["_internal_build_hint"] = "never persist me"

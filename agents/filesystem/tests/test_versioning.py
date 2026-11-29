@@ -66,3 +66,18 @@ def test_labeled_redaction_bump_covers_every_extension():
         assert len(bumped) == 1, f"{ext}: no labeled-redaction bump"
         assert bumped[0] > 1, f"{ext}: the bump must follow the initial version"
         assert bumped[0] <= PARSER_VERSIONS[ext]
+
+
+def test_neutral_marker_bump_covers_every_extension_that_writes_markers():
+    """The Dutch-to-English marker rename changed full_text for every parser
+    that writes a marker or label; an extension without the bump would keep
+    serving the old markers, and rag.index_manager no longer reads the old
+    image marker. txt/md write none and keep their version."""
+    from polder_agent_filesystem.pipeline.versioning import _NEUTRAL_MARKERS_BUMP
+
+    for ext, history in PARSER_VERSION_HISTORY.items():
+        bumped = [v for v, text in history.items() if text is _NEUTRAL_MARKERS_BUMP]
+        if ext in ("txt", "md"):
+            assert bumped == [], f"{ext}: writes no markers, needs no re-parse"
+            continue
+        assert bumped == [PARSER_VERSIONS[ext]], f"{ext}: no neutral-marker bump"

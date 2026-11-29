@@ -19,20 +19,13 @@ AssertionError.
 """
 
 import logging
-import sys
 import zlib
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-_AGENT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_AGENT_ROOT))
-# Legacy import shim from the pre-package layout.
-sys.path.insert(0, str(_AGENT_ROOT.parent))
-
-from polder_agent_filesystem.config import EmbeddingsConfig  # noqa: E402
-from polder_agent_filesystem.rag import embedder as embedder_module  # noqa: E402
+from polder_agent_filesystem.config import EmbeddingsConfig
+from polder_agent_filesystem.rag import embedder as embedder_module
 
 _LOGGER_NAME = "filesystem.rag.embedder"
 _SERVICE_URL = "http://embeddings.example.test"

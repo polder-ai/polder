@@ -74,3 +74,12 @@ def test_the_server_binds_to_the_configured_loopback_address(
     run_server.main(["--config", str(config)])
 
     assert calls == [{"host": "127.0.0.1", "port": 8889}]
+
+
+def test_an_unnamed_attachment_gets_a_neutral_placeholder_title() -> None:
+    """The title lands in the chunk header, i.e. in the embedded text."""
+    from polder_agent_confluence.cli.rebuild_index import _attachment_to_doc
+
+    doc = _attachment_to_doc({"space_key": "DOC", "full_text": "Body"})
+    assert doc["title"] == "(attachment)"
+    assert doc["metadata"]["file_name"] == "(attachment)"

@@ -274,6 +274,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Document tools: `documentTools.enabledTools` chooses which tools are offered and in what order
   (default `["pdf-info"]`). `pdf-origin` is an optional example for trade documents and is off by
   default; add it to `enabledTools` to keep offering it.
+- Text that agents write into the index is in English, so the index format no longer assumes one
+  language. Image markers read `[image: name — OCR excerpt]` in every agent. The filesystem agent
+  writes page headers as `[page N]`, HTML titles as `[title]`, names PDF images
+  `pageN-imageM.png`, and uses English labels for JSON and XML (`flow overview`, `connected to`,
+  `receives from`, `required`, `(part N)`). The Confluence agent titles an attachment without a
+  name `(attachment)`. The filesystem parser versions and the Confluence and Jira extraction
+  versions are bumped, so the next `polder index` run re-processes the affected documents once.
+  Run the full pipeline, not only the index rebuild, so image links are kept.
+- The Tesseract languages of the Confluence agent (`ocr.languages`) and the Jira agent
+  (`media.ocr_languages`) can be configured, as in the filesystem agent. The default is
+  `["eng"]`; it used to be fixed at English plus Dutch. Changing the setting re-runs OCR on all
+  images once. For Dutch documents, set `["eng", "nld"]`; that also keeps the existing OCR cache.
 - A fresh install no longer creates database tables that no code uses. A new migration (000011)
   drops those tables from existing databases if they are present, so upgraded and fresh
   databases end with the same schema. The migration chain keeps every name and number, so
@@ -329,6 +341,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The default product name is now "Polder AI". The web app takes the product name and colors from
   `GET /api/branding` at startup and keeps `branding.json` (now with an optional
   `secondaryColor`) as the fallback while the gateway is unreachable.
+
+### Removed
+
+- The automatic conversion of `.pkl` index metadata to JSON, in `polder_sdk.metadata` and the
+  Confluence agent. Polder never writes `.pkl` files, and such a file is now ignored.
+- The automatic renaming of an old `bge-m3-confluence.index` file in the Confluence index rebuild.
+- The code in the filesystem agent that added its own folder to Python's import path, left over
+  from the layout before the agent became a package.
 
 ### Fixed
 

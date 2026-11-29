@@ -14,22 +14,16 @@ The four acceptance criteria of the reuse design each have a test:
 
 import hashlib
 import json
-import sys
 from pathlib import Path
 
 import faiss
 import numpy as np
 import pytest
 
-_AGENT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_AGENT_ROOT))
-# Legacy import shim from the pre-package layout.
-sys.path.insert(0, str(_AGENT_ROOT.parent))
-
-from polder_agent_filesystem.config import EmbeddingsConfig  # noqa: E402
-from polder_agent_filesystem.rag import embedder as embedder_module  # noqa: E402
-from polder_agent_filesystem.rag.index_manager import IndexManager, _shard_paths  # noqa: E402
-from polder_sdk.metadata import SHARD_METADATA_FORMAT_VERSION  # noqa: E402
+from polder_agent_filesystem.config import EmbeddingsConfig
+from polder_agent_filesystem.rag import embedder as embedder_module
+from polder_agent_filesystem.rag.index_manager import IndexManager, _shard_paths
+from polder_sdk.metadata import SHARD_METADATA_FORMAT_VERSION
 
 
 class _CountingFakeModel:
@@ -468,7 +462,7 @@ def test_saved_records_carry_doc_key_chunk_index_and_format_version(tmp_config, 
 
 
 def test_underscore_keys_are_still_never_persisted(tmp_config, model):
-    doc = _doc("a.txt", "[afbeelding: x.png] and text")
+    doc = _doc("a.txt", "[image: x.png] and text")
     doc["_images_by_name"] = {
         "x.png": {
             "media_id": "a" * 64,

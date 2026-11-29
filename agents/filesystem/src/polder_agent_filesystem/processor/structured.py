@@ -30,10 +30,9 @@ from polder_agent_filesystem.processor.redaction import redact_value
 
 logger = logging.getLogger("filesystem.parser")
 
-# The labels emitted below ("flow overzicht", "verbonden met", "ontvangt van",
-# "api overzicht", "verplicht", "(deel N)", ...) are Dutch on purpose: they land
-# in the indexed text, so renaming them is a parser-output change that needs a
-# PARSER_VERSIONS bump.
+# The labels emitted below ("flow overview", "connected to", "receives from",
+# "api overview", "required", "(part N)", ...) land in the indexed text, so
+# renaming them is a parser-output change that needs a PARSER_VERSIONS bump.
 
 # Node-red bookkeeping that carries no meaning for retrieval.
 _NODERED_DROP = frozenset({"id", "z", "x", "y", "wires", "g", "_order"})
@@ -101,9 +100,9 @@ def detect_shape(data: Any) -> str:
 def _pack(header: str, lines: list[str], cfg: ParserExtensionConfig) -> list[str]:
     """Pack lines into blocks under block_max_chars, each carrying the header.
 
-    Continuation blocks get a '(deel N)' suffix ('deel' is Dutch for 'part')
-    rather than dropping the tail — IndexManager truncates a paragraph at
-    chunk_max_chars, so an over-long block would silently lose its end.
+    Continuation blocks get a '(part N)' suffix rather than dropping the tail —
+    IndexManager truncates a paragraph at chunk_max_chars, so an over-long block
+    would silently lose its end.
     """
     blocks: list[str] = []
     cur: list[str] = []
@@ -114,7 +113,7 @@ def _pack(header: str, lines: list[str], cfg: ParserExtensionConfig) -> list[str
         nonlocal cur, size, part
         if not cur:
             return
-        h = header if part == 1 else f"{header} (deel {part})"
+        h = header if part == 1 else f"{header} (part {part})"
         blocks.append(f"[{h}]\n" + "\n".join(cur))
         cur = []
         size = 0
@@ -172,7 +171,7 @@ def _emit_nodered(
     def label(nid: str) -> str:
         n = by_id.get(nid)
         if not n:
-            return f"onbekende node {nid}"
+            return f"unknown node {nid}"
         name = n.get("name") or ""
         t = n.get("type", "?")
         return f'{t} "{name}"' if name else t
@@ -200,13 +199,13 @@ def _emit_nodered(
         "type counts = "
         + ", ".join(f"{t}:{c}" for t, c in sorted(type_counts.items(), key=lambda x: -x[1]))
     )
-    blocks += _pack(f"flow overzicht — {len(nodes)} nodes", header_lines, cfg)
+    blocks += _pack(f"flow overview — {len(nodes)} nodes", header_lines, cfg)
 
     for i, n in enumerate(nodes[: cfg.max_records], start=1):
         name = n.get("name") or ""
         ntype = n.get("type", "?")
         tab = tabs.get(n.get("z", ""), "")
-        title = f"node {i} van {len(nodes)}"
+        title = f"node {i} of {len(nodes)}"
         if tab:
             title += f' — tab "{tab}"'
         title += f": {ntype}" + (f' "{name}"' if name else "")
@@ -225,10 +224,10 @@ def _emit_nodered(
 
         outs = [t for port in (n.get("wires") or []) for t in (port or [])]
         if outs:
-            lines.append("verbonden met: " + ", ".join(label(t) for t in outs))
+            lines.append("connected to: " + ", ".join(label(t) for t in outs))
         ins = incoming.get(n["id"], [])
         if ins:
-            lines.append("ontvangt van: " + ", ".join(label(s) for s in ins))
+            lines.append("receives from: " + ", ".join(label(s) for s in ins))
 
         blocks += _pack(title, lines, cfg)
     return blocks
@@ -252,7 +251,7 @@ def _emit_openapi(
             head.append(f"server = {_scalar(s['url'], cfg)}")
     paths = data.get("paths") or {}
     head.append(f"paths = {len(paths)}")
-    blocks += _pack("api overzicht", head, cfg)
+    blocks += _pack("api overview", head, cfg)
 
     n = 0
     for path, ops in paths.items():
@@ -277,7 +276,7 @@ def _emit_openapi(
                 if isinstance(p, dict):
                     lines.append(
                         f"parameter {p.get('name', '?')} ({p.get('in', '?')})"
-                        + (" verplicht" if p.get("required") else "")
+                        + (" required" if p.get("required") else "")
                     )
             for code, resp in (op.get("responses") or {}).items():
                 d = resp.get("description", "") if isinstance(resp, dict) else ""
@@ -325,7 +324,7 @@ def _emit_generic(
 def emit(
     data: Any,
     cfg: ParserExtensionConfig,
-    title: str = "inhoud",
+    title: str = "contents",
     redaction: RedactionConfig | None = None,
 ) -> str:
     """Flatten a normalized node tree into blocks of retrievable text."""

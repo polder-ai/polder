@@ -30,7 +30,7 @@ def _chunk(**overrides) -> dict:
         "page_id": "12345",
         "url": "",
         "score": 0.42,
-        "chunk": "### Set up a signature\n\nStep 1 [afbeelding: a.png — Mail client]",
+        "chunk": "### Set up a signature\n\nStep 1 [image: a.png — Mail client]",
         "chunk_index": 0,
     }
     chunk.update(overrides)
@@ -121,7 +121,7 @@ def test_sources_payload_carries_url_and_enriched_images() -> None:
     assert source["images"][0]["media_id"] == _MEDIA_A
     assert source["images"][0]["source_url"] == (f"{_DISPLAY}?preview=/12345/78512564/a.png")
     # The "### Title\n\n" prefix is still stripped from the snippet.
-    assert source["snippet"].startswith("Step 1 [afbeelding: a.png")
+    assert source["snippet"].startswith("Step 1 [image: a.png")
 
 
 def test_sources_payload_omits_source_url_when_not_resolvable() -> None:

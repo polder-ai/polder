@@ -22,10 +22,10 @@ from polder_agent_confluence.processor.content_extractor import (
 )
 from polder_sdk.vlm_ocr import VlmOcrError
 
-# The exact fingerprint produced BEFORE the VLM seam existed. If this
-# assertion starts failing, this commit is invalidating the whole OCR cache —
-# which the default configuration must never do.
-LEGACY_FINGERPRINT = "tesseract|lang=eng+nld|psm=6"
+# The fingerprint of the default configuration (ocr.languages ["eng"]), in the
+# format from BEFORE the VLM seam existed. A disabled VLM pass must never change
+# it: that would invalidate the whole OCR cache.
+LEGACY_FINGERPRINT = "tesseract|lang=eng|psm=6"
 
 _TESS_TEXT_LONG = "Plenty of text from tesseract, well above the threshold."
 _TESS_TEXT_SHORT = "barely any"
@@ -74,7 +74,7 @@ def _vlm(client: FakeVlmClient, min_chars: int = 32) -> VlmSecondPass:
 
 
 def _fake_tesseract(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
-    monkeypatch.setattr(content_extractor, "_run_tesseract", lambda p: text)
+    monkeypatch.setattr(content_extractor, "_run_tesseract", lambda p, lang: text)
 
 
 # --- Fingerprint stability (the no-bump guarantee) ---------------------------

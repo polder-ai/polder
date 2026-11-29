@@ -201,7 +201,7 @@ _NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
 # A file extension at the end: a dot and one to five letters or digits, at least one a letter.
 _EXTENSION_RE = re.compile(r"\.(?=[A-Za-z0-9]{1,5}$)[0-9]*[A-Za-z][A-Za-z0-9]*$")
 # A heading line in snippet text: a markdown heading (``### back-upschema.html``) or a section
-# label such as ``[titel] ...`` or ``[h2] ...`` that the filesystem agent writes for HTML.
+# label such as ``[title] ...`` or ``[h2] ...`` that the filesystem agent writes for HTML.
 _HEADING_RE = re.compile(r"^[ \t]*(?:#{1,6}|\[[a-z][a-z0-9]{0,15}\])[ \t]+([^\n]+)$", re.MULTILINE)
 _PATH_SEPARATOR_RE = re.compile(r"[\\/]")
 #: Snippet metadata keys whose value is a file path; the gateway fills them for the filesystem

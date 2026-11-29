@@ -106,7 +106,7 @@ HTML_TITLE = (
 
 
 def _truncated_payload() -> dict[str, Any]:
-    # The filesystem agent writes the HTML <title> into the chunk as a ``[titel]`` line; the
+    # The filesystem agent writes the HTML <title> into the chunk as a ``[title]`` line; the
     # snippet title is only the file name.
     return {
         "question": "Hoeveel is de kilometervergoeding?",
@@ -115,7 +115,7 @@ def _truncated_payload() -> dict[str, Any]:
             _snippet(
                 "fs-1-0",
                 title="reiskosten.html",
-                text=f"### reiskosten.html\n\n[titel] {HTML_TITLE}\n€ 0,23 per kilometer.",
+                text=f"### reiskosten.html\n\n[title] {HTML_TITLE}\n€ 0,23 per kilometer.",
             ),
         ],
     }

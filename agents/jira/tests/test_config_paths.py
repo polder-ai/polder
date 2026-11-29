@@ -230,6 +230,12 @@ def test_a_language_without_a_catalog_stops_the_process(tmp_path):
         load_config(_write(tmp_path, "language: xx\n"))
 
 
+def test_ocr_languages_default_to_english_and_are_configurable(tmp_path):
+    assert Settings().media.ocr_languages == ["eng"]
+    config = _write(tmp_path, 'media:\n  ocr_languages: ["eng", "deu"]\n')
+    assert load_config(config).media.ocr_languages == ["eng", "deu"]
+
+
 def test_a_non_mapping_config_is_rejected(tmp_path):
     with pytest.raises(ValueError, match="mapping"):
         load_config(_write(tmp_path, "- just\n- a list\n"))

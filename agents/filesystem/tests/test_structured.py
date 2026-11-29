@@ -3,9 +3,9 @@
 All fixtures are synthetic: never copied from real documents and never
 containing a real secret.
 
-The flattened text carries a few Dutch labels ("verbonden met", "ontvangt van",
-"[titel]"); they are part of the indexed-text format, so the assertions below
-use them verbatim.
+The flattened text carries a few labels ("connected to", "receives from",
+"[title]", "(part N)"); they are part of the indexed-text format, so the
+assertions below use them verbatim.
 """
 
 import json
@@ -18,7 +18,7 @@ from polder_agent_filesystem.processor.parser_registry import (
     ParseError,
     extract_text,
 )
-from polder_agent_filesystem.processor.structured import detect_shape
+from polder_agent_filesystem.processor.structured import detect_shape, emit
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ def parsers() -> ParsersConfig:
 
 
 NODERED_FLOW = [
-    {"id": "tab1", "type": "tab", "label": "Packaging line"},
+    {"id": "tab1", "type": "tab", "label": "Main flow"},
     {
         "id": "a1",
         "type": "mqtt in",
@@ -68,8 +68,10 @@ def test_nodered_resolves_wires_to_target_names(tmp_path, parsers):
     f.write_text(json.dumps(NODERED_FLOW), encoding="utf-8")
     text = extract_text(str(f), "json", parsers)
 
-    assert 'verbonden met: influxdb out "Metrics store"' in text
-    assert 'ontvangt van: mqtt in "Line 2 status"' in text
+    assert "[flow overview — 2 nodes]" in text
+    assert '[node 1 of 2 — tab "Main flow": mqtt in "Line 2 status"]' in text
+    assert 'connected to: influxdb out "Metrics store"' in text
+    assert 'receives from: mqtt in "Line 2 status"' in text
     assert "factory/line2/status" in text
     # Opaque graph bookkeeping must not be embedded as if it meant something.
     assert "wires" not in text
@@ -89,15 +91,30 @@ def test_openapi_emits_one_block_per_operation(tmp_path, parsers):
         "info": {"title": "Orders API", "version": "1.2"},
         "paths": {
             "/orders": {"get": {"summary": "List orders", "operationId": "listOrders"}},
-            "/orders/{id}": {"delete": {"summary": "Delete order"}},
+            "/orders/{id}": {
+                "delete": {
+                    "summary": "Delete order",
+                    "parameters": [{"name": "id", "in": "path", "required": True}],
+                }
+            },
         },
     }
     f = tmp_path / "openapi.json"
     f.write_text(json.dumps(api), encoding="utf-8")
     text = extract_text(str(f), "json", parsers)
+    assert "[api overview]" in text
     assert "[GET /orders]" in text
     assert "[DELETE /orders/{id}]" in text
+    assert "parameter id (path) required" in text
     assert "List orders" in text
+
+
+def test_continuation_blocks_are_numbered_as_parts(parsers):
+    """An over-long block continues under '<title> (part N)'; the default title is 'contents'."""
+    cfg = parsers.extensions["json"]
+    text = emit({f"key{i}": "v" * 50 for i in range(20)}, cfg)
+    assert text.startswith("[contents]\n")
+    assert "[contents (part 2)]" in text
 
 
 def test_blocks_stay_under_block_max_chars(tmp_path, parsers):
@@ -222,7 +239,7 @@ def test_html_keeps_title_and_headings_drops_script(tmp_path, parsers):
         encoding="utf-8",
     )
     text = extract_text(str(f), "html", parsers)
-    assert "[titel] Gateway installation" in text
+    assert "[title] Gateway installation" in text
     assert "[h1] Gateway installation v3" in text
     assert "port 4080" in text
     assert "alert" not in text  # script stripped

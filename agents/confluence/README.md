@@ -15,8 +15,8 @@ over HTTP on loopback (`127.0.0.1:8888` by default).
   pages of one configured space (`loose_files`).
 - **Attachments and images:** PDF and DOCX attachments become documents of their own. Page
   images are harvested into a content-addressed media store and OCR'd with Tesseract
-  (optionally with a second pass by a local vision model); a marker at the image position puts
-  the OCR text in place in the page text.
+  (optionally with a second pass by a local vision model); a marker at the image position,
+  `[image: name — OCR excerpt]`, puts the OCR text in place in the page text.
 - **Document context:** page labels and the ancestor chain. Labels go into every chunk header,
   and a small, capped ranking bonus rewards pages whose labels or ancestors the question names.
 - **Optional REST sync:** incremental sync through the Confluence REST API, off by default.
@@ -39,7 +39,7 @@ Optional extras of `polder-agent-confluence`:
 | Extra | Adds |
 |---|---|
 | `local-models` | In-process embeddings and generation (sentence-transformers, transformers, torch) instead of the shared embedding and inference servers |
-| `ocr` | `pytesseract`; also install the Tesseract binary with the `eng` and `nld` language data |
+| `ocr` | `pytesseract`; also install the Tesseract binary with the language data for every language in `ocr.languages` (default `eng`) |
 
 Runtime services, all local: an OpenAI-compatible inference server for `/ask`, and either the
 shared embedding server or the `local-models` extra. Fetch models explicitly; at runtime the
@@ -73,7 +73,7 @@ Key settings:
 | `api.*` | Optional REST sync (off); credentials from `POLDER_CONFLUENCE_API_USER` and `POLDER_CONFLUENCE_API_TOKEN` |
 | `deeplink.base_url` | Base URL for the page and image links built at query time |
 | `media.*` | Image harvest filters, the boilerplate filter, the image relevance floor |
-| `ocr.*` | Optional VLM second pass over weak Tesseract results |
+| `ocr.*` | Tesseract languages (`ocr.languages`, part of the OCR cache fingerprint) and the optional VLM second pass over weak Tesseract results |
 | `retrieval.*` | Candidate window and the label/ancestor bonus weights |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `research.*` | Inference server URL, offline fallback models, `top_k`, prompt budget |
@@ -152,9 +152,6 @@ agent contract in `docs/architecture/overview.md` is finalized.
   so links are always built from `deeplink.base_url`, and hits carry no date yet.
 - The REST sync harvests no images, and re-syncing a page that a ZIP export enriched drops its
   image markers.
-- Image markers (`[afbeelding: …]`) and the placeholder title of an unnamed attachment in the
-  stored text are legacy Dutch markers, kept for index compatibility; they will be renamed with
-  the next embedding version. Tesseract always runs with English and Dutch language data.
 - Answers report `research.qa_model_path` as the model, also when the inference server
   answered.
 - There is no `/healthz` endpoint yet; use `/status`.

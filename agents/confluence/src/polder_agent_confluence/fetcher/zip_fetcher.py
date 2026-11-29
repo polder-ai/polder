@@ -250,19 +250,19 @@ class ZipFetcher(BaseFetcher):
         return self._vlm
 
     def _ocr_params(self) -> str:
-        """Fingerprint of the OCR settings in use, VLM second pass included.
+        """Fingerprint of the OCR settings in use: languages and the VLM second pass.
 
-        With ``ocr.vlm_enabled`` False this is byte-identical to the old
-        no-argument fingerprint, so shipping the VLM feature invalidates
-        nothing; flipping the flag is what invalidates the cache.
+        The VLM pass only joins while ``ocr.vlm_enabled`` is on, so flipping the
+        flag invalidates the cache; so does changing ``ocr.languages``.
         """
         cfg = self.settings.ocr
         if not cfg.vlm_enabled:
-            return ocr_params_fingerprint()
+            return ocr_params_fingerprint(languages=cfg.languages)
         return ocr_params_fingerprint(
             vlm_enabled=True,
             vlm_model=cfg.vlm_model,
             vlm_min_chars=cfg.vlm_min_tesseract_chars,
+            languages=cfg.languages,
         )
 
     def fetch(self) -> dict[str, int]:
@@ -546,6 +546,7 @@ class ZipFetcher(BaseFetcher):
                 fn,
                 vlm=self._get_vlm_pass(),
                 max_pixels=self.settings.media.max_pixels,
+                ocr_languages=self.settings.ocr.languages,
             )
             if not extracted.strip():
                 continue
@@ -604,6 +605,7 @@ class ZipFetcher(BaseFetcher):
                 ocr_cache=self._ocr_cache_for(media_record),
                 vlm=self._get_vlm_pass(),
                 max_pixels=self.settings.media.max_pixels,
+                ocr_languages=self.settings.ocr.languages,
             )
 
         if media_record is not None:

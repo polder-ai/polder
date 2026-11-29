@@ -42,6 +42,7 @@ import io
 import logging
 import tempfile
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -60,10 +61,10 @@ logger = logging.getLogger("jira.fetcher.zip")
 # A missing binary is not fatal: OCR degrades to an empty string.
 _DEFAULT_TESSERACT = "tesseract"
 _tesseract_cmd = _DEFAULT_TESSERACT
-# Tesseract languages and page-segmentation mode. Both are part of the OCR
-# cache fingerprint (and therefore of full_text): changing them re-OCRs every
-# image on the next run. "eng+nld" needs the English and Dutch traineddata.
-_TESS_LANG = "eng+nld"
+# Tesseract languages when media.ocr_languages is empty, and the page-segmentation
+# mode. Both are part of the OCR cache fingerprint (and therefore of full_text):
+# changing them re-OCRs every image on the next run.
+DEFAULT_OCR_LANGUAGES: tuple[str, ...] = ("eng",)
 _TESS_PSM = "6"
 
 # Only these mimetypes are pulled out of the ZIP. The stored file extension
@@ -229,8 +230,16 @@ def _tesseract_version() -> str:
     return _TESS_VERSION
 
 
+def _tess_lang(languages: Sequence[str] | None) -> str:
+    """Tesseract ``lang`` argument for media.ocr_languages (``eng+deu`` style)."""
+    return "+".join(languages or DEFAULT_OCR_LANGUAGES)
+
+
 def ocr_params_fingerprint(
-    vlm_enabled: bool = False, vlm_model: str = "", vlm_min_chars: int = 0
+    vlm_enabled: bool = False,
+    vlm_model: str = "",
+    vlm_min_chars: int = 0,
+    languages: Sequence[str] | None = None,
 ) -> str:
     """Opaque fingerprint of the OCR settings in use.
 
@@ -243,14 +252,14 @@ def ocr_params_fingerprint(
     existed, so merely shipping the feature invalidates nothing — flipping
     `media.vlm_enabled` is what invalidates the cache.
     """
-    base = f"tesseract-{_tesseract_version()}|{_TESS_LANG}|--psm {_TESS_PSM}"
+    base = f"tesseract-{_tesseract_version()}|{_tess_lang(languages)}|--psm {_TESS_PSM}"
     if vlm_enabled:
         return f"{base}|vlm|{vlm_model}|{vlm_min_chars}"
     return base
 
 
-def _ocr_image_bytes(data: bytes) -> str | None:
-    """OCR raster image bytes with Tesseract.
+def _ocr_image_bytes(data: bytes, lang: str) -> str | None:
+    """OCR raster image bytes with Tesseract in ``lang`` (``eng+deu`` style).
 
     Returns:
         The recognised text (possibly ""), or None when pytesseract/Pillow or
@@ -275,7 +284,7 @@ def _ocr_image_bytes(data: bytes) -> str | None:
                 image = image.convert("RGB")
             text = pytesseract.image_to_string(
                 image,
-                lang=_TESS_LANG,
+                lang=lang,
                 config=f"--psm {_TESS_PSM}",
             )
         return str(text or "").strip()
@@ -577,7 +586,7 @@ class ZipFetcher(BaseFetcher):
             self.media_counters.ocr_cache_hits += 1
             return cached
 
-        text = _ocr_image_bytes(data)
+        text = _ocr_image_bytes(data, _tess_lang(self.settings.media.ocr_languages))
         self.media_counters.ocr_ran += 1
         if text is None:
             # Engine failure — never cache it as "this image has no text".
@@ -592,19 +601,19 @@ class ZipFetcher(BaseFetcher):
         return text
 
     def _ocr_params(self) -> str:
-        """Fingerprint of the OCR settings in use, VLM second pass included.
+        """Fingerprint of the OCR settings in use: languages and the VLM second pass.
 
-        With `media.vlm_enabled` False this is byte-identical to the old
-        no-argument fingerprint, so shipping the VLM feature invalidates
-        nothing; flipping the flag is what invalidates the cache.
+        The VLM pass only joins while `media.vlm_enabled` is on, so flipping the
+        flag invalidates the cache; so does changing `media.ocr_languages`.
         """
         cfg = self.settings.media
         if not cfg.vlm_enabled:
-            return ocr_params_fingerprint()
+            return ocr_params_fingerprint(languages=cfg.ocr_languages)
         return ocr_params_fingerprint(
             vlm_enabled=True,
             vlm_model=cfg.vlm_model,
             vlm_min_chars=cfg.vlm_min_tesseract_chars,
+            languages=cfg.ocr_languages,
         )
 
     def _get_vlm_client(self) -> Any:

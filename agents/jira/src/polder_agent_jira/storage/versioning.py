@@ -16,7 +16,7 @@ Do NOT bump for: UI, server, logging, retry tweaks, server-only refactors
 that leave the composed issue text unchanged.
 """
 
-EXTRACTION_VERSION: int = 3
+EXTRACTION_VERSION: int = 4
 EMBEDDING_VERSION: int = 1
 
 EXTRACTION_VERSION_HISTORY: dict[int, str] = {
@@ -42,6 +42,14 @@ EXTRACTION_VERSION_HISTORY: dict[int, str] = {
         "confirmed by a magic-byte check on the leading bytes from the ZIP. "
         "Their image markers and OCR text therefore appear "
         "in full_text where the previous run had a bare wiki token. (2026-08-12)"
+    ),
+    4: (
+        "Language-neutral index text. The image marker label is 'image' "
+        "('[image: name.png — OCR excerpt]'; the label was Dutch), the same "
+        "spelling the other agents now write. In the same bump, Tesseract runs "
+        "with media.ocr_languages (default ['eng'], was a fixed English plus "
+        "Dutch set); the language set is part of the OCR cache fingerprint, so "
+        "every image is OCR'd again once. (2026-11-29)"
     ),
 }
 

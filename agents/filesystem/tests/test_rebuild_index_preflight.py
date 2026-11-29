@@ -5,17 +5,11 @@ when the configuration asks for DEBUG logging. Nothing is loaded or downloaded h
 """
 
 import logging
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-_AGENT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_AGENT_ROOT))
-sys.path.insert(0, str(_AGENT_ROOT.parent))
-
-from polder_agent_filesystem.cli import rebuild_index  # noqa: E402
+from polder_agent_filesystem.cli import rebuild_index
 
 LOGGER = "filesystem.rebuild_index"
 CACHE_MISS = OSError(

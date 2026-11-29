@@ -43,10 +43,9 @@ IMAGE_EXCERPT_CHARS: int = 200
 
 # Label of the image marker. It is part of the stored corpus format, not UI
 # text: it is written into every issue's full_text, hashed for re-embed
-# detection, and embedded, and the other agents emit the same marker. The
-# literal is the Dutch word for "image" and stays as-is; renaming it changes
-# full_text and requires an EXTRACTION_VERSION bump plus a re-ingest.
-IMAGE_MARKER_LABEL: str = "afbeelding"
+# detection, and embedded, and the other agents emit the same marker. Renaming
+# it changes full_text and requires an EXTRACTION_VERSION bump plus a re-ingest.
+IMAGE_MARKER_LABEL: str = "image"
 
 # Sentinel used to shield finished markers from the remaining wiki rewrites
 # (underscores in file names would otherwise be eaten by the italic rule and

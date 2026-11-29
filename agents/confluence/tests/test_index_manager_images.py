@@ -58,7 +58,7 @@ def _manager(tmp_path: Path, max_images: int = 4) -> IndexManager:
 
 
 def test_images_for_chunk_maps_markers_in_order() -> None:
-    chunk = "### T\n\nStep 1 [afbeelding: a.png — OCR] and [afbeelding: b.png]"
+    chunk = "### T\n\nStep 1 [image: a.png — OCR] and [image: b.png]"
     images = images_for_chunk(
         chunk, {"a.png": _entry(_MEDIA_A, "a.png"), "b.png": _entry(_MEDIA_B, "b.png")}
     )
@@ -69,14 +69,14 @@ def test_images_for_chunk_maps_markers_in_order() -> None:
 
 
 def test_images_for_chunk_dedupes_and_skips_unknown_names() -> None:
-    chunk = "[afbeelding: a.png] [afbeelding: a.png — once more] [afbeelding: gone.png]"
+    chunk = "[image: a.png] [image: a.png — once more] [image: gone.png]"
     images = images_for_chunk(chunk, {"a.png": _entry(_MEDIA_A, "a.png")})
     assert [i["media_id"] for i in images] == [_MEDIA_A]
 
 
 def test_images_for_chunk_respects_the_cap() -> None:
     lookup = {f"{n}.png": _entry(str(n) * 64, f"{n}.png") for n in "abc"}
-    chunk = " ".join(f"[afbeelding: {n}.png]" for n in "abc")
+    chunk = " ".join(f"[image: {n}.png]" for n in "abc")
     assert len(images_for_chunk(chunk, lookup, max_images=2)) == 2
 
 
@@ -91,9 +91,7 @@ def test_images_for_chunk_matches_markdown_escaped_names() -> None:
     """
     real = "image2025-11-28_13-46-54.png"
     escaped = r"image2025-11-28\_13-46-54.png"
-    images = images_for_chunk(
-        f"### T\n\n[afbeelding: {escaped} — OCR]", {real: _entry(_MEDIA_A, real)}
-    )
+    images = images_for_chunk(f"### T\n\n[image: {escaped} — OCR]", {real: _entry(_MEDIA_A, real)})
     assert [i["media_id"] for i in images] == [_MEDIA_A]
     # The payload carries the real name, never the escaped spelling: the UI
     # builds its ?preview= deeplink from it.
@@ -107,14 +105,14 @@ def test_extract_page_text_marker_survives_markdownify() -> None:
     real = "schema_v2_final.png"
     html = f'<p>See here:</p><p><ac:image><ri:attachment ri:filename="{real}"/></ac:image></p>'
     text = extract_page_text(html, {real: {"media_id": _MEDIA_B, "ocr_excerpt": "Step 1"}})
-    assert "[afbeelding:" in text
+    assert "[image:" in text
     images = images_for_chunk(text, {real: _entry(_MEDIA_B, real)})
     assert [i["media_id"] for i in images] == [_MEDIA_B]
 
 
 def test_images_for_chunk_handles_empty_input() -> None:
     assert images_for_chunk("", {"a.png": _entry(_MEDIA_A, "a.png")}) == []
-    assert images_for_chunk("[afbeelding: a.png]", {}) == []
+    assert images_for_chunk("[image: a.png]", {}) == []
 
 
 def test_add_documents_attaches_images_per_chunk(tmp_path: Path) -> None:
@@ -124,9 +122,9 @@ def test_add_documents_attaches_images_per_chunk(tmp_path: Path) -> None:
             {
                 "title": "Signature",
                 "text": (
-                    "First paragraph with [afbeelding: a.png — Mail client].\n\n"
+                    "First paragraph with [image: a.png — Mail client].\n\n"
                     "Second paragraph without an image.\n\n"
-                    "Third paragraph with [afbeelding: b.png]."
+                    "Third paragraph with [image: b.png]."
                 ),
                 "metadata": {"space_key": "HANDBOOK", "page_id": "12345", "source": "zip"},
                 "_images_by_name": {
@@ -153,7 +151,7 @@ def test_add_documents_never_persists_underscore_keys(tmp_path: Path) -> None:
         [
             {
                 "title": "Signature",
-                "text": "Paragraph with [afbeelding: a.png].",
+                "text": "Paragraph with [image: a.png].",
                 "metadata": {"space_key": "HANDBOOK", "page_id": "12345", "_secret": "nope"},
                 "_images_by_name": {"a.png": _entry(_MEDIA_A, "a.png")},
             }

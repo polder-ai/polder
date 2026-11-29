@@ -12,7 +12,8 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
   structure-aware instead of indexed as raw markup.
 - **Images:** embedded raster images are harvested into a content-addressed media store and
   OCR'd with Tesseract (optionally with a second pass by a local vision model). A marker at the
-  image position puts the OCR text in place in the document text.
+  image position, `[image: name — OCR excerpt]`, puts the OCR text in place in the document
+  text; PDF text is split into `[page N]` blocks.
 - **Metadata:** modification and creation dates, the root-relative path, and a link back to the
   file (`file://`, UNC, or drive path).
 
@@ -134,8 +135,6 @@ agent contract in `docs/architecture/overview.md` is finalized.
   files with `sources.exclude_patterns`.
 - File permissions are not read yet: every indexed document is visible to every caller of the
   agent. Index only what all intended users may see, and keep the agent behind the gateway.
-- Image markers and page labels in the stored text are legacy markers, kept for index
-  compatibility; they will be renamed with the next embedding version.
 - Classification quality depends on the taxonomy: keywords that occur inside unrelated words
   cause false keyword matches, and new domains only appear as suggestions in
   `logs/potential-domains.csv` until you add them.

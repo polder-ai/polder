@@ -16,7 +16,7 @@ leave full_text unchanged.
 Every bump MUST add a dated entry to the matching history below.
 """
 
-EXTRACTION_VERSION: int = 3
+EXTRACTION_VERSION: int = 4
 EMBEDDING_VERSION: int = 3
 
 EXTRACTION_VERSION_HISTORY: dict[int, str] = {
@@ -27,8 +27,8 @@ EXTRACTION_VERSION_HISTORY: dict[int, str] = {
     ),
     2: (
         "Images in RAG, phase 1. Page bodies now carry inline C1 image markers "
-        "('[afbeelding: file.png — OCR-excerpt]', a legacy marker spelling kept "
-        "for index compatibility) at the original image position, so attachment "
+        "(then in a Dutch spelling, see version 4) at the original image "
+        "position, so attachment "
         "OCR text is embedded in context instead of only as a standalone "
         "attachment row. Image bytes are harvested into the content-addressed "
         "MediaStore (media/media_refs tables). PDF/DOCX attachment text becomes "
@@ -43,6 +43,18 @@ EXTRACTION_VERSION_HISTORY: dict[int, str] = {
         "outranked the live page at query time. Drafts and deleted pages are "
         "skipped too. ZipFetcher now prunes pages the export no longer holds, "
         "so the revision rows actually leave the database. (2026-08-14)"
+    ),
+    4: (
+        "Language-neutral index text. Image markers read "
+        "'[image: file.png — OCR excerpt]' (the label was Dutch), and "
+        "IMAGE_MARKER_RE only reads that spelling, so the re-extraction this "
+        "bump stands for is what keeps images[] in the rebuilt shards. In the "
+        "same bump, Tesseract runs with ocr.languages (default ['eng'], was a "
+        "fixed English plus Dutch set): the language set is part of the OCR "
+        "cache fingerprint, so every image is OCR'd again once. The chunk "
+        "header of an attachment without file name or id reads '(attachment)'; "
+        "it is not part of full_text and lands whenever its space shard is "
+        "rebuilt. (2026-11-29)"
     ),
 }
 

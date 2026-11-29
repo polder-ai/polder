@@ -135,10 +135,13 @@ media:
   # bytes decides; an extension alone is never enough. Only raster formats
   # with a signature belong here (SVG is XML text and never passes the check).
   allowed_ext: ["png", "jpg", "jpeg", "gif", "webp"]
-  # OCR with Tesseract (the ocr extra plus the tesseract binary with the eng
-  # and nld traineddata). Without the binary OCR is skipped per image.
+  # OCR with Tesseract (the ocr extra plus the tesseract binary with the
+  # traineddata for every language in ocr_languages). Without the binary OCR is
+  # skipped per image. The language set is part of the OCR cache fingerprint:
+  # changing it re-OCRs every image on the next run.
   ocr_enabled: true
   tesseract_path: ""                      # "" = look up "tesseract" on PATH
+  ocr_languages: ["eng"]                  # Tesseract language codes, e.g. ["eng", "deu"]
   # Optional second pass with an Ollama vision model for attachments where
   # Tesseract finds almost nothing. Tesseract always stays the first pass.
   # Enabling it changes full_text: bump EXTRACTION_VERSION and re-ingest.

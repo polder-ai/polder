@@ -68,11 +68,13 @@ def _noisy_png(width: int, height: int) -> bytes:
     return buf.getvalue()
 
 
-def _fake_extract(path, content_type, file_name, ocr_cache=None, vlm=None, max_pixels=None):
+def _fake_extract(
+    path, content_type, file_name, ocr_cache=None, vlm=None, max_pixels=None, ocr_languages=None
+):
     # ocr_cache is the read-through OCR cache, vlm the optional hybrid second
-    # pass and max_pixels the guard in front of the Tesseract decode; the real
-    # extractor only consults all three on the Tesseract branch, so the stub can
-    # ignore them.
+    # pass, max_pixels the guard in front of the Tesseract decode and
+    # ocr_languages the Tesseract language set; the real extractor only consults
+    # them on the Tesseract branch, so the stub can ignore them.
     if file_name.lower().endswith(".png"):
         return _OCR_TEXT
     if file_name.lower().endswith(".pdf"):
@@ -115,10 +117,9 @@ def test_page_text_gets_the_marker_with_ocr_excerpt(export) -> None:
     _, db, _, _, _ = export
 
     row = db._get_conn().execute("SELECT full_text FROM pages").fetchone()
-    # "afbeelding" is the legacy marker prefix, kept for index compatibility.
-    assert f"[afbeelding: signature.png — {_OCR_TEXT}]" in row["full_text"]
-    assert row["full_text"].index("File") < row["full_text"].index("[afbeelding:")
-    assert row["full_text"].index("[afbeelding:") < row["full_text"].index("Save")
+    assert f"[image: signature.png — {_OCR_TEXT}]" in row["full_text"]
+    assert row["full_text"].index("File") < row["full_text"].index("[image:")
+    assert row["full_text"].index("[image:") < row["full_text"].index("Save")
 
 
 def test_image_bytes_and_rows_are_stored(export) -> None:
@@ -181,7 +182,7 @@ def test_image_below_min_bytes_is_not_harvested(export) -> None:
 
     assert db._get_conn().execute("SELECT COUNT(*) c FROM media").fetchone()["c"] == 0
     row = db._get_conn().execute("SELECT full_text FROM pages").fetchone()
-    assert "afbeelding:" not in row["full_text"]
+    assert "[image:" not in row["full_text"]
 
 
 def test_image_below_min_dimensions_is_not_harvested(export) -> None:

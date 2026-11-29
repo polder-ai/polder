@@ -154,7 +154,7 @@ def test_oversized_image_is_not_ocred_although_max_bytes_allows_it(
     """
     calls: list[str] = []
     monkeypatch.setattr(
-        content_extractor, "_run_tesseract", lambda path: calls.append(path) or _OCR_TEXT
+        content_extractor, "_run_tesseract", lambda path, lang: calls.append(path) or _OCR_TEXT
     )
 
     image = tmp_path / "diagram.png"
@@ -268,7 +268,7 @@ def test_first_pass_ocrs_and_stores_the_result(image) -> None:
     store, counters = _FakeStore(), MediaCounters()
     calls: list[str] = []
 
-    def _fake_ocr(path: str) -> str:
+    def _fake_ocr(path: str, lang: str) -> str:
         calls.append(path)
         return _OCR_TEXT
 
@@ -287,7 +287,7 @@ def test_first_pass_ocrs_and_stores_the_result(image) -> None:
 def test_second_pass_never_reaches_tesseract(image) -> None:
     store, counters = _FakeStore(), MediaCounters()
 
-    def _fake_ocr(path: str) -> str:
+    def _fake_ocr(path: str, lang: str) -> str:
         return _OCR_TEXT
 
     with patch.object(content_extractor, "_run_tesseract", _fake_ocr):
@@ -295,7 +295,7 @@ def test_second_pass_never_reaches_tesseract(image) -> None:
             image, "image/png", "signature.png", ocr_cache=_cache(store, counters)
         )
 
-    def _explode(path: str) -> str:
+    def _explode(path: str, lang: str) -> str:
         raise AssertionError("Tesseract must not run for cached bytes")
 
     with patch.object(content_extractor, "_run_tesseract", _explode):
@@ -314,7 +314,7 @@ def test_a_cached_empty_result_is_honored(image) -> None:
     """An image without text is cached as '' and must not be OCR'd again."""
     store, counters = _FakeStore(), MediaCounters()
 
-    with patch.object(content_extractor, "_run_tesseract", lambda path: ""):
+    with patch.object(content_extractor, "_run_tesseract", lambda path, lang: ""):
         assert (
             extract_attachment_text(
                 image, "image/png", "signature.png", ocr_cache=_cache(store, counters)
@@ -322,7 +322,7 @@ def test_a_cached_empty_result_is_honored(image) -> None:
             == ""
         )
 
-    def _explode(path: str) -> str:
+    def _explode(path: str, lang: str) -> str:
         raise AssertionError("an empty cached result still counts as cached")
 
     with patch.object(content_extractor, "_run_tesseract", _explode):
@@ -339,7 +339,7 @@ def test_changed_ocr_parameters_invalidate_the_cache(image) -> None:
     store = _FakeStore()
     store.entries[("a" * 64, "tesseract|lang=fra|psm=6")] = "vieux texte"
 
-    with patch.object(content_extractor, "_run_tesseract", lambda path: _OCR_TEXT):
+    with patch.object(content_extractor, "_run_tesseract", lambda path, lang: _OCR_TEXT):
         text = extract_attachment_text(image, "image/png", "signature.png", ocr_cache=_cache(store))
 
     assert text == _OCR_TEXT
@@ -350,7 +350,7 @@ def test_a_failed_ocr_run_is_not_cached(image) -> None:
     """A missing Tesseract binary must not pin an empty text to these bytes."""
     store, counters = _FakeStore(), MediaCounters()
 
-    def _broken(path: str) -> str:
+    def _broken(path: str, lang: str) -> str:
         raise RuntimeError("tesseract is not installed")
 
     with patch.object(content_extractor, "_run_tesseract", _broken):
@@ -367,7 +367,7 @@ def test_a_failed_ocr_run_is_not_cached(image) -> None:
 
 def test_a_store_without_the_ocr_sidecar_api_still_ocrs(image) -> None:
     counters = MediaCounters()
-    with patch.object(content_extractor, "_run_tesseract", lambda path: _OCR_TEXT):
+    with patch.object(content_extractor, "_run_tesseract", lambda path, lang: _OCR_TEXT):
         assert (
             extract_attachment_text(
                 image, "image/png", "signature.png", ocr_cache=_cache(_LegacyStore(), counters)
@@ -379,13 +379,13 @@ def test_a_store_without_the_ocr_sidecar_api_still_ocrs(image) -> None:
 
 
 def test_without_a_cache_the_old_path_is_used(image) -> None:
-    with patch.object(content_extractor, "_run_tesseract", lambda path: _OCR_TEXT):
+    with patch.object(content_extractor, "_run_tesseract", lambda path, lang: _OCR_TEXT):
         assert extract_attachment_text(image, "image/png", "signature.png") == _OCR_TEXT
 
 
 def test_the_fingerprint_names_engine_lang_and_psm() -> None:
     fingerprint = ocr_params_fingerprint()
-    assert fingerprint == "tesseract|lang=eng+nld|psm=6"
+    assert fingerprint == "tesseract|lang=eng|psm=6"
 
 
 def test_a_second_parse_of_the_same_attachment_skips_tesseract(tmp_path: Path) -> None:
@@ -413,7 +413,7 @@ def test_a_second_parse_of_the_same_attachment_skips_tesseract(tmp_path: Path) -
     store = _CachingStore(tmp_path / "media")
     calls: list[str] = []
 
-    def _counting_ocr(path: str) -> str:
+    def _counting_ocr(path: str, lang: str) -> str:
         calls.append(path)
         return _OCR_TEXT
 
@@ -471,10 +471,10 @@ def test_the_real_mediastore_satisfies_the_cache_contract(tmp_path: Path) -> Non
             counters=counters,
         )
 
-    with patch.object(content_extractor, "_run_tesseract", lambda p: _OCR_TEXT):
+    with patch.object(content_extractor, "_run_tesseract", lambda p, lang: _OCR_TEXT):
         first = extract_attachment_text(path, "image/png", "signature.png", ocr_cache=_cache_for())
 
-    def _explode(p: str) -> str:
+    def _explode(p: str, lang: str) -> str:
         raise AssertionError("the sidecar should have satisfied this call")
 
     with patch.object(content_extractor, "_run_tesseract", _explode):

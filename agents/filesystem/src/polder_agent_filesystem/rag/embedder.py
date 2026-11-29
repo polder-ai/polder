@@ -57,13 +57,6 @@ def _detect_device(configured: str) -> str:
         return override
 
     try:
-        import sys
-        from pathlib import Path
-
-        # Legacy import shim from the pre-package layout (agent root on sys.path).
-        _repo_root = str(Path(__file__).resolve().parents[3])
-        if _repo_root not in sys.path:
-            sys.path.insert(0, _repo_root)
         from polder_sdk.device import detect_device
 
         return detect_device(configured=configured, env_var="FILESYSTEM_EMBED_DEVICE")
@@ -200,12 +193,7 @@ _corpus_engine_logged = False
 
 
 def _load_service_client_cls():
-    """Import polder_sdk.embedding_client lazily (agent root on sys.path)."""
-    from pathlib import Path
-
-    _repo_root = str(Path(__file__).resolve().parents[3])
-    if _repo_root not in sys.path:
-        sys.path.insert(0, _repo_root)
+    """Import polder_sdk.embedding_client lazily."""
     from polder_sdk.embedding_client import EmbeddingClient
 
     return EmbeddingClient
@@ -213,11 +201,6 @@ def _load_service_client_cls():
 
 def _load_token_truncator_cls():
     """Import polder_sdk.embedding_client.TokenWindowTruncator lazily."""
-    from pathlib import Path
-
-    _repo_root = str(Path(__file__).resolve().parents[3])
-    if _repo_root not in sys.path:
-        sys.path.insert(0, _repo_root)
     from polder_sdk.embedding_client import TokenWindowTruncator
 
     return TokenWindowTruncator

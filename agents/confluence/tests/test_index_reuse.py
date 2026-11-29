@@ -501,7 +501,7 @@ def test_saved_records_carry_doc_key_chunk_index_and_format_version(tmp_config, 
 
 
 def test_underscore_keys_are_still_never_persisted(tmp_config, model):
-    doc = _page("1", "[afbeelding: x.png] and text")
+    doc = _page("1", "[image: x.png] and text")
     doc["_images_by_name"] = {
         "x.png": {
             "media_id": "a" * 64,

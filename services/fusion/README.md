@@ -127,7 +127,7 @@ The model sometimes cites a slug of a document's name instead of the snippet id:
 maps such a slug to a citation when it names exactly one retrieved snippet:
 
 - Names of a snippet: its `title`, every heading line of its `text` (`# ...` to `###### ...`, and
-  section labels such as `[titel] ...` or `[h2] ...` that the filesystem agent writes for HTML),
+  section labels such as `[title] ...` or `[h2] ...` that the filesystem agent writes for HTML),
   the file name in its `url`, the file name in `metadata.relpath` and `metadata.path`, and the
   whole `metadata.relpath`. Each also counts without a file extension (`back-upschema`).
 - Both the names and the slug are compared as slugs: accents folded (`Financiën` to

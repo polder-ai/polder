@@ -20,7 +20,7 @@ Embedded images: pdf/docx/xlsx parsing ALWAYS harvests the raster images inside
 the document — not only in the zero-text OCR fallback. The bytes go to the
 shared content-addressed MediaStore and a readable marker
 
-    [afbeelding: pagina3-afbeelding1.png — first ~200 characters of OCR text]
+    [image: page3-image1.png — first ~200 characters of OCR text]
 
 is inserted at the position where the image sits, so the embedding model embeds
 the OCR content in place. Parsing runs in ProcessPoolExecutor workers, which is
@@ -509,13 +509,13 @@ def _marker_safe(value: str) -> str:
 def _media_marker(file_name: str, ocr_text: str) -> str:
     """Build the image marker; the ' — excerpt' half is omitted without OCR text.
 
-    The literal 'afbeelding' (Dutch for 'image') is the on-disk contract with
+    The literal 'image' label is the on-disk contract with
     ``rag.index_manager._IMAGE_MARKER_RE``, which parses it back out of every
-    chunk. Change the two together or not at all.
+    chunk. Change the two together or not at all, with a PARSER_VERSIONS bump.
     """
     name = _marker_safe(file_name).strip()
     excerpt = _marker_safe(" ".join(ocr_text.split()))[:MARKER_EXCERPT_CHARS].strip()
-    return f"[afbeelding: {name} — {excerpt}]" if excerpt else f"[afbeelding: {name}]"
+    return f"[image: {name} — {excerpt}]" if excerpt else f"[image: {name}]"
 
 
 def _sniff_image_ext(data: bytes, fallback: str = "") -> str:
@@ -1001,9 +1001,7 @@ def _harvest_pdf_images(
         index = on_page.get(c.page, 0) + 1
         on_page[c.page] = index
         file_name = (
-            f"pagina{c.page}-scan.{c.ext}"
-            if c.rendered
-            else f"pagina{c.page}-afbeelding{index}.{c.ext}"
+            f"page{c.page}-scan.{c.ext}" if c.rendered else f"page{c.page}-image{index}.{c.ext}"
         )
         marker = _media_marker(file_name, c.ocr_text)
         harvested.append(
@@ -1031,14 +1029,14 @@ def _assemble_pdf_text(blocks: list[tuple[int, str]], markers_by_page: dict[int,
     """Join per-page text blocks, appending each page's image markers to it.
 
     A page whose only content is an image has no text block at all; it still
-    gets a ``[pagina N]`` header so the marker keeps its position in the
+    gets a ``[page N]`` header so the marker keeps its position in the
     document instead of drifting to the end.
     """
     by_page: dict[int, list[str]] = {}
     for page_no, block in blocks:
         by_page.setdefault(page_no, []).append(block)
     for page_no in markers_by_page:
-        by_page.setdefault(page_no, [f"[pagina {page_no}]"])
+        by_page.setdefault(page_no, [f"[page {page_no}]"])
 
     out: list[str] = []
     for page_no in sorted(by_page):
@@ -1078,7 +1076,7 @@ def _parse_pdf_with_pymupdf(
                 text = page.get_text().strip()
                 if text:
                     any_text = True
-                    blocks.append((i + 1, f"[pagina {i + 1}]\n{text}"))
+                    blocks.append((i + 1, f"[page {i + 1}]\n{text}"))
                 elif page.get_images(full=True):
                     any_images = True
         return blocks, (not any_text and any_images)
@@ -1121,7 +1119,7 @@ def _ocr_pdf(
                     # Hybrid pass; this path is uncached, so cache_ok is moot.
                     text, _ = hybrid_image_bytes_to_text(engine, ocr_cfg, pix.tobytes("png"))
                 if text:
-                    blocks.append((page_no, f"[pagina {page_no} (OCR)]\n{text}"))
+                    blocks.append((page_no, f"[page {page_no} (OCR)]\n{text}"))
     except Exception as e:
         logger.warning("OCR failed for %s: %s", path, e)
         return []
@@ -1180,7 +1178,7 @@ def _ocr_zip_images(
                         max_pixels=max_pixels,
                     )
                 if text:
-                    parts.append(f"[afbeelding {i + 1} (OCR)]\n{text}")
+                    parts.append(f"[image {i + 1} (OCR)]\n{text}")
     except (zipfile.BadZipFile, OSError) as e:
         logger.warning("OCR failed for %s: %s", path, e)
         return ""
@@ -1221,7 +1219,7 @@ def parse_pdf(
             continue
         text = text.strip()
         if text:
-            blocks.append((i + 1, f"[pagina {i + 1}]\n{text}"))
+            blocks.append((i + 1, f"[page {i + 1}]\n{text}"))
 
     if not blocks:
         fallback_blocks, looks_scanned = _parse_pdf_with_pymupdf(path, cfg)
@@ -1565,7 +1563,7 @@ def parse_html(path: Path, cfg: ParserExtensionConfig) -> str:
 
     parts: list[str] = []
     if title:
-        parts.append(f"[titel] {title}")
+        parts.append(f"[title] {title}")
 
     for el in soup.find_all(
         ["h1", "h2", "h3", "h4", "p", "li", "td", "th", "pre", "caption", "dt", "dd"]

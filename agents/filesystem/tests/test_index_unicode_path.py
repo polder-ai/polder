@@ -5,13 +5,8 @@ indexing failed with "could not open ...faiss.tmp" for a data folder under a use
 ``Jörg``.
 """
 
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from polder_agent_filesystem.config import EmbeddingsConfig
 from polder_agent_filesystem.rag import search as search_module

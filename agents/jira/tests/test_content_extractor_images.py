@@ -25,7 +25,7 @@ def test_the_marker_label_is_the_frozen_corpus_format() -> None:
     Changing it changes every hash and every embedded chunk that carries an image, so it
     must only change together with an EXTRACTION_VERSION bump and a re-ingest.
     """
-    assert IMAGE_MARKER_LABEL == "afbeelding"
+    assert IMAGE_MARKER_LABEL == "image"
 
 
 def test_plain_token_becomes_marker_with_ocr() -> None:

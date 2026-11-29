@@ -190,6 +190,7 @@ class PdfSpaceFetcher(BaseFetcher):
             "",
             page.path.name,
             max_pixels=self.settings.media.max_pixels,
+            ocr_languages=self.settings.ocr.languages,
         )
         if not extracted.strip():
             logger.warning(

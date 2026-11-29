@@ -1,8 +1,7 @@
 """Tests for the image markers injected before the markdown conversion.
 
 All HTML fixtures are synthetic strings built inside the test; no Confluence
-export is ever read. The "afbeelding" marker prefix is the legacy spelling kept
-for index compatibility.
+export is ever read.
 """
 
 from __future__ import annotations
@@ -28,15 +27,15 @@ def _lookup(**entries) -> dict[str, dict]:
 
 
 def test_build_marker_without_ocr_omits_separator() -> None:
-    assert build_image_marker("foo.png") == "[afbeelding: foo.png]"
+    assert build_image_marker("foo.png") == "[image: foo.png]"
 
 
 def test_build_marker_collapses_newlines_and_truncates() -> None:
     marker = build_image_marker("foo.png", "line one\nline two\n\n" + "x" * 400)
-    assert marker.startswith("[afbeelding: foo.png — line one line two ")
+    assert marker.startswith("[image: foo.png — line one line two ")
     assert "\n" not in marker
     # 200-char excerpt cap.
-    excerpt = marker[len("[afbeelding: foo.png — ") : -1]
+    excerpt = marker[len("[image: foo.png — ") : -1]
     assert len(excerpt) == 200
 
 
@@ -53,9 +52,9 @@ def test_storage_image_becomes_marker_in_page_text() -> None:
 
     text = extract_page_text(_STORAGE_HTML, lookup)
 
-    assert "[afbeelding: signature.png — Configure signature in the mail client]" in text
+    assert "[image: signature.png — Configure signature in the mail client]" in text
     # The marker sits between the surrounding paragraphs, not appended at the end.
-    assert text.index("File") < text.index("[afbeelding:") < text.index("Save")
+    assert text.index("File") < text.index("[image:") < text.index("Save")
 
 
 def test_marker_regex_recovers_the_file_name() -> None:
@@ -80,7 +79,7 @@ def test_marker_without_ocr_still_names_the_file() -> None:
             }
         ),
     )
-    assert "[afbeelding: signature.png]" in text
+    assert "[image: signature.png]" in text
     assert [m.group("name") for m in IMAGE_MARKER_RE.finditer(text)] == ["signature.png"]
 
 
@@ -93,13 +92,13 @@ def test_unknown_storage_image_is_dropped_as_before() -> None:
             }
         ),
     )
-    assert "afbeelding:" not in text
+    assert "[image:" not in text
     assert "Save" in text
 
 
 def test_empty_lookup_keeps_legacy_behaviour() -> None:
     assert extract_page_text(_STORAGE_HTML) == extract_page_text(_STORAGE_HTML, {})
-    assert "afbeelding:" not in extract_page_text(_STORAGE_HTML, None)
+    assert "[image:" not in extract_page_text(_STORAGE_HTML, None)
 
 
 def test_html_export_img_tag_matches_on_basename() -> None:
@@ -115,7 +114,7 @@ def test_html_export_img_tag_matches_on_basename() -> None:
     )
 
     text = extract_page_text(html, lookup)
-    assert "[afbeelding: screenshot.png — Step 3]" in text
+    assert "[image: screenshot.png — Step 3]" in text
     assert "![" not in text
 
 

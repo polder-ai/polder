@@ -6,9 +6,6 @@ Every Confluence space gets its own FAISS shard:
     data/confluence_IT.faiss     + confluence_meta_IT.json
     ...
 
-Backwards compatibility: a legacy monolithic `bge-m3-confluence.index` is renamed to
-`.legacy` by the index rebuild command and never opened by this module.
-
 Rebuilds are reconstruct-based: `rebuild_from` reads the vector of every unchanged chunk
 straight back out of the existing shard and only embeds the chunks of documents whose text
 actually changed. Every record carries an explicit `doc_key` (space + page, or space + page +
@@ -193,25 +190,11 @@ class IndexManager:
             self._metadata_format = shard_meta.format_version
             logger.info("[%s] Loaded shard (%d vectors)", self.space_key, self._index.ntotal)
         elif self.index_path.exists():
-            # Auto-migrate legacy .pkl metadata to JSON
-            legacy_meta = self.meta_path.with_suffix(".pkl")
-            if legacy_meta.exists():
-                import pickle  # only for the one-time migration of trusted local files
-
-                logger.info("[%s] Migrating legacy pickle → JSON: %s", self.space_key, legacy_meta)
-                self._index = faiss_io.read_index(self.index_path)
-                with open(legacy_meta, "rb") as f:
-                    self._metadata = pickle.load(f)
-                self._metadata_format = SHARD_METADATA_FORMAT_VERSION
-                self.save()
-                legacy_meta.unlink()
-                logger.info("[%s] Migration complete, .pkl removed", self.space_key)
-            else:
-                logger.info("[%s] Creating new shard (index exists, meta missing)", self.space_key)
-                dim = self.embedder.dimension
-                self._index = faiss.IndexFlatIP(dim)
-                self._metadata = []
-                self._metadata_format = SHARD_METADATA_FORMAT_VERSION
+            logger.info("[%s] Creating new shard (index exists, meta missing)", self.space_key)
+            dim = self.embedder.dimension
+            self._index = faiss.IndexFlatIP(dim)
+            self._metadata = []
+            self._metadata_format = SHARD_METADATA_FORMAT_VERSION
         else:
             logger.info("[%s] Creating new empty shard", self.space_key)
             dim = self.embedder.dimension

@@ -10,7 +10,7 @@ Metadata (de)serialization goes through the shared polder_sdk.metadata (JSON,
 numpy-aware) instead of an inline re-implementation.
 
 Chunks carry an optional ``images`` list: add_documents scans each chunk for
-the ``[afbeelding: name — …]`` image markers the parsers wrote into full_text
+the ``[image: name — …]`` image markers the parsers wrote into full_text
 and resolves those names against the document's ``_images_by_name`` map. The
 mapping is marker-based on purpose — a document-level fallback would attach
 every screenshot in a 60-page manual to every one of its chunks.
@@ -25,7 +25,6 @@ assumption.
 import json
 import logging
 import re
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -37,19 +36,14 @@ from tqdm import tqdm  # type: ignore[import-untyped, unused-ignore]
 
 from polder_agent_filesystem.config import EmbeddingsConfig
 from polder_agent_filesystem.rag.embedder import get_corpus_embedder
-
-# Legacy import shim from the pre-package layout: put the agent root on sys.path.
-_REPO_ROOT = str(Path(__file__).resolve().parents[3])
-if _REPO_ROOT not in sys.path:
-    sys.path.insert(0, _REPO_ROOT)
-from polder_sdk import faiss_io  # noqa: E402
-from polder_sdk.chunking import chunk_paragraphs  # noqa: E402
-from polder_sdk.metadata import (  # noqa: E402
+from polder_sdk import faiss_io
+from polder_sdk.chunking import chunk_paragraphs
+from polder_sdk.metadata import (
     SHARD_METADATA_FORMAT_VERSION,
     load_shard_metadata,
     save_shard_metadata,
 )
-from polder_sdk.shard_reuse import (  # noqa: E402
+from polder_sdk.shard_reuse import (
     RebuildStats,
     assemble_shard,
     build_reuse_pool,
@@ -63,11 +57,11 @@ logger = logging.getLogger("filesystem.rag.index")
 # embedding — keeps piped/JSON logs informative without flooding them.
 _PROGRESS_LOG_INTERVAL_S = 60.0
 
-# Image marker: "[afbeelding: <name>.png — <first 200 characters of OCR>]".
+# Image marker: "[image: <name>.png — <first 200 characters of OCR>]".
 # The OCR half is optional (no Tesseract, or an image without readable text).
 # The marker keyword is written by the parsers (processor/parser_registry.py)
 # and is part of the stored full_text format, so it must match them exactly.
-_IMAGE_MARKER_RE = re.compile(r"\[afbeelding: (?P<name>[^\n\]]+?)(?: — [^\]]*)?\]")
+_IMAGE_MARKER_RE = re.compile(r"\[image: (?P<name>[^\n\]]+?)(?: — [^\]]*)?\]")
 
 # Fallback cap when no media config is threaded in (search-side IndexManagers
 # never add documents); rebuild_index.py passes media.max_per_source.

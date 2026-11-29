@@ -109,7 +109,7 @@ def test_scanned_pdf_recovered_via_ocr(tmp_path, parsers, monkeypatch):
     monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
     text = extract_text(str(f), "pdf", parsers)
     assert "SCANNED TEXT about the billing system" in text
-    assert "[pagina 1 (OCR)]" in text
+    assert "[page 1 (OCR)]" in text
     assert fake.calls == 1
 
 
@@ -120,7 +120,7 @@ def test_image_only_docx_recovered_via_ocr(tmp_path, parsers, monkeypatch):
     monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
     text = extract_text(str(f), "docx", parsers)
     assert "SCANNED TEXT about the billing system" in text
-    assert "[afbeelding 1 (OCR)]" in text
+    assert "[image 1 (OCR)]" in text
 
 
 def test_image_only_xlsx_recovered_via_ocr(tmp_path, parsers, monkeypatch):

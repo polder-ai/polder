@@ -8,9 +8,6 @@ Space selection:
 - No keyword match → all spaces (fallback_all_spaces: true) or an empty result.
 - Only shards that exist on disk are loaded: missing spaces raise no errors.
 
-Backwards compatibility: a legacy `bge-m3-confluence.index` (without the underscore and space
-suffix) is NOT globbed: discovery looks for `{prefix}_*.faiss` with the underscore.
-
 Known retrieval limitations (left for a later phase, behavior is unchanged here):
 - Keyword routing matches substrings (``kw in query``): a short keyword such as ``erp`` or
   ``nx`` also fires inside unrelated words, and a matched route restricts the search to its

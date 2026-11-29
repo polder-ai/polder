@@ -2,13 +2,8 @@
 
 import os
 import sqlite3
-import sys
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))  # legacy layout shim
 
 from polder_agent_filesystem.config import RecencyBoostConfig, SourceRootConfig, SourcesConfig
 from polder_agent_filesystem.fetcher.filesystem_fetcher import scan_root

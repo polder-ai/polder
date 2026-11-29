@@ -1,8 +1,6 @@
 """Shared metadata serialization for FAISS indices.
 
-Uses JSON (safe, human-readable, versionable) instead of pickle, which can
-execute arbitrary code on load. A legacy ``.pkl`` file is migrated to ``.json``
-automatically on first load.
+Uses JSON: safe to load, human-readable, and versionable.
 
 Sidecar formats:
 
@@ -33,7 +31,6 @@ Usage::
 
 import json
 import logging
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -69,14 +66,6 @@ class _NumpyEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
-def _json_path(path: str | Path) -> Path:
-    """Return the ``.json`` equivalent of a path (also when given a ``.pkl`` path)."""
-    p = Path(path)
-    if p.suffix == ".pkl":
-        return p.with_suffix(".json")
-    return p
-
-
 def _unwrap(payload: Any) -> ShardMetadata:
     """Normalize a decoded sidecar payload into a ShardMetadata.
 
@@ -97,11 +86,10 @@ def _unwrap(payload: Any) -> ShardMetadata:
 def load_shard_metadata(path: str | Path) -> ShardMetadata:
     """Load a metadata sidecar including its format version.
 
-    Reads both format 1 (bare list) and the envelope formats, and migrates a
-    legacy pickle to JSON automatically.
+    Reads both format 1 (bare list) and the envelope formats.
 
     Args:
-        path: Path to the metadata file (``.json``, ``.pkl``, or without extension).
+        path: Path to the JSON metadata file.
 
     Returns:
         ShardMetadata with the records and the format version found. A missing
@@ -111,8 +99,7 @@ def load_shard_metadata(path: str | Path) -> ShardMetadata:
         ValueError: If the file does not contain a recognizable sidecar format.
         json.JSONDecodeError: If the file is not valid JSON.
     """
-    json_p = _json_path(path)
-    pkl_p = json_p.with_suffix(".pkl")
+    json_p = Path(path)
 
     if json_p.exists():
         with open(json_p, encoding="utf-8") as f:
@@ -126,32 +113,18 @@ def load_shard_metadata(path: str | Path) -> ShardMetadata:
         )
         return shard
 
-    if pkl_p.exists():
-        import pickle
-
-        logger.warning("Found legacy pickle at %s; migrating to JSON (one-time)...", pkl_p)
-        with open(pkl_p, "rb") as f:
-            data = pickle.load(f)
-        save_metadata(data, json_p)
-        try:
-            os.remove(pkl_p)
-            logger.info("Removed legacy pickle: %s", pkl_p)
-        except OSError as e:
-            logger.warning("Could not remove legacy pickle: %s", e)
-        return ShardMetadata(data, LEGACY_SHARD_METADATA_FORMAT_VERSION)
-
     logger.warning("No metadata found at %s", json_p)
     return ShardMetadata([], SHARD_METADATA_FORMAT_VERSION)
 
 
 def load_metadata(path: str | Path) -> list[dict[str, Any]]:
-    """Load metadata from JSON; migrates a legacy pickle automatically.
+    """Load metadata from JSON.
 
     Format-agnostic: both the bare list (format 1) and the envelope formats
     yield the same list of records, so existing readers keep working unchanged.
 
     Args:
-        path: Path to the metadata file (``.json``, ``.pkl``, or without extension).
+        path: Path to the JSON metadata file.
 
     Returns:
         List of metadata dicts.
@@ -168,7 +141,7 @@ def save_metadata(data: list[dict[str, Any]], path: str | Path) -> None:
         data: List of metadata dicts.
         path: Target path for the JSON file.
     """
-    json_p = _json_path(path)
+    json_p = Path(path)
     json_p.parent.mkdir(parents=True, exist_ok=True)
     with open(json_p, "w", encoding="utf-8") as f:
         json.dump(data, f, cls=_NumpyEncoder, ensure_ascii=False)
@@ -188,7 +161,7 @@ def save_shard_metadata(
         path: Target path for the JSON file.
         format_version: Format version to stamp; defaults to the current one.
     """
-    json_p = _json_path(path)
+    json_p = Path(path)
     json_p.parent.mkdir(parents=True, exist_ok=True)
     payload = {"format_version": format_version, "records": records}
     with open(json_p, "w", encoding="utf-8") as f:
