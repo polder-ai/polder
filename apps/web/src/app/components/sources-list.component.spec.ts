@@ -102,3 +102,57 @@ describe('SourcesListComponent rows', () => {
     expect(overflow?.getAttribute('aria-label')).toBe('2 more images');
   });
 });
+
+describe('SourcesListComponent with project documents', () => {
+  let fixture: ComponentFixture<SourcesListComponent>;
+  let root: HTMLElement;
+
+  function project(id: string, documentId: string, title: string): Snippet {
+    return {
+      id,
+      source: 'project',
+      title,
+      url: '',
+      score: 0.6,
+      text: 'Clause 4 applies.',
+      metadata: { projectId: 'p-1', documentId },
+      // Never rendered: project images are not served in beta.1.
+      images: [{ id: `img-${id}`, url: '/api/media/project/x', fileName: 'x.png' }],
+    };
+  }
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [SourcesListComponent] });
+    fixture = TestBed.createComponent(SourcesListComponent);
+    root = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('snippets', [
+      project('prj-1-0', 'doc-a', 'Contract.pdf'),
+      project('prj-1-1', 'doc-a', 'Contract.pdf'),
+      project('prj-2-0', 'doc-b', 'Contract.pdf'),
+    ]);
+    fixture.detectChanges();
+    (root.querySelector('.sources-toggle') as HTMLButtonElement).click();
+    fixture.detectChanges();
+  });
+
+  afterEach(() => fixture.destroy());
+
+  it('badges a project document, titles it with its name and offers no link or copy', () => {
+    const row = root.querySelector('.source-rows > li') as HTMLElement;
+    expect(row.querySelector('.source-badge')?.textContent?.trim()).toBe('Project');
+    expect(row.querySelector('.source-title')?.textContent?.trim()).toBe('Contract.pdf');
+    expect(root.querySelector('a')).toBeNull();
+    expect(root.querySelector('[href]')).toBeNull();
+    expect(root.querySelector('.action-btn')).toBeNull();
+  });
+
+  it('keeps two documents with the same name apart, and groups the chunks of one', () => {
+    expect(root.querySelectorAll('.source-rows > li').length).toBe(2);
+  });
+
+  it('shows no images for a project document', () => {
+    expect(root.querySelector('.thumb-row')).toBeNull();
+    expect(root.querySelector('img')).toBeNull();
+    expect(root.querySelector('[data-testid="image-unavailable"]')).toBeNull();
+  });
+});

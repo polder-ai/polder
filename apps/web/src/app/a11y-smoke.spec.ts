@@ -22,7 +22,7 @@
 import type { EnvironmentProviders, Provider, Type } from '@angular/core';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { provideMarkdown } from 'ngx-markdown';
 import { Subject, of, throwError } from 'rxjs';
 import type {
@@ -42,6 +42,9 @@ import type {
   Snippet,
   SnippetImage,
   StreamEvent,
+  Project,
+  ProjectDocument,
+  ProjectsCapability,
   Thread,
   ThreadDetailResponse,
 } from '@polder-ai/shared-types';
@@ -57,6 +60,8 @@ import { ImageLightboxComponent } from './components/image-lightbox.component';
 import { LanguageSwitchComponent } from './components/language-switch.component';
 import { MessageComponent } from './components/message.component';
 import { MessageListComponent } from './components/message-list.component';
+import { ProjectPickerComponent } from './components/project-picker/project-picker.component';
+import { ProjectsEntryButtonComponent } from './components/projects-entry-button.component';
 import { ThemeToggleComponent } from './components/theme-toggle.component';
 import { ThreadSidebarComponent } from './components/thread-sidebar/thread-sidebar.component';
 import type { ChatMessage } from './models/chat-message.model';
@@ -65,6 +70,9 @@ import { AccessPreviewComponent } from './pages/admin/access-preview.component';
 import { AccessRolesPageComponent } from './pages/admin/access-roles.component';
 import { AdminShellComponent } from './pages/admin/admin-shell.component';
 import { ChatPageComponent } from './pages/chat/chat.component';
+import { ProjectDetailPageComponent } from './pages/projects/project-detail.component';
+import { ProjectsListPageComponent } from './pages/projects/projects-list.component';
+import { ProjectsShellComponent } from './pages/projects/projects-shell.component';
 import { SetupApiService } from './pages/setup/setup-api.service';
 import { SetupBrandingComponent } from './pages/setup/setup-branding.component';
 import { SetupJobComponent } from './pages/setup/setup-job.component';
@@ -81,6 +89,7 @@ import { HIDDEN_VIEW, type LoginView, manualView } from './services/login-flow';
 import { ChatService, type ChatErrorKind, type ChatErrorState } from './services/chat.service';
 import { ConnectivityService } from './services/connectivity.service';
 import { DocumentToolsService } from './services/document-tools.service';
+import { ProjectsService } from './services/projects.service';
 
 const INTERACTIVE_SELECTOR = 'button, a[href], input, select, textarea, [role="button"]';
 const THEME_STORAGE_KEY = 'polder.theme';
@@ -558,6 +567,73 @@ function sidebarProviders(): Provider[] {
   ];
 }
 
+// ---------------------------------------------------------------- projects
+
+const PROJECTS_CAP: ProjectsCapability = {
+  available: true,
+  maxFileSizeMb: 25,
+  allowedExtensions: ['pdf', 'docx', 'txt'],
+};
+
+const PROJECT: Project = {
+  id: 'p-1',
+  name: 'Contracts',
+  createdAt: 0,
+  updatedAt: 2,
+  documentCount: 2,
+  totalBytes: 4096,
+};
+
+const PROJECT_DOCS: ProjectDocument[] = [
+  {
+    id: 'd-1',
+    projectId: 'p-1',
+    name: 'Supplier agreement.pdf',
+    extension: 'pdf',
+    sizeBytes: 2048,
+    createdAt: 1,
+    status: 'ready',
+    errorCode: null,
+  },
+  {
+    id: 'd-2',
+    projectId: 'p-1',
+    name: 'Scan.pdf',
+    extension: 'pdf',
+    sizeBytes: 2048,
+    createdAt: 2,
+    status: 'failed',
+    errorCode: 'no_text',
+  },
+];
+
+/** The projects API without a network: one project, two settled documents (so no poll starts). */
+function projectsStub(): Partial<ProjectsService> {
+  const projects = signal<Project[]>([PROJECT]);
+  return {
+    projects: projects.asReadonly(),
+    loaded: signal(true).asReadonly(),
+    list: () => of({ projects: [PROJECT] }),
+    detail: () => of({ project: PROJECT, documents: structuredClone(PROJECT_DOCS) }),
+  };
+}
+
+function capabilitiesStub(projects: ProjectsCapability): Partial<CapabilitiesService> {
+  return { capabilities: signal<CapabilitiesResponse>({ projects }).asReadonly() };
+}
+
+function projectsPageProviders(): (Provider | EnvironmentProviders)[] {
+  return [
+    provideRouter([]),
+    { provide: ProjectsService, useValue: projectsStub() },
+    { provide: CapabilitiesService, useValue: capabilitiesStub(PROJECTS_CAP) },
+    {
+      provide: ActivatedRoute,
+      useValue: { paramMap: of(convertToParamMap({ id: PROJECT.id })) },
+    },
+  ];
+}
+
 // ------------------------------------------------------------ setup wizard
 
 const SETUP_HARDWARE = {
@@ -995,6 +1071,124 @@ const CANDIDATES: Candidate[] = [
     ],
   },
   {
+    name: 'ProjectsEntryButtonComponent',
+    scenarios: [
+      {
+        name: 'projects available',
+        render: () =>
+          mount(ProjectsEntryButtonComponent, {
+            providers: [
+              provideRouter([]),
+              { provide: CapabilitiesService, useValue: capabilitiesStub(PROJECTS_CAP) },
+            ],
+          }),
+      },
+    ],
+  },
+  {
+    name: 'ProjectPickerComponent',
+    scenarios: [
+      {
+        name: 'project chosen',
+        render: () =>
+          mount(ProjectPickerComponent, {
+            providers: [
+              provideRouter([]),
+              { provide: CapabilitiesService, useValue: capabilitiesStub(PROJECTS_CAP) },
+              { provide: ProjectsService, useValue: projectsStub() },
+              {
+                provide: ChatService,
+                useValue: { projectId: signal<string | null>(PROJECT.id), selectProject: () => {} },
+              },
+            ],
+          }),
+      },
+    ],
+  },
+  {
+    name: 'ProjectsShellComponent',
+    scenarios: [
+      {
+        name: 'signed-in user',
+        render: () =>
+          mount(ProjectsShellComponent, {
+            providers: [
+              provideRouter([]),
+              { provide: AuthService, useValue: authStub(ADMIN) },
+              { provide: ConnectivityService, useValue: connectivityStub(false) },
+            ],
+          }),
+      },
+    ],
+  },
+  {
+    name: 'ProjectsListPageComponent',
+    scenarios: [
+      {
+        name: 'project list',
+        render: () => mount(ProjectsListPageComponent, { providers: projectsPageProviders() }),
+      },
+      {
+        name: 'inline rename',
+        render: () =>
+          mount(ProjectsListPageComponent, {
+            providers: projectsPageProviders(),
+            act: async (f) => {
+              await clickTestId(f, 'project-rename');
+              requireRendered(f, '[data-testid="project-rename-input"]');
+            },
+          }),
+      },
+      {
+        name: 'confirm delete',
+        render: () =>
+          mount(ProjectsListPageComponent, {
+            providers: projectsPageProviders(),
+            act: async (f) => {
+              await clickTestId(f, 'project-delete');
+              requireRendered(f, '[role="dialog"]');
+            },
+          }),
+      },
+    ],
+  },
+  {
+    name: 'ProjectDetailPageComponent',
+    scenarios: [
+      {
+        name: 'documents, one failed, upload failure shown',
+        render: () =>
+          mount(ProjectDetailPageComponent, {
+            providers: projectsPageProviders(),
+            act: async (f) => {
+              // A refused file renders the dismissible upload message.
+              const input = (f.nativeElement as HTMLElement).querySelector<HTMLInputElement>(
+                'input[type="file"]',
+              );
+              Object.defineProperty(input, 'files', {
+                configurable: true,
+                value: [new File(['x'], 'notes.exe')],
+              });
+              input?.dispatchEvent(new Event('change'));
+              await flush(f);
+              requireRendered(f, '[data-testid="upload-failed"]');
+            },
+          }),
+      },
+      {
+        name: 'confirm delete of a document',
+        render: () =>
+          mount(ProjectDetailPageComponent, {
+            providers: projectsPageProviders(),
+            act: async (f) => {
+              await clickTestId(f, 'document-delete');
+              requireRendered(f, '[role="dialog"]');
+            },
+          }),
+      },
+    ],
+  },
+  {
     name: 'ChatPageComponent',
     scenarios: [
       {
@@ -1002,6 +1196,30 @@ const CANDIDATES: Candidate[] = [
         render: () => {
           stubViewport(1200);
           return mount(ChatPageComponent, { providers: chatPageProviders(ADMIN) });
+        },
+      },
+      {
+        name: 'desktop, projects available (entry button and picker)',
+        render: () => {
+          stubViewport(1200);
+          return mount(ChatPageComponent, {
+            providers: [
+              ...chatPageProviders(ADMIN),
+              { provide: ProjectsService, useValue: projectsStub() },
+              {
+                provide: ApiService,
+                useValue: {
+                  ...apiStub(),
+                  getCapabilities: () => of<CapabilitiesResponse>({ projects: PROJECTS_CAP }),
+                },
+              },
+            ],
+            act: async (f) => {
+              await flush(f);
+              requireRendered(f, '[data-testid="project-select"]');
+              requireRendered(f, '[data-testid="projects-entry"]');
+            },
+          });
         },
       },
       {

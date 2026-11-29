@@ -11,7 +11,8 @@
   "sources": {
     "confluence": "Confluence",
     "jira": "Jira",
-    "filesystem": "Files"
+    "filesystem": "Files",
+    "project": "Project"
   },
   "features": {
     "localChat": "asking questions",

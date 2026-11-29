@@ -41,6 +41,9 @@
       "filesystemFetching": "Bestanden doorzoeken...",
       "filesystemDone": "Bestanden gelezen",
       "filesystemSkipped": "Bestanden overgeslagen",
+      "projectFetching": "Project doorzoeken...",
+      "projectDone": "Projectdocumenten gelezen",
+      "projectSkipped": "Project overgeslagen",
       "fusionStart": "Antwoorden combineren...",
       "fusionStreaming": "Antwoord opstellen..."
     }
@@ -83,7 +86,8 @@
     "images": "Afbeeldingen bij deze bron",
     "moreImages": "{{ count }} meer afbeeldingen",
     "type": {
-      "filesystem": "Bestand"
+      "filesystem": "Bestand",
+      "project": "Project"
     }
   },
   "citationPanel": {
@@ -130,5 +134,13 @@
       "oneMonth": "1 maand geleden",
       "months": "{{ count }} maanden geleden"
     }
+  },
+  "project": {
+    "label": "Antwoord uit",
+    "none": "Alle bronnen",
+    "hint": "Alleen de documenten van het gekozen project worden gebruikt. De andere bronnen worden niet doorzocht.",
+    "manage": "Projecten beheren",
+    "loadFailed": "Je projecten konden niet worden geladen.",
+    "retry": "Opnieuw proberen"
   }
 }

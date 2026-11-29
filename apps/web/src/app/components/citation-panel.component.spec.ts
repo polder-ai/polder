@@ -38,6 +38,17 @@ const SNIPPET: Snippet = {
   metadata: { path: 'X:/share/plan.pdf', modified_at: '2026-09-01' },
 };
 
+const PROJECT_DOC: Snippet = {
+  id: 'prj-1-4',
+  source: 'project',
+  title: 'Contract.pdf',
+  url: '',
+  score: 0.6,
+  text: 'Clause 4 applies.',
+  metadata: { projectId: 'p-1', documentId: 'doc-a' },
+  images: [{ id: 'img-p', url: '/api/media/project/x', fileName: 'x.png' }],
+};
+
 const WITH_IMAGE: Snippet = {
   id: 'conf-1',
   source: 'confluence',
@@ -146,6 +157,19 @@ describe('CitationPanelComponent', () => {
       'Contents of the document.',
     );
     expect(root.querySelector('.path-text')?.textContent?.trim()).toBe('X:/share/plan.pdf');
+  });
+
+  it('shows a project document by name with a Project label, no link, path or images', async () => {
+    host.snippet.set(PROJECT_DOC);
+    await render();
+    expect(q('.snippet-title').textContent?.trim()).toBe('Contract.pdf');
+    expect(q('.snippet-source').textContent?.trim()).toBe('Project');
+    expect(q('.snippet-text').textContent).toContain('Clause 4 applies.');
+    expect(root.querySelector('.snippet-link')).toBeNull();
+    expect(root.querySelector('[href]')).toBeNull();
+    expect(root.querySelector('.snippet-path')).toBeNull();
+    expect(root.querySelector('img')).toBeNull();
+    expect(root.querySelector('[data-testid="image-unavailable"]')).toBeNull();
   });
 
   it('clears the bound snippet when the close button is clicked', () => {

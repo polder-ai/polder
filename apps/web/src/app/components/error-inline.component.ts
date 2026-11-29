@@ -16,7 +16,7 @@
 
 import { Component, computed, input, output } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { AGENT_SOURCES, type AgentSource } from '@polder-ai/shared-types';
+import { AGENT_SOURCES, type RetrievalSource } from '@polder-ai/shared-types';
 
 import { type I18nText, i18nText } from '../i18n/i18n-text';
 import { I18nTextPipe } from '../i18n/i18n-text.pipe';
@@ -131,9 +131,9 @@ export class ErrorInlineComponent {
   /** "Source X was skipped", with the source's display name when it is a known agent. */
   readonly agentSkipText = computed<I18nText>(() => {
     const src = this.state().source ?? '';
-    const known = (AGENT_SOURCES as readonly string[]).includes(src);
+    const known = src === 'project' || (AGENT_SOURCES as readonly string[]).includes(src);
     return i18nText('errors.chat.agentSkipped', {
-      source: known ? i18nText(sourceNameKey(src as AgentSource)) : src,
+      source: known ? i18nText(sourceNameKey(src as RetrievalSource)) : src,
     });
   });
 }

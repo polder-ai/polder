@@ -29,8 +29,8 @@ import {
   ACCESS_DENIED_CODES,
   type AccessDeniedBody,
   type AccessFeature,
-  type AgentSource,
   type EffectiveAccess,
+  type RetrievalSource,
 } from '@polder-ai/shared-types';
 
 import { type I18nText, i18nText } from '../i18n/i18n-text';
@@ -141,8 +141,15 @@ export function featureGate(access: CurrentAccess, feature: AccessFeature): Feat
   return access.unavailable.some((u) => u.feature === feature) ? 'unavailable' : 'hidden';
 }
 
-/** Whether the user may use `source`; always true without access control. */
-export function sourceGranted(access: CurrentAccess, source: AgentSource): boolean {
+/**
+ * Whether the user may use `source`; always true without access control.
+ * A `project` snippet is the user's own document: no role grants it, and its
+ * media is never granted (project images are not served in beta.1).
+ */
+export function sourceGranted(access: CurrentAccess, source: RetrievalSource): boolean {
+  if (source === 'project') {
+    return false;
+  }
   return !access || access.sources.includes(source);
 }
 
@@ -162,7 +169,7 @@ export function documentsOffered(access: CurrentAccess): boolean {
 /* ------------------------------------------------------------------ texts */
 
 /** Translation key of a source's display name. */
-export function sourceNameKey(source: AgentSource): string {
+export function sourceNameKey(source: RetrievalSource): string {
   return `common.sources.${source}`;
 }
 

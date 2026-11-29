@@ -1,0 +1,81 @@
+{
+  "title": "Projects",
+  "back": "Back to chat",
+  "list": {
+    "heading": "Your projects",
+    "intro": "A project is a private collection of your own documents. Choose a project in the chat to get answers from its documents only.",
+    "loading": "Loading projects...",
+    "empty": "You have no projects yet. Create one to start adding documents.",
+    "retry": "Try again",
+    "create": {
+      "label": "Name of the new project",
+      "placeholder": "For example: Contracts 2026",
+      "submit": "Create project",
+      "busy": "Creating..."
+    },
+    "summary": "Documents: {{ count }} · Size: {{ size }}",
+    "updated": "Updated {{ date }}",
+    "listLabel": "Your projects",
+    "open": "Open",
+    "openLabel": "Open project {{ name }}",
+    "rename": "Rename",
+    "renameLabel": "Rename project {{ name }}",
+    "renameField": "New name of project {{ name }}",
+    "save": "Save",
+    "saveLabel": "Save the new name of project {{ name }}",
+    "delete": "Delete",
+    "deleteLabel": "Delete project {{ name }}",
+    "deleteTitle": "Delete this project?",
+    "deleteMessage": "The project “{{ name }}” and its documents ({{ count }}) are removed for good. Answers you already received keep their text, but lose their sources from this project.",
+    "deleteConfirm": "Delete project"
+  },
+  "detail": {
+    "backToList": "All projects",
+    "loading": "Loading project...",
+    "summary": "Documents: {{ count }} · Size: {{ size }}",
+    "refreshFailed": "The status of the documents could not be refreshed. Trying again.",
+    "upload": {
+      "heading": "Add documents",
+      "hint": "Drag files here or choose them. Allowed file types: {{ types }}. At most {{ maxMb }} MB per file.",
+      "choose": "Choose files",
+      "fileInput": "Choose files to add to this project",
+      "dropOverlay": "Drop the files to add them",
+      "uploading": "Uploading {{ name }}...",
+      "failed": "{{ name }}: {{ reason }}",
+      "dismiss": "Dismiss",
+      "dismissLabel": "Dismiss the message about {{ name }}",
+      "typeNotAllowed": "This file type is not allowed. Allowed types: {{ types }}.",
+      "tooLarge": "The file is too large (at most {{ maxMb }} MB).",
+      "empty": "The file is empty."
+    },
+    "documents": {
+      "heading": "Documents",
+      "list": "Documents in this project",
+      "empty": "This project has no documents yet. Add some above.",
+      "meta": "{{ type }} · {{ size }}",
+      "delete": "Delete",
+      "deleteLabel": "Delete document {{ name }}",
+      "deleteTitle": "Delete this document?",
+      "deleteMessage": "“{{ name }}” is removed from this project and no longer used for answers.",
+      "deleteConfirm": "Delete document",
+      "announce": "{{ name }}: {{ status }}"
+    }
+  },
+  "status": {
+    "queued": "Waiting",
+    "parsing": "Reading",
+    "indexing": "Indexing",
+    "ready": "Ready",
+    "failed": "Failed"
+  },
+  "document": {
+    "error": {
+      "no_text": "No text could be found in this file. A scanned document needs text recognition (OCR), which may not be installed on this computer. An empty file has nothing to read.",
+      "unsupported_type": "The content of this file does not match its file type.",
+      "too_large": "The content of this file is too large to process, although the file itself is within the upload limit.",
+      "parse_failed": "The file could not be read. It may be damaged or protected with a password.",
+      "index_failed": "The text was read but could not be indexed, for example because the local embedding service is not running. Delete the document and add it again.",
+      "file_missing": "The stored file is missing on the server. Delete the document and add it again."
+    }
+  }
+}

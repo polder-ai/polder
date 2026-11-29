@@ -37,6 +37,17 @@ describe('ErrorInlineComponent', () => {
     expect(text(el)).toBe('Source Files was skipped.');
   });
 
+  it('names a skipped project by its display name', () => {
+    const fix = renderWith({
+      kind: 'agent-skipped',
+      text: i18nText('errors.chat.agentSkipped'),
+      detail: 'project search failed',
+      source: 'project',
+    });
+    const el = fix.nativeElement.querySelector('[data-testid="error-inline-agent-skipped"]');
+    expect(text(el)).toBe('Source Project was skipped.');
+  });
+
   it('keeps an unknown source as it is', () => {
     const fix = renderWith({
       kind: 'agent-skipped',

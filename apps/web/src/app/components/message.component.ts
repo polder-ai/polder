@@ -64,7 +64,7 @@ import {
 } from '@angular/core';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { MarkdownComponent } from 'ngx-markdown';
-import type { AgentSource, SnippetImage } from '@polder-ai/shared-types';
+import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
 import { answerCodeKey } from '../i18n/error-texts';
 import { LanguageService } from '../i18n/language.service';
@@ -598,7 +598,7 @@ export class MessageComponent {
       }
       seenSnippetIds.add(citation.snippetId);
       const snippet = bySnippetId.get(citation.snippetId);
-      if (!snippet?.images) {
+      if (!snippet?.images || snippet.source === 'project') {
         continue;
       }
       for (const image of snippet.images) {
@@ -723,7 +723,7 @@ export class MessageComponent {
   }
 
   /** False for an image whose source the user's role does not grant (roles on). */
-  mediaGranted(source: AgentSource): boolean {
+  mediaGranted(source: Snippet['source']): boolean {
     return sourceGranted(this.access(), source);
   }
 

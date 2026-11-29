@@ -3,12 +3,13 @@
  *
  * Verifies:
  *   - Renders only when `active` is true.
- *   - Phase changes update the visible label.
+ *   - Phase changes update the visible label, the project phases included.
  *   - The `aria-live="polite"` label is the stable, non-flickering phrase
  *     ("Composing the answer") regardless of phase rotation.
  */
 
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import type { StreamPhase } from '@polder-ai/shared-types';
 
 import { ThinkingIndicatorComponent } from './thinking-indicator.component';
 
@@ -35,6 +36,21 @@ describe('ThinkingIndicatorComponent', () => {
     const el: HTMLElement = fixture.nativeElement;
     const label = el.querySelector('.label-rotating') as HTMLElement;
     expect(label.textContent).toContain('Searching Confluence');
+  });
+
+  it('has a label for each project phase', () => {
+    const expected: [StreamPhase, string][] = [
+      ['agent.project.fetching', 'Searching the project'],
+      ['agent.project.done', 'Project documents read'],
+      ['agent.project.skipped', 'Project skipped'],
+    ];
+    fixture.componentRef.setInput('active', true);
+    for (const [phase, text] of expected) {
+      fixture.componentRef.setInput('phase', phase);
+      fixture.detectChanges();
+      const label = fixture.nativeElement.querySelector('.label-rotating') as HTMLElement;
+      expect(label.textContent, phase).toContain(text);
+    }
   });
 
   it('updates the label when the phase changes', () => {

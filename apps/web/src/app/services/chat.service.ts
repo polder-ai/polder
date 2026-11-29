@@ -30,6 +30,12 @@
  *     question back in the composer (`composerRestore`); the capabilities
  *     load again by themselves (ACCESS_DENIALS).
  *
+ * Projects: with `selectProject(id)` the composer answers from one of the user's
+ * projects. The question then carries `projectId` and never `sources` (the
+ * gateway refuses both together); `selectProject(null)` goes back to the normal
+ * sources. The choice only counts while the capabilities say projects are
+ * available, and is dropped when the gateway no longer knows the project.
+ *
  * Texts for the user are translation keys (I18nText, under `errors.*`);
  * `error` keeps the technical reason for logs and tests.
  */
@@ -48,11 +54,11 @@ import type {
   ThreadMessage,
 } from '@polder-ai/shared-types';
 
-import { errorText, streamErrorText } from '../i18n/error-texts';
+import { bodyCode, errorText, streamErrorText } from '../i18n/error-texts';
 import { type I18nText, i18nText } from '../i18n/i18n-text';
 import type { ChatMessage } from '../models/chat-message.model';
 import { AccessDeniedError, CURRENT_ACCESS, accessDeniedText, askBlockedText } from './access.util';
-import { ApiService } from './api.service';
+import { ApiService, StreamHttpError } from './api.service';
 import { CapabilitiesService } from './capabilities.service';
 import { ThreadsService } from './threads.service';
 
@@ -152,6 +158,7 @@ export class ChatService {
   private readonly _nonFatalAgents = signal<Set<string>>(new Set());
   private readonly _accessNotice = signal<AccessNotice | null>(null);
   private readonly _composerRestore = signal<ComposerText | null>(null);
+  private readonly _selectedProjectId = signal<string | null>(null);
 
   readonly messages = this._messages.asReadonly();
   /**
@@ -172,6 +179,14 @@ export class ChatService {
   readonly nonFatalAgents = this._nonFatalAgents.asReadonly();
   /** The gateway's capabilities, loaded by {@link CapabilitiesService}. */
   readonly capabilities = this.config.capabilities;
+
+  /**
+   * The project the next question is answered from, or null for the normal
+   * sources. Null as well while projects are unavailable, whatever was chosen.
+   */
+  readonly projectId = computed<string | null>(() =>
+    this.config.capabilities().projects?.available === true ? this._selectedProjectId() : null,
+  );
 
   /** Why the composer is disabled (local chat not usable for this role), or null. */
   readonly askBlocked = computed<I18nText | null>(() => askBlockedText(this.access()));
@@ -201,6 +216,11 @@ export class ChatService {
       return;
     }
     this.runLocalSubmit(trimmed);
+  }
+
+  /** Answers the next questions from project `id` only; null goes back to the normal sources. */
+  selectProject(id: string | null): void {
+    this._selectedProjectId.set(id);
   }
 
   /** Abort the in-flight stream; partial content + cancelled marker stay. */
@@ -330,7 +350,13 @@ export class ChatService {
     this._phase.set(null);
 
     const activeThread = this.threads.activeThreadId();
-    const req: AskRequest = activeThread ? { question, threadId: activeThread } : { question };
+    const projectId = this.projectId();
+    // `projectId` and `sources` exclude each other; this composer sends no `sources`.
+    const req: AskRequest = {
+      question,
+      ...(activeThread ? { threadId: activeThread } : {}),
+      ...(projectId ? { projectId } : {}),
+    };
     const ac = new AbortController();
     this.currentAbort = ac;
 
@@ -341,6 +367,14 @@ export class ChatService {
           if (err instanceof AccessDeniedError) {
             this.handleAccessDenied(err, question, [userMsg.id, assistantMsg.id]);
           } else {
+            if (
+              projectId &&
+              err instanceof StreamHttpError &&
+              bodyCode(err.body) === 'project_not_found'
+            ) {
+              // The project is gone (deleted elsewhere): back to the normal sources.
+              this._selectedProjectId.set(null);
+            }
             this.handleFatal(errorText(err), this.describeError(err));
           }
           return of<StreamEvent | null>(null);

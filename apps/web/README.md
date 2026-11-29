@@ -40,20 +40,21 @@ else English. `<html lang>` follows the active language. The switch sits next to
 (`components/language-switch.component.ts`).
 
 **Files.** One file per language and area: `public/i18n/<lang>/<area>.json`. The areas are
-`common`, `shell`, `chat`, `admin`, `auth`, `errors` and `setup` (`I18N_AREAS` in
+`common`, `shell`, `chat`, `admin`, `auth`, `errors`, `setup` and `projects` (`I18N_AREAS` in
 `src/app/i18n/i18n.config.ts`). `AreaTranslationLoader` loads all areas of a language and puts
 each file under its area name, so a file holds only its own subtree and parallel work never edits
 the same file.
 
-| Area     | What goes there                                                                                                                                                         |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `common` | Generic words shared everywhere (actions, yes/no, source and feature names). Treat it as frozen: if you need a generic word that is not there, add it to your own area. |
-| `shell`  | Header, sidebar chrome, admin shell navigation, theme and language switch, offline banner, page titles                                                                  |
-| `chat`   | The chat page body and its components: message list, messages, sources, citation panel, image lightbox, composer, thinking indicator, thread rows, document tools       |
-| `admin`  | The admin pages: roles, preview, change log, import and export                                                                                                          |
-| `auth`   | Sign-in status and the login and access-blocked overlays                                                                                                                |
-| `errors` | Every text for a message code from the API, plus client-side error texts                                                                                                |
-| `setup`  | The setup wizard at `/setup`: its steps, job progress, and the texts for the setup API's error codes                                                                    |
+| Area       | What goes there                                                                                                                                                         |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `common`   | Generic words shared everywhere (actions, yes/no, source and feature names). Treat it as frozen: if you need a generic word that is not there, add it to your own area. |
+| `shell`    | Header, sidebar chrome, admin shell navigation, theme and language switch, offline banner, page titles                                                                  |
+| `chat`     | The chat page body and its components: message list, messages, sources, citation panel, image lightbox, composer, thinking indicator, thread rows, document tools       |
+| `admin`    | The admin pages: roles, preview, change log, import and export                                                                                                          |
+| `auth`     | Sign-in status and the login and access-blocked overlays                                                                                                                |
+| `errors`   | Every text for a message code from the API, plus client-side error texts                                                                                                |
+| `setup`    | The setup wizard at `/setup`: its steps, job progress, and the texts for the setup API's error codes                                                                    |
+| `projects` | The projects pages at `/projects`: list, detail, upload checks, document statuses and the texts for a document's failure code                                           |
 
 **Key naming.** A key starts with its area, then groups by component or feature, in camelCase:
 `shell.header.openSidebar`, `chat.sources.toggle`, `admin.roles.form.label`. Parameters use

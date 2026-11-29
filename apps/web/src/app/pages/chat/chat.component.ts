@@ -61,6 +61,8 @@ import { LoginRequiredOverlayComponent } from '../../components/login-required-o
 import { LanguageSwitchComponent } from '../../components/language-switch.component';
 import { MessageListComponent } from '../../components/message-list.component';
 import type { CitationRef } from '../../components/message.component';
+import { ProjectPickerComponent } from '../../components/project-picker/project-picker.component';
+import { ProjectsEntryButtonComponent } from '../../components/projects-entry-button.component';
 import { ThemeToggleComponent } from '../../components/theme-toggle.component';
 import { ThinkingIndicatorComponent } from '../../components/thinking-indicator.component';
 import { ThreadSidebarComponent } from '../../components/thread-sidebar/thread-sidebar.component';
@@ -138,6 +140,8 @@ function mediaQuerySignal(query: string): Signal<boolean> {
     LoginRequiredOverlayComponent,
     MessageListComponent,
     ChatInputComponent,
+    ProjectPickerComponent,
+    ProjectsEntryButtonComponent,
     CitationPanelComponent,
     ErrorBannerComponent,
     LanguageSwitchComponent,
@@ -209,6 +213,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           <pl-brand-logo class="header-logo" variant="compact" />
           <span class="header-title">{{ 'shell.header.title' | transloco }}</span>
           <div class="header-actions">
+            <pl-projects-entry-button />
             <pl-admin-entry-button />
             <pl-language-switch />
             <pl-theme-toggle />
@@ -265,6 +270,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           @if (chat.askBlocked(); as reason) {
             <p class="composer-note" role="note" data-testid="ask-blocked">{{ reason | plText }}</p>
           }
+          <pl-project-picker />
           <pl-chat-input
             [preset]="presetQuestion()"
             [disabled]="docToolRunning() || chat.askBlocked() !== null"

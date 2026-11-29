@@ -57,6 +57,7 @@ const SOURCE_LABEL_KEY: Record<string, string> = {
   confluence: 'common.sources.confluence',
   jira: 'common.sources.jira',
   filesystem: 'chat.sources.type.filesystem',
+  project: 'chat.sources.type.project',
 };
 
 @Component({
@@ -393,7 +394,7 @@ export class SourcesListComponent {
     const numbering = this.numbering();
     const groups = new Map<string, SourceEntry>();
     for (const s of this.snippets()) {
-      const key = `${s.source}|${s.url || this.path(s) || s.title}`;
+      const key = this.groupKey(s);
       const n = numbering.get(s.id);
       const existing = groups.get(key);
       if (existing) {
@@ -463,6 +464,10 @@ export class SourcesListComponent {
    * form (X:/share/…) instead of file:/// (see filesystemHref).
    */
   openHref(s: Snippet): string {
+    if (s.source === 'project') {
+      // No link to the original in beta.1; never an empty or local href.
+      return '';
+    }
     if (s.source === 'filesystem') {
       return filesystemHref(this.path(s), s.url);
     }
@@ -499,8 +504,26 @@ export class SourcesListComponent {
     });
   }
 
-  /** Appends `s.images` into `target`, deduped by image id (first snippet wins ownership). */
+  /**
+   * What makes two snippets the same document: its link or path, else its
+   * title. A project document has neither link nor path, and two documents
+   * may share a name: its id (metadata.documentId) tells them apart.
+   */
+  private groupKey(s: Snippet): string {
+    if (s.source === 'project') {
+      return `project|${s.metadata?.['documentId'] ?? s.title}`;
+    }
+    return `${s.source}|${s.url || this.path(s) || s.title}`;
+  }
+
+  /**
+   * Appends `s.images` into `target`, deduped by image id (first snippet wins ownership).
+   * Project documents show no images in beta.1.
+   */
   private mergeImages(target: SnippetImageRef[], s: Snippet): void {
+    if (s.source === 'project') {
+      return;
+    }
     for (const image of s.images ?? []) {
       if (!target.some((r) => r.image.id === image.id)) {
         target.push({ image, snippet: s });

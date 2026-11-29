@@ -3,13 +3,15 @@
     "chat": "{{ product }}",
     "adminRoles": "Rollen · Beheer · {{ product }}",
     "adminAudit": "Wijzigingslog · Beheer · {{ product }}",
-    "adminSettings": "Instellingen · Beheer · {{ product }}"
+    "adminSettings": "Instellingen · Beheer · {{ product }}",
+    "projects": "Projecten · {{ product }}"
   },
   "skipToConversation": "Spring naar het gesprek",
   "header": {
     "title": "Werkruimte",
     "openSidebar": "Open gesprekslijst",
-    "closeSidebar": "Sluit gesprekslijst"
+    "closeSidebar": "Sluit gesprekslijst",
+    "projects": "Projecten"
   },
   "sidebar": {
     "newChat": "Nieuwe chat",

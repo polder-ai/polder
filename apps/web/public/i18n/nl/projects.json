@@ -1,0 +1,81 @@
+{
+  "title": "Projecten",
+  "back": "Terug naar de chat",
+  "list": {
+    "heading": "Je projecten",
+    "intro": "Een project is een privéverzameling van je eigen documenten. Kies in de chat een project om alleen antwoorden uit die documenten te krijgen.",
+    "loading": "Projecten laden...",
+    "empty": "Je hebt nog geen projecten. Maak er een om documenten toe te voegen.",
+    "retry": "Opnieuw proberen",
+    "create": {
+      "label": "Naam van het nieuwe project",
+      "placeholder": "Bijvoorbeeld: Contracten 2026",
+      "submit": "Project maken",
+      "busy": "Bezig met maken..."
+    },
+    "summary": "Documenten: {{ count }} · Grootte: {{ size }}",
+    "updated": "Bijgewerkt op {{ date }}",
+    "listLabel": "Je projecten",
+    "open": "Openen",
+    "openLabel": "Project {{ name }} openen",
+    "rename": "Hernoemen",
+    "renameLabel": "Project {{ name }} hernoemen",
+    "renameField": "Nieuwe naam van project {{ name }}",
+    "save": "Opslaan",
+    "saveLabel": "De nieuwe naam van project {{ name }} opslaan",
+    "delete": "Verwijderen",
+    "deleteLabel": "Project {{ name }} verwijderen",
+    "deleteTitle": "Dit project verwijderen?",
+    "deleteMessage": "Het project “{{ name }}” en de documenten erin ({{ count }}) worden definitief verwijderd. Antwoorden die je al kreeg houden hun tekst, maar verliezen hun bronnen uit dit project.",
+    "deleteConfirm": "Project verwijderen"
+  },
+  "detail": {
+    "backToList": "Alle projecten",
+    "loading": "Project laden...",
+    "summary": "Documenten: {{ count }} · Grootte: {{ size }}",
+    "refreshFailed": "De status van de documenten kon niet worden vernieuwd. We proberen het opnieuw.",
+    "upload": {
+      "heading": "Documenten toevoegen",
+      "hint": "Sleep bestanden hierheen of kies ze. Toegestane bestandstypen: {{ types }}. Maximaal {{ maxMb }} MB per bestand.",
+      "choose": "Bestanden kiezen",
+      "fileInput": "Kies bestanden om aan dit project toe te voegen",
+      "dropOverlay": "Laat de bestanden los om ze toe te voegen",
+      "uploading": "{{ name }} wordt geüpload...",
+      "failed": "{{ name }}: {{ reason }}",
+      "dismiss": "Sluiten",
+      "dismissLabel": "Het bericht over {{ name }} sluiten",
+      "typeNotAllowed": "Dit bestandstype is niet toegestaan. Toegestane typen: {{ types }}.",
+      "tooLarge": "Het bestand is te groot (maximaal {{ maxMb }} MB).",
+      "empty": "Het bestand is leeg."
+    },
+    "documents": {
+      "heading": "Documenten",
+      "list": "Documenten in dit project",
+      "empty": "Dit project heeft nog geen documenten. Voeg ze hierboven toe.",
+      "meta": "{{ type }} · {{ size }}",
+      "delete": "Verwijderen",
+      "deleteLabel": "Document {{ name }} verwijderen",
+      "deleteTitle": "Dit document verwijderen?",
+      "deleteMessage": "“{{ name }}” wordt uit dit project verwijderd en niet meer gebruikt voor antwoorden.",
+      "deleteConfirm": "Document verwijderen",
+      "announce": "{{ name }}: {{ status }}"
+    }
+  },
+  "status": {
+    "queued": "Wacht",
+    "parsing": "Wordt gelezen",
+    "indexing": "Wordt geïndexeerd",
+    "ready": "Klaar",
+    "failed": "Mislukt"
+  },
+  "document": {
+    "error": {
+      "no_text": "In dit bestand is geen tekst gevonden. Een gescand document heeft tekstherkenning (OCR) nodig, die mogelijk niet op deze computer is geïnstalleerd. Een leeg bestand heeft niets om te lezen.",
+      "unsupported_type": "De inhoud van dit bestand komt niet overeen met het bestandstype.",
+      "too_large": "De inhoud van dit bestand is te groot om te verwerken, hoewel het bestand zelf binnen de uploadlimiet valt.",
+      "parse_failed": "Het bestand kon niet worden gelezen. Het is mogelijk beschadigd of beveiligd met een wachtwoord.",
+      "index_failed": "De tekst is gelezen maar kon niet worden geïndexeerd, bijvoorbeeld omdat de lokale embeddingservice niet draait. Verwijder het document en voeg het opnieuw toe.",
+      "file_missing": "Het opgeslagen bestand ontbreekt op de server. Verwijder het document en voeg het opnieuw toe."
+    }
+  }
+}
