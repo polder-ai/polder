@@ -203,7 +203,8 @@ def test_the_token_is_compared_in_constant_time(
         calls.append((a, b))
         return original(a, b)
 
-    monkeypatch.setattr(auth.hmac, "compare_digest", spy)
+    # The middleware lives in polder_sdk.bearer and looks compare_digest up on the hmac module.
+    monkeypatch.setattr(hmac, "compare_digest", spy)
 
     assert client.get("/tools", headers={"Authorization": f"Bearer {service_token}"}).is_success
     _assert_refused(client.get("/tools", headers={"Authorization": f"Bearer {WRONG_TOKEN}"}))

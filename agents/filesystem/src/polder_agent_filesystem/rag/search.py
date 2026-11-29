@@ -9,6 +9,7 @@ domains.known[*].keywords) — one taxonomy drives both learning and querying.
 """
 
 import logging
+import os
 import threading
 import time
 from datetime import UTC, datetime
@@ -45,9 +46,16 @@ def apply_recency_boost(
         h["score"] = h["raw_score"] * multiplier
 
 
-# domain -> (IndexManager, mtime_of_index_file_when_loaded)
+# shard file path -> (IndexManager, mtime_of_index_file_when_loaded). Keyed by the
+# path of the .faiss file, not by the domain: project shards (projects/search.py)
+# go through the same cache, and a project shard must never be served for a domain
+# shard that happens to share its name, or the other way round.
 _shard_cache: dict[str, tuple[IndexManager, float]] = {}
 _cache_lock = threading.Lock()
+
+
+def _cache_key(index_path: Path) -> str:
+    return os.path.normcase(os.path.abspath(index_path))
 
 
 def discover_shards(config: EmbeddingsConfig) -> list[str]:
@@ -89,30 +97,56 @@ def route_query_to_domains(query: str, settings: Settings) -> list[str] | None:
 def _get_shard(config: EmbeddingsConfig, domain: str) -> IndexManager | None:
     """Fetch a cached IndexManager; mtime change invalidates the entry."""
     index_path, _ = _shard_paths(config, domain)
-    if not index_path.exists():
+    try:
+        current_mtime = index_path.stat().st_mtime
+    except FileNotFoundError:
         return None
-    current_mtime = index_path.stat().st_mtime
+    key = _cache_key(index_path)
 
-    cached = _shard_cache.get(domain)
+    cached = _shard_cache.get(key)
     if cached is not None and cached[1] == current_mtime:
         return cached[0]
 
     with _cache_lock:
-        cached = _shard_cache.get(domain)
+        cached = _shard_cache.get(key)
         if cached is not None and cached[1] == current_mtime:
             return cached[0]
         mgr = IndexManager(config, domain=domain)
         _ = mgr.total_vectors  # force load so stored mtime matches memory
-        _shard_cache[domain] = (mgr, current_mtime)
+        _shard_cache[key] = (mgr, current_mtime)
         return mgr
 
 
-def invalidate_shard_cache(domain: str | None = None) -> None:
+def invalidate_shard_cache(
+    domain: str | None = None, config: EmbeddingsConfig | None = None
+) -> None:
+    """Drop cached shards: all of them, or one ``domain``'s shard of ``config``.
+
+    ``config`` defaults to nothing in particular, so a bare ``domain`` drops that domain's
+    shard in every index directory that is cached.
+    """
     with _cache_lock:
         if domain is None:
             _shard_cache.clear()
+        elif config is not None:
+            _shard_cache.pop(_cache_key(_shard_paths(config, domain)[0]), None)
         else:
-            _shard_cache.pop(domain, None)
+            for key in [k for k, (mgr, _) in _shard_cache.items() if mgr.domain == domain]:
+                del _shard_cache[key]
+
+
+def evict_shards_under(directory: str | Path) -> int:
+    """Drop every cached shard whose file lies in ``directory`` or below it.
+
+    Used before a project directory is removed: the cache must neither keep serving the
+    deleted shard nor hold it in memory.
+    """
+    prefix = _cache_key(Path(directory))
+    with _cache_lock:
+        keys = [k for k in _shard_cache if k == prefix or k.startswith(prefix + os.sep)]
+        for key in keys:
+            del _shard_cache[key]
+    return len(keys)
 
 
 def search(

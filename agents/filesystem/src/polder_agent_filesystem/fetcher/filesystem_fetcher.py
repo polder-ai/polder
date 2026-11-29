@@ -8,6 +8,9 @@ Notes:
 - symlinks/junctions are not followed by default (loop prevention)
 - per-entry errors are logged and skipped; an unreachable ROOT raises, so a
   temporarily unmounted share never mass-marks its files as missing
+- ``skip_dirs`` (the projects directory) is never entered, whatever the root:
+  a user may pick a documents folder that contains Polder's data directory,
+  and private project uploads must never land in the shared index
 """
 
 import fnmatch
@@ -65,6 +68,54 @@ def log_unsupported_summary(skipped: dict[str, int]) -> None:
     )
 
 
+class _SkipDirs:
+    """Directories the scan never enters (the projects directory, see ``ProjectsConfig``).
+
+    Matched by identity, not by spelling: ``os.path.samefile`` compares device and inode (the
+    file index on Windows), so a different case, a ``..`` detour, or a symlink to the same
+    directory is still recognized. The cheap name test runs first, so only directories whose
+    name matches pay for the extra stat calls.
+    """
+
+    def __init__(self, dirs: list[str] | None) -> None:
+        self._dirs = [os.path.abspath(d) for d in dirs or [] if d]
+        self._names = {os.path.basename(d).casefold() for d in self._dirs}
+
+    def __bool__(self) -> bool:
+        return bool(self._dirs)
+
+    def matches(self, path: str) -> bool:
+        """True when ``path`` is one of the skipped directories."""
+        if os.path.basename(os.path.normpath(path)).casefold() not in self._names:
+            return False
+        for skip in self._dirs:
+            try:
+                if os.path.samefile(path, skip):
+                    return True
+            except OSError:
+                # The skipped directory does not exist (yet): compare the spelling instead.
+                if os.path.normcase(os.path.abspath(path)) == os.path.normcase(skip):
+                    return True
+        return False
+
+    def contains(self, path: str) -> bool:
+        """True when ``path`` is a skipped directory or lies anywhere below one.
+
+        Checks the path as written and with its links resolved, so a symlink or junction
+        that leads into a skipped directory counts as inside it.
+        """
+        for start in dict.fromkeys((os.path.abspath(path), os.path.realpath(path))):
+            current = start
+            while True:
+                if self.matches(current):
+                    return True
+                parent = os.path.dirname(current)
+                if parent == current:
+                    break
+                current = parent
+        return False
+
+
 def _creation_time(st: os.stat_result) -> float | None:
     """Filesystem creation time: st_birthtime where available (Windows,
     macOS, some BSDs); on Windows st_ctime is also creation time. POSIX
@@ -86,8 +137,12 @@ def scan_root(
     include_globs: dict[str, list[str]] | None = None,
     glob_hits: dict[str, int] | None = None,
     skipped_unsupported: dict[str, int] | None = None,
+    skip_dirs: list[str] | None = None,
 ) -> list[ScannedFile]:
     """Walk one source root and return all candidate files.
+
+    ``skip_dirs`` are never entered (the projects directory): a root inside one
+    yields no files at all, and one met during the walk is pruned with its subtree.
 
     Files whose extension is not in ``allowed_extensions`` are counted per
     extension in ``skipped_unsupported``. A caller that scans several roots
@@ -106,6 +161,14 @@ def scan_root(
 
     max_bytes = sources.max_file_size_mb * 1024 * 1024
     root_str = str(root_path)
+    skipped_dirs = _SkipDirs(skip_dirs)
+    if skipped_dirs and skipped_dirs.contains(root_str):
+        logger.warning(
+            "[%s] root lies inside the projects directory, which is never scanned: %s",
+            root.key,
+            root.path,
+        )
+        return []
     results: list[ScannedFile] = []
     stack: list[str] = [root_str]
     include_globs = include_globs or {}
@@ -143,6 +206,18 @@ def scan_root(
                         logger.info("[%s] junction not followed: %s", root.key, entry.path)
                         continue
                     if entry.is_dir(follow_symlinks=sources.follow_symlinks):
+                        # A followed link is checked with its target resolved: its own name
+                        # says nothing about where it leads.
+                        linked = entry.is_symlink() or entry.is_junction()
+                        if skipped_dirs and (
+                            skipped_dirs.contains(entry.path)
+                            if linked
+                            else skipped_dirs.matches(entry.path)
+                        ):
+                            logger.info(
+                                "[%s] projects directory not scanned: %s", root.key, entry.path
+                            )
+                            continue
                         stack.append(entry.path)
                         continue
                     if not entry.is_file(follow_symlinks=sources.follow_symlinks):
@@ -226,8 +301,12 @@ def scan_all_roots(
     min_file_size_bytes: int = 0,
     *,
     include_globs: dict[str, list[str]] | None = None,
+    skip_dirs: list[str] | None = None,
 ) -> dict[str, list[ScannedFile]]:
-    """Scan every enabled root. Returns {root_key: [ScannedFile, ...]}."""
+    """Scan every enabled root. Returns {root_key: [ScannedFile, ...]}.
+
+    ``skip_dirs`` are never entered under any root (see :func:`scan_root`).
+    """
     out: dict[str, list[ScannedFile]] = {}
     glob_hits: dict[str, int] = {}
     skipped_unsupported: dict[str, int] = {}
@@ -243,6 +322,7 @@ def scan_all_roots(
             include_globs=include_globs,
             glob_hits=glob_hits,
             skipped_unsupported=skipped_unsupported,
+            skip_dirs=skip_dirs,
         )
     log_unsupported_summary(skipped_unsupported)
 

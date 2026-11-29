@@ -48,6 +48,7 @@ polder-filesystem-server = "polder_agent_filesystem.cli.run_server:main"
 polder-filesystem-pipeline = "polder_agent_filesystem.cli.run_pipeline:main"
 polder-filesystem-rebuild-index = "polder_agent_filesystem.cli.rebuild_index:main"
 polder-filesystem-purge-full-text = "polder_agent_filesystem.cli.purge_full_text:main"
+polder-filesystem-project-ingest = "polder_agent_filesystem.cli.project_ingest:main"
 
 [project.urls]
 Homepage = "https://github.com/polder-ai/polder"

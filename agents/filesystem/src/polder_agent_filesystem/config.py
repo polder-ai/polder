@@ -17,16 +17,18 @@ Which file is loaded (the first match wins):
 variable without a default stops the process. The active system profile is then applied with
 :func:`polder_sdk.profile.apply_overlay`.
 
-Relative paths in the file (taxonomy file, source roots, database, index and media directories,
-log files) resolve against the directory that holds the configuration file, so the server, the
-pipeline, and the index rebuild see the same files regardless of their working directory.
+Relative paths in the file (taxonomy file, source roots, database, index, media and projects
+directories, log files) resolve against the directory that holds the configuration file, so the
+server, the pipeline, and the index rebuild see the same files regardless of their working
+directory.
 
 With ``POLDER_DATA_DIR`` set, the state the agent writes moves into the data directory instead:
-the database, index shards and media under ``<data>/index/filesystem`` and the log files under
-``<data>/logs/filesystem`` (a leading ``data/`` or ``logs/`` in the configured path is dropped,
-so ``data/filesystem.db`` becomes ``<data>/index/filesystem/filesystem.db``). Relative inputs
-(source roots, the taxonomy file) then resolve against the agent directory of the installation,
-where the example configuration and its taxonomy ship. Absolute paths never move.
+the database, index shards, media and projects under ``<data>/index/filesystem`` and the log
+files under ``<data>/logs/filesystem`` (a leading ``data/`` or ``logs/`` in the configured path
+is dropped, so ``data/filesystem.db`` becomes ``<data>/index/filesystem/filesystem.db``).
+Relative inputs (source roots, the taxonomy file) then resolve against the agent directory of
+the installation, where the example configuration and its taxonomy ship. Absolute paths never
+move.
 
 Usage:
     from polder_agent_filesystem.config import load_config
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -490,6 +493,29 @@ class ServerConfig:
     api_key: str = ""
 
 
+#: File types a project can hold (shared-types PROJECT_DOCUMENT_EXTENSIONS). No archives and no
+#: legacy .doc/.xls: those need LibreOffice, which project uploads do not run.
+PROJECT_EXTENSIONS: tuple[str, ...] = ("pdf", "docx", "xlsx", "txt", "md", "html")
+
+
+@dataclass
+class ProjectsConfig:
+    """Projects: private document collections uploaded through the API gateway (ADR 0017).
+
+    Each project lives in its own directory ``<dir>/<project id>/`` with its own database,
+    shard, stored files and media, apart from the shared domain shards: a project never shows
+    up in a domain search, and uploads are never classified. The pipeline's scan always skips
+    ``dir``, even when a source root contains it. The routes need the per-run token in
+    ``POLDER_FILESYSTEM_PROJECTS_TOKEN``; without it they answer 503.
+    """
+
+    enabled: bool = True
+    dir: str = "data/projects"  # relative paths resolve like the other data paths
+    max_file_size_mb: int = 25  # the largest upload, enforced while the body streams
+    allowed_extensions: list[str] = field(default_factory=lambda: list(PROJECT_EXTENSIONS))
+    max_concurrent_jobs: int = 1  # ingest subprocesses running at the same time
+
+
 @dataclass
 class LoggingConfig:
     level: str = "INFO"
@@ -518,6 +544,7 @@ class Settings:
     search: SearchConfig = field(default_factory=SearchConfig)
     links: LinksConfig = field(default_factory=LinksConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
+    projects: ProjectsConfig = field(default_factory=ProjectsConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     # File these settings were loaded from; set by load_config(), never read from YAML.
     # Subprocesses (the index rebuild) receive it so they load the same configuration.
@@ -625,6 +652,47 @@ def _validate_language(value: Any) -> str:
             f"language {language!r} has no message catalog; available: {', '.join(available)}"
         )
     return language
+
+
+def _inside(path: Path, ancestor: Path) -> bool:
+    """True when ``path`` is ``ancestor`` or lies below it (both resolved)."""
+    return path == ancestor or ancestor in path.parents
+
+
+def _build_projects(
+    data: Any, state: Callable[[str], str], media_dir: str, index_dir: str
+) -> ProjectsConfig:
+    """Validate the ``projects:`` section and resolve its directory like the other data paths.
+
+    The directory must be a place of its own: never the media store (whose ``GET /media`` route
+    is unauthenticated) and never the domain index directory itself, nor a parent of either.
+    """
+    projects = _build_dataclass(ProjectsConfig, data if isinstance(data, dict) else None)
+    extensions = [str(ext).strip().lower().lstrip(".") for ext in projects.allowed_extensions]
+    unknown = sorted(set(extensions) - set(PROJECT_EXTENSIONS))
+    if unknown or not extensions:
+        raise ValueError(
+            f"projects.allowed_extensions must be a non-empty subset of "
+            f"{list(PROJECT_EXTENSIONS)}; unknown: {unknown}"
+        )
+    projects.allowed_extensions = list(dict.fromkeys(extensions))
+    if int(projects.max_file_size_mb) < 1:
+        raise ValueError("projects.max_file_size_mb must be at least 1")
+    if int(projects.max_concurrent_jobs) < 1:
+        raise ValueError("projects.max_concurrent_jobs must be at least 1")
+    projects.max_file_size_mb = int(projects.max_file_size_mb)
+    projects.max_concurrent_jobs = int(projects.max_concurrent_jobs)
+    projects.dir = state(str(projects.dir or ProjectsConfig.dir))
+
+    own = Path(projects.dir).resolve()
+    media = Path(media_dir).resolve()
+    index = Path(index_dir).resolve()
+    if own == index or _inside(media, own) or _inside(own, media) or _inside(index, own):
+        raise ValueError(
+            "projects.dir must be a directory of its own: not the media directory, not the "
+            "index directory, and not inside the media directory or a parent of either"
+        )
+    return projects
 
 
 def load_config(config_path: str | Path | None = None) -> Settings:
@@ -752,6 +820,8 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     server = _build_dataclass(ServerConfig, raw.get("server"))
     server.host = require_loopback(str(server.host), SERVICE_NAME)
 
+    projects = _build_projects(raw.get("projects"), state, media.dir, embeddings.index_dir)
+
     return Settings(
         language=_validate_language(raw.get("language")),
         pipeline=_build_dataclass(PipelineConfig, raw.get("pipeline")),
@@ -769,6 +839,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         search=search,
         links=links,
         server=server,
+        projects=projects,
         logging=logging_cfg,
         source_path=str(path.resolve()),
     )

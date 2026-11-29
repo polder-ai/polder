@@ -74,3 +74,55 @@ def pytest_report_header(config):
     if active:
         return f"ignored during tests: {', '.join(active)}"
     return None
+
+
+# --- Projects --------------------------------------------------------------------------------
+
+
+class BagOfWordsEmbedder:
+    """Offline stand-in for the embedding model: hashed word counts, L2-normalized.
+
+    Deterministic and good enough to make a query about "kiwi" find the chunk about kiwis.
+    """
+
+    dimension = 64
+
+    def embed(self, texts, show_progress_bar=None):
+        import re
+        import zlib
+
+        import numpy as np
+
+        out = np.zeros((len(texts), self.dimension), dtype="float32")
+        for i, text in enumerate(texts):
+            for word in re.findall(r"\w+", text.lower()):
+                out[i, zlib.crc32(word.encode("utf-8")) % self.dimension] += 1.0
+            norm = float(np.linalg.norm(out[i]))
+            if norm:
+                out[i] /= norm
+        return out
+
+
+@pytest.fixture
+def bow_embedder(monkeypatch):
+    """The stub embedder, also installed as the query embedder of project search."""
+    from polder_agent_filesystem.projects import search as project_search
+
+    embedder = BagOfWordsEmbedder()
+    monkeypatch.setattr(project_search, "get_query_embedder", lambda config: embedder)
+    return embedder
+
+
+@pytest.fixture
+def projects_settings(tmp_path):
+    """Settings whose every data path (domain index, media, projects) lies in tmp_path."""
+    from polder_agent_filesystem.config import EmbeddingsConfig, MediaConfig, Settings
+
+    settings = Settings()
+    settings.embeddings = EmbeddingsConfig(
+        index_dir=str(tmp_path / "data"), chunk_max_chars=400, chunk_overlap_chars=0, batch_size=8
+    )
+    settings.media = MediaConfig(dir=str(tmp_path / "data" / "media"))
+    settings.projects.dir = str(tmp_path / "data" / "projects")
+    settings.logging.file = str(tmp_path / "logs" / "filesystem.log")
+    return settings

@@ -138,6 +138,8 @@ class PipelineOrchestrator:
             allowed,
             self.settings.parsers.min_file_size_bytes,
             include_globs=include_globs,
+            # Private project uploads never enter the shared index, whatever the roots say.
+            skip_dirs=[self.settings.projects.dir],
         )
 
         db_index = self.db.get_files_index()
