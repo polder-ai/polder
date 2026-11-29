@@ -8,9 +8,14 @@ on hardware you already own, keeps every service on infrastructure you control, 
 offline when it has to.
 
 > [!IMPORTANT]
-> **Status: alpha.** All v0.1 components are in the repository and their test suites pass. For
-> you, alpha means:
+> **Status: beta (0.1.0-beta.1).** All v0.1 components are in the repository and their test suites
+> pass. For you, beta means:
 >
+> - **Downloads.** A ZIP for Windows 11 (x86-64) and one for macOS on Apple silicon, from the
+>   [releases page](https://github.com/polder-ai/polder/releases). They need no Git, Python, or
+>   Node.js. The builds are **not signed**, so Windows and macOS warn you the first time; the
+>   [install guide](docs/install.md) shows how to continue and how to check the download. Linux is
+>   best effort: there is no download, and you run Polder from a Git checkout.
 > - The quickstart below has been verified end to end on macOS (Apple Silicon) with the
 >   `cpu-16gb` profile and the file-share agent, and on a Windows 11 laptop (x86-64) with
 >   the same profile and agent, from a partly warm install. Linux has not been verified.
@@ -18,7 +23,7 @@ offline when it has to.
 >   breaking changes until v0.1.0.
 > - `main` is work in progress. Run a release tag, as the quickstart shows.
 >
-> See the [roadmap](docs/roadmap.md).
+> See the [roadmap](docs/roadmap.md) and the [known issues](docs/known-issues.md).
 
 ## Why "Polder"?
 
@@ -36,7 +41,7 @@ gap.
 | **Local-first** | Inference, embeddings, and retrieval run on your machine. Agents and internal services refuse to bind anywhere but loopback. | Unchanged. |
 | **Offline-capable** | No telemetry. Services never download models at runtime. Setup downloads pinned, checksum-verified files once from an allow-list of Hugging Face hosts, or imports them from an [offline model pack](docs/operations/model-downloads.md). | Documented air-gapped deployments. |
 | **Pluggable** | Data sources are *agents* and hardware setups are *system profiles*. Three agents ship in the repository. Adding an agent means editing platform files as well ([CONTRIBUTING](CONTRIBUTING.md#adding-an-agent)). | Agents and profiles as plugins with a documented contract, added without touching the core. |
-| **Hardware-aware** | Three profiles: `cpu-16gb` (any x86-64 or ARM64 machine, no GPU needed), `apple-silicon-36gb`, and `strix-halo-128gb` (AMD, Vulkan). Only `cpu-16gb` has been verified end to end, on macOS and on Windows 11. | A profile for NVIDIA GPUs. |
+| **Hardware-aware** | Five profiles. Serving: `cpu-16gb` (any x86-64 or ARM64 machine, no GPU needed), `apple-silicon-32gb`, and `amd-unified-64gb` (AMD, Vulkan). Ingest: `apple-silicon-36gb` and `strix-halo-128gb`. `--profile auto` picks the serving profile that fits. Only `cpu-16gb` has been verified end to end, on macOS and on Windows 11. | A profile for NVIDIA GPUs. |
 | **Vendor-neutral** | The inference and embedding clients speak the OpenAI-compatible API. Setup installs llama.cpp for that, and the file-share agent classifies documents on the same llama.cpp inference server. Ollama is an optional classifier backend. | More runtimes (vLLM, MLX, LM Studio) as plugins. They are not supported today. |
 
 ## Architecture (today)
@@ -69,14 +74,14 @@ the [architecture decision records](docs/adr/).
 ## Quickstart
 
 > Not a developer? The beta downloads for Windows and macOS need no Git, Python, or Node.js. See
-> [Install Polder (beta)](docs/install.md).
+> [Install Polder (beta)](docs/install.md). The steps below run Polder from a Git checkout.
 
 This is the short version of the [first-answer tutorial](docs/first-answer.md), which explains each
 step and what to do when one fails.
 
 1. **Install the prerequisites:** Git, Python 3.12 (to run the setup script),
-   [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 24 LTS with Corepack, and a C/C++
-   toolchain for one native Node module. [Ollama](https://ollama.com) is optional: you need it only for the
+   [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 24 LTS (24.15 or newer; 22.22.3 or
+   newer also runs Polder) with Corepack, and a C/C++ toolchain for one native Node module. [Ollama](https://ollama.com) is optional: you need it only for the
    `ollama` classifier backend or for vision OCR. The tutorial lists the checks, the Windows
    commands, and what the download and the disk space cost.
 2. **Set up** (on Windows, `py -3` in place of `python3`):
@@ -89,9 +94,9 @@ step and what to do when one fails.
    python3 tools/setup.py --profile auto
    ```
 
-   The profiles `apple-silicon-36gb` and `strix-halo-128gb` run no inference server, so they keep
-   Ollama as the classifier. If `auto` picks one of them, install Ollama, start it, and add
-   `--with-ollama`.
+   The ingest profiles `apple-silicon-36gb` and `strix-halo-128gb` run no inference server, so they
+   keep Ollama as the classifier. `auto` never picks them. If you choose one with `--profile`,
+   install Ollama, start it, and add `--with-ollama`.
 
 3. **Start Polder** with `uv run polder start`, or double-click `Polder.command` (macOS) or
    `Polder.cmd` (Windows). It starts everything in the background and opens
@@ -122,7 +127,8 @@ pnpm -r test                  # TypeScript tests
 uv run mkdocs serve           # documentation site
 ```
 
-If `corepack enable` fails, see [CONTRIBUTING](CONTRIBUTING.md#development-setup).
+The API unit tests need Node.js 24.9 or newer. If `corepack enable` fails, see
+[CONTRIBUTING](CONTRIBUTING.md#development-setup).
 
 ## Contributing
 

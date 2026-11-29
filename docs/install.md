@@ -18,10 +18,12 @@ instead. It uses a Git checkout.
 !!! note "What has been verified"
     The Windows and macOS warning dialogs below follow the vendors' documentation. The author
     has not yet checked each step against a published release, and the wording of a dialog can
-    differ between operating-system versions. The macOS quarantine step has been checked on the
-    author's Mac only. A real Gatekeeper stop that ends in the message `Polder.command` prints
-    has not been verified yet. The downloads are built for Windows (x86-64) and macOS (Apple
-    silicon). Linux is not covered by this page.
+    differ between operating-system versions. Before the release, a bundle built from the
+    repository reached a first cited answer on Windows 11 and on macOS 27. Neither test machine
+    was freshly installed, and the Windows test did not use a downloaded file. The macOS
+    quarantine step has been checked on the author's Mac only. A real Gatekeeper stop that ends in
+    the message `Polder.command` prints has not been verified yet. The downloads are built for
+    Windows (x86-64) and macOS (Apple silicon). Linux is not covered by this page.
 
 ## What you need
 
@@ -33,7 +35,9 @@ instead. It uses a Git checkout.
 ## Download and verify
 
 1. Open the [Polder releases page](https://github.com/polder-ai/polder/releases) and pick the
-   newest release.
+   newest release. A maintainer builds each release from a version tag with the release workflow
+   and publishes it there. A beta is marked **Pre-release**. Download only from a published
+   release on this page.
 2. Under **Assets**, download the ZIP for your system and the `.sha256` file next to it. The
    names look like this, where `<release>` is the release tag without the `v`, for example
    `0.1.0-beta.1`:
@@ -63,8 +67,8 @@ instead. It uses a Git checkout.
     `shasum -a 256 -c polder-<release>-macos-arm64.zip.sha256` does the comparison for you and
     prints `OK`. If the numbers differ, delete the download and fetch it again. Do not open it.
 
-4. Optional: when the repository is public, you can also check that GitHub built the file from
-   this repository. This needs the [GitHub CLI](https://cli.github.com/) (`gh`):
+4. Optional: you can also check that GitHub built the file from this repository. This needs the
+   [GitHub CLI](https://cli.github.com/) (`gh`):
 
     ```bash
     gh attestation verify polder-<release>-windows-x86_64.zip --repo polder-ai/polder --signer-workflow polder-ai/polder/.github/workflows/release.yml --source-ref refs/tags/v<release> --deny-self-hosted-runners

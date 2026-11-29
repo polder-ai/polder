@@ -4,14 +4,15 @@ In this tutorial you clone Polder, set it up on one laptop, index eight sample d
 question about them, and see which document the answer cites. You follow one path and type every
 command as shown.
 
-Polder is in alpha. The path below has been verified on macOS with Apple Silicon and on
-a Windows 11 laptop (x86-64, from a partly warm install), with Ollama as the document
-classifier. Since then the classifier runs on the inference server by default, and no Ollama is
-needed. That change was verified end to end on Windows 11 with the `amd-unified-64gb` profile
-(a fresh data directory, no Ollama installed, the sample corpus classified and a cited answer); the
-`cpu-16gb` profile and macOS were not re-verified without Ollama. Linux has not been
-verified yet. The page shows the Windows form where it differs and [Troubleshooting](troubleshooting.md)
-lists the messages you may meet.
+Polder is in beta. This tutorial runs Polder from a Git checkout. If you only want to use it, the
+[install guide](install.md) has a download for Windows and macOS instead. The path below has been
+verified on macOS with Apple Silicon and on a Windows 11 laptop (x86-64, from a partly warm
+install), with Ollama as the document classifier. Since then the classifier runs on the inference
+server by default, and no Ollama is needed. That change was verified end to end on Windows 11 with
+the `amd-unified-64gb` profile (a fresh data directory, no Ollama installed, the sample corpus
+classified and a cited answer); the `cpu-16gb` profile and macOS were not re-verified without
+Ollama. Linux has not been verified yet. The page shows the Windows form where it differs and
+[Troubleshooting](troubleshooting.md) lists the messages you may meet.
 
 Four terms you will see:
 
@@ -37,7 +38,7 @@ Install these first. Each check command prints a version.
 | Git | any recent version | `git --version` |
 | Python | 3.12, only to run the setup script | `python3 --version` (Windows: `py -3 --version`) |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | 0.9 | `uv --version` |
-| [Node.js](https://nodejs.org) | 24 LTS (22.22 works) | `node --version` |
+| [Node.js](https://nodejs.org) | 24 LTS, 24.15 or newer (22.22.3 or newer also works) | `node --version` |
 | Corepack | ships with Node.js 24 LTS | `corepack --version` |
 | A C/C++ toolchain | for one native Node module (`better-sqlite3`) | see below |
 

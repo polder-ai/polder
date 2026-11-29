@@ -13,11 +13,12 @@ Polder runs in one of two modes, and one environment variable, `POLDER_DATA_DIR`
 - **Data-directory mode**: `POLDER_DATA_DIR` names a folder. Everything Polder writes while it
   runs (configuration, models, indices, databases, logs) goes into that one folder. The
   installation itself (the code, `.venv/`, `node_modules/`, the web build, llama.cpp) stays where
-  it is. The launcher always sets the variable.
+  it is. In a [downloaded bundle](install.md) the launcher sets the variable for you. In a Git
+  checkout it never does: you set it yourself.
 
 ## The data directory
 
-The launcher uses the per-user folder your operating system intends for application data:
+A bundle uses the per-user folder your operating system intends for application data:
 
 | OS | Data directory |
 |---|---|
@@ -75,6 +76,12 @@ the computer's administrators.
 | `run.json`: the port and token of run-all's control channel, readable only by you (mode 600 on Linux and macOS, an owner-only access list on Windows); on macOS and Linux it also records the process groups of the services, so `polder` can stop the leftovers of a crashed run; removed when run-all exits, and a leftover is removed by the next `polder start` or `polder stop` | `tools/run-all.py`, while it runs | `data/run.json`, next to `state.json` | `<data>/run.json` | none (under a kilobyte) |
 
 `<data>` is the data directory and `<id>` an agent: `confluence` or `jira`.
+
+In a bundle, the Python and Node.js runtimes are in `runtime/python/` and `runtime/node/` of the
+install folder in place of `.venv/` and `node_modules/`, and llama.cpp is in `runtime/llama.cpp/`.
+The gateway's own packages are in `apps/api/node_modules/` and the web build is in
+`apps/web/dist/web/browser/`. The models come from the setup wizard, and they land in
+`<data>/models/`.
 
 In checkout mode the paths come from the files that configure them. The agent paths come from
 `agents/<id>/config.yaml`: relative paths resolve against the folder of that file. The gateway
@@ -189,7 +196,8 @@ the `OLLAMA_MODELS` variable overrides it. To see where uv and pnpm keep their c
 
 ## Remove everything
 
-Stop Polder first (Ctrl+C in the run-all terminal).
+Stop Polder first (`uv run polder stop`, or Ctrl+C in the run-all terminal). For a bundle, see
+[Uninstall](install.md#uninstall).
 
 **Inside the repository.** The simplest way is to delete the `polder` folder. To keep the
 checkout and remove only what setup and the first run created, list what Git ignores, then delete

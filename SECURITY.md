@@ -5,12 +5,12 @@ reports seriously.
 
 ## Supported versions
 
-Polder is in alpha. Until v1.0.0, only the latest release and the `main` branch receive
+Polder is in beta. Until v1.0.0, only the latest release and the `main` branch receive
 security fixes.
 
 | Version | Supported |
 |---|---|
-| latest `0.x` release | ✅ |
+| latest `0.x` release (0.1.0-beta.1) | ✅ |
 | `main` | ✅ |
 | older releases | ❌ |
 
@@ -19,7 +19,7 @@ security fixes.
 **Please do not report security vulnerabilities through public issues, discussions, or pull
 requests.**
 
-Report them privately through GitHub:
+Report them privately through GitHub's private vulnerability reporting:
 [**Report a vulnerability**](https://github.com/polder-ai/polder/security/advisories/new).
 
 Please include:

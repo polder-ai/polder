@@ -15,31 +15,40 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   has no measurements yet, and the numbers in `amd-unified-64gb` come from one community machine
   that the maintainers have not verified. See
   [System profiles](https://github.com/polder-ai/polder/blob/main/profiles/README.md).
-- **Linux is best effort.** The quickstart has not been verified on Linux. CI runs the Python and
-  TypeScript checks there.
+- **Linux is best effort.** There is no download for Linux, and the quickstart has not been
+  verified there. CI runs the Python and TypeScript checks there.
 - **Hardware detection has open measurements.** An AMD Ryzen AI Max is measured on Windows with a
   UMA frame buffer of 32 GB and of 64 GB. Still to be measured on real machines: other frame
   buffer sizes, the memory that Linux reports there, and whether `--list-devices` reports
   `uma: 1` there on Linux. If `--profile auto` recommends a surprising profile, say so in a
   report. See
   [Hardware detection](operations/hardware-detection.md#measured-uma-frame-buffer-size-on-an-amd-ryzen-ai-max).
-- **The launcher and the stop protocol are not verified on Windows.** `polder start` runs under
-  `uv run`, which may keep its children in a job that ends when the window closes. If Polder warns
-  that it could not start outside the window's job, keep the window open. See
+- **Polder may stop when you close its window on Windows.** `polder start` can run inside a job
+  that ends its children when the window closes, for example under `uv run` or a tool that keeps
+  its children in a job. The launcher and a clean stop passed on Windows 11 in a checkout and in a
+  bundle, but this case is not verified on every setup. If Polder warns that it could not start
+  outside the window's job, keep the window open. See
   [ADR 0015](adr/0015-process-model-and-stop-protocol.md) and
   [Troubleshooting](troubleshooting.md#warning-polder-could-not-be-started-outside-this-windows-job-it-may-stop-when-this-window-closes).
-- **Owner-only files on Windows have not been checked on real hardware.** The admin token and the
-  run file get an owner-only access list through `icacls`, and an interrupted model download
-  resumes by file id. Both have tests, and
-  [#52](https://github.com/polder-ai/polder/issues/52) tracks the check on Windows 11 and macOS.
+- **Owner-only files on Windows were checked on one machine.** On a Windows 11 test machine, the
+  admin token, the run file, and the data folders grant only your account, and an interrupted model
+  download resumes. On other machines, and for later changes, only the tests cover them. See
+  [#52](https://github.com/polder-ai/polder/issues/52) and
+  [#49](https://github.com/polder-ai/polder/issues/49).
 - **A download over a network share starts over.** A file system that reports no file id cannot
   resume a model download. See [Model downloads](operations/model-downloads.md).
 
 ## Installation
 
-- **There is no installer yet.** You still need Git, Python 3.12, uv, Node.js 24 LTS with
-  Corepack, and a C/C++ toolchain for one native Node module. A bundle per operating system is
-  tracked in [#49](https://github.com/polder-ai/polder/issues/49).
+- **The downloads are not signed.** Windows warns you the first time you open Polder, and Smart
+  App Control can block it outright. On macOS you must remove the quarantine mark with one
+  Terminal command before the first start. The [install guide](install.md) shows how. Signing is
+  planned: see the [roadmap](roadmap.md) and
+  [ADR 0014](adr/0014-signing-and-distribution.md).
+- **There is no installer, and no download for Linux.** A bundle is a ZIP that you extract and
+  start, for Windows 11 (x86-64) and macOS on Apple silicon. On Linux, and for development, you
+  still need Git, Python 3.12, uv, Node.js 24 LTS with Corepack, and a C/C++ toolchain for one
+  native Node module.
 - **After setup, the profile and the models cannot be changed in the browser.** Stop Polder,
   remove `state.json` in the data folder and start again; the [setup wizard](operations/setup-wizard.md)
   opens. A profile change does not warn that the index must be rebuilt.

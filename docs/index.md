@@ -5,12 +5,14 @@
 Polder is a local-first, self-hosted AI platform for organizations that want to use large language
 models on their own data without handing that data to a cloud AI vendor.
 
-!!! warning "Alpha"
-    All v0.1 components work, and the first-answer tutorial has been verified end to end on macOS
-    (Apple Silicon) and on Windows 11 (x86-64). Contracts are still changing before v0.1.0. The
-    [status note in the README](https://github.com/polder-ai/polder#readme) says what alpha means
-    for you. The [architecture overview](architecture/overview.md) separates what runs today from
-    the target design, and the [roadmap](roadmap.md) lists what is left.
+!!! warning "Beta"
+    This is 0.1.0-beta.1. All v0.1 components work. There are downloads for Windows 11 (x86-64)
+    and macOS on Apple silicon, and they are not signed: the [install guide](install.md) shows
+    how to open them. Linux is best effort. The first-answer tutorial has been verified end to end
+    on macOS (Apple Silicon) and on Windows 11 (x86-64). Contracts are still changing before
+    v0.1.0. The [status note in the README](https://github.com/polder-ai/polder#readme) says what
+    beta means for you. The [architecture overview](architecture/overview.md) separates what runs
+    today from the target design, and the [roadmap](roadmap.md) lists what is left.
 
 ## What Polder does
 
@@ -27,7 +29,10 @@ models on their own data without handing that data to a cloud AI vendor.
 
 ## Where to go next
 
-- [Tutorial: get your first cited answer](first-answer.md): run it on your machine
+- [Install Polder (beta)](install.md): download one ZIP for Windows or macOS and start it
+- [Tutorial: get your first cited answer](first-answer.md): run it from a Git checkout
+- [Projects](projects.md): ask questions about your own documents
+- [Known issues](known-issues.md): what we know does not work yet
 - [Troubleshooting](troubleshooting.md): the messages you may see, and what fixes them
 - [What lives where](what-lives-where.md): what setup puts on your disk, and how to remove it
 - [Architecture overview](architecture/overview.md): what runs today, the target design, and the

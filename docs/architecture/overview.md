@@ -1,7 +1,7 @@
 # Architecture overview
 
 !!! note "How to read this page"
-    Polder is in alpha. Every section says what **runs today** and, where it differs, the
+    Polder is in beta. Every section says what **runs today** and, where it differs, the
     **target** for v0.1.0. Target designs are open for discussion; significant ones get an
     [ADR](../adr/index.md) before they are built.
 
@@ -212,6 +212,9 @@ an ADR before it is built.
   ([guide](../operations/run-all.md)). `uv run polder start` runs it in the background and
   `polder stop` stops it through its control channel
   ([ADR 0015](../adr/0015-process-model-and-stop-protocol.md)).
+- **Bundle:** a ZIP per operating system (Windows x86-64, macOS Apple silicon) with its own
+  Python, Node.js, and llama.cpp, started with `Polder.cmd` or `Polder.command`
+  ([install guide](../install.md), [ADR 0006](../adr/0006-packaging-and-desktop-shell.md)).
 - **Templates:** a hardened systemd unit for the inference server (`deploy/systemd`) and Windows
   scheduled-task scripts (`deploy/windows`). See [deployment](../deployment.md).
 - **Target:** a `docker compose` quickstart and launchd templates for macOS.

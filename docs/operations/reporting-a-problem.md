@@ -7,11 +7,15 @@ diagnostics report, which tells us your system without a back-and-forth.
 
 ## Create the diagnostics report
 
-Run this from the Polder folder:
+Run this from the Polder folder of a Git checkout:
 
 ```bash
 uv run python tools/diagnostics.py
 ```
+
+A downloaded bundle has no uv, and this page does not describe the tool for it. Paste the output
+of `Polder.cmd doctor` (Windows) or `./Polder.command doctor` (macOS) into the form instead, and
+read it first. See [Install Polder](../install.md#troubleshooting).
 
 It prints one JSON document on your screen. Nothing is sent anywhere. Paste it into the
 **Diagnostics** field of the form. The form puts it in a code block itself, so paste the plain

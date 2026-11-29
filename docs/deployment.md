@@ -9,8 +9,8 @@ To start and supervise the whole platform on one machine after setup, see
 [first-answer tutorial](first-answer.md) instead; this page is the reference behind it.
 
 Polder is local-first. Every service binds to loopback, the services never download anything at
-runtime, and the only network access happens when you run the setup tools, which fetch pinned,
-checksum-verified files from github.com and huggingface.co (and the Ollama registry, if you
+runtime, and the only network access happens when you run the setup tools (or confirm the download in the
+[setup wizard](operations/setup-wizard.md)), which fetch pinned, checksum-verified files from github.com and huggingface.co (and the Ollama registry, if you
 choose the optional Ollama backend).
 
 ## Processes and ports
@@ -38,8 +38,9 @@ yourself keeps its own cloud setting.
 
 ## 1. Bootstrap
 
-Prerequisites: [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 24 LTS (22.22 or newer
-works), and pnpm through Corepack (`corepack enable`). uv installs Python 3.12+ for you.
+Prerequisites: [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 24 LTS (24.15 or newer;
+22.22.3 or newer also works), and pnpm through Corepack (`corepack enable`). uv installs
+Python 3.12+ for you.
 
 ```bash
 python3 tools/setup.py --profile cpu-16gb
@@ -80,7 +81,7 @@ the models in-process; the default setup uses the shared inference and embedding
 
 ## 2. The llama.cpp runtime
 
-Polder ships no binaries. `tools/llama.yaml` pins one llama.cpp release: for each OS,
+The repository holds no binaries. `tools/llama.yaml` pins one llama.cpp release: for each OS,
 architecture, and backend, the archive name, its size, and its SHA256 as published by GitHub for
 the release asset.
 
