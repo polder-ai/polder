@@ -9,6 +9,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Projects: private, named collections of your own documents to ask questions about (ADR 0017,
+  [Projects](docs/projects.md)). Upload PDF, DOCX, XLSX, TXT, Markdown, and HTML files on the new
+  `/projects` page (picker or drag-and-drop), follow each document's status until it is
+  searchable, and pick a project in the chat composer: the answer then draws only on that
+  project's documents and cites them. A project is visible only to the user who created it (in
+  anonymous single-user mode: this browser). Deleting a document or a project removes its files,
+  its index entries, and its excerpts from earlier answers.
+  - Gateway: `/api/projects` routes for projects and documents, checked for ownership, size, file
+    type and content, and per-user limits before a file reaches the agent; `projectId` on
+    `POST /api/ask` and `POST /api/chat/stream` (mutually exclusive with `sources`, refused
+    before any streaming starts); the capabilities response gains `projects`; a new `projects`
+    section in `polder.yaml`; migration 000012 adds the `projects` and `project_documents`
+    tables. Display names stay in the gateway database and are never logged.
+  - Filesystem agent: each project has its own folder under `projects.dir` with its own
+    database, index, and images, separate from the shared index, which never scans it. Uploads
+    are size-capped while they stream in, must match their file type by content, and are parsed
+    and indexed without classification by a background job (`polder-filesystem-project-ingest`)
+    with a time limit per document and a retry limit. New `projects:` settings in the agent
+    configuration.
 - Document tools: a `pdf-info` tool, now the default, that reads a PDF's page count, title,
   author, creation and modification dates, whether it has a text layer, and its word count. It
   runs offline, uses no model, and needs no new dependency.
@@ -265,6 +284,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The bearer-token middleware of the document-tools service moved to `polder_sdk.bearer`, where
+  the filesystem agent uses it for `/projects`; its behavior is unchanged.
 - Document tools: a tool can be added without changes to the web app or the gateway. `GET /tools`
   returns a result description per tool: the payload's fields, each with a key, a label in the
   service language, and a kind (`text`, `number`, `boolean`, `date`, `list`, `countries`, or
@@ -538,6 +559,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- run-all creates a random projects token for each run and passes it only in the environment, as
+  `POLDER_FILESYSTEM_PROJECTS_TOKEN`, to services with the new `projects_token: true` flag (the
+  filesystem agent and the API gateway). It is never on the command line, never logged, not in
+  `run.json` or `--list`, and stays the same across restarts and reloads; an inherited value or
+  one in `.env` is ignored. Without it, the agent answers every `/projects` route with 503.
 - Document tools: every route except `GET /healthz` (uploads, job results, the tool list, `/docs`
   and `/openapi.json`) needs a random bearer token that run-all creates per run and hands only to
   the service and the API gateway (`POLDER_DOCUMENT_TOOLS_TOKEN`, environment only, never logged).
