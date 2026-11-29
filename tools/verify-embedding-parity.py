@@ -111,7 +111,7 @@ SENTENCES: list[str] = [
     "The shared printer on the second floor prints misaligned pages since the update.",
     "Explain the difference between the acceptance and production deployment.",
     "user management authorization matrix",
-    "on-call rotation handover checklist",
+    "on-call rotation checklist",
 ]
 
 
