@@ -1,6 +1,6 @@
 {
   "name": "@polder-ai/web",
-  "version": "0.1.0-alpha.3",
+  "version": "0.1.0-beta.1",
   "private": true,
   "description": "Polder web app (Angular): chat over the local agents, document analysis, and access administration.",
   "scripts": {

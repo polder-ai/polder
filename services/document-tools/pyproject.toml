@@ -1,6 +1,6 @@
 [project]
 name = "polder-document-tools"
-version = "0.1.0a3"
+version = "0.1.0b1"
 description = "Document tools service: on-demand extraction jobs on uploaded documents."
 readme = "README.md"
 license = "Apache-2.0"

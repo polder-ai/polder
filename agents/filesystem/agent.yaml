@@ -1,7 +1,7 @@
 # Agent manifest (draft). The schema follows the agent contract draft in
 # docs/architecture/overview.md and may change before v0.1.
 id: filesystem
-version: 0.1.0a3
+version: 0.1.0b1
 display_name: File shares
 description: >-
   Indexes file shares (PDF, Office, HTML, structured text, and embedded images with OCR)

@@ -1,13 +1,13 @@
 [project]
 name = "polder-sdk"
-version = "0.1.0a3"
+version = "0.1.0b1"
 description = "Shared library for Polder agents and services: config, profiles, inference clients, retrieval."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
 authors = [{ name = "The Polder Authors" }]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
