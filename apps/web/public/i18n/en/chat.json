@@ -41,6 +41,9 @@
       "filesystemFetching": "Searching files...",
       "filesystemDone": "Files read",
       "filesystemSkipped": "Files skipped",
+      "projectFetching": "Searching the project...",
+      "projectDone": "Project documents read",
+      "projectSkipped": "Project skipped",
       "fusionStart": "Combining answers...",
       "fusionStreaming": "Composing answer..."
     }
@@ -83,7 +86,8 @@
     "images": "Images for this source",
     "moreImages": "{{ count }} more images",
     "type": {
-      "filesystem": "File"
+      "filesystem": "File",
+      "project": "Project"
     }
   },
   "citationPanel": {
@@ -130,5 +134,13 @@
       "oneMonth": "1 month ago",
       "months": "{{ count }} months ago"
     }
+  },
+  "project": {
+    "label": "Answer from",
+    "none": "All sources",
+    "hint": "Only the documents of the chosen project are used. The other sources are not searched.",
+    "manage": "Manage projects",
+    "loadFailed": "Your projects could not be loaded.",
+    "retry": "Try again"
   }
 }

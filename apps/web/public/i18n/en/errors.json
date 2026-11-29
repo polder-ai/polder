@@ -20,7 +20,21 @@
     "media_invalid_request": "This image cannot be shown.",
     "media_not_found": "This image no longer exists.",
     "media_source_unavailable": "The source of this image cannot be reached right now.",
-    "media_source_rejected": "The source of this image sent something that is not an image."
+    "media_source_rejected": "The source of this image sent something that is not an image.",
+    "projects_disabled": "Projects are switched off on this server.",
+    "project_not_found": "This project no longer exists.",
+    "project_document_not_found": "This document no longer exists in the project.",
+    "project_name_invalid": "The project name is empty, too long or contains characters that are not allowed.",
+    "project_sources_conflict": "A project cannot be combined with other sources. Choose a project or the sources, not both.",
+    "project_limit_reached": "You have reached the maximum number of projects. Delete a project to create a new one.",
+    "project_document_limit_reached": "This project holds the maximum number of documents. Delete a document to add another.",
+    "project_storage_limit_reached": "Your projects have reached the storage limit. Delete documents to free up space.",
+    "project_file_missing": "The file is empty or missing. Choose another file.",
+    "project_file_too_large": "The file is too large for a project.",
+    "project_type_not_allowed": "This file type is not allowed in a project.",
+    "project_content_mismatch": "The content of the file does not match its file type.",
+    "project_agent_unavailable": "The document service for projects cannot be reached. Nothing was changed. Try again later.",
+    "project_agent_error": "The document service for projects ran into a problem. Try again later."
   },
   "access": {
     "no_access_role": "You no longer have access.",

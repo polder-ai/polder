@@ -3,7 +3,9 @@
  * (roles and permissions, plan §4.6): the message's image strip, the
  * sources list and the citation panel show a X * beschikbaar" tile instead of requesting the image (the media route would
  * refuse it) — no broken image, nothing to open. Without roles, and for a
- * granted source, the thumbnails render as before.
+ * granted source, the thumbnails render as before. A project document never
+ * shows images (none are served in beta.1), also not as placeholders, and its
+ * sources row has no link.
  */
 
 import { type WritableSignal, signal } from '@angular/core';
@@ -102,5 +104,46 @@ describe('images of a source the role no longer grants', () => {
     const card = root.querySelector('[data-testid="image-unavailable"]');
     expect(card?.textContent).toContain('Image not available');
     expect(card?.textContent).toContain('organogram.png');
+  });
+});
+
+describe('a cited project document', () => {
+  const PROJECT: Snippet = {
+    id: 'prj-1-0',
+    source: 'project',
+    title: 'Contract.pdf',
+    url: '',
+    score: 0.7,
+    text: 'Clause 4 applies.',
+    metadata: { projectId: 'p-1', documentId: 'd-1' },
+    images: [{ id: 'img-p', url: '/api/media/project/img-p', fileName: 'scan.png' }],
+  };
+
+  it('renders no image strip, no thumbnail, no placeholder and no link', async () => {
+    TestBed.configureTestingModule({
+      providers: [provideMarkdown(), { provide: CURRENT_ACCESS, useValue: signal(null) }],
+    });
+    const fixture = TestBed.createComponent(MessageComponent);
+    fixture.componentRef.setInput('message', {
+      id: 'a2',
+      role: 'assistant',
+      content: 'See [prj-1-0].',
+      createdAt: 0,
+      citations: [{ snippetId: PROJECT.id, positions: [0] }],
+      snippets: [PROJECT],
+    } satisfies ChatMessage);
+    fixture.detectChanges();
+    await new Promise<void>((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    root.querySelector<HTMLButtonElement>('.sources-toggle')?.click();
+    fixture.detectChanges();
+
+    expect(root.querySelector('[data-testid="msg-image-strip"]')).toBeNull();
+    expect(root.querySelector('img')).toBeNull();
+    expect(root.querySelector('[data-testid="image-unavailable"]')).toBeNull();
+    expect(root.querySelector('.source-title')?.textContent?.trim()).toBe('Contract.pdf');
+    expect(root.querySelector('.source-badge')?.textContent?.trim()).toBe('Project');
+    expect(root.querySelector('.source-rows a[href]')).toBeNull();
   });
 });

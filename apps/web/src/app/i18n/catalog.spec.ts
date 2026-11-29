@@ -5,7 +5,9 @@
  *   - no text is empty, and a translation uses the same `{{ params }}` as
  *     its English original;
  *   - every API message code (shared-types) has its text under `errors.*`,
- *     and every agent source and access feature a display name.
+ *     and every agent source and access feature a display name;
+ *   - every project document status and failure code has its text under
+ *     `projects.*`, and a project snippet's source a display name.
  */
 
 import {
@@ -16,6 +18,8 @@ import {
   API_ERROR_CODES,
   AUTH_CALLBACK_ERRORS,
   AUTH_FORBIDDEN_CODES,
+  PROJECT_DOCUMENT_ERROR_CODES,
+  PROJECT_DOCUMENT_STATUSES,
   SESSION_ERROR_CODES,
   STREAM_ERROR_CODES,
 } from '@polder-ai/shared-types';
@@ -75,7 +79,9 @@ describe('translation catalogs', () => {
     ['errors.answer', [...ANSWER_CODES]],
     ['errors.admin', [...ADMIN_ERROR_CODES]],
     ['errors.auth.forbidden', [...AUTH_FORBIDDEN_CODES]],
-    ['common.sources', [...AGENT_SOURCES]],
+    ['common.sources', [...AGENT_SOURCES, 'project']],
+    ['projects.status', [...PROJECT_DOCUMENT_STATUSES]],
+    ['projects.document.error', [...PROJECT_DOCUMENT_ERROR_CODES]],
     ['common.features', [...ACCESS_FEATURES]],
   ];
   for (const [prefix, codes] of codeKeys) {

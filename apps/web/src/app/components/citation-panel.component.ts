@@ -421,7 +421,11 @@ export class CitationPanelComponent {
   /** True from the render that showed the panel until the one that closed it. */
   private shown = false;
 
-  readonly images = computed<SnippetImage[]>(() => this.snippet()?.images ?? []);
+  /** Images of the snippet; a project document shows none in beta.1. */
+  readonly images = computed<SnippetImage[]>(() => {
+    const s = this.snippet();
+    return s && s.source !== 'project' ? (s.images ?? []) : [];
+  });
 
   /** False when the user's role does not grant the snippet's source (roles on): placeholders then. */
   readonly mediaGranted = computed<boolean>(() => {
@@ -466,6 +470,8 @@ export class CitationPanelComponent {
         return this.i18n.translate('common.sources.jira');
       case 'filesystem':
         return this.i18n.translate('common.sources.filesystem');
+      case 'project':
+        return this.i18n.translate('common.sources.project');
       default:
         return s.source;
     }
@@ -486,7 +492,8 @@ export class CitationPanelComponent {
    * the agent-provided url unchanged. */
   readonly openHref = computed(() => {
     const s = this.snippet();
-    if (!s) {
+    if (!s || s.source === 'project') {
+      // A project document has no link to the original in beta.1.
       return '';
     }
     if (s.source === 'filesystem') {

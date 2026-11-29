@@ -3,13 +3,15 @@
     "chat": "{{ product }}",
     "adminRoles": "Roles · Administration · {{ product }}",
     "adminAudit": "Change log · Administration · {{ product }}",
-    "adminSettings": "Settings · Administration · {{ product }}"
+    "adminSettings": "Settings · Administration · {{ product }}",
+    "projects": "Projects · {{ product }}"
   },
   "skipToConversation": "Skip to conversation",
   "header": {
     "title": "Workspace",
     "openSidebar": "Open conversation list",
-    "closeSidebar": "Close conversation list"
+    "closeSidebar": "Close conversation list",
+    "projects": "Projects"
   },
   "sidebar": {
     "newChat": "New chat",

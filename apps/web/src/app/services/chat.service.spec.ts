@@ -452,6 +452,75 @@ describe('ChatService (streaming)', () => {
     expect(callArgs[0]).toEqual(expect.objectContaining({ question: 'hi', threadId: 'thr-7' }));
   });
 
+  describe('projects', () => {
+    const PROJECTS_ON: CapabilitiesResponse = {
+      projects: { available: true, maxFileSizeMb: 25, allowedExtensions: ['pdf'] },
+    };
+    const PROJECT_ID = '3f2b1c4e-5d6a-4b7c-8d9e-0a1b2c3d4e5f';
+
+    /** The service with `caps` loaded: the resource subscribes after the first tick, asynchronously. */
+    async function serviceWith(caps: CapabilitiesResponse): Promise<ChatService> {
+      const svc = TestBed.inject(ChatService);
+      TestBed.tick();
+      await new Promise<void>((resolve) => setTimeout(resolve));
+      capsSubject.next(caps);
+      TestBed.tick();
+      return svc;
+    }
+
+    it('sends the chosen project as projectId, and never sources', async () => {
+      const svc = await serviceWith(PROJECTS_ON);
+      svc.selectProject(PROJECT_ID);
+      activeId = 'thr-7';
+      svc.submit('hi');
+      const req = apiSpy.streamChat.mock.lastCall![0];
+      expect(req).toEqual({ question: 'hi', threadId: 'thr-7', projectId: PROJECT_ID });
+      expect('sources' in req).toBe(false);
+    });
+
+    it('goes back to the normal request when the project is cleared', async () => {
+      const svc = await serviceWith(PROJECTS_ON);
+      svc.selectProject(PROJECT_ID);
+      svc.selectProject(null);
+      svc.submit('hi');
+      expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'hi' });
+    });
+
+    it('sends no projectId while projects are unavailable, whatever was chosen', async () => {
+      const svc = await serviceWith({ projects: { ...PROJECTS_ON.projects!, available: false } });
+      svc.selectProject(PROJECT_ID);
+      expect(svc.projectId()).toBeNull();
+      svc.submit('hi');
+      expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'hi' });
+    });
+
+    it('drops the choice when the gateway no longer knows the project', async () => {
+      apiSpy.streamChat.mockReturnValue(
+        throwError(() => new StreamHttpError(404, { statusCode: 404, code: 'project_not_found' })),
+      );
+      const svc = await serviceWith(PROJECTS_ON);
+      svc.selectProject(PROJECT_ID);
+      svc.submit('hi');
+      expect(svc.errorState()?.text).toEqual({ key: 'errors.api.project_not_found' });
+      expect(svc.projectId()).toBeNull();
+    });
+
+    it('shows a skipped project by its own name', async () => {
+      const svc = await serviceWith(PROJECTS_ON);
+      svc.selectProject(PROJECT_ID);
+      svc.submit('hi');
+      pending[0]!.subject.next({
+        type: 'error',
+        // The contract's ErrorEvent source does not list `project` yet.
+        source: 'project' as AgentSource,
+        code: 'agent_failed' as StreamErrorCode,
+        message: 'project search failed',
+      });
+      expect(svc.errorState()?.kind).toBe('agent-skipped');
+      expect(svc.errorState()?.source).toBe('project');
+    });
+  });
+
   it('on DoneEvent with a thread payload, refreshes threads and aligns active id', () => {
     const svc = TestBed.inject(ChatService);
     capsSubject.next({});

@@ -20,7 +20,21 @@
     "media_invalid_request": "Deze afbeelding kan niet worden getoond.",
     "media_not_found": "Deze afbeelding bestaat niet meer.",
     "media_source_unavailable": "De bron van deze afbeelding is nu niet bereikbaar.",
-    "media_source_rejected": "De bron van deze afbeelding stuurde iets dat geen afbeelding is."
+    "media_source_rejected": "De bron van deze afbeelding stuurde iets dat geen afbeelding is.",
+    "projects_disabled": "Projecten staan uit op deze server.",
+    "project_not_found": "Dit project bestaat niet meer.",
+    "project_document_not_found": "Dit document bestaat niet meer in het project.",
+    "project_name_invalid": "De projectnaam is leeg, te lang of bevat tekens die niet zijn toegestaan.",
+    "project_sources_conflict": "Een project kan niet worden gecombineerd met andere bronnen. Kies een project of de bronnen, niet allebei.",
+    "project_limit_reached": "Je hebt het maximale aantal projecten bereikt. Verwijder een project om een nieuw te maken.",
+    "project_document_limit_reached": "Dit project bevat het maximale aantal documenten. Verwijder een document om er een toe te voegen.",
+    "project_storage_limit_reached": "Je projecten hebben de opslaglimiet bereikt. Verwijder documenten om ruimte vrij te maken.",
+    "project_file_missing": "Het bestand is leeg of ontbreekt. Kies een ander bestand.",
+    "project_file_too_large": "Het bestand is te groot voor een project.",
+    "project_type_not_allowed": "Dit bestandstype is niet toegestaan in een project.",
+    "project_content_mismatch": "De inhoud van het bestand komt niet overeen met het bestandstype.",
+    "project_agent_unavailable": "De documentenservice voor projecten is niet bereikbaar. Er is niets gewijzigd. Probeer het later opnieuw.",
+    "project_agent_error": "De documentenservice voor projecten had een probleem. Probeer het later opnieuw."
   },
   "access": {
     "no_access_role": "Je hebt geen toegang meer.",

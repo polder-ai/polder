@@ -33,6 +33,9 @@ const PHASE_LABEL: Record<StreamPhase, string> = {
   'agent.filesystem.fetching': 'chat.thinking.phase.filesystemFetching',
   'agent.filesystem.done': 'chat.thinking.phase.filesystemDone',
   'agent.filesystem.skipped': 'chat.thinking.phase.filesystemSkipped',
+  'agent.project.fetching': 'chat.thinking.phase.projectFetching',
+  'agent.project.done': 'chat.thinking.phase.projectDone',
+  'agent.project.skipped': 'chat.thinking.phase.projectSkipped',
   'fusion.start': 'chat.thinking.phase.fusionStart',
   'fusion.streaming': 'chat.thinking.phase.fusionStreaming',
 };

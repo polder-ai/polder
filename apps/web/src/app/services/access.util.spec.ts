@@ -73,6 +73,12 @@ describe('access helpers', () => {
     expect(sourceGranted(access, 'confluence')).toBe(false);
   });
 
+  it('never grants media of a project: its images are not served in beta.1', () => {
+    expect(sourceGranted(null, 'project')).toBe(false);
+    expect(sourceGranted(undefined, 'project')).toBe(false);
+    expect(sourceGranted(financeAccess({}), 'project')).toBe(false);
+  });
+
   it('recognises only a 403 body with a known policy code', () => {
     const body = { statusCode: 403, code: 'source_not_granted', message: 'No.', source: 'jira' };
 

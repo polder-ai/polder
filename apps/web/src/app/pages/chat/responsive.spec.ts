@@ -291,12 +291,13 @@ describe('ChatPageComponent responsive behaviour', () => {
 
   // The compact header (≤ 800 px) lays the actions out with CSS only; the
   // DOM order below is what keyboard focus follows.
-  it('header actions keep their order: admin, language, theme, auth', () => {
+  it('header actions keep their order: projects, admin, language, theme, auth', () => {
     setMatchMedia(600);
     setup({ authEnabled: true });
     const actions = fixture.nativeElement.querySelector('.header-actions') as HTMLElement;
     const tags = Array.from(actions.children).map((el) => el.tagName.toLowerCase());
     expect(tags).toEqual([
+      'pl-projects-entry-button',
       'pl-admin-entry-button',
       'pl-language-switch',
       'pl-theme-toggle',
