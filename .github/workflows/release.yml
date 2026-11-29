@@ -66,7 +66,7 @@ jobs:
             exit 1
           fi
       # No dependency caches in a release build: nothing but the lockfiles decides its inputs.
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           # The uv this repository is developed with; bump it by hand.
           version: "0.11.22"
