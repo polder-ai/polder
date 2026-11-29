@@ -3,14 +3,30 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_ID_PATTERN,
   AGENT_SOURCES,
+  API_ERROR_CODES,
   DOCUMENT_TOOL_FIELD_KINDS,
   MAX_SNIPPET_ID_LENGTH,
+  PROJECT_DEFAULT_MAX_FILE_SIZE_MB,
+  PROJECT_DOCUMENT_ERROR_CODES,
+  PROJECT_DOCUMENT_EXTENSIONS,
+  PROJECT_DOCUMENT_PENDING_STATUSES,
+  PROJECT_DOCUMENT_STATUSES,
+  PROJECT_ID_PATTERN,
+  PROJECT_NAME_MAX_LENGTH,
+  PROJECT_NAME_PATTERN,
   isDocumentToolFieldKind,
+  isProjectDocumentErrorCode,
+  isProjectDocumentExtension,
+  isProjectDocumentStatus,
   isSearchHit,
   isSnippetId,
+  type AskMeta,
   type DocumentTool,
   type DocumentToolResult,
+  type RetrievalSource,
   type SearchHit,
+  type Snippet,
+  type StreamPhase,
 } from './index.js';
 
 const hit: SearchHit = {
@@ -142,5 +158,138 @@ describe('document tools', () => {
       extractionVersion: 1,
     };
     expect(older.result).toBeUndefined();
+  });
+});
+
+describe('projects', () => {
+  it('keeps project out of the agent sources a role can grant', () => {
+    expect(AGENT_SOURCES as readonly string[]).not.toContain('project');
+    const source: RetrievalSource = 'project';
+    expect(AGENT_ID_PATTERN.test(source)).toBe(true);
+  });
+
+  it('carries project snippets, phases and latencies', () => {
+    const snippet: Snippet = {
+      id: 'prj-1-4',
+      source: 'project',
+      title: 'Quarterly report.pdf',
+      url: '',
+      score: 0.7,
+      text: 'Revenue grew…',
+      metadata: {
+        projectId: '1b4e28ba-2fa1-4d2b-883f-0016d3cca427',
+        documentId: '6fa459ea-ee8a-4ca4-894e-db77e160355e',
+      },
+    };
+    const phases: StreamPhase[] = [
+      'agent.project.fetching',
+      'agent.project.done',
+      'agent.project.skipped',
+    ];
+    const meta: AskMeta = {
+      requestId: 'r-1',
+      durationMs: 12,
+      agentLatencies: { project: 8 },
+      fusionLatencyMs: 3,
+    };
+    expect(isSnippetId(snippet.id)).toBe(true);
+    expect(phases.every((phase) => phase.startsWith(`agent.${snippet.source}.`))).toBe(true);
+    expect(Object.keys(meta.agentLatencies)).toEqual([snippet.source]);
+  });
+
+  it('matches lowercase UUIDv4 ids only', () => {
+    expect(PROJECT_ID_PATTERN.test(crypto.randomUUID())).toBe(true);
+    for (const id of [
+      '',
+      '1B4E28BA-2FA1-4D2B-883F-0016D3CCA427',
+      '1b4e28ba-2fa1-1d2b-883f-0016d3cca427',
+      '1b4e28ba-2fa1-4d2b-c83f-0016d3cca427',
+      '../1b4e28ba-2fa1-4d2b-883f-0016d3cca427',
+      '1b4e28ba-2fa1-4d2b-883f-0016d3cca427\n',
+      '1b4e28ba2fa14d2b883f0016d3cca427',
+    ]) {
+      expect(PROJECT_ID_PATTERN.test(id)).toBe(false);
+    }
+  });
+
+  it.each([
+    'Tax 2026',
+    'Offerte – Café Noord',
+    'Notes (draft) 📎',
+    'x'.repeat(PROJECT_NAME_MAX_LENGTH),
+  ])('accepts the project name %j', (name) => {
+    expect(PROJECT_NAME_PATTERN.test(name)).toBe(true);
+  });
+
+  it.each([
+    ['an empty name', ''],
+    ['a newline', 'Tax\n2026'],
+    ['a tab', 'Tax\t2026'],
+    ['a NUL', 'Tax\u00002026'],
+    ['a right-to-left override', 'Tax\u202E6202'],
+    ['a bidi isolate', '\u2066Tax\u2069'],
+  ])('rejects a project name with %s', (_label, name) => {
+    expect(PROJECT_NAME_PATTERN.test(name)).toBe(false);
+  });
+
+  it('allows the planned file types and nothing else', () => {
+    expect([...PROJECT_DOCUMENT_EXTENSIONS]).toEqual(['pdf', 'docx', 'xlsx', 'txt', 'md', 'html']);
+    for (const ext of PROJECT_DOCUMENT_EXTENSIONS) {
+      expect(isProjectDocumentExtension(ext)).toBe(true);
+    }
+    for (const value of ['PDF', '.pdf', 'doc', 'xls', 'zip', 'htm', '', null, undefined, 1]) {
+      expect(isProjectDocumentExtension(value)).toBe(false);
+    }
+    expect(PROJECT_DEFAULT_MAX_FILE_SIZE_MB).toBe(25);
+  });
+
+  it('knows every document status and which ones are still pending', () => {
+    expect([...PROJECT_DOCUMENT_STATUSES]).toEqual([
+      'queued',
+      'parsing',
+      'indexing',
+      'ready',
+      'failed',
+    ]);
+    for (const status of PROJECT_DOCUMENT_STATUSES) {
+      expect(isProjectDocumentStatus(status)).toBe(true);
+    }
+    for (const value of ['done', 'Ready', 'failed:no_text', '', null]) {
+      expect(isProjectDocumentStatus(value)).toBe(false);
+    }
+    expect([...PROJECT_DOCUMENT_PENDING_STATUSES]).toEqual(['queued', 'parsing', 'indexing']);
+  });
+
+  it('knows every document error code and nothing else', () => {
+    for (const code of PROJECT_DOCUMENT_ERROR_CODES) {
+      expect(isProjectDocumentErrorCode(code)).toBe(true);
+    }
+    for (const value of ['failed', 'cancelled', 'NO_TEXT', '', null]) {
+      expect(isProjectDocumentErrorCode(value)).toBe(false);
+    }
+    expect(new Set(PROJECT_DOCUMENT_ERROR_CODES).size).toBe(PROJECT_DOCUMENT_ERROR_CODES.length);
+  });
+
+  it('has an API error code for every project failure the gateway reports', () => {
+    const codes: readonly string[] = API_ERROR_CODES;
+    for (const code of [
+      'projects_disabled',
+      'project_not_found',
+      'project_document_not_found',
+      'project_name_invalid',
+      'project_sources_conflict',
+      'project_limit_reached',
+      'project_document_limit_reached',
+      'project_storage_limit_reached',
+      'project_file_missing',
+      'project_file_too_large',
+      'project_type_not_allowed',
+      'project_content_mismatch',
+      'project_agent_unavailable',
+      'project_agent_error',
+    ]) {
+      expect(codes).toContain(code);
+    }
+    expect(new Set(API_ERROR_CODES).size).toBe(API_ERROR_CODES.length);
   });
 });

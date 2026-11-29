@@ -19,6 +19,14 @@ export const AGENT_SOURCES = ['confluence', 'jira', 'filesystem'] as const;
 export type AgentSource = (typeof AGENT_SOURCES)[number];
 
 /**
+ * Where a snippet came from: an agent source, or `project` for a user's own
+ * project documents (see "Projects" below). Deliberately not part of
+ * AGENT_SOURCES: a project is not something a role grants, so role forms,
+ * the access import/export and EffectiveAccess keep using AgentSource.
+ */
+export type RetrievalSource = AgentSource | 'project';
+
+/**
  * Agent ids are lowercase: a letter, then letters, digits, and hyphens. Same
  * rule as `AGENT_ID_PATTERN` in services/fusion.
  */
@@ -44,17 +52,22 @@ export function isSnippetId(token: string): boolean {
 export interface Snippet {
   /**
    * Synthetic id assigned by the gateway, e.g. "conf-1", "jira-PROJ-12-0",
-   * "fs-2-19". Always matches SNIPPET_ID_PATTERN.
+   * "fs-2-19", "prj-1-4". Always matches SNIPPET_ID_PATTERN.
    */
   id: string;
-  source: AgentSource;
+  source: RetrievalSource;
+  /** For `project`: the document's display name (ProjectDocument.name). */
   title: string;
+  /** For `project`: '' (no link to the original in beta.1; never a local path). */
   url: string;
   /** Relevance score as returned by the source agent (not normalized across sources). */
   score: number;
   /** The snippet/chunk text used as evidence in the fusion prompt. */
   text: string;
-  /** Source-specific extras: issue_key for jira, page_id+space_key for confluence. */
+  /**
+   * Source-specific extras: issue_key for jira, page_id+space_key for
+   * confluence, projectId+documentId for project.
+   */
   metadata: Record<string, string | number | null>;
   /** Images that belong to this evidence chunk, served via the API media proxy. Absent for text-only snippets and for pre-existing persisted messages. */
   images?: SnippetImage[];
@@ -105,6 +118,14 @@ export interface AskRequest {
   sources?: AgentSource[];
   /** When set, persist messages on this thread and feed prior turns as threadSummary to fusion. Omit to auto-create a thread. */
   threadId?: string;
+  /**
+   * Answer from this project only (a Project.id of the caller, UUIDv4): the
+   * gateway searches that project's documents and queries no agent.
+   * Mutually exclusive with `sources`: sending both is a 400
+   * `project_sources_conflict`. An unknown project, or one of another user,
+   * is a 404 `project_not_found`. Both are answered before any SSE header.
+   */
+  projectId?: string;
 }
 
 export interface Citation {
@@ -117,11 +138,14 @@ export interface Citation {
 export interface AskMeta {
   requestId: string;
   durationMs: number;
-  /** Per-agent wall-clock; null means the agent was skipped or failed. */
-  agentLatencies: Partial<Record<AgentSource, number | null>>;
+  /**
+   * Per-source wall-clock; null means the source was skipped or failed. With
+   * a projectId, the only key is `project`.
+   */
+  agentLatencies: Partial<Record<RetrievalSource, number | null>>;
   fusionLatencyMs: number;
-  /** Agents that returned an error (with reason). */
-  agentErrors?: Partial<Record<AgentSource, string>>;
+  /** Sources that returned an error (with reason). */
+  agentErrors?: Partial<Record<RetrievalSource, string>>;
 }
 
 /**
@@ -177,6 +201,26 @@ export interface CapabilitiesResponse {
    * decides.
    */
   admin?: boolean;
+  /**
+   * Projects (user-uploaded document collections) for THIS user. Absent when
+   * `projects.enabled` is false in polder.yaml, or from a gateway that
+   * predates projects. `available` is false while the user lacks the
+   * `documents` feature or the filesystem agent cannot serve projects; the web
+   * app then hides the project picker. A UX hint: the gateway's guards decide.
+   */
+  projects?: ProjectsCapability;
+}
+
+/** CapabilitiesResponse.projects: whether projects can be used, and the upload limits. */
+export interface ProjectsCapability {
+  available: boolean;
+  /** `projects.maxFileSizeMb` in polder.yaml (default PROJECT_DEFAULT_MAX_FILE_SIZE_MB). */
+  maxFileSizeMb: number;
+  /**
+   * `projects.allowedExtensions` in polder.yaml: lowercase, without the dot,
+   * a subset of PROJECT_DOCUMENT_EXTENSIONS (default all of them).
+   */
+  allowedExtensions: ProjectDocumentExtension[];
 }
 
 export interface HealthResponse {
@@ -382,7 +426,11 @@ export interface FusionResponse {
 /* Streaming SSE event contract for /api/chat/stream                   */
 /* ------------------------------------------------------------------ */
 
-/** Stable phase identifiers emitted by the gateway during a streaming /api/chat/stream call. */
+/**
+ * Stable phase identifiers emitted by the gateway during a streaming
+ * /api/chat/stream call. `agent.<source>.*` follows the RetrievalSource: with
+ * a projectId the gateway emits `agent.project.*` instead of the agent phases.
+ */
 export type StreamPhase =
   | 'gateway.start'
   | 'agent.confluence.fetching'
@@ -394,6 +442,9 @@ export type StreamPhase =
   | 'agent.filesystem.fetching'
   | 'agent.filesystem.done'
   | 'agent.filesystem.skipped'
+  | 'agent.project.fetching'
+  | 'agent.project.done'
+  | 'agent.project.skipped'
   | 'fusion.start'
   | 'fusion.streaming';
 
@@ -662,6 +713,230 @@ export interface DocumentJobStatus {
   result: DocumentToolResult | null;
   /** Populated when status === 'error'. Free-form, never echoes filename or content. */
   error: string | null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Projects: private, user-uploaded document collections               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A signed-in user creates named projects and uploads documents into them.
+ * The filesystem agent parses and indexes each upload locally, in a shard of
+ * its own per project. With `AskRequest.projectId` an answer draws only on
+ * that project's documents. A project is private to its creator (`userId`:
+ * the OIDC `sub`, or the browser identity in single-user mode); every route
+ * answers 404 `project_not_found` for a project of another user.
+ *
+ * Gateway routes (feature `documents`; error bodies are ApiErrorBody):
+ *   GET    /api/projects                          → ListProjectsResponse
+ *   POST   /api/projects            CreateProjectRequest → 201 CreateProjectResponse
+ *   GET    /api/projects/:pid                     → ProjectDetailResponse
+ *   PATCH  /api/projects/:pid       RenameProjectRequest → RenameProjectResponse
+ *   DELETE /api/projects/:pid                     → DeleteProjectResponse
+ *   POST   /api/projects/:pid/documents  (multipart, one file in field
+ *          PROJECT_UPLOAD_FIELD)                  → 202 UploadProjectDocumentResponse
+ *   DELETE /api/projects/:pid/documents/:did      → DeleteProjectDocumentResponse
+ *
+ * The web app polls GET /api/projects/:pid until no document is in a
+ * PROJECT_DOCUMENT_PENDING_STATUSES status. Ids are UUIDv4 strings
+ * (PROJECT_ID_PATTERN) generated by the gateway; times are epoch millis.
+ */
+
+/** Shape of a project id and a project document id: a lowercase UUIDv4, as crypto.randomUUID() produces. */
+export const PROJECT_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** Longest project name, in characters, after trimming. */
+export const PROJECT_NAME_MAX_LENGTH = 80;
+
+/**
+ * Allowed characters of a (trimmed, non-empty) project name: anything but
+ * control characters and the bidirectional overrides and isolates, which
+ * could make a name in a list look like another.
+ */
+export const PROJECT_NAME_PATTERN = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069]+$/u;
+
+/**
+ * Longest document display name, in characters. The gateway takes the base
+ * name of the uploaded file, drops the characters PROJECT_NAME_PATTERN
+ * forbids, and cuts it to this length. The name never becomes part of a path
+ * and is never logged.
+ */
+export const PROJECT_DOCUMENT_NAME_MAX_LENGTH = 255;
+
+/**
+ * Every file type a project can hold: lowercase extensions without the dot.
+ * `projects.allowedExtensions` in polder.yaml picks from these (default: all).
+ * The gateway and the agent both check that the leading bytes match the
+ * extension. No archives and no legacy `.doc`/`.xls`.
+ */
+export const PROJECT_DOCUMENT_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html'] as const;
+export type ProjectDocumentExtension = (typeof PROJECT_DOCUMENT_EXTENSIONS)[number];
+
+export function isProjectDocumentExtension(value: unknown): value is ProjectDocumentExtension {
+  return (PROJECT_DOCUMENT_EXTENSIONS as readonly unknown[]).includes(value);
+}
+
+/** Default of `projects.maxFileSizeMb` in polder.yaml: the largest upload, in MiB. */
+export const PROJECT_DEFAULT_MAX_FILE_SIZE_MB = 25;
+
+/** Name of the multipart field that carries the file on POST /api/projects/:pid/documents. */
+export const PROJECT_UPLOAD_FIELD = 'file';
+
+/**
+ * Where a document is on its way to being searchable:
+ *   - `queued`: stored by the agent, waiting for its job;
+ *   - `parsing`: text (and OCR of images) is being extracted;
+ *   - `indexing`: chunks are being embedded into the project's shard;
+ *   - `ready`: searchable;
+ *   - `failed`: will not become searchable; `errorCode` says why.
+ * A document left in `parsing` or `indexing` by a crash is queued again when
+ * the agent starts.
+ */
+export const PROJECT_DOCUMENT_STATUSES = [
+  'queued',
+  'parsing',
+  'indexing',
+  'ready',
+  'failed',
+] as const;
+export type ProjectDocumentStatus = (typeof PROJECT_DOCUMENT_STATUSES)[number];
+
+/** The statuses that still change by themselves: the web app keeps polling while any document has one. */
+export const PROJECT_DOCUMENT_PENDING_STATUSES = [
+  'queued',
+  'parsing',
+  'indexing',
+] as const satisfies readonly ProjectDocumentStatus[];
+
+export function isProjectDocumentStatus(value: unknown): value is ProjectDocumentStatus {
+  return (PROJECT_DOCUMENT_STATUSES as readonly unknown[]).includes(value);
+}
+
+/**
+ * Why a document `failed`. The web app shows its own text for each code:
+ *   - `no_text`: no text could be extracted, e.g. a scanned PDF while OCR
+ *     (Tesseract) is not installed, or an empty file;
+ *   - `unsupported_type`: the agent's own content check does not recognize
+ *     the file as its extension's type;
+ *   - `too_large`: the content exceeds a parse limit (for example the
+ *     unpacked size of a DOCX or XLSX, or an image's pixel count), although
+ *     the file itself was within the upload limit;
+ *   - `parse_failed`: the file could not be read: damaged, or protected with
+ *     a password;
+ *   - `index_failed`: the text was extracted but could not be indexed, e.g.
+ *     the local embedding server was unreachable; deleting the document and
+ *     uploading it again retries it;
+ *   - `file_missing`: the agent no longer has the stored file (its data
+ *     directory was restored or cleaned without it).
+ */
+export const PROJECT_DOCUMENT_ERROR_CODES = [
+  'no_text',
+  'unsupported_type',
+  'too_large',
+  'parse_failed',
+  'index_failed',
+  'file_missing',
+] as const;
+export type ProjectDocumentErrorCode = (typeof PROJECT_DOCUMENT_ERROR_CODES)[number];
+
+export function isProjectDocumentErrorCode(value: unknown): value is ProjectDocumentErrorCode {
+  return (PROJECT_DOCUMENT_ERROR_CODES as readonly unknown[]).includes(value);
+}
+
+export interface Project {
+  /** UUIDv4 (PROJECT_ID_PATTERN). */
+  id: string;
+  /** 1…PROJECT_NAME_MAX_LENGTH characters, trimmed, matches PROJECT_NAME_PATTERN. Not unique. */
+  name: string;
+  /** Epoch millis. */
+  createdAt: number;
+  /** Epoch millis: last rename, upload or document deletion. */
+  updatedAt: number;
+  documentCount: number;
+  /** Sum of the documents' sizes, in bytes; counts toward `projects.maxBytesPerUser`. */
+  totalBytes: number;
+}
+
+export interface ProjectDocument {
+  /** UUIDv4 (PROJECT_ID_PATTERN). Also `metadata.documentId` of the snippets it yields. */
+  id: string;
+  projectId: string;
+  /**
+   * Display name: the uploaded file's base name, cleaned (see
+   * PROJECT_DOCUMENT_NAME_MAX_LENGTH). Also the `title` of its snippets.
+   */
+  name: string;
+  extension: ProjectDocumentExtension;
+  sizeBytes: number;
+  /** Epoch millis of the upload. */
+  createdAt: number;
+  /** Live status from the agent. */
+  status: ProjectDocumentStatus;
+  /** Set when `status` is `failed`, null otherwise. */
+  errorCode: ProjectDocumentErrorCode | null;
+}
+
+/** Answer of GET /api/projects: the caller's projects, most recently updated first. */
+export interface ListProjectsResponse {
+  projects: Project[];
+}
+
+/** Body of POST /api/projects. The gateway trims `name`; see Project.name for the rules. */
+export interface CreateProjectRequest {
+  name: string;
+}
+
+export interface CreateProjectResponse {
+  project: Project;
+}
+
+/** Body of PATCH /api/projects/:pid. Same rules as CreateProjectRequest.name. */
+export interface RenameProjectRequest {
+  name: string;
+}
+
+export interface RenameProjectResponse {
+  project: Project;
+}
+
+/** Answer of GET /api/projects/:pid: the project and its documents, oldest upload first. */
+export interface ProjectDetailResponse {
+  project: Project;
+  documents: ProjectDocument[];
+}
+
+/**
+ * Answer (202) of POST /api/projects/:pid/documents: the stored document,
+ * normally `queued`, and the project with its new counts. Parsing and
+ * indexing run in the background; poll GET /api/projects/:pid.
+ */
+export interface UploadProjectDocumentResponse {
+  document: ProjectDocument;
+  project: Project;
+}
+
+/**
+ * Answer of DELETE /api/projects/:pid. The agent removes the project's files
+ * and index first; then the gateway removes the project and drops its
+ * snippets from the caller's stored thread messages (the answer texts stay).
+ */
+export interface DeleteProjectResponse {
+  /** The deleted project's id. */
+  id: string;
+  /** How many documents went with it. */
+  deletedDocuments: number;
+}
+
+/**
+ * Answer of DELETE /api/projects/:pid/documents/:did. The document is out of
+ * search results at once; its index entries are compacted in the background.
+ */
+export interface DeleteProjectDocumentResponse {
+  /** The deleted document's id. */
+  id: string;
+  /** The project with its new counts. */
+  project: Project;
 }
 
 // ---------------------------------------------------------------------------
@@ -1165,7 +1440,8 @@ export interface AccessAdminErrorBody {
 }
 
 // ---------------------------------------------------------------------------
-// Error bodies of the other routes (ask, chat, threads, documents, media).
+// Error bodies of the other routes (ask, chat, threads, documents, media,
+// projects).
 // ---------------------------------------------------------------------------
 
 /**
@@ -1191,10 +1467,36 @@ export interface AccessAdminErrorBody {
  *   - `media_not_found` (404): the agent has no image with this id;
  *   - `media_source_unavailable` (502): the agent is unreachable;
  *   - `media_source_rejected` (502): the agent answered with something that is
- *     not a valid image.
+ *     not a valid image;
+ *   - `projects_disabled` (404): any /api/projects route while
+ *     `projects.enabled` is false in polder.yaml;
+ *   - `project_not_found` (404): unknown project id, or a project of another
+ *     user (also for `projectId` on POST /api/ask and /api/chat/stream);
+ *   - `project_document_not_found` (404): unknown document id in this project;
+ *   - `project_name_invalid` (400): the trimmed name is empty, longer than
+ *     PROJECT_NAME_MAX_LENGTH, or does not match PROJECT_NAME_PATTERN;
+ *   - `project_sources_conflict` (400): an ask or chat request with both
+ *     `projectId` and `sources`;
+ *   - `project_limit_reached` (409): the user already has
+ *     `projects.maxProjectsPerUser` projects;
+ *   - `project_document_limit_reached` (409): the project already holds
+ *     `projects.maxDocumentsPerProject` documents;
+ *   - `project_storage_limit_reached` (409): the upload would take the user's
+ *     documents above `projects.maxBytesPerUser`;
+ *   - `project_file_missing` (400): no file, or an empty one;
+ *   - `project_file_too_large` (413): above `projects.maxFileSizeMb`;
+ *   - `project_type_not_allowed` (415): the file name's extension is not in
+ *     `projects.allowedExtensions`;
+ *   - `project_content_mismatch` (415): the leading bytes do not match the
+ *     extension;
+ *   - `project_agent_unavailable` (503): the filesystem agent is unreachable
+ *     or does not serve projects; nothing was changed;
+ *   - `project_agent_error` (502): the filesystem agent failed or answered
+ *     with something unexpected.
  *
  * Multer's own 413 for an upload above the size cap carries no code; treat a
- * 413 without one as `document_too_large`.
+ * 413 without one as `document_too_large` on /api/documents and as
+ * `project_file_too_large` on /api/projects.
  */
 export const API_ERROR_CODES = [
   'invalid_request',
@@ -1214,6 +1516,20 @@ export const API_ERROR_CODES = [
   'media_not_found',
   'media_source_unavailable',
   'media_source_rejected',
+  'projects_disabled',
+  'project_not_found',
+  'project_document_not_found',
+  'project_name_invalid',
+  'project_sources_conflict',
+  'project_limit_reached',
+  'project_document_limit_reached',
+  'project_storage_limit_reached',
+  'project_file_missing',
+  'project_file_too_large',
+  'project_type_not_allowed',
+  'project_content_mismatch',
+  'project_agent_unavailable',
+  'project_agent_error',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
