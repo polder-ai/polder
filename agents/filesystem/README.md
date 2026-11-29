@@ -150,6 +150,9 @@ projects:
   max_file_size_mb: 25
   allowed_extensions: ["pdf", "docx", "xlsx", "txt", "md", "html"]
   max_concurrent_jobs: 1
+  job_timeout_s: 600
+  max_attempts: 3
+  shard_cache_size: 8
 ```
 
 | Key | Meaning |
@@ -159,6 +162,9 @@ projects:
 | `max_file_size_mb` | Largest upload in megabytes (at least 1), checked while the file streams in. Keep it in line with `projects.maxFileSizeMb` in `polder.yaml`. |
 | `allowed_extensions` | A non-empty subset of `pdf`, `docx`, `xlsx`, `txt`, `md`, `html`. Keep it in line with `projects.allowedExtensions` in `polder.yaml`. |
 | `max_concurrent_jobs` | Ingest processes at the same time (at least 1). They compete for CPU with pipeline runs. |
+| `job_timeout_s` | Time limit per pending document of an ingest job, in seconds (default 600). A job over its limit is killed and counts as a failed attempt. |
+| `max_attempts` | Failed ingest attempts before a document ends as failed (default 3). |
+| `shard_cache_size` | Project indexes the agent keeps loaded, least recently used out first (default 8). |
 
 **Token.** The `/projects` routes need `Authorization: Bearer <token>`, and the token comes from
 the `POLDER_FILESYSTEM_PROJECTS_TOKEN` environment variable. `tools/run-all.py` creates one per

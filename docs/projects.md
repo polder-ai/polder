@@ -128,8 +128,8 @@ without a citation. See [Known issues](known-issues.md#answers-and-sources).
 ## Delete documents and projects
 
 - **Delete a document.** Choose "Delete" next to it. The document disappears from search at once,
-  and Polder removes its file and its text. Answers you received earlier keep the excerpts they
-  quoted from it ([Known issues](known-issues.md#projects)).
+  and Polder removes its file and its text. Answers you received earlier keep their text, but lose
+  their sources from this document.
 - **Delete a project.** Choose "Delete" next to the project and confirm. Polder removes the
   documents, the stored files, and the index for good. Answers you received earlier keep their
   text, but lose their sources from this project.
