@@ -181,8 +181,7 @@ function resolveAlias(alias: string, env: NodeJS.ProcessEnv, run: RunProgram): s
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      '(New-Object -TypeName System.Security.Principal.SecurityIdentifier ' +
-        '-ArgumentList $env:POLDER_SID_ALIAS).Value',
+      '[System.Security.Principal.SecurityIdentifier]::new($env:POLDER_SID_ALIAS).Value',
     ],
     { POLDER_SID_ALIAS: alias },
   );
