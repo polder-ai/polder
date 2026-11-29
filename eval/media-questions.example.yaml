@@ -25,9 +25,9 @@ questions:
   # Filesystem: `expected.doc` is a path fragment; / and \ are treated the same.
   - id: filesystem-printer-setup
     source: filesystem
-    question: "How do I connect the label printer in the warehouse to a new workstation?"
+    question: "How do I connect the shared office printer to a new workstation?"
     expected:
-      doc: "it-guides/label-printer-setup.pdf"
+      doc: "it-guides/printer-setup.pdf"
     note: "No image name given: R2 passes when the hit carries any image."
 
   # A template entry is skipped, so half-filled placeholders never block a run.

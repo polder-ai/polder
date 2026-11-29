@@ -25,7 +25,7 @@ _AGENT_ID_RE = re.compile(AGENT_ID_PATTERN)
 _ALLOWED_CATEGORIES = {
     "confluence",
     "jira",
-    "legislation",
+    "policy",
     "multi-source",
     "abstain-edge",
     "hallucination-trap",
@@ -65,7 +65,7 @@ def test_dataset_has_fifty_items(items: list[dict]) -> None:
     assert by_category == {
         "confluence": 6,
         "jira": 6,
-        "legislation": 6,
+        "policy": 6,
         "multi-source": 12,
         "abstain-edge": 8,
         "hallucination-trap": 6,

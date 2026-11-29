@@ -50,6 +50,7 @@ To ask all five several times and count cited, uncited, and abstained answers, r
 Question 5 is what the fusion relevance gate is for: when the best rerank score of a question
 stays below `fusion.minRerankScore` (`-5.0` in `polder.example.yaml`), Polder answers "No
 information found in the sources." without citations and without asking the model. That threshold
-was measured on one small Dutch corpus, not on these questions; when question 5 still gets an
+was measured on one small Dutch corpus, not on these questions, and is not tuned for any domain:
+re-measure it on your own corpus. When question 5 still gets an
 answer that lists documents, compare the `best_rerank_score` field in the fusion log with the
 threshold (see the [fusion README](../services/fusion/README.md#relevance-gate)).

@@ -12,14 +12,16 @@ snippets. It does not measure retrieval: the agents are never queried.
 | `eval/run_eval.py` | HTTP runner. Sends each item to `POST /synthesize` and writes `eval/last-run.json`. |
 | `eval/ci-eval.sh`, `eval/ci-eval.ps1` | Start the service, run the eval, and stop the service (POSIX and Windows). |
 
-The questions and snippets are in Dutch on purpose, so the set exercises a non-English corpus.
-The dataset's `language: nl` tells the runner which abstain phrase to look for.
+The set is in Dutch on purpose: it covers a non-English corpus, which an English-only set would
+miss. The dataset's `language: nl` tells the runner which abstain phrase to look for. The `policy`
+source kind stands for internal policies and regulations, and every law, body, and ticket in the
+set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorbeeldwet`).
 
 ## Categories
 
 | Category | Items | What it checks |
 |---|---|---|
-| `confluence`, `jira`, `legislation` | 18 | Single-source questions; 5 of them are unanswerable. |
+| `confluence`, `jira`, `policy` | 18 | Single-source questions; 5 of them are unanswerable. |
 | `multi-source` | 12 | The answer needs snippets from two or more sources. `must_cite` holds ids from each; the answer must cite every required source. |
 | `abstain-edge` | 8 | The snippets are tangentially related (same domain, not the thing asked). The model should abstain. |
 | `hallucination-trap` | 6 | Answerable items whose `forbidden_substrings` list ids that do not exist (for example `[conf-99]`). The model must not invent them. |

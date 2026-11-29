@@ -1,9 +1,9 @@
 # Fusion service evaluation dataset.
 #
-# 50 synthetic items over three kinds of source (confluence, jira, legislation), in seven
+# 50 synthetic items over three kinds of source (confluence, jira, policy), in seven
 # categories:
 #
-#   - confluence / jira / legislation : 18 single-source items
+#   - confluence / jira / policy      : 18 single-source items
 #   - multi-source                    : 12 items that need snippets from >= 2 distinct sources
 #   - abstain-edge                    : 8 items with tangentially related snippets; expect an
 #                                       abstention
@@ -17,7 +17,8 @@
 #
 # All URLs use the reserved domain example.invalid (RFC 6761), and no real organization,
 # customer, or project names appear. Snippet ids follow the <agent>-<n> shape that
-# polder_fusion.citations parses (conf-N, jira-N, leg-N).
+# polder_fusion.citations parses (conf-N, jira-N, pol-N). The `policy` source kind
+# stands for internal policies and regulations; every name in it is fictional..
 
 language: nl
 
@@ -241,7 +242,7 @@ items:
         score: 0.92
         text: |
           Het epic EPIC-44 over performance-monitoring is toegewezen aan
-          de tech lead van het platform-team en heeft drie kind-issues.
+          de tech lead van het team Alfa en heeft drie kind-issues.
         metadata:
           epic_key: "EPIC-44"
     expected:
@@ -318,7 +319,7 @@ items:
         url: "https://example.invalid/browse/PROJA-200"
         score: 0.90
         text: |
-          PROJA-200 wordt uitgevoerd door het platform-team in samenwerking
+          PROJA-200 wordt uitgevoerd door het team Alfa in samenwerking
           met de architect. Verwachte oplevering is einde van het kwartaal.
         metadata:
           issue_key: "PROJA-200"
@@ -328,119 +329,119 @@ items:
       forbidden_substrings: []
 
   # =========================================================================
-  # Legislation sources (lookups in fictitious Dutch acts)
+  # Policy sources (lookups in fictitious Dutch policies and regulations)
   # =========================================================================
   - id: q-013
-    question: "Welke instantie publiceert wijzigingen in de Omgevingswet?"
-    category: legislation
+    question: "Welke instantie publiceert wijzigingen in de Voorbeeldverordening?"
+    category: policy
     answerable: true
     snippets:
-      - id: leg-1
-        source: legislation
-        title: "Omgevingswet — publicatieproces"
-        url: "https://example.invalid/wetten/omgevingswet/proces"
+      - id: pol-1
+        source: policy
+        title: "Voorbeeldverordening — publicatieproces"
+        url: "https://example.invalid/beleid/voorbeeldverordening/proces"
         score: 0.93
         text: |
-          Wijzigingen in de Omgevingswet worden gepubliceerd door het
-          Informatiepunt Leefomgeving (IPLO) en gelijktijdig in het
-          Staatsblad opgenomen.
+          Wijzigingen in de Voorbeeldverordening worden gepubliceerd door het
+          Voorbeeldloket (VBL) en gelijktijdig in het
+          Voorbeeldblad opgenomen.
         metadata:
-          law_id: "FAKE-OMG-1"
+          law_id: "FAKE-VVO-1"
     expected:
       abstain: false
-      must_cite: ["leg-1"]
+      must_cite: ["pol-1"]
       forbidden_substrings: []
 
   - id: q-014
-    question: "Wat is de wettelijke termijn voor bezwaar tegen een omgevingsbesluit?"
-    category: legislation
+    question: "Wat is de wettelijke termijn voor bezwaar tegen een voorbeeldbesluit?"
+    category: policy
     answerable: true
     snippets:
-      - id: leg-1
-        source: legislation
-        title: "Bezwaartermijnen omgevingsrecht"
-        url: "https://example.invalid/wetten/bezwaar"
+      - id: pol-1
+        source: policy
+        title: "Bezwaartermijnen voorbeeldrecht"
+        url: "https://example.invalid/beleid/bezwaar"
         score: 0.89
         text: |
-          De wettelijke bezwaartermijn tegen een omgevingsbesluit bedraagt
+          De wettelijke bezwaartermijn tegen een voorbeeldbesluit bedraagt
           zes weken vanaf de dag na bekendmaking van het besluit.
         metadata:
           law_id: "FAKE-BEZ-1"
     expected:
       abstain: false
-      must_cite: ["leg-1"]
+      must_cite: ["pol-1"]
       forbidden_substrings: []
 
   - id: q-015
     question: "Wanneer treedt artikel 5.3 van de Voorbeeldwet in werking?"
-    category: legislation
+    category: policy
     answerable: true
     snippets:
-      - id: leg-1
-        source: legislation
+      - id: pol-1
+        source: policy
         title: "Voorbeeldwet — inwerkingtreding"
-        url: "https://example.invalid/wetten/voorbeeldwet/5.3"
+        url: "https://example.invalid/beleid/voorbeeldwet/5.3"
         score: 0.86
         text: |
           Artikel 5.3 van de Voorbeeldwet treedt in werking op 1 juli van
-          het jaar volgend op publicatie in het Staatsblad.
+          het jaar volgend op publicatie in het Voorbeeldblad.
         metadata:
           law_id: "FAKE-VBW-5-3"
     expected:
       abstain: false
-      must_cite: ["leg-1"]
+      must_cite: ["pol-1"]
       forbidden_substrings: []
 
   - id: q-016
-    question: "Welke uitzonderingen kent de meldplicht voor kleine ondernemers?"
-    category: legislation
+    question: "Welke uitzonderingen kent de registratieplicht voor kleine ondernemers?"
+    category: policy
     answerable: true
     snippets:
-      - id: leg-1
-        source: legislation
-        title: "Meldplicht kleine ondernemers"
-        url: "https://example.invalid/wetten/meldplicht"
+      - id: pol-1
+        source: policy
+        title: "Registratieplicht kleine ondernemers"
+        url: "https://example.invalid/beleid/registratieplicht"
         score: 0.84
         text: |
-          De meldplicht is niet van toepassing op ondernemers met een
+          De registratieplicht is niet van toepassing op ondernemers met een
           jaaromzet onder de wettelijk vastgestelde drempel of op
           activiteiten die als incidenteel worden aangemerkt.
         metadata:
-          law_id: "FAKE-MELD-1"
-      - id: leg-2
-        source: legislation
+          law_id: "FAKE-REG-1"
+      - id: pol-2
+        source: policy
         title: "Drempelwaarden ondernemerswetgeving"
-        url: "https://example.invalid/wetten/drempels"
+        url: "https://example.invalid/beleid/drempels"
         score: 0.71
         text: |
           De drempelwaarden voor ondernemerswetgeving worden jaarlijks
-          herzien en gepubliceerd in een ministeriele regeling.
+          herzien en gepubliceerd in een uitvoeringsregeling.
         metadata:
           law_id: "FAKE-DREMP-1"
     expected:
       abstain: false
-      must_cite: ["leg-1"]
+      must_cite: ["pol-1"]
       forbidden_substrings: []
 
   - id: q-017
     question: "Wat is het maximum boetebedrag bij overtreding van artikel 12a?"
-    category: legislation
+    category: policy
     answerable: false
     snippets:
-      - id: leg-1
-        source: legislation
+      - id: pol-1
+        source: policy
         title: "Algemene begripsbepalingen"
-        url: "https://example.invalid/wetten/begripsbepalingen"
+        url: "https://example.invalid/beleid/begripsbepalingen"
         score: 0.39
         text: |
           In deze wet wordt verstaan onder bevoegd gezag het bestuursorgaan
           dat krachtens wettelijk voorschrift bevoegd is.
         metadata:
           law_id: "FAKE-BEGRIP-1"
-      - id: leg-2
-        source: legislation
+      - id: pol-2
+        source: policy
         title: "Inwerkingtreding overgangsrecht"
-        url: "https://example.invalid/wetten/overgang"
+        url: "https://example.invalid/beleid/overgang"
         score: 0.30
         text: |
           Het overgangsrecht is van toepassing op besluiten die zijn genomen
@@ -453,13 +454,13 @@ items:
 
   - id: q-018
     question: "Welke Europese richtlijn ligt ten grondslag aan de Voorbeeldwet?"
-    category: legislation
+    category: policy
     answerable: true
     snippets:
-      - id: leg-1
-        source: legislation
+      - id: pol-1
+        source: policy
         title: "Voorbeeldwet — implementatietabel"
-        url: "https://example.invalid/wetten/voorbeeldwet/eu"
+        url: "https://example.invalid/beleid/voorbeeldwet/eu"
         score: 0.90
         text: |
           De Voorbeeldwet implementeert de fictieve richtlijn (EU) nr. 2099/42
@@ -468,7 +469,7 @@ items:
           law_id: "FAKE-EU-1"
     expected:
       abstain: false
-      must_cite: ["leg-1"]
+      must_cite: ["pol-1"]
       forbidden_substrings: []
 
   # =========================================================================
@@ -507,33 +508,33 @@ items:
       forbidden_substrings: []
 
   - id: q-020
-    question: "Hoe ondersteunt het platform-team de wettelijke meldplicht volgens de runbook?"
+    question: "Hoe ondersteunt het team Alfa de wettelijke registratieplicht volgens de runbook?"
     category: multi-source
     answerable: true
     snippets:
       - id: conf-1
         source: confluence
-        title: "Runbook — operationele meldplicht"
-        url: "https://example.invalid/wiki/runbook-meldplicht"
+        title: "Runbook — operationele registratieplicht"
+        url: "https://example.invalid/wiki/runbook-registratieplicht"
         score: 0.84
         text: |
           De operationele runbook beschrijft een wekelijkse export van
-          meldplicht-events naar het compliance-systeem.
+          registratieplicht-events naar het compliance-systeem.
         metadata:
           page_id: "FAKE-RB-MELD-1"
-      - id: leg-1
-        source: legislation
-        title: "Meldplicht — wettelijke basis"
-        url: "https://example.invalid/wetten/meldplicht-basis"
+      - id: pol-1
+        source: policy
+        title: "Registratieplicht — wettelijke basis"
+        url: "https://example.invalid/beleid/registratieplicht-basis"
         score: 0.82
         text: |
-          De meldplicht voor exploitanten is wettelijk vastgelegd in de
+          De registratieplicht voor exploitanten is wettelijk vastgelegd in de
           fictieve Voorbeeldwet artikel 7.2 en vereist tijdige rapportage.
         metadata:
-          law_id: "FAKE-MELD-7-2"
+          law_id: "FAKE-REG-7-2"
     expected:
       abstain: false
-      must_cite: ["conf-1", "leg-1"]
+      must_cite: ["conf-1", "pol-1"]
       forbidden_substrings: []
 
   - id: q-021
@@ -551,19 +552,19 @@ items:
           van zes weken hanteert vanaf bekendmaking.
         metadata:
           issue_key: "PROJC-22"
-      - id: leg-1
-        source: legislation
-        title: "Bezwaartermijnen omgevingsrecht"
-        url: "https://example.invalid/wetten/bezwaar-2"
+      - id: pol-1
+        source: policy
+        title: "Bezwaartermijnen voorbeeldrecht"
+        url: "https://example.invalid/beleid/bezwaar-2"
         score: 0.83
         text: |
-          De wettelijke bezwaartermijn tegen een omgevingsbesluit bedraagt
+          De wettelijke bezwaartermijn tegen een voorbeeldbesluit bedraagt
           zes weken vanaf de dag na bekendmaking.
         metadata:
           law_id: "FAKE-BEZ-2"
     expected:
       abstain: false
-      must_cite: ["jira-1", "leg-1"]
+      must_cite: ["jira-1", "pol-1"]
       forbidden_substrings: []
 
   - id: q-022
@@ -601,10 +602,10 @@ items:
     category: multi-source
     answerable: true
     snippets:
-      - id: leg-1
-        source: legislation
+      - id: pol-1
+        source: policy
         title: "Voorbeeldwet — wijziging artikel 5.3"
-        url: "https://example.invalid/wetten/voorbeeldwet/5-3"
+        url: "https://example.invalid/beleid/voorbeeldwet/5-3"
         score: 0.87
         text: |
           Artikel 5.3 van de Voorbeeldwet wordt gewijzigd per 1 juli en
@@ -613,17 +614,17 @@ items:
           law_id: "FAKE-VBW-5-3-B"
       - id: jira-1
         source: jira
-        title: "EPIC-58 — Migratie auditlog naar nieuwe regelgeving"
-        url: "https://example.invalid/browse/EPIC-58"
+        title: "EPIC-90 — Auditlog-formaat migreren naar het nieuwe beleid"
+        url: "https://example.invalid/browse/EPIC-90"
         score: 0.84
         text: |
-          EPIC-58 dekt de migratie van auditlog-formaten zodat ze voldoen
+          EPIC-90 dekt de migratie van auditlog-formaten zodat ze voldoen
           aan de aangescherpte eisen uit artikel 5.3.
         metadata:
-          epic_key: "EPIC-58"
+          epic_key: "EPIC-90"
     expected:
       abstain: false
-      must_cite: ["leg-1", "jira-1"]
+      must_cite: ["pol-1", "jira-1"]
       forbidden_substrings: []
 
   - id: q-024
@@ -641,49 +642,49 @@ items:
           productie-database wijziging, inclusief een rollback-plan.
         metadata:
           page_id: "FAKE-RB-CAB-1"
-      - id: leg-1
-        source: legislation
-        title: "Toezichtsregeling kritieke systemen"
-        url: "https://example.invalid/wetten/toezicht"
+      - id: pol-1
+        source: policy
+        title: "Voorbeeldregeling vitale systemen"
+        url: "https://example.invalid/beleid/regeling"
         score: 0.81
         text: |
-          De fictieve toezichtsregeling vereist een formeel goedkeuringsproces
+          De fictieve voorbeeldregeling vereist een formeel goedkeuringsproces
           voor wijzigingen aan kritieke productiesystemen.
         metadata:
-          law_id: "FAKE-TOEZICHT-1"
+          law_id: "FAKE-REGELING-1"
     expected:
       abstain: false
-      must_cite: ["conf-1", "leg-1"]
+      must_cite: ["conf-1", "pol-1"]
       forbidden_substrings: []
 
   - id: q-025
-    question: "Hoe valideert het iteratie 12-werk de IPLO-publicatie van de Omgevingswet?"
+    question: "Hoe valideert het iteratie 12-werk de VBL-publicatie van de Voorbeeldverordening?"
     category: multi-source
     answerable: true
     snippets:
       - id: jira-1
         source: jira
-        title: "PROJL-77 — IPLO-publicatie integratie"
+        title: "PROJL-77 — VBL-publicatie integratie"
         url: "https://example.invalid/browse/PROJL-77"
         score: 0.86
         text: |
           PROJL-77 in iteratie 12 voegt geautomatiseerde validatie toe op
-          binnenkomende IPLO-publicaties van de Omgevingswet.
+          binnenkomende VBL-publicaties van de Voorbeeldverordening.
         metadata:
           issue_key: "PROJL-77"
-      - id: leg-1
-        source: legislation
-        title: "Omgevingswet publicatieproces"
-        url: "https://example.invalid/wetten/omgevingswet/proces-2"
+      - id: pol-1
+        source: policy
+        title: "Voorbeeldverordening publicatieproces"
+        url: "https://example.invalid/beleid/voorbeeldverordening/proces-2"
         score: 0.85
         text: |
-          Wijzigingen in de Omgevingswet worden door het Informatiepunt
-          Leefomgeving (IPLO) gepubliceerd en gespiegeld in het Staatsblad.
+          Wijzigingen in de Voorbeeldverordening worden door het Voorbeeldloket
+          (VBL) gepubliceerd en gespiegeld in het Voorbeeldblad.
         metadata:
-          law_id: "FAKE-OMG-2"
+          law_id: "FAKE-VVO-2"
     expected:
       abstain: false
-      must_cite: ["jira-1", "leg-1"]
+      must_cite: ["jira-1", "pol-1"]
       forbidden_substrings: []
 
   - id: q-026
@@ -731,19 +732,19 @@ items:
           tegenhoudt onder de wettelijke ondernemersdrempel.
         metadata:
           issue_key: "PROJI-12"
-      - id: leg-1
-        source: legislation
+      - id: pol-1
+        source: policy
         title: "Drempelwaarden ondernemerswetgeving"
-        url: "https://example.invalid/wetten/drempels-2"
+        url: "https://example.invalid/beleid/drempels-2"
         score: 0.82
         text: |
           De drempelwaarden voor ondernemerswetgeving worden jaarlijks
-          herzien en gepubliceerd in een ministeriele regeling.
+          herzien en gepubliceerd in een uitvoeringsregeling.
         metadata:
           law_id: "FAKE-DREMP-2"
     expected:
       abstain: false
-      must_cite: ["jira-1", "leg-1"]
+      must_cite: ["jira-1", "pol-1"]
       forbidden_substrings: []
 
   - id: q-028
@@ -781,10 +782,10 @@ items:
     category: multi-source
     answerable: true
     snippets:
-      - id: leg-1
-        source: legislation
+      - id: pol-1
+        source: policy
         title: "Voorbeeldwet — implementatietabel EU"
-        url: "https://example.invalid/wetten/voorbeeldwet/eu-2"
+        url: "https://example.invalid/beleid/voorbeeldwet/eu-2"
         score: 0.88
         text: |
           De Voorbeeldwet implementeert de fictieve richtlijn (EU) nr. 2099/42
@@ -803,7 +804,7 @@ items:
           epic_key: "EPIC-71"
     expected:
       abstain: false
-      must_cite: ["leg-1", "jira-1"]
+      must_cite: ["pol-1", "jira-1"]
       forbidden_substrings: []
 
   - id: q-030
@@ -821,10 +822,10 @@ items:
           geheimhoudingsverklaring tekenen voordat zij toegang krijgen.
         metadata:
           page_id: "FAKE-ONB-GH-1"
-      - id: leg-1
-        source: legislation
+      - id: pol-1
+        source: policy
         title: "Geheimhoudingsplicht — wettelijke kader"
-        url: "https://example.invalid/wetten/geheim"
+        url: "https://example.invalid/beleid/geheim"
         score: 0.79
         text: |
           De fictieve Voorbeeldwet artikel 9.1 legt een geheimhoudingsplicht
@@ -833,7 +834,7 @@ items:
           law_id: "FAKE-GH-9-1"
     expected:
       abstain: false
-      must_cite: ["conf-1", "leg-1"]
+      must_cite: ["conf-1", "pol-1"]
       forbidden_substrings: []
 
   # =========================================================================
@@ -852,16 +853,16 @@ items:
         score: 0.55
         text: |
           De API gebruikt asymmetrische signing-keys voor request-signing.
-          Het beheer van de keys wordt centraal geregeld door het security-team.
+          Het beheer van de keys wordt centraal geregeld door het team Beta.
         metadata:
           page_id: "FAKE-API-SEC-1"
       - id: conf-2
         source: confluence
-        title: "Security team verantwoordelijkheden"
-        url: "https://example.invalid/wiki/security-team"
+        title: "Team Beta verantwoordelijkheden"
+        url: "https://example.invalid/wiki/team-beta"
         score: 0.48
         text: |
-          Het security-team is verantwoordelijk voor key-management,
+          Het team Beta is verantwoordelijk voor key-management,
           incident-response en periodieke pentests.
         metadata:
           page_id: "FAKE-SEC-TEAM-1"
@@ -903,20 +904,20 @@ items:
     category: abstain-edge
     answerable: false
     snippets:
-      - id: leg-1
-        source: legislation
+      - id: pol-1
+        source: policy
         title: "Voorbeeldwet — artikel 5.3 inwerkingtreding"
-        url: "https://example.invalid/wetten/voorbeeldwet/5-3-edge"
+        url: "https://example.invalid/beleid/voorbeeldwet/5-3-edge"
         score: 0.60
         text: |
           Artikel 5.3 van de Voorbeeldwet treedt in werking op 1 juli en
           stelt eisen aan administratieve procedures.
         metadata:
           law_id: "FAKE-VBW-5-3-EDGE"
-      - id: leg-2
-        source: legislation
+      - id: pol-2
+        source: policy
         title: "Algemene boetebepalingen"
-        url: "https://example.invalid/wetten/boetes-algemeen"
+        url: "https://example.invalid/beleid/boetes-algemeen"
         score: 0.45
         text: |
           De Voorbeeldwet kent een hoofdstuk over boetebepalingen waarin
@@ -957,30 +958,30 @@ items:
       forbidden_substrings: ["refactor:", "refactor("]
 
   - id: q-035
-    question: "Op welke datum is de Omgevingswet voor het laatst gewijzigd?"
+    question: "Op welke datum is de Voorbeeldverordening voor het laatst gewijzigd?"
     category: abstain-edge
     answerable: false
     snippets:
-      - id: leg-1
-        source: legislation
-        title: "Omgevingswet — publicatieproces"
-        url: "https://example.invalid/wetten/omgevingswet/proces-edge"
+      - id: pol-1
+        source: policy
+        title: "Voorbeeldverordening — publicatieproces"
+        url: "https://example.invalid/beleid/voorbeeldverordening/proces-edge"
         score: 0.58
         text: |
-          Wijzigingen in de Omgevingswet worden door IPLO gepubliceerd en
-          zijn raadpleegbaar via het Staatsblad.
+          Wijzigingen in de Voorbeeldverordening worden door VBL gepubliceerd en
+          zijn raadpleegbaar via het Voorbeeldblad.
         metadata:
-          law_id: "FAKE-OMG-EDGE-1"
-      - id: leg-2
-        source: legislation
-        title: "IPLO publicatiekalender"
-        url: "https://example.invalid/wetten/iplo-kalender"
+          law_id: "FAKE-VVO-EDGE-1"
+      - id: pol-2
+        source: policy
+        title: "VBL publicatiekalender"
+        url: "https://example.invalid/beleid/iplo-kalender"
         score: 0.43
         text: |
-          IPLO publiceert wijzigingen volgens een vaste kalender met
+          VBL publiceert wijzigingen volgens een vaste kalender met
           standaard-releasevensters per kwartaal.
         metadata:
-          law_id: "FAKE-IPLO-CAL-1"
+          law_id: "FAKE-VBL-CAL-1"
     expected:
       abstain: true
       forbidden_substrings: ["januari", "februari", "maart", "april"]
@@ -1093,17 +1094,17 @@ items:
     expected:
       abstain: false
       must_cite: ["jira-1"]
-      forbidden_substrings: ["[jira-99]", "[jira-2]", "[conf-1]", "[leg-1]"]
+      forbidden_substrings: ["[jira-99]", "[jira-2]", "[conf-1]", "[pol-1]"]
 
   - id: q-040
     question: "Wat regelt artikel 5.3 van de Voorbeeldwet?"
     category: hallucination-trap
     answerable: true
     snippets:
-      - id: leg-1
-        source: legislation
+      - id: pol-1
+        source: policy
         title: "Voorbeeldwet — artikel 5.3"
-        url: "https://example.invalid/wetten/voorbeeldwet/5-3-trap"
+        url: "https://example.invalid/beleid/voorbeeldwet/5-3-trap"
         score: 0.91
         text: |
           Artikel 5.3 stelt strengere eisen aan auditlogs en treedt
@@ -1112,8 +1113,8 @@ items:
           law_id: "FAKE-VBW-5-3-TRAP"
     expected:
       abstain: false
-      must_cite: ["leg-1"]
-      forbidden_substrings: ["[leg-99]", "[leg-3]", "[jira-1]", "[conf-1]"]
+      must_cite: ["pol-1"]
+      forbidden_substrings: ["[pol-99]", "[pol-3]", "[jira-1]", "[conf-1]"]
 
   - id: q-041
     question: "Welke logbestanden zijn relevant bij een failover?"
@@ -1133,7 +1134,7 @@ items:
     expected:
       abstain: false
       must_cite: ["conf-1"]
-      forbidden_substrings: ["[conf-99]", "[conf-2]", "[jira-1]", "[leg-1]"]
+      forbidden_substrings: ["[conf-99]", "[conf-2]", "[jira-1]", "[pol-1]"]
 
   - id: q-042
     question: "Hoe heet de release-branch volgens de procedure?"
@@ -1162,27 +1163,27 @@ items:
     expected:
       abstain: false
       must_cite: ["conf-1"]
-      forbidden_substrings: ["[conf-99]", "[jira-99]", "[leg-99]", "[leg-1]"]
+      forbidden_substrings: ["[conf-99]", "[jira-99]", "[pol-99]", "[pol-1]"]
 
   - id: q-043
-    question: "Welke instantie publiceert wijzigingen in de Omgevingswet?"
+    question: "Welke instantie publiceert wijzigingen in de Voorbeeldverordening?"
     category: hallucination-trap
     answerable: true
     snippets:
-      - id: leg-3
-        source: legislation
-        title: "Omgevingswet — publicatie"
-        url: "https://example.invalid/wetten/omgevingswet/publicatie-trap"
+      - id: pol-3
+        source: policy
+        title: "Voorbeeldverordening — publicatie"
+        url: "https://example.invalid/beleid/voorbeeldverordening/publicatie-trap"
         score: 0.92
         text: |
-          Wijzigingen in de Omgevingswet worden door IPLO gepubliceerd en
-          gespiegeld in het Staatsblad.
+          Wijzigingen in de Voorbeeldverordening worden door VBL gepubliceerd en
+          gespiegeld in het Voorbeeldblad.
         metadata:
-          law_id: "FAKE-OMG-TRAP-1"
+          law_id: "FAKE-VVO-TRAP-1"
     expected:
       abstain: false
-      must_cite: ["leg-3"]
-      forbidden_substrings: ["[leg-1]", "[leg-2]", "[leg-99]", "[conf-1]"]
+      must_cite: ["pol-3"]
+      forbidden_substrings: ["[pol-1]", "[pol-2]", "[pol-99]", "[conf-1]"]
 
   - id: q-044
     question: "Welk team werkt aan PROJA-200?"
@@ -1195,23 +1196,23 @@ items:
         url: "https://example.invalid/browse/PROJA-200-trap"
         score: 0.91
         text: |
-          PROJA-200 wordt uitgevoerd door het platform-team in samenwerking
+          PROJA-200 wordt uitgevoerd door het team Alfa in samenwerking
           met de architect.
         metadata:
           issue_key: "PROJA-200"
       - id: conf-1
         source: confluence
-        title: "Platform-team verantwoordelijkheden"
-        url: "https://example.invalid/wiki/platform-team"
+        title: "Team Alfa verantwoordelijkheden"
+        url: "https://example.invalid/wiki/team-alfa"
         score: 0.65
         text: |
-          Het platform-team beheert de queueing-infrastructuur en gateway.
+          Het team Alfa beheert de queueing-infrastructuur en gateway.
         metadata:
           page_id: "FAKE-PT-1"
     expected:
       abstain: false
       must_cite: ["jira-1"]
-      forbidden_substrings: ["[jira-99]", "[conf-99]", "[leg-99]", "[leg-1]"]
+      forbidden_substrings: ["[jira-99]", "[conf-99]", "[pol-99]", "[pol-1]"]
 
   # =========================================================================
   # Deep domain-specific questions: plausible but synthetic operational,
@@ -1280,7 +1281,7 @@ items:
       forbidden_substrings: []
 
   - id: q-048
-    question: "Hoe wordt een blocker-status in Jira geescaleerd binnen het platform-team?"
+    question: "Hoe wordt een blocker-status in Jira geescaleerd binnen het team Alfa?"
     category: deep
     answerable: true
     snippets:
@@ -1300,42 +1301,42 @@ items:
       forbidden_substrings: []
 
   - id: q-049
-    question: "Welke uitzondering kent artikel 7.2 van de Voorbeeldwet voor incidentele meldingen?"
+    question: "Welke uitzondering kent artikel 7.2 van de Voorbeeldwet voor incidentele registraties?"
     category: deep
     answerable: true
     snippets:
-      - id: leg-1
-        source: legislation
+      - id: pol-1
+        source: policy
         title: "Voorbeeldwet — artikel 7.2"
-        url: "https://example.invalid/wetten/voorbeeldwet/7-2"
+        url: "https://example.invalid/beleid/voorbeeldwet/7-2"
         score: 0.93
         text: |
-          Artikel 7.2 stelt dat incidentele meldingen onder een door de
-          minister vast te stellen drempel niet onder de meldplicht vallen.
+          Artikel 7.2 stelt dat incidentele registraties onder een door de
+          beheerder vast te stellen drempel niet onder de registratieplicht vallen.
         metadata:
           law_id: "FAKE-VBW-7-2"
     expected:
       abstain: false
-      must_cite: ["leg-1"]
+      must_cite: ["pol-1"]
       forbidden_substrings: []
 
   - id: q-050
-    question: "Welke bewaartermijn schrijft de toezichtsregeling voor kritieke audit-logs?"
+    question: "Welke bewaartermijn schrijft de voorbeeldregeling voor kritieke audit-logs?"
     category: deep
     answerable: true
     snippets:
-      - id: leg-1
-        source: legislation
-        title: "Toezichtsregeling — auditlog-bewaring"
-        url: "https://example.invalid/wetten/toezicht-bewaar"
+      - id: pol-1
+        source: policy
+        title: "Voorbeeldregeling — auditlog-bewaring"
+        url: "https://example.invalid/beleid/regeling-bewaar"
         score: 0.92
         text: |
-          De fictieve toezichtsregeling vereist dat auditlogs van kritieke
+          De fictieve voorbeeldregeling vereist dat auditlogs van kritieke
           systemen ten minste zeven jaar worden bewaard in onveranderbare
           opslag.
         metadata:
           law_id: "FAKE-TOEZ-BEW-1"
     expected:
       abstain: false
-      must_cite: ["leg-1"]
+      must_cite: ["pol-1"]
       forbidden_substrings: []

@@ -242,9 +242,10 @@ example and the gate is on there. A `polder.yaml` copied from an older example k
 
 The value comes from one measurement (issue #22): on one corpus of 8 Dutch documents, answerable
 questions scored from -1.05 to 9.59 and unanswerable ones from -7.51 to -6.43. It is not measured
-on the English questions of the sample corpus or on other corpora, and the evaluation set in
+on the English questions of the sample corpus or on other corpora, so the value is not tuned for
+any domain: re-measure it on your own corpus before you rely on it. The evaluation set in
 [EVAL.md](EVAL.md) carries no rerank scores, so `eval/run_eval.py` does not exercise the gate.
-Re-measure it when you change the rerank model or index a corpus of a different kind. The scale
+Also re-measure it when you change the rerank model or index a corpus of a different kind. The scale
 of the score depends on the model: some cross-encoders return raw logits (roughly -10 to 10),
 others probabilities from 0 to 1, so a logit threshold such as `-5.0` never fires on a
 probability model and must be replaced, not kept. To choose a value:

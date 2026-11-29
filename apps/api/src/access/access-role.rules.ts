@@ -215,7 +215,7 @@ function checkGroupName(
   invalid: (field: string, message: string) => AccessAdminException,
 ): void {
   if (groupName === null || groupName.length === 0) {
-    throw invalid('groupName', 'Enter the group, for example Team_Finance.');
+    throw invalid('groupName', 'Enter the group, for example Polder_Finance.');
   }
   if (groupName.length > ACCESS_GROUP_NAME_MAX_LENGTH) {
     throw invalid(

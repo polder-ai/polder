@@ -77,6 +77,18 @@ sources:
     - "*wachtwoord*"                      # Dutch: password
     - "*inloggegevens*"                   # Dutch: login details
     - "*toegangscode*"                    # Dutch: access code
+    # The same words in other languages. Add the words for your language.
+    - "*passwort*"                        # German: password
+    - "*kennwort*"                        # German: password
+    - "*zugangsdaten*"                    # German: login details
+    - "*mot_de_passe*"                    # French: password
+    - "*mot-de-passe*"
+    - "*mot de passe*"
+    - "*motdepasse*"
+    - "*identifiants*"                    # French: login details
+    - "*contrasena*"                      # Spanish: password
+    - "*contraseña*"
+    - "*credenciales*"                    # Spanish: credentials
     - "*.pfx"                             # certificate + private key
     - "*.p12"
     - "*.kdbx"                            # KeePass database

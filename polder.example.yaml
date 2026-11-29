@@ -102,8 +102,9 @@ fusion:
   # Not a default (null): -5.0 is calibrated for the cross-encoder in rerank.modelName below
   # (cross-encoder/mmarco-mMiniLMv2-L12-H384-v1, raw logits) on one corpus of 8 Dutch documents:
   # answerable questions scored -1.05 to 9.59, unanswerable ones -7.51 to -6.43 (issue #22).
-  # When you change the rerank model or your corpus differs much, re-measure it from the
-  # best_rerank_score field of the INFO log (see services/fusion/README.md) or set null.
+  # It is not tuned for any particular domain: re-measure it on your own corpus, and again when
+  # you change the rerank model. Use the best_rerank_score field of the INFO log (see
+  # services/fusion/README.md), or set null.
   minRerankScore: -5.0
 
 # --- Rerank: cross-encoder rescoring of hits from all agents ------------------------------
@@ -327,6 +328,6 @@ access:
   # Who may sign in while enabled: requiredGroup, or requiredGroupOrRole (also custom-role groups).
   admission: requiredGroupOrRole
   # Prefixes a group name needs before it can be bound to a custom role (case-insensitive).
-  roleGroupPrefixes: [Polder_, Team_]
+  roleGroupPrefixes: [Polder_]
   # Force everyone to sign in again after this moment (quoted ISO-8601 with offset); empty is off.
   sessionsNotBefore: ""

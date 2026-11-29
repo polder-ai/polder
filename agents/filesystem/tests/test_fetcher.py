@@ -181,7 +181,7 @@ def _example_exclude_patterns() -> list[str]:
 
 
 def test_example_excludes_skip_credential_files_in_any_case(tmp_path):
-    """Dutch file names and capitalized English ones are excluded on every OS.
+    """Credential file names in several languages are excluded on every OS, in any case.
 
     Each name sits in its own folder so 'wachtwoorden.xlsx' and
     'Wachtwoorden.xlsx' can coexist on a case-insensitive filesystem."""
@@ -191,6 +191,11 @@ def test_example_excludes_skip_credential_files_in_any_case(tmp_path):
         "inloggegevens beheer.docx",
         "toegangscodes.txt",
         "Passwords.xlsx",
+        "Passwort Liste.xlsx",
+        "mot_de_passe.docx",
+        "Mot de passe admin.docx",
+        "contraseñas.txt",
+        "Contrasenas.txt",
     ]
     for i, name in enumerate(names):
         folder = tmp_path / f"d{i}"

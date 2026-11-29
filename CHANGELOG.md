@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The filesystem agent's example `exclude_patterns` also skip credential file names in German,
+  French, and Spanish, next to Dutch and English. Add the words for your language.
 - The setup wizard lists the model packs it finds on this computer (`polder-models-*.zip` in the
   Polder folder, its parent, Downloads, and Desktop), so you choose one instead of typing its
   path. The path hint now says how to copy a path on macOS and Windows. The search is a read-only
@@ -260,6 +262,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The fusion evaluation set, the embedding-parity check, and the example configuration no longer
+  use real-world names: the `legislation` source kind is now `policy`, laws, bodies, and tickets
+  are fictional, and the parity sentences match the bundled sample corpus. The evaluation set
+  stays in Dutch on purpose, to cover a non-English corpus.
+- `access.roleGroupPrefixes` in `polder.example.yaml` lists only `Polder_`, and the role form hint
+  uses `Polder_Finance`.
+- The relevance gate documentation says `minRerankScore: -5.0` is not tuned for any domain and
+  should be re-measured on your own corpus.
 - The filesystem agent classifies through the inference server that already runs
   (`classifier.backend: "openai"` in `config.example.yaml`), so a fresh install needs no Ollama.
   The ingest profiles keep Ollama through their overlay; the serving profiles drop their `ollama:`

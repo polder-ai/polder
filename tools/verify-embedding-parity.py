@@ -87,58 +87,55 @@ DEFAULT_MAX_SEQ_LENGTH = 512
 DEFAULT_CHUNK_MAX_CHARS = 2000
 
 # About 20 sentences, hardcoded on purpose: this operator tool must never read agent data or
-# exports. The mix mirrors real query traffic: policy and compliance questions, IT phrasing,
-# short keyword-style queries, and a few longer sentences.
+# exports. The mix covers the kinds of text the bundled sample corpus (examples/corpus) holds:
+# HR and expense policy, onboarding, an on-call runbook, a product FAQ, IT phrasing, short
+# keyword-style queries, and a few longer sentences.
 SENTENCES: list[str] = [
-    "Which changes to the packaging regulations apply from 2026?",
-    "What are the discharge requirements for wastewater at a food manufacturing site?",
-    "How do I register a chemical substance with an annual volume above ten tonnes?",
-    "Which emission limits apply to combustion plants under the environmental permit?",
-    "When must the annual environmental report be submitted to the competent authority?",
-    "What is the difference between a notification and a permit requirement?",
-    "How is the deposit on plastic bottles processed administratively?",
-    "Which food safety requirements apply to storing allergens in the warehouse?",
+    "How many vacation days does an employee accrue on a 32-hour work week?",
+    "What is the daily meal allowance when travelling for work?",
+    "Which expenses need written pre-approval from the department lead?",
+    "How do I submit a receipt in the expense portal?",
     "Can you summarize the onboarding procedure for new employees?",
     "Where can I find the manual for requesting a VPN account?",
     "How do I reset the admin password of the staging environment?",
+    "What should I do on my first day at the office?",
+    "How long does the free trial last, and is a payment card needed?",
+    "Can a schedule be exported as CSV or as a calendar file?",
+    "How many requests per minute does the REST API allow for one workspace?",
     "The nightly pipeline fails with a timeout in the extraction step.",
-    "What is the escalation path for a priority-one incident on the ERP system?",
-    "Please summarize the open tickets for the packaging line project.",
-    "Which firewall rules must be requested for the new warehouse scanners?",
-    "The label printer in hall three prints misaligned barcodes since the update.",
+    "What is the escalation path for a priority-one incident on the production platform?",
+    "Who must acknowledge the pager within ten minutes, and who takes over after that?",
+    "How do I report a suspected security incident?",
+    "Please summarize the open tickets for the migration project.",
+    "Which firewall rules must be requested for the new office scanners?",
+    "The shared printer on the second floor prints misaligned pages since the update.",
     "Explain the difference between the acceptance and production deployment.",
     "user management authorization matrix",
-    "recipe change quality control checklist",
-    "EU deforestation regulation supply chain due diligence requirements",
-    "How many vacation days does an employee accrue on a 32-hour work week?",
+    "on-call rotation handover checklist",
 ]
 
 
 # Paragraph fragments used to synthesize long corpus-like chunks. Hardcoded for the same reason
-# as SENTENCES. The register mirrors real chunk text: policy prose, procedure steps, and an IT
-# paragraph.
+# as SENTENCES. The register mirrors chunk text from the sample corpus: policy prose, procedure
+# steps, and an IT paragraph.
 _PARAGRAPH_POOL: list[str] = [
-    "The producer is responsible for collecting and processing the packaging it places on the "
-    "market, and reports the weight per material type to the national waste fund every year.",
-    "When storing allergens, a strict separation between raw materials applies: separate "
-    "pallets, clear labeling, and a documented cleaning procedure between two production runs.",
-    "A notification under the environmental activities decree must be submitted at least four "
-    "weeks before the activity starts, including a description of the emission-limiting "
-    "measures.",
-    "The discharge requirements for wastewater are set per parameter: chemical oxygen demand, "
-    "suspended solids, total nitrogen, and total phosphorus, each with a daily average and a "
-    "spot-sample limit.",
-    "The annual environmental report contains the realized emissions, the deviations from the "
-    "permitted values, and the corrective measures the company took during the reporting year.",
+    "Every employee can claim travel expenses within the limits of this policy, and uploads a "
+    "photo of each receipt to the expense portal within thirty days of the purchase.",
+    "A single expense above the approval threshold needs written pre-approval from the "
+    "department lead before anything is bought, and the approval is attached to the claim.",
+    "A new colleague receives a laptop, an access badge, and an explanation of the "
+    "authorization model on the first day; later changes go through a request to the IT desk.",
+    "The on-call rotation is weekly. The primary engineer carries the pager, and a secondary "
+    "takes over when the primary does not acknowledge a page within the agreed response time.",
+    "A security incident is reported to the security mailbox as soon as it is noticed, with a "
+    "short description, the affected systems, and the time it was first observed.",
     "The nightly extraction job writes its checkpoint to the staging database before the "
     "transformation step starts, so a restart never reprocesses a partition that already "
     "completed successfully.",
-    "New employees receive an account, an access badge, and an explanation of the authorization "
-    "model during onboarding; later changes go exclusively through a request to the service "
-    "desk.",
-    "For combustion plants above one megawatt thermal input, separate emission limit values "
-    "apply to nitrogen oxides and carbon monoxide, with a monitoring obligation that depends on "
-    "the fuel type.",
+    "A workspace supports a fixed number of staff members; larger organizations get several "
+    "workspaces that share one invoice, and schedules can be exported as CSV or iCal files.",
+    "Vacation is requested in the HR portal at least two weeks in advance, and the number of "
+    "days is calculated pro rata for part-time contracts.",
 ]
 
 
@@ -162,10 +159,10 @@ def _synthetic_chunk(title: str, target_chars: int) -> str:
 def _long_texts(chunk_max_chars: int) -> list[tuple[str, str]]:
     """(label, text) pairs at and well beyond the agents' chunk size."""
     return [
-        ("chunk at chunk_max_chars", _synthetic_chunk("Packaging rules", chunk_max_chars)),
+        ("chunk at chunk_max_chars", _synthetic_chunk("Expense rules", chunk_max_chars)),
         (
             "chunk at 50% of chunk_max_chars",
-            _synthetic_chunk("Wastewater limits", chunk_max_chars // 2),
+            _synthetic_chunk("On-call rotation", chunk_max_chars // 2),
         ),
         (
             "chunk at 2x chunk_max_chars",

@@ -60,7 +60,7 @@ describe('I18nTitleStrategy', () => {
   it('follows a saved product name at once, without a navigation', async () => {
     await visit('/');
     expect(title()).toBe('Polder AI');
-    TestBed.inject(BrandingService).apply({ productName: 'Fabriek Kennis', colors: COLORS });
-    expect(title()).toBe('Fabriek Kennis');
+    TestBed.inject(BrandingService).apply({ productName: 'Acme Docs', colors: COLORS });
+    expect(title()).toBe('Acme Docs');
   });
 });
