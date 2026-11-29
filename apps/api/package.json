@@ -17,7 +17,7 @@
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.0",
     "@nestjs/core": "^11.0.1",
-    "@nestjs/platform-express": "^11.0.1",
+    "@nestjs/platform-express": "^12.6.0",
     "@nestjs/throttler": "^6.4.0",
     "@polder-ai/shared-types": "workspace:*",
     "better-sqlite3": "^13.0.3",
