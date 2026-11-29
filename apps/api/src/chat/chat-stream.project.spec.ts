@@ -9,13 +9,15 @@
  * project_not_found) is plain JSON before any SSE header, with nothing stored or searched; the
  * stream carries `agent.project.*` phases instead of the agent phases; the project's snippets
  * reach fusion, the done event and the thread; meta has only the `project` key; a failing
- * agent is a skipped project step followed by `no_sources_reached` and the no-results answer.
+ * agent is a skipped project step followed by `no_sources_reached` and the no-results answer;
+ * a document deleted while the answer is made leaves no snippet in the stored message, for a
+ * finished and for a cancelled stream.
  */
 
 import { INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
-import { of } from 'rxjs';
+import { from, mergeMap, Observable, of, Subject } from 'rxjs';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import type { FusionStreamChunk, Snippet, StreamEvent } from '@polder-ai/shared-types';
@@ -123,19 +125,32 @@ describe('POST /api/chat/stream — project questions', () => {
     if (ds?.isInitialized) await ds.destroy();
   });
 
-  async function boot(enabled = true): Promise<void> {
-    const served = projectsOn(ds, agent, threads, { enabled });
-    const g = gatewayWithoutAgents();
-    agents = g.agents;
-    synthesizeStream = jest.fn((_q: string, snippets: Snippet[]) => {
+  /** The fusion stream of the answer, after `before` (if any) ran. */
+  function answerStream(
+    before?: () => Promise<unknown>,
+  ): (q: string, snippets: Snippet[]) => Observable<FusionStreamChunk> {
+    return (_q, snippets) => {
       const chunks: FusionStreamChunk[] = [
         { type: 'token', text: `The budget is fictional [${snippets[0].id}].` },
         { type: 'done', citations: [{ snippetId: snippets[0].id, positions: [24] }] },
       ];
-      return of(...chunks);
-    });
+      return before ? from(before()).pipe(mergeMap(() => of(...chunks))) : of(...chunks);
+    };
+  }
+
+  /** The ChatStreamService and the controller around it; `chat` for the service-level tests. */
+  let chat: ChatStreamService;
+
+  async function boot(
+    enabled = true,
+    stream: (q: string, snippets: Snippet[]) => Observable<FusionStreamChunk> = answerStream(),
+  ): Promise<void> {
+    const served = projectsOn(ds, agent, threads, { enabled });
+    const g = gatewayWithoutAgents();
+    agents = g.agents;
+    synthesizeStream = jest.fn(stream);
     const fusion = { synthesizeStream } as unknown as FusionService;
-    const chat = new ChatStreamService(
+    chat = new ChatStreamService(
       g.gateway,
       fusion,
       passthroughRerank,
@@ -262,6 +277,60 @@ describe('POST /api/chat/stream — project questions', () => {
     await projects.remove(USER_A, projectId);
     const purged = await ds.getRepository(MessageEntity).findOneByOrFail({ id: assistant.id });
     expect(purged.snippets).toBe('');
+  });
+
+  it('a document deleted while the answer is made leaves no snippet in the thread', async () => {
+    const seeded: { projectId?: string; documentId?: string } = {};
+    await boot(
+      true,
+      answerStream(() =>
+        projects.removeDocument(USER_A, seeded.projectId ?? '', seeded.documentId ?? ''),
+      ),
+    );
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    Object.assign(seeded, { projectId, documentId });
+    agent.search.mockResolvedValue([{ documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 }]);
+
+    const res = await post({ question: 'What is the budget?', projectId });
+
+    const final = done(parseSse(res.text));
+    expect(final.snippets.map((s) => s.id)).toEqual(['prj-0-3']);
+    expect(final.thread).toBeDefined();
+    const assistant = await ds
+      .getRepository(MessageEntity)
+      .findOneByOrFail({ id: final.thread?.messageId });
+    expect(assistant.snippets).toBe('');
+    expect(assistant.content).toBe('The budget is fictional [prj-0-3].');
+    // The citation stays, like after a purge: the web shows it without its snippet.
+    expect(JSON.parse(assistant.citations)).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
+    expect(JSON.stringify(await ds.getRepository(MessageEntity).find())).not.toContain(
+      SYNTHETIC_TEXT,
+    );
+  });
+
+  it('a cancelled stream stores its partial answer without the deleted document', async () => {
+    const fusion$ = new Subject<FusionStreamChunk>();
+    await boot(true, () => fusion$.asObservable());
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    agent.search.mockResolvedValue([{ documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 }]);
+
+    const sub = chat
+      .stream({ question: 'What is the budget?', projectId }, 'req-cancel', { userId: USER_A })
+      .subscribe({ next: () => undefined });
+    for (let i = 0; i < 100 && synthesizeStream.mock.calls.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(synthesizeStream).toHaveBeenCalled();
+    fusion$.next({ type: 'token', text: 'The budget is' });
+    await projects.removeDocument(USER_A, projectId, documentId);
+    sub.unsubscribe();
+
+    let assistant: MessageEntity | null = null;
+    for (let i = 0; i < 100 && !assistant; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+      assistant = await ds.getRepository(MessageEntity).findOneBy({ role: 'assistant' });
+    }
+    expect(assistant).toMatchObject({ content: 'The budget is', interrupted: 1, snippets: '' });
   });
 
   it('a failing agent is a skipped project step, then no_sources_reached and no-results', async () => {

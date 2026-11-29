@@ -18,7 +18,8 @@
  *   5. otherwise call the fusion service to synthesize a cited answer,
  *      passing threadSummary built from prior turns when applicable
  *   6. persist the assistant message (with fusion's `uncited` flag) and bump
- *      thread counters
+ *      thread counters; project snippets whose document was deleted while the
+ *      answer was being made are left out (ProjectsService.persistLiveSnippets)
  *   7. assemble AskResponse with full meta (latencies, request id, errors),
  *      plus `uncited: true` when fusion could not link the answer to a source
  *
@@ -167,14 +168,19 @@ export class AskService {
     const uncited = fusionRes.uncited === true;
 
     if (threadId) {
-      await this.threads.persistMessage({
-        threadId,
-        role: 'assistant',
-        content: fusionRes.answer,
-        citations: fusionRes.citations,
-        snippets: fusionInputSnippets,
-        uncited,
-      });
+      const assistantThreadId = threadId;
+      const persist = (snippets: Snippet[]) =>
+        this.threads.persistMessage({
+          threadId: assistantThreadId,
+          role: 'assistant',
+          content: fusionRes.answer,
+          citations: fusionRes.citations,
+          snippets,
+          uncited,
+        });
+      await (this.projects && ctx.userId
+        ? this.projects.persistLiveSnippets(ctx.userId, fusionInputSnippets, persist)
+        : persist(fusionInputSnippets));
     }
 
     const res = this.assemble(

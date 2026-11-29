@@ -8,7 +8,8 @@
  * conflict with `sources`) come before anything is stored or searched; a project question
  * queries no agent, whatever sources the role grants; the project's snippets reach fusion and
  * the thread; AskMeta has only the `project` key; a failing agent is the no-results answer
- * with `agentErrors.project`, never the agent's own error text.
+ * with `agentErrors.project`, never the agent's own error text; a document deleted while the
+ * answer is made leaves no snippet in the stored message.
  */
 
 import { BadRequestException, HttpException, Logger } from '@nestjs/common';
@@ -186,6 +187,25 @@ describe('AskController — project questions', () => {
     // The thread stores the project snippets like agent snippets.
     const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
     expect(JSON.parse(assistant.snippets)).toEqual([expected]);
+  });
+
+  it('a document deleted while the answer is made leaves no snippet in the thread', async () => {
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    agent.search.mockResolvedValue([{ documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 }]);
+    const answer = synthesize.getMockImplementation();
+    synthesize.mockImplementationOnce(async (...args: unknown[]) => {
+      await projects.removeDocument(USER_A, projectId, documentId);
+      return answer?.(...args);
+    });
+
+    const res = await controller.post({ question: 'What is the budget?', projectId }, req(USER_A));
+
+    expect(res.snippets.map((s) => s.id)).toEqual(['prj-0-3']);
+    const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
+    expect(assistant.snippets).toBe('');
+    expect(assistant.content).toBe('The budget is fictional [prj-0-3].');
+    // The citation stays, like after a purge: the web shows it without its snippet.
+    expect(JSON.parse(assistant.citations)).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
   });
 
   it('a failing agent is the no-results answer with agentErrors.project, never its error text', async () => {

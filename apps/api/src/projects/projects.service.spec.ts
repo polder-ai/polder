@@ -2,8 +2,10 @@
  * ProjectsService against an in-memory database, the real ThreadsService, and a fake agent
  * client: ownership (404 for another user's project), names and limits, the upload checks in
  * order, the store and its rollback, the live status merge, the delete order (agent first,
- * nothing deleted while it is down) with the snippet purge, searchProject's snippets, the
- * capability, the startup orphan cleanup, and that names never reach the log.
+ * nothing deleted while it is down) with the snippet purge, searchProject's snippets, storing
+ * an answer without the snippets of deleted documents (also while a delete runs), the
+ * capability, the startup orphan cleanup with its two refusals, and that names never reach the
+ * log.
  */
 
 import { createHash } from 'node:crypto';
@@ -617,6 +619,114 @@ describe('ProjectsService', () => {
     });
   });
 
+  describe('storing an answer', () => {
+    const OTHER_DOCUMENT = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+    function projectSnippet(id: string, projectId: unknown, documentId: unknown): Snippet {
+      return {
+        id,
+        source: 'project',
+        title: 'a.pdf',
+        url: '',
+        score: 1,
+        text: 'synthetic project text',
+        metadata: { projectId, documentId } as Snippet['metadata'],
+      };
+    }
+
+    const agentSnippet: Snippet = {
+      id: 'conf-0',
+      source: 'confluence',
+      title: 'A page',
+      url: 'https://wiki.example.test/page',
+      score: 1,
+      text: 'synthetic page text',
+      metadata: {},
+    };
+
+    it('liveSnippets keeps other sources and only project snippets whose rows still exist', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')));
+      const b = await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf')));
+      const other = await svc.create('user-b', 'Not yours');
+      const theirs = await svc.upload('user-b', other.id, upload('c.pdf', syntheticFile('pdf')));
+      await svc.removeDocument('user-a', p.id, b.document.id);
+
+      const kept = await svc.liveSnippets('user-a', [
+        agentSnippet,
+        projectSnippet('prj-0-1', p.id, a.document.id),
+        projectSnippet('prj-1-1', p.id, b.document.id), // deleted document
+        projectSnippet('prj-2-1', p.id, OTHER_DOCUMENT), // never existed
+        projectSnippet('prj-3-1', other.id, theirs.document.id), // another user's project
+        projectSnippet('prj-4-1', p.id, theirs.document.id), // a document of another project
+        projectSnippet('prj-5-1', undefined, a.document.id), // no project id
+        projectSnippet('prj-6-1', p.id, 7), // not a string
+      ]);
+
+      expect(kept.map((s) => s.id)).toEqual(['conf-0', 'prj-0-1']);
+      await svc.remove('user-a', p.id);
+      expect(
+        await svc.liveSnippets('user-a', [
+          agentSnippet,
+          projectSnippet('prj-0-1', p.id, a.document.id),
+        ]),
+      ).toEqual([agentSnippet]);
+    });
+
+    it('persistLiveSnippets stores what is live; without project snippets it reads nothing', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')));
+      const persist = jest.fn(async (snippets: Snippet[]) => snippets.length);
+      const live = projectSnippet('prj-0-1', p.id, a.document.id);
+      const gone = projectSnippet('prj-1-1', p.id, OTHER_DOCUMENT);
+
+      expect(await svc.persistLiveSnippets('user-a', [agentSnippet, live, gone], persist)).toBe(2);
+      expect(persist).toHaveBeenLastCalledWith([agentSnippet, live]);
+
+      const find = jest.spyOn(ds.getRepository(ProjectEntity), 'find');
+      await svc.persistLiveSnippets('user-a', [agentSnippet], persist);
+      expect(persist).toHaveBeenLastCalledWith([agentSnippet]);
+      expect(find).not.toHaveBeenCalled();
+    });
+
+    it('an answer stored while a document delete purges never brings its snippet back', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')));
+      const t = await threads.create('user-a', 'Asked the project');
+      const snippet = projectSnippet('prj-0-1', p.id, a.document.id);
+      const answer: { stored?: Promise<string> } = {};
+      const purge = jest.spyOn(threads, 'purgeProjectSnippets');
+      purge.mockImplementationOnce(async (...args) => {
+        const purged = await ThreadsService.prototype.purgeProjectSnippets.apply(threads, args);
+        // The answer finishes now: after the purge, while the document row still exists.
+        answer.stored = svc.persistLiveSnippets('user-a', [snippet], async (snippets) => {
+          const m = await threads.persistMessage({
+            threadId: t.id,
+            role: 'assistant',
+            content: 'The answer [prj-0-1].',
+            citations: [{ snippetId: 'prj-0-1', positions: [11] }],
+            snippets,
+          });
+          return m.id;
+        });
+        await Promise.race([answer.stored, new Promise((r) => setTimeout(r, 50))]);
+        return purged;
+      });
+
+      await svc.removeDocument('user-a', p.id, a.document.id);
+      if (!answer.stored) throw new Error('the answer was never stored');
+      const row = await ds
+        .getRepository(MessageEntity)
+        .findOneByOrFail({ id: await answer.stored });
+      expect(row.snippets).toBe('');
+      expect(JSON.parse(row.citations)).toEqual([{ snippetId: 'prj-0-1', positions: [11] }]);
+      expect(row.content).toBe('The answer [prj-0-1].');
+    });
+  });
+
   describe('capability', () => {
     it('available only with the feature, the token and a ready agent; status is cached', async () => {
       const svc = service({ maxFileSizeMb: 7, allowedExtensions: ['pdf'] });
@@ -642,15 +752,42 @@ describe('ProjectsService', () => {
     it('deletes the agent’s projects without a row, keeps the others, goes on after a failure', async () => {
       const svc = service();
       const kept = await svc.create('user-a', 'Kept');
+      const keptToo = await svc.create('user-b', 'Kept too');
       const orphanA = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
       const orphanB = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
-      agent.listProjects.mockResolvedValueOnce([kept.id, orphanA, 'not-a-uuid', orphanB]);
+      // Two orphans of four listed projects: exactly half still counts as orphans.
+      agent.listProjects.mockResolvedValueOnce([
+        kept.id,
+        orphanA,
+        'not-a-uuid',
+        keptToo.id,
+        orphanB,
+      ]);
       agent.deleteProject
         .mockRejectedValueOnce(new ProjectsAgentHttpError(500, ''))
         .mockResolvedValueOnce(0);
       expect(await svc.cleanupOrphans()).toBe(1);
       expect(agent.deleteProject.mock.calls.map((c) => c[0])).toEqual([orphanA, orphanB]);
       expect(await svc.requireProject('user-a', kept.id)).toBeDefined();
+      expect(await svc.requireProject('user-b', keptToo.id)).toBeDefined();
+    });
+
+    it('removes nothing when more than half of the agent’s projects have no row (older database)', async () => {
+      const svc = service();
+      const kept = await svc.create('user-a', 'Kept');
+      const newerA = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+      const newerB = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
+      agent.listProjects.mockResolvedValueOnce([kept.id, newerA, newerB]);
+      const warn = jest.spyOn(Logger.prototype, 'warn');
+      expect(await svc.cleanupOrphans()).toBe(0);
+      expect(agent.deleteProject).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith({
+        msg: 'project orphan cleanup skipped: most of the agent projects are unknown here',
+        agentProjects: 3,
+        gatewayProjects: 1,
+        orphans: 2,
+      });
+      expect(logged()).not.toContain('Kept');
     });
 
     it('removes nothing when the gateway has no projects but the agent has (wrong database)', async () => {

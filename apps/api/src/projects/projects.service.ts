@@ -12,12 +12,15 @@
  *     the row again.
  *   - Delete project or document: the agent first (unreachable → 503, nothing deleted), then
  *     the project's (or the document's) snippets in the caller's stored messages, then the rows.
+ *   - An answer that finishes after such a delete stores only the snippets that still exist
+ *     (persistLiveSnippets); the snippet purge and that store never interleave.
  *   - Changes of one user (create, upload, deletes) run one at a time, so two parallel uploads
  *     cannot both slip under a limit.
  *   - Logs carry ids, sizes and sha256 only: never a project or document name, never text.
  *
  * At startup the service removes the agent's projects that have no row any more (best effort,
- * in the background; skipped when the gateway has no projects at all; see cleanupOrphans).
+ * in the background; skipped when the gateway has no projects at all or when more than half of
+ * the agent's projects would go; see cleanupOrphans).
  *
  * For the chat and ask integration: `requireProject` (the 404 checks, before any SSE header)
  * and `searchProject` (the project's best chunks as Snippets).
@@ -119,6 +122,13 @@ export class ProjectsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(ProjectsService.name);
 
   private readonly queue = new KeyedQueue();
+
+  /**
+   * Per user: the snippet purge plus row delete of `remove` and `removeDocument`, and the
+   * check plus store of `persistLiveSnippets`. Separate from `queue`, so storing an answer
+   * never waits for an upload.
+   */
+  private readonly purges = new KeyedQueue();
 
   /** Documents whose bytes are on their way to the agent: `queued` until it lists them. */
   private readonly storing = new Set<string>();
@@ -250,9 +260,12 @@ export class ProjectsService implements OnApplicationBootstrap {
         this.logger.warn({ msg: 'project delete refused: agent failed', userId, projectId });
         throw mapAgentError(err);
       }
-      const messages = await this.threads.purgeProjectSnippets(userId, projectId);
-      await this.documents.delete({ projectId });
-      await this.projects.delete({ id: projectId });
+      const messages = await this.purges.run(userId, async () => {
+        const purged = await this.threads.purgeProjectSnippets(userId, projectId);
+        await this.documents.delete({ projectId });
+        await this.projects.delete({ id: projectId });
+        return purged;
+      });
       this.logger.log({
         msg: 'project deleted',
         userId,
@@ -380,8 +393,11 @@ export class ProjectsService implements OnApplicationBootstrap {
       } catch (err) {
         throw mapAgentError(err);
       }
-      const messages = await this.threads.purgeProjectSnippets(userId, projectId, documentId);
-      await this.documents.delete({ id: documentId });
+      const messages = await this.purges.run(userId, async () => {
+        const purged = await this.threads.purgeProjectSnippets(userId, projectId, documentId);
+        await this.documents.delete({ id: documentId });
+        return purged;
+      });
       project.updatedAt = Date.now();
       await this.projects.update({ id: projectId }, { updatedAt: project.updatedAt });
       this.logger.log({
@@ -439,6 +455,73 @@ export class ProjectsService implements OnApplicationBootstrap {
     return applyScoreFloor(snippets, this.cfg.scoreFloor, this.logger, 'project');
   }
 
+  /* ---- storing an answer ------------------------------------------------------------------- */
+
+  /**
+   * `snippets` without the project snippets whose document is gone: every snippet of another
+   * source stays; a `project` snippet stays only while its project (owned by `userId`) and its
+   * document still have their rows. A project snippet without string ids in its metadata goes
+   * too. Logs counts only.
+   */
+  async liveSnippets(userId: string, snippets: Snippet[]): Promise<Snippet[]> {
+    const fromProjects = snippets.filter((s) => s.source === 'project');
+    if (fromProjects.length === 0) return snippets;
+    const ids = (key: 'projectId' | 'documentId'): string[] => [
+      ...new Set(
+        fromProjects
+          .map((s) => s.metadata?.[key])
+          .filter((id): id is string => typeof id === 'string' && PROJECT_ID_PATTERN.test(id)),
+      ),
+    ];
+    const projectIds = ids('projectId');
+    const documentIds = ids('documentId');
+    const owned =
+      projectIds.length === 0
+        ? []
+        : await this.projects.find({
+            select: { id: true },
+            where: { id: In(projectIds), userId },
+          });
+    const rows =
+      owned.length === 0 || documentIds.length === 0
+        ? []
+        : await this.documents.find({
+            select: { id: true, projectId: true },
+            where: { id: In(documentIds), projectId: In(owned.map((p) => p.id)) },
+          });
+    const live = new Set(rows.map((d) => `${d.projectId}/${d.id}`));
+    const kept = snippets.filter(
+      (s) =>
+        s.source !== 'project' ||
+        live.has(`${String(s.metadata?.['projectId'])}/${String(s.metadata?.['documentId'])}`),
+    );
+    if (kept.length < snippets.length) {
+      this.logger.log({
+        msg: 'snippets of deleted project documents not stored',
+        userId,
+        dropped: snippets.length - kept.length,
+      });
+    }
+    return kept;
+  }
+
+  /**
+   * Stores an answer's snippets through `persist`, with liveSnippets applied: for the chat and
+   * ask routes, whose answers can finish after a project or document delete purged the stored
+   * snippets. Runs after (or before) a running purge of the same user, never in between, so a
+   * deleted document's text cannot come back into a thread. Without project snippets,
+   * `persist` runs at once. The answer's citations are the caller's: one whose snippet was
+   * dropped stays, as after a purge.
+   */
+  persistLiveSnippets<T>(
+    userId: string,
+    snippets: Snippet[],
+    persist: (snippets: Snippet[]) => Promise<T>,
+  ): Promise<T> {
+    if (!snippets.some((s) => s.source === 'project')) return persist(snippets);
+    return this.purges.run(userId, async () => persist(await this.liveSnippets(userId, snippets)));
+  }
+
   /* ---- capability --------------------------------------------------------------------------- */
 
   /**
@@ -492,8 +575,9 @@ export class ProjectsService implements OnApplicationBootstrap {
    * Throws when the agent cannot list its projects.
    *
    * Does nothing (and warns, with counts only) when the gateway has no project rows at all
-   * while the agent has projects: that is a gateway started against an empty or wrong
-   * database, not a set of orphans, and deleting would destroy every user's uploads.
+   * while the agent has projects, or when more than half of the agent's projects have no row:
+   * that is a gateway started against an empty, older (a backup) or different database, not a
+   * set of orphans, and deleting would destroy uploads that are newer than the database.
    */
   async cleanupOrphans(): Promise<number> {
     const listed = (await this.agent.listProjects()).filter((id) => PROJECT_ID_PATTERN.test(id));
@@ -515,6 +599,16 @@ export class ProjectsService implements OnApplicationBootstrap {
         (p) => p.id,
       ),
     );
+    const orphans = listed.length - known.size;
+    if (orphans * 2 > listed.length) {
+      this.logger.warn({
+        msg: 'project orphan cleanup skipped: most of the agent projects are unknown here',
+        agentProjects: listed.length,
+        gatewayProjects,
+        orphans,
+      });
+      return 0;
+    }
     let deleted = 0;
     for (const projectId of listed) {
       if (known.has(projectId)) continue;
@@ -533,7 +627,7 @@ export class ProjectsService implements OnApplicationBootstrap {
     this.logger.log({
       msg: 'project orphan cleanup done',
       agentProjects: listed.length,
-      orphans: listed.length - known.size,
+      orphans,
       removed: deleted,
     });
     return deleted;

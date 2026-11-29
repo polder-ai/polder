@@ -36,6 +36,10 @@
  * out to the agent fetches and the fusion stream. Whatever assistant
  * content was produced up to that point is still persisted, marked
  * `interrupted`, so a reload shows it as a partial answer.
+ *
+ * Every assistant message (final, partial or cancelled) is stored without
+ * the project snippets whose document was deleted while the answer was being
+ * made (ProjectsService.persistLiveSnippets).
  */
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
@@ -129,16 +133,24 @@ export class ChatStreamService {
           return Promise.resolve(undefined);
         }
         alreadyPersistedAssistant = true;
-        return this.threads
-          .persistMessage({
-            threadId: resolvedThreadId,
+        const threadId = resolvedThreadId;
+        const persist = (snippets: Snippet[]) =>
+          this.threads.persistMessage({
+            threadId,
             role: 'assistant',
             content,
             citations,
-            snippets: capturedSnippets,
+            snippets,
             interrupted,
             uncited,
-          })
+          });
+        // A copy: the store can wait for a running project purge, and `snippets` is shared.
+        const kept = [...capturedSnippets];
+        return (
+          this.projects && ctx.userId
+            ? this.projects.persistLiveSnippets(ctx.userId, kept, persist)
+            : persist(kept)
+        )
           .then((row) => row.id)
           .catch((err: unknown) => {
             const message = err instanceof Error ? err.message : String(err);

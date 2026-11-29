@@ -53,10 +53,14 @@ def apply_recency_boost(
 # _shard_cache holds the domain shards: a fixed handful, kept until invalidated.
 # _bounded_cache holds the shards loaded with a ``max_cached`` bound (the project
 # shards, projects/search.py): there may be any number of them, so the least
-# recently used one leaves once the bound is reached.
+# recently used one leaves once the bound is reached. A bounded shard is read from
+# disk outside _cache_lock, so one slow load never holds up the searches of other
+# projects; _cache_generation, bumped by every invalidation and eviction, tells such
+# a load that its shard was dropped meanwhile and must not be cached.
 _shard_cache: dict[str, tuple[IndexManager, float]] = {}
 _bounded_cache: OrderedDict[str, tuple[IndexManager, float]] = OrderedDict()
 _cache_lock = threading.Lock()
+_cache_generation = 0
 
 
 def _cache_key(index_path: Path) -> str:
@@ -133,14 +137,28 @@ def _get_shard(
 def _get_bounded_shard(
     config: EmbeddingsConfig, domain: str, key: str, current_mtime: float, max_cached: int
 ) -> IndexManager:
-    """The LRU side of :func:`_get_shard`; every access reorders, so all of it is locked."""
+    """The LRU side of :func:`_get_shard`.
+
+    Every cache access reorders, so it is locked; the load from disk is not. Two searches
+    that load the same shard at once both read it, and the first one in the cache is kept for
+    both (the other copy is garbage). A shard loaded while any invalidation or eviction ran
+    serves its own search but is not cached; the next search loads it again.
+    """
     with _cache_lock:
         cached = _bounded_cache.get(key)
         if cached is not None and cached[1] == current_mtime:
             _bounded_cache.move_to_end(key)
             return cached[0]
-        mgr = IndexManager(config, domain=domain)
-        _ = mgr.total_vectors  # force load so stored mtime matches memory
+        generation = _cache_generation
+    mgr = IndexManager(config, domain=domain)
+    _ = mgr.total_vectors  # force load so stored mtime matches memory
+    with _cache_lock:
+        cached = _bounded_cache.get(key)
+        if cached is not None and cached[1] >= current_mtime:
+            _bounded_cache.move_to_end(key)
+            return cached[0]
+        if generation != _cache_generation:
+            return mgr
         _bounded_cache[key] = (mgr, current_mtime)
         _bounded_cache.move_to_end(key)
         while len(_bounded_cache) > max_cached:
@@ -156,7 +174,9 @@ def invalidate_shard_cache(
     ``config`` defaults to nothing in particular, so a bare ``domain`` drops that domain's
     shard in every index directory that is cached.
     """
+    global _cache_generation
     with _cache_lock:
+        _cache_generation += 1
         for cache in (_shard_cache, _bounded_cache):
             if domain is None:
                 cache.clear()
@@ -173,9 +193,11 @@ def evict_shards_under(directory: str | Path) -> int:
     Used before a project directory is removed: the cache must neither keep serving the
     deleted shard nor hold it in memory.
     """
+    global _cache_generation
     prefix = _cache_key(Path(directory))
     evicted = 0
     with _cache_lock:
+        _cache_generation += 1
         for cache in (_shard_cache, _bounded_cache):
             keys = [k for k in cache if k == prefix or k.startswith(prefix + os.sep)]
             for key in keys:
