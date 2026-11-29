@@ -22,6 +22,9 @@ PdfRunner = Callable[..., dict[str, Any]]
 # The service's bearer token in the tests (#120): obviously fake, in the token format.
 SERVICE_TOKEN = "test-only-document-tools-token"
 
+# Every bundled tool, as the JSON list the environment variable takes.
+ENABLED_IN_TESTS = '["pdf-info", "pdf-origin"]'
+
 
 def build_pdf(lines: Iterable[str]) -> bytes:
     """Create a PDF whose text content is the given lines."""
@@ -49,6 +52,9 @@ def _isolated_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in [key for key in os.environ if key.startswith("POLDER_DOCUMENT_TOOLS_")]:
         monkeypatch.delenv(name)
     monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_UPLOAD_DIR", str(tmp_path / "uploads"))
+    # pdf-origin is off by default; most tests drive it, so the suite enables both bundled tools.
+    # Tests of the default delete this variable.
+    monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_ENABLED_TOOLS", ENABLED_IN_TESTS)
     # Every route but /healthz needs the per-run token: the app reads it at startup.
     monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_TOKEN", SERVICE_TOKEN)
 

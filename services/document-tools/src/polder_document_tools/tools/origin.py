@@ -1,8 +1,9 @@
 """The ``pdf-origin`` tool: countries of origin and dispatch from a PDF.
 
-Wraps :mod:`polder_document_tools.extractors.pdf_origin` and serves as the example for new tools.
-Its wire payload is :class:`PdfOriginPayload`; its label and description are in the message
-catalog under ``tools.pdf-origin``.
+An optional example for trade documents (ingredient lists, customs declarations, supplier
+specifications): it is registered but not offered unless the ``enabledTools`` setting names it.
+Wraps :mod:`polder_document_tools.extractors.pdf_origin`. Its wire payload is
+:class:`PdfOriginPayload`; its texts are in the message catalog under ``tools.pdf-origin``.
 
 Options: ``{"ocr": true}`` runs OCR on pages without a text layer (needs the ``ocr`` extra and
 the Tesseract binary).
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from polder_document_tools.extractors.pdf_origin import EXTRACTION_VERSION, run_pdf_origin
-from polder_document_tools.schema import CamelModel, DocumentToolSpec
+from polder_document_tools.schema import CamelModel, DocumentToolSpec, ResultFieldSpec
 from polder_document_tools.tools import register
 
 
@@ -45,6 +46,10 @@ register(
             kind="deterministic",
             estimated_seconds=8,
             extraction_version=EXTRACTION_VERSION,
+            result_fields=(
+                ResultFieldSpec("originCountries", "countries"),
+                ResultFieldSpec("dispatchCountries", "countries"),
+            ),
         ),
     )
 )

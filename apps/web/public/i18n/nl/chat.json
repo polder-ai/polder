@@ -104,10 +104,10 @@
   "documentResult": {
     "title": "Documentanalyse",
     "lowConfidence": "Lage betrouwbaarheid",
-    "origin": "Land van oorsprong",
-    "shipping": "Land van verzending",
     "notFound": "Niet gevonden in dit document.",
-    "unknown": "Onbekend toolresultaat: {{ toolId }}",
+    "noFields": "Deze tool gaf geen resultaten.",
+    "yes": "Ja",
+    "no": "Nee",
     "evidence": "Bewijs ({{ count }})"
   },
   "sidebar": {

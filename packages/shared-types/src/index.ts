@@ -504,14 +504,77 @@ export interface FusionStreamChunk {
  *
  * The API gateway proxies the same surface under /api/documents/** behind
  * the auth guard and the per-user rate limit.
+ *
+ * The contract is the same for every tool: a result carries a tool-owned
+ * `payload` object, and each registry entry describes that payload
+ * (`DocumentTool.result`), so the web app renders any tool without code of
+ * its own for it.
  */
 
 /** Whether a tool runs purely on local CPU code (deterministic) or talks to
  *  a local inference server (LLM-backed). Only deterministic tools ship today. */
 export type DocumentToolKind = 'deterministic' | 'llm';
 
+/**
+ * How a client renders one value of a tool's payload:
+ *   - `text`: a string;
+ *   - `number`: a number;
+ *   - `boolean`: true or false;
+ *   - `date`: an ISO 8601 date or date-time string;
+ *   - `list`: an array of strings;
+ *   - `countries`: an array of ISO 3166-1 alpha-2 codes, shown with the
+ *     country names in the UI language;
+ *   - `table`: an array of objects, shown with the field's `columns`.
+ * A client treats a kind it does not know as `text`. Mirrors
+ * `DocumentToolFieldKind` of the document-tools service.
+ */
+export const DOCUMENT_TOOL_FIELD_KINDS = [
+  'text',
+  'number',
+  'boolean',
+  'date',
+  'list',
+  'countries',
+  'table',
+] as const;
+export type DocumentToolFieldKind = (typeof DOCUMENT_TOOL_FIELD_KINDS)[number];
+
+/** The kinds a table cell can have. */
+export type DocumentToolCellKind = Extract<
+  DocumentToolFieldKind,
+  'text' | 'number' | 'boolean' | 'date'
+>;
+
+export function isDocumentToolFieldKind(value: unknown): value is DocumentToolFieldKind {
+  return (DOCUMENT_TOOL_FIELD_KINDS as readonly unknown[]).includes(value);
+}
+
+/** One column of a `table` field: the key in each row object and its label. */
+export interface DocumentToolResultColumn {
+  key: string;
+  /** In the service's configured language (documentTools.language). */
+  label: string;
+  kind: DocumentToolCellKind;
+}
+
+/** One key of a tool's payload, with its label and how to render its value. */
+export interface DocumentToolResultField {
+  /** The key in `DocumentToolResult.payload`. */
+  key: string;
+  /** In the service's configured language (documentTools.language). */
+  label: string;
+  kind: DocumentToolFieldKind;
+  /** Only for kind `table`. */
+  columns?: DocumentToolResultColumn[];
+}
+
+/** What a tool's payload holds, in display order. */
+export interface DocumentToolResultSpec {
+  fields: DocumentToolResultField[];
+}
+
 export interface DocumentTool {
-  /** Stable opaque id, e.g. "pdf-origin". The web app never hardcodes this list. */
+  /** Stable opaque id, e.g. "pdf-info". The web app never hardcodes this list. */
   id: string;
   /** Display name in the service's configured language (documentTools.language). */
   label: string;
@@ -524,8 +587,11 @@ export interface DocumentTool {
   estimatedSeconds: number;
   /** Bumped when extractor logic changes — surfaced in result payloads for audit. */
   extractionVersion: number;
+  /** What the tool's payload holds. Absent from a service older than this contract. */
+  result?: DocumentToolResultSpec;
 }
 
+/** Lists the tools the service offers (its `enabledTools` setting), in that order. */
 export interface DocumentToolsRegistryResponse {
   tools: DocumentTool[];
 }
@@ -554,32 +620,24 @@ export interface DocumentEvidence {
   snippet: string;
 }
 
-/** Tool-specific payload — the web app renders a tool-specific component keyed
- *  on `toolId`. Each tool ships its own typed payload narrowed below. */
+/** The fields every tool result has. */
 export interface DocumentToolResultBase {
   toolId: string;
   /** 0..1 — best confidence across all evidence rows for the primary answer. */
   bestConfidence: number;
+  /** May be empty, for a tool that reads values instead of inferring them. */
   evidence: DocumentEvidence[];
   /** Bumped when extractor logic changes — surfaced for audit + cache busting. */
   extractionVersion: number;
 }
 
-/** Result payload of the `pdf-origin` tool. Codes are ISO 3166-1 alpha-2; the United Kingdom is `GB`. */
-export interface PdfOriginPayload {
-  /** Countries of origin. */
-  originCountries: string[];
-  /** Countries of dispatch (shipping). */
-  dispatchCountries: string[];
+/**
+ * The result of any tool. `payload` belongs to the tool; the `result`
+ * description of its registry entry names the keys and how to render them.
+ */
+export interface DocumentToolResult extends DocumentToolResultBase {
+  payload: Record<string, unknown>;
 }
-
-export interface PdfOriginResult extends DocumentToolResultBase {
-  toolId: 'pdf-origin';
-  payload: PdfOriginPayload;
-}
-
-/** Future tools extend this union. */
-export type DocumentToolResult = PdfOriginResult;
 
 export interface DocumentJobStatus {
   jobId: string;

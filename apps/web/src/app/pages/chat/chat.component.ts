@@ -1089,6 +1089,7 @@ export class ChatPageComponent implements OnDestroy {
       kind: 'document-tool-result',
       documentToolResult: result,
       ...(tool ? { documentToolLabel: tool.label } : {}),
+      ...(tool?.result ? { documentToolFields: tool.result.fields } : {}),
       documentFileName: file.name,
     };
     this.chat.appendDocumentToolMessage(message);

@@ -20,17 +20,16 @@ import contextlib
 import logging
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass
-from itertools import islice
 from pathlib import Path
 
 import pdfplumber
 import pycountry
-from pdfminer.pdfpage import PDFPage
 from rapidfuzz import fuzz, process
 
 from polder_document_tools.config import get_settings
+from polder_document_tools.extractors.pdf_pages import first_pages
 from polder_sdk.imageguard import MAX_PIXELS_DEFAULT
 
 logger = logging.getLogger(__name__)
@@ -323,32 +322,6 @@ def page_text_from_words(page: pdfplumber.page.Page) -> str:
         lines.append(current_line)
 
     return "\n".join(" ".join(line) for line in lines)
-
-
-@contextlib.contextmanager
-def first_pages(pdf_path: Path, max_pages: int) -> Iterator[Iterator[pdfplumber.page.Page]]:
-    """The first ``max_pages`` pages of the PDF, in order; the page tree is not walked further.
-
-    ``pdf.pages`` (also with ``pdfplumber.open(pages=...)``) walks every page of the tree before
-    it filters, and ``PDF.close()`` walks it again to close them all, so a PDF that declares a
-    million pages costs a million page objects. Here the walk stops at ``max_pages``, each page
-    is closed once used, and the file is closed directly instead of through ``PDF.close()``.
-    """
-    with open(pdf_path, "rb") as stream:
-        pdf = pdfplumber.open(stream)
-
-        def walk() -> Iterator[pdfplumber.page.Page]:
-            doctop: float = 0
-            raw_pages = islice(PDFPage.create_pages(pdf.doc), max_pages)
-            for number, raw in enumerate(raw_pages, start=1):
-                page = pdfplumber.page.Page(pdf, raw, page_number=number, initial_doctop=doctop)
-                doctop += page.height
-                try:
-                    yield page
-                finally:
-                    page.close()
-
-        yield walk()
 
 
 def iter_pdf_pages_text(pdf_path: Path, max_pages: int) -> Iterable[tuple[int, str]]:

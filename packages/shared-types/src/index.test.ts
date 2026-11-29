@@ -3,9 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_ID_PATTERN,
   AGENT_SOURCES,
+  DOCUMENT_TOOL_FIELD_KINDS,
   MAX_SNIPPET_ID_LENGTH,
+  isDocumentToolFieldKind,
   isSearchHit,
   isSnippetId,
+  type DocumentTool,
+  type DocumentToolResult,
   type SearchHit,
 } from './index.js';
 
@@ -85,5 +89,58 @@ describe('isSnippetId', () => {
     const long = `a-${'1'.repeat(MAX_SNIPPET_ID_LENGTH)}`;
     expect(isSnippetId(long)).toBe(false);
     expect(isSnippetId(long.slice(0, MAX_SNIPPET_ID_LENGTH))).toBe(true);
+  });
+});
+
+describe('document tools', () => {
+  it('accepts every field kind and nothing else', () => {
+    for (const kind of DOCUMENT_TOOL_FIELD_KINDS) expect(isDocumentToolFieldKind(kind)).toBe(true);
+    for (const value of ['Text', 'chart', '', null, 1, undefined]) {
+      expect(isDocumentToolFieldKind(value)).toBe(false);
+    }
+  });
+
+  it('describes any tool and carries any payload', () => {
+    const tool: DocumentTool = {
+      id: 'demo-table',
+      label: 'Demo',
+      description: 'A tool that returns a table.',
+      supportedMime: ['application/pdf'],
+      kind: 'deterministic',
+      estimatedSeconds: 1,
+      extractionVersion: 1,
+      result: {
+        fields: [
+          { key: 'title', label: 'Title', kind: 'text' },
+          {
+            key: 'lines',
+            label: 'Lines',
+            kind: 'table',
+            columns: [{ key: 'amount', label: 'Amount', kind: 'number' }],
+          },
+        ],
+      },
+    };
+    const result: DocumentToolResult = {
+      toolId: tool.id,
+      bestConfidence: 1,
+      evidence: [],
+      extractionVersion: 1,
+      payload: { title: 'Report', lines: [{ amount: 3 }] },
+    };
+    expect(tool.result?.fields.map((field) => field.key)).toEqual(Object.keys(result.payload));
+  });
+
+  it('keeps registry entries without a result description valid', () => {
+    const older: DocumentTool = {
+      id: 'pdf-info',
+      label: 'PDF details',
+      description: 'Page count and metadata.',
+      supportedMime: ['application/pdf'],
+      kind: 'deterministic',
+      estimatedSeconds: 3,
+      extractionVersion: 1,
+    };
+    expect(older.result).toBeUndefined();
   });
 });

@@ -6,7 +6,13 @@
  * streaming, or one that ended early.
  */
 
-import type { AnswerCode, Citation, DocumentToolResult, Snippet } from '@polder-ai/shared-types';
+import type {
+  AnswerCode,
+  Citation,
+  DocumentToolResult,
+  DocumentToolResultField,
+  Snippet,
+} from '@polder-ai/shared-types';
 
 export type ChatMessageRole = 'user' | 'assistant' | 'error';
 
@@ -43,5 +49,7 @@ export interface ChatMessage {
   documentToolResult?: DocumentToolResult;
   /** Display name of the tool, as the document-tools service reported it. */
   documentToolLabel?: string;
+  /** The tool's result description from `GET /tools`, which drives the result card. */
+  documentToolFields?: DocumentToolResultField[];
   documentFileName?: string;
 }

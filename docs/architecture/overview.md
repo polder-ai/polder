@@ -46,7 +46,7 @@
 | Agents | `agents/filesystem`, `agents/confluence`, `agents/jira` | Ingest one kind of source into SQLite plus one FAISS shard per source unit; answer `search` and `ask` over HTTP |
 | Rerank | `services/rerank` | Cross-encoder rescoring so hits from different agents become comparable |
 | Fusion | `services/fusion` | Builds one grounded answer from the top hits and validates `[agent-id]` citations |
-| Document tools | `services/document-tools` | On-demand extraction jobs on uploaded files (first tool: countries of origin and dispatch from PDFs) |
+| Document tools | `services/document-tools` | On-demand extraction jobs on uploaded files behind a tool registry; each tool describes its result so the web app renders it generically (default tool: PDF details; optional example: countries of origin and dispatch in trade documents) |
 | Inference | llama.cpp `llama-server` | Any OpenAI-compatible server works; the supervisor starts llama.cpp on :8005 |
 | Embeddings | llama.cpp `llama-server --embedding` | Shared bge-m3 server on :8010 so agents don't each load the model |
 | Ollama | external, optional | Runs the file-share agent's document classifier only with `classifier.backend: ollama`, and the optional VLM OCR |

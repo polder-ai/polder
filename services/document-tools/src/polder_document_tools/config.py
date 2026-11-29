@@ -6,7 +6,8 @@ and the defaults below. The section uses camelCase keys because the API gateway 
 file; they map onto the snake_case fields here (``maxFileSizeMb`` -> ``max_file_size_mb``).
 
 List values in environment variables are JSON, for example
-``POLDER_DOCUMENT_TOOLS_ALLOWED_MIME_TYPES='["application/pdf"]'``.
+``POLDER_DOCUMENT_TOOLS_ALLOWED_MIME_TYPES='["application/pdf"]'`` or
+``POLDER_DOCUMENT_TOOLS_ENABLED_TOOLS='["pdf-info", "pdf-origin"]'``.
 """
 
 from __future__ import annotations
@@ -81,6 +82,9 @@ class DocumentToolsSettings(BaseSettings):
     max_render_pixels: int = Field(default=MAX_PIXELS_DEFAULT, ge=0)
     # Wall-clock limit of one job; a job that runs longer is marked failed.
     job_timeout_seconds: int = Field(default=300, ge=1)
+    # Ids of the registered tools to offer, in picker order. An unknown id fails at startup.
+    # pdf-origin (countries of origin and dispatch in trade documents) is an optional example.
+    enabled_tools: list[str] = Field(default_factory=lambda: ["pdf-info"])
 
     @field_validator("host")
     @classmethod

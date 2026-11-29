@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Document tools: a `pdf-info` tool, now the default, that reads a PDF's page count, title,
+  author, creation and modification dates, whether it has a text layer, and its word count. It
+  runs offline, uses no model, and needs no new dependency.
 - The filesystem agent's example `exclude_patterns` also skip credential file names in German,
   French, and Spanish, next to Dutch and English. Add the words for your language.
 - The setup wizard lists the model packs it finds on this computer (`polder-models-*.zip` in the
@@ -262,6 +265,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Document tools: a tool can be added without changes to the web app or the gateway. `GET /tools`
+  returns a result description per tool: the payload's fields, each with a key, a label in the
+  service language, and a kind (`text`, `number`, `boolean`, `date`, `list`, `countries`, or
+  `table`), and the web app renders results from it. In `@polder-ai/shared-types`,
+  `DocumentToolResult` is one generic type with `payload: Record<string, unknown>`;
+  `PdfOriginPayload` and `PdfOriginResult` are removed.
+- Document tools: `documentTools.enabledTools` chooses which tools are offered and in what order
+  (default `["pdf-info"]`). `pdf-origin` is an optional example for trade documents and is off by
+  default; add it to `enabledTools` to keep offering it.
 - A fresh install no longer creates database tables that no code uses. A new migration (000011)
   drops those tables from existing databases if they are present, so upgraded and fresh
   databases end with the same schema. The migration chain keeps every name and number, so

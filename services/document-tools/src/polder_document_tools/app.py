@@ -4,8 +4,8 @@ Loopback only (see :mod:`polder_document_tools.config`). Every route except ``/h
 the per-run bearer token (see :mod:`polder_document_tools.auth`). Endpoints:
 
 * ``GET  /healthz``             liveness probe, the only route without the token
-* ``GET  /tools``               the tool registry, with texts in the configured language
-* ``POST /extract`` (multipart) queue a tool run
+* ``GET  /tools``               the enabled tools, with texts in the configured language
+* ``POST /extract`` (multipart) queue a run of an enabled tool
 * ``GET  /jobs/{job_id}``       poll job status and result
 
 Hardening:
@@ -81,6 +81,8 @@ def _prepare_upload_dir(configured: str) -> tuple[Path, bool]:
 class _AppState:
     settings: DocumentToolsSettings | None = None
     catalog: Catalog | None = None
+    # Ids of the offered tools (the enabledTools setting), checked against the registry.
+    enabled_tools: tuple[str, ...] = ()
     store: queue_mod.JobStore | None = None
     upload_dir: Path | None = None
     owns_upload_dir: bool = False
@@ -120,9 +122,11 @@ async def _run_tool(job: queue_mod.Job) -> dict[str, Any]:
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     state.settings = settings
-    # Fail at startup, not on the first request, if a tool lacks texts in the catalog.
+    # Fail at startup, not on the first request, if a tool lacks texts in the catalog or the
+    # configuration names a tool that does not exist.
     state.catalog = load_catalog(CATALOG_PACKAGE, settings.language)
-    tool_ids = [tool.id for tool in tools_mod.list_tools(state.catalog)]
+    tools_mod.list_tools(state.catalog)
+    state.enabled_tools = tuple(tools_mod.resolve_enabled(settings.enabled_tools))
     state.store = queue_mod.JobStore()
     state.upload_dir, state.owns_upload_dir = _prepare_upload_dir(settings.upload_dir)
     loop = asyncio.get_running_loop()
@@ -150,13 +154,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             "service": SERVICE_NAME,
             "version": __version__,
             "language": settings.language,
-            "tools": tool_ids,
+            "tools": list(state.enabled_tools),
         },
     )
     try:
         yield
     finally:
         state.token = None
+        state.enabled_tools = ()
         tasks = [task for task in (state.worker_task, state.janitor_task) if task is not None]
         for task in tasks:
             task.cancel()
@@ -186,12 +191,18 @@ def healthz() -> HealthResponse:
     return HealthResponse(status="ok", service=SERVICE_NAME, version=__version__)
 
 
-@app.get("/tools", response_model=DocumentToolsRegistryResponse, response_model_by_alias=True)
+# exclude_none: a result field carries ``columns`` only when it is a table.
+@app.get(
+    "/tools",
+    response_model=DocumentToolsRegistryResponse,
+    response_model_by_alias=True,
+    response_model_exclude_none=True,
+)
 def get_tools() -> DocumentToolsRegistryResponse:
     catalog = state.catalog
     if catalog is None:
         raise HTTPException(status_code=503, detail="service starting")
-    return DocumentToolsRegistryResponse(tools=tools_mod.list_tools(catalog))
+    return DocumentToolsRegistryResponse(tools=tools_mod.list_tools(catalog, state.enabled_tools))
 
 
 def _parse_options(options: str | None) -> dict[str, Any]:
@@ -225,8 +236,8 @@ async def post_extract(
     if not file or not file.filename:
         raise HTTPException(status_code=422, detail="file is required")
 
-    # The tool must exist before anything touches the disk.
-    tool = tools_mod.get_tool(tool_id)
+    # The tool must exist and be enabled before anything touches the disk.
+    tool = tools_mod.get_tool(tool_id, state.enabled_tools)
     if tool is None:
         raise HTTPException(status_code=404, detail=f"unknown tool_id: {tool_id}")
 

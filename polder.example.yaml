@@ -152,6 +152,11 @@ documentTools:
   maxRenderPixels: 80000000
   # Wall-clock limit of one job in seconds; a job that runs longer is marked failed.
   jobTimeoutSeconds: 300
+  # Tools offered in the web app, in this order. pdf-info reads page count, title, author, dates,
+  # and text layer. pdf-origin, an example for trade documents, finds countries of origin and
+  # dispatch; add it to offer it. An unknown id stops the service at startup.
+  enabledTools:
+    - "pdf-info"
 
 # --- API gateway: bind address, TLS, and browser access -----------------------------------
 api:

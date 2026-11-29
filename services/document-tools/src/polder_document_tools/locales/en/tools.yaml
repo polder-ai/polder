@@ -1,8 +1,26 @@
 # Display texts of the registered document tools, served by GET /tools in the configured
-# language. English is the reference catalog: every tool needs a label and a description here.
+# language. English is the reference catalog: every tool needs a label, a description, and a
+# label per result field (tools.<id>.fields.<key>) here.
 tools:
+  pdf-info:
+    label: "Show PDF details"
+    description: >-
+      Reads the page count, title, author, and creation and modification dates of a PDF, and
+      whether it has a text layer. Works offline; no external API calls.
+    fields:
+      title: "Title"
+      author: "Author"
+      pageCount: "Pages"
+      created: "Created"
+      modified: "Modified"
+      hasTextLayer: "Text layer"
+      wordCount: "Words"
+      pagesRead: "Pages read"
   pdf-origin:
     label: "Determine countries of origin and dispatch"
     description: >-
       Deterministically detects the countries of origin and the country of dispatch in a PDF.
       Works offline; no external API calls.
+    fields:
+      originCountries: "Country of origin"
+      dispatchCountries: "Country of dispatch"

@@ -1,27 +1,73 @@
 /**
- * Renderer for assistant messages with
- * `kind === 'document-tool-result'`. v1 only handles the `pdf-origin` tool
- * payload but the component is keyed on `result.toolId` so future tools
- * (allergens, HS-codes, summaries) can hang their own renderer off the same
- * union without touching the chat plumbing.
+ * Renderer for assistant messages with `kind === 'document-tool-result'`,
+ * for any tool. What it shows comes from the tool's result description
+ * (`DocumentTool.result` from `GET /tools`): one section per field, in the
+ * order and with the labels the service gives, the value rendered by kind:
+ *   - text, number, date, boolean: one line, numbers and dates in the UI
+ *     language;
+ *   - list: chips;
+ *   - countries: chips with flag emoji, country name in the UI language and
+ *     the ISO 3166-1 alpha-2 code;
+ *   - table: a table with the field's columns.
+ * A kind this app does not know is shown as text; a value the tool did not
+ * find as "not found". Without a description (the tool is no longer listed)
+ * the fields are guessed from the payload, labelled with their keys.
  *
- * Visual:
+ * Also:
  *   - Header line: tool label + filename (when present).
- *   - "Country of origin" + "Country of shipment" sections, each rendered
- *     as a list of country chips (flag emoji + country name in the UI
- *     language + ISO2 code).
  *   - Confidence badge when `bestConfidence < 0.6` so users notice that the
  *     extractor's signal was weak (e.g. postcode-only fallback).
- *   - Collapsible "Evidence" section, default-collapsed; expanding reveals one
- *     row per evidence entry (page + confidence + snippet in code style).
+ *   - Collapsible "Evidence" section, default-collapsed and only when there
+ *     is evidence; expanding reveals one row per evidence entry (page +
+ *     confidence + snippet in code style).
+ *
+ * Every value is document data: it is interpolated as text, never as HTML.
  */
 
 import { Component, computed, inject, input, signal } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import type { DocumentToolResult, PdfOriginResult } from '@polder-ai/shared-types';
+import {
+  type DocumentToolCellKind,
+  type DocumentToolResult,
+  type DocumentToolResultField,
+  isDocumentToolFieldKind,
+} from '@polder-ai/shared-types';
 
 import { LanguageService } from '../../i18n/language.service';
-import { iso2ToFlag, iso2ToLabel } from '../../models/document-tool.model';
+import {
+  formatResultDate,
+  formatResultNumber,
+  inferResultFields,
+  isEmptyResultValue,
+  iso2ToFlag,
+  iso2ToLabel,
+  resultValueText,
+} from '../../models/document-tool.model';
+
+/** One rendered value: plain text, or a translation key (yes / no). */
+interface Cell {
+  text: string;
+  i18nKey: string | null;
+}
+
+interface Chip {
+  text: string;
+  /** Flag emoji of a country chip, else ''. */
+  flag: string;
+  /** ISO code of a country chip, else null. */
+  code: string | null;
+}
+
+/** One field, ready for the template. Only the members of its `display` are filled. */
+interface FieldView {
+  key: string;
+  label: string;
+  display: 'empty' | 'line' | 'chips' | 'table';
+  cell: Cell;
+  chips: Chip[];
+  columns: { key: string; label: string }[];
+  rows: Cell[][];
+}
 
 const LOW_CONFIDENCE_THRESHOLD = 0.6;
 
@@ -48,81 +94,98 @@ const LOW_CONFIDENCE_THRESHOLD = 0.6;
         }
       </header>
 
-      @if (isOrigin()) {
-        @if (originPayload(); as p) {
-          <section class="section" data-testid="doc-tool-origin">
-            <h3 class="section-title">{{ 'chat.documentResult.origin' | transloco }}</h3>
-            @if (p.originCountries.length === 0) {
+      @for (field of fieldViews(); track field.key) {
+        <section class="section" [attr.data-testid]="'doc-tool-field-' + field.key">
+          <h3 class="section-title">{{ field.label }}</h3>
+          @switch (field.display) {
+            @case ('empty') {
               <p class="empty">{{ 'chat.documentResult.notFound' | transloco }}</p>
-            } @else {
+            }
+            @case ('line') {
+              <p class="value" data-testid="doc-tool-value">
+                @if (field.cell.i18nKey) {
+                  {{ field.cell.i18nKey | transloco }}
+                } @else {
+                  {{ field.cell.text }}
+                }
+              </p>
+            }
+            @case ('chips') {
               <ul class="chips">
-                @for (code of p.originCountries; track code) {
-                  <li
-                    class="chip"
-                    [attr.aria-label]="chipAriaLabel(code)"
-                    data-testid="doc-tool-chip-origin"
-                  >
-                    <span class="chip-flag" aria-hidden="true">{{ flagOf(code) }}</span>
-                    <span class="chip-name">{{ labelOf(code) }}</span>
-                    <span class="chip-iso">{{ code }}</span>
+                @for (chip of field.chips; track $index) {
+                  <li class="chip" [attr.aria-label]="chip.text" data-testid="doc-tool-chip">
+                    @if (chip.flag) {
+                      <span class="chip-flag" aria-hidden="true">{{ chip.flag }}</span>
+                    }
+                    <span class="chip-name">{{ chip.text }}</span>
+                    @if (chip.code) {
+                      <span class="chip-iso">{{ chip.code }}</span>
+                    }
                   </li>
                 }
               </ul>
             }
-          </section>
-
-          <section class="section">
-            <h3 class="section-title">{{ 'chat.documentResult.shipping' | transloco }}</h3>
-            @if (p.dispatchCountries.length === 0) {
-              <p class="empty">{{ 'chat.documentResult.notFound' | transloco }}</p>
-            } @else {
-              <ul class="chips">
-                @for (code of p.dispatchCountries; track code) {
-                  <li
-                    class="chip"
-                    [attr.aria-label]="chipAriaLabel(code)"
-                    data-testid="doc-tool-chip-shipping"
-                  >
-                    <span class="chip-flag" aria-hidden="true">{{ flagOf(code) }}</span>
-                    <span class="chip-name">{{ labelOf(code) }}</span>
-                    <span class="chip-iso">{{ code }}</span>
-                  </li>
-                }
-              </ul>
+            @case ('table') {
+              <div class="table-wrap">
+                <table class="table" [attr.aria-label]="field.label" data-testid="doc-tool-table">
+                  <thead>
+                    <tr>
+                      @for (column of field.columns; track column.key) {
+                        <th scope="col">{{ column.label }}</th>
+                      }
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (row of field.rows; track $index) {
+                      <tr>
+                        @for (cell of row; track $index) {
+                          <td>
+                            @if (cell.i18nKey) {
+                              {{ cell.i18nKey | transloco }}
+                            } @else {
+                              {{ cell.text }}
+                            }
+                          </td>
+                        }
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
             }
-          </section>
-        }
-      } @else {
-        <p class="empty">
-          {{ 'chat.documentResult.unknown' | transloco: { toolId: result().toolId } }}
-        </p>
+          }
+        </section>
+      } @empty {
+        <p class="empty">{{ 'chat.documentResult.noFields' | transloco }}</p>
       }
 
-      <section class="evidence">
-        <button
-          type="button"
-          class="evidence-toggle"
-          data-testid="doc-tool-evidence-toggle"
-          [attr.aria-expanded]="evidenceOpen()"
-          (click)="toggleEvidence()"
-        >
-          <span class="caret" [class.caret-open]="evidenceOpen()" aria-hidden="true">▸</span>
-          {{ 'chat.documentResult.evidence' | transloco: { count: result().evidence.length } }}
-        </button>
-        @if (evidenceOpen()) {
-          <ul class="evidence-list" data-testid="doc-tool-evidence-list">
-            @for (row of result().evidence; track $index) {
-              <li class="evidence-row">
-                <div class="evidence-meta">
-                  <span class="evidence-page">p. {{ row.page }}</span>
-                  <span class="evidence-conf">conf {{ formatConf(row.confidence) }}</span>
-                </div>
-                <pre class="evidence-snippet">{{ row.snippet }}</pre>
-              </li>
-            }
-          </ul>
-        }
-      </section>
+      @if (result().evidence.length > 0) {
+        <section class="evidence">
+          <button
+            type="button"
+            class="evidence-toggle"
+            data-testid="doc-tool-evidence-toggle"
+            [attr.aria-expanded]="evidenceOpen()"
+            (click)="toggleEvidence()"
+          >
+            <span class="caret" [class.caret-open]="evidenceOpen()" aria-hidden="true">▸</span>
+            {{ 'chat.documentResult.evidence' | transloco: { count: result().evidence.length } }}
+          </button>
+          @if (evidenceOpen()) {
+            <ul class="evidence-list" data-testid="doc-tool-evidence-list">
+              @for (row of result().evidence; track $index) {
+                <li class="evidence-row">
+                  <div class="evidence-meta">
+                    <span class="evidence-page">p. {{ row.page }}</span>
+                    <span class="evidence-conf">conf {{ formatConf(row.confidence) }}</span>
+                  </div>
+                  <pre class="evidence-snippet">{{ row.snippet }}</pre>
+                </li>
+              }
+            </ul>
+          }
+        </section>
+      }
     </article>
   `,
   styles: [
@@ -209,6 +272,28 @@ const LOW_CONFIDENCE_THRESHOLD = 0.6;
         font-variant-numeric: tabular-nums;
         letter-spacing: 0.04em;
       }
+      .value {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .table-wrap {
+        overflow-x: auto;
+      }
+      .table {
+        border-collapse: collapse;
+        font-size: 0.85rem;
+      }
+      .table th,
+      .table td {
+        border: 1px solid var(--pl-border);
+        padding: 4px 8px;
+        text-align: start;
+        vertical-align: top;
+      }
+      .table th {
+        background: var(--pl-bg);
+        font-weight: 600;
+      }
       .empty {
         margin: 0;
         color: var(--pl-fg-muted);
@@ -290,31 +375,19 @@ export class DocumentToolResultComponent {
     () => this.result().bestConfidence < LOW_CONFIDENCE_THRESHOLD,
   );
 
-  readonly isOrigin = computed<boolean>(() => this.result().toolId === 'pdf-origin');
+  /** The result description of the tool, from `GET /tools`; null when unknown. */
+  readonly fields = input<DocumentToolResultField[] | null>(null);
 
-  readonly originPayload = computed<PdfOriginResult['payload'] | null>(() => {
-    const r = this.result();
-    if (r.toolId !== 'pdf-origin') {
-      return null;
-    }
-    return (r as PdfOriginResult).payload;
+  /** One view per described field, re-rendered when the UI language changes. */
+  readonly fieldViews = computed<FieldView[]>(() => {
+    const payload = this.result().payload ?? {};
+    const lang = this.language.lang();
+    const fields = this.fields() ?? inferResultFields(payload);
+    return fields.map((field) => fieldView(field, payload[field.key], lang));
   });
 
   toggleEvidence(): void {
     this._evidenceOpen.update((v) => !v);
-  }
-
-  flagOf(code: string): string {
-    return iso2ToFlag(code);
-  }
-
-  /** Country name in the active UI language. */
-  labelOf(code: string): string {
-    return iso2ToLabel(code, this.language.lang());
-  }
-
-  chipAriaLabel(code: string): string {
-    return this.labelOf(code);
   }
 
   formatConf(value: number): string {
@@ -323,4 +396,76 @@ export class DocumentToolResultComponent {
     }
     return `${Math.round(value * 100)}%`;
   }
+}
+
+function textCell(text: string): Cell {
+  return { text, i18nKey: null };
+}
+
+/** A single value rendered by its (cell) kind; a value of an unexpected type as text. */
+function cellOf(value: unknown, kind: DocumentToolCellKind, lang: string): Cell {
+  if (kind === 'number' && typeof value === 'number' && Number.isFinite(value)) {
+    return textCell(formatResultNumber(value, lang));
+  }
+  if (kind === 'boolean' && typeof value === 'boolean') {
+    return { text: '', i18nKey: value ? 'chat.documentResult.yes' : 'chat.documentResult.no' };
+  }
+  if (kind === 'date' && typeof value === 'string') {
+    return textCell(formatResultDate(value, lang));
+  }
+  return textCell(resultValueText(value));
+}
+
+function countryChip(value: unknown, lang: string): Chip {
+  const code = resultValueText(value).trim().toUpperCase();
+  return { text: iso2ToLabel(code, lang), flag: iso2ToFlag(code), code };
+}
+
+function fieldView(field: DocumentToolResultField, value: unknown, lang: string): FieldView {
+  const view: FieldView = {
+    key: field.key,
+    label: field.label || field.key,
+    display: 'empty',
+    cell: textCell(''),
+    chips: [],
+    columns: [],
+    rows: [],
+  };
+  if (isEmptyResultValue(value)) {
+    return view;
+  }
+  const kind = isDocumentToolFieldKind(field.kind) ? field.kind : 'text';
+  if (Array.isArray(value) && (kind === 'list' || kind === 'countries')) {
+    view.display = 'chips';
+    view.chips = value.map((item) =>
+      kind === 'countries'
+        ? countryChip(item, lang)
+        : { text: resultValueText(item), flag: '', code: null },
+    );
+    return view;
+  }
+  if (Array.isArray(value) && kind === 'table') {
+    const columns = field.columns ?? [];
+    view.display = 'table';
+    view.columns = columns.map((column) => ({
+      key: column.key,
+      label: column.label || column.key,
+    }));
+    view.rows = value.map((row) =>
+      columns.map((column) => {
+        const cell =
+          row !== null && typeof row === 'object' && !Array.isArray(row)
+            ? (row as Record<string, unknown>)[column.key]
+            : undefined;
+        return isEmptyResultValue(cell) ? textCell('') : cellOf(cell, column.kind, lang);
+      }),
+    );
+    return view;
+  }
+  view.display = 'line';
+  view.cell =
+    kind === 'number' || kind === 'boolean' || kind === 'date'
+      ? cellOf(value, kind, lang)
+      : textCell(resultValueText(value));
+  return view;
 }

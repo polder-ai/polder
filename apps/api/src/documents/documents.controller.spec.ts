@@ -250,18 +250,24 @@ describe('DocumentsController', () => {
     await expect(controller.tools(fakeReq())).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
-  it('GET /tools returns the registry with label and description', async () => {
+  it('GET /tools returns the registry with label, description and result description', async () => {
     const { controller, client } = build();
     const registry = {
       tools: [
         {
-          id: 'pdf-origin',
-          label: 'Determine countries of origin and dispatch',
-          description: 'Deterministically detects the countries of origin and dispatch in a PDF.',
+          id: 'pdf-info',
+          label: 'Show PDF details',
+          description: 'Reads the page count, title, author and dates of a PDF.',
           supportedMime: ['application/pdf'],
           kind: 'deterministic' as const,
-          estimatedSeconds: 8,
+          estimatedSeconds: 3,
           extractionVersion: 1,
+          result: {
+            fields: [
+              { key: 'title', label: 'Title', kind: 'text' as const },
+              { key: 'hasTextLayer', label: 'Text layer', kind: 'boolean' as const },
+            ],
+          },
         },
       ],
     };

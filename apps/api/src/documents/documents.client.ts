@@ -7,7 +7,9 @@
  * 127.0.0.1:8007 by default and exposes /tools, /extract (multipart),
  * /jobs/{id} and /healthz — see the "Document tools" section of
  * shared-types for the wire contract. `GET /tools` returns each tool's
- * `label` and `description` in the service's configured language.
+ * `label`, `description` and result description in the service's configured
+ * language; a job's result carries the tool's own `payload`. Both pass
+ * through unchanged, so a new tool needs no gateway change.
  *
  * Connection failures (ECONNREFUSED / timeout / DNS) bubble up to the
  * caller, who maps them to HTTP 503 `document_service_unavailable`.

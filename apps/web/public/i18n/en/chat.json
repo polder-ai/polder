@@ -104,10 +104,10 @@
   "documentResult": {
     "title": "Document analysis",
     "lowConfidence": "Low confidence",
-    "origin": "Country of origin",
-    "shipping": "Country of shipment",
     "notFound": "Not found in this document.",
-    "unknown": "Unknown tool result: {{ toolId }}",
+    "noFields": "This tool returned no results.",
+    "yes": "Yes",
+    "no": "No",
     "evidence": "Evidence ({{ count }})"
   },
   "sidebar": {

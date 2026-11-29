@@ -152,6 +152,7 @@ const MAX_STRIP_IMAGES = 6;
               <pl-document-tool-result
                 [result]="docResult"
                 [toolLabel]="message().documentToolLabel ?? null"
+                [fields]="message().documentToolFields ?? null"
                 [fileName]="message().documentFileName ?? null"
               />
             } @else if (message().answerCode && !message().streaming) {

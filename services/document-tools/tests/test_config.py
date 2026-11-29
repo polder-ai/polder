@@ -20,6 +20,7 @@ def _write_platform_config(root: Path, text: str) -> None:
 
 def test_defaults_without_config_file(monkeypatch):
     monkeypatch.delenv("POLDER_DOCUMENT_TOOLS_UPLOAD_DIR")
+    monkeypatch.delenv("POLDER_DOCUMENT_TOOLS_ENABLED_TOOLS")
     settings = get_settings()
     assert settings.host == "127.0.0.1"
     assert settings.port == 8007
@@ -30,13 +31,17 @@ def test_defaults_without_config_file(monkeypatch):
     assert settings.janitor_interval_seconds == 30
     assert settings.upload_dir == ""
     assert settings.language == "en"
+    # pdf-origin is an optional example: only pdf-info is offered by default.
+    assert settings.enabled_tools == ["pdf-info"]
 
 
-def test_platform_section_uses_camel_case_keys(tmp_path):
+def test_platform_section_uses_camel_case_keys(tmp_path, monkeypatch):
+    monkeypatch.delenv("POLDER_DOCUMENT_TOOLS_ENABLED_TOOLS")
     _write_platform_config(
         tmp_path,
         "documentTools:\n  port: 9007\n  maxFileSizeMb: 5\n  jobRetentionMinutes: 10\n"
-        "  janitorIntervalSeconds: 5\n  language: nl\n  allowedMimeTypes: [application/pdf]\n",
+        "  janitorIntervalSeconds: 5\n  language: nl\n  allowedMimeTypes: [application/pdf]\n"
+        "  enabledTools: [pdf-origin, pdf-info]\n",
     )
     settings = get_settings()
     assert settings.port == 9007
@@ -44,6 +49,7 @@ def test_platform_section_uses_camel_case_keys(tmp_path):
     assert settings.job_retention_minutes == 10
     assert settings.janitor_interval_seconds == 5
     assert settings.language == "nl"
+    assert settings.enabled_tools == ["pdf-origin", "pdf-info"]
 
 
 def test_other_sections_are_ignored(tmp_path):
@@ -64,6 +70,8 @@ def test_mime_types_from_environment_are_json(monkeypatch):
         "POLDER_DOCUMENT_TOOLS_ALLOWED_MIME_TYPES", '["application/pdf", "text/x-test"]'
     )
     assert get_settings().allowed_mime_types == ["application/pdf", "text/x-test"]
+    monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_ENABLED_TOOLS", '["pdf-origin"]')
+    assert get_settings().enabled_tools == ["pdf-origin"]
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "::1", "localhost"])
@@ -98,3 +106,5 @@ def test_example_section_covers_every_setting():
     assert set(values) == set(DocumentToolsSettings.model_fields)
     # The shipped example must itself be a valid configuration.
     assert DocumentToolsSettings(**values).language == "en"
+    # The example ships the default tool set: pdf-origin stays opt-in.
+    assert values["enabled_tools"] == ["pdf-info"]

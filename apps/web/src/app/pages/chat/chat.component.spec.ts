@@ -34,8 +34,8 @@ import type {
   DocumentExtractResponse,
   DocumentJobStatus,
   DocumentTool,
+  DocumentToolResult,
   ListThreadsResponse,
-  PdfOriginResult,
   Snippet,
   StreamEvent,
   ThreadDetailResponse,
@@ -98,9 +98,15 @@ const PDF_TOOL: DocumentTool = {
   kind: 'deterministic',
   estimatedSeconds: 8,
   extractionVersion: 1,
+  result: {
+    fields: [
+      { key: 'originCountries', label: 'Country of origin', kind: 'countries' },
+      { key: 'dispatchCountries', label: 'Country of dispatch', kind: 'countries' },
+    ],
+  },
 };
 
-const PDF_RESULT: PdfOriginResult = {
+const PDF_RESULT: DocumentToolResult = {
   toolId: 'pdf-origin',
   bestConfidence: 0.9,
   extractionVersion: 1,
@@ -592,9 +598,12 @@ describe('ChatPageComponent', () => {
       await settle();
 
       expect(page.docToolError()).toBeNull();
+      // The card follows the tool's result description: country names, not raw codes.
       expect(
-        root().querySelector('[data-testid="doc-tool-result"] [data-testid="doc-tool-chip-origin"]')
-          ?.textContent,
+        root().querySelector(
+          '[data-testid="doc-tool-result"] [data-testid="doc-tool-field-originCountries"] ' +
+            '[data-testid="doc-tool-chip"]',
+        )?.textContent,
       ).toContain('Germany');
     });
   });

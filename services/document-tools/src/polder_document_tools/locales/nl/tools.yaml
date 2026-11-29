@@ -1,8 +1,25 @@
 # Weergaveteksten van de geregistreerde documenttools, door GET /tools geleverd in de
 # ingestelde taal. Het Engels is de referentiecatalogus; hier staat de Nederlandse vertaling.
 tools:
+  pdf-info:
+    label: "Toon PDF-gegevens"
+    description: >-
+      Leest het aantal pagina's, de titel, de auteur en de datums van aanmaken en wijzigen van
+      een PDF, en of er een tekstlaag is. Werkt offline; geen externe API-calls.
+    fields:
+      title: "Titel"
+      author: "Auteur"
+      pageCount: "Pagina's"
+      created: "Aangemaakt"
+      modified: "Gewijzigd"
+      hasTextLayer: "Tekstlaag"
+      wordCount: "Woorden"
+      pagesRead: "Gelezen pagina's"
   pdf-origin:
     label: "Bepaal landen van herkomst en verzending"
     description: >-
       Detecteert deterministisch landen van oorsprong en het land van verzending in een PDF.
       Werkt offline; geen externe API-calls.
+    fields:
+      originCountries: "Land van oorsprong"
+      dispatchCountries: "Land van verzending"

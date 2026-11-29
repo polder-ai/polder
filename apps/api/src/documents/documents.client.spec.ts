@@ -1,8 +1,9 @@
 /**
  * Unit tests for DocumentsClient against the wire contract of the
  * document-tools service (services/document-tools): `GET /tools` with
- * `label`/`description`, multipart `POST /extract` without the original
- * filename, `GET /jobs/{jobId}` with the `pdf-origin` payload, and the
+ * `label`/`description` and the result description, multipart `POST /extract`
+ * without the original filename, `GET /jobs/{jobId}` with a tool's generic
+ * payload passed through unchanged, and the
  * unreachable / non-2xx mapping. Every call carries the service's bearer token
  * (#120), only to a loopback endpoint, and never follows a redirect.
  */
@@ -96,17 +97,29 @@ describe('DocumentsClient', () => {
   let fetchMock: jest.SpyInstance;
   afterEach(() => fetchMock?.mockRestore());
 
-  it('GET /tools returns the registry with label and description', async () => {
+  it('GET /tools returns the registry with label, description and result description', async () => {
     const registry: DocumentToolsRegistryResponse = {
       tools: [
         {
-          id: 'pdf-origin',
-          label: 'Determine countries of origin and dispatch',
-          description: 'Deterministically detects the countries of origin and dispatch in a PDF.',
+          id: 'pdf-info',
+          label: 'Show PDF details',
+          description: 'Reads the page count, title, author and dates of a PDF.',
           supportedMime: ['application/pdf'],
           kind: 'deterministic',
-          estimatedSeconds: 8,
+          estimatedSeconds: 3,
           extractionVersion: 1,
+          result: {
+            fields: [
+              { key: 'title', label: 'Title', kind: 'text' },
+              { key: 'pageCount', label: 'Pages', kind: 'number' },
+              {
+                key: 'lines',
+                label: 'Lines',
+                kind: 'table',
+                columns: [{ key: 'amount', label: 'Amount', kind: 'number' }],
+              },
+            ],
+          },
         },
       ],
     };
@@ -149,10 +162,17 @@ describe('DocumentsClient', () => {
     expect(file.type).toBe('application/pdf');
   });
 
-  it('GET /jobs/{jobId} returns the pdf-origin result with originCountries and dispatchCountries', async () => {
+  it('GET /jobs/{jobId} passes a tool result with its generic payload through unchanged', async () => {
+    const payload = {
+      title: 'Quarterly report',
+      pageCount: 2,
+      created: '2000-01-01T00:00:00+00:00',
+      hasTextLayer: true,
+      lines: [{ amount: 3 }],
+    };
     const status: DocumentJobStatus = {
       jobId: JOB_ID,
-      toolId: 'pdf-origin',
+      toolId: 'pdf-info',
       status: 'done',
       fileSha256: 'a'.repeat(64),
       fileSizeBytes: 2048,
@@ -166,18 +186,18 @@ describe('DocumentsClient', () => {
       queueSize: 0,
       isBusy: false,
       result: {
-        toolId: 'pdf-origin',
-        bestConfidence: 0.82,
-        evidence: [{ page: 1, confidence: 0.82, snippet: 'Country of origin: Germany' }],
+        toolId: 'pdf-info',
+        bestConfidence: 1,
+        evidence: [],
         extractionVersion: 1,
-        payload: { originCountries: ['DE'], dispatchCountries: ['GB'] },
+        payload,
       },
       error: null,
     };
     fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse(status));
     const res = await new DocumentsClient(cfg).getJob(JOB_ID);
     expect(fetchMock.mock.calls[0][0]).toBe(`http://127.0.0.1:8007/jobs/${JOB_ID}`);
-    expect(res.result?.payload).toEqual({ originCountries: ['DE'], dispatchCountries: ['GB'] });
+    expect(res).toEqual(status);
   });
 
   it('maps a connection failure to DocumentsSidecarUnreachableError', async () => {
