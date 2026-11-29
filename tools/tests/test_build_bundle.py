@@ -668,6 +668,36 @@ def test_bytecode_as_the_build_compiles_it_names_no_build_folder(tmp_path: Path)
     assert bb.build_path_leaks(bundle, [tmp_path, bundle]) == []
 
 
+@pytest.mark.parametrize(
+    ("env", "home_checked"),
+    [
+        ({}, True),
+        ({"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}, False),
+        ({"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}, True),
+        ({"RUNNER_ENVIRONMENT": "github-hosted"}, True),
+    ],
+)
+def test_leak_folders_skip_home_only_on_a_github_hosted_runner(
+    tmp_path: Path, env: dict[str, str], home_checked: bool
+) -> None:
+    # A GitHub-hosted runner's home (runneradmin, runner) is the account upstream wheels and
+    # llama.cpp were built under, so their binaries name it; anywhere else home stays checked.
+    root, out, home = tmp_path / "checkout", tmp_path / "out", tmp_path / "home"
+    folders = bb.leak_folders(root, out, home=home, env=env)
+    assert folders[:2] == [root, out]
+    assert (home in folders) is home_checked
+
+
+def test_a_hosted_runner_still_refuses_the_checkout_path(tmp_path: Path) -> None:
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    checkout = tmp_path / "checkout"
+    (bundle / "leak.txt").write_text(f"built in {checkout}", encoding="utf-8")
+    hosted = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
+    folders = bb.leak_folders(checkout, tmp_path / "out", home=tmp_path / "home", env=hosted)
+    assert bb.build_path_leaks(bundle, folders) == ["leak.txt"]
+
+
 def test_leak_needles_cover_slashes_escapes_and_utf16() -> None:
     folder = Path("/home/builder/checkout")
     needles = bb.leak_needles([folder])

@@ -1750,7 +1750,7 @@ class Build:
         if problems:
             shown = "\n  ".join(problems[:50])
             raise BuildError(f"the bundle holds files that must never ship:\n  {shown}")
-        leaks = build_path_leaks(self.bundle, [self.root, self.out.resolve(), Path.home()])
+        leaks = build_path_leaks(self.bundle, leak_folders(self.root, self.out.resolve()))
         if leaks:
             shown = "\n  ".join(leaks[:50])
             raise BuildError(f"files in the bundle name a folder of the build machine:\n  {shown}")
@@ -1851,6 +1851,28 @@ def scrub_direct_urls(site: Path) -> list[str]:
 #: Files up to this size are scanned for build-machine paths, whatever their type (.pyc
 #: included); larger ones are upstream binaries (torch, node, llama.cpp) the build only copies.
 LEAK_SCAN_MAX = 16 * 1024 * 1024
+
+
+def leak_folders(
+    root: Path, out: Path, *, home: Path | None = None, env: Mapping[str, str] | None = None
+) -> list[Path]:
+    """The build-machine folders no bundled file may name: the checkout, the output, and home.
+
+    Home is left out on a GitHub-hosted runner (``GITHUB_ACTIONS`` is ``true`` and
+    ``RUNNER_ENVIRONMENT`` is ``github-hosted``). There it is a public, generic account
+    (``C:\\Users\\runneradmin``, ``/Users/runner``) that upstream wheels and llama.cpp were built
+    under too, so their compiled files name it without any of this build's paths leaking. A
+    self-hosted runner or a maintainer's machine keeps the home check.
+    """
+    environ = os.environ if env is None else env
+    hosted = (
+        environ.get("GITHUB_ACTIONS") == "true"
+        and environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    )
+    folders = [root, out]
+    if not hosted:
+        folders.append(Path.home() if home is None else home)
+    return folders
 
 
 def leak_needles(folders: Iterable[Path]) -> set[bytes]:
