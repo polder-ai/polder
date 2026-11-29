@@ -216,3 +216,45 @@ def test_project_chunks_carry_no_path_and_key_on_the_document_id(projects_settin
     assert record["doc_key"] == doc_key(record) == f"doc:{DID}"
     assert "abspath" not in record
     assert record["chunk"] == PRIVATE  # no title heading: the agent knows no display name
+
+
+def _ingest_into(settings, embedder, project_id: str) -> None:
+    paths = ProjectStore(settings.projects).paths(project_id)
+    paths.files_dir.mkdir(parents=True)
+    paths.file_path(DID, "txt").write_text(PRIVATE, encoding="utf-8")
+    with open_project_db(paths.db_path, create=True) as db:
+        db.add_document(DID, "txt", len(PRIVATE), "0" * 64)
+    ingest_project(settings, project_id, embedder=embedder)
+
+
+def test_project_shards_stay_loaded_up_to_the_cache_size_least_recent_out(
+    projects_settings, bow_embedder
+):
+    projects_settings.projects.shard_cache_size = 2
+    pids = [
+        "0b6f3f5e-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+        "1c7a4b6f-2d3e-4f60-9bac-1d2e3f4a5b6c",
+        "4fad7e92-5061-4283-8edf-4a5b6c7d8e9f",
+    ]
+    for pid in pids:
+        _ingest_into(projects_settings, bow_embedder, pid)
+    _domain_shard(projects_settings, bow_embedder, "GENERAL", "Shared text.")
+    domain = search_mod._get_shard(projects_settings.embeddings, "GENERAL")
+    store = ProjectStore(projects_settings.projects)
+
+    def cached_projects() -> list[str]:
+        return [
+            pid
+            for key in search_mod._bounded_cache
+            for pid in pids
+            if key.startswith(search_mod._cache_key(store.paths(pid).root))
+        ]
+
+    for pid in (pids[0], pids[1], pids[0], pids[2]):
+        assert search_project(projects_settings, pid, "kiwi orchard", 1)[0]["documentId"] == DID
+
+    # pids[1] was the least recently searched when pids[2] came in.
+    assert cached_projects() == [pids[0], pids[2]]
+    # The domain shards keep their own, unbounded cache.
+    assert search_mod._get_shard(projects_settings.embeddings, "GENERAL") is domain
+    assert len(search_mod._shard_cache) == 1

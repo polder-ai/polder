@@ -8,9 +8,17 @@ A job is one run of ``polder-filesystem-project-ingest --project <id>`` in a sub
 - at most one job per project. A request for a project whose job is running marks it for one
   more run afterwards, so an upload that arrives mid-job is never left queued;
 - :meth:`ProjectJobQueue.cancel` drops a waiting job and kills a running one, and returns only
-  when that process has exited, so the caller may then remove the project's files.
+  when that process has exited, so the caller may then remove the project's files;
+- a job is killed once it runs longer than ``projects.job_timeout_s`` for every document it
+  has to work on (one job takes all of a project's pending documents, so a fixed limit would
+  kill a large upload that is merely slow);
+- after every job, while it still counts as running, the ``after_job`` hook runs with whether
+  the job failed on its own (non-zero exit or timeout; a deliberate kill by :meth:`cancel` or
+  :meth:`stop` is no failure). The server uses it to count the failure against the documents
+  and to delete what a killed job left behind.
 
-The subprocess runs without the projects token in its environment.
+The subprocess runs without the projects token in its environment. Its stdout and stderr go to
+the null device: it logs to the agent's log file itself, and nothing it prints is buffered here.
 """
 
 from __future__ import annotations
@@ -29,6 +37,12 @@ INGEST_MODULE = "polder_agent_filesystem.cli.project_ingest"
 
 #: Runs one job for a project id; returns the exit code. Replaceable in tests.
 JobRunner = Callable[[str], Awaitable[int]]
+
+#: Called after each job with the project id and whether the job failed on its own.
+AfterJob = Callable[[str, bool], Awaitable[None]]
+
+#: How many documents a job for this project has to work on (blocking; run in a thread).
+JobSize = Callable[[str], int]
 
 #: How long cancel() waits for a job to end before it gives up waiting.
 CANCEL_WAIT_S = 30.0
@@ -62,11 +76,22 @@ class ProjectJobQueue:
         config_path: str | None = None,
         drop_env: tuple[str, ...] = (),
         runner: JobRunner | None = None,
+        timeout_s: float | None = None,
+        job_size: JobSize | None = None,
+        after_job: AfterJob | None = None,
     ) -> None:
+        """``timeout_s`` limits the subprocess, per document when ``job_size`` is given.
+
+        A ``runner`` (tests) runs without a limit: it cannot be killed.
+        """
         self._max = max(1, max_concurrent)
         self._config_path = config_path
         self._drop_env = drop_env
         self._runner = runner
+        self._timeout_s = timeout_s
+        self._job_size = job_size
+        self._after_job = after_job
+        self._stopping = False
         self._queue: asyncio.Queue[str] | None = None
         self._waiting: set[str] = set()
         self._rerun: set[str] = set()
@@ -81,6 +106,7 @@ class ProjectJobQueue:
     def start(self) -> None:
         if self._workers:
             return
+        self._stopping = False
         self._queue = asyncio.Queue()
         self._idle = asyncio.Event()
         self._update_idle()
@@ -90,6 +116,8 @@ class ProjectJobQueue:
 
     async def stop(self) -> None:
         """Stop the workers and kill running jobs (their documents are queued again at start)."""
+        self._stopping = True
+        self._cancelled.update(self._running)  # a deliberate kill, not the documents' fault
         for project_id in list(self._running):
             await self._kill(project_id)
         for task in self._workers:
@@ -166,15 +194,27 @@ class ProjectJobQueue:
             self._running[project_id] = None
             finished = self._finished[project_id] = asyncio.Event()
             self._update_idle()
+            failed = False
             try:
                 code = await self._run(project_id)
-                if code != 0:
+                if code != 0 and project_id not in self._cancelled:
+                    failed = True
                     logger.warning("Project %s: ingest job exited with code %d", project_id, code)
             except asyncio.CancelledError:
                 raise
             except Exception:
+                # The process never started: no document was worked on, nothing to count.
                 logger.error("Project %s: ingest job could not run", project_id, exc_info=True)
             finally:
+                if self._after_job is not None and not self._stopping:
+                    try:
+                        await self._after_job(project_id, failed)
+                    except Exception as exc:
+                        logger.warning(
+                            "Project %s: clean-up after the ingest job failed (%s)",
+                            project_id,
+                            type(exc).__name__,
+                        )
                 self._running.pop(project_id, None)
                 self._finished.pop(project_id, None)
                 self._cancelled.discard(project_id)
@@ -187,26 +227,28 @@ class ProjectJobQueue:
     async def _run(self, project_id: str) -> int:
         if self._runner is not None:
             return await self._runner(project_id)
+        limit = self._timeout_s
+        if limit is not None and self._job_size is not None:
+            limit *= max(1, await asyncio.to_thread(self._job_size, project_id))
         cmd = ingest_command(project_id, self._config_path)
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
             env=child_environment(self._drop_env),
         )
         self._running[project_id] = proc
         if project_id in self._cancelled:
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
-        _, stderr = await proc.communicate()
-        code = proc.returncode if proc.returncode is not None else -1
-        if code != 0 and stderr:
-            # The job logs to the agent's log file itself; the tail is only for a crash
-            # before logging was set up, and stays at DEBUG.
-            logger.debug(
-                "Project %s: ingest stderr tail: %s",
-                project_id,
-                stderr.decode(errors="replace").strip()[-500:],
+        try:
+            await asyncio.wait_for(proc.wait(), limit)
+        except TimeoutError:
+            logger.warning(
+                "Project %s: ingest job ran longer than %ss and is killed", project_id, f"{limit:g}"
             )
-        return code
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+        return proc.returncode if proc.returncode is not None else -1

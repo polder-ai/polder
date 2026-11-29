@@ -3,7 +3,8 @@
 Opens only ``<project>/index/``, never a domain shard, and the domain search never sees a
 project shard: ``rag.search.discover_shards`` lists only the top of ``embeddings.index_dir``, and
 the shard cache is keyed by file path, so a project shard can never stand in for a domain shard
-of the same name.
+of the same name. Project shards live in the cache's bounded part: at most
+``projects.shard_cache_size`` of them stay loaded, the least recently searched leaves first.
 
 Only documents that are ``ready`` right now count. A deleted document leaves the database in the
 same transaction that deletes it, so its vectors, which stay in the shard until the next job
@@ -52,7 +53,11 @@ def search_project(
     if not ready:
         return []
 
-    mgr = search_mod._get_shard(embeddings_config(settings, paths), SHARD_DOMAIN)
+    mgr = search_mod._get_shard(
+        embeddings_config(settings, paths),
+        SHARD_DOMAIN,
+        max_cached=settings.projects.shard_cache_size,
+    )
     if mgr is None or mgr.total_vectors == 0:
         return []
 

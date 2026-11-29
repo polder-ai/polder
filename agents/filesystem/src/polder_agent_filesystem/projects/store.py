@@ -44,6 +44,8 @@ from polder_agent_filesystem.config import (
     Settings,
 )
 from polder_agent_filesystem.projects import (
+    ERROR_INDEX_FAILED,
+    ERROR_PARSE_FAILED,
     PENDING_STATUSES,
     STATUS_FAILED,
     STATUS_INDEXING,
@@ -83,6 +85,7 @@ CREATE TABLE IF NOT EXISTS project_documents (
     status TEXT NOT NULL,          -- queued | parsing | indexing | ready | failed
     error_code TEXT,               -- shared-types PROJECT_DOCUMENT_ERROR_CODES, when failed
     full_text TEXT,                -- extracted, redacted text: the source of every chunk
+    attempts INTEGER NOT NULL DEFAULT 0,  -- failed jobs it took part in (see record_failed_job)
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -190,7 +193,18 @@ class ProjectDatabase(Database):
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.executescript(PROJECT_SCHEMA)
+            self._migrate_project_schema(self._conn)
             self._conn.commit()
+
+    @staticmethod
+    def _migrate_project_schema(conn: sqlite3.Connection) -> None:
+        """Bring a database created by an earlier version up to date (idempotent)."""
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(project_documents)")}
+        if "attempts" not in cols:
+            conn.execute(
+                "ALTER TABLE project_documents ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
+            )
+            logger.info("Migration: added project_documents.attempts")
 
     # --- documents ---
 
@@ -245,6 +259,15 @@ class ProjectDatabase(Database):
         rows = self._query("SELECT id FROM project_documents WHERE status = ?", (STATUS_READY,))
         return {r["id"] for r in rows}
 
+    def pending_document_count(self) -> int:
+        """Documents a job still has to work on."""
+        placeholders = ",".join("?" * len(PENDING_STATUSES))
+        rows = self._query(
+            f"SELECT COUNT(*) AS n FROM project_documents WHERE status IN ({placeholders})",
+            PENDING_STATUSES,
+        )
+        return int(rows[0]["n"])
+
     def has_pending_work(self) -> bool:
         placeholders = ",".join("?" * len(PENDING_STATUSES))
         rows = self._query(
@@ -286,8 +309,48 @@ class ProjectDatabase(Database):
         self.upsert_media_for_file(document_id, media)
         return True
 
+    def record_failed_job(self, max_attempts: int) -> tuple[int, int]:
+        """Count a job that crashed or timed out against the documents it was working on.
+
+        A job parses one document at a time and only then indexes the parsed ones, so the
+        statuses it left show where it died: in ``parsing`` (that one document is to blame),
+        else in ``indexing`` (the whole batch is). Those documents get one more attempt; once
+        they reach ``max_attempts`` they end ``failed`` (``parse_failed`` or ``index_failed``)
+        and no job takes them again. Called only for jobs that failed on their own, never for
+        one the server killed on purpose. Returns (documents counted, documents failed).
+        """
+        with self._lock:
+            conn = self._connection
+            parsing = conn.execute(
+                "SELECT 1 FROM project_documents WHERE status = ? LIMIT 1", (STATUS_PARSING,)
+            ).fetchone()
+            stage, code = (
+                (STATUS_PARSING, ERROR_PARSE_FAILED)
+                if parsing
+                else (STATUS_INDEXING, ERROR_INDEX_FAILED)
+            )
+            counted = conn.execute(
+                "UPDATE project_documents SET attempts = attempts + 1 WHERE status = ?",
+                (stage,),
+            ).rowcount
+            failed = conn.execute(
+                "UPDATE project_documents SET status = ?, error_code = ?, updated_at = ? "
+                "WHERE status = ? AND attempts >= ?",
+                (STATUS_FAILED, code, _now_iso(), stage, max_attempts),
+            ).rowcount
+            conn.commit()
+            return counted, failed
+
+    def media_ids(self) -> set[str]:
+        """Ids of the images the database knows (the rest of ``media/`` is a leftover)."""
+        return {r["media_id"] for r in self._query("SELECT media_id FROM media")}
+
     def requeue_interrupted(self) -> int:
-        """Queue documents a crash left in ``parsing`` or ``indexing`` again."""
+        """Queue documents a crash left in ``parsing`` or ``indexing`` again.
+
+        No attempt is counted here: :meth:`record_failed_job` did that when the job failed,
+        and a document a server stop or a deletion interrupted is not to blame.
+        """
         cur = self._execute(
             "UPDATE project_documents SET status = ?, updated_at = ? WHERE status IN (?, ?)",
             (STATUS_QUEUED, _now_iso(), STATUS_PARSING, STATUS_INDEXING),
@@ -485,6 +548,31 @@ class ProjectStore:
                 except OSError:
                     logger.warning("Could not delete a removed project's leftovers yet")
         return swept
+
+    def remove_stray_media(self, paths: ProjectPaths, known_media_ids: set[str]) -> int:
+        """Delete images a killed job left behind: files whose media id has no database row.
+
+        Covers the bytes, OCR sidecars, thumbnails and the media store's unfinished temporary
+        files (``*.part``). Call it only while no job runs for the project: a running job
+        writes an image before it records the row.
+        """
+        if not paths.media_dir.is_dir():
+            return 0
+        removed = 0
+        for folder in paths.media_dir.iterdir():
+            if not folder.is_dir():
+                continue
+            for entry in folder.iterdir():
+                media_id = entry.name[:64]
+                if not entry.is_file():
+                    continue
+                if entry.name.endswith(PART_SUFFIX) or (
+                    _MEDIA_ID.fullmatch(media_id) and media_id not in known_media_ids
+                ):
+                    with contextlib.suppress(OSError):
+                        remove_file(entry)
+                        removed += 1
+        return removed
 
     def remove_strays(self, paths: ProjectPaths, known_ids: set[str]) -> int:
         """Delete uploads that never finished (``.part``) and files without a database row."""

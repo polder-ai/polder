@@ -12,6 +12,7 @@ import logging
 import os
 import threading
 import time
+from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -47,10 +48,14 @@ def apply_recency_boost(
 
 
 # shard file path -> (IndexManager, mtime_of_index_file_when_loaded). Keyed by the
-# path of the .faiss file, not by the domain: project shards (projects/search.py)
-# go through the same cache, and a project shard must never be served for a domain
-# shard that happens to share its name, or the other way round.
+# path of the .faiss file, not by the domain: a project shard must never be served
+# for a domain shard that happens to share its name, or the other way round.
+# _shard_cache holds the domain shards: a fixed handful, kept until invalidated.
+# _bounded_cache holds the shards loaded with a ``max_cached`` bound (the project
+# shards, projects/search.py): there may be any number of them, so the least
+# recently used one leaves once the bound is reached.
 _shard_cache: dict[str, tuple[IndexManager, float]] = {}
+_bounded_cache: OrderedDict[str, tuple[IndexManager, float]] = OrderedDict()
 _cache_lock = threading.Lock()
 
 
@@ -94,14 +99,22 @@ def route_query_to_domains(query: str, settings: Settings) -> list[str] | None:
     return sorted(overlap)
 
 
-def _get_shard(config: EmbeddingsConfig, domain: str) -> IndexManager | None:
-    """Fetch a cached IndexManager; mtime change invalidates the entry."""
+def _get_shard(
+    config: EmbeddingsConfig, domain: str, *, max_cached: int | None = None
+) -> IndexManager | None:
+    """Fetch a cached IndexManager; mtime change invalidates the entry.
+
+    With ``max_cached`` the shard lives in the bounded LRU cache, which keeps at most that
+    many shards; without it, in the unbounded cache of the domain shards.
+    """
     index_path, _ = _shard_paths(config, domain)
     try:
         current_mtime = index_path.stat().st_mtime
     except FileNotFoundError:
         return None
     key = _cache_key(index_path)
+    if max_cached is not None:
+        return _get_bounded_shard(config, domain, key, current_mtime, max(1, max_cached))
 
     cached = _shard_cache.get(key)
     if cached is not None and cached[1] == current_mtime:
@@ -117,6 +130,24 @@ def _get_shard(config: EmbeddingsConfig, domain: str) -> IndexManager | None:
         return mgr
 
 
+def _get_bounded_shard(
+    config: EmbeddingsConfig, domain: str, key: str, current_mtime: float, max_cached: int
+) -> IndexManager:
+    """The LRU side of :func:`_get_shard`; every access reorders, so all of it is locked."""
+    with _cache_lock:
+        cached = _bounded_cache.get(key)
+        if cached is not None and cached[1] == current_mtime:
+            _bounded_cache.move_to_end(key)
+            return cached[0]
+        mgr = IndexManager(config, domain=domain)
+        _ = mgr.total_vectors  # force load so stored mtime matches memory
+        _bounded_cache[key] = (mgr, current_mtime)
+        _bounded_cache.move_to_end(key)
+        while len(_bounded_cache) > max_cached:
+            _bounded_cache.popitem(last=False)
+        return mgr
+
+
 def invalidate_shard_cache(
     domain: str | None = None, config: EmbeddingsConfig | None = None
 ) -> None:
@@ -126,13 +157,14 @@ def invalidate_shard_cache(
     shard in every index directory that is cached.
     """
     with _cache_lock:
-        if domain is None:
-            _shard_cache.clear()
-        elif config is not None:
-            _shard_cache.pop(_cache_key(_shard_paths(config, domain)[0]), None)
-        else:
-            for key in [k for k, (mgr, _) in _shard_cache.items() if mgr.domain == domain]:
-                del _shard_cache[key]
+        for cache in (_shard_cache, _bounded_cache):
+            if domain is None:
+                cache.clear()
+            elif config is not None:
+                cache.pop(_cache_key(_shard_paths(config, domain)[0]), None)
+            else:
+                for key in [k for k, (mgr, _) in cache.items() if mgr.domain == domain]:
+                    del cache[key]
 
 
 def evict_shards_under(directory: str | Path) -> int:
@@ -142,11 +174,14 @@ def evict_shards_under(directory: str | Path) -> int:
     deleted shard nor hold it in memory.
     """
     prefix = _cache_key(Path(directory))
+    evicted = 0
     with _cache_lock:
-        keys = [k for k in _shard_cache if k == prefix or k.startswith(prefix + os.sep)]
-        for key in keys:
-            del _shard_cache[key]
-    return len(keys)
+        for cache in (_shard_cache, _bounded_cache):
+            keys = [k for k in cache if k == prefix or k.startswith(prefix + os.sep)]
+            for key in keys:
+                del cache[key]
+            evicted += len(keys)
+    return evicted
 
 
 def search(

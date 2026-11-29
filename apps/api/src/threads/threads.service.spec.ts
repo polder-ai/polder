@@ -193,6 +193,34 @@ describe('ThreadsService', () => {
       expect(JSON.parse((await stored(foreign)).snippets) as Snippet[]).toHaveLength(1);
     });
 
+    it('with a document id drops only that document’s snippets', async () => {
+      const { svc } = buildSvc(ds);
+      const DOC = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      const OTHER_DOC = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+      const otherDoc: Snippet = {
+        ...projectSnippet('prj-1-2', PID),
+        metadata: { projectId: PID, documentId: OTHER_DOC },
+      };
+      // Another project holding a document with the same id is not this document.
+      const sameDocOtherProject = projectSnippet('prj-2-3', OTHER);
+      const mixed = await answer('user-a', [
+        projectSnippet('prj-0-1', PID),
+        otherDoc,
+        sameDocOtherProject,
+        agentSnippet,
+      ]);
+      const untouched = await answer('user-a', [otherDoc]);
+
+      expect(await svc.purgeProjectSnippets('user-a', PID, DOC)).toBe(1);
+
+      expect((JSON.parse((await stored(mixed)).snippets) as Snippet[]).map((s) => s.id)).toEqual([
+        'prj-1-2',
+        'prj-2-3',
+        'fs-0-1',
+      ]);
+      expect(JSON.parse((await stored(untouched)).snippets) as Snippet[]).toHaveLength(1);
+    });
+
     it('changes nothing when no message holds the project, and skips unparsable rows', async () => {
       const { svc } = buildSvc(ds);
       const id = await answer('user-a', [agentSnippet]);

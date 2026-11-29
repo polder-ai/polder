@@ -402,24 +402,33 @@ describe('ProjectsService', () => {
   });
 
   describe('delete', () => {
-    async function threadWithProjectSnippet(userId: string, projectId: string): Promise<string> {
+    async function threadWithProjectSnippet(
+      userId: string,
+      projectId: string,
+      documentIds: string[] = [UNKNOWN],
+    ): Promise<string> {
       const t = await threads.create(userId, 'Asked the project');
-      const snippet: Snippet = {
-        id: 'prj-0-1',
+      const snippets: Snippet[] = documentIds.map((documentId, i) => ({
+        id: `prj-${i}-1`,
         source: 'project',
         title: 'a.pdf',
         url: '',
         score: 1,
         text: 'synthetic project text',
-        metadata: { projectId, documentId: UNKNOWN },
-      };
+        metadata: { projectId, documentId },
+      }));
       const m = await threads.persistMessage({
         threadId: t.id,
         role: 'assistant',
         content: 'The answer [prj-0-1].',
-        snippets: [snippet],
+        snippets,
       });
       return m.id;
+    }
+
+    async function storedSnippets(messageId: string): Promise<Snippet[]> {
+      const row = await ds.getRepository(MessageEntity).findOneByOrFail({ id: messageId });
+      return row.snippets ? (JSON.parse(row.snippets) as Snippet[]) : [];
     }
 
     it('agent first, then the snippets of the caller’s messages, then the rows', async () => {
@@ -499,15 +508,51 @@ describe('ProjectsService', () => {
       expect(agent.deleteDocument).not.toHaveBeenCalled();
     });
 
-    it('a document while the agent is down: 503 and the row stays', async () => {
+    it('a document while the agent is down: 503, the row and its snippets stay', async () => {
       const svc = service();
       const p = await svc.create('user-a', 'Docs');
       const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')));
+      const message = await threadWithProjectSnippet('user-a', p.id, [a.document.id]);
       agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('down'));
       expect(await errorOf(svc.removeDocument('user-a', p.id, a.document.id))).toMatchObject({
         status: 503,
       });
       expect(await ds.getRepository(ProjectDocumentEntity).count()).toBe(1);
+      expect(await storedSnippets(message)).toHaveLength(1);
+    });
+
+    it('a document: agent first, then only that document’s snippets, then the row', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')));
+      const b = await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf')));
+      const message = await threadWithProjectSnippet('user-a', p.id, [
+        a.document.id,
+        b.document.id,
+      ]);
+      const order: string[] = [];
+      agent.deleteDocument.mockImplementationOnce(async () => {
+        order.push('agent');
+        return true;
+      });
+      const purge = jest.spyOn(threads, 'purgeProjectSnippets');
+      purge.mockImplementationOnce(async (...args) => {
+        order.push('snippets');
+        // The row is still there while the snippets go: a failure here can be retried.
+        expect(await ds.getRepository(ProjectDocumentEntity).countBy({ id: a.document.id })).toBe(
+          1,
+        );
+        return ThreadsService.prototype.purgeProjectSnippets.apply(threads, args);
+      });
+
+      await svc.removeDocument('user-a', p.id, a.document.id);
+
+      expect(order).toEqual(['agent', 'snippets']);
+      expect(purge).toHaveBeenCalledWith('user-a', p.id, a.document.id);
+      expect((await storedSnippets(message)).map((s) => s.metadata?.['documentId'])).toEqual([
+        b.document.id,
+      ]);
+      expect(await ds.getRepository(ProjectDocumentEntity).countBy({ id: a.document.id })).toBe(0);
     });
   });
 
@@ -606,6 +651,37 @@ describe('ProjectsService', () => {
       expect(await svc.cleanupOrphans()).toBe(1);
       expect(agent.deleteProject.mock.calls.map((c) => c[0])).toEqual([orphanA, orphanB]);
       expect(await svc.requireProject('user-a', kept.id)).toBeDefined();
+    });
+
+    it('removes nothing when the gateway has no projects but the agent has (wrong database)', async () => {
+      const svc = service();
+      agent.listProjects.mockResolvedValueOnce([
+        'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        'ffffffff-ffff-4fff-bfff-ffffffffffff',
+      ]);
+      const warn = jest.spyOn(Logger.prototype, 'warn');
+      expect(await svc.cleanupOrphans()).toBe(0);
+      expect(agent.deleteProject).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ agentProjects: 2, gatewayProjects: 0 }),
+      );
+    });
+
+    it('always logs how many orphans it removed', async () => {
+      const svc = service();
+      const kept = await svc.create('user-a', 'Kept');
+      const log = jest.spyOn(Logger.prototype, 'log');
+      agent.listProjects.mockResolvedValueOnce([kept.id, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee']);
+      expect(await svc.cleanupOrphans()).toBe(1);
+      expect(log).toHaveBeenCalledWith(
+        expect.objectContaining({ msg: 'project orphan cleanup done', orphans: 1, removed: 1 }),
+      );
+      log.mockClear();
+      agent.listProjects.mockResolvedValueOnce([kept.id]);
+      expect(await svc.cleanupOrphans()).toBe(0);
+      expect(log).toHaveBeenCalledWith(
+        expect.objectContaining({ msg: 'project orphan cleanup done', orphans: 0, removed: 0 }),
+      );
     });
 
     it('never blocks or fails the boot, and does nothing without a token', async () => {

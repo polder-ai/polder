@@ -19,6 +19,10 @@ content sniff for its extension, and only then becomes ``files/<did>.<ext>``. Mu
 project (upload, document deletion, project deletion) run one at a time; reads open short-lived
 connections that never create a project.
 
+After every ingest job the service counts a failed one against the documents it was working on
+(``projects.max_attempts``, then ``failed``), runs the project again when documents are left,
+and deletes images a killed job left behind; the start-up recovery does the same clean-up.
+
 Logs carry ids, sizes and sha256 digests; never text, and the agent never knows a display name.
 """
 
@@ -75,6 +79,16 @@ class _UploadRefused(Exception):
         self.detail = detail
 
 
+class _ProjectLock:
+    """One project's mutation lock and how many requests hold or wait for it."""
+
+    __slots__ = ("lock", "users")
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.users = 0
+
+
 class SearchBody(BaseModel):
     """Body of POST /projects/{pid}/search."""
 
@@ -99,8 +113,11 @@ class ProjectsService:
             config_path=settings.source_path or None,
             drop_env=(ENV_TOKEN,),
             runner=runner,
+            timeout_s=self.config.job_timeout_s,
+            job_size=self.pending_documents,
+            after_job=self.after_job,
         )
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: dict[str, _ProjectLock] = {}
         if not self.config.enabled:
             logger.info("Projects are switched off (projects.enabled: false)")
         elif token is None:
@@ -117,8 +134,20 @@ class ProjectsService:
         """The bearer token the middleware expects; None while projects are unavailable."""
         return self.token
 
-    def lock(self, project_id: str) -> asyncio.Lock:
-        return self._locks.setdefault(project_id, asyncio.Lock())
+    @asynccontextmanager
+    async def lock(self, project_id: str) -> AsyncIterator[None]:
+        """Hold the project's mutation lock; the entry goes once nobody holds or awaits it."""
+        entry = self._locks.get(project_id)
+        if entry is None:
+            entry = self._locks[project_id] = _ProjectLock()
+        entry.users += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            entry.users -= 1
+            if entry.users == 0 and self._locks.get(project_id) is entry:
+                del self._locks[project_id]
 
     # --- lifecycle ---
 
@@ -147,6 +176,48 @@ class ProjectsService:
     async def shutdown(self) -> None:
         await self.queue.stop()
 
+    def pending_documents(self, project_id: str) -> int:
+        """The queue's ``job_size``: documents a job will work on (1 when it cannot tell)."""
+        try:
+            with open_project_db(self.store.paths(project_id).db_path, create=False) as db:
+                return db.pending_document_count()
+        except (sqlite3.Error, InvalidIdError):
+            return 1
+
+    async def after_job(self, project_id: str, failed: bool) -> None:
+        """The queue's ``after_job`` hook: settle the job, and run it again if that is useful."""
+        if await asyncio.to_thread(self._settle_job, project_id, failed):
+            self.queue.request(project_id)
+
+    def _settle_job(self, project_id: str, failed: bool) -> bool:
+        """Count a failed job, delete stray images; True when the project should run again.
+
+        Runs while the job still counts as running, so no other job writes images meanwhile.
+        Another run follows a failure only when it counted against at least one document: each
+        such run brings a document closer to ``projects.max_attempts``, so the retries end.
+        """
+        paths = self.store.paths(project_id)
+        counted = gave_up = 0
+        try:
+            with open_project_db(paths.db_path, create=False) as db:
+                if failed:
+                    counted, gave_up = db.record_failed_job(self.config.max_attempts)
+                media = db.media_ids()
+                has_work = db.has_pending_work()
+        except sqlite3.Error:
+            return False  # the project is gone (or being removed)
+        strays = self.store.remove_stray_media(paths, media)
+        if failed or strays:
+            logger.info(
+                "Project %s: job settled: %d document(s) counted, %d failed for good, "
+                "%d stray image file(s) removed",
+                project_id,
+                counted,
+                gave_up,
+                strays,
+            )
+        return failed and counted > 0 and has_work
+
     def _recover(self) -> list[str]:
         """Sweep leftovers, queue interrupted documents again; returns projects with work."""
         self.store.sweep_tombstones()
@@ -157,17 +228,21 @@ class ProjectsService:
                 with open_project_db(paths.db_path, create=False) as db:
                     requeued = db.requeue_interrupted()
                     known = db.document_ids()
+                    media = db.media_ids()
                     has_work = db.has_pending_work()
             except sqlite3.Error:
                 logger.warning("Project %s: database unreadable, skipped at start", project_id)
                 continue
             strays = self.store.remove_strays(paths, known)
-            if requeued or strays:
+            stray_media = self.store.remove_stray_media(paths, media)
+            if requeued or strays or stray_media:
                 logger.info(
-                    "Project %s: %d interrupted document(s) queued again, %d stray file(s) removed",
+                    "Project %s: %d interrupted document(s) queued again, %d stray file(s) and "
+                    "%d stray image file(s) removed",
                     project_id,
                     requeued,
                     strays,
+                    stray_media,
                 )
             if has_work:
                 pending.append(project_id)
