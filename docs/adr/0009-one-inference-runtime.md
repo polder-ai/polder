@@ -86,7 +86,7 @@ imperfect. With eight files one file is 12.5 points, so the gate is a smoke test
 test. Ingest profiles without an inference server keep Ollama through their profile overlay.
 
 The measurement of record is in the pull request that made the switch (#51). On the eight sample
-files with the keyword pre-pass off, on an AMD Ryzen AI Max machine (Vulkan): Ollama `qwen3:14b`
+files with the keyword pre-pass off, on one test machine with an integrated AMD GPU (Vulkan): Ollama `qwen3:14b`
 87.5% exact, 100% acceptable, p95 5509 ms; the `openai` backend on llama-server with
 `Qwen3.5-4B-Q4_K_M` 75.0% exact, 100% acceptable, p95 1792 ms; no failures; agreement 62.5%.
 G1 to G4 hold.

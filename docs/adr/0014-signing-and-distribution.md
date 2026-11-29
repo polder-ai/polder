@@ -27,12 +27,12 @@ and operating systems treat unsigned installers with suspicion:
   pull request to its community repository
   ([winget packages](https://learn.microsoft.com/en-us/windows/package-manager/package/)).
 
-The beta testers are a small group who can follow written instructions for a warning dialog.
+Beta users are a small group who can follow written instructions for a warning dialog.
 
 ## Decision
 
 - **macOS: no Developer ID signing or notarization until launch.** beta.1 and beta.2 ship
-  unsigned. The installation guide shows testers how to open an unsigned build. On macOS that
+  unsigned. The installation guide shows beta users how to open an unsigned build. On macOS that
   means removing the quarantine mark from the install folder after the checksum check; see
   Consequences. Signing and notarization, including a test that notarizes the full bundle,
   happen before launch.
@@ -49,7 +49,7 @@ The beta testers are a small group who can follow written instructions for a war
 
 - No signing costs or accounts are needed for the beta, and the release pipeline can start
   without secrets.
-- Testers see security warnings and must override them. That is a real barrier for
+- Beta users see security warnings and must override them. That is a real barrier for
   non-developers, and it trains users to click through warnings. We accept it for a small,
   instructed beta group only. Launch requires signed builds on macOS and Windows.
 - Some managed Windows machines, or machines with Smart App Control turned on, may refuse an
@@ -71,7 +71,7 @@ The beta testers are a small group who can follow written instructions for a war
 
 ## Alternatives considered
 
-- **Apple signing and notarization from beta.1.** Smoothest experience for testers, but costs an
+- **Apple signing and notarization from beta.1.** Smoothest experience for beta users, but costs an
   annual membership and an early notarization effort for a bundle that still changes every week.
   Rejected for the beta.
 - **A paid Windows certificate (OV or EV) or Microsoft's signing service.** Costs money every year,

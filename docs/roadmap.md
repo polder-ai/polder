@@ -92,8 +92,8 @@ These items have no issues yet.
 
 ## v0.2.0: monitoring and domain packs
 
-- [ ] Source monitor agent: watches public sources (RSS, SRU, SPARQL), classifies new items
-      with a local LLM, and keeps an audit trail
+- [ ] Feed monitor agent: watches RSS and Atom feeds and other public sources you configure, and
+      classifies new items with a local LLM
 - [ ] Domain packs: taxonomy, prompts, keywords, and sources as configuration, with a gold
       evaluation set per pack
 - [ ] Digest service: scheduled summaries and operational alerts over email, Slack, and Teams

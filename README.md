@@ -12,7 +12,7 @@ offline when it has to.
 > you, alpha means:
 >
 > - The quickstart below has been verified end to end on macOS (Apple Silicon) with the
->   `cpu-16gb` profile and the file-share agent, and on Windows 11 (x86-64, AMD Ryzen AI Max) with
+>   `cpu-16gb` profile and the file-share agent, and on a Windows 11 laptop (x86-64) with
 >   the same profile and agent, from a partly warm install. Linux has not been verified.
 > - Some contracts (agent registry, generic OpenID Connect) are still being finalized. Expect
 >   breaking changes until v0.1.0.

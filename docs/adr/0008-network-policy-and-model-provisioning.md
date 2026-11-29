@@ -75,7 +75,7 @@ maintainer approves the following wording separately. It would replace priority 
 - The redirect hosts come from observed traffic. `us.aws.cdn.hf.co` was observed in a real
   download in November 2026 (#79); the other names are Hugging Face's published download hosts.
   The allow-list changes only after a security review.
-- Users on the beta get no update notice. That is acceptable for a small tester group that follows
+- Users on the beta get no update notice. That is acceptable for a small beta group that follows
   the release page.
 - The update manifest at launch needs a signing key held outside the repository, and a documented
   rotation procedure.

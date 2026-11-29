@@ -10,14 +10,14 @@ single parent and gives it a stop protocol. That protocol works only while run-a
 Windows a job object ends every service when the supervisor dies. macOS and Linux have no
 equivalent.
 
-Beta finding F2 (issue #52) showed the result. After `polder start`, a `kill -9`, a crash, or a
+A beta report (issue #52) showed the result. After `polder start`, a `kill -9`, a crash, or a
 Force Quit of run-all (the pid in `run.json`) left every service running and holding its port:
 
 - `polder status` said Polder was not running and that a run file was left behind.
 - `polder stop` removed the run file and stopped nothing.
 - `polder start` refused, because the ports were taken.
 
-The tester ended eight processes by hand. The troubleshooting page described exactly those manual
+The reporter ended eight processes by hand. The troubleshooting page described exactly those manual
 steps.
 
 ## Decision

@@ -5,7 +5,7 @@ question about them, and see which document the answer cites. You follow one pat
 command as shown.
 
 Polder is in alpha. The path below has been verified on macOS with Apple Silicon and on
-Windows 11 (x86-64, AMD Ryzen AI Max, from a partly warm install), with Ollama as the document
+a Windows 11 laptop (x86-64, from a partly warm install), with Ollama as the document
 classifier. Since then the classifier runs on the inference server by default, and no Ollama is
 needed. That change was verified end to end on Windows 11 with the `amd-unified-64gb` profile
 (a fresh data directory, no Ollama installed, the sample corpus classified and a cited answer); the

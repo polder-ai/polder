@@ -7,7 +7,7 @@
 A polder is land reclaimed from the water and kept dry behind a dike. The mark shows one from
 the dike: fields and ditches running to the horizon, and a gravel path leading into the
 landscape. Your data stays on your own land, and the path is the way in. A Holstein cow stands
-on the dike, a nod to the Dutch countryside where the project started. The low sun keeps it
+on the dike, a nod to the Dutch landscape. The low sun keeps it
 friendly.
 
 The mark is responsive. The cow only appears where it can be drawn properly. The favicon keeps
