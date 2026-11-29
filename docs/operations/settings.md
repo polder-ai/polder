@@ -217,8 +217,10 @@ The token is only ever used from a file that only you can read:
   symlink and refuses a file that belongs to another user.
 - **Windows.** The gateway identifies you by your account's SID (`whoami /user`), not by name.
   It writes a new token through a private staging folder: it creates a folder with a random name
-  next to the token file, removes inherited permissions from it and grants only you full control
-  (`icacls <folder> /inheritance:r /grant:r *<SID>:(OI)(CI)F`) while it is still empty, checks
+  next to the token file, removes inherited permissions and the entries for SYSTEM,
+  Administrators and OWNER RIGHTS from it and grants only you full control (`icacls <folder>
+  /inheritance:r /remove:g *S-1-5-18 *S-1-5-32-544 *S-1-3-4 /grant:r *<SID>:(OI)(CI)F`) while it
+  is still empty, checks
   that the folder is still a real folder owned by you and private to you (not a junction someone
   put in its place), creates the token file inside it (so the file is private from the moment it
   exists), and then links the file into place and removes the staging folder. Folders left by a

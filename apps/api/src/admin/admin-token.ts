@@ -222,10 +222,22 @@ export function windowsUser(env: NodeJS.ProcessEnv, run: RunProgram): WindowsUse
 }
 
 /**
- * Windows: limit `path` to the current user (`icacls <path> /inheritance:r /grant:r
- * *<SID>:<rights>`), without a shell and by absolute path (icaclsPath). Without a SID (whoami
- * failed) the user is named `<USERDOMAIN>\<USERNAME>` instead. Returns whether it worked. A
- * failure is a warning, never a crash: the caller decides what an unprotected path means.
+ * The accounts restrictToOwner removes (`/remove:g`) besides the inherited entries: SYSTEM,
+ * Administrators and OWNER RIGHTS. Keep this list equal to `MKDIR_TRUSTEES` in
+ * packages/sdk/src/polder_sdk/runfile.py, whose `icacls_owner_only` makes the same call. Needed
+ * because `icacls /inheritance:r` on a new folder in %TEMP% or in the user profile (a parent that
+ * only passes on entries it inherited itself) keeps SYSTEM and Administrators as explicit
+ * entries instead of removing them (seen on windows-latest, Windows Server 2025).
+ */
+export const MKDIR_TRUSTEES: readonly string[] = ['S-1-5-18', 'S-1-5-32-544', 'S-1-3-4'];
+
+/**
+ * Windows: limit `path` to the current user (`icacls <path> /inheritance:r /remove:g *S-1-5-18
+ * *S-1-5-32-544 *S-1-3-4 /grant:r *<SID>:<rights>`), without a shell and by absolute path
+ * (icaclsPath); the user's own SID is never removed (a gateway that runs as SYSTEM). Without a
+ * SID (whoami failed) the user is named `<USERDOMAIN>\<USERNAME>` instead. Returns whether it
+ * worked. A failure is a warning, never a crash: the caller decides what an unprotected path
+ * means, and the token's staging folder is checked afterwards (stagingProblem).
  */
 export function restrictToOwner(
   path: string,
@@ -247,9 +259,13 @@ export function restrictToOwner(
     }
     principal = domain ? `${domain}\\${user}` : user;
   }
+  // Never the user's own SID (a gateway that runs as SYSTEM).
+  const removed = MKDIR_TRUSTEES.filter((other) => other !== sid?.toUpperCase());
   const result = run(icaclsPath(env), [
     path,
     '/inheritance:r',
+    '/remove:g',
+    ...removed.map((other) => `*${other}`),
     '/grant:r',
     `${principal}:${rights}`,
   ]);

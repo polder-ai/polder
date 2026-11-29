@@ -74,7 +74,19 @@ describe('ensurePrivateDataDir', () => {
     expect(statSync(dir).isDirectory()).toBe(true);
     expect(calls).toEqual([
       [whoamiPath(WIN_ENV), ['/user', '/groups', '/fo', 'csv', '/nh']],
-      [icaclsPath(WIN_ENV), [dir, '/inheritance:r', '/grant:r', `*${USER_SID}:(OI)(CI)F`]],
+      [
+        icaclsPath(WIN_ENV),
+        [
+          dir,
+          '/inheritance:r',
+          '/remove:g',
+          '*S-1-5-18',
+          '*S-1-5-32-544',
+          '*S-1-3-4',
+          '/grant:r',
+          `*${USER_SID}:(OI)(CI)F`,
+        ],
+      ],
     ]);
   });
 

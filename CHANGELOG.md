@@ -383,11 +383,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Windows: the gateway keeps its admin token on disk when Polder runs as the computer's built-in
-  Administrator (Windows Server and many cloud images). Before, it kept the token in memory with a
-  security warning, so sign-in links from `tools/admin-url.py` did not work and the token changed
-  on every restart. The data-folder check no longer warns, wrongly, that this account's folder is
-  open to other accounts.
+- Windows: the gateway keeps its admin token on disk in three cases where it kept it in memory
+  with a security warning, so that sign-in links from `tools/admin-url.py` did not work and the
+  token changed on every restart: when Polder runs as the computer's built-in Administrator
+  (Windows Server and many cloud images); when Polder was started from PowerShell 7, whose module
+  path kept Windows PowerShell from loading `Get-Acl` (the gateway now reads permissions without
+  it); and when its private folder kept SYSTEM and Administrators, which `icacls /inheritance:r`
+  leaves in place for a new folder in the user profile or `%TEMP%` (the gateway now removes them,
+  as the Python services already did). The data-folder check no longer warns, wrongly, that the
+  built-in Administrator's folder is open to other accounts.
 - The setup wizard returns to the indexing step after a restart until an index run has started;
   run-all records it in `index-state.json`. The wizard now shows run-all's reason for a refused
   index request instead of "run-all cannot do this yet" (#129).

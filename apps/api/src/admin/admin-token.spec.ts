@@ -24,6 +24,7 @@ import { dirname, join } from 'node:path';
 import {
   ADMINISTRATORS_SID,
   ADMIN_TOKEN_FILE,
+  MKDIR_TRUSTEES,
   type RunProgram,
   adminTokenPath,
   generateAdminToken,
@@ -32,6 +33,7 @@ import {
   parseSddl,
   powershellPath,
   readSddl,
+  restrictToOwner,
   runWithoutShell,
   whoamiPath,
   windowsUser,
@@ -45,6 +47,8 @@ const windowsIt = posix ? it.skip : it;
 const USER_SID = 'S-1-5-21-1000000001-1000000002-1000000003-1001';
 const OTHER_SID = 'S-1-5-21-1000000001-1000000002-1000000003-1002';
 const OWNER_ONLY_SDDL = `O:${USER_SID}G:DUD:PAI(A;;FA;;;${USER_SID})`;
+/** What restrictToOwner passes icacls before the grant. */
+const LIMIT = ['/inheritance:r', '/remove:g', '*S-1-5-18', '*S-1-5-32-544', '*S-1-3-4', '/grant:r'];
 /** This computer's built-in Administrator (RID 500), which SDDL writes as `LA`. */
 const BUILTIN_ADMIN_SID = 'S-1-5-21-1000000001-1000000002-1000000003-500';
 const WIN_ENV = { SystemRoot: 'D:\\WinRoot', USERNAME: 'alex', USERDOMAIN: 'EXAMPLE' }; // hygiene: allow
@@ -64,61 +68,12 @@ function whoamiOutput(admin = false, sid = USER_SID): string {
  */
 function windowsDiagnosis(warnings: readonly string[], paths: readonly string[]): string {
   const env = process.env;
-  const user = windowsUser(env, runWithoutShell);
   const lines = [
     `warnings: ${JSON.stringify(warnings)}`,
-    `windowsUser: ${JSON.stringify(user)}`,
-    `PSModulePath: ${env['PSModulePath'] ?? '(unset)'}`,
+    `windowsUser: ${JSON.stringify(windowsUser(env, runWithoutShell))}`,
   ];
   for (const path of paths) {
     lines.push(`readSddl(${path}): ${JSON.stringify(readSddl(path, env, runWithoutShell))}`);
-  }
-  // Folders made like a staging folder, in the first path: how icacls variants leave them.
-  const base = paths[0] ?? tmpdir();
-  const grant = `*${user?.sid ?? 'S-1-0-0'}:(OI)(CI)F`;
-  const variants: [string, string, string[][]][] = [
-    ['combined', base, [['/inheritance:r', '/grant:r', grant]]],
-    ['inheritance only', base, [['/inheritance:r']]],
-    ['grant, then inheritance', base, [['/grant:r', grant], ['/inheritance:r']]],
-    [
-      'with remove:g',
-      base,
-      [
-        [
-          '/inheritance:r',
-          '/remove:g',
-          '*S-1-5-18',
-          '*S-1-5-32-544',
-          '*S-1-3-4',
-          '/grant:r',
-          grant,
-        ],
-      ],
-    ],
-    [
-      'combined, nested',
-      join(base, `.probe-${process.pid}-combined`),
-      [['/inheritance:r', '/grant:r', grant]],
-    ],
-  ];
-  const made: string[] = [];
-  try {
-    for (const [label, parent, calls] of variants) {
-      const probe = join(parent, `.probe-${process.pid}-${label.replace(/[^a-z]+/g, '-')}`);
-      mkdirSync(probe);
-      made.unshift(probe);
-      for (const args of calls) {
-        const r = runWithoutShell(icaclsPath(env), [probe, ...args]);
-        lines.push(
-          `probe ${label}: icacls ${args.join(' ')} -> ${r.status} ${JSON.stringify(r.stdout?.trim())}`,
-        );
-      }
-      lines.push(`probe ${label}: ${JSON.stringify(readSddl(probe, env, runWithoutShell))}`);
-    }
-  } catch (err) {
-    lines.push(`probe failed: ${String(err)}`);
-  } finally {
-    for (const probe of made) rmSync(probe, { recursive: true, force: true });
   }
   return lines.join('\n');
 }
@@ -319,24 +274,33 @@ describe('admin token', () => {
       expect(fake.calls[0]?.command).toBe('D:\\WinRoot\\System32\\whoami.exe'); // hygiene: allow
       expect(fake.calls.filter((c) => c.command === icacls)).toHaveLength(3);
       const calls = icaclsCalls(fake);
-      expect(calls[0]).toEqual([folder, '/inheritance:r', '/grant:r', `*${USER_SID}:(OI)(CI)F`]);
+      expect(calls[0]).toEqual([folder, ...LIMIT, `*${USER_SID}:(OI)(CI)F`]);
       // A new staging folder in the data folder, made private while it is still empty: no one
       // else can have opened a file in it.
       const staging = calls[1]?.[0] ?? '';
       expect(dirname(staging)).toBe(folder);
       expect(staging).toMatch(/\.admin-token\.[0-9a-f]{16}\.staging$/);
-      expect(calls[1]?.slice(1)).toEqual(['/inheritance:r', '/grant:r', `*${USER_SID}:(OI)(CI)F`]);
+      expect(calls[1]?.slice(1)).toEqual([...LIMIT, `*${USER_SID}:(OI)(CI)F`]);
       expect(fake.seenAtIcacls[1]).toEqual([]);
       // The temporary file lives inside it and is made private before the token is written.
-      expect(calls[2]).toEqual([
-        join(staging, ADMIN_TOKEN_FILE),
-        '/inheritance:r',
-        '/grant:r',
-        `*${USER_SID}:F`,
-      ]);
+      expect(calls[2]).toEqual([join(staging, ADMIN_TOKEN_FILE), ...LIMIT, `*${USER_SID}:F`]);
       expect(fake.seenAtIcacls[2]).toBe('');
       // Linked into place; the temporary file and the staging folder are gone.
       expect(readdirSync(folder)).toEqual([ADMIN_TOKEN_FILE]);
+    });
+
+    it.each([
+      ['a user', USER_SID, ['S-1-5-18', 'S-1-5-32-544', 'S-1-3-4']],
+      ['SYSTEM (a service)', 'S-1-5-18', ['S-1-5-32-544', 'S-1-3-4']],
+    ])('never removes the account it grants to: %s', (_label, sid, removed) => {
+      const fake = fakeWindows();
+      expect(restrictToOwner('C:\\x', 'F', WIN_ENV, fake.run, jest.fn(), sid)).toBe(true); // hygiene: allow
+      const [args] = icaclsCalls(fake);
+      const list = args?.slice(args.indexOf('/remove:g') + 1, args.indexOf('/grant:r'));
+      expect(list).toEqual(removed.map((other) => `*${other}`));
+      expect(list).not.toContain(`*${sid}`);
+      expect(args?.at(-1)).toBe(`*${sid}:F`);
+      expect(MKDIR_TRUSTEES).toEqual(['S-1-5-18', 'S-1-5-32-544', 'S-1-3-4']);
     });
 
     it('writes no token file without a SID: the token stays in memory', () => {
@@ -346,7 +310,7 @@ describe('admin token', () => {
       const token = load(fake, folder, warn);
       expect(token.source).toBe('memory');
       // Only the new data folder, by name; no staging folder, no file by name.
-      expect(icaclsCalls(fake).map((args) => args[3])).toEqual(['EXAMPLE\\alex:(OI)(CI)F']);
+      expect(icaclsCalls(fake).map((args) => args.at(-1))).toEqual(['EXAMPLE\\alex:(OI)(CI)F']);
       expect(readdirSync(folder)).toEqual([]);
       expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^SECURITY: .*SID cannot be read/));
     });
@@ -570,7 +534,7 @@ describe('admin token', () => {
       expect(token.value).not.toBe(old);
       expect(readFileSync(join(dir, ADMIN_TOKEN_FILE), 'utf-8').trim()).toBe(token.value);
       // Written through the staging folder, renamed over the old file.
-      expect(icaclsCalls(fake).map((args) => args[3])).toEqual([
+      expect(icaclsCalls(fake).map((args) => args.at(-1))).toEqual([
         `*${USER_SID}:(OI)(CI)F`,
         `*${USER_SID}:F`,
       ]);
