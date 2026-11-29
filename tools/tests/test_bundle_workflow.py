@@ -305,7 +305,7 @@ def test_the_last_step_checks_the_zip_and_its_checksum(workflow: dict[str, Any])
     assert "hashlib.sha256" in last
     assert ".testzip()" in last
     # One clean ZIP per target: a "-dirty" bundle does not match the name.
-    assert 'glob(f"polder-*-{os.environ[\'TARGET\']}.zip")' in last
+    assert "glob(f\"polder-*-{os.environ['TARGET']}.zip\")" in last
     assert "len(zips) != 1" in last
     assert steps[-1]["env"]["TARGET"] == "${{ matrix.target }}"
     # After the build step.
