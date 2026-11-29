@@ -40,7 +40,7 @@ jobs:
     name: Bundle (macos-arm64)
     # The runner release.yml builds macos-arm64 on. build-bundle.py builds on the OS it targets
     # (ADR 0006). A hang fails the job within the hour instead of after the 6-hour default.
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     permissions:
       contents: read
