@@ -36,5 +36,8 @@ module.exports = {
     ],
   },
   testPathIgnorePatterns: ['/node_modules/', '/dist/'],
+  // The migration specs open real SQLite files and run the whole chain; on a cold Windows
+  // runner that takes longer than Jest's 5 s default, so they flaked there.
+  testTimeout: 30_000,
   clearMocks: true,
 };

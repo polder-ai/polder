@@ -284,6 +284,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Dependency updates: uuid 14, pino-pretty 13, and pino-roll 4 in the gateway; vitest 5.1 with
+  `@vitest/coverage-v8` 5.1 in the web app and shared types. The gateway's unit tests get a
+  30-second timeout, because the SQLite migration specs ran past Jest's 5-second default on a
+  cold Windows runner.
 - The API gateway runs on NestJS 12 (`@nestjs/*` 12.x, `@nestjs/config` 12) with nestjs-pino 5,
   pino 10, and pino-http 11, and the web app on Angular 22.3. Minor and patch updates:
   typescript-eslint 8.73, prettier 3.10, `@nestjs/throttler` 6.8, better-sqlite3 13.2, supertest

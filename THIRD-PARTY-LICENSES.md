@@ -21,7 +21,7 @@ uv run python tools/third_party_licenses.py
 
 - **LGPL packages:** `pycountry`. Polder uses LGPL packages only as unmodified libraries that are installed as separate packages and imported dynamically; it neither modifies nor vendors them.
 - **Strong copyleft (GPL or AGPL):** `pymupdf` (Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License). These are optional extras that are never installed by default; installing one makes the combined work subject to its license. See the README of the package that declares the extra.
-- **License UNKNOWN:** `cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`, `httpx2-jsfetch`, `nvidia-cublas`, `nvidia-cuda-cccl`, `nvidia-cuda-cupti`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`, `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`, `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`, `triton`.
+- **License UNKNOWN:** `accelerate`, `cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`, `httpx2-jsfetch`, `nvidia-cublas`, `nvidia-cuda-cccl`, `nvidia-cuda-cupti`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`, `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`, `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`, `sentence-transformers`, `sentencepiece`, `transformers`, `triton`.
 - **Model weights** are not part of Polder and are not listed here; each model keeps its own license (see `tools/models.yaml`).
 - **Third-party product names** such as Confluence and Jira are trademarks of their owners; see [NOTICE](NOTICE).
 
@@ -44,36 +44,35 @@ What `uv sync --all-packages` installs for the workspace, without optional extra
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography |
 | defusedxml | 0.7.1 | PSFL | https://github.com/tiran/defusedxml |
 | et_xmlfile | 2.0.0 | MIT | https://foss.heptapod.net/openpyxl/et_xmlfile |
-| faiss-cpu | 1.15.1 | MIT | https://github.com/facebookresearch/faiss |
-| fastapi | 0.162.0 | MIT | https://github.com/fastapi/fastapi |
+| faiss-cpu | 1.16.0 | MIT | https://github.com/facebookresearch/faiss |
+| fastapi | 0.165.0 | MIT | https://github.com/fastapi/fastapi |
 | h11 | 0.16.0 | MIT | https://github.com/python-hyper/h11 |
 | httpcore | 1.0.9 | BSD-3-Clause | https://www.encode.io/httpcore/ |
 | httptools | 0.9.0 | MIT | https://github.com/MagicStack/httptools |
 | httpx | 0.28.1 | BSD-3-Clause | https://github.com/encode/httpx |
 | idna | 3.20 | BSD-3-Clause | https://github.com/kjd/idna |
 | lxml | 6.1.3 | BSD-3-Clause | https://lxml.de/ |
-| markdownify | 1.2.3 | MIT License | http://github.com/matthewwithanm/python-markdownify |
-| numpy | 2.5.4 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://numpy.org |
+| markdownify | 1.2.4 | MIT License | http://github.com/matthewwithanm/python-markdownify |
+| numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://numpy.org |
 | openpyxl | 3.1.5 | MIT | https://openpyxl.readthedocs.io |
 | opentelemetry-api | 1.45.2 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-api |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause | https://github.com/pypa/packaging |
 | pdfminer.six | 20260107 | MIT | https://github.com/pdfminer/pdfminer.six |
-| pdfplumber | 0.11.10 | MIT License | https://github.com/jsvine/pdfplumber |
+| pdfplumber | 0.11.11 | MIT License | https://github.com/jsvine/pdfplumber |
 | pillow | 13.0.0 | MIT-CMU | https://python-pillow.org |
 | pycountry | 26.2.16 | LGPL-2.1-only | https://github.com/pycountry/pycountry |
 | pycparser | 3.12 | BSD-3-Clause | https://github.com/eliben/pycparser |
-| pydantic | 2.14.2 | MIT | https://github.com/pydantic/pydantic |
-| pydantic_core | 2.50.2 | MIT | https://github.com/pydantic/pydantic |
-| pydantic-settings | 2.16.2 | MIT | https://github.com/pydantic/pydantic-settings |
-| pypdf | 6.21.4 | BSD-3-Clause | https://github.com/py-pdf/pypdf |
-| pypdfium2 | 5.14.0 | BSD-3-Clause, Apache-2.0, dependency licenses | https://github.com/pypdfium2-team/pypdfium2 |
+| pydantic | 2.14.4 | MIT | https://github.com/pydantic/pydantic |
+| pydantic_core | 2.50.5 | MIT | https://github.com/pydantic/pydantic |
+| pydantic-settings | 2.16.3 | MIT | https://github.com/pydantic/pydantic-settings |
+| pypdf | 7.1.1 | BSD-3-Clause | https://github.com/py-pdf/pypdf |
+| pypdfium2 | 5.15.2 | BSD-3-Clause, Apache-2.0, dependency licenses | https://github.com/pypdfium2-team/pypdfium2 |
 | python-docx | 1.2.0 | MIT | https://github.com/python-openxml/python-docx |
 | python-dotenv | 1.2.4 | BSD-3-Clause | https://github.com/theskumar/python-dotenv |
 | python-json-logger | 4.2.0 | BSD-2-Clause | https://nhairs.github.io/python-json-logger |
-| python-multipart | 0.0.33 | Apache-2.0 | https://github.com/Kludex/python-multipart |
-| PyYAML | 6.0.3 | MIT | https://pyyaml.org/ |
+| python-multipart | 0.0.34 | Apache-2.0 | https://github.com/Kludex/python-multipart |
+| PyYAML | 6.0.4 | MIT | https://pyyaml.org/ |
 | RapidFuzz | 3.14.6 | MIT | https://github.com/rapidfuzz/RapidFuzz |
-| six | 1.17.0 | MIT | https://github.com/benjaminp/six |
 | soupsieve | 4.0 | MIT | https://github.com/facelessuser/soupsieve |
 | starlette | 1.10.0 | BSD-3-Clause | https://github.com/Kludex/starlette |
 | tenacity | 9.2.1 | Apache-2.0 | https://github.com/jd/tenacity |
@@ -143,14 +142,14 @@ Adds nothing beyond the default install: `media`.
 | safetensors | 0.8.0 | Apache Software License | https://github.com/huggingface/safetensors |
 | scikit-learn | 1.9.1 | BSD-3-Clause | https://scikit-learn.org |
 | scipy | 1.18.1 | BSD License | https://scipy.org/ |
-| sentence-transformers | 6.2.0 | Apache-2.0 | https://www.SBERT.net |
+| sentence-transformers | 6.3.0 | **UNKNOWN** | - |
 | setuptools | 84.2.1 | MIT | https://github.com/pypa/setuptools |
 | shellingham | 1.5.4 | ISC License | https://github.com/sarugaku/shellingham |
 | sympy | 1.14.0 | BSD | https://sympy.org |
 | threadpoolctl | 3.7.0 | BSD-3-Clause | https://github.com/joblib/threadpoolctl |
 | tokenizers | 0.23.3 | Apache Software License | https://github.com/huggingface/tokenizers |
 | torch | 2.15.0 | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib | https://pytorch.org |
-| transformers | 5.22.1 | Apache 2.0 License | https://github.com/huggingface/transformers |
+| transformers | 5.24.0 | **UNKNOWN** | - |
 | triton | 3.9.0 | **UNKNOWN** | - |
 | truststore | 0.10.5 | MIT | https://github.com/sethmlarson/truststore |
 | typer | 0.27.3 | MIT | https://github.com/fastapi/typer |
@@ -159,9 +158,9 @@ Adds nothing beyond the default install: `media`.
 
 | Package | Version | License | Homepage |
 |---|---|---|---|
-| accelerate | 1.15.0 | Apache | https://github.com/huggingface/accelerate |
+| accelerate | 1.16.0 | **UNKNOWN** | - |
 | psutil | 7.2.2 | BSD-3-Clause | https://github.com/giampaolo/psutil |
-| sentencepiece | 0.2.2 | Apache-2.0 | https://github.com/google/sentencepiece |
+| sentencepiece | 0.2.3 | **UNKNOWN** | - |
 
 ### Extra `ocr`
 
@@ -192,7 +191,7 @@ The `dev` dependency group (tests, linting, documentation build). Not part of a 
 | mergedeep | 1.3.4 | MIT License | https://github.com/clarketm/mergedeep |
 | mkdocs | 1.6.1 | BSD-2-Clause | https://github.com/mkdocs/mkdocs |
 | mkdocs-get-deps | 0.2.2 | MIT | https://github.com/mkdocs/get-deps |
-| mkdocs-material | 9.8.0 | MIT | https://github.com/squidfunk/mkdocs-material |
+| mkdocs-material | 9.8.2 | MIT | https://github.com/squidfunk/mkdocs-material |
 | mkdocs-material-extensions | 1.3.1 | MIT | https://github.com/facelessuser/mkdocs-material-extensions |
 | mypy | 2.4.1 | MIT | https://www.mypy-lang.org/ |
 | mypy_extensions | 1.2.0 | MIT | https://github.com/python/mypy_extensions |
@@ -202,15 +201,15 @@ The `dev` dependency group (tests, linting, documentation build). Not part of a 
 | pluggy | 1.7.0 | MIT | https://github.com/pytest-dev/pluggy |
 | pymdown-extensions | 12.3 | MIT | https://github.com/facelessuser/pymdown-extensions |
 | pytest | 9.2.0 | MIT | https://docs.pytest.org/en/latest/ |
-| pytest-asyncio | 1.4.1.post1 | Apache-2.0 | https://github.com/pytest-dev/pytest-asyncio |
+| pytest-asyncio | 1.5.0 | Apache-2.0 | https://github.com/pytest-dev/pytest-asyncio |
 | pytest-cov | 7.1.0 | MIT | https://pytest-cov.readthedocs.io/ |
 | pytest-httpx | 0.36.2 | MIT License | https://github.com/Colin-b/pytest_httpx |
 | python-dateutil | 4.0.0 | BSD-3-Clause | https://github.com/dateutil/dateutil |
 | pyyaml_env_tag | 1.1 | MIT | https://github.com/waylan/pyyaml-env-tag |
 | reportlab | 5.1.0 | BSD License | https://www.reportlab.com/ |
 | requests | 2.34.2 | Apache-2.0 | https://github.com/psf/requests |
-| ruff | 0.17.3 | MIT | https://docs.astral.sh/ruff |
-| types-PyYAML | 6.0.12.20261103 | Apache-2.0 | https://github.com/python/typeshed |
+| ruff | 0.17.6 | MIT | https://docs.astral.sh/ruff |
+| types-PyYAML | 6.0.12.20261122 | Apache-2.0 | https://github.com/python/typeshed |
 | urllib3 | 2.8.0 | MIT | https://urllib3.readthedocs.io |
 | watchdog | 7.0.0 | Apache-2.0 | https://github.com/gorakhargosh/watchdog |
 
@@ -245,7 +244,6 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | @tsconfig/node14 | 1.0.3 | MIT | https://github.com/tsconfig/bases#readme |
 | @tsconfig/node16 | 1.0.4 | MIT | https://github.com/tsconfig/bases#readme |
 | @types/node | 24.19.2 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node |
-| abort-controller | 3.0.0 | MIT | https://github.com/mysticatea/abort-controller#readme |
 | accepts | 2.0.0 | MIT | https://github.com/jshttp/accepts#readme |
 | acorn | 8.19.0 | MIT | https://github.com/acornjs/acorn |
 | acorn-walk | 8.3.5 | MIT | https://github.com/acornjs/acorn |
@@ -304,10 +302,8 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | escalade | 3.2.0 | MIT | https://github.com/lukeed/escalade#readme |
 | escape-html | 1.0.3 | MIT | https://github.com/component/escape-html#readme |
 | etag | 1.8.1 | MIT | https://github.com/jshttp/etag#readme |
-| event-target-shim | 5.0.1 | MIT | https://github.com/mysticatea/event-target-shim |
-| events | 3.3.0 | MIT | https://github.com/Gozala/events#readme |
 | express | 5.3.0 | MIT | https://expressjs.com/ |
-| fast-copy | 3.1.0 | MIT | https://github.com/planttheidea/fast-copy#readme |
+| fast-copy | 4.3.3 | MIT | https://github.com/planttheidea/fast-copy#readme |
 | fast-safe-stringify | 2.1.1 | MIT | https://github.com/davidmarkclements/fast-safe-stringify#readme |
 | file-type | 22.3.0 | MIT | https://github.com/sindresorhus/file-type#readme |
 | finalhandler | 2.1.1 | MIT | https://github.com/pillarjs/finalhandler#readme |
@@ -369,13 +365,12 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | path-scurry | 1.11.1 | BlueOak-1.0.0 | https://github.com/isaacs/path-scurry#readme |
 | path-to-regexp | 8.4.2 | MIT | https://github.com/pillarjs/path-to-regexp#readme |
 | pino | 10.4.0 | MIT | https://getpino.io |
-| pino-abstract-transport | 2.0.0, 3.0.0 | MIT | https://github.com/pinojs/pino-abstract-transport#readme |
+| pino-abstract-transport | 3.0.0 | MIT | https://github.com/pinojs/pino-abstract-transport#readme |
 | pino-http | 11.0.0 | MIT | https://github.com/pinojs/pino-http#readme |
-| pino-pretty | 11.3.0 | MIT | https://github.com/pinojs/pino-pretty#readme |
-| pino-roll | 2.2.0 | MIT | https://github.com/mcollina/pino-roll#readme |
+| pino-pretty | 13.2.0 | MIT | https://github.com/pinojs/pino-pretty#readme |
+| pino-roll | 4.0.0 | MIT | https://github.com/mcollina/pino-roll#readme |
 | pino-std-serializers | 7.1.0 | MIT | https://github.com/pinojs/pino-std-serializers#readme |
 | possible-typed-array-names | 1.1.0 | MIT | https://github.com/ljharb/possible-typed-array-names#readme |
-| process | 0.11.10 | MIT | https://github.com/shtylman/node-process#readme |
 | process-warning | 5.1.1 | MIT | https://github.com/fastify/fastify-warning#readme |
 | proxy-addr | 2.0.8 | MIT | https://github.com/jshttp/proxy-addr#readme |
 | pump | 3.0.4 | MIT | https://github.com/mafintosh/pump#readme |
@@ -383,7 +378,6 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | quick-format-unescaped | 4.0.4 | MIT | https://github.com/davidmarkclements/quick-format#readme |
 | range-parser | 1.3.0 | MIT | https://github.com/jshttp/range-parser#readme |
 | raw-body | 3.0.2 | MIT | https://github.com/stream-utils/raw-body#readme |
-| readable-stream | 4.8.0 | MIT | https://github.com/nodejs/readable-stream |
 | real-require | 1.0.0 | MIT | https://github.com/pinojs/real-require |
 | reflect-metadata | 0.2.2 | Apache-2.0 | http://rbuckton.github.io/reflect-metadata |
 | require-directory | 2.1.1 | MIT | https://github.com/troygoode/node-require-directory/ |
@@ -392,7 +386,7 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | safe-buffer | 5.2.1 | MIT | https://github.com/feross/safe-buffer |
 | safe-stable-stringify | 2.5.0 | MIT | https://github.com/BridgeAR/safe-stable-stringify#readme |
 | safer-buffer | 2.1.2 | MIT | https://github.com/ChALkeR/safer-buffer#readme |
-| secure-json-parse | 2.7.0 | BSD-3-Clause | https://github.com/fastify/secure-json-parse#readme |
+| secure-json-parse | 4.1.1 | BSD-3-Clause | https://github.com/fastify/secure-json-parse#readme |
 | send | 1.2.1 | MIT | https://github.com/pillarjs/send#readme |
 | serve-static | 2.2.1 | MIT | https://github.com/expressjs/serve-static#readme |
 | set-function-length | 1.2.2 | MIT | https://github.com/ljharb/set-function-length#readme |
@@ -405,15 +399,14 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | side-channel-map | 1.0.1 | MIT | https://github.com/ljharb/side-channel-map#readme |
 | side-channel-weakmap | 1.0.2 | MIT | https://github.com/ljharb/side-channel-weakmap#readme |
 | signal-exit | 4.1.0 | ISC | https://github.com/tapjs/signal-exit#readme |
-| sonic-boom | 4.2.1 | MIT | https://github.com/pinojs/sonic-boom#readme |
+| sonic-boom | 4.2.1, 5.0.2 | MIT | https://github.com/pinojs/sonic-boom#readme |
 | split2 | 4.2.0 | ISC | https://github.com/mcollina/split2#readme |
 | sql-highlight | 6.1.0 | MIT | https://github.com/scriptcoded/sql-highlight#readme |
 | statuses | 2.0.2 | MIT | https://github.com/jshttp/statuses#readme |
 | streamsearch | 1.1.0 | MIT | https://github.com/mscdex/streamsearch#readme |
 | string-width | 4.2.3, 5.1.2 | MIT | https://github.com/sindresorhus/string-width#readme |
-| string_decoder | 1.3.0 | MIT | https://github.com/nodejs/string_decoder |
 | strip-ansi | 6.0.1, 7.2.0 | MIT | https://github.com/chalk/strip-ansi#readme |
-| strip-json-comments | 3.1.1 | MIT | https://github.com/sindresorhus/strip-json-comments#readme |
+| strip-json-comments | 5.1.0 | MIT | https://github.com/sindresorhus/strip-json-comments#readme |
 | strtok3 | 10.7.0, 10.8.0 | MIT | https://github.com/Borewit/strtok3#readme |
 | thread-stream | 4.2.1 | MIT | https://github.com/mcollina/thread-stream#readme |
 | to-buffer | 1.2.2 | MIT | https://github.com/browserify/to-buffer |
@@ -429,7 +422,7 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | uint8array-extras | 1.6.0 | MIT | https://github.com/sindresorhus/uint8array-extras#readme |
 | undici-types | 7.24.6 | MIT | https://undici.nodejs.org |
 | unpipe | 1.0.0 | MIT | https://github.com/stream-utils/unpipe#readme |
-| uuid | 11.1.1 | MIT | https://github.com/uuidjs/uuid#readme |
+| uuid | 11.1.1, 14.0.3 | MIT | https://github.com/uuidjs/uuid#readme |
 | v8-compile-cache-lib | 3.0.1 | MIT | https://github.com/cspotcode/v8-compile-cache-lib#readme |
 | vary | 1.1.2 | MIT | https://github.com/jshttp/vary#readme |
 | which | 2.0.2 | ISC | https://github.com/isaacs/node-which#readme |
