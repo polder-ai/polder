@@ -100,8 +100,9 @@ Code also picks up the shared settings, skills, and subagents in `.claude/` (see
 Prerequisites:
 
 - [uv](https://docs.astral.sh/uv/) 0.9 or newer (it manages Python 3.12+ for you)
-- Node.js 24 LTS (22.22+ works) with Corepack, which provides the `pnpm` version that
-  `packageManager` in `package.json` pins
+- Node.js 24 LTS (24.15 or newer) with Corepack, which provides the `pnpm` version that
+  `packageManager` in `package.json` pins. Polder itself also runs on Node.js 22.22.3 or newer,
+  but the API unit tests need Node.js 24.9 or newer (Jest loads the ESM-only NestJS 12 packages)
 - A C/C++ toolchain for native Node modules (`better-sqlite3`): Xcode Command Line Tools on macOS,
   `build-essential` and Python 3 on Debian/Ubuntu, Visual Studio Build Tools on Windows
 - Git 2.40 or newer

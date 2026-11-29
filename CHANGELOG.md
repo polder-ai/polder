@@ -284,6 +284,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The API gateway runs on NestJS 12 (`@nestjs/*` 12.x, `@nestjs/config` 12) with nestjs-pino 5,
+  pino 10, and pino-http 11, and the web app on Angular 22.3. Minor and patch updates:
+  typescript-eslint 8.73, prettier 3.10, `@nestjs/throttler` 6.8, better-sqlite3 13.2, supertest
+  7.3.2, `@types/supertest` 7.2, marked 18.2, tslib 2.9, zone.js 0.16.3.
+- The API unit tests run on Jest 30 and need Node.js 24.9 or newer. Running Polder from source
+  needs Node.js 22.22.3 or newer on the 22 line, or 24.15 or newer (`engines`, as Angular
+  requires).
+- Dependabot no longer proposes major updates of `@types/node`, which follows the Node.js major
+  in `.node-version`, and skips `@material/material-color-utilities` 0.4.0, whose broken ESM
+  imports fail the web unit tests (upstream issue #195).
 - The bearer-token middleware of the document-tools service moved to `polder_sdk.bearer`, where
   the filesystem agent uses it for `/projects`; its behavior is unchanged.
 - Document tools: a tool can be added without changes to the web app or the gateway. `GET /tools`

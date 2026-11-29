@@ -4,6 +4,10 @@
  * Uses ts-jest for TypeScript transformation and resolves the workspace
  * `@polder-ai/shared-types` path mapping to its source. No real network
  * calls are made — clients are mocked at the global fetch boundary.
+ *
+ * The NestJS 12 packages are ESM-only. The specs stay CommonJS and load them
+ * through Jest's require(esm) support, which needs Node.js 24.9+ and the
+ * `--experimental-vm-modules` flag; the `test` script passes that flag.
  */
 
 /** @type {import('jest').Config} */

@@ -27,6 +27,14 @@ updates:
     groups:
       npm-minor-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # @types/node follows the Node.js major in .node-version; raise both together by hand.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # 0.4.0 ships ESM imports without a .js extension, which Node (and so the web unit
+      # tests) cannot resolve. Fixed upstream but not released; the next version is proposed.
+      - dependency-name: "@material/material-color-utilities"
+        versions: ["0.4.0"]
 
   - package-ecosystem: github-actions
     directory: "/"
