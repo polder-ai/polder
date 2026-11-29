@@ -324,7 +324,7 @@ export function parseSddl(
 }
 
 /**
- * Owner and access list of `path` for `user` (Get-Acl, see readSddl); null when they cannot be
+ * Owner and access list of `path` for `user` (see readSddl); null when they cannot be
  * read: no SID, PowerShell blocked or failing, or SDDL that does not parse.
  */
 export function windowsAcl(
@@ -340,19 +340,31 @@ export function windowsAcl(
 }
 
 /**
- * The SDDL of `path` from `Get-Acl` in Windows PowerShell. The path travels in an environment
- * variable, never in the command text. Null when PowerShell fails or prints no SDDL.
+ * Windows PowerShell reads the owner, group and access list of `$env:POLDER_ACL_PATH` and prints
+ * them as SDDL, with .NET types only (what `Get-Acl` returns, without the cmdlet). A cmdlet such
+ * as Get-Acl is loaded from a module found through PSModulePath, and a gateway started from
+ * PowerShell 7 inherits a PSModulePath that lists PowerShell 7's own modules first: Windows
+ * PowerShell then fails to load Microsoft.PowerShell.Security ("CouldNotAutoloadMatchingModule").
+ */
+const READ_SDDL_COMMAND = [
+  "$ErrorActionPreference = 'Stop'",
+  '$p = $env:POLDER_ACL_PATH',
+  "$s = [System.Security.AccessControl.AccessControlSections]'Owner, Group, Access'",
+  '$a = if ([System.IO.Directory]::Exists($p)) ' +
+    '{ [System.Security.AccessControl.DirectorySecurity]::new($p, $s) } ' +
+    'else { [System.Security.AccessControl.FileSecurity]::new($p, $s) }',
+  '$a.GetSecurityDescriptorSddlForm($s)',
+].join('; ');
+
+/**
+ * The SDDL of `path` (owner, group, access list) from Windows PowerShell, without a cmdlet (see
+ * READ_SDDL_COMMAND). The path travels in an environment variable, never in the command text.
+ * Null when PowerShell fails or prints no SDDL.
  */
 export function readSddl(path: string, env: NodeJS.ProcessEnv, run: RunProgram): string | null {
   const result = run(
     powershellPath(env),
-    [
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      '(Get-Acl -LiteralPath $env:POLDER_ACL_PATH).Sddl',
-    ],
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', READ_SDDL_COMMAND],
     { POLDER_ACL_PATH: path },
   );
   const sddl = (result.stdout ?? '').trim();
@@ -428,7 +440,7 @@ function existingWindowsFile(path: string, ctx: WindowsContext): 'private' | 'ex
  * and put a junction (or a folder of its own) in its place, so the temporary file would land in
  * its folder. So whoami runs before the folder exists (a shorter window), and after icacls the
  * folder must be a real directory (lstat: a junction reads as a link), owned by this user and
- * private to it (Get-Acl), before anything is created in it. Once it is private, Modify on the
+ * private to it (readSddl), before anything is created in it. Once it is private, Modify on the
  * data folder no longer allows renaming it; Full Control there (delete child) still would.
  *
  * Returns null when the token was written, else why not (for memoryToken); nothing is written
@@ -499,7 +511,7 @@ function stagingProblem(staging: string, user: WindowsUser, ctx: WindowsContext)
   if (acl === null) {
     return (
       `the owner and permissions of its staging folder ${staging} cannot be read ` +
-      '(PowerShell Get-Acl failed or is blocked)'
+      '(PowerShell failed or is blocked)'
     );
   }
   if (!ownedBy(acl.owner, user) || acl.grantsOthers) {
@@ -681,7 +693,7 @@ export function loadOrCreateAdminToken(options: AdminTokenOptions): AdminToken {
       return memoryToken(
         path,
         warn,
-        'its owner and permissions cannot be read (whoami or PowerShell Get-Acl failed or is blocked)',
+        'its owner and permissions cannot be read (whoami or PowerShell failed or is blocked)',
       );
     }
     if (state === 'exposed') return rotate();

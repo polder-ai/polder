@@ -182,7 +182,7 @@ export class PersistenceModule implements OnApplicationShutdown {
  *
  * A folder that already exists is never changed, only checked: a warning when others may read
  * it (POSIX: group or other bits; Windows: an allow entry for an account other than this user,
- * SYSTEM, Administrators or CREATOR OWNER, read with Get-Acl), or when that cannot be read.
+ * SYSTEM, Administrators or CREATOR OWNER, read with PowerShell), or when that cannot be read.
  */
 export function ensurePrivateDataDir(
   dir: string,

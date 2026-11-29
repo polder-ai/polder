@@ -224,7 +224,7 @@ The token is only ever used from a file that only you can read:
   exists), and then links the file into place and removes the staging folder. Folders left by a
   crash are removed at the next start. A folder the gateway creates for its data gets the same
   owner-only permissions. When it reads an existing file, it checks the file's owner and
-  permissions with PowerShell (`Get-Acl`) before it reads the token: the owner must be you (or
+  permissions with Windows PowerShell before it reads the token: the owner must be you (or
   the Administrators group, when you are a member, for files an elevated process wrote), else the
   gateway refuses to start. One case these checks cannot cover: an account with Full Control on
   the data folder (which includes deleting its contents) can still swap the staging folder, so

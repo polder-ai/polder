@@ -19,7 +19,7 @@ const posixIt = process.platform !== 'win32' ? it : it.skip;
 const USER_SID = 'S-1-5-21-1000000001-1000000002-1000000003-1001';
 const WIN_ENV = { SystemRoot: 'D:\\WinRoot', USERNAME: 'alex', USERDOMAIN: 'EXAMPLE' }; // hygiene: allow
 
-/** Fake whoami, icacls (exit `icaclsStatus`) and PowerShell Get-Acl (`sddl`; null: fails). */
+/** Fake whoami, icacls (exit `icaclsStatus`) and PowerShell's access list (`sddl`; null: fails). */
 function fakeRun(
   icaclsStatus = 0,
   sddl: string | null = `O:${USER_SID}D:PAI(A;OICI;FA;;;${USER_SID})`,

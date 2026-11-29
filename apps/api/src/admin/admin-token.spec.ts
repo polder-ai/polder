@@ -5,7 +5,6 @@
  * PowerShell runs, and once for real on a Windows host).
  */
 
-import { spawnSync } from 'node:child_process';
 import fs, {
   mkdirSync,
   mkdtempSync,
@@ -73,21 +72,6 @@ function windowsDiagnosis(warnings: readonly string[], paths: readonly string[])
     lines.push(
       `readSddl(${path}): ${JSON.stringify(readSddl(path, process.env, runWithoutShell))}`,
     );
-    const getAcl = spawnSync(
-      powershellPath(process.env),
-      [
-        '-NoLogo',
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '(Get-Acl -LiteralPath $env:P).Sddl',
-      ],
-      { env: { ...process.env, P: path }, encoding: 'utf-8', windowsHide: true, timeout: 30_000 },
-    );
-    lines.push(
-      `Get-Acl(${path}): exit ${getAcl.status}, stdout ${JSON.stringify(getAcl.stdout?.trim())}, ` +
-        `stderr ${JSON.stringify(getAcl.stderr?.trim().slice(0, 800))}`,
-    );
   }
   return lines.join('\n');
 }
@@ -118,8 +102,8 @@ interface FakeWindows {
 const isStaging = (path: string): boolean => /\.admin-token\.[0-9a-f]{16}\.staging$/.test(path);
 
 /**
- * Fake whoami, PowerShell Get-Acl and icacls (exit code `icacls`, or per call: `icaclsStatus(n)`
- * for the n-th icacls, 0-based). Get-Acl answers `sddl` for the token file and `stagingSddl`
+ * Fake whoami, PowerShell (readSddl) and icacls (exit code `icacls`, or per call: `icaclsStatus(n)`
+ * for the n-th icacls, 0-based). readSddl answers `sddl` for the token file and `stagingSddl`
  * for a staging folder (both owner-only by default; null: PowerShell fails). `onIcacls` and
  * `onGetAcl` run first, to play another account acting at that moment. `sid` is the account
  * whoami reports; `aliasSid` what PowerShell resolves an SDDL alias to (null: it fails).
@@ -406,7 +390,7 @@ describe('admin token', () => {
       const planted = generateAdminToken();
       const warn = jest.fn();
       const fake = fakeWindows({
-        // Right after Get-Acl approved the file, another account puts its own in place.
+        // Right after readSddl approved the file, another account puts its own in place.
         onGetAcl: (target) => {
           if (target !== path) return;
           renameSync(path, `${path}.old`);
@@ -586,6 +570,21 @@ describe('admin token', () => {
       expect(windowsUser(WIN_ENV, () => ({ status: 0, stdout: '"x","y"' }))).toBeNull();
     });
 
+    it('reads an access list without a cmdlet, the path in the environment', () => {
+      // A cmdlet (Get-Acl) is loaded through PSModulePath, which PowerShell 7 points at its own
+      // modules for every program it starts: Windows PowerShell then cannot load it.
+      const fake = fakeWindows();
+      const path = join(dir, 'a folder');
+      expect(readSddl(path, WIN_ENV, fake.run)).toBe(OWNER_ONLY_SDDL);
+      const [call] = fake.calls;
+      expect(call?.command).toBe(powershellPath(WIN_ENV));
+      expect(call?.extraEnv).toEqual({ POLDER_ACL_PATH: path });
+      const command = call?.args.at(-1) ?? '';
+      expect(command).not.toContain(path);
+      expect(command).not.toMatch(/\b(?:Get|Set|Import|New)-[A-Z]/);
+      expect(command).toContain('GetSecurityDescriptorSddlForm');
+    });
+
     it('asks Windows which account LA is only for a built-in account (RID 500 or 501)', () => {
       const fake = fakeWindows();
       windowsUser(WIN_ENV, fake.run);
@@ -696,10 +695,7 @@ describe('admin token', () => {
      * alias (a runner may run as the built-in Administrator, `LA`), and the owner the user or,
      * for an elevated member, Administrators.
      */
-    const expectOwnerOnly = (
-      sddl: string | undefined,
-      user: ReturnType<typeof windowsUser>,
-    ): void => {
+    const expectOwnerOnly = (sddl: string | null, user: ReturnType<typeof windowsUser>): void => {
       expect(user).not.toBeNull();
       const acl = parseSddl(sddl ?? '', user!.sid, [], user!.aliases);
       expect(acl?.grantsOthers).toBe(false);
@@ -724,12 +720,7 @@ describe('admin token', () => {
         expect(token.value).not.toBe(old);
         expect(readFileSync(path, 'utf-8').trim()).toBe(token.value);
         const user = windowsUser(process.env, runWithoutShell);
-        const sddl = runWithoutShell(
-          powershellPath(process.env),
-          ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:P).Sddl'],
-          { P: path },
-        ).stdout;
-        expectOwnerOnly(sddl, user);
+        expectOwnerOnly(readSddl(path, process.env, runWithoutShell), user);
         expect(readdirSync(dir)).toEqual([ADMIN_TOKEN_FILE]);
       },
       30_000,
@@ -747,12 +738,7 @@ describe('admin token', () => {
         });
         expectGenerated(token.source, warnings, [dir, folder]);
         const user = windowsUser(process.env, runWithoutShell);
-        const sddl = runWithoutShell(
-          powershellPath(process.env),
-          ['-NoProfile', '-NonInteractive', '-Command', '(Get-Acl -LiteralPath $env:P).Sddl'],
-          { P: token.path! },
-        ).stdout;
-        expectOwnerOnly(sddl, user);
+        expectOwnerOnly(readSddl(token.path!, process.env, runWithoutShell), user);
         expect(readdirSync(folder)).toEqual([ADMIN_TOKEN_FILE]);
       },
       30_000,
