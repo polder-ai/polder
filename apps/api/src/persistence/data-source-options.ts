@@ -33,6 +33,7 @@ import { ModelCatalog0000071700000000000 } from './migrations/000007-model-catal
 import { EnglishRoleLabels0000081700000000000 } from './migrations/000008-english-role-labels';
 import { MessageUncited0000091700000000000 } from './migrations/000009-message-uncited';
 import { AppSettings0000101700000000000 } from './migrations/000010-app-settings';
+import { DropLegacyTables0000111700000000000 } from './migrations/000011-drop-legacy-tables';
 
 /**
  * Resolve a database path against the project root (the same root the config loader uses:
@@ -44,10 +45,9 @@ export function resolveDatabasePath(path: string, root: string = projectRoot()):
 }
 
 /**
- * The migration chain, oldest first. Every migration stays, including those that created the
- * tables of removed features (external LLM providers, the model catalog): existing databases
- * upgrade without losing rows, and a fresh install gets the same schema. Those tables simply
- * have no entity any more.
+ * The migration chain, oldest first. Never remove or renumber an entry: the `migrations` table
+ * of every database records these names. A migration whose work is no longer needed keeps its
+ * slot with an empty `up()`, and 000011 drops the tables older versions of them created.
  */
 export const MIGRATIONS = [
   Initial0000011700000000000,
@@ -60,6 +60,7 @@ export const MIGRATIONS = [
   EnglishRoleLabels0000081700000000000,
   MessageUncited0000091700000000000,
   AppSettings0000101700000000000,
+  DropLegacyTables0000111700000000000,
 ] as const;
 
 export function buildDataSourceOptions(overrides?: Partial<DataSourceOptions>): DataSourceOptions {

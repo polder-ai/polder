@@ -1,16 +1,12 @@
 /**
  * English labels for the two system roles.
  *
- * Earlier releases seeded the system roles with Dutch labels. The seed is keyed by `kind`
- * (one `admin` and one `default` row, enforced by the partial unique index
- * idx_access_roles_system), never by label, so an upgraded database gets no duplicate roles:
- * the seed simply finds both kinds present. Their labels would stay Dutch, though, and the admin
- * label cannot be edited through the API. This migration renames them:
+ * Renames a system role whose label still equals the old value in SYSTEM_ROLE_RENAMES to its
+ * English label (the admin label cannot be edited through the API). The seed is keyed by
+ * `kind` (one `admin` and one `default` row, enforced by the partial unique index
+ * idx_access_roles_system), never by label, so no duplicate role appears.
  *
- *   - admin:   "Beheerder" → "Administrator"
- *   - default: "Standaard" → "Standard"
- *
- * Only a label that still equals the old seeded value is touched, so a default role an admin
+ * Only a label that still equals the old value is touched, so a default role an admin
  * renamed keeps its name, and a rename is skipped when another role already uses the new label
  * (labels are unique case-insensitively). A renamed row gets version + 1 (so an admin form
  * opened before the upgrade gets a version conflict instead of overwriting it) and one
@@ -23,7 +19,7 @@ import { randomUUID } from 'node:crypto';
 
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-/** [kind, label the earlier seed wrote, English label]. */
+/** [kind, label to replace, English label]. */
 export const SYSTEM_ROLE_RENAMES: readonly (readonly ['admin' | 'default', string, string])[] = [
   ['admin', 'Beheerder', 'Administrator'],
   ['default', 'Standaard', 'Standard'],

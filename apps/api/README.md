@@ -209,11 +209,12 @@ On first run (or after a pull):
 pnpm --filter @polder-ai/api migration:run
 ```
 
-With `persistence.autoMigrate` (the default) the API applies pending migrations at boot. Every
-migration stays in the chain, including those that created tables of features that no longer
-exist: existing databases upgrade without losing rows, and a fresh install gets the same schema.
-Migration 000008 renames the system roles that earlier releases seeded with Dutch labels to
-"Administrator" and "Standard"; the seed is keyed by role kind, so no duplicate roles appear.
-Migration 000009 adds `messages.uncited` (default 0), so an answer fusion could not link to a
-source keeps its note after a reload; existing answers stay unmarked. Migration 000010 adds the
-empty `app_settings` table of the runtime settings; its `down` drops the table and every override.
+With `persistence.autoMigrate` (the default) the API applies pending migrations at boot. The
+chain is never renumbered: a migration whose work is no longer needed keeps its slot with an
+empty `up()`, so every database records the same names. Migration 000008 gives the two system
+roles the English labels "Administrator" and "Standard" where they still carry an older label;
+the seed is keyed by role kind, so no duplicate roles appear. Migration 000009 adds
+`messages.uncited` (default 0), so an answer fusion could not link to a source keeps its note
+after a reload; existing answers stay unmarked. Migration 000010 adds the empty `app_settings`
+table of the runtime settings; its `down` drops the table and every override. Migration 000011
+drops tables that no code uses, if present, so every database ends with the same schema.

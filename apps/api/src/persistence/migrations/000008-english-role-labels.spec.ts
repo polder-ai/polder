@@ -1,6 +1,6 @@
 /**
  * Migration 000008 (English system-role labels): an upgraded database keeps exactly one admin
- * and one default role, their old seeded labels become English with a version bump and an audit
+ * and one default role, their old labels become English with a version bump and an audit
  * row, and labels an admin chose are left alone.
  */
 
@@ -35,7 +35,7 @@ const BEFORE: MigrationClass[] = [
   ModelCatalog0000071700000000000,
 ];
 
-/** The seeded labels of earlier releases, from the migration itself. */
+/** The labels the migration replaces, from the migration itself. */
 const OLD_ADMIN = SYSTEM_ROLE_RENAMES[0][1];
 const OLD_DEFAULT = SYSTEM_ROLE_RENAMES[1][1];
 

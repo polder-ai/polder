@@ -4,17 +4,14 @@
  *   - access_roles: one row per role. The partial unique indexes allow
  *     exactly one `admin` and one `default` row, and one custom role per
  *     group name (case-insensitive via group_name_norm).
- *   - access_model_settings: the global on/off switch per catalog model of a
- *     removed feature (hosted models); no row = enabled. Unused now.
  *   - access_audit_log: append-only trail of every policy change, written in
  *     the same transaction as the change.
- *   - specials_model_quota: per-user, per-model counter of the same removed
- *     feature. Unused now.
  *
- * Purely additive: the pre-RBAC code ignores these tables, and the seed rows
- * are written by AccessSeedService at boot, not here, because they depend on
- * the platform config. `down()` drops everything again, so export the policy
- * first.
+ * Purely additive: the seed rows are written by AccessSeedService at boot,
+ * not here, because they depend on the platform config. `down()` drops
+ * everything again, so export the policy first. It also drops two tables an
+ * older version of this migration created, if they are present; migration
+ * 000011 removes those on upgrade.
  */
 
 import { MigrationInterface, QueryRunner } from 'typeorm';
@@ -49,17 +46,6 @@ export class AccessControl0000061700000000000 implements MigrationInterface {
     );
 
     await queryRunner.query(`
-      CREATE TABLE IF NOT EXISTS "access_model_settings" (
-        "provider" TEXT NOT NULL,
-        "model_id" TEXT NOT NULL,
-        "enabled" INTEGER NOT NULL DEFAULT 1,
-        "updated_at" INTEGER NOT NULL,
-        "updated_by" TEXT NOT NULL,
-        PRIMARY KEY ("provider", "model_id")
-      )
-    `);
-
-    await queryRunner.query(`
       CREATE TABLE IF NOT EXISTS "access_audit_log" (
         "id" TEXT PRIMARY KEY NOT NULL,
         "created_at" INTEGER NOT NULL,
@@ -80,17 +66,6 @@ export class AccessControl0000061700000000000 implements MigrationInterface {
     await queryRunner.query(
       `CREATE INDEX IF NOT EXISTS "idx_access_audit_target" ON "access_audit_log" ("target_id", "created_at")`,
     );
-
-    await queryRunner.query(`
-      CREATE TABLE IF NOT EXISTS "specials_model_quota" (
-        "user_id" TEXT NOT NULL,
-        "provider" TEXT NOT NULL,
-        "model_id" TEXT NOT NULL,
-        "period_start_at" INTEGER NOT NULL,
-        "used" INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY ("user_id", "provider", "model_id")
-      )
-    `);
   }
 
   async down(queryRunner: QueryRunner): Promise<void> {

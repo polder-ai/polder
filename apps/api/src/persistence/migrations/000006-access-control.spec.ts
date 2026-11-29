@@ -31,12 +31,7 @@ const BEFORE_ACCESS: MigrationClass[] = [
 ];
 const ALL: MigrationClass[] = [...BEFORE_ACCESS, AccessControl0000061700000000000];
 
-const ACCESS_TABLES = [
-  'access_audit_log',
-  'access_model_settings',
-  'access_roles',
-  'specials_model_quota',
-];
+const ACCESS_TABLES = ['access_audit_log', 'access_roles'];
 const ACCESS_INDEXES = [
   'idx_access_audit_created',
   'idx_access_audit_target',
@@ -105,11 +100,13 @@ describe('migration 000006 access-control', () => {
       await ds.destroy();
     });
 
-    it('creates the four tables and their indexes', async () => {
+    it('creates the two tables and their indexes, and nothing else', async () => {
       const tables = await names(ds, 'table');
       for (const t of ACCESS_TABLES) expect(tables).toContain(t);
       const indexes = await names(ds, 'index');
       for (const i of ACCESS_INDEXES) expect(indexes).toContain(i);
+      expect(tables).not.toContain('access_model_settings');
+      expect(tables).not.toContain('specials_model_quota');
     });
 
     it('down() drops exactly what up() created', async () => {
@@ -160,35 +157,6 @@ describe('migration 000006 access-control', () => {
         ).rejects.toThrow(/NOT NULL constraint failed/);
       });
 
-      it('keys model settings on (provider, model_id)', async () => {
-        const insert = (provider: string, modelId: string): Promise<unknown> =>
-          ds.query(
-            `INSERT INTO "access_model_settings" ("provider", "model_id", "enabled", "updated_at", "updated_by")
-             VALUES (?, ?, 0, 1, 'u1')`,
-            [provider, modelId],
-          );
-        await insert('anthropic', 'claude-sonnet-5-5');
-        await insert('openai', 'claude-sonnet-5-5');
-        await expect(insert('anthropic', 'claude-sonnet-5-5')).rejects.toThrow(
-          /UNIQUE constraint failed/,
-        );
-      });
-
-      it('keys the model quota on (user_id, provider, model_id) and defaults used to 0', async () => {
-        const insert = (userId: string, modelId: string): Promise<unknown> =>
-          ds.query(
-            `INSERT INTO "specials_model_quota" ("user_id", "provider", "model_id", "period_start_at")
-             VALUES (?, 'anthropic', ?, 1)`,
-            [userId, modelId],
-          );
-        await insert('u1', 'm1');
-        await insert('u1', 'm2');
-        await insert('u2', 'm1');
-        await expect(insert('u1', 'm1')).rejects.toThrow(/UNIQUE constraint failed/);
-        const rows: { used: number }[] = await ds.query(`SELECT used FROM "specials_model_quota"`);
-        expect(rows.map((r) => r.used)).toEqual([0, 0, 0]);
-      });
-
       it('fills the audit defaults', async () => {
         await ds.query(
           `INSERT INTO "access_audit_log" ("id", "created_at", "actor_sub", "action", "target_type")
@@ -234,10 +202,6 @@ describe('migration 000006 access-control', () => {
         `INSERT INTO "messages" ("id", "thread_id", "role", "content", "mode", "created_at")
          VALUES ('m1', 't1', 'user', 'vraag', 'local', 3)`,
       );
-      await old.query(
-        `INSERT INTO "specials_quota" ("user_id", "period_start_at", "total_used", "anthropic_used")
-         VALUES ('u1', 100, 3, 3)`,
-      );
       await old.destroy();
 
       const upgraded = migrationSource(file, ALL);
@@ -251,9 +215,6 @@ describe('migration 000006 access-control', () => {
         ]);
         expect(await upgraded.query(`SELECT id, content, interrupted FROM "messages"`)).toEqual([
           { id: 'm1', content: 'vraag', interrupted: 0 },
-        ]);
-        expect(await upgraded.query(`SELECT user_id, total_used FROM "specials_quota"`)).toEqual([
-          { user_id: 'u1', total_used: 3 },
         ]);
         expect(await names(upgraded, 'table')).toEqual(expect.arrayContaining(ACCESS_TABLES));
 
@@ -281,8 +242,6 @@ describe('migration 000006 access-control', () => {
       await synced.destroy();
     });
 
-    // Only the tables that still have an entity: the others belong to the
-    // removed external-model feature and are created by the migration alone.
     it.each(['access_audit_log', 'access_roles'])('%s has the same columns', async (table) => {
       expect(await columns(synced, table)).toEqual(await columns(migrated, table));
     });

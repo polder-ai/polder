@@ -14,7 +14,10 @@ import { AppSettings0000101700000000000 } from './000010-app-settings';
 
 type MigrationClass = new () => MigrationInterface;
 
-const BEFORE = MIGRATIONS.slice(0, -1) as unknown as MigrationClass[];
+const BEFORE = MIGRATIONS.slice(
+  0,
+  MIGRATIONS.indexOf(AppSettings0000101700000000000),
+) as unknown as MigrationClass[];
 
 function source(file: string, migrations: MigrationClass[]): DataSource {
   return new DataSource({
@@ -51,8 +54,9 @@ describe('migration 000010 app-settings', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('is the last migration of the chain the app runs', () => {
-    expect(MIGRATIONS[MIGRATIONS.length - 1]).toBe(AppSettings0000101700000000000);
+  it('follows 000009 in the chain the app runs', () => {
+    expect(BEFORE).toHaveLength(9);
+    expect(MIGRATIONS[BEFORE.length]).toBe(AppSettings0000101700000000000);
   });
 
   it('up keeps existing rows and adds an empty app_settings table', async () => {

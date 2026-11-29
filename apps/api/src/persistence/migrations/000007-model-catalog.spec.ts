@@ -1,8 +1,7 @@
 /**
- * Migration 000007 (model catalog of a removed feature): up/down on an empty
- * database, an upgrade of a database that already ran 000001…000006 without
- * data loss, the unique (provider, model_id) index, and parity with the
- * entity-synchronized schema the other specs use.
+ * Migration 000007 (access_roles.default_model): up/down on an empty database,
+ * an upgrade of a database that already ran 000001…000006 without data loss,
+ * and parity with the entity-synchronized schema the other specs use.
  */
 
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -32,9 +31,6 @@ const BEFORE_CATALOG: MigrationClass[] = [
 ];
 const ALL: MigrationClass[] = [...BEFORE_CATALOG, ModelCatalog0000071700000000000];
 
-const CATALOG_TABLES = ['specials_model_tests', 'specials_models'];
-const CATALOG_INDEXES = ['idx_specials_model_tests_hash', 'idx_specials_models_key'];
-
 function migrationSource(database: string, migrations: MigrationClass[]): DataSource {
   return new DataSource({
     type: 'better-sqlite3',
@@ -59,18 +55,6 @@ async function columns(ds: DataSource, table: string): Promise<string[]> {
   return rows.map((r) => r.name).sort();
 }
 
-let modelSeq = 0;
-function insertModel(ds: DataSource, provider: string, modelId: string): Promise<unknown> {
-  modelSeq += 1;
-  return ds.query(
-    `INSERT INTO "specials_models"
-       ("id", "provider", "model_id", "label", "thinking_mode", "max_tokens", "sort_order",
-        "created_at", "updated_at", "updated_by")
-     VALUES (?, ?, ?, ?, 'adaptive', 8192, ?, 1, 1, 'system')`,
-    [`m${modelSeq}`, provider, modelId, `Model ${modelSeq}`, modelSeq],
-  );
-}
-
 describe('migration 000007 model-catalog', () => {
   describe('on an empty in-memory database', () => {
     let ds: DataSource;
@@ -84,78 +68,32 @@ describe('migration 000007 model-catalog', () => {
       await ds.destroy();
     });
 
-    it('creates the two tables, their indexes and access_roles.default_model', async () => {
-      const tables = await names(ds, 'table');
-      for (const t of CATALOG_TABLES) expect(tables).toContain(t);
-      const indexes = await names(ds, 'index');
-      for (const i of CATALOG_INDEXES) expect(indexes).toContain(i);
+    it('adds access_roles.default_model and creates no table or index', async () => {
       expect(await columns(ds, 'access_roles')).toContain('default_model');
+
+      const before = migrationSource(':memory:', BEFORE_CATALOG);
+      await before.initialize();
+      try {
+        await before.runMigrations({ transaction: 'each' });
+        expect(await names(ds, 'table')).toEqual(await names(before, 'table'));
+        expect(await names(ds, 'index')).toEqual(await names(before, 'index'));
+      } finally {
+        await before.destroy();
+      }
     });
 
-    it('down() drops the two tables but keeps the column; up() again is repeatable', async () => {
+    it('down() keeps the column; up() again is repeatable', async () => {
       const tablesBefore = await names(ds, 'table');
       await ds.undoLastMigration({ transaction: 'each' });
 
-      const tables = await names(ds, 'table');
-      expect(tables).toEqual(tablesBefore.filter((t) => !CATALOG_TABLES.includes(t)));
-      const indexes = await names(ds, 'index');
-      for (const i of CATALOG_INDEXES) expect(indexes).not.toContain(i);
-      // SQLite DROP COLUMN needs a table rebuild; the unused NULL column stays.
+      expect(await names(ds, 'table')).toEqual(tablesBefore);
+      // SQLite DROP COLUMN needs a table rebuild; the NULL column stays.
       expect(await columns(ds, 'access_roles')).toContain('default_model');
 
       const applied = await ds.runMigrations({ transaction: 'each' });
       expect(applied.map((m) => m.name)).toEqual(['ModelCatalog0000071700000000000']);
-      expect(await names(ds, 'table')).toEqual(expect.arrayContaining(CATALOG_TABLES));
       const roleColumns = await columns(ds, 'access_roles');
       expect(roleColumns.filter((c) => c === 'default_model')).toHaveLength(1);
-    });
-
-    it('fills the model defaults: disabled, active, version 1, unverified', async () => {
-      await insertModel(ds, 'anthropic', 'claude-sonnet-5-5');
-      const [row] = await ds.query(`SELECT * FROM "specials_models"`);
-      expect(row).toMatchObject({
-        enabled: 0,
-        status: 'active',
-        version: 1,
-        thinking_budget_tokens: null,
-        effort: null,
-        replaced_by: null,
-        verified_at: null,
-        verified_hash: null,
-        verified_via: null,
-      });
-    });
-
-    it('the unique index enforces (provider, model_id), also against an archived row', async () => {
-      await insertModel(ds, 'anthropic', 'claude-opus-5-5');
-      await ds.query(`UPDATE "specials_models" SET "status" = 'archived'`);
-      await insertModel(ds, 'openai', 'claude-opus-5-5');
-      await expect(insertModel(ds, 'anthropic', 'claude-opus-5-5')).rejects.toThrow(
-        /UNIQUE constraint failed/,
-      );
-    });
-
-    it('rejects a model without its required columns', async () => {
-      await expect(
-        ds.query(
-          `INSERT INTO "specials_models" ("id", "provider", "model_id", "label", "created_at", "updated_at", "updated_by")
-           VALUES ('x', 'anthropic', 'claude-x-1', 'X', 1, 1, 'system')`,
-        ),
-      ).rejects.toThrow(/NOT NULL constraint failed/);
-    });
-
-    it('stores many tests per parameter hash', async () => {
-      const insert = (id: string, at: number): Promise<unknown> =>
-        ds.query(
-          `INSERT INTO "specials_model_tests"
-             ("id", "params_hash", "provider", "model_id", "result", "latency_ms", "created_at", "actor_sub")
-           VALUES (?, 'h1', 'anthropic', 'claude-sonnet-5-5', 'ok', 12, ?, 'admin')`,
-          [id, at],
-        );
-      await insert('t1', 1);
-      await insert('t2', 2);
-      const [{ n }] = await ds.query(`SELECT COUNT(*) AS n FROM "specials_model_tests"`);
-      expect(n).toBe(2);
     });
   });
 
@@ -183,14 +121,6 @@ describe('migration 000007 model-catalog', () => {
            ("id", "kind", "label", "sources", "features", "models", "created_at", "updated_at", "updated_by")
          VALUES ('r1', 'default', 'Standard', '[]', '{}', '[{"provider":"anthropic","modelId":"claude-sonnet-5-5","limit":5}]', 1, 1, 'system')`,
       );
-      await old.query(
-        `INSERT INTO "access_model_settings" ("provider", "model_id", "enabled", "updated_at", "updated_by")
-         VALUES ('anthropic', 'claude-sonnet-5-5', 0, 1, 'u1')`,
-      );
-      await old.query(
-        `INSERT INTO "specials_model_quota" ("user_id", "provider", "model_id", "period_start_at", "used")
-         VALUES ('u1', 'anthropic', 'claude-sonnet-5-5', 100, 3)`,
-      );
       await old.destroy();
 
       const upgraded = migrationSource(file, ALL);
@@ -211,14 +141,7 @@ describe('migration 000007 model-catalog', () => {
             default_model: null,
           },
         ]);
-        expect(
-          await upgraded.query(`SELECT "model_id", "enabled" FROM "access_model_settings"`),
-        ).toEqual([{ model_id: 'claude-sonnet-5-5', enabled: 0 }]);
-        expect(await upgraded.query(`SELECT "used" FROM "specials_model_quota"`)).toEqual([
-          { used: 3 },
-        ]);
-        // The catalog starts empty.
-        expect(await upgraded.query(`SELECT * FROM "specials_models"`)).toEqual([]);
+        expect(await upgraded.query(`SELECT "id" FROM "users"`)).toEqual([{ id: 'u1' }]);
 
         expect(await upgraded.runMigrations({ transaction: 'each' })).toEqual([]);
       } finally {
@@ -242,8 +165,6 @@ describe('migration 000007 model-catalog', () => {
       await synced.destroy();
     });
 
-    // Only access_roles still has an entity: the catalog tables belong to
-    // the removed external-model feature and are created by the migration alone.
     it('access_roles has the same columns', async () => {
       expect(await columns(synced, 'access_roles')).toEqual(
         await columns(migrated, 'access_roles'),
