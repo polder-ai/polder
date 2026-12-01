@@ -20,7 +20,7 @@
     "@material/material-color-utilities": "0.3.0",
     "@polder-ai/shared-types": "workspace:*",
     "highlight.js": "^11.10.0",
-    "marked": "^18.2.1",
+    "marked": "^18.3.0",
     "marked-highlight": "^2.2.4",
     "ngx-markdown": "^22.0.2",
     "rxjs": "~7.8.0",
