@@ -21,7 +21,7 @@ uv run python tools/third_party_licenses.py
 
 - **LGPL packages:** `pycountry`. Polder uses LGPL packages only as unmodified libraries that are installed as separate packages and imported dynamically; it neither modifies nor vendors them.
 - **Strong copyleft (GPL or AGPL):** `pymupdf` (Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License). These are optional extras that are never installed by default; installing one makes the combined work subject to its license. See the README of the package that declares the extra.
-- **License UNKNOWN:** `accelerate`, `cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`, `httpx2-jsfetch`, `nvidia-cublas`, `nvidia-cuda-cccl`, `nvidia-cuda-cupti`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`, `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`, `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`, `sentence-transformers`, `sentencepiece`, `transformers`, `triton`.
+- **License UNKNOWN:** `cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`, `httpx2-jsfetch`, `nvidia-cublas`, `nvidia-cuda-cccl`, `nvidia-cuda-cupti`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`, `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`, `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`, `triton`.
 - **Model weights** are not part of Polder and are not listed here; each model keeps its own license (see `tools/models.yaml`).
 - **Third-party product names** such as Confluence and Jira are trademarks of their owners; see [NOTICE](NOTICE).
 
@@ -142,14 +142,14 @@ Adds nothing beyond the default install: `media`.
 | safetensors | 0.8.0 | Apache Software License | https://github.com/huggingface/safetensors |
 | scikit-learn | 1.9.1 | BSD-3-Clause | https://scikit-learn.org |
 | scipy | 1.18.1 | BSD License | https://scipy.org/ |
-| sentence-transformers | 6.3.0 | **UNKNOWN** | - |
+| sentence-transformers | 6.3.0 | Apache-2.0 | https://www.SBERT.net |
 | setuptools | 84.2.1 | MIT | https://github.com/pypa/setuptools |
 | shellingham | 1.5.4 | ISC License | https://github.com/sarugaku/shellingham |
 | sympy | 1.14.0 | BSD | https://sympy.org |
 | threadpoolctl | 3.7.0 | BSD-3-Clause | https://github.com/joblib/threadpoolctl |
 | tokenizers | 0.23.3 | Apache Software License | https://github.com/huggingface/tokenizers |
 | torch | 2.15.0 | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib | https://pytorch.org |
-| transformers | 5.24.0 | **UNKNOWN** | - |
+| transformers | 5.24.1 | Apache 2.0 License | https://github.com/huggingface/transformers |
 | triton | 3.9.0 | **UNKNOWN** | - |
 | truststore | 0.10.5 | MIT | https://github.com/sethmlarson/truststore |
 | typer | 0.27.3 | MIT | https://github.com/fastapi/typer |
@@ -158,9 +158,9 @@ Adds nothing beyond the default install: `media`.
 
 | Package | Version | License | Homepage |
 |---|---|---|---|
-| accelerate | 1.16.0 | **UNKNOWN** | - |
+| accelerate | 1.16.0 | Apache | https://github.com/huggingface/accelerate |
 | psutil | 7.2.2 | BSD-3-Clause | https://github.com/giampaolo/psutil |
-| sentencepiece | 0.2.3 | **UNKNOWN** | - |
+| sentencepiece | 0.2.3 | Apache-2.0 | https://github.com/google/sentencepiece |
 
 ### Extra `ocr`
 
@@ -206,7 +206,7 @@ The `dev` dependency group (tests, linting, documentation build). Not part of a 
 | pytest-httpx | 0.36.2 | MIT License | https://github.com/Colin-b/pytest_httpx |
 | python-dateutil | 4.0.0 | BSD-3-Clause | https://github.com/dateutil/dateutil |
 | pyyaml_env_tag | 1.1 | MIT | https://github.com/waylan/pyyaml-env-tag |
-| reportlab | 5.1.0 | BSD License | https://www.reportlab.com/ |
+| reportlab | 5.1.2 | BSD License | https://www.reportlab.com/ |
 | requests | 2.34.2 | Apache-2.0 | https://github.com/psf/requests |
 | ruff | 0.17.6 | MIT | https://docs.astral.sh/ruff |
 | types-PyYAML | 6.0.12.20261122 | Apache-2.0 | https://github.com/python/typeshed |
@@ -223,18 +223,16 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 |---|---|---|---|
 | @borewit/text-codec | 0.2.3 | MIT | https://github.com/Borewit/text-codec#readme |
 | @cspotcode/source-map-support | 0.8.1 | MIT | https://github.com/cspotcode/node-source-map-support#readme |
-| @isaacs/cliui | 8.0.2 | ISC | https://github.com/yargs/cliui#readme |
 | @jridgewell/resolve-uri | 3.1.2 | MIT | https://github.com/jridgewell/resolve-uri#readme |
 | @jridgewell/sourcemap-codec | 1.6.0 | MIT | https://github.com/jridgewell/sourcemaps/tree/main/packages/sourcemap-codec |
 | @jridgewell/trace-mapping | 0.3.9 | MIT | https://github.com/jridgewell/trace-mapping#readme |
 | @lukeed/csprng | 1.1.0 | MIT | https://github.com/lukeed/csprng#readme |
-| @nestjs/common | 12.6.0 | MIT | https://nestjs.com |
+| @nestjs/common | 12.6.2 | MIT | https://nestjs.com |
 | @nestjs/config | 12.1.1 | MIT | https://github.com/nestjs/config#readme |
-| @nestjs/core | 12.6.0 | MIT | https://nestjs.com |
-| @nestjs/platform-express | 12.6.0 | MIT | https://nestjs.com |
+| @nestjs/core | 12.6.2 | MIT | https://nestjs.com |
+| @nestjs/platform-express | 12.6.2 | MIT | https://nestjs.com |
 | @nestjs/throttler | 6.8.0 | MIT | https://github.com/nestjs/throttler#readme |
 | @pinojs/redact | 0.4.0 | MIT | https://github.com/pinojs/redact#readme |
-| @pkgjs/parseargs | 0.11.0 | MIT | https://github.com/pkgjs/parseargs#readme |
 | @sqltools/formatter | 1.2.5 | MIT | https://github.com/mtxr/vscode-sqltools#readme |
 | @standard-schema/spec | 1.1.0 | MIT | https://standardschema.dev |
 | @tokenizer/inflate | 0.6.1 | MIT | https://github.com/Borewit/tokenizer-inflate#readme |
@@ -243,33 +241,24 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | @tsconfig/node12 | 1.0.11 | MIT | https://github.com/tsconfig/bases#readme |
 | @tsconfig/node14 | 1.0.3 | MIT | https://github.com/tsconfig/bases#readme |
 | @tsconfig/node16 | 1.0.4 | MIT | https://github.com/tsconfig/bases#readme |
-| @types/node | 24.19.2 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node |
+| @types/node | 26.6.11 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node |
 | accepts | 2.0.0 | MIT | https://github.com/jshttp/accepts#readme |
 | acorn | 8.19.0 | MIT | https://github.com/acornjs/acorn |
 | acorn-walk | 8.3.5 | MIT | https://github.com/acornjs/acorn |
-| ansi-regex | 5.0.1, 6.5.0 | MIT | https://github.com/chalk/ansi-regex#readme |
-| ansi-styles | 4.3.0, 6.2.3 | MIT | https://github.com/chalk/ansi-styles#readme |
+| ansi-regex | 6.5.0 | MIT | https://github.com/chalk/ansi-regex#readme |
+| ansi-styles | 6.2.3 | MIT | https://github.com/chalk/ansi-styles#readme |
 | ansis | 4.5.0 | ISC | https://github.com/webdiscus/ansis#readme |
-| app-root-path | 3.1.0 | MIT | https://github.com/inxilpro/node-app-root-path |
 | append-field | 1.0.0 | MIT | https://github.com/LinusU/node-append-field#readme |
 | arg | 4.1.3 | MIT | https://github.com/zeit/arg#readme |
-| argparse | 2.0.1 | Python-2.0 | https://github.com/nodeca/argparse#readme |
+| argparse | 3.0.4 | PSF-2.0 | https://github.com/nodeca/argparse#readme |
 | atomic-sleep | 1.0.0 | MIT | https://github.com/davidmarkclements/atomic-sleep#readme |
-| available-typed-arrays | 1.0.7 | MIT | https://github.com/inspect-js/available-typed-arrays#readme |
-| balanced-match | 1.0.2 | MIT | https://github.com/juliangruber/balanced-match |
-| base64-js | 1.5.1 | MIT | https://github.com/beatgammit/base64-js |
 | better-sqlite3 | 13.2.0 | MIT | http://github.com/WiseLibs/better-sqlite3 |
 | body-parser | 2.4.0 | MIT | https://github.com/expressjs/body-parser#readme |
-| brace-expansion | 2.1.7 | MIT | https://github.com/juliangruber/brace-expansion |
-| buffer | 6.0.3 | MIT | https://github.com/feross/buffer |
 | busboy | 1.6.0 | MIT | https://github.com/mscdex/busboy#readme |
 | bytes | 3.1.2 | MIT | https://github.com/visionmedia/bytes.js#readme |
-| call-bind | 1.0.9 | MIT | https://github.com/ljharb/call-bind#readme |
 | call-bind-apply-helpers | 1.0.2 | MIT | https://github.com/ljharb/call-bind-apply-helpers#readme |
 | call-bound | 1.0.4 | MIT | https://github.com/ljharb/call-bound#readme |
-| cliui | 8.0.1 | ISC | https://github.com/yargs/cliui#readme |
-| color-convert | 2.0.1 | MIT | https://github.com/Qix-/color-convert#readme |
-| color-name | 1.1.4 | MIT | https://github.com/colorjs/color-name |
+| cliui | 9.0.1 | ISC | https://github.com/yargs/cliui#readme |
 | colorette | 2.0.20 | MIT | https://github.com/jorgebucaran/colorette#readme |
 | content-disposition | 2.0.1 | MIT | https://github.com/jshttp/content-disposition#readme |
 | content-type | 2.1.0 | MIT | https://github.com/jshttp/content-type#readme |
@@ -278,21 +267,18 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | cookie-signature | 1.0.6, 1.2.2 | MIT | https://github.com/visionmedia/node-cookie-signature#readme |
 | cors | 2.8.6 | MIT | https://github.com/expressjs/cors#readme |
 | create-require | 1.1.1 | MIT | https://github.com/nuxt-contrib/create-require#readme |
-| cross-spawn | 7.0.6 | MIT | https://github.com/moxystudio/node-cross-spawn |
 | date-fns | 4.4.0 | MIT | https://github.com/date-fns/date-fns#readme |
 | dateformat | 4.6.3 | MIT | https://github.com/felixge/node-dateformat |
 | dayjs | 1.11.23 | MIT | https://day.js.org |
 | debug | 4.4.3 | MIT | https://github.com/debug-js/debug#readme |
 | dedent | 1.7.2 | MIT | https://github.com/dmnd/dedent |
-| define-data-property | 1.1.4 | MIT | https://github.com/ljharb/define-data-property#readme |
 | depd | 2.0.0 | MIT | https://github.com/dougwilson/nodejs-depd#readme |
 | diff | 4.0.4 | BSD-3-Clause | https://github.com/kpdecker/jsdiff#readme |
-| dotenv | 16.6.1, 17.4.2, 18.0.3 | BSD-2-Clause | https://github.com/motdotla/dotenv#readme |
+| dotenv | 17.4.2, 18.0.3 | BSD-2-Clause | https://github.com/motdotla/dotenv#readme |
 | dotenv-expand | 13.0.0 | BSD-2-Clause | https://github.com/motdotla/dotenv-expand#readme |
 | dunder-proto | 1.0.1 | MIT | https://github.com/es-shims/dunder-proto#readme |
-| eastasianwidth | 0.2.0 | MIT | https://github.com/komagata/eastasianwidth#readme |
 | ee-first | 1.1.1 | MIT | https://github.com/jonathanong/ee-first#readme |
-| emoji-regex | 8.0.0, 9.2.2 | MIT | https://mths.be/emoji-regex |
+| emoji-regex | 10.6.0 | MIT | https://mths.be/emoji-regex |
 | encodeurl | 2.0.1 | MIT | https://github.com/pillarjs/encodeurl#readme |
 | end-of-stream | 1.4.5 | MIT | https://github.com/mafintosh/end-of-stream |
 | es-define-property | 1.0.1 | MIT | https://github.com/ljharb/es-define-property#readme |
@@ -305,21 +291,18 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | express | 5.3.0 | MIT | https://expressjs.com/ |
 | fast-copy | 4.3.3 | MIT | https://github.com/planttheidea/fast-copy#readme |
 | fast-safe-stringify | 2.1.1 | MIT | https://github.com/davidmarkclements/fast-safe-stringify#readme |
+| fdir | 6.5.0 | MIT | https://github.com/thecodrr/fdir#readme |
 | file-type | 22.3.0 | MIT | https://github.com/sindresorhus/file-type#readme |
 | finalhandler | 2.1.1 | MIT | https://github.com/pillarjs/finalhandler#readme |
-| for-each | 0.3.5 | MIT | https://github.com/Raynos/for-each |
-| foreground-child | 3.3.1 | ISC | https://github.com/tapjs/foreground-child#readme |
 | forwarded | 0.2.0 | MIT | https://github.com/jshttp/forwarded#readme |
 | fresh | 2.0.0 | MIT | https://github.com/jshttp/fresh#readme |
 | function-bind | 1.1.2 | MIT | https://github.com/Raynos/function-bind |
 | get-caller-file | 2.0.5 | ISC | https://github.com/stefanpenner/get-caller-file#readme |
+| get-east-asian-width | 1.7.0 | MIT | https://github.com/sindresorhus/get-east-asian-width#readme |
 | get-intrinsic | 1.3.0 | MIT | https://github.com/ljharb/get-intrinsic#readme |
 | get-proto | 1.0.1 | MIT | https://github.com/ljharb/get-proto#readme |
-| glob | 10.5.0 | ISC | https://github.com/isaacs/node-glob#readme |
 | gopd | 1.2.0 | MIT | https://github.com/ljharb/gopd#readme |
-| has-property-descriptors | 1.0.2 | MIT | https://github.com/inspect-js/has-property-descriptors#readme |
 | has-symbols | 1.1.0 | MIT | https://github.com/ljharb/has-symbols#readme |
-| has-tostringtag | 1.0.2 | MIT | https://github.com/inspect-js/has-tostringtag#readme |
 | hasown | 2.0.4 | MIT | https://github.com/inspect-js/hasOwn#readme |
 | help-me | 5.0.0 | MIT | https://github.com/mcollina/help-me |
 | http-errors | 2.0.1 | MIT | https://github.com/jshttp/http-errors#readme |
@@ -327,28 +310,19 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | ieee754 | 1.2.1 | BSD-3-Clause | https://github.com/feross/ieee754#readme |
 | inherits | 2.0.4 | ISC | https://github.com/isaacs/inherits#readme |
 | ipaddr.js | 1.9.1 | MIT | https://github.com/whitequark/ipaddr.js#readme |
-| is-callable | 1.2.7 | MIT | https://github.com/inspect-js/is-callable#readme |
-| is-fullwidth-code-point | 3.0.0 | MIT | https://github.com/sindresorhus/is-fullwidth-code-point#readme |
 | is-promise | 4.0.0 | MIT | https://github.com/then/is-promise#readme |
-| is-typed-array | 1.1.15 | MIT | https://github.com/inspect-js/is-typed-array#readme |
-| isarray | 2.0.5 | MIT | https://github.com/juliangruber/isarray |
-| isexe | 2.0.0 | ISC | https://github.com/isaacs/isexe#readme |
 | iterare | 1.2.1 | ISC | https://github.com/felixfbecker/iterare#readme |
-| jackspeak | 3.4.3 | BlueOak-1.0.0 | https://github.com/isaacs/jackspeak#readme |
-| jose | 5.10.0 | MIT | https://github.com/panva/jose |
+| jose | 6.2.18 | MIT | https://github.com/panva/jose |
 | joycon | 3.1.1 | MIT | https://github.com/egoist/joycon#readme |
-| js-yaml | 4.3.2 | MIT | https://github.com/nodeca/js-yaml#readme |
+| js-yaml | 5.5.0 | MIT | https://github.com/nodeca/js-yaml#readme |
 | load-esm | 1.0.3 | MIT | https://github.com/Borewit/load-esm#readme |
-| lru-cache | 10.4.3 | ISC | https://github.com/isaacs/node-lru-cache#readme |
 | make-error | 1.3.6 | ISC | https://github.com/JsCommunity/make-error |
 | math-intrinsics | 1.1.0 | MIT | https://github.com/es-shims/math-intrinsics#readme |
 | media-typer | 0.3.0, 1.1.1 | MIT | https://github.com/jshttp/media-typer#readme |
 | merge-descriptors | 2.0.0 | MIT | https://github.com/sindresorhus/merge-descriptors#readme |
 | mime-db | 1.52.0, 1.54.0 | MIT | https://github.com/jshttp/mime-db#readme |
 | mime-types | 2.1.35, 3.0.2 | MIT | https://github.com/jshttp/mime-types#readme |
-| minimatch | 9.0.9 | ISC | https://github.com/isaacs/minimatch#readme |
 | minimist | 1.2.8 | MIT | https://github.com/minimistjs/minimist |
-| minipass | 7.1.3 | BlueOak-1.0.0 | https://github.com/isaacs/minipass#readme |
 | ms | 2.1.3 | MIT | https://github.com/vercel/ms#readme |
 | multer | 2.5.0 | MIT | https://github.com/expressjs/multer#readme |
 | negotiator | 1.1.0 | MIT | https://github.com/jshttp/negotiator#readme |
@@ -359,18 +333,15 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | on-exit-leak-free | 2.1.2 | MIT | https://github.com/mcollina/on-exit-or-gc#readme |
 | on-finished | 2.4.2 | MIT | https://github.com/jshttp/on-finished#readme |
 | once | 1.4.0 | ISC | https://github.com/isaacs/once#readme |
-| package-json-from-dist | 1.0.1 | BlueOak-1.0.0 | https://github.com/isaacs/package-json-from-dist#readme |
 | parseurl | 1.3.3 | MIT | https://github.com/pillarjs/parseurl#readme |
-| path-key | 3.1.1 | MIT | https://github.com/sindresorhus/path-key#readme |
-| path-scurry | 1.11.1 | BlueOak-1.0.0 | https://github.com/isaacs/path-scurry#readme |
 | path-to-regexp | 8.4.2 | MIT | https://github.com/pillarjs/path-to-regexp#readme |
+| picomatch | 4.0.7 | MIT | https://github.com/micromatch/picomatch |
 | pino | 10.4.0 | MIT | https://getpino.io |
 | pino-abstract-transport | 3.0.0 | MIT | https://github.com/pinojs/pino-abstract-transport#readme |
 | pino-http | 11.0.0 | MIT | https://github.com/pinojs/pino-http#readme |
 | pino-pretty | 13.2.0 | MIT | https://github.com/pinojs/pino-pretty#readme |
 | pino-roll | 4.0.0 | MIT | https://github.com/mcollina/pino-roll#readme |
 | pino-std-serializers | 7.1.0 | MIT | https://github.com/pinojs/pino-std-serializers#readme |
-| possible-typed-array-names | 1.1.0 | MIT | https://github.com/ljharb/possible-typed-array-names#readme |
 | process-warning | 5.1.1 | MIT | https://github.com/fastify/fastify-warning#readme |
 | proxy-addr | 2.0.8 | MIT | https://github.com/jshttp/proxy-addr#readme |
 | pump | 3.0.4 | MIT | https://github.com/mafintosh/pump#readme |
@@ -380,58 +351,48 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | raw-body | 3.0.2 | MIT | https://github.com/stream-utils/raw-body#readme |
 | real-require | 1.0.0 | MIT | https://github.com/pinojs/real-require |
 | reflect-metadata | 0.2.2 | Apache-2.0 | http://rbuckton.github.io/reflect-metadata |
-| require-directory | 2.1.1 | MIT | https://github.com/troygoode/node-require-directory/ |
 | router | 2.2.0 | MIT | https://github.com/pillarjs/router#readme |
 | rxjs | 7.8.2 | Apache-2.0 | https://rxjs.dev |
-| safe-buffer | 5.2.1 | MIT | https://github.com/feross/safe-buffer |
 | safe-stable-stringify | 2.5.0 | MIT | https://github.com/BridgeAR/safe-stable-stringify#readme |
 | safer-buffer | 2.1.2 | MIT | https://github.com/ChALkeR/safer-buffer#readme |
 | secure-json-parse | 4.1.1 | BSD-3-Clause | https://github.com/fastify/secure-json-parse#readme |
 | send | 1.2.1 | MIT | https://github.com/pillarjs/send#readme |
 | serve-static | 2.2.1 | MIT | https://github.com/expressjs/serve-static#readme |
-| set-function-length | 1.2.2 | MIT | https://github.com/ljharb/set-function-length#readme |
 | setprototypeof | 1.2.0 | ISC | https://github.com/wesleytodd/setprototypeof |
-| sha.js | 2.4.12 | (MIT AND BSD-3-Clause) | https://github.com/crypto-browserify/sha.js |
-| shebang-command | 2.0.0 | MIT | https://github.com/kevva/shebang-command#readme |
-| shebang-regex | 3.0.0 | MIT | https://github.com/sindresorhus/shebang-regex#readme |
 | side-channel | 1.1.1 | MIT | https://github.com/ljharb/side-channel#readme |
 | side-channel-list | 1.0.1 | MIT | https://github.com/ljharb/side-channel-list#readme |
 | side-channel-map | 1.0.1 | MIT | https://github.com/ljharb/side-channel-map#readme |
 | side-channel-weakmap | 1.0.2 | MIT | https://github.com/ljharb/side-channel-weakmap#readme |
-| signal-exit | 4.1.0 | ISC | https://github.com/tapjs/signal-exit#readme |
 | sonic-boom | 4.2.1, 5.0.2 | MIT | https://github.com/pinojs/sonic-boom#readme |
 | split2 | 4.2.0 | ISC | https://github.com/mcollina/split2#readme |
 | sql-highlight | 6.1.0 | MIT | https://github.com/scriptcoded/sql-highlight#readme |
 | statuses | 2.0.2 | MIT | https://github.com/jshttp/statuses#readme |
 | streamsearch | 1.1.0 | MIT | https://github.com/mscdex/streamsearch#readme |
-| string-width | 4.2.3, 5.1.2 | MIT | https://github.com/sindresorhus/string-width#readme |
-| strip-ansi | 6.0.1, 7.2.0 | MIT | https://github.com/chalk/strip-ansi#readme |
+| string-width | 7.2.0, 8.3.0 | MIT | https://github.com/sindresorhus/string-width#readme |
+| strip-ansi | 7.2.0 | MIT | https://github.com/chalk/strip-ansi#readme |
 | strip-json-comments | 5.1.0 | MIT | https://github.com/sindresorhus/strip-json-comments#readme |
-| strtok3 | 10.7.0, 10.8.0 | MIT | https://github.com/Borewit/strtok3#readme |
+| strtok3 | 10.8.0 | MIT | https://github.com/Borewit/strtok3#readme |
 | thread-stream | 4.2.1 | MIT | https://github.com/mcollina/thread-stream#readme |
-| to-buffer | 1.2.2 | MIT | https://github.com/browserify/to-buffer |
+| tinyglobby | 0.2.17 | MIT | https://superchupu.dev/tinyglobby |
 | toidentifier | 1.0.1 | MIT | https://github.com/component/toidentifier#readme |
 | token-types | 6.2.0 | MIT | https://github.com/Borewit/token-types#readme |
 | ts-node | 10.9.2 | MIT | https://typestrong.org/ts-node |
 | tslib | 2.8.1, 2.9.1 | 0BSD | https://www.typescriptlang.org/ |
 | type-is | 1.6.18, 2.1.0 | MIT | https://github.com/jshttp/type-is#readme |
-| typed-array-buffer | 1.0.3 | MIT | https://github.com/inspect-js/typed-array-buffer#readme |
-| typeorm | 0.3.31 | MIT | https://typeorm.io |
+| typeorm | 1.1.3 | MIT | https://typeorm.io |
 | typescript | 6.0.3 | Apache-2.0 | https://www.typescriptlang.org/ |
 | uid | 2.0.2 | MIT | https://github.com/lukeed/uid#readme |
 | uint8array-extras | 1.6.0 | MIT | https://github.com/sindresorhus/uint8array-extras#readme |
-| undici-types | 7.24.6 | MIT | https://undici.nodejs.org |
+| undici-types | 8.9.0 | MIT | https://undici.nodejs.org |
 | unpipe | 1.0.0 | MIT | https://github.com/stream-utils/unpipe#readme |
-| uuid | 11.1.1, 14.0.3 | MIT | https://github.com/uuidjs/uuid#readme |
+| uuid | 14.0.3 | MIT | https://github.com/uuidjs/uuid#readme |
 | v8-compile-cache-lib | 3.0.1 | MIT | https://github.com/cspotcode/v8-compile-cache-lib#readme |
 | vary | 1.1.2 | MIT | https://github.com/jshttp/vary#readme |
-| which | 2.0.2 | ISC | https://github.com/isaacs/node-which#readme |
-| which-typed-array | 1.1.24 | MIT | https://github.com/inspect-js/which-typed-array#readme |
-| wrap-ansi | 7.0.0, 8.1.0 | MIT | https://github.com/chalk/wrap-ansi#readme |
+| wrap-ansi | 9.0.2 | MIT | https://github.com/chalk/wrap-ansi#readme |
 | wrappy | 1.0.2 | ISC | https://github.com/npm/wrappy |
 | y18n | 5.0.8 | ISC | https://github.com/yargs/y18n |
-| yargs | 17.7.3 | MIT | https://yargs.js.org/ |
-| yargs-parser | 21.1.1 | ISC | https://github.com/yargs/yargs-parser#readme |
+| yargs | 18.2.0 | MIT | https://yargs.js.org/ |
+| yargs-parser | 22.0.0 | ISC | https://github.com/yargs/yargs-parser#readme |
 | yn | 3.1.1 | MIT | https://github.com/sindresorhus/yn#readme |
 
 ### apps/web
@@ -462,7 +423,7 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | js-yaml | 4.3.2 | MIT | https://github.com/nodeca/js-yaml#readme |
 | json-parse-even-better-errors | 2.3.1 | MIT | https://github.com/npm/json-parse-even-better-errors#readme |
 | lines-and-columns | 1.2.4 | MIT | https://github.com/eventualbuddha/lines-and-columns#readme |
-| marked | 18.2.1 | MIT | https://marked.js.org |
+| marked | 18.3.0 | MIT | https://marked.js.org |
 | marked-highlight | 2.2.4 | MIT | https://github.com/markedjs/marked-highlight#readme |
 | parent-module | 1.0.1 | MIT | https://github.com/sindresorhus/parent-module#readme |
 | parse-json | 5.2.0 | MIT | https://github.com/sindresorhus/parse-json#readme |

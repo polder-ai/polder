@@ -38,6 +38,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - CI tests Node.js 24 next to 26 until 0.1.0-beta.2, and the TypeScript tests also run on macOS
   (#163).
 
+- The gateway reads YAML with js-yaml 5 (#206). It keeps merge keys (`<<: *defaults`), which
+  js-yaml 4 and the Python services also read, and a config file that holds only blank lines or
+  comments still counts as empty. An unquoted timestamp such as `access.sessionsNotBefore:
+  2026-10-01T06:00:00+02:00` now arrives as a string and gets the same offset check as a quoted
+  one, instead of being refused. Every YAML file in the repository parses the same as before.
+
 ### Removed
 
 - `ngx-markdown`: the chat renders answers with a small in-repository `<markdown>` component that

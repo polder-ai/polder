@@ -234,9 +234,10 @@ describe('validate()', () => {
       ).toBe('José');
       const longDecomposed = `${'x'.repeat(23)}e\u0301`;
       expect([...longDecomposed]).toHaveLength(25);
-      expect(
-        [...validate({ ...MINIMAL, assistant: { name: longDecomposed } }, 'dev', ROOT).assistant.name],
-      ).toHaveLength(24);
+      expect([
+        ...validate({ ...MINIMAL, assistant: { name: longDecomposed } }, 'dev', ROOT).assistant
+          .name,
+      ]).toHaveLength(24);
     });
 
     it.each([
@@ -269,9 +270,9 @@ describe('validate()', () => {
     });
 
     it('rejects an unknown key and a non-mapping section', () => {
-      expect(() =>
-        validate({ ...MINIMAL, assistant: { pronoun: 'she' } }, 'dev', ROOT),
-      ).toThrow('assistant.pronoun is not a known key (allowed: name, gender)');
+      expect(() => validate({ ...MINIMAL, assistant: { pronoun: 'she' } }, 'dev', ROOT)).toThrow(
+        'assistant.pronoun is not a known key (allowed: name, gender)',
+      );
       expect(() => validate({ ...MINIMAL, assistant: 'Berta' }, 'dev', ROOT)).toThrow(
         'assistant must be a mapping',
       );
@@ -999,17 +1000,21 @@ describe('access (roles and permissions)', () => {
     );
   });
 
-  it('refuses an unquoted YAML timestamp: the offset check would be lost', () => {
-    // js-yaml turns an unquoted timestamp into a Date; without an offset it is read as UTC, so
-    // the value has to arrive as a string.
-    const parsed = yaml.load('sessionsNotBefore: 2026-10-01T06:00:00+02:00') as Record<
-      string,
-      unknown
-    >;
-    expect(parsed['sessionsNotBefore']).toBeInstanceOf(Date);
-    expect(() => validate(withAccess(parsed), 'dev', ROOT)).toThrow(
-      /access\.sessionsNotBefore must be a quoted string/,
+  it('applies the offset check to an unquoted YAML timestamp too', () => {
+    // js-yaml 5 keeps an unquoted timestamp as a string, so it gets the same check as a quoted
+    // one; a Date (from a caller that builds the config itself) is still refused.
+    const parse = (text: string) => yaml.load(text) as Record<string, unknown>;
+    const withOffset = parse('sessionsNotBefore: 2026-10-01T06:00:00+02:00');
+    expect(withOffset['sessionsNotBefore']).toBe('2026-10-01T06:00:00+02:00');
+    expect(validate(withAccess(withOffset), 'dev', ROOT).access.sessionsNotBefore).toBe(
+      Date.parse('2026-10-01T04:00:00Z'),
     );
+    expect(() =>
+      validate(withAccess(parse('sessionsNotBefore: 2026-10-01T06:00:00')), 'dev', ROOT),
+    ).toThrow(/access\.sessionsNotBefore must be an ISO-8601 date-time with an offset/);
+    expect(() =>
+      validate(withAccess({ sessionsNotBefore: new Date('2026-10-01T04:00:00Z') }), 'dev', ROOT),
+    ).toThrow(/access\.sessionsNotBefore must be a quoted string/);
   });
 
   it('validates on its own too, for specs that build an AccessConfig', () => {
