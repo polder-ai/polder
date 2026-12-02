@@ -53,6 +53,9 @@ describe('theme-init.js', () => {
 
   beforeEach(() => {
     document.title = 'Polder AI';
+    // Specs share one document: one that ran BrandingService may have left favicon links in
+    // <head>, and theme-init.js would rewrite that stale link instead of these.
+    for (const link of Array.from(document.head.querySelectorAll('link'))) link.remove();
     document.head.insertAdjacentHTML('beforeend', HEAD_LINKS);
     splash = document.createElement('div');
     splash.id = 'splash-screen';
