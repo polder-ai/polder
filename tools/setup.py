@@ -12,7 +12,7 @@ because every step reuses what is already in place::
 
 Phases:
 
-    prereqs  check uv (0.9+), Node.js (22.22+ or 24 LTS), and pnpm or Corepack
+    prereqs  check uv (0.9+), Node.js (22.22+ or 24 LTS), and pnpm (or Corepack)
     python   ``uv sync --all-packages`` plus every ``--extra``
     profile  validate the system profile through polder-sdk and add the extras
              it recommends (``profile.setup.extras``) with a second ``uv sync``
@@ -71,7 +71,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Literal
 
-from bootstrap_helpers import resolve_uv
+from bootstrap_helpers import pnpm_install_command, resolve_uv
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
@@ -528,7 +528,10 @@ class Setup:
                     if version and version[0] % 2:
                         warn("odd Node.js majors are not LTS; prefer 24 LTS")
             if pnpm_command() is None:
-                err("neither pnpm nor corepack found. Run `corepack enable` (ships with Node 24).")
+                err(
+                    "neither pnpm nor corepack found. Install pnpm: "
+                    f"`{pnpm_install_command()}` (Node.js 25 and newer ship no Corepack)."
+                )
                 ok = False
         return ok
 
@@ -610,7 +613,7 @@ class Setup:
     def phase_node(self) -> bool:
         pnpm = pnpm_command()
         if pnpm is None:
-            err("neither pnpm nor corepack found")
+            err(f"neither pnpm nor corepack found. Install pnpm: `{pnpm_install_command()}`")
             return False
         cmd = [*pnpm, "install"]
         if self.args.locked:

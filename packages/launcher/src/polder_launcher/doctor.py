@@ -167,6 +167,21 @@ def _bundle_tools(
     ]
 
 
+def _pinned_pnpm(root: Path) -> str:
+    """`pnpm@<version>` from the root package.json, read as data; plain `pnpm` if unknown."""
+    try:
+        data = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "pnpm"
+    pin = data.get("packageManager") if isinstance(data, dict) else None
+    # Keep in sync with `pinned_pnpm` in tools/bootstrap_helpers.py (the doctor cannot import it).
+    if isinstance(pin, str) and pin.startswith("pnpm@"):
+        version = pin[len("pnpm@") :].split("+", 1)[0]
+        if re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
+            return f"pnpm@{version}"
+    return "pnpm"
+
+
 def _tools(
     installation: Installation,
     which: Callable[[str], str | None],
@@ -216,7 +231,9 @@ def _tools(
             Check(
                 PROBLEM,
                 "pnpm is not available.",
-                "Run `corepack enable` (it ships with Node.js 24), then open a new terminal.",
+                f"Install pnpm: `npm install -g {_pinned_pnpm(installation.root)}` (Node.js 25 "
+                "and newer ship no Corepack; on Node.js 24, `corepack enable` also works), then "
+                "open a new terminal.",
             )
         )
     venv = installation.root / ".venv"

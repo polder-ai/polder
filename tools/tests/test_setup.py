@@ -44,6 +44,19 @@ def _no_process(monkeypatch):
     monkeypatch.delenv("POLDER_DATA_DIR", raising=False)
 
 
+def test_the_prereqs_error_names_the_pnpm_install_command(monkeypatch, capsys):
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/bin/node" if name == "node" else None)
+    monkeypatch.setattr(setup, "tool_version", lambda *_a, **_k: (24, 0, 0))
+    monkeypatch.setattr(setup, "pnpm_command", lambda: None)
+    instance = setup.Setup(_args(extra=[]), "cpu-16gb", ("node",))
+
+    assert instance.phase_prereqs() is False
+
+    err = capsys.readouterr().err
+    assert "neither pnpm nor corepack found" in err
+    assert f"`{setup.pnpm_install_command()}`" in err
+
+
 # ---------------------------------------------------------------------------
 # Ollama pre-flight
 # ---------------------------------------------------------------------------

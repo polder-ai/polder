@@ -114,6 +114,10 @@ uv sync --all-packages          # create .venv with every workspace package and 
 pnpm install                    # TypeScript workspace
 ```
 
+Node.js 25 and newer ship no Corepack: install pnpm with `npm install -g pnpm@<version>`, the
+version after `pnpm@` in `packageManager` in `package.json`. Setup and `polder doctor` print the
+exact command.
+
 If `corepack enable` fails (on Windows it can lack permission to write next to `node.exe`), or
 `pnpm` is still not found, put `corepack` in front of every `pnpm` command in this guide, for
 example `corepack pnpm install`. Or let the setup script do both installs. It falls back to

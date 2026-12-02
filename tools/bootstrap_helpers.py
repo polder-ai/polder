@@ -14,7 +14,9 @@ juggling.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -23,6 +25,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
 IS_WINDOWS = os.name == "nt"
+
+# A pinned pnpm version ends up in a command users paste, so only a semver shape passes.
+_SEMVER = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?")
 
 # Overrides `uv` on PATH, for example a uv binary outside PATH under a scheduled task.
 ENV_UV_BIN = "POLDER_UV_BIN"
@@ -147,6 +152,33 @@ def resolve_pnpm(allow_corepack: bool = True) -> list[str] | None:
             return [corepack, "pnpm"]
 
     return None
+
+
+def pinned_pnpm(root: Path = REPO_ROOT) -> str:
+    """Return `pnpm@<version>` from the `packageManager` pin in `<root>/package.json`.
+
+    Falls back to plain `pnpm` when the file is missing or malformed, is not a JSON
+    object, pins another package manager, or pins a version that is not semver-shaped.
+    A `+sha512...` integrity suffix is dropped.
+    """
+    try:
+        data = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "pnpm"
+    if not isinstance(data, dict):
+        return "pnpm"
+    pin = data.get("packageManager")
+    # Keep in sync with `_pinned_pnpm` in packages/launcher/src/polder_launcher/doctor.py.
+    if isinstance(pin, str) and pin.startswith("pnpm@"):
+        version = pin[len("pnpm@") :].split("+", 1)[0]
+        if _SEMVER.fullmatch(version):
+            return f"pnpm@{version}"
+    return "pnpm"
+
+
+def pnpm_install_command(root: Path = REPO_ROOT) -> str:
+    """Return the command that installs the pinned pnpm without Corepack."""
+    return f"npm install -g {pinned_pnpm(root)}"
 
 
 def resolve_npm() -> list[str] | None:

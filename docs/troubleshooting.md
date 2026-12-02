@@ -63,14 +63,19 @@ node --version
 The message `Node.js X is too old; install 24 LTS (or 22.22+)` means the same fix with a newer
 version.
 
-### neither pnpm nor corepack found. Run `corepack enable` (ships with Node 24).
+### neither pnpm nor corepack found
 
-Setup found neither `pnpm` nor Corepack. Corepack ships with Node.js 24 LTS, but some Node.js
-packages leave it out. Install pnpm with npm instead, then run setup again:
+Setup found neither `pnpm` nor Corepack. Corepack ships with Node.js 24 LTS, but Node.js 25 and
+newer, and some Node.js packages, leave it out. Install pnpm with npm instead, then run setup
+again. Use the version after `pnpm@` in `packageManager` in `package.json`; setup prints the exact
+command:
 
 ```bash
-npm install --global pnpm
+npm install --global pnpm@<version>
 ```
+
+On macOS and Linux, an `EACCES` error from `npm -g` means Node.js was installed system-wide. Use
+fnm or nvm to install Node.js in your home folder instead.
 
 If Corepack is present, `corepack enable` is the other fix.
 
@@ -123,7 +128,9 @@ not enabled. Run:
 corepack enable
 ```
 
-Then start run-all again.
+Node.js 25 and newer ship no Corepack. Run the `npm install -g pnpm@<version>` command that
+run-all prints instead; the version is the one after `pnpm@` in `packageManager` in
+`package.json`. Then start run-all again.
 
 ### PyYAML is missing.
 

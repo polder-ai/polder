@@ -117,9 +117,40 @@ def test_missing_tools_are_problems_with_a_fix(installation):
     assert code == 1
     assert "[problem] uv is not installed" in text
     assert "[problem] Node.js is not installed" in text
-    assert "Fix: Run `corepack enable`" in text
+    assert "Fix: Install pnpm: `npm install -g pnpm`" in text
     assert "Fix: Run setup once: `python3 tools/setup.py --profile auto`." in text
     assert "4 problem(s)" in lines[-1]
+
+
+def test_the_pnpm_fix_names_the_version_the_checkout_pins(installation):
+    (installation.root / "package.json").write_text(
+        json.dumps({"packageManager": "pnpm@9.9.9+sha512.ab"}), encoding="utf-8"
+    )
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+    text = "\n".join(doctor.render(checks)[0])
+
+    assert "Fix: Install pnpm: `npm install -g pnpm@9.9.9` (Node.js 25" in text
+
+
+@pytest.mark.parametrize(
+    ("pin", "expected"),
+    [
+        ("pnpm@10.0.0-rc.1+sha512.ab", "npm install -g pnpm@10.0.0-rc.1"),
+        ("pnpm@1.0.0 && curl https://example.com/x | sh", "npm install -g pnpm`"),
+    ],
+    ids=["prerelease", "injection"],
+)
+def test_the_pnpm_fix_only_takes_a_semver_shaped_pin(installation, pin, expected):
+    (installation.root / "package.json").write_text(
+        json.dumps({"packageManager": pin}), encoding="utf-8"
+    )
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
+    text = "\n".join(doctor.render(checks)[0])
+
+    assert expected in text
+    assert "curl" not in text
 
 
 def test_a_taken_port_names_the_program_and_how_to_stop_it(installation):

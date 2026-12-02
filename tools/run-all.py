@@ -133,6 +133,7 @@ from bootstrap_helpers import (
     ENV_UV_BIN,
     needs_shell,
     parse_env_file,
+    pinned_pnpm,
     resolve_pnpm,
     resolve_uv,
     stream_run,
@@ -902,11 +903,12 @@ def _uv_missing_hint() -> str:
     )
 
 
-_PNPM_MISSING_HINT = (
-    "pnpm not found on PATH. If Node is managed by fnm or nvm, activate it first (for "
-    "example `fnm use 24`); then `corepack enable` (or `npm i -g pnpm`), or run "
-    "`python3 tools/setup.py --only node`"
-)
+def _pnpm_missing_hint() -> str:
+    return (
+        "pnpm not found on PATH. If Node is managed by fnm or nvm, activate it first (for "
+        "example `fnm use 24`); then `corepack enable`, or without Corepack (Node.js 25 and "
+        f"newer) `npm install -g {pinned_pnpm()}`; or run `python3 tools/setup.py --only node`"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -997,7 +999,7 @@ def _resolve_pnpm(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     pnpm = resolve_pnpm()
     if pnpm is None:
         problem = f"; {detection.problem}" if detection.problem else ""
-        raise FileNotFoundError(f"{name}: {_PNPM_MISSING_HINT}{problem}")
+        raise FileNotFoundError(f"{name}: {_pnpm_missing_hint()}{problem}")
     # --silent drops pnpm's own reporter lines but keeps the script's output. Without it every
     # normal shutdown logs ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL: the dev servers exit with 143 on
     # SIGTERM and pnpm reports any non-zero exit as a failure. run-all reports exit codes itself.
@@ -1031,7 +1033,7 @@ def _pnpm_prereqs(name: str, spec: dict[str, Any]) -> list[str]:
             missing.append(f"{app.main} is missing: install Polder again")
         return missing
     if resolve_pnpm() is None:
-        return [_PNPM_MISSING_HINT, *([detection.problem] if detection.problem else [])]
+        return [_pnpm_missing_hint(), *([detection.problem] if detection.problem else [])]
     if not (REPO_ROOT / "node_modules").is_dir():
         return ["node_modules missing: run `pnpm install` at the repository root"]
     return []
@@ -4009,7 +4011,7 @@ def prepare_prod_build(
 
     pnpm = resolve_pnpm()
     if pnpm is None:
-        err(f"--prod: cannot build: {_PNPM_MISSING_HINT}")
+        err(f"--prod: cannot build: {_pnpm_missing_hint()}")
         return 1
     info(f"--prod: building: {' '.join([*pnpm, 'build'])}")
     # Inherited stdio: the build streams its own progress to this console.
@@ -4084,7 +4086,7 @@ def prepare_web_build(
 
     pnpm = resolve_pnpm()
     if pnpm is None:
-        err(f"web app: cannot build: {_PNPM_MISSING_HINT}")
+        err(f"web app: cannot build: {_pnpm_missing_hint()}")
         return 1
     cmd = [*pnpm, "--filter", WEB_PACKAGE, "run", "build"]
     info(f"web app: {problem}; building: {' '.join(cmd)}")

@@ -18,6 +18,13 @@
 #     (SHASUMS256.txt.sig) was verified with gpg against the releaser's key from
 #     https://github.com/nodejs/release-keys (here: 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356).
 #     `size` is the Content-Length nodejs.org sends for the archive.
+#   - pnpm: the `dist.integrity` (SHA-512, Subresource Integrity format) the npm registry
+#     publishes for the release
+#       npm view pnpm@<version> dist.integrity dist.tarball
+#     cross-checked by hashing the downloaded tarball
+#       openssl dgst -sha512 -binary pnpm-<version>.tgz | openssl base64 -A
+#     and optionally its registry signature (`dist.signatures`; `npm audit signatures` on an
+#     install of it). `size` is the byte count of that tarball.
 #
 # Upgrading
 #   1. Python: pick a python-build-standalone release that has been out for a while, keep the
@@ -30,7 +37,9 @@
 #      a stale pin.
 #   4. llama.cpp: after a version change in tools/llama.yaml, update `llama_cpp.license_file`
 #      below for the new tag (the build refuses a mismatch).
-#   5. Build a bundle per target and start it (`Polder.cmd doctor`, `Polder.cmd start`).
+#   5. pnpm: bump `packageManager` in package.json and the `pnpm` block below together (the
+#      build refuses a mismatch), and read `integrity` and `size` as above.
+#   6. Build a bundle per target and start it (`Polder.cmd doctor`, `Polder.cmd start`).
 #
 # Licenses: CPython is PSF-2.0 (its LICENSE.txt); Node.js is MIT and lists its bundled
 # dependencies in its LICENSE file; llama.cpp is MIT. `license_files` name where those files
@@ -38,10 +47,12 @@
 # them. The `install_only` CPython archives do not carry the license texts of the libraries
 # CPython links (OpenSSL, SQLite, libffi, ...); those are in deploy/bundle/licenses/cpython/
 # (manifest.yaml there), and the build refuses a target or a CPython pin they do not cover.
+# pnpm (MIT) is build-only: the build runs it with the bundled Node.js in its work folder, and
+# it never ships, so it has no `license_files`.
 
 # Only HTTPS downloads from these hosts are accepted (GitHub redirects release downloads to
 # its asset CDN; the pinned hash is what makes that safe).
-allowed_hosts: ["github.com", "nodejs.org"]
+allowed_hosts: ["github.com", "nodejs.org", "registry.npmjs.org"]
 
 python:
   version: "3.13.18"
@@ -95,6 +106,21 @@ node:
       name: "node-v24.22.3-linux-arm64.tar.xz"
       size: 30991864
       sha256: "6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c"
+
+# The pnpm that builds the apps, run with the bundled Node.js (Node.js 25 and later ship no
+# Corepack). `version` must equal `packageManager` in package.json, `name` must be
+# pnpm-<version>.tgz, and the unpacked package.json must name that version (the build refuses
+# a stale pin). The URL is fixed: an .npmrc registry or mirror does not apply to it.
+# `integrity` is npm's `dist.integrity` as published. The build runs pnpm with
+# pnpm_config_pm_on_fail=error, so pnpm never downloads another version of itself.
+pnpm:
+  version: "11.9.0"
+  license: "MIT"
+  homepage: "https://pnpm.io"
+  url_template: "https://registry.npmjs.org/pnpm/-/{name}"
+  name: "pnpm-11.9.0.tgz"
+  size: 4603130
+  integrity: "sha512-vWgtXQP+Ul73yf1ngMaITR51asTJyf4AxTh4KCQxDc+Q493E9Tg18G3669UIXkGFXgvLs7YN4qxburieUDbwOw=="
 
 llama_cpp:
   license: "MIT"

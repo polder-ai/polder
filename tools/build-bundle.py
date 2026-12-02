@@ -41,12 +41,12 @@ archives, reused by the next build), ``polder-<release>-<target>/`` (the bundle 
 ``polder-<release>-<target>.zip``, and ``polder-<release>-<target>.zip.sha256``.
 
 The build reaches the network: it downloads the archives pinned in ``tools/bundle.yaml`` and
-``tools/llama.yaml`` (checked against their SHA-256 before anything is unpacked; a mismatch
-stops the build), the Python wheels of ``uv.lock`` (``uv pip install --require-hashes
---no-build``: wheels only), the build backend of the workspace packages (hatchling, pinned with
-hashes in ``tools/bundle-build-constraints.txt``), and whatever pnpm and Corepack need that is
-not in their caches (``pnpm install`` and ``pnpm deploy`` run with ``--frozen-lockfile``). A
-bundle itself never downloads anything.
+``tools/llama.yaml`` (checked against their SHA-256, or SHA-512 for the pnpm tarball, before
+anything is unpacked; a mismatch stops the build), the Python wheels of ``uv.lock`` (``uv pip
+install --require-hashes --no-build``: wheels only), the build backend of the workspace packages
+(hatchling, pinned with hashes in ``tools/bundle-build-constraints.txt``), and whatever pnpm
+needs that is not in its store (``pnpm install`` and ``pnpm deploy`` run with
+``--frozen-lockfile``). A bundle itself never downloads anything.
 
 Why each step is the way it is:
 
@@ -63,9 +63,12 @@ Why each step is the way it is:
 - The gateway is deployed with ``pnpm deploy --prod`` from the lockfile into a flat
   (hoisted) ``node_modules``, with install scripts off: ``better-sqlite3`` ships prebuilt
   Node-API binaries, so no C toolchain is needed, here or on the user's machine. pnpm runs
-  under the bundled Node.js, so whatever it builds matches the Node.js the bundle runs.
-  Packages that nothing in production needs (an optional peer such as ``ts-node``) are
-  removed afterwards.
+  under the bundled Node.js, so whatever it builds matches the Node.js the bundle runs. It is
+  the npm tarball pinned in ``tools/bundle.yaml`` (its version is ``packageManager`` of
+  package.json), not Corepack, which Node.js 25 and later no longer ship; it is unpacked in
+  the work folder and never ships. It runs with ``pm-on-fail=error`` and no update check, so
+  it never downloads another pnpm. Packages that nothing in production needs (an optional peer
+  such as ``ts-node``) are removed afterwards.
 - ``@polder-ai/shared-types`` is published as TypeScript source in the workspace; Node.js
   does not strip types below ``node_modules``, so the bundle gets its compiled JavaScript.
 - The ZIP is deterministic: sorted entries, one timestamp (``SOURCE_DATE_EPOCH``, else the
@@ -80,6 +83,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import base64
+import binascii
 import datetime as dt
 import hashlib
 import importlib.util
@@ -113,6 +118,8 @@ DEFAULT_OUT = Path("build") / "bundle"
 DOWNLOADS_DIR = "downloads"
 CHUNK = 1024 * 1024
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+#: npm's ``dist.integrity`` (Subresource Integrity): ``sha512-`` and the base64 digest.
+SRI_SHA512_RE = re.compile(r"^sha512-[A-Za-z0-9+/]+={0,2}$")
 
 #: The schema of bundle.json this tool writes (``polder_sdk.bundle.SCHEMA_VERSION``).
 MARKER_NAME = "bundle.json"
@@ -199,7 +206,7 @@ class BuildError(RuntimeError):
 
 
 class ChecksumMismatchError(BuildError):
-    """A download's SHA-256 or size differs from its pin."""
+    """A download's digest or size differs from its pin, or the pin lacks exactly one digest."""
 
 
 def info(message: str) -> None:
@@ -217,12 +224,17 @@ def warn(message: str) -> None:
 
 @dataclass(frozen=True)
 class Pin:
-    """One downloadable archive, pinned by size and SHA-256."""
+    """One downloadable archive, pinned by size and SHA-256, or by SHA-512 (``sha512``, hex).
+
+    When ``sha512`` is set it is the digest that counts (an npm tarball, pinned by the
+    registry's ``dist.integrity``); a pin with neither or both digests is refused.
+    """
 
     name: str
     url: str
     sha256: str
     size: int | None = None
+    sha512: str = ""
 
 
 @dataclass(frozen=True)
@@ -270,6 +282,18 @@ class LlamaLicense:
 
 
 @dataclass(frozen=True)
+class PnpmSpec:
+    """The pnpm release that builds the apps (build only; it never ships in a bundle)."""
+
+    #: Must equal ``packageManager`` in package.json (:func:`package_manager_pnpm`).
+    version: str
+    license: str
+    homepage: str
+    #: The npm tarball, pinned by its SHA-512 (``Pin.sha512``).
+    pin: Pin
+
+
+@dataclass(frozen=True)
 class BundleConfig:
     """The parsed ``tools/bundle.yaml``."""
 
@@ -278,6 +302,7 @@ class BundleConfig:
     node: RuntimeSpec
     llama: LlamaLicense
     targets: Mapping[str, Target]
+    pnpm: PnpmSpec
 
 
 def _sha256(raw: object, where: str) -> str:
@@ -319,14 +344,72 @@ def _plain_name(entry: Mapping[str, Any], where: str) -> str:
     return name
 
 
+def _size(entry: Mapping[str, Any], where: str) -> int | None:
+    size = entry.get("size")
+    if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size < 1):
+        raise BuildError(f"{where}: `size` must be a positive integer")
+    return size
+
+
 def _pin_of(
     entry: Mapping[str, Any], name: str, url: str, where: str, allowed: frozenset[str]
 ) -> Pin:
     check_url(url, allowed)
-    size = entry.get("size")
-    if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size < 1):
-        raise BuildError(f"{where}: `size` must be a positive integer")
+    size = _size(entry, where)
     return Pin(name=name, url=url, sha256=_sha256(entry.get("sha256"), where), size=size)
+
+
+def _sha512_integrity(raw: object, where: str) -> str:
+    """The hex SHA-512 of npm's ``dist.integrity`` (``sha512-<base64>``); refuses anything else."""
+    value = str(raw or "").strip()
+    problem = f"{where}: `integrity` must be npm's sha512-<base64> dist.integrity, not {raw!r}"
+    if not SRI_SHA512_RE.match(value):
+        raise BuildError(
+            f"{problem}. A bundle takes no unpinned download: read it from the registry first."
+        )
+    try:
+        digest = base64.b64decode(value.removeprefix("sha512-"), validate=True)
+    except binascii.Error as exc:
+        raise BuildError(f"{problem} ({exc})") from exc
+    if len(digest) != hashlib.sha512().digest_size:
+        raise BuildError(f"{problem} (it decodes to {len(digest)} bytes, not 64)")
+    return digest.hex()
+
+
+def _pnpm(raw: object, where: str, allowed: frozenset[str]) -> PnpmSpec:
+    if raw is None:
+        raise BuildError(
+            f"{where}: the block is required: the build runs that pinned pnpm with the bundled "
+            "Node.js"
+        )
+    block = _mapping(raw, where)
+    version = str(block.get("version") or "").strip()
+    template = str(block.get("url_template") or "").strip()
+    if not version or not template:
+        raise BuildError(f"{where}: `version` and `url_template` are required")
+    name = _plain_name(block, where)
+    if name != f"pnpm-{version}.tgz":
+        raise BuildError(
+            f"{where}: `name` must be pnpm-{version}.tgz (the tarball of `version`), not {name!r}"
+        )
+    try:
+        url = template.format(version=version, name=urllib.parse.quote(name, safe=""))
+    except (KeyError, IndexError, ValueError) as exc:
+        raise BuildError(f"{where}: `url_template` may use only {{version}} and {{name}}") from exc
+    check_url(url, allowed)
+    pin = Pin(
+        name=name,
+        url=url,
+        sha256="",
+        size=_size(block, where),
+        sha512=_sha512_integrity(block.get("integrity"), where),
+    )
+    return PnpmSpec(
+        version=version,
+        license=str(block.get("license") or "").strip(),
+        homepage=str(block.get("homepage") or "").strip(),
+        pin=pin,
+    )
 
 
 def _llama_license(raw: object, where: str, allowed: frozenset[str]) -> LlamaLicense:
@@ -383,6 +466,7 @@ def parse_config(raw: object, where: str = "bundle.yaml") -> BundleConfig:
     python = _runtime(top.get("python"), f"{where}: python", allowed)
     node = _runtime(top.get("node"), f"{where}: node", allowed)
     llama = _llama_license(top.get("llama_cpp"), f"{where}: llama_cpp", allowed)
+    pnpm = _pnpm(top.get("pnpm"), f"{where}: pnpm", allowed)
     targets: dict[str, Target] = {}
     for key, item in _mapping(top.get("targets"), f"{where}: targets").items():
         entry = _mapping(item, f"{where}: targets.{key}")
@@ -409,7 +493,7 @@ def parse_config(raw: object, where: str = "bundle.yaml") -> BundleConfig:
         targets[str(key)] = target
     if not targets:
         raise BuildError(f"{where}: no `targets` listed")
-    return BundleConfig(allowed, python, node, llama, targets)
+    return BundleConfig(allowed, python, node, llama, targets, pnpm)
 
 
 def load_config(path: Path = DEFAULT_CONFIG) -> BundleConfig:
@@ -438,25 +522,57 @@ def host_target() -> str:
 # ---------------------------------------------------------------------------
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
+def _hash_file(path: Path, algorithm: str) -> str:
+    digest = hashlib.new(algorithm)
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(CHUNK), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
 
+def sha256_file(path: Path) -> str:
+    return _hash_file(path, "sha256")
+
+
+def sha512_file(path: Path) -> str:
+    return _hash_file(path, "sha512")
+
+
+def pin_algorithm(pin: Pin) -> str:
+    """The digest a pin is checked by, as it reads in a message (``SHA-512`` or ``SHA-256``)."""
+    return "SHA-512" if pin.sha512 else "SHA-256"
+
+
+def check_pin_digest(pin: Pin) -> None:
+    """Refuse a pin without a digest, or with both a SHA-256 and a SHA-512 (fail closed)."""
+    if not pin.sha256 and not pin.sha512:
+        raise ChecksumMismatchError(
+            f"{pin.name} has no SHA-256 or SHA-512 pin: refusing to use an unpinned file"
+        )
+    if pin.sha256 and pin.sha512:
+        raise ChecksumMismatchError(
+            f"{pin.name} is pinned by both a SHA-256 and a SHA-512: pin exactly one digest"
+        )
+
+
 def verify_file(path: Path, pin: Pin) -> str:
-    """Check ``path`` against ``pin``; returns the digest. Raises on any difference."""
+    """Check ``path`` against ``pin``; returns the digest. Raises on any difference.
+
+    A pin carries exactly one digest, SHA-256 or SHA-512 (:func:`check_pin_digest`).
+    """
+    check_pin_digest(pin)
     size = path.stat().st_size
     if pin.size is not None and size != pin.size:
         raise ChecksumMismatchError(
             f"{path.name} is {size} bytes, the pin says {pin.size}: refusing to use it"
         )
-    actual = sha256_file(path)
-    if actual != pin.sha256:
+    if pin.sha512:
+        expected, actual = pin.sha512, sha512_file(path)
+    else:
+        expected, actual = pin.sha256, sha256_file(path)
+    if actual != expected:
         raise ChecksumMismatchError(
-            f"SHA-256 mismatch for {path.name}: expected {pin.sha256}, got {actual}. "
+            f"{pin_algorithm(pin)} mismatch for {path.name}: expected {expected}, got {actual}. "
             "Refusing to use a tampered or different file."
         )
     return actual
@@ -489,13 +605,16 @@ def fetch(
     """The verified archive for ``pin``: from ``cache`` when it matches, else downloaded.
 
     A cached file that does not match is removed and downloaded again; a fresh download that
-    does not match is removed and the build stops (fail closed).
+    does not match is removed and the build stops (fail closed). A pin without exactly one
+    digest is refused before the cache or the network is touched.
     """
+    check_pin_digest(pin)
     path = cache / pin.name
+    algorithm = pin_algorithm(pin)
     if path.is_file():
         try:
             verify_file(path, pin)
-            info(f"{pin.name}: cached, SHA-256 verified")
+            info(f"{pin.name}: cached, {algorithm} verified")
             return path
         except ChecksumMismatchError as exc:
             warn(f"{exc}; downloading it again")
@@ -507,7 +626,7 @@ def fetch(
     except ChecksumMismatchError:
         path.unlink(missing_ok=True)
         raise
-    info(f"{pin.name}: SHA-256 verified against the pin ({digest})")
+    info(f"{pin.name}: {algorithm} verified against the pin ({digest})")
     return path
 
 
@@ -1322,10 +1441,59 @@ def node_executable(node_dir: Path, target: Target) -> Path:
     return node_dir / "bin" / "node"
 
 
-def corepack_script(node_dir: Path, target: Target) -> Path:
-    """Corepack's entry script in an unpacked Node.js archive (run with that node)."""
-    base = node_dir / "node_modules" if target.is_windows else node_dir / "lib" / "node_modules"
-    return base / "corepack" / "dist" / "corepack.js"
+def package_manager_pnpm(root: Path) -> str:
+    """The pnpm version ``packageManager`` of ``root/package.json`` names (``pnpm@<version>``).
+
+    A ``+sha512.<hex>`` suffix (Corepack's hash) is dropped.
+    """
+    value = str(_read_manifest(root).get("packageManager") or "").strip()
+    version = value.removeprefix("pnpm@").split("+", 1)[0].strip()
+    if not value.startswith("pnpm@") or not version:
+        raise BuildError(
+            f"{root / 'package.json'}: `packageManager` must be pnpm@<version>, not {value!r}"
+        )
+    return version
+
+
+#: What the build tells pnpm (pnpm 11 reads ``pnpm_config_<key>``, not ``npm_config_<key>``):
+#: refuse a ``packageManager`` that names another pnpm instead of downloading and switching to
+#: it (``pm-on-fail``), and do not ask the registry for a newer pnpm (``update-notifier``).
+PNPM_BUILD_ENV = {"pnpm_config_pm_on_fail": "error", "pnpm_config_update_notifier": "false"}
+
+
+def check_pnpm_package(package_dir: Path, version: str) -> None:
+    """Refuse an unpacked tarball whose package.json is not pnpm ``version``.
+
+    The tarball's bytes are verified against the pin; this makes sure the pin is the release
+    bundle.yaml says it is, not a stale `integrity` left next to a bumped `version`.
+    """
+    manifest = _read_manifest(package_dir)
+    found = (manifest.get("name"), manifest.get("version"))
+    if found != ("pnpm", version):
+        raise BuildError(
+            f"the pinned pnpm tarball holds {found[0]!r} {found[1]!r}, not pnpm {version}: "
+            "update `integrity` and `size` of `pnpm` in bundle.yaml for that version"
+        )
+
+
+def pnpm_script(package_dir: Path) -> Path:
+    """pnpm's entry script in an unpacked pnpm tarball (``package/``), run with node.
+
+    Read from the ``bin`` field of its package.json (a string, or the ``pnpm`` key of a
+    mapping), never assumed; refused when it leaves ``package_dir`` or is not a file.
+    """
+    manifest_path = package_dir / "package.json"
+    bins = _read_manifest(package_dir).get("bin")
+    entry = bins.get("pnpm") if isinstance(bins, Mapping) else bins
+    if not isinstance(entry, str) or not entry.strip():
+        raise BuildError(f"{manifest_path} names no `bin` for pnpm")
+    base = package_dir.resolve()
+    script = (base / entry.strip()).resolve()
+    if not script.is_relative_to(base):
+        raise BuildError(f"{manifest_path}: `bin` {entry!r} leaves the package folder")
+    if not script.is_file():
+        raise BuildError(f"{manifest_path}: `bin` {entry!r} is not a file in the package")
+    return script
 
 
 def node_runtime_files(target: Target) -> tuple[str, ...]:
@@ -1451,10 +1619,25 @@ class Build:
             )
         return pin
 
+    def pnpm_pin(self) -> Pin:
+        """The pinned pnpm tarball; refused when it is not the pnpm package.json names.
+
+        The build runs pnpm with ``pm-on-fail=error``, so pnpm would refuse another
+        ``packageManager`` version anyway; this says so before anything is downloaded.
+        """
+        wanted = package_manager_pnpm(self.root)
+        if self.config.pnpm.version != wanted:
+            raise BuildError(
+                f"bundle.yaml pins pnpm {self.config.pnpm.version}, and `packageManager` in "
+                f"package.json names pnpm {wanted}: update `pnpm` in bundle.yaml"
+            )
+        return self.config.pnpm.pin
+
     def fetch_all(self) -> dict[str, Path]:
         pins = [
             self.config.python.assets[self.target.key],
             self.config.node.assets[self.target.key],
+            self.pnpm_pin(),
             *(pin for _backend, _folder, pin in self.llama_pins()),
         ]
         license_pin = self.llama_license_pin()
@@ -1496,6 +1679,13 @@ class Build:
         if not self.target.is_windows:
             node.chmod(0o755)
         return unpacked
+
+    def unpack_pnpm(self, archives: Mapping[str, Path]) -> Path:
+        """The pinned pnpm tarball unpacked in the work folder (its ``package/``); build only."""
+        pin = self.config.pnpm.pin
+        package = self.unpack(archives[pin.name], "pnpm")
+        check_pnpm_package(package, self.config.pnpm.version)
+        return package
 
     def add_llama(self, archives: Mapping[str, Path]) -> None:
         """Install each llama.cpp build as setup-llama.py does; the default one last (active)."""
@@ -1628,11 +1818,14 @@ class Build:
 
     # -- Node apps ----------------------------------------------------------------------------
 
-    def build_node_apps(self, build_node: Path) -> None:
+    def build_node_apps(self, build_node: Path, pnpm_dir: Path) -> None:
+        """Build the apps with the pinned pnpm (``pnpm_dir``) run by the bundled Node.js."""
         node = node_executable(build_node, self.target)
-        pnpm = [str(node), str(corepack_script(build_node, self.target)), "pnpm"]
+        pnpm = [str(node), str(pnpm_script(pnpm_dir))]
+        # The bundled node first on PATH: what pnpm runs (scripts, node-gyp) uses it too.
         path = os.pathsep.join([str(node.parent), os.environ.get("PATH", "")])
-        env = {**os.environ, "PATH": path, "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
+        env = {k: v for k, v in os.environ.items() if k.lower() not in PNPM_BUILD_ENV}
+        env.update(PNPM_BUILD_ENV, PATH=path)
         version = run([str(node), "--version"], env=env, capture=True).strip()
         info(f"building the apps with the bundled Node.js {version}")
         # The checkout's node_modules exactly as the lockfile says, before anything is built.
@@ -1799,9 +1992,10 @@ class Build:
             python = self.add_python(archives)
             self.add_cpython_licenses()
             build_node = self.build_node(archives)
+            pnpm_dir = self.unpack_pnpm(archives)
             self.add_llama(archives)
             self.install_python_packages(python)
-            self.build_node_apps(build_node)
+            self.build_node_apps(build_node, pnpm_dir)
             self.add_project_files()
             self.write_marker()
             self.check_python(python)
@@ -1955,6 +2149,7 @@ def _print_targets(config: BundleConfig) -> None:
         for runtime in (config.python, config.node):
             pin = runtime.assets[target.key]
             print(f"      {pin.name}  sha256={pin.sha256}")
+    print(f"  pnpm {config.pnpm.version} (build only) sha512={config.pnpm.pin.sha512}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

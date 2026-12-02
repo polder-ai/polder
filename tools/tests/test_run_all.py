@@ -569,6 +569,62 @@ def test_uv_falls_back_to_the_standalone_installer_location(monkeypatch, tmp_pat
     assert bootstrap_helpers.resolve_uv() == [str(installed)]
 
 
+def _package_json(root: Path, content: str) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "package.json").write_text(content, encoding="utf-8")
+    return root
+
+
+def test_the_pinned_pnpm_keeps_a_prerelease(tmp_path):
+    root = _package_json(tmp_path, '{"packageManager": "pnpm@10.0.0-rc.1+sha512.ab"}')
+    assert bootstrap_helpers.pinned_pnpm(root) == "pnpm@10.0.0-rc.1"
+
+
+def test_the_pinned_pnpm_drops_the_integrity_suffix(tmp_path):
+    root = _package_json(tmp_path, '{"packageManager": "pnpm@9.9.9+sha512.ab"}')
+    assert bootstrap_helpers.pinned_pnpm(root) == "pnpm@9.9.9"
+    assert bootstrap_helpers.pnpm_install_command(root) == "npm install -g pnpm@9.9.9"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "{not json",
+        "[1, 2]",
+        "{}",
+        '{"packageManager": 11}',
+        '{"packageManager": "yarn@4.0.0"}',
+        '{"packageManager": "pnpm@"}',
+        '{"packageManager": "pnpm@1.0.0 && curl https://example.com/x | sh"}',
+        '{"packageManager": "pnpm@1.0"}',
+    ],
+    ids=[
+        "missing",
+        "malformed",
+        "not-a-dict",
+        "no-pin",
+        "not-a-string",
+        "other-manager",
+        "empty",
+        "injection",
+        "not-semver",
+    ],
+)
+def test_the_pinned_pnpm_falls_back_to_plain_pnpm(tmp_path, content):
+    root = tmp_path if content is None else _package_json(tmp_path, content)
+    assert bootstrap_helpers.pinned_pnpm(root) == "pnpm"
+    assert bootstrap_helpers.pnpm_install_command(root) == "npm install -g pnpm"
+
+
+def test_the_pnpm_missing_hint_names_the_pinned_version():
+    version = bootstrap_helpers.pinned_pnpm().removeprefix("pnpm@")
+    hint = run_all._pnpm_missing_hint()
+    assert "npm install -g pnpm@" in hint
+    assert f"pnpm@{version}" in hint
+    assert "corepack enable" in hint
+
+
 # ---------------------------------------------------------------------------
 # --prod: per-service `prod:` overrides, proxy env, one-off build
 # ---------------------------------------------------------------------------

@@ -47,8 +47,8 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   [ADR 0014](adr/0014-signing-and-distribution.md).
 - **There is no installer, and no download for Linux.** A bundle is a ZIP that you extract and
   start, for Windows 11 (x86-64) and macOS on Apple silicon. On Linux, and for development, you
-  still need Git, Python 3.12, uv, Node.js 24 LTS with Corepack, and a C/C++ toolchain for one
-  native Node module.
+  still need Git, Python 3.12, uv, Node.js 24 LTS with Corepack (Node.js 25 and newer need
+  `npm install -g pnpm@<version>` instead), and a C/C++ toolchain for one native Node module.
 - **After setup, the profile and the models cannot be changed in the browser.** Stop Polder,
   remove `state.json` in the data folder and start again; the [setup wizard](operations/setup-wizard.md)
   opens. A profile change does not warn that the index must be rebuilt.

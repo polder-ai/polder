@@ -9,6 +9,7 @@ runtime is unpacked.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib.util
 import json
@@ -18,6 +19,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
@@ -47,13 +49,15 @@ bb = _load("build_bundle", "build-bundle.py")
 tpl = _load("polder_third_party_licenses", "third_party_licenses.py")
 
 SHA_A = "a" * 64
+#: npm's dist.integrity format: "sha512-" and the base64 SHA-512.
+PNPM_INTEGRITY = "sha512-" + base64.b64encode(hashlib.sha512(b"pnpm").digest()).decode()
 
 
 def _config(**overrides: Any) -> dict[str, Any]:
     """A minimal valid bundle.yaml as a dict."""
     asset = {"name": "python.tar.gz", "size": 3, "sha256": SHA_A}
     raw: dict[str, Any] = {
-        "allowed_hosts": ["github.com", "nodejs.org"],
+        "allowed_hosts": ["github.com", "nodejs.org", "registry.npmjs.org"],
         "python": {
             "version": "3.13.1",
             "release": "20990101",
@@ -67,6 +71,14 @@ def _config(**overrides: Any) -> dict[str, Any]:
                 "windows-x86_64": {**asset, "name": "node.zip"},
                 "macos-arm64": {**asset, "name": "node.tar.gz"},
             },
+        },
+        "pnpm": {
+            "version": "11.0.0",
+            "license": "MIT",
+            "url_template": "https://registry.npmjs.org/pnpm/-/{name}",
+            "name": "pnpm-11.0.0.tgz",
+            "size": 4,
+            "integrity": PNPM_INTEGRITY,
         },
         "targets": {
             "windows-x86_64": {
@@ -124,6 +136,25 @@ def test_the_shipped_pins_parse_and_cover_windows_and_macos() -> None:
             assert pin.size > 0
     # The "+" in python-build-standalone names is quoted, as the GitHub asset URL has it.
     assert "%2B" in config.python.assets["windows-x86_64"].url
+    # pnpm is pinned by npm's SHA-512 alone.
+    assert re.fullmatch(r"[0-9a-f]{128}", config.pnpm.pin.sha512)
+    assert config.pnpm.pin.sha256 == ""
+    assert config.pnpm.license == "MIT"
+
+
+def test_the_pnpm_pin_equals_package_manager() -> None:
+    manifest = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+    name, _, version = str(manifest["packageManager"]).partition("@")
+    version = version.split("+", 1)[0]
+    assert name == "pnpm"
+    config = bb.load_config(TOOLS_DIR / "bundle.yaml")
+    assert config.pnpm.version == version
+    pin = config.pnpm.pin
+    assert pin.name == f"pnpm-{version}.tgz"
+    assert pin.url == f"https://registry.npmjs.org/pnpm/-/pnpm-{version}.tgz"
+    assert len(pin.sha512) == 128
+    assert pin.size is not None
+    assert pin.size > 0
 
 
 def test_every_target_names_pinned_llama_builds() -> None:
@@ -159,6 +190,38 @@ def test_every_target_names_pinned_llama_builds() -> None:
         (lambda raw: raw["targets"]["macos-arm64"].update(os="beos"), "unknown os"),
         (lambda raw: raw["targets"]["macos-arm64"].update(llama_backends=[]), "llama"),
         (lambda raw: raw["python"]["assets"]["windows-x86_64"].update(name="a/b"), "plain"),
+        (lambda raw: raw.pop("pnpm"), "pnpm: the block is required"),
+        (lambda raw: raw["pnpm"].pop("integrity"), "integrity"),
+        (
+            lambda raw: raw["pnpm"].update(
+                integrity="sha256-" + base64.b64encode(hashlib.sha256(b"pnpm").digest()).decode()
+            ),
+            "integrity",
+        ),
+        (
+            lambda raw: raw["pnpm"].update(
+                integrity="sha1-" + base64.b64encode(hashlib.sha1(b"pnpm").digest()).decode()
+            ),
+            "integrity",
+        ),
+        (lambda raw: raw["pnpm"].update(integrity="sha512-abc"), "integrity"),
+        (
+            lambda raw: raw["pnpm"].update(
+                integrity="sha512-" + base64.b64encode(hashlib.sha256(b"pnpm").digest()).decode()
+            ),
+            "32 bytes, not 64",
+        ),
+        (
+            lambda raw: raw["pnpm"].update(
+                url_template="https://registry.npmmirror.example.test/pnpm/-/{name}"
+            ),
+            "only https",
+        ),
+        (lambda raw: raw["pnpm"].update(name="../pnpm.tgz"), "plain"),
+        (lambda raw: raw["pnpm"].update(version=""), "version"),
+        # A bumped version next to the old tarball name (and its integrity) is stale.
+        (lambda raw: raw["pnpm"].update(version="11.0.1"), r"pnpm-11\.0\.1\.tgz"),
+        (lambda raw: raw["pnpm"].update(name="pnpm.tgz"), r"pnpm-11\.0\.0\.tgz"),
     ],
 )
 def test_parse_config_refuses_unsafe_or_incomplete_pins(change: Any, message: str) -> None:
@@ -191,6 +254,34 @@ def test_a_stale_llama_license_pin_stops_the_build(tmp_path: Path) -> None:
     build = bb.Build(REPO_ROOT, config, config.targets["windows-x86_64"], "0", tmp_path)
     with pytest.raises(bb.BuildError, match=r"update llama_cpp.license_file"):
         build.llama_license_pin()
+
+
+@pytest.mark.parametrize("suffix", ["", "+sha512.0123abcd"])
+def test_a_stale_pnpm_pin_stops_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    config = bb.parse_config(_config())
+    root = tmp_path / "repo"
+    manifest = root / "package.json"
+    _write(manifest, json.dumps({"packageManager": f"pnpm@11.0.0{suffix}"}))
+    build = bb.Build(root, config, config.targets["windows-x86_64"], "0", tmp_path / "out")
+    assert build.pnpm_pin() == config.pnpm.pin
+    _write(manifest, json.dumps({"packageManager": f"pnpm@11.9.0{suffix}"}))
+    with pytest.raises(bb.BuildError, match=r"pnpm 11\.0\.0.*pnpm 11\.9\.0.*update `pnpm`"):
+        build.pnpm_pin()
+    # fetch_all (and so --fetch-only) stops before any download.
+    fetched: list[Any] = []
+    monkeypatch.setattr(bb, "fetch", lambda pin, *_args, **_kw: fetched.append(pin))
+    with pytest.raises(bb.BuildError, match="update `pnpm`"):
+        build.fetch_all()
+    assert fetched == []
+
+
+@pytest.mark.parametrize("value", ["npm@10.0.0", "pnpm@", "", "yarn@4.0.0+sha512.ab"])
+def test_package_manager_pnpm_refuses_anything_but_pnpm(tmp_path: Path, value: str) -> None:
+    _write(tmp_path / "package.json", json.dumps({"packageManager": value}))
+    with pytest.raises(bb.BuildError, match="packageManager"):
+        bb.package_manager_pnpm(tmp_path)
 
 
 def test_the_llama_license_pin_needs_a_hash_and_an_allowed_host() -> None:
@@ -257,6 +348,60 @@ def test_fetch_reuses_a_verified_cache_and_replaces_a_corrupt_one(tmp_path: Path
     bb.fetch(pin, tmp_path, {"github.com"}, _downloader(b"archive", calls))
     assert calls == [pin.url]
     assert (tmp_path / pin.name).read_bytes() == b"archive"
+
+
+REGISTRY = "registry.example.test"
+
+
+def _sha512_pin(body: bytes, *, name: str = "pnpm-1.0.0.tgz") -> Any:
+    return bb.Pin(
+        name=name,
+        url=f"https://{REGISTRY}/pnpm/-/" + name,
+        sha256="",
+        size=len(body),
+        sha512=hashlib.sha512(body).hexdigest(),
+    )
+
+
+def test_fetch_verifies_a_sha512_pin(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pin, calls = _sha512_pin(b"tarball"), []
+    path = bb.fetch(pin, tmp_path, {REGISTRY}, _downloader(b"tarball", calls))
+    assert path.read_bytes() == b"tarball"
+    assert calls == [pin.url]
+    assert "SHA-512 verified against the pin" in capsys.readouterr().out
+    # The next build takes it from the cache, checked the same way.
+    bb.fetch(pin, tmp_path, {REGISTRY}, _downloader(b"tarball", calls))
+    assert calls == [pin.url]
+    assert "cached, SHA-512 verified" in capsys.readouterr().out
+
+
+def test_fetch_refuses_a_sha512_mismatch_and_leaves_no_file(tmp_path: Path) -> None:
+    pin = _sha512_pin(b"tarball")
+    with pytest.raises(bb.ChecksumMismatchError, match="SHA-512 mismatch"):
+        bb.fetch(pin, tmp_path, {REGISTRY}, _downloader(b"tarbalX", []))
+    assert not (tmp_path / pin.name).exists()
+
+
+@pytest.mark.parametrize(
+    ("digests", "message"),
+    [
+        ({"sha256": ""}, "no SHA-256 or SHA-512 pin"),
+        ({"sha256": SHA_A, "sha512": "b" * 128}, "both a SHA-256 and a SHA-512"),
+    ],
+)
+def test_a_pin_without_exactly_one_digest_is_refused(
+    tmp_path: Path, digests: dict[str, str], message: str
+) -> None:
+    pin = bb.Pin(name="a.tgz", url=f"https://{REGISTRY}/a/-/a.tgz", size=1, **digests)
+    calls: list[str] = []
+    # Refused before the cache is read or changed and before anything is downloaded.
+    cached = _write(tmp_path / pin.name, "a")
+    with pytest.raises(bb.ChecksumMismatchError, match=message):
+        bb.fetch(pin, tmp_path, {REGISTRY}, _downloader(b"a", calls))
+    assert calls == []
+    assert cached.read_text(encoding="utf-8") == "a"
+    with pytest.raises(bb.ChecksumMismatchError, match=message):
+        bb.verify_file(cached, pin)
 
 
 def test_download_refuses_a_host_that_is_not_allowed(tmp_path: Path) -> None:
@@ -840,6 +985,143 @@ def test_install_python_packages_refuses_a_missing_scripts_folder(
     _fake_uv(monkeypatch, python, scripts)
     with pytest.raises(bb.BuildError, match="after the install"):
         build.install_python_packages(python)
+
+
+def _pnpm_package(base: Path, bins: Any, *files: str) -> Path:
+    """An unpacked pnpm tarball: ``package/package.json`` with ``bins`` and the given files."""
+    package = base / "package"
+    _write(package / "package.json", json.dumps({"name": "pnpm", "bin": bins}))
+    for name in files:
+        _write(package / name, "// pnpm")
+    return package
+
+
+def test_pnpm_script_follows_the_bin_field(tmp_path: Path) -> None:
+    # pnpm 11 is ESM: its bin is a .mjs, and the field, not a fixed path, says where.
+    bins = {"pn": "bin/pnpm.mjs", "pnpm": "bin/pnpm.mjs", "pnpx": "bin/pnpx.mjs"}
+    package = _pnpm_package(tmp_path / "dict", bins, "bin/pnpm.mjs", "bin/pnpx.mjs")
+    assert bb.pnpm_script(package) == (package / "bin" / "pnpm.mjs").resolve()
+    package = _pnpm_package(tmp_path / "string", "./bin/pnpm.cjs", "bin/pnpm.cjs")
+    assert bb.pnpm_script(package) == (package / "bin" / "pnpm.cjs").resolve()
+
+
+@pytest.mark.parametrize(
+    ("bins", "message"),
+    [
+        ({"pnpm": "../escape.mjs"}, "leaves the package folder"),
+        ("../escape.mjs", "leaves the package folder"),
+        ({"pnpm": "."}, "not a file"),
+        ({"pnpm": "bin/missing.mjs"}, "not a file"),
+        ({"pnpm": "bin"}, "not a file"),
+        ({"pnpx": "bin/pnpx.mjs"}, "names no `bin`"),
+        (None, "names no `bin`"),
+        ({"pnpm": 1}, "names no `bin`"),
+    ],
+)
+def test_pnpm_script_refuses_a_bin_outside_the_package_or_missing(
+    tmp_path: Path, bins: Any, message: str
+) -> None:
+    _write(tmp_path / "escape.mjs", "// outside the package")
+    package = _pnpm_package(tmp_path, bins, "bin/pnpx.mjs")
+    with pytest.raises(bb.BuildError, match=message):
+        bb.pnpm_script(package)
+
+
+def test_pnpm_script_refuses_an_absolute_bin(tmp_path: Path) -> None:
+    outside = _write(tmp_path / "elsewhere" / "pnpm.mjs")
+    package = _pnpm_package(tmp_path / "pnpm", {"pnpm": str(outside.resolve())})
+    with pytest.raises(bb.BuildError, match="leaves the package folder"):
+        bb.pnpm_script(package)
+
+
+def _pnpm_tarball(path: Path, manifest: dict[str, Any]) -> Path:
+    """A .tgz shaped like npm's: everything under ``package/``."""
+    source = path.parent / "tarball-source" / "package"
+    _write(source / "package.json", json.dumps(manifest))
+    _write(source / "bin" / "pnpm.mjs", "// pnpm")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(path, "w:gz") as tf:
+        tf.add(source, arcname="package")
+    return path
+
+
+def test_unpack_pnpm_checks_the_unpacked_release(tmp_path: Path) -> None:
+    config = bb.parse_config(_config())
+    build = bb.Build(REPO_ROOT, config, config.targets["macos-arm64"], "0", tmp_path / "out")
+    pin = config.pnpm.pin
+    good = {"name": "pnpm", "version": "11.0.0", "bin": {"pnpm": "bin/pnpm.mjs"}}
+    archive = _pnpm_tarball(tmp_path / "good" / pin.name, good)
+    package = build.unpack_pnpm({pin.name: archive})
+    assert package == build.work / "unpack-pnpm" / "package"
+    assert bb.pnpm_script(package) == (package / "bin" / "pnpm.mjs").resolve()
+    # The verified bytes are another release than bundle.yaml says: a stale integrity.
+    stale = _pnpm_tarball(tmp_path / "stale" / pin.name, {**good, "version": "10.0.0"})
+    with pytest.raises(bb.BuildError, match=r"holds 'pnpm' '10\.0\.0', not pnpm 11\.0\.0"):
+        build.unpack_pnpm({pin.name: stale})
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [{"name": "pnpm", "version": "1.0.1"}, {"name": "not-pnpm", "version": "1.0.0"}, {}],
+)
+def test_check_pnpm_package_refuses_another_package(
+    tmp_path: Path, manifest: dict[str, Any]
+) -> None:
+    _write(tmp_path / "package.json", json.dumps(manifest))
+    with pytest.raises(bb.BuildError, match=r"not pnpm 1\.0\.0"):
+        bb.check_pnpm_package(tmp_path, "1.0.0")
+    _write(tmp_path / "package.json", json.dumps({"name": "pnpm", "version": "1.0.0"}))
+    bb.check_pnpm_package(tmp_path, "1.0.0")
+
+
+@pytest.mark.parametrize("key", ["macos-arm64", "windows-x86_64"])
+def test_build_node_apps_runs_the_pinned_pnpm_with_the_bundled_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    for name in [name for name in os.environ if "corepack" in name.lower()]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("PATH", str(tmp_path / "system-bin"))
+    # A build machine that would let pnpm switch versions, or check for updates.
+    monkeypatch.setenv("PNPM_CONFIG_PM_ON_FAIL", "download")
+    monkeypatch.setenv("PNPM_CONFIG_UPDATE_NOTIFIER", "true")
+    root = tmp_path / "repo"
+    _write(root / bb.WEB_BUILD / "index.html", "<!doctype html>")
+    config = bb.parse_config(_config())
+    build = bb.Build(root, config, config.targets[key], "0", tmp_path / "out")
+    build_node = tmp_path / "work" / "node"
+    node = _write(bb.node_executable(build_node, build.target))
+    package = _pnpm_package(tmp_path / "work" / "unpack-pnpm", {"pnpm": "bin/pnpm.mjs"})
+    script = _write(package / "bin" / "pnpm.mjs", "// pnpm").resolve()
+    calls: list[tuple[list[str], Mapping[str, str] | None]] = []
+
+    def fake_run(command: list[str], env: Mapping[str, str] | None = None, **_: Any) -> str:
+        calls.append((list(command), env))
+        return "v24.0.0\n" if command[-1] == "--version" else ""
+
+    monkeypatch.setattr(bb, "run", fake_run)
+    monkeypatch.setattr(bb.Build, "assemble_api", lambda self, deployed: None)
+    build.build_node_apps(build_node, package)
+
+    pnpm_calls = [command for command, _env in calls if command[-1] != "--version"]
+    assert pnpm_calls
+    assert pnpm_calls[0][:4] == [str(node), str(script), "install", "--frozen-lockfile"]
+    assert all(command[:2] == [str(node), str(script)] for command in pnpm_calls)
+    deploys = [command for command in pnpm_calls if "deploy" in command]
+    assert len(deploys) == 1
+    assert "--frozen-lockfile" in deploys[0]
+    for command, env in calls:
+        assert env is not None
+        assert env["PATH"].split(os.pathsep)[0] == str(node.parent)
+        assert not [arg for arg in command if "corepack" in arg.lower()], command
+        assert not [k for k, v in env.items() if "corepack" in f"{k}={v}".lower()], command
+        # pnpm refuses another packageManager version instead of downloading it, and does not
+        # ask the registry for a newer pnpm; the build machine's own setting does not count.
+        settings = {k: v for k, v in env.items() if k.lower().startswith("pnpm_config_")}
+        assert settings == {
+            "pnpm_config_pm_on_fail": "error",
+            "pnpm_config_update_notifier": "false",
+        }, command
+    assert (build.bundle / bb.WEB_BUILD / "index.html").is_file()
 
 
 # ---------------------------------------------------------------------------

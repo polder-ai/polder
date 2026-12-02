@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The bundle build runs a pinned pnpm tarball from registry.npmjs.org, verified against npm's
+  SHA-512 `dist.integrity`, instead of Corepack, because Node.js 25 and newer ship no Corepack
+  (#161). Nothing changes for bundle users. Setup, `polder doctor`, and run-all now print
+  `npm install -g pnpm@<version>` when neither pnpm nor Corepack is found. See
+  [troubleshooting](docs/troubleshooting.md#neither-pnpm-nor-corepack-found).
+
 ## [0.1.0-beta.1] - 2026-11-29
 
 The first beta: a download per operating system, a setup wizard in the browser, the `polder`
