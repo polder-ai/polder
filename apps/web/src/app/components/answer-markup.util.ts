@@ -4,7 +4,7 @@
  *
  * Two layers:
  *
- *   - `answerMarkupExtension`, registered on the chat page's marked (provideChatMarkdown):
+ *   - `answerMarkupExtension`, registered on the chat renderer (renderChatMarkdown):
  *       - raw HTML in the answer (`html` tokens, block and inline) is rendered as text, and so is
  *         the text marked would pass through unescaped between raw `<code>`, `<pre>` or `<kbd>`
  *         tags. Only three exact inline shapes pass: the opening tag of a citation chip as

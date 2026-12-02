@@ -3,7 +3,7 @@
  *
  * - User messages: plain text bubble, right-aligned.
  * - Error messages: inline non-blocking notice with a retry button.
- * - Assistant messages: Markdown via `ngx-markdown`, with inline citation
+ * - Assistant messages: Markdown via `<markdown>` (MarkdownComponent), with inline citation
  *   markers swapped for clickable buttons that emit `citationClick`. Two
  *   marker shapes are supported: snippet-id markers as emitted by the fusion
  *   LLM (`[fs-2-19]`, `[jira-PROJ-385-0]`, `[conf-1]`) — numbered
@@ -35,7 +35,7 @@
  * the markdown is rendered, `onMarkdownReady` also turns into text every
  * http(s) link that is not one of this turn's sources and every chip that
  * this component did not make. While the answer streams there are no sources
- * yet; when they arrive, an answer that lost a link that way renders again.
+ * yet; when they arrive, or change, the answer renders and is gated again.
  *
  * Once streaming completes and citations/snippets have arrived, a strip of
  * thumbnails is rendered below the answer for the images belonging to CITED
@@ -63,7 +63,6 @@ import {
   viewChild,
 } from '@angular/core';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { MarkdownComponent } from 'ngx-markdown';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
 import { answerCodeKey } from '../i18n/error-texts';
@@ -80,6 +79,7 @@ import {
 } from './citation-markers.util';
 import { DocumentToolResultComponent } from './document-tool-result/document-tool-result.component';
 import type { SnippetImageRef } from './image-lightbox.component';
+import { MarkdownComponent } from './markdown.component';
 import { mediaThumbSrcset, resolveMediaThumbUrl } from './source-link.util';
 import { SourcesListComponent } from './sources-list.component';
 
@@ -164,7 +164,7 @@ const MAX_STRIP_IMAGES = 6;
                 }
               </p>
             } @else {
-              <markdown [data]="throttledRendered()" (ready)="onMarkdownReady()" />
+              <markdown [data]="throttledRendered()" (ready)="onMarkdownReady($event)" />
               @if (showUncitedNote()) {
                 <p class="uncited-note" data-testid="msg-uncited" role="note">
                   {{ 'chat.message.uncited' | transloco }}
@@ -401,7 +401,7 @@ export class MessageComponent {
 
   /**
    * Throttled mirror of `renderedContent()`. While streaming, we
-   * coalesce token bursts into a single per-frame flush so ngx-markdown
+   * coalesce token bursts into a single per-frame flush so MarkdownComponent
    * re-parses ~at most once per animation frame instead of once per token.
    * When streaming finishes, the final value is committed synchronously so
    * the user always sees the complete answer.
@@ -416,10 +416,8 @@ export class MessageComponent {
   readonly renderCount = this._renderCount.asReadonly();
   private rafHandle: number | null = null;
 
-  /** The rendered answer, to render it again when the sources arrive. */
+  /** The rendered answer, to render it again when the sources change. */
   private readonly markdownView = viewChild(MarkdownComponent);
-  /** The last link gate turned an http(s) link into text (see onMarkdownReady). */
-  private httpLinkBlocked = false;
 
   /** Http(s) URLs of this turn's sources: the only absolute links the answer may keep. */
   private readonly sourceUrls = computed<ReadonlySet<string>>(
@@ -488,16 +486,13 @@ export class MessageComponent {
     });
 
     // The sources arrive with the done event, mostly without a change to the
-    // text, so the markdown does not render again by itself. When the link
-    // gate turned an http(s) link into text, render again: it may be a source.
+    // text, so the markdown does not render again by itself. Render again
+    // whenever they change, so the link gate runs against the new sources: a
+    // link it turned into text may be a source now, and one it kept may no
+    // longer be.
     effect(() => {
       this.sourceUrls();
-      untracked(() => {
-        const view = this.markdownView();
-        if (this.httpLinkBlocked && view) {
-          void view.render(this.throttledRendered());
-        }
-      });
+      untracked(() => this.markdownView()?.render(this.throttledRendered()));
     });
 
     this.destroyRef.onDestroy(() => {
@@ -617,8 +612,8 @@ export class MessageComponent {
 
   /**
    * Pre-process assistant content: swap citation markers for clickable
-   * `<a class="pl-citation-marker">` chips that ngx-markdown passes through
-   * its DomSanitizer, carrying the marker reference in the href fragment
+   * `<a class="pl-citation-marker">` chips that MarkdownComponent passes through
+   * Angular's DomSanitizer, carrying the marker reference in the href fragment
    * (`#cite-id-<snippetId>` / `#cite-idx-<N>`; see swapCitationMarkers). The
    * delegated click handler parses it back and prevents the default fragment
    * navigation.
@@ -643,15 +638,15 @@ export class MessageComponent {
   /**
    * After each render of the answer: http(s) links that are not this turn's
    * sources, and chips this component did not make, become their text
-   * (gateAnswerLinks).
+   * (gateAnswerLinks). `root` is the element the answer was rendered into
+   * (the payload of `<markdown>`'s `ready`).
    */
-  onMarkdownReady(): void {
-    const root = (this.host.nativeElement as HTMLElement).querySelector('markdown');
+  onMarkdownReady(root: HTMLElement): void {
     if (!root) {
-      return;
+      // Never skip the gate silently: an answer rendered without it keeps every link.
+      throw new Error('MessageComponent: the rendered answer has no element to gate');
     }
-    const gate = gateAnswerLinks(root, this.sourceUrls(), (chip) => this.claimChip(chip));
-    this.httpLinkBlocked = gate.blockedHttp;
+    gateAnswerLinks(root, this.sourceUrls(), (chip) => this.claimChip(chip));
   }
 
   /**

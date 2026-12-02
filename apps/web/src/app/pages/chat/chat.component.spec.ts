@@ -27,7 +27,6 @@ import type { EnvironmentProviders, Provider } from '@angular/core';
 import { signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { provideMarkdown } from 'ngx-markdown';
 import { Subject, of } from 'rxjs';
 import type {
   CapabilitiesResponse,
@@ -269,7 +268,6 @@ function pageProviders(options: PageOptions = {}): (Provider | EnvironmentProvid
   };
   return [
     provideRouter([]),
-    provideMarkdown(),
     ChatService,
     ThreadsService,
     { provide: ApiService, useValue: api },

@@ -7,20 +7,15 @@
  * the DOM. Visual styling is asserted only loosely (presence of classes
  * applied via global CSS).
  *
- * Rendering uses the production markdown setup (`provideChatMarkdown()`), so
- * code blocks pass through highlight.js and Angular's DomSanitizer exactly as
- * on the chat page.
+ * Rendering uses the production markdown setup (`renderChatMarkdown()`, the
+ * default renderer of MarkdownComponent), so code blocks pass through
+ * highlight.js and Angular's DomSanitizer exactly as on the chat page.
  */
 
-import { EnvironmentInjector, createEnvironmentInjector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { By } from '@angular/platform-browser';
-import { MarkdownComponent, MarkdownService } from 'ngx-markdown';
-import { firstValueFrom } from 'rxjs';
 
-import { MAX_HIGHLIGHT_CHARS, isClosedFence, provideChatMarkdown } from '../app.highlight';
+import { MAX_HIGHLIGHT_CHARS, isClosedFence, renderChatMarkdown } from '../app.highlight';
 import type { ChatMessage } from '../models/chat-message.model';
-import { CHAT_ROUTES } from '../pages/chat/chat.routes';
 import { type CitationRef, MessageComponent } from './message.component';
 
 interface Fixture {
@@ -73,7 +68,7 @@ const FIXTURES: Fixture[] = [
     name: 'mixed citation markers stay clickable inside markdown',
     content: 'According to [1], also [2].',
     // Markers render as <a class="pl-citation-marker" href="#cite-…"> chips —
-    // anchors (unlike the old raw <button>s) survive ngx-markdown's default
+    // anchors (unlike the old raw <button>s) survive MarkdownComponent's
     // DomSanitizer pass, so the chip must exist as a real element.
     expects: ['1', '2', 'According to'],
     selectors: ['a.pl-citation-marker[href="#cite-idx-1"]'],
@@ -106,13 +101,7 @@ async function render(content: string) {
     createdAt: 0,
   };
   fix.componentRef.setInput('message', msg);
-  fix.detectChanges();
-  // ngx-markdown renders the parsed HTML asynchronously after [data] is
-  // bound, outside Angular's pending tasks, so whenStable() does not wait for
-  // it. Wait for its `ready` event, then run another change-detection pass so
-  // the inner DOM is materialised before assertions.
-  const markdown = fix.debugElement.query(By.directive(MarkdownComponent));
-  await firstValueFrom((markdown.componentInstance as MarkdownComponent).ready);
+  // MarkdownComponent renders synchronously during change detection.
   fix.detectChanges();
   return fix;
 }
@@ -126,7 +115,6 @@ describe('Markdown rendering — fixtures', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [MessageComponent],
-      providers: [provideChatMarkdown()],
     }).compileComponents();
   });
 
@@ -151,7 +139,6 @@ describe('Markdown rendering — code highlighting', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [MessageComponent],
-      providers: [provideChatMarkdown()],
     }).compileComponents();
   });
 
@@ -238,16 +225,10 @@ describe('Markdown rendering — code highlighting', () => {
   });
 });
 
-describe('Markdown rendering — chat route providers', () => {
-  it('give the lazily loaded chat page a highlighting MarkdownService', async () => {
-    // ngx-markdown is not in app.config.ts: without these route providers the
-    // first assistant message would fail with a NullInjectorError.
-    const injector = createEnvironmentInjector(
-      CHAT_ROUTES[0].providers ?? [],
-      TestBed.inject(EnvironmentInjector),
-    );
-    const html = await injector.get(MarkdownService).parse('```ts\nconst a = 1;\n```');
+describe('Markdown rendering — chat renderer', () => {
+  it('highlights code without any provider', () => {
+    // MarkdownComponent's default renderer: the chat route needs no providers.
+    const html = renderChatMarkdown('```ts\nconst a = 1;\n```');
     expect(html).toContain('<span class="hljs-keyword">const</span>');
-    injector.destroy();
   });
 });

@@ -178,9 +178,6 @@ importers:
       marked-highlight:
         specifier: ^2.2.4
         version: 2.2.4(marked@18.3.0)
-      ngx-markdown:
-        specifier: ^22.0.2
-        version: 22.1.1(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(marked@18.3.0)(rxjs@7.8.2)
       rxjs:
         specifier: ~7.8.0
         version: 7.8.2
@@ -4117,34 +4114,6 @@ packages:
       pino: ^10.0.0
       pino-http: ^11.0.0
       rxjs: ^7.1.0
-
-  ngx-markdown@22.1.1:
-    resolution: {integrity: sha512-YTZliFEgWjnPSoHDcKiIhxjE7nlrTbOtbWHRlPbI8yhUqy6HPE+IHbuLPu+jCbFn8GqPvDc31eDykbfpWfJtug==}
-    peerDependencies:
-      '@angular/common': ^22.0.0
-      '@angular/core': ^22.0.0
-      '@angular/platform-browser': ^22.0.0
-      clipboard: ^2.0.11
-      emoji-toolkit: '>= 8.0.0 < 12.0.0'
-      katex: '>= 0.16.0 < 0.19.0'
-      marked: ^17.0.0 || ^18.0.0
-      marked-katex-extension: ^5.0.0
-      mermaid: '>= 10.6.0 < 12.0.0'
-      prismjs: ^1.30.0
-      rxjs: ^6.5.3 || ^7.4.0
-    peerDependenciesMeta:
-      clipboard:
-        optional: true
-      emoji-toolkit:
-        optional: true
-      katex:
-        optional: true
-      marked-katex-extension:
-        optional: true
-      mermaid:
-        optional: true
-      prismjs:
-        optional: true
 
   node-abort-controller@3.1.1:
     resolution: {integrity: sha512-AGK2yQKIjRuqnc6VkX2Xj5d+QW8xZ87pa1UK6yA6ouUyuxfHuMP6umE5QK7UmTeOAymo+Zx1Fxiuw9rVx8taHQ==}
@@ -9538,15 +9507,6 @@ snapshots:
       pino: 10.4.0
       pino-http: 11.0.0
       rxjs: 7.8.2
-
-  ngx-markdown@22.1.1(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(marked@18.3.0)(rxjs@7.8.2):
-    dependencies:
-      '@angular/common': 22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2)
-      '@angular/core': 22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)
-      '@angular/platform-browser': 22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))
-      marked: 18.3.0
-      rxjs: 7.8.2
-      tslib: 2.9.1
 
   node-abort-controller@3.1.1:
     optional: true

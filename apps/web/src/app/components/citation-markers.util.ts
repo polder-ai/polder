@@ -3,16 +3,17 @@
  * running text.
  *
  * MessageComponent swaps every citation marker the reader sees as prose for a
- * clickable chip before ngx-markdown renders the answer. A marker that marked
- * renders as code — in a fenced or indented code block (also the unclosed one
- * still streaming), an inline code span or raw `<code>` HTML — or inside other
- * raw HTML, a link destination, a bare URL or an image's alt text must stay
- * literal: there the chip's HTML would show up as escaped text, and `arr[1]`
- * in code is an index, not a citation. So does an escaped `\[1]`.
+ * clickable chip before MarkdownComponent renders the answer. A marker that
+ * marked renders as code — in a fenced or indented code block (also the
+ * unclosed one still streaming), an inline code span or raw `<code>` HTML — or
+ * inside other raw HTML, a link destination, a bare URL or an image's alt text
+ * must stay literal: there the chip's HTML would show up as escaped text, and
+ * `arr[1]` in code is an index, not a citation. So does an escaped `\[1]`.
  *
  * marked itself decides which is which. The answer is lexed by a private
- * `Marked` instance — the global one ngx-markdown renders with is left alone —
- * with one extra inline tokenizer for citation markers. marked only runs
+ * `Marked` instance — the one the chat renders with (renderChatMarkdown in
+ * app.highlight.ts) is left alone — with one extra inline tokenizer for
+ * citation markers. Both read the answer after trimIndentation. marked only runs
  * inline tokenizers on inline text, so a marker in code never becomes a
  * citation token. To tell the occurrences apart, the lexer reads a copy of the
  * answer in which marker number k is written as `[` + k in private-use digits
@@ -96,7 +97,7 @@ const citationTokenizer: TokenizerExtension = {
   },
 };
 
-/** The chat page's marked options (see provideChatMarkdown), plus the probe. */
+/** The chat page's marked options (see renderChatMarkdown), plus the probe. */
 const probe = new Marked({ gfm: true, breaks: true, extensions: [citationTokenizer] });
 
 /** An inline run's tokens and the lexer state after it. */
@@ -220,12 +221,12 @@ function collectProse(tokens: readonly Token[], prose: Set<number>): void {
 }
 
 /**
- * ngx-markdown's MarkdownService.trimIndentation, which runs before marked:
- * every line loses up to as much indentation as the first non-empty line has.
- * An answer whose first line is not indented — nearly every one — is returned
- * as is.
+ * Runs before marked, in renderChatMarkdown and in this file's lexer alike, so
+ * both read the same text: every line loses up to as much indentation as the
+ * first non-empty line has. An answer whose first line is not indented —
+ * nearly every one — is returned as is.
  */
-function trimIndentation(markdown: string): string {
+export function trimIndentation(markdown: string): string {
   if (/^\S/.test(markdown)) {
     return markdown;
   }
@@ -337,8 +338,8 @@ export function numberCitations(
  * marker as N — those are not checked against the sources. `label(n)` is the
  * chip's accessible name and tooltip ("Source 3"), in the active language.
  *
- * IMPORTANT — sanitizer contract: ngx-markdown runs the rendered HTML through
- * Angular's DomSanitizer (SecurityContext.HTML), which strips `<button>` and
+ * IMPORTANT — sanitizer contract: MarkdownComponent runs the rendered HTML
+ * through Angular's DomSanitizer (SecurityContext.HTML), which strips `<button>` and
  * all `data-*` attributes. Anchors with `class`, a fragment `href`, `role` and
  * `aria-*` survive the whitelist, so the marker reference is encoded IN the
  * href fragment, where MessageComponent's delegated click handler reads it:

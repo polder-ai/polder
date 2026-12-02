@@ -8,7 +8,6 @@
  */
 
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideMarkdown } from 'ngx-markdown';
 
 import type { ChatMessage } from '../models/chat-message.model';
 import { MessageComponent } from './message.component';
@@ -55,7 +54,6 @@ describe('MessageComponent streaming throttle', () => {
 
     await TestBed.configureTestingModule({
       imports: [MessageComponent],
-      providers: [provideMarkdown()],
     }).compileComponents();
     fixture = TestBed.createComponent(MessageComponent);
     component = fixture.componentInstance;

@@ -168,9 +168,10 @@ export class MessageListComponent {
       if (!el) {
         return;
       }
-      // Scroll in the next frame, not right after this render: ngx-markdown
-      // writes an answer's HTML at the end of an async chain, and the scroll
-      // height has to include it (e.g. a loaded thread of long answers).
+      // Scroll in the next frame, not right after this render: the scroll
+      // height has to include every answer's HTML (e.g. a loaded thread of
+      // long answers), and MessageComponent writes a streaming answer's text
+      // once per animation frame.
       const frame = requestAnimationFrame(() => {
         el.scrollTop = el.scrollHeight;
       });

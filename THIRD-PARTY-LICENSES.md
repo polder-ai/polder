@@ -464,7 +464,6 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | lines-and-columns | 1.2.4 | MIT | https://github.com/eventualbuddha/lines-and-columns#readme |
 | marked | 18.2.1 | MIT | https://marked.js.org |
 | marked-highlight | 2.2.4 | MIT | https://github.com/markedjs/marked-highlight#readme |
-| ngx-markdown | 22.1.1 | MIT | https://github.com/jfcere/ngx-markdown |
 | parent-module | 1.0.1 | MIT | https://github.com/sindresorhus/parent-module#readme |
 | parse-json | 5.2.0 | MIT | https://github.com/sindresorhus/parse-json#readme |
 | path-type | 4.0.0 | MIT | https://github.com/sindresorhus/path-type#readme |

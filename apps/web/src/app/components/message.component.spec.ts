@@ -6,9 +6,6 @@
  */
 
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { By } from '@angular/platform-browser';
-import { MarkdownComponent, provideMarkdown } from 'ngx-markdown';
-import { firstValueFrom } from 'rxjs';
 
 import type { ChatMessage } from '../models/chat-message.model';
 import { ASSISTANT_NAME } from '../services/assistant.util';
@@ -31,7 +28,6 @@ describe('MessageComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [MessageComponent],
-      providers: [provideMarkdown()],
     }).compileComponents();
     fixture = TestBed.createComponent(MessageComponent);
     component = fixture.componentInstance;
@@ -211,12 +207,7 @@ describe('MessageComponent', () => {
       'message',
       makeMsg({ role: 'assistant', content: 'See [fs-2-19] for details.', streaming: false }),
     );
-    fixture.detectChanges();
-    // ngx-markdown materialises the parsed HTML asynchronously, outside
-    // Angular's pending tasks — wait for its `ready` event like
-    // markdown-fixtures.spec.ts does before querying the DOM.
-    const markdown = fixture.debugElement.query(By.directive(MarkdownComponent));
-    await firstValueFrom((markdown.componentInstance as MarkdownComponent).ready);
+    // MarkdownComponent renders synchronously during change detection.
     fixture.detectChanges();
     const chip = fixture.nativeElement.querySelector(
       'markdown a.pl-citation-marker',

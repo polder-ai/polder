@@ -201,6 +201,6 @@ status. A fixed gateway answer (`answerCode: 'no_results'`) shows the app's own 
 | `src/app/i18n/`        | Transloco setup, area loader, language service, `plText`, title strategy, error-code mapping                |
 | `src/app/services/`    | API transport, auth and login flow, capabilities and access, chat, threads, document tools, branding, theme |
 | `src/app/components/`  | Shell and chat components                                                                                   |
-| `src/app/pages/chat/`  | The chat page (lazy route, carries the markdown providers)                                                  |
+| `src/app/pages/chat/`  | The chat page (lazy route, keeps marked and highlight.js out of the initial bundle)                         |
 | `src/app/pages/admin/` | Administration: shell, roles, preview, change log (lazy, behind `adminGuard`)                               |
 | `public/`              | `branding.json`, `i18n/`, logos and icons, served from the site root                                        |

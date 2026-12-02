@@ -11,8 +11,8 @@ import { projectsGuard } from './guards/projects.guard';
 
 export const routes: Routes = [
   {
-    // Lazy children instead of loadComponent: the chat route carries the
-    // ngx-markdown + highlight.js providers. `full` keeps /admin from
+    // Lazy children keep marked and highlight.js (the chat page's Markdown
+    // rendering) out of the initial bundle. `full` keeps /admin from
     // loading the chat chunk just to try matching its children.
     path: '',
     pathMatch: 'full',

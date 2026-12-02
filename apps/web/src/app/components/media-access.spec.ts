@@ -10,7 +10,6 @@
 
 import { type WritableSignal, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideMarkdown } from 'ngx-markdown';
 import type { EffectiveAccess, Snippet } from '@polder-ai/shared-types';
 
 import type { ChatMessage } from '../models/chat-message.model';
@@ -53,7 +52,7 @@ describe('images of a source the role no longer grants', () => {
   beforeEach(() => {
     access = signal<CurrentAccess>(null);
     TestBed.configureTestingModule({
-      providers: [provideMarkdown(), { provide: CURRENT_ACCESS, useValue: access }],
+      providers: [{ provide: CURRENT_ACCESS, useValue: access }],
     });
   });
 
@@ -121,7 +120,7 @@ describe('a cited project document', () => {
 
   it('renders no image strip, no thumbnail, no placeholder and no link', async () => {
     TestBed.configureTestingModule({
-      providers: [provideMarkdown(), { provide: CURRENT_ACCESS, useValue: signal(null) }],
+      providers: [{ provide: CURRENT_ACCESS, useValue: signal(null) }],
     });
     const fixture = TestBed.createComponent(MessageComponent);
     fixture.componentRef.setInput('message', {

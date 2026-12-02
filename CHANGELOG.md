@@ -34,6 +34,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- `ngx-markdown`: the chat renders answers with a small in-repository `<markdown>` component that
+  calls `marked` with the existing extensions and always passes the result through Angular's HTML
+  sanitizer (#189). The chat chunk is about 5% smaller, `marked` no longer has global state, and the
+  link gate now also runs when the sources of an answer shrink.
 - The unused `zone.js` development dependency and the last `NgZone` use in the web app, which
   already runs zoneless (#191). Unit tests no longer load the zone.js polyfills.
 

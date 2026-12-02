@@ -14,9 +14,9 @@
  *     screen renders
  *   - the start-up splash hand-off (see `services/splash-screen.service.ts`)
  *
- * ngx-markdown (marked GFM + breaks, highlight.js code highlighting) is not
- * provided here: `provideChatMarkdown()` from `app.highlight.ts` sits on the
- * lazily loaded chat route, which keeps it out of the initial bundle.
+ * Markdown rendering (marked GFM + breaks, highlight.js code highlighting,
+ * see `app.highlight.ts`) needs no provider here: only the lazily loaded chat
+ * route uses it, which keeps it out of the initial bundle.
  */
 
 import { provideHttpClient, withInterceptors } from '@angular/common/http';

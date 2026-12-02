@@ -70,7 +70,7 @@ nav a {
 }
 
 /*
- * Markdown content (rendered by ngx-markdown).
+ * Markdown content (rendered by MarkdownComponent, components/markdown.component.ts).
  * Token-based styles only — palette flips automatically on [data-theme="dark"].
  */
 markdown p,

@@ -32,8 +32,7 @@
               }
             ],
             "styles": ["src/styles/tokens.css", "src/styles/global.css"],
-            "scripts": [],
-            "externalDependencies": ["marked-katex-extension"]
+            "scripts": []
           },
           "configurations": {
             "production": {

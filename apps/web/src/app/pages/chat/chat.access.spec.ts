@@ -17,7 +17,6 @@ import type { EnvironmentProviders, Provider } from '@angular/core';
 import { signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { provideMarkdown } from 'ngx-markdown';
 import { type Observable, Subject, of, throwError } from 'rxjs';
 import type {
   AccessDeniedBody,
@@ -109,7 +108,6 @@ describe('ChatPageComponent — roles and permissions', () => {
     };
     return [
       provideRouter([]),
-      provideMarkdown(),
       { provide: ApiService, useValue: api },
       {
         provide: ConnectivityService,

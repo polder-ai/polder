@@ -2,7 +2,7 @@
  * Model-written markup and links in assistant answers (answer-markup.util.ts).
  *
  * The answer is untrusted: an indexed document can steer the model. On the chat page (the
- * production markdown setup, provideChatMarkdown) its raw HTML renders as text, links are kept
+ * production markdown setup, renderChatMarkdown) its raw HTML renders as text, links are kept
  * only when relative to this origin or when their http(s) URL is one of the turn's sources, and
  * only the citation chips the app made stay chips.
  *
@@ -13,7 +13,6 @@ import { TestBed } from '@angular/core/testing';
 import type { ComponentFixture } from '@angular/core/testing';
 import type { Snippet } from '@polder-ai/shared-types';
 
-import { provideChatMarkdown } from '../app.highlight';
 import type { ChatMessage } from '../models/chat-message.model';
 import {
   answerSourceUrls,
@@ -33,7 +32,7 @@ function snippet(id: string, url: string): Snippet {
   return { id, source: 'confluence', title: 't', url, score: 1, text: 'x', metadata: {} };
 }
 
-/** ngx-markdown renders asynchronously: settle a few rounds, including a macrotask. */
+/** Settle a few rounds, including a macrotask, so every follow-up render has run. */
 async function settle(fixture: ComponentFixture<MessageComponent>): Promise<void> {
   for (let round = 0; round < 4; round += 1) {
     fixture.detectChanges();
@@ -118,7 +117,6 @@ describe('MessageComponent: model-written links and markup', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [MessageComponent],
-      providers: [provideChatMarkdown()],
     }).compileComponents();
   });
 
@@ -176,6 +174,33 @@ describe('MessageComponent: model-written links and markup', () => {
     expect(links(now).map((a) => a.getAttribute('href'))).toEqual([
       'https://wiki.example.test/page',
     ]);
+  });
+
+  it('turns a link into text once it is no longer one of the sources', async () => {
+    const content = 'See [the page](https://wiki.example.test/page).';
+    const { el, fixture } = await render(content, {
+      snippets: [snippet('conf-1', 'https://wiki.example.test/page')],
+    });
+    expect(links(el).map((a) => a.getAttribute('href'))).toEqual([
+      'https://wiki.example.test/page',
+    ]);
+
+    fixture.componentRef.setInput(
+      'message',
+      answer(content, { snippets: [snippet('conf-2', 'https://wiki.example.test/other')] }),
+    );
+    await settle(fixture);
+    const now = (fixture.nativeElement as HTMLElement).querySelector('markdown') as HTMLElement;
+    expect(links(now)).toEqual([]);
+    expect(now.textContent).toContain('the page');
+  });
+
+  it('refuses to skip the link gate when there is no rendered element', () => {
+    const fixture = TestBed.createComponent(MessageComponent);
+    fixture.componentRef.setInput('message', answer('text'));
+    expect(() =>
+      fixture.componentInstance.onMarkdownReady(null as unknown as HTMLElement),
+    ).toThrow();
   });
 
   it('renders raw HTML as text', async () => {

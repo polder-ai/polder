@@ -22,7 +22,6 @@
     "highlight.js": "^11.10.0",
     "marked": "^18.3.0",
     "marked-highlight": "^2.2.4",
-    "ngx-markdown": "^22.0.2",
     "rxjs": "~7.8.0",
     "tslib": "^2.9.1"
   },

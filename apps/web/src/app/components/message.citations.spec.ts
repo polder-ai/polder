@@ -14,7 +14,6 @@
 import { TestBed } from '@angular/core/testing';
 import { Marked } from 'marked';
 
-import { provideChatMarkdown } from '../app.highlight';
 import type { ChatMessage } from '../models/chat-message.model';
 import { MessageComponent } from './message.component';
 
@@ -34,9 +33,9 @@ function chipCount(html: string): number {
 }
 
 /**
- * Renders through ngx-markdown with the chat page's highlighting setup. The
- * markdown is parsed and sanitized asynchronously, so settle a few rounds
- * (including a macrotask) before querying.
+ * Renders through MarkdownComponent with the chat page's highlighting setup.
+ * Settles a few rounds (including a macrotask) before querying, so every
+ * follow-up render has run.
  */
 async function renderDom(content: string, extra: Partial<ChatMessage> = {}): Promise<HTMLElement> {
   const fixture = TestBed.createComponent(MessageComponent);
@@ -53,7 +52,6 @@ describe('MessageComponent citations outside code', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [MessageComponent],
-      providers: [provideChatMarkdown()],
     }).compileComponents();
   });
 

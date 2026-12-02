@@ -1,13 +1,13 @@
 /**
  * Markdown rendering with code-block syntax highlighting for chat answers.
  *
- * `provideChatMarkdown()` is registered on the lazily loaded chat route
- * (`pages/chat/chat.routes.ts`), not in `app.config.ts`, so highlight.js,
- * marked and ngx-markdown ship with the chat chunk instead of the initial
- * bundle.
+ * `renderChatMarkdown()` is the default renderer of `<markdown>`
+ * (components/markdown.component.ts), which only the lazily loaded chat route
+ * (`pages/chat/chat.routes.ts`) uses, so highlight.js and marked ship with the
+ * chat chunk instead of the initial bundle.
  *
  * Highlighting runs inside marked through the `marked-highlight` extension,
- * wired via ngx-markdown's `MARKED_EXTENSIONS` token. Only the languages
+ * registered on this file's own `Marked` instance. Only the languages
  * registered below (and their aliases: ts, py, sh, yml, …) are highlighted;
  * everything else — unknown or missing language, a block larger than
  * `MAX_HIGHLIGHT_CHARS`, or a fence that is not closed yet — renders as
@@ -20,8 +20,8 @@
  * remains per re-render is Angular's sanitizer walking the token spans,
  * about 0.7 ms per KB of highlighted code in Chrome.
  *
- * The output still passes Angular's DomSanitizer (ngx-markdown's default
- * SecurityContext.HTML); `<span class="hljs-…">` survives its whitelist.
+ * MarkdownComponent passes the output through Angular's DomSanitizer
+ * (SecurityContext.HTML); `<span class="hljs-…">` survives its whitelist.
  * Token colours live in `styles/global.css`.
  *
  * The answer is untrusted model output: `answerMarkupExtension`
@@ -30,18 +30,17 @@
  * http(s), or off this origin, as text.
  */
 
-import type { Provider } from '@angular/core';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
 import json from 'highlight.js/lib/languages/json';
 import python from 'highlight.js/lib/languages/python';
 import typescript from 'highlight.js/lib/languages/typescript';
 import yaml from 'highlight.js/lib/languages/yaml';
-import type { MarkedExtension, Token } from 'marked';
+import { Marked, type MarkedExtension, type Token } from 'marked';
 import { markedHighlight } from 'marked-highlight';
-import { MARKED_EXTENSIONS, MARKED_OPTIONS, provideMarkdown } from 'ngx-markdown';
 
 import { answerMarkupExtension } from './components/answer-markup.util';
+import { trimIndentation } from './components/citation-markers.util';
 
 hljs.registerLanguage('bash', bash);
 hljs.registerLanguage('json', json);
@@ -118,11 +117,10 @@ export function isClosedFence(raw: string): boolean {
 }
 
 /**
- * marked-highlight, restricted to closed fences. ngx-markdown registers
- * extensions on the global `marked` instance once per MarkdownService; a
- * second registration (every TestBed creates a new service) would highlight
- * the already highlighted HTML again, so code tokens an earlier pass
- * converted (`escaped`) are skipped too.
+ * marked-highlight, restricted to closed fences. Code tokens an earlier pass
+ * already converted (`escaped`) are skipped: should the extension ever be
+ * registered twice on one `Marked` instance, the second pass would otherwise
+ * highlight the highlighted HTML again.
  */
 export const codeHighlightExtension: MarkedExtension = {
   ...highlightExtension,
@@ -135,21 +133,21 @@ export const codeHighlightExtension: MarkedExtension = {
 };
 
 /**
- * ngx-markdown for the chat page: GFM, single newlines as `<br>`, code
- * highlighting, and no markup or foreign links from the answer itself.
+ * The chat page's marked: GFM, single newlines as `<br>`, code highlighting,
+ * and no markup or foreign links from the answer itself. Its own instance, so
+ * nothing else that uses marked can change how answers render.
  */
-export function provideChatMarkdown(): Provider[] {
-  return provideMarkdown({
-    markedOptions: {
-      provide: MARKED_OPTIONS,
-      useValue: {
-        gfm: true,
-        breaks: true,
-      },
-    },
-    markedExtensions: [
-      { provide: MARKED_EXTENSIONS, useValue: codeHighlightExtension, multi: true },
-      { provide: MARKED_EXTENSIONS, useValue: answerMarkupExtension, multi: true },
-    ],
-  });
+const chatMarked = new Marked(
+  { gfm: true, breaks: true },
+  codeHighlightExtension,
+  answerMarkupExtension,
+);
+
+/**
+ * Renders a chat answer to HTML. The result is NOT safe to insert as is:
+ * MarkdownComponent runs it through Angular's built-in sanitizer
+ * (SecurityContext.HTML), which must never be bypassed for it.
+ */
+export function renderChatMarkdown(markdown: string): string {
+  return chatMarked.parse(trimIndentation(markdown), { async: false });
 }

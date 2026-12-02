@@ -23,7 +23,6 @@ import type { EnvironmentProviders, Provider, Type } from '@angular/core';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
-import { provideMarkdown } from 'ngx-markdown';
 import { Subject, of, throwError } from 'rxjs';
 import type {
   AccessAuditEntry,
@@ -177,11 +176,7 @@ interface MountOptions<T> {
   act?: (fixture: ComponentFixture<T>) => void | Promise<void>;
 }
 
-/**
- * Yield to pending microtasks and timers (ngx-markdown renders
- * asynchronously), then re-render. Deliberately not `whenStable()`: it only
- * tracks Angular's pending tasks, not ngx-markdown's promise-based render.
- */
+/** Yield to pending microtasks and timers, then re-render. */
 async function flush<T>(fixture: ComponentFixture<T>): Promise<void> {
   for (let i = 0; i < 2; i++) {
     await new Promise<void>((resolve) => setTimeout(resolve));
@@ -548,7 +543,6 @@ function chatPageProviders(
     : apiStub();
   return [
     provideRouter([]),
-    provideMarkdown(),
     { provide: ApiService, useValue: api },
     { provide: ConnectivityService, useValue: connectivityStub(false) },
     { provide: DocumentToolsService, useValue: documentToolsStub() },
@@ -979,7 +973,6 @@ const CANDIDATES: Candidate[] = [
         name: 'error message',
         render: () =>
           mount(MessageComponent, {
-            providers: [provideMarkdown()],
             inputs: {
               message: {
                 id: 'e1',
@@ -995,7 +988,6 @@ const CANDIDATES: Candidate[] = [
         name: 'answer with citations, images and open sources',
         render: () =>
           mount(MessageComponent, {
-            providers: [provideMarkdown()],
             inputs: { message: ANSWER },
             act: (f) => {
               const root = f.nativeElement as HTMLElement;
@@ -1012,7 +1004,6 @@ const CANDIDATES: Candidate[] = [
         name: 'onboarding',
         render: () =>
           mount(MessageListComponent, {
-            providers: [provideMarkdown()],
             inputs: { messages: [] },
           }),
       },
@@ -1020,7 +1011,6 @@ const CANDIDATES: Candidate[] = [
         name: 'conversation with inline error',
         render: () =>
           mount(MessageListComponent, {
-            providers: [provideMarkdown()],
             inputs: {
               messages: [{ id: 'u1', role: 'user', content: 'Question', createdAt: 0 }, ANSWER],
               errorState: errorState('fatal'),
