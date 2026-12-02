@@ -15,6 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as Brotli (306,088 bytes as gzip, which browsers mostly pick on plain `http://127.0.0.1`). The
   gateway still compresses nothing at runtime, and the bundle build checks every copy against its
   original. See the [web app README](apps/web/README.md#precompressed-files).
+- Web bundle budgets near the measured sizes: initial 420 kB warning / 500 kB error, plus
+  per-script and per-route limits for the chat and admin chunks (#190). CI prints a table of the
+  raw and brotli size of every web chunk (`tools/web-bundle-sizes.mjs`); the baseline is in
+  `apps/web/README.md`.
 
 ### Changed
 
