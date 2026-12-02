@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The web build precompresses the web app (#188): it writes a Brotli and a gzip file next to each
+  `.js`, `.css`, `.html`, `.json`, and `.svg` file of at least 1 KiB, and the gateway serves the
+  one the browser accepts. The 25 compressible files shrink from 1,024,068 bytes to 266,699 bytes
+  as Brotli (306,088 bytes as gzip, which browsers mostly pick on plain `http://127.0.0.1`). The
+  gateway still compresses nothing at runtime, and the bundle build checks every copy against its
+  original. See the [web app README](apps/web/README.md#precompressed-files).
+
 ### Changed
 
 - The bundle build runs a pinned pnpm tarball from registry.npmjs.org, verified against npm's

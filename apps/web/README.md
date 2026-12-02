@@ -31,6 +31,33 @@ pnpm --filter @polder-ai/web build
 Every TestBed gets Transloco with the English catalog (`src/test-providers.ts`, the
 `providersFile` of the test target), so specs assert English texts.
 
+## Precompressed files
+
+`pnpm --filter @polder-ai/web build` runs `ng build`, then `scripts/precompress.mjs`. The script
+writes a Brotli (`.br`, quality 11) and a gzip (`.gz`, level 9) file next to each `.js`, `.css`,
+`.html`, `.json`, and `.svg` file in `dist/web/browser` that is at least 1 KiB, and keeps a
+variant only when it saves at least 10%. The files operators replace (`images/`, `favicon.svg`,
+and `branding.json`) get no variants. The output is deterministic. run-all and the bundle build
+run this build too. The script deletes the old variants first, so it only runs on the default
+folder (or one given with `--dir <path>`) and only when it holds a production build (`index.html`
+and a hashed `main-*.js`).
+
+The gateway picks a variant from the request's `Accept-Encoding` header and answers with
+`Content-Encoding` and `Vary: Accept-Encoding`. It never compresses anything while it runs, and
+it never compresses API responses. A range request gets the original file, and a request for a
+`.br` or `.gz` file by name gets 404. The bundle build checks that every variant equals a fresh
+compression of its original, byte for byte, and that the folder holds no symlinks.
+
+On 2026-12-02 the 25 compressible files (1,024,068 bytes) came to 266,699 bytes as Brotli and
+306,088 bytes as gzip. Browsers usually offer Brotli only over HTTPS, so on
+`http://127.0.0.1:3000` they mostly get gzip.
+
+To check the variants of a build yourself (the command is the same on Windows):
+
+```bash
+node apps/web/scripts/precompress.mjs --check apps/web/dist/web/browser
+```
+
 ## Adding translations
 
 The app uses [Transloco](https://jsverse.gitbook.io/transloco/) (`@jsverse/transloco`). English
@@ -107,6 +134,12 @@ name and colors are the fallback while the gateway is unreachable:
   "secondaryColor": { "light": "#7A5810", "dark": "#E3C26B" }
 }
 ```
+
+The branding files (`branding.json`, `favicon.svg`, and everything in `images/`) get no
+variants, so replacing them needs no cleanup. If you replace any other file, delete the `.br` and
+`.gz` files next to it: they no longer match (they carry the old modification time), so the
+gateway serves the file uncompressed. That is correct, only larger. In a checkout, run the build
+again to compress it.
 
 `BrandingService` loads both before the first screen renders (the gateway gets three seconds).
 Every field is optional; an invalid one keeps the next source's value, down to the default. Logo

@@ -16,7 +16,8 @@ A bundle (ADR 0006) carries its own runtimes and the built apps; the layout and 
     runtime/sources.json          where each runtime came from (URL, SHA-256, license), the
                                   libraries CPython links, and the commit it was built from
     apps/api/                     the built gateway with its production node_modules
-    apps/web/dist/web/browser/    the built web app, served by the gateway
+    apps/web/dist/web/browser/    the built web app, served by the gateway, with a ``.br`` and
+                                  a ``.gz`` file next to each compressible file
     tools/                        run-all and what it, setup, and the launcher import or read
     profiles/, polder.example.yaml, agents/<id>/*.example.yaml, examples/corpus/
     LICENSE, NOTICE, THIRD-PARTY-LICENSES.md
@@ -59,7 +60,10 @@ Why each step is the way it is:
   after unzipping, and an install's bytecode records the build machine's folder (a user name
   under a home folder). A final scan reads every file up to 16 MiB, bytecode and binaries
   included, and fails on the checkout, the output folder, or the home folder of the build
-  machine.
+  machine. The compressed web files are covered through their originals: the scan reads raw
+  bytes, and ``apps/web/scripts/precompress.mjs --check`` (run on the copied folder, with the
+  build's Node.js) fails the build unless every ``.br`` and ``.gz`` file decodes to exactly
+  its scanned original, so none holds anything the scan did not see. The script does not ship.
 - The gateway is deployed with ``pnpm deploy --prod`` from the lockfile into a flat
   (hoisted) ``node_modules``, with install scripts off: ``better-sqlite3`` ships prebuilt
   Node-API binaries, so no C toolchain is needed, here or on the user's machine. pnpm runs
@@ -138,6 +142,8 @@ API_DIR = "apps/api"
 API_MAIN = "dist/main.js"
 WEB_PACKAGE = "@polder-ai/web"
 WEB_BUILD = "apps/web/dist/web/browser"
+#: Writes the .br/.gz variants during the web build; ``--check`` verifies them (never shipped).
+WEB_PRECOMPRESS_SCRIPT = "apps/web/scripts/precompress.mjs"
 SHARED_TYPES_PACKAGE = "@polder-ai/shared-types"
 SHARED_TYPES_DIR = "packages/shared-types"
 
@@ -787,8 +793,11 @@ def remove_tree(path: Path) -> None:
         shutil.rmtree(path, onexc=_remove_readonly)
 
 
-def copy_file(src: Path, dest: Path) -> None:
-    """Copy a file's bytes (never a hard link into a package store) and its exec bits."""
+def copy_file(src: Path, dest: Path, *, keep_mtime: bool = False) -> None:
+    """Copy a file's bytes (never a hard link into a package store) and its exec bits.
+
+    ``keep_mtime`` also gives the copy the source's modification time (symlinks excepted).
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     if src.is_symlink():
         dest.symlink_to(os.readlink(src))
@@ -797,6 +806,9 @@ def copy_file(src: Path, dest: Path) -> None:
     if os.name != "nt":
         mode = src.stat().st_mode
         dest.chmod(0o755 if mode & 0o111 else 0o644)
+    if keep_mtime:
+        stat_result = src.stat()
+        os.utime(dest, ns=(stat_result.st_atime_ns, stat_result.st_mtime_ns))
 
 
 def copy_tree(
@@ -804,13 +816,14 @@ def copy_tree(
     dest: Path,
     *,
     skip: Callable[[str], bool] = lambda _relative: False,
+    keep_mtime: bool = False,
 ) -> int:
     """Copy every file under ``src`` whose relative path ``skip`` does not reject."""
     count = 0
     for relative, path in walk_tree(src):
         if skip(relative):
             continue
-        copy_file(path, dest / relative)
+        copy_file(path, dest / relative, keep_mtime=keep_mtime)
         count += 1
     return count
 
@@ -1845,7 +1858,12 @@ class Build:
         web = self.root / WEB_BUILD
         if not (web / "index.html").is_file():
             raise BuildError(f"{WEB_BUILD}/index.html is missing after the web build")
-        copy_tree(web, self.bundle / WEB_BUILD)
+        # The gateway serves a .br/.gz variant only while its mtime equals the original's.
+        copy_tree(web, self.bundle / WEB_BUILD, keep_mtime=True)
+        # Every .br/.gz variant must decode to its original (the leak scan reads raw bytes, so
+        # a variant it cannot read is covered only through that original); the script stays here.
+        check = self.root / WEB_PRECOMPRESS_SCRIPT
+        run([str(node), str(check), "--check", str(self.bundle / WEB_BUILD)], env=env)
 
     def assemble_api(self, deployed: Path) -> None:
         app = self.bundle / API_DIR

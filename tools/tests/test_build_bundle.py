@@ -1085,7 +1085,8 @@ def test_build_node_apps_runs_the_pinned_pnpm_with_the_bundled_node(
     monkeypatch.setenv("PNPM_CONFIG_PM_ON_FAIL", "download")
     monkeypatch.setenv("PNPM_CONFIG_UPDATE_NOTIFIER", "true")
     root = tmp_path / "repo"
-    _write(root / bb.WEB_BUILD / "index.html", "<!doctype html>")
+    index = _write(root / bb.WEB_BUILD / "index.html", "<!doctype html>")
+    os.utime(index, ns=(1_700_000_000 * 10**9, 1_700_000_000 * 10**9))
     config = bb.parse_config(_config())
     build = bb.Build(root, config, config.targets[key], "0", tmp_path / "out")
     build_node = tmp_path / "work" / "node"
@@ -1102,7 +1103,11 @@ def test_build_node_apps_runs_the_pinned_pnpm_with_the_bundled_node(
     monkeypatch.setattr(bb.Build, "assemble_api", lambda self, deployed: None)
     build.build_node_apps(build_node, package)
 
-    pnpm_calls = [command for command, _env in calls if command[-1] != "--version"]
+    check = [str(node), str(root / bb.WEB_PRECOMPRESS_SCRIPT), "--check"]
+    check += [str(build.bundle / bb.WEB_BUILD)]
+    # The compressed variants are verified last, on the copied folder, with the build's Node.
+    assert calls[-1][0] == check
+    pnpm_calls = [command for command, _env in calls[:-1] if command[-1] != "--version"]
     assert pnpm_calls
     assert pnpm_calls[0][:4] == [str(node), str(script), "install", "--frozen-lockfile"]
     assert all(command[:2] == [str(node), str(script)] for command in pnpm_calls)
@@ -1121,7 +1126,48 @@ def test_build_node_apps_runs_the_pinned_pnpm_with_the_bundled_node(
             "pnpm_config_pm_on_fail": "error",
             "pnpm_config_update_notifier": "false",
         }, command
-    assert (build.bundle / bb.WEB_BUILD / "index.html").is_file()
+    copied = build.bundle / bb.WEB_BUILD / "index.html"
+    assert copied.stat().st_mtime_ns == index.stat().st_mtime_ns
+
+
+def test_copy_tree_keeps_mtimes_only_when_asked(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    stamp = 1_700_000_000_123_456_789
+    for name in ("app.js", "app.js.br", "app.js.gz"):
+        path = _write(source / name, name)
+        os.utime(path, ns=(stamp, stamp))
+    kept = tmp_path / "kept"
+    assert bb.copy_tree(source, kept, keep_mtime=True) == 3
+    assert {(kept / n).stat().st_mtime_ns for n in ("app.js", "app.js.br", "app.js.gz")} == {
+        source.joinpath("app.js").stat().st_mtime_ns
+    }
+    # The default stays as it was: a copy is stamped when it is written.
+    plain = tmp_path / "plain"
+    bb.copy_tree(source, plain)
+    assert (plain / "app.js").stat().st_mtime_ns != stamp
+
+
+def test_build_node_apps_fails_when_the_compressed_web_files_do_not_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    _write(root / bb.WEB_BUILD / "index.html", "<!doctype html>")
+    config = bb.parse_config(_config())
+    build = bb.Build(root, config, config.targets["macos-arm64"], "0", tmp_path / "out")
+    build_node = tmp_path / "work" / "node"
+    _write(bb.node_executable(build_node, build.target))
+    package = _pnpm_package(tmp_path / "work" / "unpack-pnpm", {"pnpm": "bin/pnpm.mjs"})
+    _write(package / "bin" / "pnpm.mjs", "// pnpm")
+
+    def fake_run(command: list[str], **_: Any) -> str:
+        if "--check" in command:
+            raise bb.BuildError("`node precompress.mjs --check` failed (1)")
+        return "v24.0.0\n" if command[-1] == "--version" else ""
+
+    monkeypatch.setattr(bb, "run", fake_run)
+    monkeypatch.setattr(bb.Build, "assemble_api", lambda self, deployed: None)
+    with pytest.raises(bb.BuildError, match="--check"):
+        build.build_node_apps(build_node, package)
 
 
 # ---------------------------------------------------------------------------

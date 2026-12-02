@@ -706,7 +706,10 @@ in front of it: add `prod: {enabled: true}` to it and provide the Caddyfile. run
 refuses to start it without, because the proxy puts the gateway on the network, where the
 anonymous single-user identity would let every visitor act as any user. The gateway refuses
 `identity.allowAnonymousIdentity: true` with `api.publicUrl` set or `POLDER_MODE=prod` for the
-same reason. A minimal Caddyfile that forwards everything to the gateway:
+same reason. The web build ships a Brotli and a gzip copy of each text file, and the gateway
+sends the one the browser accepts; it compresses nothing while it runs. The Caddyfile below has no
+`encode` directive, so Caddy sends the gateway's response on as it is, and the browser gets the
+precompressed copy. A minimal Caddyfile that forwards everything to the gateway:
 
 ```
 {$POLDER_PUBLIC_HOST} {

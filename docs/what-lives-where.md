@@ -54,7 +54,7 @@ the computer's administrators.
 |---|---|---|---|---|
 | The Python environment | `tools/setup.py` (`uv sync --all-packages`) | `.venv/` | `.venv/` in the installation | Python and Node packages |
 | The Node.js packages | `tools/setup.py` (`pnpm install`) | `node_modules/` | `node_modules/` in the installation | Python and Node packages |
-| The built web app, which the API gateway serves on <http://127.0.0.1:3000> | `tools/run-all.py`, on the first start and after the web app's sources change | `apps/web/dist/` | `apps/web/dist/` in the installation | none (about 1 MB) |
+| The built web app, which the API gateway serves on <http://127.0.0.1:3000> | `tools/run-all.py`, on the first start and after the web app's sources change | `apps/web/dist/` | `apps/web/dist/` in the installation | none (about 2 MB, with the compressed copies) |
 | The llama.cpp build for your OS, and `active.json`, which records the active install | `tools/setup.py` (`tools/setup-llama.py`) | `runtime/llama.cpp/` | `runtime/llama.cpp/` in the installation | llama.cpp |
 | `bge-m3-f16.gguf` and `Qwen3.5-4B-Q4_K_M.gguf` | `tools/setup.py` (`tools/download-models.py`), or `tools/model-pack.py import` | `models/` | `<data>/models/` | GGUF models |
 | `models--BAAI--bge-m3` (tokenizer files only) and `models--cross-encoder--mmarco-mMiniLMv2-L12-H384-v1` (the reranker) | `tools/setup.py` (`tools/download-models.py`), or `tools/model-pack.py import` | the Hugging Face cache (see [outside the repository](#outside-the-repository)) | `<data>/models/huggingface/hub/` | Hugging Face snapshots |
