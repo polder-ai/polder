@@ -22,7 +22,7 @@
     "@polder-ai/shared-types": "workspace:*",
     "better-sqlite3": "^13.2.0",
     "cookie-parser": "^1.4.7",
-    "jose": "^5.10.0",
+    "jose": "^6.2.18",
     "js-yaml": "^4.1.0",
     "nestjs-pino": "^5.3.2",
     "pino": "^10.0.0",
