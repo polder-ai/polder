@@ -18,7 +18,6 @@ import {
   generateKeyPair,
   SignJWT,
   type JWK,
-  type KeyLike,
 } from 'jose';
 
 import type { KeycloakConfig } from '../config/configuration';
@@ -139,7 +138,7 @@ describe('KeycloakService groups', () => {
 });
 
 describe('KeycloakService.verifyIdToken() against a JWKS', () => {
-  let privateKey: KeyLike;
+  let privateKey: CryptoKey;
   let jwk: JWK;
   let svc: KeycloakService;
 
@@ -157,7 +156,7 @@ describe('KeycloakService.verifyIdToken() against a JWKS', () => {
 
   async function idToken(
     payload: Record<string, unknown> = {},
-    opts: { issuer?: string; audience?: string; key?: KeyLike; expiresIn?: string } = {},
+    opts: { issuer?: string; audience?: string; key?: CryptoKey; expiresIn?: string } = {},
   ): Promise<string> {
     return new SignJWT({
       preferred_username: 'test.user',
