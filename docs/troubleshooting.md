@@ -51,24 +51,25 @@ uv --version
 The related message `uv X is too old; install 0.9 or newer` means the same fix with a newer
 version.
 
-### Node.js not found. Install Node.js 24 LTS (https://nodejs.org).
+### Node.js not found
 
-Node.js is missing or not on `PATH`. If you manage Node.js with fnm or nvm, activate a version in
+Setup prints `Node.js not found. Install Node.js 26 LTS (https://nodejs.org).` when Node.js is
+missing or not on `PATH`. If you manage Node.js with fnm or nvm, activate a version in
 this terminal first. Check:
 
 ```bash
 node --version
 ```
 
-The message `Node.js X is too old; install 24 LTS (or 22.22+)` means the same fix with a newer
-version.
+The message `Node.js X is too old or unsupported; install Node.js 26 LTS (22.22.3+ or 24.15+ also
+work)` means the same fix with a newer version. Node.js 23 and any version below
+22.22.3 or 24.15 are unsupported.
 
 ### neither pnpm nor corepack found
 
-Setup found neither `pnpm` nor Corepack. Corepack ships with Node.js 24 LTS, but Node.js 25 and
-newer, and some Node.js packages, leave it out. Install pnpm with npm instead, then run setup
-again. Use the version after `pnpm@` in `packageManager` in `package.json`; setup prints the exact
-command:
+Setup found neither `pnpm` nor Corepack. Node.js 26 ships no Corepack, and some Node.js
+packages for older versions leave it out too. Install pnpm with npm, then run setup again. Use
+the version after `pnpm@` in `packageManager` in `package.json`; setup prints the exact command:
 
 ```bash
 npm install --global pnpm@<version>
@@ -77,7 +78,7 @@ npm install --global pnpm@<version>
 On macOS and Linux, an `EACCES` error from `npm -g` means Node.js was installed system-wide. Use
 fnm or nvm to install Node.js in your home folder instead.
 
-If Corepack is present, `corepack enable` is the other fix.
+On Node.js 22 and 24, `corepack enable` is the other fix.
 
 ### `huggingface_hub` cache-system uses symlinks by default (Windows)
 
@@ -121,16 +122,16 @@ again. While the install folder still carries the mark, `./Polder.command` and
 
 ### pnpm not found on PATH.
 
-run-all prints this when `pnpm` is not available in the terminal, for example because Corepack is
-not enabled. Run:
+run-all prints this when `pnpm` is not available in the terminal. Run the
+`npm install -g pnpm@<version>` command that run-all prints; the version is the one after
+`pnpm@` in `packageManager` in `package.json`. On Node.js 22 and 24, you can run this instead:
 
 ```bash
 corepack enable
 ```
 
-Node.js 25 and newer ship no Corepack. Run the `npm install -g pnpm@<version>` command that
-run-all prints instead; the version is the one after `pnpm@` in `packageManager` in
-`package.json`. Then start run-all again.
+Node.js 26 ships no Corepack, so there the npm command is the only fix. Then start run-all
+again.
 
 ### PyYAML is missing.
 

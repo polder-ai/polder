@@ -46,7 +46,7 @@ def _no_process(monkeypatch):
 
 def test_the_prereqs_error_names_the_pnpm_install_command(monkeypatch, capsys):
     monkeypatch.setattr(setup.shutil, "which", lambda name: "/bin/node" if name == "node" else None)
-    monkeypatch.setattr(setup, "tool_version", lambda *_a, **_k: (24, 0, 0))
+    monkeypatch.setattr(setup, "tool_version", lambda *_a, **_k: (26, 0, 0))
     monkeypatch.setattr(setup, "pnpm_command", lambda: None)
     instance = setup.Setup(_args(extra=[]), "cpu-16gb", ("node",))
 
@@ -55,6 +55,87 @@ def test_the_prereqs_error_names_the_pnpm_install_command(monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "neither pnpm nor corepack found" in err
     assert f"`{setup.pnpm_install_command()}`" in err
+
+
+def _node_root(tmp_path, monkeypatch, content="26\n"):
+    """A checkout root whose .node-version says `content`, as far as setup is concerned."""
+    if content is not None:
+        (tmp_path / ".node-version").write_text(content, encoding="utf-8")
+    monkeypatch.setattr(setup, "REPO_ROOT", tmp_path)
+    return tmp_path
+
+
+def test_a_missing_node_names_the_lts_from_node_version(tmp_path, monkeypatch, capsys):
+    _node_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
+    monkeypatch.setattr(setup, "pnpm_command", lambda: ["/bin/pnpm"])
+    instance = setup.Setup(_args(extra=[]), "cpu-16gb", ("node",))
+
+    assert instance.phase_prereqs() is False
+
+    assert "Node.js not found. Install Node.js 26 LTS (https://nodejs.org)." in (
+        capsys.readouterr().err
+    )
+
+
+def test_a_too_old_node_names_the_lts_and_the_supported_ranges(tmp_path, monkeypatch, capsys):
+    _node_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/bin/node")
+    monkeypatch.setattr(setup, "tool_version", lambda *_a, **_k: (20, 11, 0))
+    monkeypatch.setattr(setup, "pnpm_command", lambda: ["/bin/pnpm"])
+    instance = setup.Setup(_args(extra=[]), "cpu-16gb", ("node",))
+
+    assert instance.phase_prereqs() is False
+
+    err = capsys.readouterr().err
+    assert "install Node.js 26 LTS (22.22.3+ or 24.15+ also work)" in err
+
+
+def test_the_node_messages_fall_back_without_a_node_version_file(tmp_path, monkeypatch):
+    _node_root(tmp_path, monkeypatch, content=None)
+
+    problem = setup.node_problem((20, 11, 0))
+
+    assert problem is not None
+    assert "install a Node.js LTS release (" in problem
+
+
+def test_an_odd_node_major_prefers_the_lts_from_node_version(tmp_path, monkeypatch, capsys):
+    _node_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/bin/node")
+    monkeypatch.setattr(setup, "tool_version", lambda *_a, **_k: (27, 0, 0))
+    monkeypatch.setattr(setup, "pnpm_command", lambda: ["/bin/pnpm"])
+    instance = setup.Setup(_args(extra=[]), "cpu-16gb", ("node",))
+
+    assert instance.phase_prereqs() is True
+
+    assert "prefer Node.js 26 LTS" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("version", "supported"),
+    [
+        ((20, 19, 0), False),
+        ((22, 21, 9), False),
+        ((22, 22, 2), False),
+        ((22, 22), False),
+        ((22, 22, 3), True),
+        ((22, 23, 0), True),
+        ((23, 11, 0), False),
+        ((24, 0, 0), False),
+        ((24, 14, 9), False),
+        ((24, 15, 0), True),
+        ((24, 16, 1), True),
+        ((25, 0, 0), True),
+        ((26, 0, 0), True),
+    ],
+)
+def test_the_node_minimum_matches_the_engines_range(version, supported):
+    assert (setup.node_problem(version) is None) is supported
+
+
+def test_an_unreadable_node_version_is_a_problem():
+    assert setup.node_problem(None) == "could not read the Node.js version"
 
 
 # ---------------------------------------------------------------------------

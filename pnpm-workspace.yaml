@@ -5,7 +5,9 @@ packages:
 
 # Native modules allowed to run their install scripts (pnpm 11 `allowBuilds`).
 allowBuilds:
-  "@nestjs/core": true
+  # @nestjs/core 12 has no install scripts. `false` rather than removed: pnpm fails an install
+  # over a node_modules that recorded it as allowed (a revoked build). Remove after a release.
+  "@nestjs/core": false
   "@parcel/watcher": true
   better-sqlite3: true
   esbuild: true

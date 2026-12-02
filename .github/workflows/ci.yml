@@ -63,14 +63,36 @@ jobs:
       - run: pnpm -r test
       - run: pnpm -r build
 
-  typescript-windows:
+  typescript-previous-lts:
+    # Node.js 24 for one release after the move to 26 (#163); remove after 0.1.0-beta.2.
+    name: TypeScript (Node.js 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r test
+      - run: pnpm -r build
+
+  typescript-os:
     # Independent of the Linux job, so a Windows failure shows up on its own. The Python checks
     # already run on windows-latest through the matrix of the python job. windows-latest has the
     # Visual Studio Build Tools preinstalled, which native modules such as better-sqlite3 need
-    # when no prebuilt binary matches.
-    name: TypeScript (windows-latest)
-    runs-on: windows-latest
+    # when no prebuilt binary matches. macos-latest covers the platform of the macOS bundle.
+    name: TypeScript (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

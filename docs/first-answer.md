@@ -38,8 +38,8 @@ Install these first. Each check command prints a version.
 | Git | any recent version | `git --version` |
 | Python | 3.12, only to run the setup script | `python3 --version` (Windows: `py -3 --version`) |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | 0.9 | `uv --version` |
-| [Node.js](https://nodejs.org) | 24 LTS, 24.15 or newer (22.22.3 or newer also works) | `node --version` |
-| Corepack, or pnpm | Corepack ships with Node.js 24 LTS; Node.js 25 and newer need `npm install -g pnpm@<version>` | `corepack --version` or `pnpm --version` |
+| [Node.js](https://nodejs.org) | 26 LTS (22.22.3+ on the 22 line, or 24.15+, also work) | `node --version` |
+| pnpm (or Corepack) | Node.js 26 ships no Corepack: install pnpm with `npm install -g pnpm@<version>`. Corepack ships with Node.js 22 and 24. | `pnpm --version` or `corepack --version` |
 | A C/C++ toolchain | for one native Node module (`better-sqlite3`) | see below |
 
 Toolchain: Xcode Command Line Tools on macOS, `build-essential` and Python 3 on Debian and
@@ -94,18 +94,16 @@ expected. On Windows, run these commands in PowerShell or Git Bash.
 
 ## 2. Set up
 
-Make `pnpm` available at the version the repository pins, then run setup:
+Make `pnpm` available at the version the repository pins. Node.js 26 ships no Corepack, so
+install pnpm with `npm install -g pnpm@<version>`, the version after `pnpm@` in `packageManager`
+in `package.json`. Setup and `polder doctor` print the exact command. On Node.js 22 and 24,
+`corepack enable` does the same. Then run setup:
 
 ```bash
-corepack enable
 python3 tools/setup.py --profile cpu-16gb
 ```
 
 On Windows, use `py -3` in place of `python3`.
-
-Node.js 25 and newer ship no Corepack: install pnpm with `npm install -g pnpm@<version>`, the
-version after `pnpm@` in `packageManager` in `package.json`. Setup and `polder doctor` print the
-exact command.
 
 Setup checks uv, Node.js, and pnpm. If a check fails, it stops before it downloads anything.
 Then it installs the Python and Node packages, downloads llama.cpp and the models for `cpu-16gb`

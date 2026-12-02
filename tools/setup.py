@@ -12,7 +12,8 @@ because every step reuses what is already in place::
 
 Phases:
 
-    prereqs  check uv (0.9+), Node.js (22.22+ or 24 LTS), and pnpm (or Corepack)
+    prereqs  check uv (0.9+), Node.js (22.22.3+, 24.15+, or the LTS in .node-version),
+             and pnpm (or Corepack)
     python   ``uv sync --all-packages`` plus every ``--extra``
     profile  validate the system profile through polder-sdk and add the extras
              it recommends (``profile.setup.extras``) with a second ``uv sync``
@@ -71,7 +72,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Literal
 
-from bootstrap_helpers import pnpm_install_command, resolve_uv
+from bootstrap_helpers import pnpm_install_command, recommended_node, resolve_uv
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
@@ -94,7 +95,10 @@ PHASES = ("prereqs", "python", "profile", "node", "llama", "models", "ollama")
 # The phases that need to know the profile; `--profile auto` is resolved before the first.
 PROFILE_PHASES = ("profile", "llama", "models", "ollama")
 UV_MIN = (0, 9)
-NODE_MIN = (22, 22)
+# Mirrors `engines.node` in the root package.json (`^22.22.3 || >=24.15`): 23 is odd and
+# unsupported, 24 needs 24.15, 25 and newer are accepted.
+NODE_22_MIN = (22, 22, 3)
+NODE_24_MIN = (24, 15)
 
 # Run inside the workspace environment by the profile phase: validate the
 # profile and print the extras it recommends, one per line after a marker.
@@ -141,8 +145,19 @@ def node_problem(version: tuple[int, ...] | None) -> str | None:
     """Why this Node.js version is unsuitable, or None when it is fine."""
     if version is None:
         return "could not read the Node.js version"
-    if version[:2] < NODE_MIN:
-        return f"Node.js {'.'.join(map(str, version))} is too old; install 24 LTS (or 22.22+)"
+    major = version[0]
+    padded = (*version, 0, 0)[:3]
+    if major == 22:
+        supported = padded >= NODE_22_MIN
+    elif major == 24:
+        supported = padded[:2] >= NODE_24_MIN
+    else:
+        supported = major > 24
+    if not supported:
+        return (
+            f"Node.js {'.'.join(map(str, version))} is too old or unsupported; "
+            f"install {recommended_node(REPO_ROOT)} (22.22.3+ or 24.15+ also work)"
+        )
     return None
 
 
@@ -515,7 +530,9 @@ class Setup:
         if "node" in self.phases:
             node = shutil.which("node")
             if node is None:
-                err("Node.js not found. Install Node.js 24 LTS (https://nodejs.org).")
+                err(
+                    f"Node.js not found. Install {recommended_node(REPO_ROOT)} (https://nodejs.org)."
+                )
                 ok = False
             else:
                 version = tool_version(node)
@@ -526,7 +543,9 @@ class Setup:
                 else:
                     info(f"node: {'.'.join(map(str, version or ()))}")
                     if version and version[0] % 2:
-                        warn("odd Node.js majors are not LTS; prefer 24 LTS")
+                        warn(
+                            f"odd Node.js majors are not LTS; prefer {recommended_node(REPO_ROOT)}"
+                        )
             if pnpm_command() is None:
                 err(
                     "neither pnpm nor corepack found. Install pnpm: "

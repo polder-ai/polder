@@ -27,7 +27,10 @@ TOOLS_DIR = REPO_ROOT / "tools"
 IS_WINDOWS = os.name == "nt"
 
 # A pinned pnpm version ends up in a command users paste, so only a semver shape passes.
-_SEMVER = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?")
+_SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
+
+# `.node-version` holds the LTS major (`26`), optionally with a `v` prefix or minor and patch.
+_NODE_VERSION = re.compile(r"v?([0-9]+)(?:\.[0-9]+){0,2}")
 
 # Overrides `uv` on PATH, for example a uv binary outside PATH under a scheduled task.
 ENV_UV_BIN = "POLDER_UV_BIN"
@@ -174,6 +177,28 @@ def pinned_pnpm(root: Path = REPO_ROOT) -> str:
         if _SEMVER.fullmatch(version):
             return f"pnpm@{version}"
     return "pnpm"
+
+
+def node_lts_major(root: Path = REPO_ROOT) -> str | None:
+    """Return the Node.js major from `<root>/.node-version` (`26`, `v26`, `26.1.0`), or None.
+
+    None when the file is missing or unreadable, or holds anything else (an alias such as
+    `lts/*`, an empty file). The value ends up in a command users read, so only a numeric
+    shape passes.
+    """
+    try:
+        text = (root / ".node-version").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    # Keep in sync with `_recommended_node` in packages/launcher/src/polder_launcher/doctor.py.
+    match = _NODE_VERSION.fullmatch(text)
+    return match.group(1) if match else None
+
+
+def recommended_node(root: Path = REPO_ROOT) -> str:
+    """Return `Node.js <major> LTS` from `.node-version`, or a generic phrase when unknown."""
+    major = node_lts_major(root)
+    return f"Node.js {major} LTS" if major else "a Node.js LTS release"
 
 
 def pnpm_install_command(root: Path = REPO_ROOT) -> str:

@@ -14,6 +14,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (#161). Nothing changes for bundle users. Setup, `polder doctor`, and run-all now print
   `npm install -g pnpm@<version>` when neither pnpm nor Corepack is found. See
   [troubleshooting](docs/troubleshooting.md#neither-pnpm-nor-corepack-found).
+- Node.js 26 LTS is now the recommended and bundled Node.js (#162). `.node-version` and
+  `@types/node` follow, and the bundle runs Node.js 26.x. Node.js 26 ships no Corepack, so install
+  pnpm with `npm install -g pnpm@<version>` (see the entry above); `corepack enable` stays an
+  option on Node.js 22 and 24. `engines` is unchanged (`^22.22.3 || >=24.15`), so Node.js 22.22.3
+  or newer and 24.15 or newer still run Polder. Setup and `polder doctor` name the LTS from
+  `.node-version`, run-all's hint uses its major, and setup's minimum check now matches `engines`.
+- CI tests Node.js 24 next to 26 until 0.1.0-beta.2, and the TypeScript tests also run on macOS
+  (#163).
 
 ## [0.1.0-beta.1] - 2026-11-29
 

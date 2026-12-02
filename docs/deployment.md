@@ -38,11 +38,11 @@ yourself keeps its own cloud setting.
 
 ## 1. Bootstrap
 
-Prerequisites: [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 24 LTS (24.15 or newer;
-22.22.3 or newer also works), and pnpm through Corepack (`corepack enable`). Node.js 25 and
-newer ship no Corepack: install pnpm with `npm install -g pnpm@<version>`, the version after
-`pnpm@` in `packageManager` in `package.json`. Setup prints the exact command. uv installs
-Python 3.12+ for you.
+Prerequisites: [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 26 LTS (22.22.3+ on the 22
+line, or 24.15+, also work), and pnpm. Node.js 26 ships no Corepack: install pnpm with
+`npm install -g pnpm@<version>`, the version after `pnpm@` in `packageManager` in
+`package.json`. Setup prints the exact command. On Node.js 22 and 24, `corepack enable` is the
+alternative. uv installs Python 3.12+ for you.
 
 ```bash
 python3 tools/setup.py --profile cpu-16gb

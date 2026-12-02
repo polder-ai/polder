@@ -33,7 +33,8 @@ updates:
       npm-minor-patch:
         update-types: ["minor", "patch"]
     ignore:
-      # @types/node follows the Node.js major in .node-version; raise both together by hand.
+      # @types/node follows the Node.js major in .node-version; raise together with
+      # .node-version by hand; tools/tests/test_node_line.py checks it.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
       # 0.4.0 ships ESM imports without a .js extension, which Node (and so the web unit

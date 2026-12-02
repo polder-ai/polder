@@ -80,20 +80,20 @@ This is the short version of the [first-answer tutorial](docs/first-answer.md), 
 step and what to do when one fails.
 
 1. **Install the prerequisites:** Git, Python 3.12 (to run the setup script),
-   [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 24 LTS (24.15 or newer; 22.22.3 or
-   newer also runs Polder) with Corepack, and a C/C++ toolchain for one native Node module.
+   [uv](https://docs.astral.sh/uv/) 0.9 or newer, Node.js 26 LTS (22.22.3+ on the 22 line, or
+   24.15+, also run Polder), pnpm, and a C/C++ toolchain for one native Node module.
    [Ollama](https://ollama.com) is optional: you need it only for the `ollama` classifier backend
    or for vision OCR. The tutorial lists the checks, the Windows commands, and what the download
-   and the disk space cost. Node.js 25 and newer ship no Corepack: install pnpm with
+   and the disk space cost. Node.js 26 ships no Corepack: install pnpm with
    `npm install -g pnpm@<version>`, the version after `pnpm@` in `packageManager` in
-   `package.json`. Setup and `polder doctor` print the exact command.
+   `package.json`. Setup and `polder doctor` print the exact command. On Node.js 22 and 24,
+   `corepack enable` does the same.
 2. **Set up** (on Windows, `py -3` in place of `python3`):
 
    ```bash
    git clone https://github.com/polder-ai/polder.git
    cd polder
    git checkout "$(git describe --tags --abbrev=0)"
-   corepack enable
    python3 tools/setup.py --profile auto
    ```
 
@@ -122,7 +122,6 @@ in [`polder.example.yaml`](polder.example.yaml); copy it to `polder.yaml` to cha
 ## Development
 
 ```bash
-corepack enable               # makes pnpm available at the pinned version
 uv sync --all-packages        # Python workspace and dev tools
 pnpm install                  # TypeScript workspace
 uv run pytest                 # Python tests
@@ -130,8 +129,9 @@ pnpm -r test                  # TypeScript tests
 uv run mkdocs serve           # documentation site
 ```
 
-The API unit tests need Node.js 24.9 or newer. If `corepack enable` fails, or your Node.js has no
-Corepack, see [CONTRIBUTING](CONTRIBUTING.md#development-setup).
+This block assumes `pnpm` is installed at the version that `packageManager` pins. The API unit
+tests need Node.js 24.9 or newer. For the pnpm install steps, including Corepack on Node.js 22 and
+24, see [CONTRIBUTING](CONTRIBUTING.md#development-setup).
 
 ## Contributing
 

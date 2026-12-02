@@ -100,28 +100,30 @@ Code also picks up the shared settings, skills, and subagents in `.claude/` (see
 Prerequisites:
 
 - [uv](https://docs.astral.sh/uv/) 0.9 or newer (it manages Python 3.12+ for you)
-- Node.js 24 LTS (24.15 or newer) with Corepack, which provides the `pnpm` version that
-  `packageManager` in `package.json` pins. Polder itself also runs on Node.js 22.22.3 or newer,
-  but the API unit tests need Node.js 24.9 or newer (Jest loads the ESM-only NestJS 12 packages)
+- Node.js 26 LTS and the `pnpm` version that `packageManager` in `package.json` pins (see below).
+  Polder itself also runs on Node.js 22.22.3 or newer and on 24.15 or newer, but the API unit
+  tests need Node.js 24.9 or newer (Jest loads the ESM-only NestJS 12 packages)
 - A C/C++ toolchain for native Node modules (`better-sqlite3`): Xcode Command Line Tools on macOS,
   `build-essential` and Python 3 on Debian/Ubuntu, Visual Studio Build Tools on Windows
 - Git 2.40 or newer
 - `python3` on PATH for the repository scripts (`tools/*.py`); on Windows use `py -3`
 
+Node.js 26 ships no Corepack, so install pnpm with `npm install -g pnpm@<version>`, the version
+after `pnpm@` in `packageManager` in `package.json`. Setup and `polder doctor` print the exact
+command. This trusts the npm registry over TLS; to check it, compare the output of
+`npm view pnpm@<version> dist.integrity` with `integrity` in the `pnpm` block of
+`tools/bundle.yaml`, which pins the same version. On Node.js 22 and 24, `corepack enable` is the
+alternative. Then install both workspaces:
+
 ```bash
-corepack enable                 # makes `pnpm` available at the pinned version
 uv sync --all-packages          # create .venv with every workspace package and dev tool
 pnpm install                    # TypeScript workspace
 ```
 
-Node.js 25 and newer ship no Corepack: install pnpm with `npm install -g pnpm@<version>`, the
-version after `pnpm@` in `packageManager` in `package.json`. Setup and `polder doctor` print the
-exact command.
-
 If `corepack enable` fails (on Windows it can lack permission to write next to `node.exe`), or
 `pnpm` is still not found, put `corepack` in front of every `pnpm` command in this guide, for
-example `corepack pnpm install`. Or let the setup script do both installs. It falls back to
-`corepack pnpm` by itself:
+example `corepack pnpm install`. That works only where Corepack exists (Node.js 22 and 24). Or
+let the setup script do both installs. It falls back to `corepack pnpm` by itself:
 
 ```bash
 python3 tools/setup.py --only python,node

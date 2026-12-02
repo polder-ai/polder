@@ -15,7 +15,7 @@
 #     cross-checked against the SHA256SUMS file attached to the same release. `size` is the
 #     asset size from the API.
 #   - Node.js: https://nodejs.org/dist/v<version>/SHASUMS256.txt, whose detached signature
-#     (SHASUMS256.txt.sig) was verified with gpg against the releaser's key from
+#     (SHASUMS256.txt.sig) was verified (gpg or Sequoia) against the releaser's key from
 #     https://github.com/nodejs/release-keys (here: 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356).
 #     `size` is the Content-Length nodejs.org sends for the archive.
 #   - pnpm: the `dist.integrity` (SHA-512, Subresource Integrity format) the npm registry
@@ -33,6 +33,8 @@
 #   2. Node.js: stay on the LTS line of .node-version (CI tests that line; package.json
 #      `engines` is the floor). Prefer the newest patch release: Node.js patch releases on an
 #      LTS line are mostly security fixes. Verify SHASUMS256.txt as above.
+#      tools/tests/test_node_line.py checks the major; after a move to a new LTS major, CI
+#      keeps a job on the previous major for one release (ci.yml `typescript-previous-lts`).
 #   3. Update `version`, every `name`, `size`, and `sha256`. Remove a target rather than leaving
 #      a stale pin.
 #   4. llama.cpp: after a version change in tools/llama.yaml, update `llama_cpp.license_file`
@@ -83,7 +85,7 @@ python:
       sha256: "b48451865bde9a39e2f3e71d7fdcbf1f32615f50f24d78dc50d04ede6501cf81"
 
 node:
-  version: "24.22.3"
+  version: "26.13.1"
   published: "2026-11-10"
   license: "MIT"
   homepage: "https://nodejs.org/"
@@ -91,21 +93,21 @@ node:
   license_files: ["LICENSE"]
   assets:
     windows-x86_64:
-      name: "node-v24.22.3-win-x64.zip"
-      size: 37762649
-      sha256: "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f"
+      name: "node-v26.13.1-win-x64.zip"
+      size: 41166246
+      sha256: "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7"
     macos-arm64:
-      name: "node-v24.22.3-darwin-arm64.tar.gz"
-      size: 53084299
-      sha256: "ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd"
+      name: "node-v26.13.1-darwin-arm64.tar.gz"
+      size: 58340590
+      sha256: "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735"
     linux-x86_64:
-      name: "node-v24.22.3-linux-x64.tar.xz"
-      size: 32064292
-      sha256: "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"
+      name: "node-v26.13.1-linux-x64.tar.xz"
+      size: 34093052
+      sha256: "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864"
     linux-arm64:
-      name: "node-v24.22.3-linux-arm64.tar.xz"
-      size: 30991864
-      sha256: "6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c"
+      name: "node-v26.13.1-linux-arm64.tar.xz"
+      size: 33053848
+      sha256: "89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd"
 
 # The pnpm that builds the apps, run with the bundled Node.js (Node.js 25 and later ship no
 # Corepack). `version` must equal `packageManager` in package.json, `name` must be

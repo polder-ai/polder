@@ -18,6 +18,13 @@ on:
       - "tools/third_party_licenses.py"
       - "deploy/bundle/**"
       - "uv.lock"
+      # The gateway in the bundle is installed from these (#163).
+      - ".node-version"
+      - "package.json"
+      - "apps/*/package.json"
+      - "packages/*/package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
       - ".github/workflows/bundle.yml"
       - ".github/workflows/release.yml"
   workflow_dispatch:

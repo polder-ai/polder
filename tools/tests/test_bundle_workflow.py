@@ -123,8 +123,11 @@ def test_every_path_filter_names_something_that_exists(workflow: dict[str, Any])
     assert paths
     assert len(paths) == len(set(paths))
     for entry in paths:
+        if "*" in entry.removesuffix("/**"):
+            # A single-level glob such as apps/*/package.json must match at least one file.
+            assert list(REPO_ROOT.glob(entry)), f"{entry} matches nothing"
+            continue
         target = REPO_ROOT / (entry[: -len("/**")] if entry.endswith("/**") else entry)
-        assert "*" not in str(target), f"{entry}: only a trailing /** is supported here"
         if entry.endswith("/**"):
             assert target.is_dir(), f"{entry} is not a folder"
         else:
@@ -139,6 +142,19 @@ def test_path_filter_covers_the_issue_files_and_the_workflow_itself(
     assert ".github/workflows/bundle.yml" in paths
     # An action or pin bump in release.yml builds too; the parity tests tie the two together.
     assert ".github/workflows/release.yml" in paths
+
+
+def test_path_filter_covers_the_node_inputs(workflow: dict[str, Any]) -> None:
+    # The gateway in the bundle is installed from these files (#163).
+    paths = set(_triggers(workflow)["pull_request"]["paths"])
+    assert paths >= {
+        ".node-version",
+        "package.json",
+        "apps/*/package.json",
+        "packages/*/package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -177,9 +177,21 @@ def _pinned_pnpm(root: Path) -> str:
     # Keep in sync with `pinned_pnpm` in tools/bootstrap_helpers.py (the doctor cannot import it).
     if isinstance(pin, str) and pin.startswith("pnpm@"):
         version = pin[len("pnpm@") :].split("+", 1)[0]
-        if re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
+        if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
             return f"pnpm@{version}"
     return "pnpm"
+
+
+def _recommended_node(root: Path) -> str:
+    """`Node.js <major> LTS` from the root .node-version, read as data; generic if unknown."""
+    try:
+        text = (root / ".node-version").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return "a Node.js LTS release"
+    # Keep in sync with `node_lts_major` in tools/bootstrap_helpers.py (the doctor cannot import
+    # it).
+    match = re.fullmatch(r"v?([0-9]+)(?:\.[0-9]+){0,2}", text)
+    return f"Node.js {match.group(1)} LTS" if match else "a Node.js LTS release"
 
 
 def _tools(
@@ -221,7 +233,8 @@ def _tools(
             Check(
                 PROBLEM,
                 "Node.js is not installed (or not on PATH).",
-                "Install Node.js 24 LTS from https://nodejs.org, then open a new terminal.",
+                f"Install {_recommended_node(installation.root)} from https://nodejs.org, then "
+                "open a new terminal.",
             )
         )
     if pnpm:
@@ -232,8 +245,8 @@ def _tools(
                 PROBLEM,
                 "pnpm is not available.",
                 f"Install pnpm: `npm install -g {_pinned_pnpm(installation.root)}` (Node.js 25 "
-                "and newer ship no Corepack; on Node.js 24, `corepack enable` also works), then "
-                "open a new terminal.",
+                "and newer ship no Corepack; on Node.js 22 and 24, `corepack enable` also works), "
+                "then open a new terminal.",
             )
         )
     venv = installation.root / ".venv"

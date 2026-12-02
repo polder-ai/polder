@@ -132,6 +132,7 @@ import llama_install
 from bootstrap_helpers import (
     ENV_UV_BIN,
     needs_shell,
+    node_lts_major,
     parse_env_file,
     pinned_pnpm,
     resolve_pnpm,
@@ -904,10 +905,12 @@ def _uv_missing_hint() -> str:
 
 
 def _pnpm_missing_hint() -> str:
+    major = node_lts_major(REPO_ROOT)
+    fnm_use = f"fnm use {major}" if major else "fnm use"
     return (
         "pnpm not found on PATH. If Node is managed by fnm or nvm, activate it first (for "
-        "example `fnm use 24`); then `corepack enable`, or without Corepack (Node.js 25 and "
-        f"newer) `npm install -g {pinned_pnpm()}`; or run `python3 tools/setup.py --only node`"
+        f"example `{fnm_use}`); then `npm install -g {pinned_pnpm()}`, or on Node.js 22 and 24 "
+        "`corepack enable`; or run `python3 tools/setup.py --only node`"
     )
 
 
