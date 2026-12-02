@@ -8,18 +8,16 @@
  *
  * One interval serves every consumer. It starts with the first one and is
  * cleared when the last one is destroyed, so nothing ticks while no relative
- * time is on screen (e.g. on the admin pages). It runs outside the Angular
- * zone (a no-op in this zoneless app), so a zone-based host or test harness
- * still sees the app as stable; the signal write alone schedules the render.
+ * time is on screen (e.g. on the admin pages). The signal write alone
+ * schedules the render.
  */
 
-import { DestroyRef, NgZone, Service, type Signal, inject, signal } from '@angular/core';
+import { DestroyRef, Service, type Signal, inject, signal } from '@angular/core';
 
 const MINUTE_MS = 60_000;
 
 @Service()
 export class ClockService {
-  private readonly zone = inject(NgZone);
   private readonly _now = signal<number>(Date.now());
   private timer: ReturnType<typeof setInterval> | null = null;
   private consumers = 0;
@@ -33,9 +31,7 @@ export class ClockService {
     this.consumers++;
     if (this.timer === null) {
       this._now.set(Date.now());
-      this.timer = this.zone.runOutsideAngular(() =>
-        setInterval(() => this._now.set(Date.now()), MINUTE_MS),
-      );
+      this.timer = setInterval(() => this._now.set(Date.now()), MINUTE_MS);
     }
     return this._now.asReadonly();
   }
