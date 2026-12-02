@@ -278,6 +278,8 @@ identity:
     sessionCookieName: polder_session
     # Session lifetime in milliseconds (eight hours).
     sessionMaxAgeMs: 28800000
+    # Signing algorithms accepted on tokens (asymmetric only); match the realm's keys.
+    tokenAlgorithms: [RS256]
     # Provider endpoints; default to Keycloak's paths under the issuer.
     # jwksUri: https://sso.example.test/realms/polder/protocol/openid-connect/certs
     # authorizationEndpoint: https://sso.example.test/realms/polder/protocol/openid-connect/auth

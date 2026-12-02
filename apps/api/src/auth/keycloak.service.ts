@@ -7,12 +7,12 @@
  *      client secret read from the environment variable named by
  *      `clientSecretEnv` (POLDER_KEYCLOAK_CLIENT_SECRET by default).
  *   2. verifyIdToken(): validates the id_token signature against the JWKS
- *      fetched from `jwksUri`, checking iss, aud, exp and the nonce of this
- *      sign-in.
+ *      fetched from `jwksUri`, checking the algorithm (`tokenAlgorithms`), iss,
+ *      aud, a required exp and the nonce of this sign-in.
  *   3. extractGroups(): flattens the group claims into a clean string array
  *      for the requiredGroup membership check.
  *
- * JWKS is cached by jose's createRemoteJWKSet (5-minute default refresh).
+ * JWKS is cached by jose's createRemoteJWKSet (10-minute default cache age).
  * Written against Keycloak's claims; other OIDC providers work when they
  * put group names in `groups`.
  */
@@ -93,7 +93,9 @@ export class KeycloakService {
   }
 
   /**
-   * Verify the id_token signature against JWKS, validate iss + aud + exp,
+   * Verify the id_token signature against JWKS with one of the configured
+   * algorithms, validate iss + aud and require exp (jose checks exp only when
+   * the claim is present),
    * and, when the sign-in sent one, that its `nonce` claim is that nonce
    * (OIDC Core 3.1.3.7: a replayed id_token from another sign-in fails).
    * Returns the parsed claims; throws on any failure.
@@ -102,6 +104,8 @@ export class KeycloakService {
     const { payload } = await jwtVerify(idToken, this.jwks, {
       issuer: this.cfg.issuer,
       audience: this.cfg.clientId,
+      algorithms: this.cfg.tokenAlgorithms,
+      requiredClaims: ['exp'],
     });
     if (expectedNonce !== undefined && payload['nonce'] !== expectedNonce) {
       throw new Error('id_token nonce does not match this sign-in');
@@ -117,11 +121,14 @@ export class KeycloakService {
    *
    * NOTE: Keycloak access_tokens carry the `aud` of the resource server,
    * which for a confidential client may differ from the clientId. Audience
-   * verification is skipped here; issuer, signature and expiry are checked.
+   * verification is skipped here; issuer, algorithm, signature and a required
+   * expiry are checked.
    */
   async verifyAccessToken(accessToken: string): Promise<KeycloakClaims> {
     const { payload } = await jwtVerify(accessToken, this.jwks, {
       issuer: this.cfg.issuer,
+      algorithms: this.cfg.tokenAlgorithms,
+      requiredClaims: ['exp'],
     });
     return this.shapeClaims(payload);
   }

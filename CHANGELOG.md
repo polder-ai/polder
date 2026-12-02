@@ -47,6 +47,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The unused `zone.js` development dependency and the last `NgZone` use in the web app, which
   already runs zoneless (#191). Unit tests no longer load the zone.js polyfills.
 
+### Security
+
+- Keycloak sign-in pins the token signing algorithm and requires `exp`. The gateway accepts ID
+  and access tokens only when they are signed with an algorithm listed in the new
+  `identity.keycloak.tokenAlgorithms` (default `[RS256]`, Keycloak's realm default; asymmetric
+  algorithms only) and carry an expiry. Before, a token without `exp` that the realm signed never
+  expired. Realms that sign with another algorithm, such as `ES256`, must set the key.
+- Patched `cross-spawn`, `glob`, and `minimatch` in the development tooling (eslint, jest) to
+  close five Dependabot alerts (#205). Nothing the gateway or the bundle runs was affected.
+
 ## [0.1.0-beta.1] - 2026-11-29
 
 The first beta: a download per operating system, a setup wizard in the browser, the `polder`

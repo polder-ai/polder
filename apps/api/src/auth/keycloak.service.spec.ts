@@ -45,6 +45,7 @@ function config(overrides: Partial<KeycloakConfig> = {}): KeycloakConfig {
     sessionMaxAgeMs: 60_000,
     redirectUri: 'https://127.0.0.1:3000/api/auth/callback',
     postLoginRedirect: 'https://127.0.0.1:4200/',
+    tokenAlgorithms: ['RS256'],
     clientSecretEnv: SECRET_ENV,
     ...overrides,
   };
@@ -216,5 +217,30 @@ describe('KeycloakService.verifyIdToken() against a JWKS', () => {
     await expect(
       svc.verifyIdToken(await idToken({}, { key: stranger.privateKey }), 'n-1'),
     ).rejects.toThrow(/signature/);
+  });
+
+  async function tokenWithoutExp(): Promise<string> {
+    return new SignJWT({ nonce: 'n-1', groups: ['/Polder_Users'] })
+      .setProtectedHeader({ alg: 'RS256', kid: 'spec-key' })
+      .setSubject('sub-1')
+      .setIssuer(ISSUER)
+      .setAudience('polder')
+      .setIssuedAt()
+      .sign(privateKey);
+  }
+
+  it('rejects an ID or access token without exp: it would never expire', async () => {
+    const token = await tokenWithoutExp();
+    await expect(svc.verifyIdToken(token, 'n-1')).rejects.toThrow(/"exp" claim/);
+    await expect(svc.verifyAccessToken(token)).rejects.toThrow(/"exp" claim/);
+  });
+
+  it('rejects a token whose algorithm is not in tokenAlgorithms, even with a known key', async () => {
+    const pinned = service({ tokenAlgorithms: ['ES256'] });
+    (pinned as unknown as { jwks: unknown }).jwks = createLocalJWKSet({ keys: [jwk] });
+    const token = await idToken();
+    await expect(pinned.verifyIdToken(token, 'n-1')).rejects.toThrow(/alg/);
+    await expect(pinned.verifyAccessToken(token)).rejects.toThrow(/alg/);
+    await expect(svc.verifyAccessToken(token)).resolves.toMatchObject({ sub: 'sub-1' });
   });
 });
