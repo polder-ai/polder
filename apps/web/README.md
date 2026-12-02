@@ -48,8 +48,8 @@ it never compresses API responses. A range request gets the original file, and a
 `.br` or `.gz` file by name gets 404. The bundle build checks that every variant equals a fresh
 compression of its original, byte for byte, and that the folder holds no symlinks.
 
-On 2026-12-02 the 25 compressible files (1,024,068 bytes) came to 266,699 bytes as Brotli and
-306,088 bytes as gzip. Browsers usually offer Brotli only over HTTPS, so on
+On 2026-12-02 the 25 compressible files (1,009,569 bytes) came to 263,149 bytes as Brotli and
+303,196 bytes as gzip. Browsers usually offer Brotli only over HTTPS, so on
 `http://127.0.0.1:3000` they mostly get gzip.
 
 To check the variants of a build yourself (the command is the same on Windows):
@@ -57,6 +57,42 @@ To check the variants of a build yourself (the command is the same on Windows):
 ```bash
 node apps/web/scripts/precompress.mjs --check apps/web/dist/web/browser
 ```
+
+## Bundle size
+
+The production build checks its output against budgets in `angular.json` and fails when one hits
+its error limit. Angular counts raw (minified, not compressed) bytes, with 1 kB = 1000 bytes.
+
+| Budget                  | Warning | Error  | Why                                                                                     |
+| ----------------------- | ------- | ------ | --------------------------------------------------------------------------------------- |
+| `initial`               | 420 kB  | 500 kB | The code and styles every visit downloads: 17% (warning) and 39% (error) above baseline |
+| `anyScript`             | 430 kB  | 500 kB | A backstop per script; it also covers `main`, the largest one                           |
+| `bundle` `chat-routes`  | 290 kB  | 340 kB | The lazy chat chunk (Markdown rendering and code highlighting) has its own limit        |
+| `bundle` `admin-routes` | 150 kB  | 170 kB | The lazy administration chunk has its own limit                                         |
+
+The lazy limits are the measured size times 1.2 (warning) and 1.4 (error), rounded up to 10 kB.
+The production build also writes `dist/web/browser-stats.json`, next to `browser/` and not inside
+it, so the web server never serves it. A `bundle` budget matches a chunk by name, and the name
+comes from the entry file (`chat.routes.ts` becomes `chat-routes`); when a route file is renamed,
+rename its budget too.
+
+To see where the bytes are, build and run the script from the repository root. It prints a
+Markdown table of the initial and the lazy chunks with raw and brotli sizes (1 kB = 1000 bytes;
+brotli is Angular's "estimated transfer size"), and CI adds the same table to the summary of the
+TypeScript job:
+
+```bash
+pnpm --filter @polder-ai/web build
+node tools/web-bundle-sizes.mjs apps/web/dist/web
+```
+
+Baseline, measured on 2026-12-02 with Angular 22:
+
+| Output                      | Raw (kB) | Brotli (kB) |
+| --------------------------- | -------: | ----------: |
+| Initial (`main` + `styles`) |    357.2 |        97.5 |
+| `chat-routes` (lazy)        |    240.0 |        58.6 |
+| `admin-routes` (lazy)       |    121.1 |        28.6 |
 
 ## Adding translations
 

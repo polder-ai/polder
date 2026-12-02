@@ -36,11 +36,29 @@
           },
           "configurations": {
             "production": {
+              "statsJson": true,
               "budgets": [
                 {
                   "type": "initial",
-                  "maximumWarning": "1mb",
-                  "maximumError": "2mb"
+                  "maximumWarning": "420kb",
+                  "maximumError": "500kb"
+                },
+                {
+                  "type": "anyScript",
+                  "maximumWarning": "430kb",
+                  "maximumError": "500kb"
+                },
+                {
+                  "type": "bundle",
+                  "name": "chat-routes",
+                  "maximumWarning": "290kb",
+                  "maximumError": "340kb"
+                },
+                {
+                  "type": "bundle",
+                  "name": "admin-routes",
+                  "maximumWarning": "150kb",
+                  "maximumError": "170kb"
                 }
               ],
               "optimization": {
