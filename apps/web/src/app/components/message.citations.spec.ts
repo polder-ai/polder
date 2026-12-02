@@ -36,7 +36,7 @@ function chipCount(html: string): number {
 /**
  * Renders through ngx-markdown with the chat page's highlighting setup. The
  * markdown is parsed and sanitized asynchronously, so settle a few rounds
- * (including a macrotask) before querying — works with and without zone.js.
+ * (including a macrotask) before querying.
  */
 async function renderDom(content: string, extra: Partial<ChatMessage> = {}): Promise<HTMLElement> {
   const fixture = TestBed.createComponent(MessageComponent);

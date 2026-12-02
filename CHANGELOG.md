@@ -32,6 +32,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - CI tests Node.js 24 next to 26 until 0.1.0-beta.2, and the TypeScript tests also run on macOS
   (#163).
 
+### Removed
+
+- The unused `zone.js` development dependency and the last `NgZone` use in the web app, which
+  already runs zoneless (#191). Unit tests no longer load the zone.js polyfills.
+
 ## [0.1.0-beta.1] - 2026-11-29
 
 The first beta: a download per operating system, a setup wizard in the browser, the `polder`

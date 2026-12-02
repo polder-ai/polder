@@ -300,9 +300,8 @@ describe('ChatPageComponent', () => {
 
   /**
    * Render, yield to pending promise callbacks and timers (the job flow) and
-   * render again, a few times over. Not `whenStable()`: under zone.js the
-   * thinking indicator's rotation interval keeps the zone busy for as long
-   * as a job runs.
+   * render again, a few times over. Not `whenStable()`: the job flow's
+   * timers are not pending tasks, which is all `whenStable()` waits for.
    */
   async function settle(): Promise<void> {
     for (let turn = 0; turn < 3; turn++) {

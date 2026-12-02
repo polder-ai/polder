@@ -34,7 +34,6 @@
     "@vitest/coverage-v8": "^5.1.1",
     "jsdom": "^31.0.1",
     "typescript": "~6.0.3",
-    "vitest": "^5.1.1",
-    "zone.js": "~0.16.3"
+    "vitest": "^5.1.1"
   }
 }

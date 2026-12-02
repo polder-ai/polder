@@ -474,4 +474,3 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | tslib | 2.8.1, 2.9.1 | 0BSD | https://www.typescriptlang.org/ |
 | typescript | 6.0.3 | Apache-2.0 | https://www.typescriptlang.org/ |
 | zod | 4.6.7 | MIT | https://zod.dev |
-| zone.js | 0.16.3 | MIT | https://github.com/angular/angular#readme |
