@@ -18,7 +18,14 @@
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
+import {
+  createRemoteJWKSet,
+  decodeProtectedHeader,
+  errors,
+  jwtVerify,
+  type JWTPayload,
+  type JWTVerifyOptions,
+} from 'jose';
 
 import { normaliseGroup } from '../access/access-resolver';
 import type { KeycloakConfig } from '../config/configuration';
@@ -101,11 +108,9 @@ export class KeycloakService {
    * Returns the parsed claims; throws on any failure.
    */
   async verifyIdToken(idToken: string, expectedNonce?: string): Promise<KeycloakClaims> {
-    const { payload } = await jwtVerify(idToken, this.jwks, {
+    const payload = await this.verify(idToken, {
       issuer: this.cfg.issuer,
       audience: this.cfg.clientId,
-      algorithms: this.cfg.tokenAlgorithms,
-      requiredClaims: ['exp'],
     });
     if (expectedNonce !== undefined && payload['nonce'] !== expectedNonce) {
       throw new Error('id_token nonce does not match this sign-in');
@@ -125,12 +130,42 @@ export class KeycloakService {
    * expiry are checked.
    */
   async verifyAccessToken(accessToken: string): Promise<KeycloakClaims> {
-    const { payload } = await jwtVerify(accessToken, this.jwks, {
-      issuer: this.cfg.issuer,
-      algorithms: this.cfg.tokenAlgorithms,
-      requiredClaims: ['exp'],
-    });
+    const payload = await this.verify(accessToken, { issuer: this.cfg.issuer });
     return this.shapeClaims(payload);
+  }
+
+  /**
+   * jwtVerify with the configured algorithms and a required exp (jose checks exp only when the
+   * claim is present). A token signed with an algorithm outside tokenAlgorithms fails with a
+   * message that names its algorithm and the key to set, since a realm on another algorithm
+   * otherwise only shows jose's generic "alg not allowed".
+   */
+  private async verify(token: string, options: JWTVerifyOptions): Promise<JWTPayload> {
+    try {
+      const { payload } = await jwtVerify(token, this.jwks, {
+        ...options,
+        algorithms: this.cfg.tokenAlgorithms,
+        requiredClaims: ['exp'],
+      });
+      return payload;
+    } catch (err) {
+      if (err instanceof errors.JOSEAlgNotAllowed) {
+        let alg = 'unknown';
+        try {
+          const header = decodeProtectedHeader(token);
+          if (typeof header.alg === 'string') alg = header.alg;
+        } catch {
+          // Leave alg as unknown; the original error is still the cause.
+        }
+        throw new Error(
+          `token is signed with ${JSON.stringify(alg).slice(0, 40)}, which ` +
+            `identity.keycloak.tokenAlgorithms (${this.cfg.tokenAlgorithms.join(', ')}) does not ` +
+            `allow; add the realm's algorithm to that list`,
+          { cause: err },
+        );
+      }
+      throw err;
+    }
   }
 
   hasRequiredGroup(claims: KeycloakClaims): boolean {

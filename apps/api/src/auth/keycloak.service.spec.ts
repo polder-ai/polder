@@ -239,8 +239,9 @@ describe('KeycloakService.verifyIdToken() against a JWKS', () => {
     const pinned = service({ tokenAlgorithms: ['ES256'] });
     (pinned as unknown as { jwks: unknown }).jwks = createLocalJWKSet({ keys: [jwk] });
     const token = await idToken();
-    await expect(pinned.verifyIdToken(token, 'n-1')).rejects.toThrow(/alg/);
-    await expect(pinned.verifyAccessToken(token)).rejects.toThrow(/alg/);
+    const hint = /signed with "RS256", which identity\.keycloak\.tokenAlgorithms \(ES256\)/;
+    await expect(pinned.verifyIdToken(token, 'n-1')).rejects.toThrow(hint);
+    await expect(pinned.verifyAccessToken(token)).rejects.toThrow(hint);
     await expect(svc.verifyAccessToken(token)).resolves.toMatchObject({ sub: 'sub-1' });
   });
 });
