@@ -42,6 +42,7 @@ const CFG: KeycloakConfig = {
   sessionMaxAgeMs: 60_000,
   redirectUri: 'https://127.0.0.1:3000/api/auth/callback',
   postLoginRedirect: 'https://127.0.0.1:4200/',
+  tokenAlgorithms: ['RS256'],
   clientSecretEnv: 'POLDER_KEYCLOAK_CLIENT_SECRET',
 };
 

@@ -702,8 +702,36 @@ describe('validate()', () => {
         endSessionEndpoint: `${oidc}/logout`,
         sessionMaxAgeMs: 28_800_000,
         autoLogin: true,
+        tokenAlgorithms: ['RS256'],
       });
       expect(kc).not.toHaveProperty('adminGroup');
+    });
+
+    it('accepts asymmetric tokenAlgorithms and refuses HMAC, none and unknown names', () => {
+      const withAlgorithms = (tokenAlgorithms: unknown) =>
+        withIdentity({
+          keycloak: {
+            enabled: true,
+            issuer: `${SSO}/polder`,
+            clientId: 'polder',
+            requiredGroup: 'Polder_Users',
+            redirectUri: 'http://127.0.0.1:3000/api/auth/callback',
+            postLoginRedirect: 'http://127.0.0.1:4200/',
+            tokenAlgorithms,
+          },
+        });
+      expect(
+        validate(withAlgorithms(['ES256', 'PS256']), 'dev', ROOT).identity.keycloak!
+          .tokenAlgorithms,
+      ).toEqual(['ES256', 'PS256']);
+      for (const bad of [['HS256'], ['none'], ['RS256', 'rs256']]) {
+        expect(() => validate(withAlgorithms(bad), 'dev', ROOT)).toThrow(
+          /identity\.keycloak\.tokenAlgorithms must list asymmetric JWS algorithms/,
+        );
+      }
+      expect(() => validate(withAlgorithms([]), 'dev', ROOT)).toThrow(
+        /tokenAlgorithms must be a non-empty array of strings/,
+      );
     });
 
     it('records the mode on the config', () => {

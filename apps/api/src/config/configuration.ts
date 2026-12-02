@@ -199,6 +199,12 @@ export interface KeycloakConfig {
    * its own variable from the same environment.
    */
   clientSecretEnv: string;
+  /**
+   * JWS algorithms accepted on ID and access tokens. Asymmetric algorithms only; the default,
+   * `RS256`, is Keycloak's realm default. Pinning the list keeps a token signed with another
+   * algorithm out, even when its key is in the JWKS.
+   */
+  tokenAlgorithms: string[];
 }
 
 /**
@@ -447,6 +453,7 @@ const KEYCLOAK_OVERLAY: Branch = {
   redirectUri: 'string',
   postLoginRedirect: 'string',
   clientSecretEnv: 'string',
+  tokenAlgorithms: 'strings',
 };
 
 /** Sections the API owns: every key is known, an unknown one is a boot error. */
@@ -1001,6 +1008,21 @@ function validatePublicUrl(raw: unknown): string | undefined {
 const DEFAULT_CLIENT_SECRET_ENV = 'POLDER_KEYCLOAK_CLIENT_SECRET';
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** Asymmetric JWS algorithms an identity provider may sign tokens with (RFC 7518, RFC 8037). */
+const TOKEN_ALGORITHMS = new Set([
+  'RS256',
+  'RS384',
+  'RS512',
+  'PS256',
+  'PS384',
+  'PS512',
+  'ES256',
+  'ES384',
+  'ES512',
+  'EdDSA',
+  'Ed25519',
+]);
+
 function validateKeycloak(identity: Section, mode: RuntimeMode): KeycloakConfig | undefined {
   const dev = identity.sub('keycloak');
   if (!dev.bool('enabled', false)) {
@@ -1039,6 +1061,14 @@ function validateKeycloak(identity: Section, mode: RuntimeMode): KeycloakConfig 
   if (adminGroup !== undefined && adminGroup !== null && typeof adminGroup !== 'string') {
     kc.fail('adminGroup', `must be a string, got ${JSON.stringify(adminGroup)}`);
   }
+  const tokenAlgorithms = kc.strs('tokenAlgorithms', ['RS256']);
+  const unknown = tokenAlgorithms.filter((alg) => !TOKEN_ALGORITHMS.has(alg));
+  if (unknown.length > 0) {
+    kc.fail(
+      'tokenAlgorithms',
+      `must list asymmetric JWS algorithms (${[...TOKEN_ALGORITHMS].join(', ')}), got ${JSON.stringify(unknown)}`,
+    );
+  }
   return {
     enabled: true,
     issuer,
@@ -1056,6 +1086,7 @@ function validateKeycloak(identity: Section, mode: RuntimeMode): KeycloakConfig 
     redirectUri: required('redirectUri'),
     postLoginRedirect: required('postLoginRedirect'),
     clientSecretEnv,
+    tokenAlgorithms,
   };
 }
 
