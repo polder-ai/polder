@@ -14,10 +14,10 @@
     "migration:generate": "typeorm-ts-node-commonjs migration:generate -d ./src/persistence/data-source.ts"
   },
   "dependencies": {
-    "@nestjs/common": "^12.6.0",
+    "@nestjs/common": "^12.6.2",
     "@nestjs/config": "^12.1.1",
-    "@nestjs/core": "^12.6.0",
-    "@nestjs/platform-express": "^12.6.0",
+    "@nestjs/core": "^12.6.2",
+    "@nestjs/platform-express": "^12.6.2",
     "@nestjs/throttler": "^6.8.0",
     "@polder-ai/shared-types": "workspace:*",
     "better-sqlite3": "^13.2.0",
@@ -37,7 +37,7 @@
   "devDependencies": {
     "@nestjs/cli": "^12.0.15",
     "@nestjs/schematics": "^12.0.15",
-    "@nestjs/testing": "^12.6.0",
+    "@nestjs/testing": "^12.6.2",
     "@types/cookie-parser": "^1.4.7",
     "@types/express": "^5.0.0",
     "@types/jest": "^30.0.0",
