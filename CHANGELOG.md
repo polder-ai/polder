@@ -19,6 +19,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   per-script and per-route limits for the chat and admin chunks (#190). CI prints a table of the
   raw and brotli size of every web chunk (`tools/web-bundle-sizes.mjs`); the baseline is in
   `apps/web/README.md`.
+- [ADR 0018](docs/adr/0018-web-ui-framework.md) records the decision to keep the web app on
+  Angular, and the web app README has a guide for contributors who are new to Angular (#192).
 
 ### Changed
 

@@ -93,6 +93,133 @@ Baseline, measured on 2026-12-02 with Angular 22:
 | Initial (`main` + `styles`) |    357.2 |        97.5 |
 | `chat-routes` (lazy)        |    240.0 |        58.6 |
 | `admin-routes` (lazy)       |    121.1 |        28.6 |
+## For contributors new to Angular
+
+You do not need to know Angular to fix a text, a style, or a small bug. This section shows where
+things live, which patterns the code uses, and how to add a component. The choice of Angular is
+recorded in [ADR 0018](../../docs/adr/0018-web-ui-framework.md).
+
+### Where things live
+
+| You want to change | Look here |
+|---|---|
+| A screen and its URL | `src/app/app.routes.ts` lists the top-level routes. Each area has its own routes file and folder: `src/app/pages/chat/`, `pages/projects/`, `pages/admin/`, `pages/setup/` |
+| A piece of a screen | `src/app/components/<name>.component.ts` |
+| Logic that talks to the gateway or holds shared state | `src/app/services/<name>.service.ts` |
+| A text users read | `public/i18n/<lang>/<area>.json` (see [Adding translations](#adding-translations)) |
+| A color or spacing token | `src/styles/tokens.css` |
+| A test | Next to the file it tests: `<name>.spec.ts` |
+
+Pages load lazily. `app.routes.ts` points at a `*.routes.ts` file with `loadChildren`, so a screen
+only downloads when someone opens it. The route's `title` is a translation key under
+`shell.titles.*`.
+
+### Patterns you will see
+
+- **Standalone components.** A component lists what its template uses in `imports: [...]`. There are
+  no NgModules. The selector prefix is `pl-`, as in `<pl-loading-indicator />`. Templates and
+  styles sit inline in the `.ts` file for small components.
+- **State in signals.** `signal(0)` holds a value (`count()` reads it, `count.set(1)` writes it).
+  `computed(() => ...)` derives a value that updates itself. `effect(() => ...)` runs a side effect
+  when the signals it reads change; use it sparingly. See `services/theme.service.ts` for a small
+  example. The app runs zoneless: views refresh when a signal changes, so keep state in signals.
+- **Inputs and outputs are functions.** `readonly active = input<boolean>(false)` receives a
+  value from the parent; `readonly retry = output<void>()` sends an event (`retry.emit()`).
+  Use `input.required<T>()` when the parent must pass a value. See
+  `components/thinking-indicator.component.ts` and `components/error-inline.component.ts`.
+- **`inject()` instead of constructor parameters.** `private readonly api = inject(ApiService)`.
+  Services are classes marked `@Service()`. Any component can `inject()` them.
+- **`resource()` for loading data.** `resource({ loader: () => this.svc.listRoles() })` gives you
+  signals for the value, the loading state, and the error. See `pages/admin/access-roles.component.ts`.
+  Streams use `rxResource()` (`services/capabilities.service.ts`).
+- **Built-in control flow in templates.** Write `@if (x) { ... } @else { ... }` and
+  `@for (item of items(); track item.id) { ... }`. `@for` needs a `track` expression.
+- **Signal forms.** The admin pages use `form()` and `FormField` from `@angular/forms/signals`
+  (`pages/admin/access-roles.component.ts`).
+- **Text through Transloco.** Never write a user-visible string in a template. Use the `transloco`
+  pipe: `{{ 'chat.loading.label' | transloco }}`, with parameters as
+  `{{ 'chat.sources.toggle' | transloco: { count: n } }}`.
+- **Logic without Angular.** Parsing, math, and formatting live in `*.util.ts` files that import
+  nothing from Angular, for example `services/palette.util.ts` and `services/access.util.ts`. Put new
+  pure logic there and test it with plain functions.
+
+### Run one spec
+
+The tests run with Vitest through `ng test`, with `describe`, `it`, and `expect` as globals. To run
+one spec file, pass its path relative to `src`:
+
+```bash
+pnpm --filter @polder-ai/web exec ng test --watch=false --include app/components/error-inline.component.spec.ts
+```
+
+To run only the tests whose suite or test name matches a regular expression, add the `ng test`
+option `--filter`, for example `--filter "agent-skipped"`. Without `--include` and `--filter` the
+command runs all specs, as `pnpm --filter @polder-ai/web test` does.
+
+### Walkthrough: add a small component with a translation and a test
+
+This example adds a label that shows how many documents a project holds. The names are
+illustrative; adapt them to what you build.
+
+**1. Add the texts.** Add the same key to both languages. `catalog.spec.ts` fails if `en` and `nl`
+differ. In `public/i18n/en/projects.json`:
+
+```json
+"docCount": "Documents: {{ count }}"
+```
+
+In `public/i18n/nl/projects.json`:
+
+```json
+"docCount": "Documenten: {{ count }}"
+```
+
+Keys start with their area, so this one is `projects.docCount`.
+
+**2. Add the component** in `src/app/components/doc-count.component.ts`:
+
+```ts
+/** Shows how many documents a project holds. */
+
+import { Component, input } from '@angular/core';
+import { TranslocoPipe } from '@jsverse/transloco';
+
+@Component({
+  selector: 'pl-doc-count',
+  imports: [TranslocoPipe],
+  template: `<span data-testid="doc-count">{{
+    'projects.docCount' | transloco: { count: count() }
+  }}</span>`,
+})
+export class DocCountComponent {
+  readonly count = input.required<number>();
+}
+```
+
+**3. Use it** in the template of the parent. Add `DocCountComponent` to the parent's
+`imports: [...]` array, then write `<pl-doc-count [count]="documents().length" />`.
+
+**4. Add a test** in `src/app/components/doc-count.component.spec.ts`. Every TestBed already has
+the English catalog, so the test asserts the English text:
+
+```ts
+import { TestBed } from '@angular/core/testing';
+
+import { DocCountComponent } from './doc-count.component';
+
+describe('DocCountComponent', () => {
+  it('shows the number of documents', () => {
+    const fixture = TestBed.createComponent(DocCountComponent);
+    fixture.componentRef.setInput('count', 3);
+    fixture.detectChanges();
+    const el = fixture.nativeElement.querySelector('[data-testid="doc-count"]');
+    expect(el?.textContent).toBe('Documents: 3');
+  });
+});
+```
+
+**5. Check it.** Run the spec as shown above, then `pnpm --filter @polder-ai/web lint`. The full
+checks and the commit rules are in [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ## Adding translations
 
