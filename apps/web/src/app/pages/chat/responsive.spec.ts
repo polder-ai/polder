@@ -243,7 +243,12 @@ describe('ChatPageComponent responsive behaviour', () => {
     const cmp = setup();
     const root = fixture.nativeElement as HTMLElement;
     const menu = root.querySelector('[data-testid="hamburger-btn"]') as HTMLButtonElement;
+    // jsdom has a fixed 1024 px viewport, so the stylesheet's `max-width: 800px`
+    // rule that shows the menu button never applies, and jsdom does not focus an
+    // element that is not rendered. Show the button the way a phone does.
+    menu.style.display = 'inline-flex';
     menu.focus();
+    expect(document.activeElement).toBe(menu);
     menu.click();
     fixture.detectChanges();
     const drawer = root.querySelector('pl-thread-sidebar') as HTMLElement;
