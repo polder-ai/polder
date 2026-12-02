@@ -55,8 +55,8 @@ importers:
         specifier: ^1.4.7
         version: 1.4.7
       jose:
-        specifier: ^5.10.0
-        version: 5.10.0
+        specifier: ^6.2.18
+        version: 6.2.18
       js-yaml:
         specifier: ^4.1.0
         version: 4.3.2
@@ -3757,8 +3757,8 @@ packages:
       node-notifier:
         optional: true
 
-  jose@5.10.0:
-    resolution: {integrity: sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg==}
+  jose@6.2.18:
+    resolution: {integrity: sha512-doV4thUwgkrycJH4yLeqwTGIIZphHl+pk7CPReuMIhYhncmgzdko85MaCG4YQFTxqMFr1/oEH32tZuKKovcDEg==}
 
   joycon@3.1.1:
     resolution: {integrity: sha512-34wB/Y7MW7bzjKRjUKTa46I2Z7eV62Rkhva+KkopW7Qvv/OSWBqvkSY7vusOPrNuZcUG3tApvdVgNB8POj3SPw==}
@@ -9161,7 +9161,7 @@ snapshots:
       - supports-color
       - ts-node
 
-  jose@5.10.0: {}
+  jose@6.2.18: {}
 
   joycon@3.1.1: {}
 
