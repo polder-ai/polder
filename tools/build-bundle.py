@@ -32,12 +32,15 @@ Run it on the operating system you build for, from a synced checkout (``uv sync
 names the result ``...-dirty``::
 
     uv run --no-sync python tools/build-bundle.py                    # this machine's target
-    uv run --no-sync python tools/build-bundle.py --release 0.1.0b1
+    uv run --no-sync python tools/build-bundle.py --release 0.1.0b1  # a release (release.yml)
     uv run --no-sync python tools/build-bundle.py --list             # targets and pins
     uv run --no-sync python tools/build-bundle.py --fetch-only       # download and verify only
     uv run --no-sync python tools/build-bundle.py --allow-dirty      # a local experiment
 
-Output, under ``--out`` (default ``build/bundle``, gitignored): ``downloads/`` (the verified
+Without ``--release`` the release name is the SDK version plus the short commit
+(``0.1.0b1+4fee473``), so a local build is never mistaken for a published release.
+
+Output, under ``--out`` (default ``build/bundle``, gitignored):``downloads/`` (the verified
 archives, reused by the next build), ``polder-<release>-<target>/`` (the bundle as a folder),
 ``polder-<release>-<target>.zip``, and ``polder-<release>-<target>.zip.sha256``.
 
@@ -2143,10 +2146,29 @@ def git_state(root: Path) -> tuple[str, list[str]]:
     return head.stdout.strip(), [line for line in status.stdout.splitlines() if line.strip()]
 
 
-def default_release(root: Path) -> str:
-    """The version of polder-sdk (all workspace packages share it)."""
+def default_release(root: Path, commit: str = "") -> str:
+    """The version of polder-sdk (all workspace packages share it), plus the short commit.
+
+    Without ``--release`` the build is a local one, so the name carries the commit as a PEP 440
+    local version (``0.1.0b1+4fee473``): a bundle built from ``main`` after a release cannot be
+    mistaken for that release. release.yml passes ``--release`` and gets the plain version.
+    """
     data = tomllib.loads((root / "packages" / "sdk" / "pyproject.toml").read_text("utf-8"))
-    return str(data["project"]["version"])
+    version = str(data["project"]["version"])
+    return f"{version}+{commit[:7]}" if commit else version
+
+
+def require_workspace_packages() -> None:
+    """Fail before the build when Polder's own packages cannot be imported.
+
+    The build validates the bundle.json it writes with ``polder_sdk``; without the workspace
+    environment that check would only fail after the whole build.
+    """
+    if importlib.util.find_spec("polder_sdk") is None:
+        raise BuildError(
+            "polder_sdk cannot be imported: run this tool in the workspace environment, from a "
+            "synced checkout: uv run --no-sync python tools/build-bundle.py"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2176,7 +2198,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--target", default=None, help="target to build (default: this machine's; see --list)"
     )
-    parser.add_argument("--release", default=None, help="release name (default: the SDK version)")
+    parser.add_argument(
+        "--release",
+        default=None,
+        help="release name (default: the SDK version plus the short commit, e.g. 0.1.0b1+4fee473)",
+    )
     parser.add_argument(
         "--out", type=Path, default=None, help=f"output folder (default: {DEFAULT_OUT.as_posix()})"
     )
@@ -2212,7 +2238,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             root=REPO_ROOT,
             config=config,
             target=target,
-            release=args.release or default_release(REPO_ROOT),
+            release=args.release or default_release(REPO_ROOT, commit),
             out=out.resolve(),
             keep_work=args.keep_work,
             commit=commit,
@@ -2226,6 +2252,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"build the {key} bundle on {key}: its packages and builds run on the build "
                 f"machine, and this one is {host_target()}"
             )
+        require_workspace_packages()
         if changes:
             shown = "\n  ".join(changes[:20])
             if not args.allow_dirty:

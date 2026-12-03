@@ -212,6 +212,29 @@ def test_a_missing_node_or_gateway_build_is_a_prerequisite_hint(bundle_root):
     assert "main.js is missing" in hints[1]
 
 
+def test_a_missing_model_points_a_bundle_at_the_setup_wizard(bundle_root, monkeypatch):
+    monkeypatch.setattr(run_all, "find_llama_server", lambda: Path("/llama/llama-server"))
+    spec = {"type": "llama-server", "port": 8005, "model": "models/absent.gguf"}
+
+    hints = run_all._llama_server_prereqs("inference", spec)
+
+    assert hints == [
+        "model missing (models/absent.gguf): finish the setup in the browser; it installs the "
+        "models"
+    ]
+    with pytest.raises(FileNotFoundError, match="finish the setup in the browser"):
+        run_all.resolve_command("inference", spec)
+
+
+def test_a_missing_model_in_a_checkout_names_the_download_tool(checkout, monkeypatch):
+    monkeypatch.setattr(run_all, "find_llama_server", lambda: Path("/llama/llama-server"))
+    spec = {"type": "llama-server", "port": 8005, "model": "models/absent.gguf"}
+
+    assert run_all._llama_server_prereqs("inference", spec) == [
+        "model missing (models/absent.gguf): run `python tools/download-models.py download`"
+    ]
+
+
 def test_a_bundle_without_node_cannot_start_the_gateway(tmp_path, monkeypatch, no_tools):
     root = _make_bundle(tmp_path / "b", python="runtime/python")
     monkeypatch.setattr(run_all, "REPO_ROOT", root)
