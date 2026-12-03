@@ -54,6 +54,7 @@ files = [
   "tools/agent_discovery.py",
   "tools/build-bundle.py",
   "tools/check_public_hygiene.py",
+  "tools/ci_changes.py",
   "tools/control_channel.py",
   "tools/setup_jobs.py",
   "tools/diagnostics.py",

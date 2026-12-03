@@ -135,7 +135,11 @@ To start the platform and index the sample corpus, follow the
 ### Running the checks locally
 
 CI runs these same checks, the Python ones on Linux, macOS, and Windows and the TypeScript tests
-also on Windows (`.github/workflows/ci.yml`). Run them before you push:
+also on Windows and macOS (`.github/workflows/ci.yml`). A pull request that changes only
+documentation (Markdown and images under `docs/`, `mkdocs.yml`, and Markdown files in the
+repository root) skips the Python and TypeScript jobs; the Docs and Public hygiene jobs still
+run, and `main` always runs everything. `tools/ci_changes.py` decides, and the `CI result` job
+is the check the branch ruleset requires. Run the checks before you push:
 
 ```bash
 uv run ruff check .             # lint

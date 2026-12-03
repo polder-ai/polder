@@ -17,8 +17,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    # A pull request that changes documentation only skips the code jobs below: Python and
+    # TypeScript on every OS. Pushes to main and release/**, and manual runs, always run them.
+    # tools/ci_changes.py lists what counts as documentation.
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request checks out its merge commit: HEAD^1 is the base branch.
+          fetch-depth: 2
+      - id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -o pipefail
+          # Run everything outside pull requests, and when HEAD is not the expected merge commit.
+          if [ "$EVENT" != "pull_request" ] || ! git rev-parse -q --verify HEAD^2 > /dev/null; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Classify with the base branch's copy of the script, so a change to the script
+          # itself gets a full run before it decides anything. Without that copy, run everything.
+          if git show HEAD^1:tools/ci_changes.py > "$RUNNER_TEMP/ci_changes.py"; then
+            git diff -z --no-renames --name-only HEAD^1 HEAD \
+              | python3 -I "$RUNNER_TEMP/ci_changes.py" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
   python:
     name: Python ${{ matrix.python }} (${{ matrix.os }})
+    needs: changes
+    # Only an explicit "false" skips: a missing answer runs the job.
+    if: ${{ needs.changes.outputs.code != 'false' }}
     runs-on: ${{ matrix.os }}
     # A hang fails the job within the hour instead of after the 6-hour default (#56).
     timeout-minutes: 30
@@ -48,6 +85,8 @@ jobs:
 
   typescript:
     name: TypeScript
+    needs: changes
+    if: ${{ needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +111,8 @@ jobs:
     # Visual Studio Build Tools preinstalled, which native modules such as better-sqlite3 need
     # when no prebuilt binary matches. macos-latest covers the platform of the macOS bundle.
     name: TypeScript (${{ matrix.os }})
+    needs: changes
+    if: ${{ needs.changes.outputs.code != 'false' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -111,3 +152,42 @@ jobs:
           enable-cache: true
       - run: uv sync --all-packages --locked
       - run: uv run mkdocs build --strict
+
+  result:
+    # The one required check of this workflow (branch ruleset on main). It passes when every job
+    # above passed, or when the code jobs were skipped for a documentation-only pull request, so
+    # the ruleset does not have to name every job of a matrix, and a skipped job blocks nothing.
+    # The rule lives here, not in a script, so no file outside .github/workflows decides it.
+    name: CI result
+    if: ${{ always() }}
+    needs: [changes, python, typescript, typescript-os, hygiene, docs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CODE: ${{ needs.changes.outputs.code }}
+          CHANGES: ${{ needs.changes.result }}
+          HYGIENE: ${{ needs.hygiene.result }}
+          DOCS: ${{ needs.docs.result }}
+          PYTHON: ${{ needs.python.result }}
+          TYPESCRIPT: ${{ needs.typescript.result }}
+          TYPESCRIPT_OS: ${{ needs.typescript-os.result }}
+        run: |
+          failed=0
+          for job in "changes=$CHANGES" "hygiene=$HYGIENE" "docs=$DOCS"; do
+            if [ "${job#*=}" != success ]; then
+              echo "::error::${job%%=*}: ${job#*=}"
+              failed=1
+            fi
+          done
+          # Only an explicit code=false allows a skipped code job, the same rule as their if:.
+          for job in "python=$PYTHON" "typescript=$TYPESCRIPT" "typescript-os=$TYPESCRIPT_OS"; do
+            result="${job#*=}"
+            if [ "$result" = success ] || { [ "$result" = skipped ] && [ "$CODE" = false ]; }; then
+              continue
+            fi
+            echo "::error::${job%%=*}: $result (code=$CODE)"
+            failed=1
+          done
+          if [ "$failed" = 0 ]; then echo "CI passed"; fi
+          exit "$failed"

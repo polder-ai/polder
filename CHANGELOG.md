@@ -11,6 +11,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - CI no longer runs the temporary `TypeScript (Node.js 24)` job; TypeScript is tested on
   Node.js 26 only (#163). Node.js 24.15 and newer stay allowed by the `engines` fields.
+- A pull request that changes only documentation (Markdown and images under `docs/`,
+  `mkdocs.yml`, root Markdown files) no longer runs the Python and TypeScript jobs, including
+  the macOS and Windows ones; Docs and Public hygiene still run, and `main` still runs
+  everything. A new `CI result` job passes only when every job that had to run passed, and
+  replaces the per-job Python and TypeScript checks in the branch ruleset (#221).
 
 ### Security
 
