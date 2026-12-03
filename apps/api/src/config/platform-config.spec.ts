@@ -161,6 +161,15 @@ describe('platform config lookup', () => {
       expect(readPlatformFile(file(join(base, 'b3.yaml'), '---\n'))).toEqual({});
     });
 
+    it('refuses a file with more than 100 aliases', () => {
+      const many = 'a: &a 1\nlist:\n' + '  - *a\n'.repeat(101);
+      expect(() => readPlatformFile(file(join(base, 'aliases.yaml'), many))).toThrow(
+        /is not valid YAML/,
+      );
+      const some = 'a: &a 1\nlist:\n' + '  - *a\n'.repeat(100);
+      expect(readPlatformFile(file(join(base, 'aliases-ok.yaml'), some))['list']).toHaveLength(100);
+    });
+
     it('reads merge keys like PyYAML, and keeps timestamps as strings', () => {
       const text =
         'defaults: &d\n  timeoutMs: 5000\n  topK: 8\nagent:\n  <<: *d\n  topK: 4\n' +
@@ -239,5 +248,20 @@ describe('resolveEnvRefs()', () => {
 
   it('treats an empty variable without a default as missing', () => {
     expect(() => resolveEnvRefs('${EMPTY}', env)).toThrow(/EMPTY \(at <root>\)/);
+  });
+
+  it('keeps a __proto__ key as a plain key instead of changing the prototype of the copy', () => {
+    const parsed = JSON.parse('{"api": {"__proto__": {"admin": true}, "port": 3000}}') as unknown;
+    const api = (resolveEnvRefs(parsed, env) as { api: Record<string, unknown> }).api;
+    expect(Object.getPrototypeOf(api)).toBe(Object.prototype);
+    expect(api['admin']).toBeUndefined();
+    expect(Object.keys(api)).toEqual(['__proto__', 'port']);
+  });
+
+  it('refuses a tree that expands beyond the node limit (aliases of aliases)', () => {
+    // One shared array referenced ten times per level: 10^6 nodes after five levels.
+    let level: unknown = ['x'];
+    for (let i = 0; i < 6; i++) level = Array.from({ length: 10 }, () => level);
+    expect(() => resolveEnvRefs({ root: level }, env)).toThrow(/too large to resolve/);
   });
 });

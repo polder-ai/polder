@@ -704,6 +704,7 @@ describe('validate()', () => {
         sessionMaxAgeMs: 28_800_000,
         autoLogin: true,
         tokenAlgorithms: ['RS256'],
+        clockToleranceSeconds: 30,
       });
       expect(kc).not.toHaveProperty('adminGroup');
     });
@@ -733,6 +734,31 @@ describe('validate()', () => {
       expect(() => validate(withAlgorithms([]), 'dev', ROOT)).toThrow(
         /tokenAlgorithms must be a non-empty array of strings/,
       );
+    });
+
+    it('accepts clockToleranceSeconds from 0 to 300 and refuses anything else', () => {
+      const withTolerance = (clockToleranceSeconds: unknown) =>
+        withIdentity({
+          keycloak: {
+            enabled: true,
+            issuer: `${SSO}/polder`,
+            clientId: 'polder',
+            requiredGroup: 'Polder_Users',
+            redirectUri: 'http://127.0.0.1:3000/api/auth/callback',
+            postLoginRedirect: 'http://127.0.0.1:4200/',
+            clockToleranceSeconds,
+          },
+        });
+      for (const ok of [0, 300]) {
+        expect(
+          validate(withTolerance(ok), 'dev', ROOT).identity.keycloak!.clockToleranceSeconds,
+        ).toBe(ok);
+      }
+      for (const bad of [-1, 301, 1.5]) {
+        expect(() => validate(withTolerance(bad), 'dev', ROOT)).toThrow(
+          /identity\.keycloak\.clockToleranceSeconds must be an integer between 0 and 300/,
+        );
+      }
     });
 
     it('records the mode on the config', () => {
