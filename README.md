@@ -2,10 +2,22 @@
 
 <p align="center"><strong>Reclaim your AI from the cloud.</strong></p>
 
+<p align="center">
+  <a href="https://github.com/polder-ai/polder/releases"><img src="https://img.shields.io/github/v/release/polder-ai/polder?include_prereleases&amp;sort=semver&amp;label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/polder-ai/polder" alt="License: Apache-2.0"></a>
+</p>
+
 Polder is a local-first, self-hosted AI platform for organizations that want to use large language
 models on their own data without handing that data to a cloud AI vendor. It runs open-weight models
 on hardware you already own, keeps every service on infrastructure you control, and works fully
 offline when it has to.
+
+<p align="center">
+  <a href="https://polder-ai.com/#clips"><img src="docs/images/cited-answer.jpg" alt="The Polder web app answers &quot;How quickly must on-call acknowledge a SEV1 page?&quot; with &quot;within 10 minutes&quot;, cites oncall-runbook.md, and lists the four sample documents it searched." width="800"></a>
+  <br>
+  <em>A real answer over the bundled sample documents, from a screen recording of 0.1.0-beta.2.
+  <a href="https://polder-ai.com/#clips">Watch three short clips</a>: ask, add your own documents, and rebrand.</em>
+</p>
 
 > [!IMPORTANT]
 > **Status: beta (0.1.0-beta.2).** All v0.1 components are in the repository and their test suites
