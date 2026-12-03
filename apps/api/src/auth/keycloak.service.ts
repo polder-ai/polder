@@ -12,6 +12,7 @@
  *   3. extractGroups(): flattens the group claims into a clean string array
  *      for the requiredGroup membership check.
  *
+ * Token times (exp, nbf, iat) allow `clockToleranceSeconds` of clock skew.
  * JWKS is cached by jose's createRemoteJWKSet (10-minute default cache age).
  * Written against Keycloak's claims; other OIDC providers work when they
  * put group names in `groups`.
@@ -125,12 +126,25 @@ export class KeycloakService {
    * are not accepted.
    *
    * NOTE: Keycloak access_tokens carry the `aud` of the resource server,
-   * which for a confidential client may differ from the clientId. Audience
-   * verification is skipped here; issuer, algorithm, signature and a required
-   * expiry are checked.
+   * which for a confidential client may differ from the clientId, so jose's
+   * audience check is not used. The token must instead be issued to this
+   * client: `azp` (authorized party) is the clientId, or, without `azp`, the
+   * clientId is in `aud`. Issuer, algorithm, signature and a required expiry
+   * are checked as for the id_token.
    */
   async verifyAccessToken(accessToken: string): Promise<KeycloakClaims> {
     const payload = await this.verify(accessToken, { issuer: this.cfg.issuer });
+    const azp = payload['azp'];
+    const aud = payload.aud;
+    const issuedToUs =
+      typeof azp === 'string'
+        ? azp === this.cfg.clientId
+        : Array.isArray(aud)
+          ? aud.includes(this.cfg.clientId)
+          : aud === this.cfg.clientId;
+    if (!issuedToUs) {
+      throw new Error('access_token was not issued to this client (azp or aud)');
+    }
     return this.shapeClaims(payload);
   }
 
@@ -146,6 +160,7 @@ export class KeycloakService {
         ...options,
         algorithms: this.cfg.tokenAlgorithms,
         requiredClaims: ['exp'],
+        clockTolerance: this.cfg.clockToleranceSeconds,
       });
       return payload;
     } catch (err) {

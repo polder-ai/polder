@@ -33,6 +33,14 @@ import { dataPlatformConfigFile } from './data-dir';
  */
 const PLATFORM_SCHEMA = CORE_SCHEMA.withTags(mergeTag);
 
+/**
+ * Limits for a config file: at most this many aliases (`*name`) when parsing, and this many
+ * nodes when resolving `${NAME}` references. resolveEnvRefs copies the tree, so aliases that
+ * point at aliases would otherwise multiply into a copy far larger than the file.
+ */
+const MAX_ALIASES = 100;
+const MAX_RESOLVED_NODES = 100_000;
+
 /** A line that holds no YAML content: blank, or only a comment. */
 const NO_CONTENT = /^\s*(#.*)?$/;
 
@@ -188,7 +196,7 @@ export function readPlatformFile(path: string): Record<string, unknown> {
   }
   let data: unknown;
   try {
-    data = load(text, { schema: PLATFORM_SCHEMA });
+    data = load(text, { schema: PLATFORM_SCHEMA, maxAliases: MAX_ALIASES });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new PlatformConfigError(`${path} is not valid YAML: ${reason}`);
@@ -214,7 +222,7 @@ export function resolveEnvRefs(
   path = '',
 ): unknown {
   const missing: MissingEnvVar[] = [];
-  const resolved = resolveNode(value, env, path, missing);
+  const resolved = resolveNode(value, env, path, missing, { nodes: 0 });
   if (missing.length > 0) {
     throw new UnresolvedEnvVarError(missing);
   }
@@ -226,7 +234,13 @@ function resolveNode(
   env: NodeJS.ProcessEnv,
   path: string,
   missing: MissingEnvVar[],
+  budget: { nodes: number },
 ): unknown {
+  if (++budget.nodes > MAX_RESOLVED_NODES) {
+    throw new PlatformConfigError(
+      `config is too large to resolve: more than ${MAX_RESOLVED_NODES} values (aliases expand)`,
+    );
+  }
   if (typeof value === 'string') {
     return value.replace(REF, (match: string, name?: string, fallback?: string) => {
       if (name === undefined) return '${'; // the $${ escape
@@ -238,14 +252,17 @@ function resolveNode(
     });
   }
   if (Array.isArray(value)) {
-    return value.map((item, i) => resolveNode(item, env, `${path}[${i}]`, missing));
+    return value.map((item, i) => resolveNode(item, env, `${path}[${i}]`, missing, budget));
   }
   if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) {
-      out[key] = resolveNode(item, env, path ? `${path}.${key}` : key, missing);
-    }
-    return out;
+    // fromEntries defines each key as an own property, so a `__proto__` key stays a plain key
+    // instead of replacing the copy's prototype.
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        resolveNode(item, env, path ? `${path}.${key}` : key, missing, budget),
+      ]),
+    );
   }
   return value;
 }

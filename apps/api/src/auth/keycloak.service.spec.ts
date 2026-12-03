@@ -12,13 +12,7 @@
  * built from a key pair generated per run.
  */
 
-import {
-  createLocalJWKSet,
-  exportJWK,
-  generateKeyPair,
-  SignJWT,
-  type JWK,
-} from 'jose';
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 
 import type { KeycloakConfig } from '../config/configuration';
 
@@ -46,6 +40,7 @@ function config(overrides: Partial<KeycloakConfig> = {}): KeycloakConfig {
     redirectUri: 'https://127.0.0.1:3000/api/auth/callback',
     postLoginRedirect: 'https://127.0.0.1:4200/',
     tokenAlgorithms: ['RS256'],
+    clockToleranceSeconds: 0,
     clientSecretEnv: SECRET_ENV,
     ...overrides,
   };
@@ -233,6 +228,41 @@ describe('KeycloakService.verifyIdToken() against a JWKS', () => {
     const token = await tokenWithoutExp();
     await expect(svc.verifyIdToken(token, 'n-1')).rejects.toThrow(/"exp" claim/);
     await expect(svc.verifyAccessToken(token)).rejects.toThrow(/"exp" claim/);
+  });
+
+  it('allows clockToleranceSeconds of skew on exp, and no more', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const expiredAgo = (seconds: number) =>
+      new SignJWT({ nonce: 'n-1' })
+        .setProtectedHeader({ alg: 'RS256', kid: 'spec-key' })
+        .setSubject('sub-1')
+        .setIssuer(ISSUER)
+        .setAudience('polder')
+        .setIssuedAt(now - 600)
+        .setExpirationTime(now - seconds)
+        .sign(privateKey);
+    const tolerant = service({ clockToleranceSeconds: 30 });
+    (tolerant as unknown as { jwks: unknown }).jwks = createLocalJWKSet({ keys: [jwk] });
+    await expect(tolerant.verifyIdToken(await expiredAgo(10), 'n-1')).resolves.toMatchObject({
+      sub: 'sub-1',
+    });
+    await expect(tolerant.verifyIdToken(await expiredAgo(60), 'n-1')).rejects.toThrow(/exp/);
+    await expect(svc.verifyIdToken(await expiredAgo(10), 'n-1')).rejects.toThrow(/exp/);
+  });
+
+  it('accepts an access token only when it was issued to this client (azp, else aud)', async () => {
+    await expect(svc.verifyAccessToken(await idToken({ azp: 'polder' }))).resolves.toMatchObject({
+      sub: 'sub-1',
+    });
+    await expect(
+      svc.verifyAccessToken(await idToken({ azp: 'polder' }, { audience: 'account' })),
+    ).resolves.toMatchObject({ sub: 'sub-1' });
+    await expect(svc.verifyAccessToken(await idToken({ azp: 'other-client' }))).rejects.toThrow(
+      /not issued to this client/,
+    );
+    await expect(svc.verifyAccessToken(await idToken({}, { audience: 'account' }))).rejects.toThrow(
+      /not issued to this client/,
+    );
   });
 
   it('rejects a token whose algorithm is not in tokenAlgorithms, even with a known key', async () => {

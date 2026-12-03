@@ -205,6 +205,11 @@ export interface KeycloakConfig {
    * algorithm out, even when its key is in the JWKS.
    */
   tokenAlgorithms: string[];
+  /**
+   * Seconds of clock skew allowed between the gateway and the identity provider when checking
+   * a token's exp, nbf and iat. Default 30, at most 300.
+   */
+  clockToleranceSeconds: number;
 }
 
 /**
@@ -454,6 +459,7 @@ const KEYCLOAK_OVERLAY: Branch = {
   postLoginRedirect: 'string',
   clientSecretEnv: 'string',
   tokenAlgorithms: 'strings',
+  clockToleranceSeconds: 'number',
 };
 
 /** Sections the API owns: every key is known, an unknown one is a boot error. */
@@ -694,6 +700,11 @@ const NON_NEGATIVE_INT: NumberRule = {
   what: 'a non-negative integer',
 };
 const ANY_NUMBER: NumberRule = { test: () => true, what: 'a finite number' };
+/** Clock skew allowed on token times: more than five minutes would hide a real clock problem. */
+const CLOCK_TOLERANCE_SECONDS: NumberRule = {
+  test: (v) => Number.isInteger(v) && v >= 0 && v <= 300,
+  what: 'an integer between 0 and 300',
+};
 
 /** Reads one mapping of the raw config with type checks; absent or null keys get the default. */
 class Section {
@@ -1088,6 +1099,7 @@ function validateKeycloak(identity: Section, mode: RuntimeMode): KeycloakConfig 
     postLoginRedirect: required('postLoginRedirect'),
     clientSecretEnv,
     tokenAlgorithms,
+    clockToleranceSeconds: kc.num('clockToleranceSeconds', 30, CLOCK_TOLERANCE_SECONDS),
   };
 }
 
