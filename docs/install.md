@@ -75,8 +75,7 @@ instead. It uses a Git checkout.
     ```
 
     Only assets of a **published** release count: a draft is not a release, and its files carry
-    no attestation you should trust. This check has not been run against a published release
-    yet. The checksum is the check that works today.
+    no attestation you should trust. This check passes for both downloads of 0.1.0-beta.2.
 
 ## Extract to a short path
 
@@ -180,8 +179,7 @@ Remove the mark from the install folder instead. Do the steps in this order:
 
     The checksum proves that your download is intact. It does not prove who built it: the
     `.sha256` file comes from the same release page as the ZIP. The attestation check in
-    [Download and verify](#download-and-verify) (step 4) is meant to cover that, but it has not
-    been run against a published release yet.
+    [Download and verify](#download-and-verify) (step 4) covers that.
 
     This is a workaround for unsigned beta builds, not a fix. Signing and notarization are
     planned for launch.
