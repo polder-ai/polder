@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-03
+
+The second beta moves the bundle to Node.js 26 LTS, makes the web app smaller and gives its forms
+one style, and tightens Keycloak sign-in. The database schema is unchanged since 0.1.0-beta.1
+(migrations up to 000012), so an existing data folder opens as it is. The downloads are still
+unsigned; signed Windows builds and a desktop app move to a later beta (see the
+[roadmap](docs/roadmap.md)).
+
 ### Added
 
 - The web build precompresses the web app (#188): it writes a Brotli and a gzip file next to each
@@ -24,20 +32,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Node.js 26 LTS is now the recommended and bundled Node.js (#162). The bundles run Node.js
+  26.13.1 (0.1.0-beta.1 ran 24.22.3). `.node-version` and `@types/node` follow. `engines` is
+  unchanged (`^22.22.3 || >=24.15`), so Node.js 22.22.3 or newer and 24.15 or newer still run
+  Polder from source. Setup and `polder doctor` name the LTS from `.node-version`, run-all's hint
+  uses its major, and setup's minimum check now matches `engines`. During the move CI also tested
+  Node.js 24, and the TypeScript tests now run on macOS too (#163).
 - The bundle build runs a pinned pnpm tarball from registry.npmjs.org, verified against npm's
   SHA-512 `dist.integrity`, instead of Corepack, because Node.js 25 and newer ship no Corepack
-  (#161). Nothing changes for bundle users. Setup, `polder doctor`, and run-all now print
-  `npm install -g pnpm@<version>` when neither pnpm nor Corepack is found. See
+  (#161). Nothing changes for bundle users. From source, install pnpm with
+  `npm install -g pnpm@<version>`; `corepack enable` stays an option on Node.js 22 and 24. Setup,
+  `polder doctor`, and run-all print that command when neither pnpm nor Corepack is found. See
   [troubleshooting](docs/troubleshooting.md#neither-pnpm-nor-corepack-found).
-- Node.js 26 LTS is now the recommended and bundled Node.js (#162). `.node-version` and
-  `@types/node` follow, and the bundle runs Node.js 26.x. Node.js 26 ships no Corepack, so install
-  pnpm with `npm install -g pnpm@<version>` (see the entry above); `corepack enable` stays an
-  option on Node.js 22 and 24. `engines` is unchanged (`^22.22.3 || >=24.15`), so Node.js 22.22.3
-  or newer and 24.15 or newer still run Polder. Setup and `polder doctor` name the LTS from
-  `.node-version`, run-all's hint uses its major, and setup's minimum check now matches `engines`.
-- CI tests Node.js 24 next to 26 until 0.1.0-beta.2, and the TypeScript tests also run on macOS
-  (#163).
-
 - The gateway reads YAML with js-yaml 5 (#206). It keeps merge keys (`<<: *defaults`), which
   js-yaml 4 and the Python services also read, and a config file that holds only blank lines or
   comments still counts as empty. An unquoted timestamp such as `access.sessionsNotBefore:
@@ -55,7 +61,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of the browser's defaults: the "Answer from" project picker in the chat, the search
   field in the thread list, the settings page with the logo upload, the setup wizard, and the
   access administration now match the projects page in both themes. Primary buttons in the
-  access administration now use the accent color. Nothing changes in what the controls do.
+  access administration now use the accent color. Nothing changes in what the controls do
+  (#213).
+- Dependencies, net change since 0.1.0-beta.1: jose 6 (#199), typeorm 1.1 (#178, which clears the
+  `pnpm audit --prod` findings in `glob` and `minimatch`), marked 18.3 (#185), and NestJS 12.6.2
+  and vitest 5.1.2 (#198) in the gateway and web app; eslint 10 (#180), typescript-eslint 8.74
+  (#185), jsdom 31 (#186), and `@types/uuid` 11 (#181) in the development tooling; minor and patch
+  releases of four Python dependencies, among them reportlab 5.1.2 and transformers 5.24.1 (#182,
+  #201); and three GitHub Actions updates (#176).
 
 ### Removed
 
@@ -68,17 +81,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
-- Keycloak sign-in pins the token signing algorithm and requires `exp`. The gateway accepts ID
-  and access tokens only when they are signed with an algorithm listed in the new
+- Keycloak sign-in pins the token signing algorithm and requires `exp` (#207). The gateway accepts
+  ID and access tokens only when they are signed with an algorithm listed in the new
   `identity.keycloak.tokenAlgorithms` (default `[RS256]`, Keycloak's realm default; asymmetric
   algorithms only) and carry an expiry. Before, a token without `exp` that the realm signed never
   expired. Realms that sign with another algorithm, such as `ES256`, must set the key.
 - Keycloak sign-in allows 30 seconds of clock skew between the gateway and the identity provider
-  on token expiry and not-before times (`identity.keycloak.clockToleranceSeconds`, 0 to 300), so a slightly fast or
-  slow clock no longer fails sign-ins. The access-token fallback of the callback now also checks
-  that the token was issued to Polder's client (`azp`, or `aud` when `azp` is absent).
+  on token expiry and not-before times (`identity.keycloak.clockToleranceSeconds`, 0 to 300), so a
+  slightly fast or slow clock no longer fails sign-ins (#209). The access-token fallback of the
+  callback now also checks that the token was issued to Polder's client (`azp`, or `aud` when
+  `azp` is absent).
 - The config loader refuses a YAML file with more than 100 aliases and stops resolving `${NAME}`
-  references past 100,000 values, so aliases that point at aliases cannot blow up memory. A
+  references past 100,000 values, so aliases that point at aliases cannot blow up memory (#209). A
   `__proto__` key in the config stays a plain key.
 - Patched `cross-spawn`, `glob`, and `minimatch` in the development tooling (eslint, jest) to
   close five Dependabot alerts (#205). Nothing the gateway or the bundle runs was affected.
@@ -553,7 +567,8 @@ and evaluation sets per agent (see the roadmap).
 - The API checks the id_token nonce, requires a session secret of at least 32 characters, and
   allows anonymous mode only on loopback.
 
-[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.1...main
+[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.2...main
+[0.1.0-beta.2]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/polder-ai/polder/compare/v0.1.0-alpha.3...v0.1.0-beta.1
 [0.1.0-alpha.3]: https://github.com/polder-ai/polder/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/polder-ai/polder/compare/v0.1.0-alpha.1...v0.1.0-alpha.2

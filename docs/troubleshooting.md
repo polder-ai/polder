@@ -512,6 +512,29 @@ Compare the two on your own files first with the
 The `apple-silicon-36gb` and `strix-halo-128gb` profiles run no inference server, so their profile
 overlay keeps `ollama` as the backend. Leave those on Ollama.
 
+### Keycloak sign-in fails after an upgrade: the token algorithm is not allowed
+
+This applies only when you sign in through Keycloak (`identity.keycloak.enabled: true`). Since
+0.1.0-beta.2, the gateway accepts a token only when it is signed with an algorithm listed in
+`identity.keycloak.tokenAlgorithms`. The default is `[RS256]`, Keycloak's realm default. A realm
+that signs with another algorithm fails at sign-in, and the gateway log says:
+
+```text
+token exchange or verification failed: token is signed with "ES256", which identity.keycloak.tokenAlgorithms (RS256) does not allow; add the realm's algorithm to that list
+```
+
+Add the realm's algorithm to `polder.yaml` and restart Polder. Only asymmetric algorithms are
+accepted:
+
+```yaml
+identity:
+  keycloak:
+    tokenAlgorithms: [ES256]
+```
+
+The gateway also requires an `exp` claim on every token and allows 30 seconds of clock skew
+(`identity.keycloak.clockToleranceSeconds`, 0 to 300). `polder.example.yaml` lists both keys.
+
 ## Asking questions
 
 ### No relevant information was found in the connected sources. Try rephrasing your question.

@@ -1,6 +1,6 @@
 [project]
 name = "polder-launcher"
-version = "0.1.0b1"
+version = "0.1.0b2"
 description = "The `polder` command: start, stop, and check a local Polder without a terminal session."
 readme = "README.md"
 license = "Apache-2.0"
