@@ -1014,7 +1014,7 @@ describe('access (roles and permissions)', () => {
     ).toThrow(/access\.sessionsNotBefore must be an ISO-8601 date-time with an offset/);
     expect(() =>
       validate(withAccess({ sessionsNotBefore: new Date('2026-10-01T04:00:00Z') }), 'dev', ROOT),
-    ).toThrow(/access\.sessionsNotBefore must be a quoted string/);
+    ).toThrow(/access\.sessionsNotBefore must be a string .*, not a Date/);
   });
 
   it('validates on its own too, for specs that build an AccessConfig', () => {
