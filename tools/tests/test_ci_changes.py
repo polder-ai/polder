@@ -106,7 +106,8 @@ def _classify(stdin: bytes) -> str:
     done = subprocess.run(
         [sys.executable, "-I", str(SCRIPT)], input=stdin, capture_output=True, check=True
     )
-    return done.stdout.decode()
+    # Windows writes \r\n; the workflow runs the script on Linux only.
+    return done.stdout.decode().replace("\r\n", "\n")
 
 
 def test_classify_prints_one_output_line() -> None:
