@@ -47,7 +47,7 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
         <input
           #createInput
           id="pl-project-create-name"
-          class="field"
+          class="pl-input field"
           type="text"
           autocomplete="off"
           data-testid="project-create-name"
@@ -59,7 +59,7 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
         />
         <button
           type="submit"
-          class="btn btn-primary"
+          class="pl-btn pl-btn--primary"
           data-testid="project-create-submit"
           [disabled]="creating() || newName().trim() === ''"
         >
@@ -73,7 +73,7 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
         <div class="banner banner-error" role="alert" data-testid="projects-error">
           {{ message | plText }}
           @if (loadFailed()) {
-            <button type="button" class="btn" data-testid="projects-retry" (click)="load()">
+            <button type="button" class="pl-btn" data-testid="projects-retry" (click)="load()">
               {{ 'projects.list.retry' | transloco }}
             </button>
           }
@@ -100,7 +100,7 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
                   <input
                     #renameInput
                     [id]="'pl-project-rename-' + p.id"
-                    class="field"
+                    class="pl-input field"
                     type="text"
                     autocomplete="off"
                     data-testid="project-rename-input"
@@ -111,7 +111,7 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
                   />
                   <button
                     type="submit"
-                    class="btn btn-primary"
+                    class="pl-btn pl-btn--primary"
                     data-testid="project-rename-save"
                     [attr.aria-label]="'projects.list.saveLabel' | transloco: { name: p.name }"
                     [disabled]="busyId() === p.id || (renaming()?.value ?? '').trim() === ''"
@@ -120,7 +120,7 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
                   </button>
                   <button
                     type="button"
-                    class="btn"
+                    class="pl-btn"
                     data-testid="project-rename-cancel"
                     (click)="cancelRename(p.id)"
                   >
@@ -148,7 +148,7 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
                 <div class="row-actions">
                   <button
                     type="button"
-                    class="btn"
+                    class="pl-btn"
                     data-testid="project-rename"
                     [attr.data-rename-for]="p.id"
                     [attr.aria-label]="'projects.list.renameLabel' | transloco: { name: p.name }"
@@ -159,7 +159,7 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
                   </button>
                   <button
                     type="button"
-                    class="btn btn-danger"
+                    class="pl-btn pl-btn--danger"
                     data-testid="project-delete"
                     [attr.aria-label]="'projects.list.deleteLabel' | transloco: { name: p.name }"
                     [disabled]="busyId() === p.id"
@@ -216,43 +216,7 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
       }
       .field {
         flex: 1 1 220px;
-        min-width: 0;
-        background: var(--pl-bg);
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        border-radius: 6px;
-        padding: 7px 10px;
-        font: inherit;
-        font-size: 0.9rem;
-      }
-      .btn {
-        background: transparent;
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        padding: 6px 14px;
-        border-radius: 6px;
-        cursor: pointer;
-        font: inherit;
-        font-size: 0.84rem;
-      }
-      .btn:hover:not(:disabled) {
-        background: var(--pl-hover);
-      }
-      .btn:disabled {
-        opacity: 0.5;
-        cursor: default;
-      }
-      .btn-primary {
-        background: var(--pl-accent);
-        border-color: var(--pl-accent);
-        color: var(--pl-on-accent);
-      }
-      .btn-primary:hover:not(:disabled) {
-        background: var(--pl-accent);
-        filter: brightness(1.08);
-      }
-      .btn-danger {
-        color: var(--pl-danger);
+        width: auto;
       }
       .muted {
         color: var(--pl-fg-muted);

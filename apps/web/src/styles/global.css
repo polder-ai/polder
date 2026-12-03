@@ -178,3 +178,220 @@ markdown blockquote {
 .hljs-strong {
   font-weight: 600;
 }
+
+/*
+ * Form controls: opt-in classes shared by every page, so buttons, fields,
+ * selects and file pickers look the same and follow the theme and the
+ * brand colours (tokens only, never fixed colours). Controls in one row
+ * share one height (--pl-control-height) and the 6px radius. The keyboard
+ * focus ring is the global one above. Checkboxes and radios stay native and
+ * only take the accent. Motion is off for prefers-reduced-motion.
+ */
+:root {
+  --pl-control-height: 34px;
+  --pl-control-radius: 6px;
+}
+
+/* Controls take the page font, not the browser's own. */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--pl-accent);
+}
+
+.pl-btn,
+.pl-input,
+.pl-select {
+  font: inherit;
+  font-size: 0.88rem;
+  line-height: 1.25;
+  border-radius: var(--pl-control-radius);
+  border: 1px solid var(--pl-border);
+  color: var(--pl-fg);
+  min-height: var(--pl-control-height);
+  margin: 0;
+}
+
+/* Buttons: also on <a> and <label> that act as buttons. */
+.pl-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 14px;
+  background: transparent;
+  cursor: pointer;
+  text-decoration: none;
+  text-align: center;
+  font-size: 0.84rem;
+}
+.pl-btn:hover:not(:disabled, [aria-disabled='true']) {
+  background: var(--pl-hover);
+  text-decoration: none;
+}
+.pl-btn:disabled,
+.pl-btn[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+.pl-btn--primary {
+  background: var(--pl-accent);
+  border-color: var(--pl-accent);
+  color: var(--pl-on-accent);
+}
+.pl-btn--primary:hover:not(:disabled, [aria-disabled='true']) {
+  background: var(--pl-accent);
+  filter: brightness(1.08);
+}
+.pl-btn--danger {
+  color: var(--pl-danger);
+}
+.pl-btn--sm {
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: 0.78rem;
+}
+
+/* Text-like fields: text, number, search, colour hex text and textarea. */
+.pl-input,
+.pl-select {
+  display: block;
+  background: var(--pl-bg);
+  padding: 0 10px;
+  width: 100%;
+  min-width: 0;
+}
+.pl-input::placeholder {
+  color: var(--pl-fg-muted);
+  opacity: 1;
+}
+.pl-input:hover:not(:disabled, :read-only),
+.pl-select:hover:not(:disabled) {
+  border-color: var(--pl-fg-muted);
+}
+.pl-input:disabled,
+.pl-select:disabled {
+  opacity: 0.5;
+  cursor: default;
+  background: var(--pl-bg-muted);
+}
+textarea.pl-input {
+  padding: 7px 10px;
+  resize: vertical;
+}
+.pl-input--inline,
+.pl-select--inline {
+  display: inline-block;
+  width: auto;
+}
+
+/* Native <select> with a chevron drawn from two gradients in a token colour,
+   so it shows in both themes and needs no image. */
+.pl-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+  cursor: pointer;
+  background-color: var(--pl-bg);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--pl-fg-muted) 50%),
+    linear-gradient(135deg, var(--pl-fg-muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 16px) 50%,
+    calc(100% - 11px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+.pl-select:disabled {
+  cursor: default;
+}
+
+/* Native colour input as a tidy swatch. */
+input[type='color'].pl-color {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  width: 44px;
+  height: var(--pl-control-height);
+  padding: 3px;
+  margin: 0;
+  background: var(--pl-bg);
+  border: 1px solid var(--pl-border);
+  border-radius: var(--pl-control-radius);
+  cursor: pointer;
+}
+input[type='color'].pl-color::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+input[type='color'].pl-color::-webkit-color-swatch {
+  border: 0;
+  border-radius: 3px;
+}
+input[type='color'].pl-color::-moz-color-swatch {
+  border: 0;
+  border-radius: 3px;
+}
+input[type='color'].pl-color:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/*
+ * File picker: a <label class="pl-btn pl-file__button"> around a visually hidden but still
+ * focusable <input type="file" class="pl-file__input">. The label text names the input.
+ */
+.pl-file__input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  overflow: hidden;
+  cursor: pointer;
+  /* The ring is drawn on the button the input sits in, below. */
+  outline: none;
+}
+.pl-file__button:has(.pl-file__input:focus-visible) {
+  outline: 2px solid var(--pl-focus-ring);
+  outline-offset: 2px;
+}
+.pl-file__button:has(.pl-file__input:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+.pl-file__button:has(.pl-file__input:disabled):hover {
+  background: transparent;
+}
+.pl-file__button:has(.pl-file__input:disabled) .pl-file__input {
+  cursor: default;
+}
+/* Windows high contrast: gradients are dropped there, so let the select draw its own arrow, and
+   keep a visible ring on the file input itself. */
+@media (forced-colors: active) {
+  .pl-select {
+    appearance: auto;
+  }
+  .pl-file__input:focus-visible {
+    outline: 2px solid CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pl-btn,
+  .pl-input,
+  .pl-select {
+    transition:
+      background-color 0.12s ease,
+      border-color 0.12s ease,
+      filter 0.12s ease;
+  }
+}

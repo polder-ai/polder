@@ -84,8 +84,9 @@ function toModel(preset: AccessPreviewRequest | null): PreviewModel {
                   (change)="toggleRole(r.id)"
                 />
                 <span
-                  >{{ r.label }} <code class="mono">{{ r.groupName }}</code
-                  >{{ r.enabled ? '' : ' ' + ('admin.preview.inactive' | transloco) }}</span
+                  >{{ r.label }} <code class="mono">{{ r.groupName }}</code>{{
+                    r.enabled ? '' : ' ' + ('admin.preview.inactive' | transloco)
+                  }}</span
                 >
               </label>
             } @empty {
@@ -111,7 +112,7 @@ function toModel(preset: AccessPreviewRequest | null): PreviewModel {
               <input
                 #groupInput
                 type="text"
-                class="mono"
+                class="pl-input mono"
                 [attr.aria-label]="'admin.preview.addGroup' | transloco"
                 [attr.placeholder]="'admin.preview.groupPlaceholder' | transloco"
                 (keydown.enter)="addTyped(groupInput)"
@@ -136,7 +137,7 @@ function toModel(preset: AccessPreviewRequest | null): PreviewModel {
             </label>
           </fieldset>
 
-          <button type="button" class="btn btn-primary" (click)="run(groupInput)">
+          <button type="button" class="pl-btn pl-btn--primary" (click)="run(groupInput)">
             {{ 'admin.preview.run' | transloco }}
           </button>
         </div>
@@ -165,8 +166,7 @@ function toModel(preset: AccessPreviewRequest | null): PreviewModel {
               <ul class="rows" data-testid="preview-sources">
                 @for (row of sourceRows(); track row.key) {
                   <li>
-                    <span class="what">{{ row.label }}</span
-                    ><span class="via">{{ row.via }}</span>
+                    <span class="what">{{ row.label }}</span><span class="via">{{ row.via }}</span>
                   </li>
                 } @empty {
                   <li class="off">{{ 'admin.preview.noSources' | transloco }}</li>
@@ -308,12 +308,8 @@ function toModel(preset: AccessPreviewRequest | null): PreviewModel {
       }
       input[type='text'] {
         flex: 1;
+        width: auto;
         min-width: 120px;
-        background: var(--pl-bg);
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        border-radius: 6px;
-        padding: 5px 8px;
       }
       .facts {
         display: grid;
@@ -361,21 +357,6 @@ function toModel(preset: AccessPreviewRequest | null): PreviewModel {
       .muted {
         color: var(--pl-fg-muted);
         font-size: 0.84rem;
-      }
-      .btn {
-        background: transparent;
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        padding: 6px 14px;
-        border-radius: 6px;
-        cursor: pointer;
-        font-size: 0.82rem;
-      }
-      .btn:hover {
-        background: var(--pl-hover);
-      }
-      .btn-primary {
-        background: var(--pl-bg-muted);
       }
       .link {
         background: none;

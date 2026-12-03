@@ -33,7 +33,7 @@ import { ProjectsService } from '../../services/projects.service';
         </label>
         <select
           id="pl-project-picker-select"
-          class="picker-select"
+          class="pl-select pl-select--inline picker-select"
           data-testid="project-select"
           [attr.aria-describedby]="selected() ? 'pl-project-picker-hint' : null"
           (change)="onChange($event)"
@@ -49,7 +49,7 @@ import { ProjectsService } from '../../services/projects.service';
         @if (loadFailed()) {
           <p class="picker-note picker-error" role="alert" data-testid="project-load-failed">
             {{ 'chat.project.loadFailed' | transloco }}
-            <button type="button" class="picker-retry" (click)="load()">
+            <button type="button" class="pl-btn pl-btn--sm picker-retry" (click)="load()">
               {{ 'chat.project.retry' | transloco }}
             </button>
           </p>
@@ -85,12 +85,6 @@ import { ProjectsService } from '../../services/projects.service';
       .picker-select {
         min-width: 0;
         max-width: 100%;
-        background: var(--pl-bg);
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        border-radius: 6px;
-        padding: 5px 8px;
-        font: inherit;
       }
       .picker-manage {
         margin-left: auto;
@@ -108,16 +102,6 @@ import { ProjectsService } from '../../services/projects.service';
       }
       .picker-retry {
         margin-left: 6px;
-        background: transparent;
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        border-radius: 6px;
-        padding: 2px 8px;
-        cursor: pointer;
-        font: inherit;
-      }
-      .picker-retry:hover {
-        background: var(--pl-hover);
       }
     `,
   ],

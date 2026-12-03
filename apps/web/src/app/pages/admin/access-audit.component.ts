@@ -45,7 +45,11 @@ import { errorDetail, injectTranslate, lastLoaded, loadFailure, reloadFailed } f
     <div class="page">
       <div class="page-head">
         <h1>{{ 'admin.audit.title' | transloco }}</h1>
-        <select [formField]="roleFilter" [attr.aria-label]="'admin.audit.filterLabel' | transloco">
+        <select
+          class="pl-select pl-select--inline"
+          [formField]="roleFilter"
+          [attr.aria-label]="'admin.audit.filterLabel' | transloco"
+        >
           <option value="">{{ 'admin.audit.filterAll' | transloco }}</option>
           @for (r of roles(); track r.id) {
             <option [value]="r.id">{{ roleLabel(r) }}</option>
@@ -89,7 +93,7 @@ import { errorDetail, injectTranslate, lastLoaded, loadFailure, reloadFailed } f
                 <span class="target">{{ target(e) }}</span>
                 <button
                   type="button"
-                  class="mini"
+                  class="pl-btn pl-btn--sm mini"
                   [attr.aria-expanded]="open"
                   [attr.aria-controls]="'audit-' + e.id"
                   [attr.aria-label]="
@@ -115,7 +119,7 @@ import { errorDetail, injectTranslate, lastLoaded, loadFailure, reloadFailed } f
           <div class="banner banner-error" role="alert">{{ message | plText }}</div>
         }
         @if (nextCursor()) {
-          <button type="button" class="btn" (click)="loadMore()" [disabled]="loadingMore()">
+          <button type="button" class="pl-btn" (click)="loadMore()" [disabled]="loadingMore()">
             {{ (loadingMore() ? 'admin.common.loading' : 'admin.audit.older') | transloco }}
           </button>
         }
@@ -143,13 +147,6 @@ import { errorDetail, injectTranslate, lastLoaded, loadFailure, reloadFailed } f
         font-size: 0.78rem;
       }
       select {
-        background: var(--pl-bg);
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        border-radius: 6px;
-        padding: 5px 8px;
-        font-size: 0.84rem;
-        min-width: 0;
         max-width: 60%;
       }
       .log-head,
@@ -190,32 +187,6 @@ import { errorDetail, injectTranslate, lastLoaded, loadFailure, reloadFailed } f
       }
       .diff li + li {
         margin-top: 2px;
-      }
-      .mini {
-        background: transparent;
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg-muted);
-        border-radius: 6px;
-        padding: 2px 8px;
-        cursor: pointer;
-        font-size: 0.76rem;
-        white-space: nowrap;
-      }
-      .btn {
-        background: transparent;
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        padding: 6px 14px;
-        border-radius: 6px;
-        cursor: pointer;
-        font-size: 0.82rem;
-      }
-      .btn:hover {
-        background: var(--pl-hover);
-      }
-      .btn:disabled {
-        opacity: 0.5;
-        cursor: default;
       }
       .muted {
         color: var(--pl-fg-muted);

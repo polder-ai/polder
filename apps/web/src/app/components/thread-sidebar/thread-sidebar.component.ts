@@ -105,7 +105,7 @@ function byTestId(testId: string): string {
       <input
         #searchInput
         type="text"
-        class="search-input"
+        class="pl-input search-input"
         data-testid="search-input"
         [attr.aria-label]="'shell.sidebar.searchLabel' | transloco"
         [attr.placeholder]="'shell.sidebar.searchPlaceholder' | transloco"
@@ -302,11 +302,6 @@ function byTestId(testId: string): string {
         color: var(--pl-fg);
       }
       .search-input {
-        background: var(--pl-bg);
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        padding: 6px 10px;
-        border-radius: 6px;
         font-size: 0.85rem;
       }
       .thread-list {

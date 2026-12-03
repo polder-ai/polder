@@ -50,7 +50,7 @@ type Values = Record<AppSettingKey, string>;
         {{ err | plText }}
       </div>
       <div class="actions">
-        <button type="button" data-testid="branding-skip" (click)="done.emit()">
+        <button type="button" class="pl-btn" data-testid="branding-skip" (click)="done.emit()">
           {{ 'setup.branding.skip' | transloco }}
         </button>
       </div>
@@ -69,6 +69,7 @@ type Values = Record<AppSettingKey, string>;
             <span>{{ 'admin.settings.productName' | transloco }}</span>
             <input
               type="text"
+              class="pl-input"
               name="productName"
               maxlength="60"
               data-testid="branding-productName"
@@ -83,6 +84,7 @@ type Values = Record<AppSettingKey, string>;
             <span>{{ 'admin.settings.assistantName' | transloco }}</span>
             <input
               type="text"
+              class="pl-input"
               name="assistantName"
               maxlength="24"
               data-testid="branding-assistantName"
@@ -119,6 +121,7 @@ type Values = Record<AppSettingKey, string>;
                       <span class="color-row">
                         <input
                           type="color"
+                          class="pl-color"
                           [id]="'setup-color-' + theme + '-' + role"
                           [attr.data-testid]="'branding-' + key"
                           [attr.aria-invalid]="fix ? 'true' : null"
@@ -136,7 +139,7 @@ type Values = Record<AppSettingKey, string>;
                       @if (fix) {
                         <button
                           type="button"
-                          class="fix"
+                          class="pl-btn fix"
                           [attr.data-testid]="'branding-fix-' + key"
                           (click)="applyFix(key, fix.hex)"
                         >
@@ -158,11 +161,17 @@ type Values = Record<AppSettingKey, string>;
           </div>
         }
         <div class="actions">
-          <button type="submit" class="primary" data-testid="branding-save" [disabled]="saving()">
+          <button
+            type="submit"
+            class="pl-btn pl-btn--primary"
+            data-testid="branding-save"
+            [disabled]="saving()"
+          >
             {{ (dirty() ? 'setup.branding.save' : 'setup.next') | transloco }}
           </button>
           <button
             type="button"
+            class="pl-btn"
             data-testid="branding-skip"
             [disabled]="saving()"
             (click)="done.emit()"
@@ -190,6 +199,11 @@ type Values = Record<AppSettingKey, string>;
         flex-direction: column;
         gap: 4px;
         margin-top: 12px;
+      }
+      .field > span,
+      .field > label {
+        font-weight: 500;
+        font-size: 0.9rem;
       }
       .field input[type='text'] {
         max-width: 360px;

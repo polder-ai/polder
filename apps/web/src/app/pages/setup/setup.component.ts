@@ -154,7 +154,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
           <div class="banner error" role="alert" data-testid="poll-stopped">
             <p>{{ 'setup.pollStopped' | transloco }}</p>
             <p>{{ statusError() | plText }}</p>
-            <button type="button" data-testid="poll-retry" (click)="retryStatus()">
+            <button class="pl-btn" type="button" data-testid="poll-retry" (click)="retryStatus()">
               {{ 'setup.retry' | transloco }}
             </button>
           </div>
@@ -187,7 +187,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
             @case ('sign-in') {
               <p data-testid="sign-in">{{ 'setup.steps.sign-in.body' | transloco }}</p>
               <p>{{ 'setup.steps.sign-in.next' | transloco }}</p>
-              <a routerLink="/" class="button primary">{{ 'setup.toChat' | transloco }}</a>
+              <a routerLink="/" class="pl-btn pl-btn--primary">{{ 'setup.toChat' | transloco }}</a>
             }
 
             @case ('session-ended') {
@@ -267,7 +267,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                   <div class="actions">
                     <button
                       type="button"
-                      class="primary"
+                      class="pl-btn pl-btn--primary"
                       data-testid="confirm-profile"
                       [disabled]="!choice()"
                       (click)="confirmProfile()"
@@ -282,7 +282,12 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                 }
               }
               @if (hw?.state === 'failed' || hw?.state === 'cancelled' || actionError()) {
-                <button type="button" data-testid="hardware-retry" (click)="retryHardware()">
+                <button
+                  class="pl-btn"
+                  type="button"
+                  data-testid="hardware-retry"
+                  (click)="retryHardware()"
+                >
                   {{ 'setup.retry' | transloco }}
                 </button>
               }
@@ -309,6 +314,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                     <p>{{ 'setup.steps.models.downloadBody' | transloco }}</p>
                     @if (!confirmingDownload()) {
                       <button
+                        class="pl-btn"
                         type="button"
                         data-testid="download"
                         [disabled]="!profile() || acting()"
@@ -340,7 +346,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                         <div class="actions">
                           <button
                             type="button"
-                            class="primary"
+                            class="pl-btn pl-btn--primary"
                             data-testid="download-confirm"
                             [disabled]="acting()"
                             (click)="download()"
@@ -348,6 +354,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                             {{ 'setup.steps.models.network.confirm' | transloco }}
                           </button>
                           <button
+                            class="pl-btn"
                             type="button"
                             data-testid="download-cancel"
                             (click)="confirmingDownload.set(false)"
@@ -424,6 +431,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                         <span>{{ 'setup.steps.models.packPath' | transloco }}</span>
                         <input
                           type="text"
+                          class="pl-input"
                           name="packPath"
                           autocomplete="off"
                           spellcheck="false"
@@ -445,6 +453,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                         }
                       </label>
                       <button
+                        class="pl-btn"
                         type="submit"
                         data-testid="pack-import"
                         [disabled]="!profile() || acting()"
@@ -474,7 +483,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                 <div class="actions">
                   <button
                     type="button"
-                    class="primary"
+                    class="pl-btn pl-btn--primary"
                     data-testid="folder-continue"
                     (click)="folderDone()"
                   >
@@ -483,7 +492,12 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                 </div>
               } @else if (!jobRunning()) {
                 <div class="actions">
-                  <button type="button" data-testid="folder-keep" (click)="folderDone()">
+                  <button
+                    class="pl-btn"
+                    type="button"
+                    data-testid="folder-keep"
+                    (click)="folderDone()"
+                  >
                     {{ 'setup.steps.folder.keep' | transloco }}
                   </button>
                 </div>
@@ -497,8 +511,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                 <ul class="services" data-testid="services">
                   @for (entry of services(); track entry.name) {
                     <li [attr.data-service]="entry.name">
-                      <code>{{ entry.name }}</code
-                      >:
+                      <code>{{ entry.name }}</code>:
                       @if (entry.service?.health === 'ok') {
                         {{ 'setup.steps.finish.serviceOk' | transloco }}
                       } @else if (failures().includes(entry.name)) {
@@ -522,7 +535,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                     <pl-code-text [text]="'setup.steps.finish.failures' | transloco" />
                   </div>
                 }
-                <button type="button" data-testid="skip-wait" (click)="skipWait()">
+                <button class="pl-btn" type="button" data-testid="skip-wait" (click)="skipWait()">
                   {{ 'setup.steps.finish.skipWait' | transloco }}
                 </button>
               } @else if (reload?.state === 'running') {
@@ -555,7 +568,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                 <div class="actions">
                   <button
                     type="button"
-                    class="primary"
+                    class="pl-btn pl-btn--primary"
                     data-testid="finish"
                     [disabled]="acting()"
                     (click)="finish()"
@@ -565,10 +578,20 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                         | transloco
                     }}
                   </button>
-                  <button type="button" data-testid="reopen-branding" (click)="reopen('branding')">
+                  <button
+                    class="pl-btn"
+                    type="button"
+                    data-testid="reopen-branding"
+                    (click)="reopen('branding')"
+                  >
                     {{ 'setup.steps.finish.changeBranding' | transloco }}
                   </button>
-                  <button type="button" data-testid="reopen-folder" (click)="reopen('folder')">
+                  <button
+                    class="pl-btn"
+                    type="button"
+                    data-testid="reopen-folder"
+                    (click)="reopen('folder')"
+                  >
                     {{ 'setup.steps.finish.changeFolder' | transloco }}
                   </button>
                 </div>
@@ -580,14 +603,14 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
               <div class="actions">
                 <button
                   type="button"
-                  class="primary"
+                  class="pl-btn pl-btn--primary"
                   data-testid="index"
                   [disabled]="acting()"
                   (click)="index()"
                 >
                   {{ 'setup.steps.index.start' | transloco }}
                 </button>
-                <a routerLink="/" class="button" data-testid="index-skip">
+                <a routerLink="/" class="pl-btn" data-testid="index-skip">
                   {{ 'setup.toChat' | transloco }}
                 </a>
               </div>
@@ -604,20 +627,20 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
               </p>
               <p>{{ 'setup.steps.done.grow' | transloco }}</p>
               <div class="actions">
-                <a routerLink="/" class="button primary" data-testid="to-chat">
+                <a routerLink="/" class="pl-btn pl-btn--primary" data-testid="to-chat">
                   {{ 'setup.toChat' | transloco }}
                 </a>
-                <a routerLink="/admin" class="button">{{ 'setup.toAdmin' | transloco }}</a>
+                <a routerLink="/admin" class="pl-btn">{{ 'setup.toAdmin' | transloco }}</a>
               </div>
             }
 
             @case ('finished') {
               <p data-testid="finished">{{ 'setup.steps.finished.body' | transloco }}</p>
               <div class="actions">
-                <a routerLink="/" class="button primary" data-testid="to-chat">
+                <a routerLink="/" class="pl-btn pl-btn--primary" data-testid="to-chat">
                   {{ 'setup.toChat' | transloco }}
                 </a>
-                <a routerLink="/admin/settings" class="button" data-testid="to-admin">
+                <a routerLink="/admin/settings" class="pl-btn" data-testid="to-admin">
                   {{ 'setup.toAdmin' | transloco }}
                 </a>
               </div>
@@ -639,7 +662,13 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
               }
 
               <h2>{{ 'setup.steps.finished.indexTitle' | transloco }}</h2>
-              <button type="button" data-testid="index" [disabled]="acting()" (click)="index()">
+              <button
+                class="pl-btn"
+                type="button"
+                data-testid="index"
+                [disabled]="acting()"
+                (click)="index()"
+              >
                 {{ 'setup.steps.index.start' | transloco }}
               </button>
               @if (indexAnswer(); as answer) {
@@ -704,6 +733,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
             <span>{{ 'setup.steps.folder.path' | transloco }}</span>
             <input
               type="text"
+              class="pl-input"
               name="folderPath"
               autocomplete="off"
               spellcheck="false"
@@ -722,7 +752,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
               <small class="field-error" data-testid="folder-error">{{ e }}</small>
             }
           </label>
-          <button type="submit" data-testid="folder-set" [disabled]="acting()">
+          <button class="pl-btn" type="submit" data-testid="folder-set" [disabled]="acting()">
             {{ 'setup.steps.folder.use' | transloco }}
           </button>
         </form>
@@ -907,20 +937,6 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
       .banner.error {
         border: 1px solid var(--pl-danger);
         color: var(--pl-danger);
-      }
-      .button {
-        display: inline-block;
-        padding: 6px 14px;
-        border: 1px solid var(--pl-border);
-        border-radius: 6px;
-        color: var(--pl-fg);
-        text-decoration: none;
-      }
-      .button.primary,
-      button.primary {
-        background: var(--pl-accent);
-        border-color: var(--pl-accent);
-        color: var(--pl-on-accent);
       }
       button.link {
         background: none;
