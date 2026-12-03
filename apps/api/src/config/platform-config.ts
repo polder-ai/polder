@@ -35,7 +35,7 @@ const PLATFORM_SCHEMA = CORE_SCHEMA.withTags(mergeTag);
 
 /**
  * Limits for a config file: at most this many aliases (`*name`) when parsing, and this many
- * nodes when resolving `${NAME}` references. resolveEnvRefs copies the tree, so aliases that
+ * nodes per resolveEnvRefs call (one config section) when resolving `${NAME}` references. resolveEnvRefs copies the tree, so aliases that
  * point at aliases would otherwise multiply into a copy far larger than the file.
  */
 const MAX_ALIASES = 100;

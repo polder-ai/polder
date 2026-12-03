@@ -207,7 +207,7 @@ export interface KeycloakConfig {
   tokenAlgorithms: string[];
   /**
    * Seconds of clock skew allowed between the gateway and the identity provider when checking
-   * a token's exp, nbf and iat. Default 30, at most 300.
+   * a token's exp and nbf. Default 30, at most 300.
    */
   clockToleranceSeconds: number;
 }

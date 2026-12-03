@@ -260,6 +260,11 @@ describe('KeycloakService.verifyIdToken() against a JWKS', () => {
     await expect(svc.verifyAccessToken(await idToken({ azp: 'other-client' }))).rejects.toThrow(
       /not issued to this client/,
     );
+    for (const azp of [null, ['polder'], 42]) {
+      await expect(svc.verifyAccessToken(await idToken({ azp }))).rejects.toThrow(
+        /not issued to this client/,
+      );
+    }
     await expect(svc.verifyAccessToken(await idToken({}, { audience: 'account' }))).rejects.toThrow(
       /not issued to this client/,
     );

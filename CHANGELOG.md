@@ -61,7 +61,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   algorithms only) and carry an expiry. Before, a token without `exp` that the realm signed never
   expired. Realms that sign with another algorithm, such as `ES256`, must set the key.
 - Keycloak sign-in allows 30 seconds of clock skew between the gateway and the identity provider
-  on token times (`identity.keycloak.clockToleranceSeconds`, 0 to 300), so a slightly fast or
+  on token expiry and not-before times (`identity.keycloak.clockToleranceSeconds`, 0 to 300), so a slightly fast or
   slow clock no longer fails sign-ins. The access-token fallback of the callback now also checks
   that the token was issued to Polder's client (`azp`, or `aud` when `azp` is absent).
 - The config loader refuses a YAML file with more than 100 aliases and stops resolving `${NAME}`

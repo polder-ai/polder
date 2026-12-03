@@ -12,7 +12,7 @@
  *   3. extractGroups(): flattens the group claims into a clean string array
  *      for the requiredGroup membership check.
  *
- * Token times (exp, nbf, iat) allow `clockToleranceSeconds` of clock skew.
+ * exp and nbf allow `clockToleranceSeconds` of clock skew.
  * JWKS is cached by jose's createRemoteJWKSet (10-minute default cache age).
  * Written against Keycloak's claims; other OIDC providers work when they
  * put group names in `groups`.
@@ -129,7 +129,7 @@ export class KeycloakService {
    * which for a confidential client may differ from the clientId, so jose's
    * audience check is not used. The token must instead be issued to this
    * client: `azp` (authorized party) is the clientId, or, without `azp`, the
-   * clientId is in `aud`. Issuer, algorithm, signature and a required expiry
+   * clientId is in `aud`. An `azp` that is not a string is refused. Issuer, algorithm, signature and a required expiry
    * are checked as for the id_token.
    */
   async verifyAccessToken(accessToken: string): Promise<KeycloakClaims> {
@@ -137,7 +137,7 @@ export class KeycloakService {
     const azp = payload['azp'];
     const aud = payload.aud;
     const issuedToUs =
-      typeof azp === 'string'
+      azp !== undefined
         ? azp === this.cfg.clientId
         : Array.isArray(aud)
           ? aud.includes(this.cfg.clientId)

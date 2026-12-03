@@ -280,7 +280,7 @@ identity:
     sessionMaxAgeMs: 28800000
     # Signing algorithms accepted on tokens (asymmetric only); match the realm's keys.
     tokenAlgorithms: [RS256]
-    # Seconds of clock skew allowed on token times (0 to 300).
+    # Seconds of clock skew allowed on token exp and nbf (0 to 300).
     clockToleranceSeconds: 30
     # Provider endpoints; default to Keycloak's paths under the issuer.
     # jwksUri: https://sso.example.test/realms/polder/protocol/openid-connect/certs
