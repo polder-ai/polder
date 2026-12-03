@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- CI no longer runs the temporary `TypeScript (Node.js 24)` job; TypeScript is tested on
+  Node.js 26 only (#163). Node.js 24.15 and newer stay allowed by the `engines` fields.
+
 ## [0.1.0-beta.2] - 2026-12-03
 
 The second beta moves the bundle to Node.js 26 LTS, makes the web app smaller and gives its forms
