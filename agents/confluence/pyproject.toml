@@ -1,6 +1,6 @@
 [project]
 name = "polder-agent-confluence"
-version = "0.1.0b1"
+version = "0.1.0b2"
 description = "Polder agent that indexes wiki space exports (Confluence XML/ZIP, PDF spaces, loose files) for retrieval."
 readme = "README.md"
 license = "Apache-2.0"

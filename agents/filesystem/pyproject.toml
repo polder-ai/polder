@@ -1,6 +1,6 @@
 [project]
 name = "polder-agent-filesystem"
-version = "0.1.0b1"
+version = "0.1.0b2"
 description = "Polder agent that indexes file shares (PDF, Office, HTML, text, images) for retrieval."
 readme = "README.md"
 license = "Apache-2.0"

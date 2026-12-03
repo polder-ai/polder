@@ -3,6 +3,10 @@
 - **Status:** Proposed
 - **Date:** 2026-11-13
 
+> **Update (2026-12-03):** 0.1.0-beta.2 shipped the Node.js 26 move instead. The Tauri shell and
+> the tray icon described below move to a later beta, which has no version number yet. See the
+> [roadmap](../roadmap.md).
+
 ## Context
 
 Today a user needs uv, Node.js with Corepack, a C/C++ toolchain, Git, and Ollama before Polder

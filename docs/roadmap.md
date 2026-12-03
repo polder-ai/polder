@@ -3,7 +3,7 @@
 This roadmap describes intent, not commitments. Discuss changes in
 [GitHub Discussions](https://github.com/polder-ai/polder/discussions). A ticked item exists in the
 repository today; it does not mean the item is verified on every platform. The ticks were last
-checked against the code on 2026-11-29.
+checked against the code on 2026-12-03.
 
 ## v0.1.0: first usable release
 
@@ -80,18 +80,42 @@ Shipped in 0.1.0-beta.1:
       ([#52](https://github.com/polder-ai/polder/issues/52))
 - [x] A security review of beta.1 ([#53](https://github.com/polder-ai/polder/issues/53))
 
-### beta.2: a desktop app and signed installers
+### beta.2: Node.js 26, a smaller web app, and a stricter sign-in
 
-Work is tracked in the [beta.2 milestone](https://github.com/polder-ai/polder/milestone/2). Only
-the Node.js move has issues so far.
+Shipped in 0.1.0-beta.2. The [beta.2 milestone](https://github.com/polder-ai/polder/milestone/2)
+holds the issues.
 
-- [ ] Move the bundled Node.js from 24 to 26 LTS, with a pinned pnpm tarball in the bundle build
-      instead of Corepack, CI for both versions during the move, and a check of the Node.js 26
-      bundles on Windows 11 and macOS
+- [x] Node.js 26 LTS is the bundled and recommended Node.js, and the bundle build runs a pinned
+      pnpm tarball instead of Corepack, because Node.js 25 and newer ship no Corepack
       ([#161](https://github.com/polder-ai/polder/issues/161),
-      [#162](https://github.com/polder-ai/polder/issues/162),
-      [#163](https://github.com/polder-ai/polder/issues/163),
-      [#164](https://github.com/polder-ai/polder/issues/164))
+      [#162](https://github.com/polder-ai/polder/issues/162))
+- [x] CI tested Node.js 24 next to 26 during the move, and the TypeScript tests also run on macOS
+      ([#163](https://github.com/polder-ai/polder/issues/163))
+- [x] Findings from the Windows test of the Node.js 26 bundle: local builds are named after the
+      SDK version plus the short commit, `doctor` points a bundle at the setup wizard for missing
+      models, and `Polder.cmd` waits for a key only after a failed start
+      ([#164](https://github.com/polder-ai/polder/issues/164))
+- [x] The gateway serves precompressed web assets, and the web app drops `ngx-markdown` and
+      `zone.js` ([#188](https://github.com/polder-ai/polder/issues/188),
+      [#189](https://github.com/polder-ai/polder/issues/189),
+      [#191](https://github.com/polder-ai/polder/issues/191))
+- [x] Web bundle budgets, a chunk-size report in CI, and a decision to keep Angular
+      ([#190](https://github.com/polder-ai/polder/issues/190),
+      [#192](https://github.com/polder-ai/polder/issues/192),
+      [ADR 0018](adr/0018-web-ui-framework.md))
+- [x] Keycloak hardening: a pinned token algorithm (`identity.keycloak.tokenAlgorithms`), a
+      required `exp`, an `azp` check, a clock tolerance, and a limit on YAML aliases in the
+      config. See the [changelog](https://github.com/polder-ai/polder/blob/main/CHANGELOG.md)
+- [ ] Still open from the Node.js 26 check ([#164](https://github.com/polder-ai/polder/issues/164)):
+      the macOS bundle in a clean standard account, and a Microsoft Defender scan of the Windows
+      bundle
+
+### Next beta: a desktop app and signed installers
+
+Not started. [ADR 0006](adr/0006-packaging-and-desktop-shell.md) and
+[ADR 0014](adr/0014-signing-and-distribution.md) describe the intent. There is no date and no
+version number yet.
+
 - [ ] A desktop shell with a tray or menu-bar icon, so closing the browser tab no longer leaves
       Polder running unseen
 - [ ] Signed Windows installers, through SignPath Foundation once the project meets its

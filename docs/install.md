@@ -10,7 +10,7 @@ If you want to work on Polder itself, follow the [first-answer tutorial](first-a
 instead. It uses a Git checkout.
 
 !!! warning "Unsigned beta builds"
-    The beta.1 downloads are **not signed**. Windows and macOS show a warning the first time you
+    The beta downloads are **not signed**. Windows and macOS show a warning the first time you
     open them, and this page shows how to continue. Continue only with a file you downloaded from
     the project's release page and whose checksum you checked. The reasons and the plan to sign
     later are in [ADR 0014](adr/0014-signing-and-distribution.md).
@@ -40,7 +40,7 @@ instead. It uses a Git checkout.
    release on this page.
 2. Under **Assets**, download the ZIP for your system and the `.sha256` file next to it. The
    names look like this, where `<release>` is the release tag without the `v`, for example
-   `0.1.0-beta.1`:
+   `0.1.0-beta.2`:
 
     | System | ZIP | Checksum file |
     |---|---|---|
@@ -133,6 +133,12 @@ press Return. If the window says
 instead "Polder stopped unexpectedly (signal 9).", the mark is still the cause. In both cases,
 follow this section.
 
+If you double-click `Polder.command` while the mark is still on it, macOS 27 does not run it at
+all. It shows its own dialog that says the file was not opened, and offers to move it to the
+Trash. Choose **Done**, not **Move to Trash**, and remove the mark as described below. If the file
+did go to the Trash, put it back (Finder → Trash → right-click → **Put Back**) or extract the ZIP
+again.
+
 **Open Anyway** in System Settings is not enough for this bundle. It approves one file only. On
 macOS 27, the Python runs after you allow it, and then macOS blocks each native library with its
 own dialog, which says Apple could not verify that a `.so` file is free of malware. In one test run, macOS refused 17
@@ -220,9 +226,10 @@ above, then start Polder again.
 
     Double-click `Polder.command` in the install folder. Terminal opens and runs it. If you have
     not yet removed the quarantine mark, do that first: see [macOS: Gatekeeper and
-    quarantine](#macos-gatekeeper-and-quarantine). If the mark is still there, `Polder.command`
-    does not start Polder. The window explains the mark, prints the command, and waits for
-    Return.
+    quarantine](#macos-gatekeeper-and-quarantine). If the mark is still there, macOS refuses to
+    open `Polder.command` and offers to move it to the Trash: choose **Done** and remove the mark
+    first. When `Polder.command` runs with the mark still on the other files, it does not start
+    Polder: the window explains the mark, prints the command, and waits for Return.
 
 A window prints what Polder does. After a short wait your browser opens the **setup wizard**. The
 wizard guides you through the rest of the setup, including the models; see
@@ -260,7 +267,7 @@ App Control settings**. If it is on and blocks Polder, the choices are:
   versions you cannot turn it on again afterwards without reinstalling Windows.
 - Do not run the beta on this computer. [ADR 0014](adr/0014-signing-and-distribution.md) says
   that machines with Smart App Control on, and some managed machines, may not be able to run
-  beta.1. Signed Windows builds are planned for a later beta.
+  the beta. Signed Windows builds are planned for a later beta.
 
 On a computer that your organization manages, ask your administrator before you change either
 setting.

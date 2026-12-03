@@ -3,6 +3,10 @@
 - **Status:** Proposed
 - **Date:** 2026-11-13
 
+> **Update (2026-12-03):** 0.1.0-beta.2 shipped the Node.js 26 move instead. The SignPath signing
+> of the Windows builds and the Linux packaging decision described below move to a later beta,
+> which has no version number yet. See the [roadmap](../roadmap.md).
+
 ## Context
 
 Releases are git tags today, and a release workflow that publishes artifacts is planned

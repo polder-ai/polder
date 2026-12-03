@@ -62,7 +62,7 @@ body:
     attributes:
       label: Polder version
       description: The `polder.version` and `polder.git_commit` values of the diagnostics report.
-      placeholder: "e.g. 0.1.0b1, commit 04cd1238a3ca"
+      placeholder: "e.g. 0.1.0b2, commit 04cd1238a3ca"
     validations:
       required: true
   - type: textarea

@@ -45,6 +45,10 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   Terminal command before the first start. The [install guide](install.md) shows how. Signing is
   planned: see the [roadmap](roadmap.md) and
   [ADR 0014](adr/0014-signing-and-distribution.md).
+- **No Microsoft Defender scan of the Windows bundle has been recorded.** The Windows test of the
+  Node.js 26 bundle ran on a machine where Defender was not the active antivirus. If your antivirus
+  blocks or quarantines a file in the install folder, say which file in a report. See
+  [#164](https://github.com/polder-ai/polder/issues/164).
 - **There is no installer, and no download for Linux.** A bundle is a ZIP that you extract and
   start, for Windows 11 (x86-64) and macOS on Apple silicon. On Linux, and for development, you
   still need Git, Python 3.12, uv, Node.js 26 LTS with pnpm (`npm install -g pnpm@<version>`;
@@ -87,9 +91,3 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   and report it.
 - **OCR and embedding quality are not measured for projects.** The tests run offline with
   generated documents, so how well your own scans and languages index is untested.
-
-## Dependencies
-
-- **`pnpm audit --prod` reports two moderate advisories** in `glob` and `minimatch`, through
-  `typeorm`. The fix is a major upgrade of `typeorm`. See the Security notes in the
-  [changelog](https://github.com/polder-ai/polder/blob/main/CHANGELOG.md).
