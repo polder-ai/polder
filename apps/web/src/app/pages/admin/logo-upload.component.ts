@@ -55,10 +55,11 @@ export const LOGO_API_URL = `${environment.apiBaseUrl}/api/settings/logo`;
       </p>
 
       <div class="row">
-        <label class="choose">
+        <label class="pl-btn pl-file__button">
           <span>{{ 'admin.settings.logo.choose' | transloco }}</span>
           <input
             type="file"
+            class="pl-file__input"
             accept="image/png"
             data-testid="logo-file"
             [disabled]="busy() || disabled()"
@@ -66,7 +67,13 @@ export const LOGO_API_URL = `${environment.apiBaseUrl}/api/settings/logo`;
           />
         </label>
         @if (logoId() && !disabled()) {
-          <button type="button" data-testid="logo-reset" [disabled]="busy()" (click)="reset()">
+          <button
+            type="button"
+            class="pl-btn"
+            data-testid="logo-reset"
+            [disabled]="busy()"
+            (click)="reset()"
+          >
             {{ 'admin.settings.logo.reset' | transloco }}
           </button>
         }
@@ -87,8 +94,7 @@ export const LOGO_API_URL = `${environment.apiBaseUrl}/api/settings/logo`;
             <ul>
               @for (e of fieldErrors(); track e[0]) {
                 <li>
-                  <code>{{ e[0] }}</code
-                  >: {{ e[1] }}
+                  <code>{{ e[0] }}</code>: {{ e[1] }}
                 </li>
               }
             </ul>
@@ -118,7 +124,7 @@ export const LOGO_API_URL = `${environment.apiBaseUrl}/api/settings/logo`;
         </div>
         <button
           type="button"
-          class="primary"
+          class="pl-btn pl-btn--primary"
           data-testid="logo-upload"
           [disabled]="busy() || disabled()"
           (click)="upload()"
@@ -153,6 +159,7 @@ export const LOGO_API_URL = `${environment.apiBaseUrl}/api/settings/logo`;
           </ul>
           <button
             type="button"
+            class="pl-btn"
             data-testid="logo-use-proposal"
             [disabled]="disabled()"
             (click)="useProposal()"
@@ -183,11 +190,6 @@ export const LOGO_API_URL = `${environment.apiBaseUrl}/api/settings/logo`;
         flex-wrap: wrap;
         align-items: center;
         gap: 8px 16px;
-      }
-      .choose {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
       }
       .previews {
         display: flex;

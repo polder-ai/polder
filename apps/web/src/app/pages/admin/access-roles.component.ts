@@ -160,12 +160,12 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
         <!-- tabindex="-1": where focus goes after a delete. -->
         <h1 tabindex="-1">{{ 'admin.roles.title' | transloco }}</h1>
         <div class="head-actions">
-          <button type="button" class="btn" (click)="openPreview(null)">
+          <button type="button" class="pl-btn" (click)="openPreview(null)">
             {{ 'admin.roles.viewEffectMore' | transloco }}
           </button>
           <button
             type="button"
-            class="btn btn-primary"
+            class="pl-btn pl-btn--primary"
             (click)="startNew()"
             [disabled]="atRoleLimit()"
             [title]="
@@ -192,7 +192,7 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
           data-testid="version-conflict"
         >
           <span>{{ 'admin.roles.conflict' | transloco }}</span>
-          <button type="button" class="btn" (click)="reloadOpenRole()">
+          <button type="button" class="pl-btn" (click)="reloadOpenRole()">
             {{ 'admin.roles.reload' | transloco }}
           </button>
         </div>
@@ -242,13 +242,13 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
           }
           <div class="form-actions">
             <span class="spacer"></span>
-            <button type="button" class="btn" (click)="cancelImport()">
+            <button type="button" class="pl-btn" (click)="cancelImport()">
               {{ 'common.actions.cancel' | transloco }}
             </button>
             @if (!importIsEmpty()) {
               <button
                 type="button"
-                class="btn btn-primary"
+                class="pl-btn pl-btn--primary"
                 (click)="applyImport()"
                 [disabled]="importing()"
               >
@@ -275,10 +275,10 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
         <!-- master -->
         <aside class="list">
           <div class="list-head">
-            <button type="button" class="mini" (click)="exportPolicy()">
+            <button type="button" class="pl-btn pl-btn--sm" (click)="exportPolicy()">
               {{ 'admin.roles.list.export' | transloco }}
             </button>
-            <button type="button" class="mini" (click)="importInput.click()">
+            <button type="button" class="pl-btn pl-btn--sm" (click)="importInput.click()">
               {{ 'admin.roles.list.import' | transloco }}
             </button>
             <input
@@ -402,7 +402,7 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
                   <span>{{ 'admin.roles.form.group' | transloco }}</span>
                   <input
                     type="text"
-                    class="mono"
+                    class="pl-input mono"
                     [formField]="roleForm.groupName"
                     [attr.placeholder]="'admin.roles.form.groupPlaceholder' | transloco"
                   />
@@ -438,6 +438,7 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
                 <span>{{ 'admin.roles.form.label' | transloco }}</span>
                 <input
                   type="text"
+                  class="pl-input"
                   [formField]="roleForm.label"
                   [attr.placeholder]="'admin.roles.form.labelPlaceholder' | transloco"
                 />
@@ -445,6 +446,7 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
               <label class="field field-top">
                 <span>{{ 'admin.roles.form.description' | transloco }}</span>
                 <textarea
+                  class="pl-input"
                   rows="2"
                   [formField]="roleForm.description"
                   [attr.placeholder]="'admin.roles.form.descriptionPlaceholder' | transloco"
@@ -539,7 +541,7 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
               <span class="spacer"></span>
               <button
                 type="button"
-                class="btn"
+                class="pl-btn"
                 (click)="openPreview(ed)"
                 [disabled]="!ed.role"
                 [title]="
@@ -551,12 +553,12 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
               </button>
               <!-- The Administrator is fixed: nothing to save. -->
               @if (ed.kind !== 'admin') {
-                <button type="button" class="btn" (click)="cancelEdit()">
+                <button type="button" class="pl-btn" (click)="cancelEdit()">
                   {{ 'common.actions.cancel' | transloco }}
                 </button>
                 <button
                   type="button"
-                  class="btn btn-primary"
+                  class="pl-btn pl-btn--primary"
                   (click)="save()"
                   [disabled]="saving() || saveBlockedReason() !== null"
                   [title]="saveBlockedReason() ?? ''"
@@ -749,26 +751,12 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
       }
       input[type='text'],
       textarea {
-        background: var(--pl-bg);
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        border-radius: 6px;
-        padding: 5px 8px;
-        font-size: 0.84rem;
-        min-width: 0;
-      }
-      input[type='text'],
-      textarea {
         flex: 1;
       }
       input[readonly],
       textarea[readonly] {
         background: var(--pl-bg-muted);
         color: var(--pl-fg-muted);
-      }
-      textarea {
-        font-family: inherit;
-        resize: vertical;
       }
       .checks {
         display: flex;
@@ -847,37 +835,6 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
       }
       .spacer {
         flex: 1;
-      }
-      .btn {
-        background: transparent;
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        padding: 6px 14px;
-        border-radius: 6px;
-        cursor: pointer;
-        font-size: 0.82rem;
-      }
-      .btn:hover {
-        background: var(--pl-hover);
-      }
-      .btn:disabled {
-        opacity: 0.5;
-        cursor: default;
-      }
-      .btn-primary {
-        background: var(--pl-bg-muted);
-      }
-      .mini {
-        background: transparent;
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg-muted);
-        border-radius: 6px;
-        padding: 2px 8px;
-        cursor: pointer;
-        font-size: 0.76rem;
-      }
-      .mini:hover {
-        color: var(--pl-fg);
       }
       .link {
         background: none;
@@ -981,9 +938,6 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
         }
         .field-hint {
           margin-left: 0;
-        }
-        .btn {
-          padding: 6px 10px;
         }
       }
     `,

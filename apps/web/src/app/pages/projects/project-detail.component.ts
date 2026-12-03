@@ -121,7 +121,7 @@ interface UploadItem {
           </p>
           <button
             type="button"
-            class="btn btn-primary"
+            class="pl-btn pl-btn--primary"
             data-testid="project-choose"
             (click)="chooseFiles()"
           >
@@ -161,7 +161,7 @@ interface UploadItem {
                   }}</span>
                   <button
                     type="button"
-                    class="btn btn-small"
+                    class="pl-btn pl-btn--sm"
                     [attr.aria-label]="
                       'projects.detail.upload.dismissLabel' | transloco: { name: u.name }
                     "
@@ -203,7 +203,7 @@ interface UploadItem {
                 </span>
                 <button
                   type="button"
-                  class="btn btn-danger"
+                  class="pl-btn pl-btn--danger"
                   data-testid="document-delete"
                   [attr.aria-label]="
                     'projects.detail.documents.deleteLabel' | transloco: { name: d.name }
@@ -321,39 +321,6 @@ interface UploadItem {
       .upload-failed {
         color: var(--pl-danger);
         border-color: color-mix(in srgb, var(--pl-danger) 50%, var(--pl-border));
-      }
-      .btn {
-        background: transparent;
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        padding: 6px 14px;
-        border-radius: 6px;
-        cursor: pointer;
-        font: inherit;
-        font-size: 0.84rem;
-      }
-      .btn:hover:not(:disabled) {
-        background: var(--pl-hover);
-      }
-      .btn:disabled {
-        opacity: 0.5;
-        cursor: default;
-      }
-      .btn-small {
-        padding: 2px 8px;
-        font-size: 0.78rem;
-      }
-      .btn-primary {
-        background: var(--pl-accent);
-        border-color: var(--pl-accent);
-        color: var(--pl-on-accent);
-      }
-      .btn-primary:hover:not(:disabled) {
-        background: var(--pl-accent);
-        filter: brightness(1.08);
-      }
-      .btn-danger {
-        color: var(--pl-danger);
       }
       .banner {
         padding: 8px 12px;

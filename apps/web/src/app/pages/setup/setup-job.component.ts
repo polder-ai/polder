@@ -82,7 +82,7 @@ import { formatBytes, formatDuration, percentDone } from './setup.state';
       }
 
       @if (j.state === 'running' && cancellable()) {
-        <button type="button" data-testid="job-cancel" (click)="cancel.emit()">
+        <button type="button" class="pl-btn" data-testid="job-cancel" (click)="cancel.emit()">
           {{ 'setup.job.cancel' | transloco }}
         </button>
       }

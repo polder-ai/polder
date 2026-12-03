@@ -181,6 +181,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
               <span>{{ 'admin.settings.productName' | transloco }}</span>
               <input
                 type="text"
+                class="pl-input"
                 name="productName"
                 maxlength="60"
                 data-testid="productName"
@@ -217,6 +218,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                           <span class="color-row">
                             <input
                               type="color"
+                              class="pl-color"
                               [id]="'color-' + theme + '-' + role"
                               [attr.data-testid]="key"
                               [attr.aria-describedby]="'checks-' + theme + '-' + role"
@@ -251,6 +253,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                             <div class="fix">
                               <button
                                 type="button"
+                                class="pl-btn"
                                 [attr.data-testid]="'fix-' + key"
                                 (click)="applyFix(key, fix.hex)"
                               >
@@ -294,6 +297,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
               <span>{{ 'admin.settings.assistantName' | transloco }}</span>
               <input
                 type="text"
+                class="pl-input"
                 name="assistantName"
                 maxlength="24"
                 data-testid="assistantName"
@@ -307,6 +311,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
             <label class="field">
               <span>{{ 'admin.settings.assistantGender' | transloco }}</span>
               <select
+                class="pl-select"
                 name="assistantGender"
                 data-testid="assistantGender"
                 (change)="set('assistant.gender', $event)"
@@ -325,7 +330,12 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
             <legend>{{ 'admin.settings.languageGroup' | transloco }}</legend>
             <label class="field">
               <span>{{ 'admin.settings.language' | transloco }}</span>
-              <select name="language" data-testid="language" (change)="set('language', $event)">
+              <select
+                class="pl-select"
+                name="language"
+                data-testid="language"
+                (change)="set('language', $event)"
+              >
                 @for (l of languages; track l) {
                   <option [value]="l" [selected]="v['language'] === l">
                     {{ 'admin.settings.languages.' + l | transloco }}
@@ -340,7 +350,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
             <div class="actions">
               <button
                 type="submit"
-                class="primary"
+                class="pl-btn pl-btn--primary"
                 data-testid="settings-save"
                 [disabled]="!dirty() || saving()"
               >
@@ -363,7 +373,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
 
       @if (localAdmin()) {
         <div class="sign-out">
-          <button type="button" data-testid="settings-sign-out" (click)="signOut()">
+          <button type="button" class="pl-btn" data-testid="settings-sign-out" (click)="signOut()">
             {{ 'admin.settings.signOut' | transloco }}
           </button>
           <small class="hint">{{ 'admin.settings.signOutHint' | transloco }}</small>
@@ -388,6 +398,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
         border-radius: 8px;
         padding: 12px 16px 16px;
         margin: 0 0 16px;
+        min-width: 0;
       }
       legend {
         font-weight: 600;
@@ -402,6 +413,11 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
       .field input[type='text'],
       .field select {
         max-width: 360px;
+      }
+      .field > span,
+      .field > label {
+        font-weight: 500;
+        font-size: 0.9rem;
       }
       .theme {
         margin-top: 16px;
@@ -436,11 +452,6 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
         align-items: flex-start;
         gap: 4px;
         margin-top: 6px;
-      }
-      .fix button {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
       }
       .swatch {
         width: 14px;

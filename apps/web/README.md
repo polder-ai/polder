@@ -280,7 +280,9 @@ Colors are design tokens in `src/styles/tokens.css` (light on `:root`, dark on
 components only use the semantic tokens (`--pl-bg`, `--pl-fg`, `--pl-accent`, `--pl-on-accent`,
 `--pl-focus-ring`, …). Text tokens clear WCAG AA (4.5:1) on every surface of their theme, graphic
 tokens 3:1; the comments in `tokens.css` list the ratios. Links are underlined, and every control
-shares one focus ring (`global.css`).
+shares one focus ring (`global.css`). Form controls use the shared classes in `global.css`:
+`pl-btn` (with `--primary`, `--danger`, `--sm`), `pl-input`, `pl-select`, `pl-color`, and the
+`pl-file__button` / `pl-file__input` pair for file pickers.
 
 The product name and the brand colors come from the gateway: `GET /api/branding` answers what an
 admin saved under Administration > Settings, else the `branding` section of `polder.yaml` (see

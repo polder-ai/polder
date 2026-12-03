@@ -51,6 +51,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   say that the setup wizard installs a missing model instead of naming a developer command. The
   Windows `Polder.cmd` keeps its window open only after a failed start, so `Polder.cmd status`
   and `Polder.cmd doctor` no longer ask to press a key in a terminal.
+- Buttons, text fields, selects, file pickers, and color inputs in the web app share one style
+  instead of the browser's defaults: the "Answer from" project picker in the chat, the search
+  field in the thread list, the settings page with the logo upload, the setup wizard, and the
+  access administration now match the projects page in both themes. Primary buttons in the
+  access administration now use the accent color. Nothing changes in what the controls do.
 
 ### Removed
 
