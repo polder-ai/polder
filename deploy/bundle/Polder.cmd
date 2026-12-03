@@ -23,5 +23,9 @@ if defined POLDER_COMMAND (
 ) else (
   "%POLDER_PYTHON%" -I -m polder_launcher.cli %*
 )
-if errorlevel 1 pause
-exit /b %errorlevel%
+set "POLDER_EXIT=%errorlevel%"
+rem Keep the window open only after a failed start: a double-click window closes at once, so the
+rem message would be lost. stop, status, doctor, logs, and index run from a terminal, which
+rem keeps their output; `status` also exits non-zero when Polder simply is not running.
+if not "%POLDER_EXIT%"=="0" if defined POLDER_COMMAND pause
+exit /b %POLDER_EXIT%

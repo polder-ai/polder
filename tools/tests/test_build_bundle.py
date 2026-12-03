@@ -1529,6 +1529,44 @@ def test_main_refuses_to_build_another_target(capsys: pytest.CaptureFixture[str]
     assert f"build the {other} bundle on {other}" in capsys.readouterr().err
 
 
+def test_the_windows_launcher_pauses_only_after_a_failed_start() -> None:
+    # `Polder.cmd status` exits non-zero when Polder is stopped; a terminal must not get a
+    # "Press any key" prompt for that. A failed double-click start still keeps its window open.
+    script = (REPO_ROOT / "deploy" / "bundle" / "Polder.cmd").read_text(encoding="utf-8")
+    pauses = [
+        line.strip()
+        for line in script.splitlines()
+        if re.search(r"\bpause\b", line) and not line.strip().lower().startswith("rem")
+    ]
+    assert pauses == ["pause", 'if not "%POLDER_EXIT%"=="0" if defined POLDER_COMMAND pause']
+
+
+def test_default_release_adds_the_short_commit_to_a_local_build() -> None:
+    version = bb.default_release(REPO_ROOT)
+    assert re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+)?", version)
+    commit = "4fee4732e3b1c0ffee00000000000000000000aa"
+    assert bb.default_release(REPO_ROOT, commit) == f"{version}+4fee473"
+
+
+def test_main_stops_before_the_build_without_the_workspace_packages(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real_find_spec = bb.importlib.util.find_spec
+
+    def find_spec(name: str, *args: Any) -> Any:
+        return None if name == "polder_sdk" else real_find_spec(name, *args)
+
+    def no_build(self: Any) -> Any:
+        raise AssertionError("the build must not start")
+
+    monkeypatch.setattr(bb.importlib.util, "find_spec", find_spec)
+    monkeypatch.setattr(bb.Build, "run", no_build)
+    assert bb.main([]) == 1
+    err = capsys.readouterr().err
+    assert "polder_sdk cannot be imported" in err
+    assert "uv run --no-sync python tools/build-bundle.py" in err
+
+
 # ---------------------------------------------------------------------------
 # License texts of CPython's linked libraries
 # ---------------------------------------------------------------------------

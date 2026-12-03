@@ -83,7 +83,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           # The ZIP timestamp is the commit time, as in release.yml. The checkout is clean, so
-          # the build needs no override. The release name is the SDK version.
+          # the build needs no override. The release name is the SDK version plus the short commit.
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
           uv run --no-sync python tools/build-bundle.py --target "$TARGET"

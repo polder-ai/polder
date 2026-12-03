@@ -1169,10 +1169,7 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
         raise ValueError(f"{name}: {exc}") from exc
     model = model_file(settings.model)
     if not model.is_file():
-        raise FileNotFoundError(
-            f"{name}: model not found at {model}. Run "
-            "`python tools/download-models.py download` first."
-        )
+        raise FileNotFoundError(f"{name}: model not found at {model}: {_models_missing_hint()}")
     cmd = [
         str(bin_path),
         "--model",
@@ -1227,8 +1224,19 @@ def _llama_server_prereqs(name: str, spec: dict[str, Any]) -> list[str]:
     except (ValueError, OSError) as exc:
         return [*missing, f"{name}: {exc}"]
     if not model_file(model).is_file():
-        missing.append(f"model missing ({model}): run `python tools/download-models.py download`")
+        missing.append(f"model missing ({model}): {_models_missing_hint()}")
     return missing
+
+
+def _models_missing_hint() -> str:
+    """How to get a missing model: the setup wizard in a bundle, the download tool otherwise.
+
+    A bundle ships no uv and no ``tools/download-models.py`` command line for users; its setup
+    wizard installs the models (a download or a model pack).
+    """
+    if detect_bundle(REPO_ROOT).bundle is not None:
+        return "finish the setup in the browser; it installs the models"
+    return "run `python tools/download-models.py download`"
 
 
 def _resolve_ollama(name: str, spec: dict[str, Any]) -> ResolvedCommand:

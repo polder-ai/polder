@@ -43,6 +43,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   comments still counts as empty. An unquoted timestamp such as `access.sessionsNotBefore:
   2026-10-01T06:00:00+02:00` now arrives as a string and gets the same offset check as a quoted
   one, instead of being refused. Every YAML file in the repository parses the same as before.
+- Findings from the Windows test of the Node.js 26 bundle (#164). A local bundle build without
+  `--release` is now named after the SDK version plus the short commit
+  (`polder-0.1.0b1+4fee473-windows-x86_64.zip`), so it cannot be mistaken for a published release;
+  release builds are unchanged. `tools/build-bundle.py` stops before the build, with the right
+  command, when it does not run in the workspace environment. In a bundle, `doctor` and run-all
+  say that the setup wizard installs a missing model instead of naming a developer command. The
+  Windows `Polder.cmd` keeps its window open only after a failed start, so `Polder.cmd status`
+  and `Polder.cmd doctor` no longer ask to press a key in a terminal.
 
 ### Removed
 
