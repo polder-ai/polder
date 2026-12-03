@@ -135,7 +135,11 @@ To start the platform and index the sample corpus, follow the
 ### Running the checks locally
 
 CI runs these same checks, the Python ones on Linux, macOS, and Windows and the TypeScript tests
-also on Windows (`.github/workflows/ci.yml`). Run them before you push:
+also on Windows and macOS (`.github/workflows/ci.yml`). A pull request that changes only
+documentation (Markdown and images under `docs/`, `mkdocs.yml`, and Markdown files in the
+repository root) skips the Python and TypeScript jobs; the Docs and Public hygiene jobs still
+run, and `main` always runs everything. `tools/ci_changes.py` decides, and the `CI result` job
+is the check the branch ruleset requires. Run the checks before you push:
 
 ```bash
 uv run ruff check .             # lint
@@ -305,9 +309,16 @@ Microsoft redistribution clause in CPython's Windows license (see
 
 A tag push runs the workflow as it exists at the tagged commit. So "draft only, built from
 `main`" holds only if the repository limits who can create `v*` tags. Keep a tag ruleset on
-`v*`: creation by maintainers only, no update, no deletion. Turn on immutable releases when
-GitHub offers them for the repository. Without these controls, anyone who can push a tag can run
-their own version of the workflow.
+`v*`: creation by maintainers only, no update, no deletion. Without this ruleset, anyone who can
+push a tag can run their own version of the workflow.
+
+The repository also has immutable releases turned on (Settings, Releases, "Enable release
+immutability"); keep it on. Once a release is published, GitHub locks its files and its tag:
+nobody can replace a ZIP or move the tag, and GitHub adds a release attestation. The title, the
+notes, and the pre-release flag can still be edited. So every file goes onto the draft, as the
+workflow does, and publishing is the last step. A wrong file in a published release needs a new
+patch release, and the tag of a deleted release cannot be used again. Releases published before
+the setting was turned on (0.1.0-beta.2 and older) are not locked.
 
 Pull requests that change the bundle build also build the macOS bundle
 (`.github/workflows/bundle.yml`), so a broken build shows up before a tag. It uploads nothing, and
