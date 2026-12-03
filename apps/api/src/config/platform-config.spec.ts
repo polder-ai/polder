@@ -155,6 +155,21 @@ describe('platform config lookup', () => {
         api: { port: 3000 },
       });
       expect(readPlatformFile(file(join(base, 'b.yaml'), ''))).toEqual({});
+      expect(
+        readPlatformFile(file(join(base, 'b2.yaml'), '\uFEFF\n  \r\n# only a comment\n')),
+      ).toEqual({});
+      expect(readPlatformFile(file(join(base, 'b3.yaml'), '---\n'))).toEqual({});
+    });
+
+    it('reads merge keys like PyYAML, and keeps timestamps as strings', () => {
+      const text =
+        'defaults: &d\n  timeoutMs: 5000\n  topK: 8\nagent:\n  <<: *d\n  topK: 4\n' +
+        'when: 2026-10-01T06:00:00+02:00\n';
+      expect(readPlatformFile(file(join(base, 'm.yaml'), text))).toEqual({
+        defaults: { timeoutMs: 5000, topK: 8 },
+        agent: { timeoutMs: 5000, topK: 4 },
+        when: '2026-10-01T06:00:00+02:00',
+      });
     });
 
     it('rejects invalid YAML and a non-mapping top level', () => {

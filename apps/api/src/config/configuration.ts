@@ -818,12 +818,13 @@ function parseSessionsNotBefore(value: unknown, fail: (why: string) => never): n
     return null;
   }
   const example = 'e.g. "2026-10-01T06:00:00+02:00"';
-  // js-yaml turns an unquoted timestamp into a Date and reads it as UTC when the offset is
-  // missing, so the offset rule could not be checked.
+  // The config file always yields a string here (js-yaml 5 keeps timestamps as strings). A Date
+  // can only come from code that builds the config itself, and it no longer shows whether the
+  // source had an offset, so the offset rule could not be checked.
   if (value instanceof Date) {
     return fail(
-      `sessionsNotBefore must be a quoted string (${example}): unquoted, YAML reads it as a ` +
-        'timestamp and a missing offset would go unnoticed',
+      `sessionsNotBefore must be a string (${example}), not a Date: a Date does not show ` +
+        'whether the offset was given',
     );
   }
   const bad = (): never =>

@@ -23,9 +23,18 @@ import { existsSync, realpathSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
-import * as yaml from 'js-yaml';
+import { CORE_SCHEMA, load, mergeTag } from 'js-yaml';
 
 import { dataPlatformConfigFile } from './data-dir';
+
+/**
+ * js-yaml's core schema plus merge keys (`<<: *defaults`), which js-yaml 4 and PyYAML also read,
+ * so the gateway and the Python services agree on a shared file. Timestamps stay strings.
+ */
+const PLATFORM_SCHEMA = CORE_SCHEMA.withTags(mergeTag);
+
+/** A line that holds no YAML content: blank, or only a comment. */
+const NO_CONTENT = /^\s*(#.*)?$/;
 
 export const ENV_CONFIG = 'POLDER_CONFIG';
 export const ENV_ROOT = 'POLDER_ROOT';
@@ -172,9 +181,14 @@ export function platformConfigPath(options: LookupOptions = {}): string | null {
  * section, so a missing secret only stops the component that reads it).
  */
 export function readPlatformFile(path: string): Record<string, unknown> {
+  const text = readFileSync(path, 'utf-8');
+  // js-yaml 5 refuses a source without a document; a file of blanks and comments is empty.
+  if (text.split(/\r?\n/).every((line) => NO_CONTENT.test(line))) {
+    return {};
+  }
   let data: unknown;
   try {
-    data = yaml.load(readFileSync(path, 'utf-8'));
+    data = load(text, { schema: PLATFORM_SCHEMA });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new PlatformConfigError(`${path} is not valid YAML: ${reason}`);
