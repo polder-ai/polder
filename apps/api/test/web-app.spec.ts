@@ -305,8 +305,9 @@ const OUTSIDE_JS = 'console.log("outside the web root");\n'.repeat(50);
 const BROWSER_ACCEPT_ENCODING = 'gzip, deflate, br, zstd';
 
 /**
- * Writes the `.br` and/or `.gz` copy of `path`, with the original's modification time (what the
- * build's precompress step does), or `mtime` to make a stale copy.
+ * Writes the `.br` and/or `.gz` copy of `path`, with the original's modification time truncated
+ * to the millisecond (what the build's precompress step does), or `mtime` to make a stale copy.
+ * Not `stats.mtime`: that Date rounds, and can land in the second after the original's.
  */
 function writeVariants(path: string, codings: ('br' | 'gzip')[], mtime?: Date): void {
   const original = readFileSync(path);
@@ -314,7 +315,7 @@ function writeVariants(path: string, codings: ('br' | 'gzip')[], mtime?: Date): 
   for (const coding of codings) {
     const variant = coding === 'br' ? `${path}.br` : `${path}.gz`;
     writeFileSync(variant, coding === 'br' ? brotliCompressSync(original) : gzipSync(original));
-    utimesSync(variant, stats.atime, mtime ?? stats.mtime);
+    utimesSync(variant, stats.atime, mtime ?? Math.floor(stats.mtimeMs) / 1000);
   }
 }
 

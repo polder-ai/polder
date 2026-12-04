@@ -194,6 +194,16 @@ function gzip(data) {
   return out;
 }
 
+/**
+ * The modification time, in seconds, to give a variant of a file with stats `st`. Not `st.mtime`:
+ * that Date rounds to the millisecond, so an original modified in the last half millisecond of a
+ * second would give its variant the next second, and the gateway would treat it as stale.
+ * Truncating to the millisecond keeps the variant in the original's second.
+ */
+function variantTime(st) {
+  return Math.floor(st.mtimeMs) / 1000;
+}
+
 /** Compress every candidate below `dir`; returns the summary numbers. */
 function compressDir(dir) {
   requireBuildDir(dir);
@@ -225,7 +235,7 @@ function compressDir(dir) {
       // Never write through a symlink: remove whatever is there, then create exclusively.
       rmSync(file + suffix, { force: true });
       writeFileSync(file + suffix, data, { flag: 'wx' });
-      utimesSync(file + suffix, st.atime, st.mtime);
+      utimesSync(file + suffix, st.atime, variantTime(st));
       totals[key] += data.length;
       totals[`${key}Kept`] += 1;
     }
