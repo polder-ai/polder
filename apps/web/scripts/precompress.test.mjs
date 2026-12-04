@@ -145,6 +145,19 @@ describe('precompress', () => {
     }
   });
 
+  it('keeps a variant in the second of an original modified just before a whole second', () => {
+    // Stats.mtime rounds to the millisecond: copied as is, 0.9996 s would become the next second,
+    // and the gateway would treat the variant as stale.
+    const seconds = Date.parse('2024-05-06T07:08:09Z') / 1000 + 0.9996;
+    writeFileSync(join(dir, 'app.js'), TEXT);
+    utimesSync(join(dir, 'app.js'), seconds, seconds);
+    assert.equal(run('--dir', dir).status, 0);
+    const second = (path) => Math.floor(statSync(path).mtimeMs / 1000);
+    for (const suffix of ['.br', '.gz']) {
+      assert.equal(second(join(dir, `app.js${suffix}`)), second(join(dir, 'app.js')));
+    }
+  });
+
   it('refuses a directory without index.html and deletes nothing', () => {
     const other = mkdtempSync(join(tmpdir(), 'precompress-other-'));
     roots.push(other);

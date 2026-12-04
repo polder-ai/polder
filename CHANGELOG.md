@@ -17,6 +17,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   everything. A new `CI result` job passes only when every job that had to run passed, and
   replaces the per-job Python and TypeScript checks in the branch ruleset (#221).
 
+### Fixed
+
+- The web build no longer gives a precompressed `.br` or `.gz` file the next second's
+  modification time when its original was modified in the last half millisecond of a second.
+  The gateway took such a copy for stale and sent the uncompressed file. The same rounding made
+  the gateway's precompression test fail now and then.
+
 ### Security
 
 - Releases are immutable from the next release on: once a release is published, GitHub no longer
