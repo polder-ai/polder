@@ -71,6 +71,7 @@ import {
   initialMemory,
   modelProfile,
   packSearchFailure,
+  pastedPath,
   pathProblem,
   type PollResult,
   pollFailure,
@@ -773,13 +774,16 @@ function restartedServices(job: SetupJob): string[] {
               autocomplete="off"
               spellcheck="false"
               data-testid="folder-path"
-              aria-describedby="folder-hint"
+              aria-describedby="folder-hint folder-copy-hint"
               [attr.aria-invalid]="folderProblem() || pathFieldError() ? 'true' : null"
               [value]="folderPath()"
               (input)="folderPath.set(inputValue($event))"
             />
             <small class="hint" id="folder-hint">
               {{ 'setup.steps.folder.hint' | transloco }}
+            </small>
+            <small class="hint" id="folder-copy-hint" data-testid="folder-copy-hint">
+              {{ 'setup.steps.folder.copyHint' | transloco }}
             </small>
             @if (folderProblem(); as problem) {
               <small class="field-error" data-testid="folder-error">{{ problem | plText }}</small>
@@ -1370,7 +1374,7 @@ export class SetupPageComponent {
 
   protected async importPack(): Promise<void> {
     const profile = this.profile();
-    const path = this.packPath();
+    const path = pastedPath(this.packPath());
     const problem = pathProblem(path);
     this.packProblem.set(problem ? i18nText(problem) : null);
     if (!profile || problem) return;
@@ -1509,7 +1513,7 @@ export class SetupPageComponent {
   }
 
   protected async setFolder(): Promise<void> {
-    const path = this.folderPath();
+    const path = pastedPath(this.folderPath());
     const problem = pathProblem(path);
     this.folderProblem.set(problem ? i18nText(problem) : null);
     if (problem) return;

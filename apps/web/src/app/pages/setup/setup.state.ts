@@ -249,6 +249,23 @@ export function folderWarnings(job: SetupJob | null): string[] {
 }
 
 /**
+ * A path as pasted into a path field: line breaks and tabs at the ends removed, and one pair of
+ * double quotes around it too. Windows Explorer's "Copy as path" wraps the path in quotes, which
+ * the gateway refuses as not absolute. Quotes are stripped only when the inside holds no other
+ * quote, so a lone or unbalanced quote stays and the gateway reports it. Spaces are left alone:
+ * a folder name may end in one, and the gateway reports a stray space instead of the wizard
+ * quietly choosing another folder.
+ */
+export function pastedPath(text: string): string {
+  const trimmed = text.replace(/^[\r\n\t]+|[\r\n\t]+$/g, '');
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    const inside = trimmed.slice(1, -1);
+    if (!inside.includes('"')) return inside;
+  }
+  return trimmed;
+}
+
+/**
  * Why a typed path cannot be sent, as a translation key under `setup.path`, or null. Only what
  * the browser can tell from the text; the gateway checks the rest (absolute, on this computer).
  */

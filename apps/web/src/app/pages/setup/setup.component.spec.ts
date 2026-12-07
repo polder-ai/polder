@@ -848,6 +848,64 @@ describe('SetupPageComponent', () => {
     expect(q('summary-folder')!.textContent).toBe('\\\\nas\\docs');
   });
 
+  it('sends a model pack path pasted with quotes (Windows "Copy as path") without them', async () => {
+    gateway.status(status());
+    await throughHardware();
+    gateway.on(
+      'POST /api/setup/models/import',
+      ok({ id: 'im-3', kind: 'import-pack', state: 'running' }, 202),
+    );
+    gateway.on('GET /api/setup/jobs/im-3', ok(job({ id: 'im-3', kind: 'import-pack' })));
+
+    type('pack-path', '"/Users/Shared/polder-models.zip"');
+    await click('pack-import');
+    await until(() => gateway.count('POST /api/setup/models/import') === 1, 'the import request');
+
+    const [request] = gateway.calls.filter((c) => c.path === '/api/setup/models/import');
+    expect(request?.body).toEqual({
+      profileId: 'cpu-16gb',
+      path: '/Users/Shared/polder-models.zip',
+    });
+  });
+
+  it('sends a folder path pasted with quotes (Windows "Copy as path") without them', async () => {
+    let folderSet = false;
+    gateway.status(() =>
+      folderSet ? ready({ folder: { state: 'set', path: '\\\\nas.example.test\\docs' } }) : ready(),
+    );
+    gateway.on('GET /api/settings', {
+      status: 503,
+      body: { statusCode: 503 },
+    });
+    render();
+    await until(() => step() === 'branding', 'the branding step');
+    await click('branding-skip');
+    await until(() => step() === 'folder', 'the folder step');
+    expect(q('folder-copy-hint')).not.toBeNull();
+
+    gateway.on('POST /api/setup/folder', () => {
+      folderSet = true;
+      return ok({ id: 'fs-1', kind: 'filesystem-root', state: 'running' }, 202);
+    });
+    gateway.on(
+      'GET /api/setup/jobs/fs-1',
+      ok(
+        job({
+          id: 'fs-1',
+          kind: 'filesystem-root',
+          state: 'succeeded',
+          result: { config: 'c', root: '\\\\nas.example.test\\docs' },
+        }),
+      ),
+    );
+    type('folder-path', '"\\\\nas.example.test\\docs"');
+    await click('folder-set');
+    await until(() => folderSet, 'the folder request');
+
+    const [request] = gateway.calls.filter((c) => c.path === '/api/setup/folder');
+    expect(request?.body).toEqual({ path: '\\\\nas.example.test\\docs' });
+  });
+
   it.each([
     [
       'the user folder set by the environment',

@@ -37,6 +37,27 @@ routes do not exist, and the page says that the operators set up such an install
 Then the wizard sends you to the chat. Answers grow as documents are indexed: a question asked
 early may find more after indexing has finished.
 
+### Documents folder
+
+Type the full path of the folder, or paste it. To copy the path of a folder: on Windows 11,
+right-click the folder and choose **Copy as path** (on Windows 10, hold Shift while you
+right-click), or select it and press Ctrl+Shift+C; on macOS, hold Option, right-click the folder,
+and choose **Copy “name” as Pathname**; on Linux, open the folder in the file manager, press
+Ctrl+L, and copy the path. Quotes around a pasted path, as Windows adds them, are removed in this
+step and in the model pack field.
+
+#### Why there is no Browse button
+
+A browser cannot hand a web page the absolute path of a folder, so the wizard would have to ask
+Polder to open a folder dialog on the computer it runs on. Even a picker limited to a local,
+single-user setup would still be opened by a background process: Polder often runs outside your
+desktop session (a scheduled task, a launchd or systemd service, a detached process), where such a
+dialog could land behind the browser and keep the single setup job busy until it times out. A
+dialog also needs a separate implementation for Windows, macOS, and Linux that cannot be tested
+without a desktop, and the Python that Polder bundles is not guaranteed to include a GUI toolkit.
+The planned desktop shell ([ADR 0006](../adr/0006-packaging-and-desktop-shell.md)) would be the
+place for a native folder picker.
+
 ### Indexing and restarts
 
 run-all records when an index run starts in `index-state.json`, next to `state.json` in your
