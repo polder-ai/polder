@@ -137,10 +137,11 @@ To start the platform and index the sample corpus, follow the
 
 CI runs these same checks, the Python ones on Linux, macOS, and Windows and the TypeScript tests
 also on Windows and macOS (`.github/workflows/ci.yml`). A pull request that changes only
-documentation (Markdown and images under `docs/`, `mkdocs.yml`, and Markdown files in the
-repository root) skips the Python and TypeScript jobs; the Docs and Public hygiene jobs still
-run, and `main` always runs everything. `tools/ci_changes.py` decides, and the `CI result` job
-is the check the branch ruleset requires. Run the checks before you push:
+documentation (Markdown and images under `docs/`, `mkdocs.yml`, Markdown files directly in
+`changelog.d/`, and Markdown files in the repository root) skips the Python and TypeScript jobs;
+the Docs and Public hygiene jobs still run, and `main` always runs everything.
+`tools/ci_changes.py` decides, and the `CI result` job is the check the branch ruleset requires.
+Run the checks before you push:
 
 ```bash
 uv run ruff check .             # lint
@@ -149,6 +150,7 @@ uv run mypy                     # type check
 uv run pytest                   # Python tests
 pnpm -r lint && pnpm -r test && pnpm -r build
 python3 tools/check_public_hygiene.py  # no private IPs, emails, or drive paths
+python3 tools/changelog.py check  # changelog fragments and the Unreleased section
 uv run mkdocs build --strict    # documentation
 ```
 
@@ -167,7 +169,8 @@ Optional: `uvx pre-commit install` runs ruff and the hygiene check on every comm
 - [ ] The title follows Conventional Commits.
 - [ ] Every commit is signed off (DCO).
 - [ ] Tests cover the change and pass locally.
-- [ ] User-facing changes have an entry under **Unreleased** in [CHANGELOG.md](CHANGELOG.md).
+- [ ] User-facing changes add a fragment in `changelog.d/` (see
+      [Changelog entries](#changelog-entries)).
 - [ ] Docs are updated (US English).
 - [ ] No secrets, private hostnames, internal IP addresses, real email addresses, or real data.
       Use `example.com`, `*.example.test`, and the [RFC 5737](https://www.rfc-editor.org/rfc/rfc5737)
@@ -176,6 +179,15 @@ Optional: `uvx pre-commit install` runs ruff and the hygiene check on every comm
       verified by checksum, never committed.
 
 A maintainer reviews every PR. We aim to respond within a week. If you hear nothing, feel free to ping.
+
+### Changelog entries
+
+Don't edit [CHANGELOG.md](CHANGELOG.md) in your pull request. For a user-facing change, add one
+file under `changelog.d/`, so that open pull requests don't conflict in the changelog. Name it
+`<issue>-<slug>.<type>.md`, for example `247-changelog-fragments.changed.md`, and write the entry
+as it should appear in the changelog. [`changelog.d/README.md`](changelog.d/README.md) has the
+naming and content rules. Check your file with `python3 tools/changelog.py check` (`py -3` on
+Windows). `CHANGELOG.md` is assembled from these files at [release](#cut-a-release).
 
 ## Adding an agent
 
@@ -291,8 +303,20 @@ notations are the same. Leave the workspace root `pyproject.toml` (`0.0.0`, not 
    The list includes `packages/sdk/pyproject.toml` and `packages/launcher/pyproject.toml` (the
    `polder` command) next to the agents, services, and apps. Then run `uv lock` and check that the
    diff only changes Polder package versions.
-4. In [CHANGELOG.md](CHANGELOG.md), move **Unreleased** to `## [X.Y.Z] - YYYY-MM-DD`, leave an
-   empty **Unreleased** heading above it, and update the compare links at the bottom.
+4. Assemble [CHANGELOG.md](CHANGELOG.md), with the version in SemVer form. Preview first, then
+   write (on Windows use `py -3`):
+
+   ```bash
+   python3 tools/changelog.py release X.Y.Z --dry-run
+   python3 tools/changelog.py release X.Y.Z
+   ```
+
+   The script merges the files in `changelog.d/` with any entries already under **Unreleased**
+   into `## [X.Y.Z] - YYYY-MM-DD` (today, or `--date`). It leaves an empty **Unreleased** heading
+   above it, updates the compare links at the bottom, and deletes the merged files. Then edit the
+   new section by hand to collapse the branch diary: one initiative is one entry, a regression
+   fixed before the release is dropped, and dependency bumps are stated as the net change. Stage
+   the result, including the deletions, with `git add CHANGELOG.md changelog.d`.
 5. Run the [checks](#running-the-checks-locally), commit with `git commit -s -m "chore(release): X.Y.Z"`,
    and open a pull request with the same title.
 6. After the squash merge, tag the merge commit and push the tag:
@@ -343,3 +367,19 @@ git cherry-pick -x <commit-on-main>
 Open a pull request from the backport branch into `release/X.Y`. Then bump the version and update
 the changelog in a second pull request into `release/X.Y`, as in steps 3 to 5 above, and tag
 `vX.Y.Z` on the merge commit.
+
+Changelog fragments come along with `git cherry-pick -x`. The same fragment stays on `main`, so
+`main`'s next release lists it again; drop it there when you collapse the section if it adds
+nothing.
+
+A release line cut from a tag older than `tools/changelog.py` doesn't have the script. Take it
+from `main` for this one run, and delete it again before you commit (on Windows use `py -3`):
+
+```bash
+git fetch origin
+git restore --source=origin/main -- tools/changelog.py
+python3 tools/changelog.py release X.Y.Z
+rm tools/changelog.py
+```
+
+If that line has no `changelog.d/` directory, stage only `CHANGELOG.md`.

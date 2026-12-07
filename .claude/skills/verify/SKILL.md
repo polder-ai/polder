@@ -41,6 +41,8 @@ C. Public hygiene: `python3 tools/check_public_hygiene.py` (`py -3` on Windows).
    intended and harmless, and say so in your report. Maintainers can point
    `POLDER_PRIVATE_DENYLIST` at a private term list kept outside the repository; never print,
    copy, or commit its contents.
+   Also run `python3 tools/changelog.py check` (`py -3` on Windows). It validates the fragments
+   in `changelog.d/` and the **Unreleased** section of `CHANGELOG.md`.
 
 D. Docs: `uv run mkdocs build --strict`. Check that every command, path, and link the changed
    docs mention exists.

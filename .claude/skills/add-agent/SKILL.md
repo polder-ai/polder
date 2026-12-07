@@ -37,7 +37,8 @@ empty, ask for one (lowercase, one word, named after the source type, not after 
    both locales (`en` and `nl`) in the web app.
 4. Tests run offline on synthetic data written by the test itself. Never use a real export, and
    never read files under `agents/*/data/`, `agents/*/exports/`, or `agents/*/sample-data/`.
-5. Add a `CHANGELOG.md` entry under **Unreleased**.
+5. Add a changelog fragment `changelog.d/<issue>-<slug>.added.md` (format in
+   `changelog.d/README.md`).
 
 Split the work: the agent package fits `ai-engineer`; the wiring rows follow existing siblings and
 fit `software-engineer`; the README fits `technical-writer`.

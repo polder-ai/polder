@@ -40,16 +40,28 @@ file with `uv lock` and check that the diff only changes Polder package versions
 
 ## 3. Changelog
 
-- Move the **Unreleased** entries to `## [X.Y.Z] - YYYY-MM-DD` and leave an empty
-  **Unreleased** heading above it.
-- Collapse the branch diary: one initiative is one entry; a regression introduced and fixed
-  before the release never reached a user, so drop it; state dependency bumps as the net change.
-- Update the compare links at the bottom of the file.
+- Preview, then assemble, with the SemVer form of the version (`py -3` on Windows):
+
+  ```bash
+  python3 tools/changelog.py release X.Y.Z --dry-run
+  python3 tools/changelog.py release X.Y.Z
+  ```
+
+  The script merges the fragments in `changelog.d/` with any entries already under
+  **Unreleased** into `## [X.Y.Z] - YYYY-MM-DD`, leaves an empty **Unreleased** heading above it,
+  updates the compare links, and deletes the fragments. If it says that it could not delete some
+  of them, delete those by hand; do not run it again.
+- Then, in the new `## [X.Y.Z]` section, collapse the branch diary: one initiative is one entry; a
+  regression introduced and fixed before the release never reached a user, so drop it; state
+  dependency bumps as the net change.
+- On a release line without `tools/changelog.py`, follow "Patch an older release line" in
+  `CONTRIBUTING.md`.
 
 ## 4. Verify and commit
 
-Run `/verify` with every check, including `uv run mkdocs build --strict`. Commit as
-`chore(release): X.Y.Z` with `git commit -s`; the pull request title is the same.
+Run `/verify` with every check, including `uv run mkdocs build --strict`. Stage the version
+bump files and `git add CHANGELOG.md changelog.d` explicitly. Commit as `chore(release): X.Y.Z`
+with `git commit -s`; the pull request title is the same.
 
 ## 5. Hand over
 

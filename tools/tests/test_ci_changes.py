@@ -55,6 +55,8 @@ ci = _module()
         "docs/images/cited-answer.jpg",
         "docs/brand/polder-logo.svg",
         "mkdocs.yml",
+        "changelog.d/247-x.fixed.md",
+        "changelog.d/README.md",
     ],
 )
 def test_docs_paths(path: str) -> None:
@@ -78,6 +80,9 @@ def test_docs_paths(path: str) -> None:
         "docs/pyproject.toml",
         # Only a top-level docs/ folder counts.
         "apps/web/docs/notes.md",
+        # Only Markdown files directly in changelog.d/ count.
+        "changelog.d/sub/x.md",
+        "changelog.d/x.py",
         # Unusual paths count as code.
         " docs/evil.py",
         "docs/x.md ",

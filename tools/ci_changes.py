@@ -13,10 +13,11 @@ always run everything. The Docs and Public hygiene jobs always run::
 The workflow runs the base branch's copy of this file, so a change to it gets a full run before it
 decides anything. Whether a run passed is decided in ci.yml itself (job ``result``), not here.
 
-Documentation only means: Markdown and image files under ``docs/``, ``mkdocs.yml``, and Markdown
-files in the repository root, except ``KEEP_CODE``. Package READMEs and ``examples/`` are not on
-that list, because tests and the bundle build read some of them, and other files under ``docs/``
-(a ``.py`` hook, for example) are code because ruff checks them.
+Documentation only means: Markdown and image files under ``docs/``, ``mkdocs.yml``, Markdown
+files directly in ``changelog.d/`` (the Docs job checks them), and Markdown files in the
+repository root, except ``KEEP_CODE``. Package READMEs and ``examples/`` are not on that list,
+because tests and the bundle build read some of them, and other files under ``docs/`` (a ``.py``
+hook, for example) are code because ruff checks them.
 """
 
 from __future__ import annotations
@@ -52,6 +53,8 @@ def is_docs_only(path: str) -> bool:
     lower = path.lower()
     if len(parts) == 1:
         return lower == "mkdocs.yml" or (lower.endswith(".md") and lower not in KEEP_CODE)
+    if parts[0] == "changelog.d":
+        return len(parts) == 2 and lower.endswith(".md")
     return parts[0] == "docs" and lower.endswith(DOCS_SUFFIXES)
 
 
