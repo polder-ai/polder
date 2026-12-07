@@ -1,18 +1,25 @@
 /**
- * Chat composer: autosizing textarea + submit button.
+ * Chat composer: a rounded box with an autosizing textarea above a toolbar.
  *
  * Behaviour:
  *   Enter            -> submit (if not disabled and content is non-empty)
  *   Shift+Enter      -> insert newline (default textarea behaviour)
- *   disabled=true    -> input + button non-interactive (request in flight)
+ *   Enter while an input method composes text (IME) does not submit
+ *   disabled=true    -> input + buttons non-interactive (request in flight)
  *
- * Adds a paperclip button + hidden file-input + drag/drop drop-
- * zone over the entire composer. Selecting (or dropping) a PDF emits an
+ * The toolbar has a "+" menu on the left (`pl-chat-input-menu`, only when it
+ * has items) and one round action button on the right. The action button is
+ * Send (an up arrow) and turns into Stop (a square) while an answer streams,
+ * as the same element so keyboard focus survives the switch. Stop emits
+ * `stopAnswer`; Enter while streaming does nothing and the text stays. When
+ * the answer ends and the button had focus, focus moves to the textarea.
+ *
+ * With `attachEnabled` the menu offers "Analyze a PDF", which opens the
+ * hidden file input; selecting (or dropping onto the composer) a PDF emits an
  * `attach` event with the `File`. The parent owns the attached-file state
  * (it also renders the file-pill above the composer and runs the tool-
  * picker on submit). With `attachEnabled` false (the user's role grants no
- * document analysis) the attach button, the file input and the drop-zone
- * are gone.
+ * document analysis) the menu, the file input and the drop-zone are gone.
  *
  * Autosize grows the textarea between MIN_ROWS and MAX_ROWS (8) by toggling
  * `height: auto` then snapping to `scrollHeight`, after every render that
@@ -23,6 +30,8 @@ import {
   Component,
   ElementRef,
   afterRenderEffect,
+  computed,
+  effect,
   input,
   linkedSignal,
   output,
@@ -32,6 +41,8 @@ import {
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 
+import { ChatInputMenuComponent, type ChatInputMenuItem } from './chat-input-menu.component';
+
 /** Prompt lifted into the composer by the parent (onboarding chips). */
 export interface ComposerPreset {
   tick: number;
@@ -39,13 +50,20 @@ export interface ComposerPreset {
 }
 
 const MAX_ROWS = 8;
-const LINE_HEIGHT_PX = 22;
-const VERTICAL_PADDING_PX = 20; // 10px top + 10px bottom
+const LINE_HEIGHT_PX = 24;
+const VERTICAL_PADDING_PX = 8; // 4px top + 4px bottom
 const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
+
+const ANALYZE_PDF: ChatInputMenuItem = {
+  id: 'analyze-pdf',
+  labelKey: 'chat.input.analyzePdf',
+  icon: 'document',
+  testId: 'composer-attach',
+};
 
 @Component({
   selector: 'pl-chat-input',
-  imports: [TranslocoPipe],
+  imports: [TranslocoPipe, ChatInputMenuComponent],
   template: `
     <form
       class="composer"
@@ -60,46 +78,6 @@ const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
         {{ 'chat.input.label' | transloco }}
       </label>
 
-      @if (attachEnabled()) {
-        <button
-          type="button"
-          class="composer-attach"
-          data-testid="composer-attach"
-          [attr.aria-label]="'chat.input.attach' | transloco"
-          [attr.title]="'chat.input.attachTitle' | transloco"
-          [disabled]="disabled()"
-          (click)="onAttachClick()"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            width="18"
-            height="18"
-            aria-hidden="true"
-          >
-            <path
-              d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
-            />
-          </svg>
-        </button>
-        <!-- Opened by the attach button, so it stays out of the tab order. -->
-        <input
-          #fileInput
-          type="file"
-          class="visually-hidden"
-          tabindex="-1"
-          data-testid="composer-file-input"
-          [attr.aria-label]="'chat.input.fileInput' | transloco"
-          accept="application/pdf"
-          (change)="onFileChange($event)"
-        />
-      }
-
       <textarea
         #textarea
         id="pl-chat-input-textarea"
@@ -113,14 +91,67 @@ const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
         (input)="onInput($event)"
         (keydown)="onKeydown($event)"
       ></textarea>
-      <button
-        type="submit"
-        class="composer-submit"
-        [disabled]="disabled() || !canSubmit()"
-        [attr.aria-label]="'chat.input.sendLabel' | transloco"
-      >
-        {{ 'chat.input.send' | transloco }}
-      </button>
+
+      <div class="composer-toolbar">
+        @if (menuItems().length > 0) {
+          <pl-chat-input-menu
+            [items]="menuItems()"
+            [disabled]="disabled()"
+            (itemPick)="onMenuPick($event)"
+          />
+        }
+        @if (attachEnabled()) {
+          <!-- Opened from the menu, so it stays out of the tab order. -->
+          <input
+            #fileInput
+            type="file"
+            class="visually-hidden"
+            tabindex="-1"
+            data-testid="composer-file-input"
+            [attr.aria-label]="'chat.input.fileInput' | transloco"
+            accept="application/pdf"
+            (change)="onFileChange($event)"
+          />
+        }
+        <button
+          #action
+          type="button"
+          class="composer-icon-btn composer-action"
+          [attr.data-testid]="streaming() ? 'composer-stop' : 'composer-send'"
+          [attr.aria-label]="(streaming() ? 'chat.input.stop' : 'chat.input.sendLabel') | transloco"
+          [attr.title]="(streaming() ? 'chat.input.stop' : 'chat.input.sendLabel') | transloco"
+          [disabled]="!streaming() && (disabled() || !canSubmit())"
+          (click)="onAction()"
+        >
+          @if (streaming()) {
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              width="18"
+              height="18"
+              aria-hidden="true"
+            >
+              <rect x="6" y="6" width="12" height="12" rx="2" />
+            </svg>
+          } @else {
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              width="20"
+              height="20"
+              aria-hidden="true"
+            >
+              <path d="M12 19V5M5 12l7-7 7 7" />
+            </svg>
+          }
+        </button>
+      </div>
 
       @if (dragOver()) {
         <div class="drop-overlay" aria-hidden="true">
@@ -131,14 +162,17 @@ const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
   `,
   styles: [
     `
+      :host {
+        display: block;
+      }
       .composer {
         position: relative;
         display: flex;
-        gap: 10px;
-        align-items: flex-end;
-        padding: 12px 16px;
+        flex-direction: column;
+        gap: 4px;
+        padding: 8px 8px 8px 12px;
         border: 1px solid var(--pl-border);
-        border-radius: 12px;
+        border-radius: 16px;
         background: var(--pl-bg-muted);
       }
       .composer-dragover {
@@ -152,12 +186,12 @@ const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
         outline: 2px solid var(--pl-focus-ring);
         outline-offset: 2px;
       }
-      /* A textarea's intrinsic width (from its default cols) would set the
-         composer's minimum width and push it past a 320-360 px viewport.
-         The percentage width drops that minimum to zero without changing
-         the preferred width, and min-width lets the flex item shrink. */
+      /* The field spans the box. 16px keeps iOS from zooming in on focus. A
+         textarea's intrinsic width (from its default cols) would set the
+         composer's minimum width and push it past a 320-360 px viewport:
+         the percentage width drops that minimum to zero, and min-width lets
+         it shrink. */
       .composer-textarea {
-        flex: 1;
         width: 100%;
         min-width: 0;
         resize: none;
@@ -166,9 +200,9 @@ const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
         background: transparent;
         color: var(--pl-fg);
         font-family: var(--pl-font-body);
-        font-size: 0.95rem;
-        line-height: 1.5;
-        padding: 6px 4px;
+        font-size: 16px;
+        line-height: ${LINE_HEIGHT_PX}px;
+        padding: 4px;
         max-height: ${MAX_HEIGHT_PX}px;
         overflow-y: auto;
       }
@@ -179,55 +213,42 @@ const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
         opacity: 0.6;
         cursor: not-allowed;
       }
-      .composer-attach {
-        background: transparent;
-        border: 1px solid transparent;
-        color: var(--pl-fg-muted);
-        cursor: pointer;
-        padding: 6px;
-        border-radius: 8px;
-        min-width: 36px;
-        min-height: 36px;
+      .composer-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .composer-icon-btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
         flex: 0 0 auto;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        cursor: pointer;
       }
-      .composer-attach:hover:not(:disabled),
-      .composer-attach:focus-visible:not(:disabled) {
-        background: var(--pl-hover);
-        color: var(--pl-fg);
-      }
-      .composer-attach:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-      .composer-submit {
+      /* Send and Stop: the same round button, so the action stays on the right
+         even when the menu is absent. */
+      .composer-action {
+        margin-left: auto;
         background: var(--pl-accent);
         color: var(--pl-on-accent);
-        border: none;
-        border-radius: 8px;
-        padding: 8px 16px;
-        cursor: pointer;
-        font-size: 0.9rem;
-        font-weight: 500;
       }
-      .composer-submit:hover:not(:disabled) {
+      .composer-action:hover:not(:disabled) {
         filter: brightness(1.05);
       }
-      .composer-submit:disabled {
+      .composer-action:disabled {
         opacity: 0.5;
         cursor: not-allowed;
       }
-      /* Narrow phones: trim the padding so the textarea keeps room for its
-         placeholder next to the attach and send buttons. */
-      @media (max-width: 400px) {
-        .composer {
-          gap: 6px;
-          padding: 8px 10px;
-        }
-        .composer-submit {
-          padding: 8px 12px;
+      @media (pointer: coarse) {
+        .composer-icon-btn {
+          width: 44px;
+          height: 44px;
         }
       }
       .drop-overlay {
@@ -240,7 +261,7 @@ const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
         color: var(--pl-fg);
         font-size: 0.92rem;
         font-weight: 500;
-        border-radius: 12px;
+        border-radius: 16px;
         pointer-events: none;
       }
       .visually-hidden {
@@ -259,7 +280,9 @@ const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
 })
 export class ChatInputComponent {
   readonly disabled = input<boolean>(false);
-  /** False hides the attach button and ignores dropped files (no document analysis). */
+  /** An answer is streaming: the action button is Stop and Enter does not submit. */
+  readonly streaming = input<boolean>(false);
+  /** False hides the menu item and ignores dropped files (no document analysis). */
   readonly attachEnabled = input<boolean>(true);
   /**
    * Onboarding chip lifts a prompt into the textarea by writing
@@ -271,6 +294,13 @@ export class ChatInputComponent {
   readonly submitQuestion = output<string>();
   /** Fires when the user picks (or drops) a file in the composer. */
   readonly attach = output<File>();
+  /** Fires when the user presses Stop while an answer streams. */
+  readonly stopAnswer = output<void>();
+
+  /** Entries of the "+" menu; the menu is gone when there are none. */
+  readonly menuItems = computed<readonly ChatInputMenuItem[]>(() =>
+    this.attachEnabled() ? [ANALYZE_PDF] : [],
+  );
 
   /**
    * Composer text: typing writes it locally, and every new `preset` resets
@@ -284,6 +314,11 @@ export class ChatInputComponent {
   readonly dragOver = signal<boolean>(false);
   readonly textarea = viewChild<ElementRef<HTMLTextAreaElement>>('textarea');
   readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
+  private readonly action = viewChild<ElementRef<HTMLButtonElement>>('action');
+
+  private wasStreaming = false;
+  /** Set when an answer ended while the action button had focus. */
+  private readonly restoreFocus = signal<boolean>(false);
 
   constructor() {
     // Autosize once the new text is in the DOM: after typing, a preset, or
@@ -308,6 +343,33 @@ export class ChatInputComponent {
       const len = ta.value.length;
       ta.setSelectionRange(len, len);
     });
+    // The action button had focus when the answer ended (it was Stop and is
+    // Send again, usually disabled): hand focus to the textarea. The check
+    // runs before the render that changes the button, the focus move after it.
+    effect(() => {
+      const streaming = this.streaming();
+      untracked(() => {
+        const button = this.action()?.nativeElement;
+        if (
+          this.wasStreaming &&
+          !streaming &&
+          button &&
+          button.ownerDocument.activeElement === button
+        ) {
+          this.restoreFocus.set(true);
+        }
+        this.wasStreaming = streaming;
+      });
+    });
+    afterRenderEffect(() => {
+      if (!this.restoreFocus()) {
+        return;
+      }
+      untracked(() => {
+        this.textarea()?.nativeElement.focus();
+        this.restoreFocus.set(false);
+      });
+    });
   }
 
   canSubmit(): boolean {
@@ -320,6 +382,11 @@ export class ChatInputComponent {
   }
 
   onKeydown(event: KeyboardEvent): void {
+    // Enter that confirms an input-method (IME) composition is not a submit.
+    // keyCode 229 covers browsers that report it after composition ended.
+    if (event.isComposing || event.keyCode === 229) {
+      return;
+    }
     if (event.key !== 'Enter') {
       return;
     }
@@ -336,10 +403,28 @@ export class ChatInputComponent {
     this.trySubmit();
   }
 
+  /** The round button: Stop while an answer streams, else Send. */
+  onAction(): void {
+    if (this.streaming()) {
+      this.stopAnswer.emit();
+      this.textarea()?.nativeElement.focus();
+      return;
+    }
+    this.trySubmit();
+  }
+
+  onMenuPick(id: string): void {
+    switch (id) {
+      case ANALYZE_PDF.id:
+        this.onAttachClick();
+        break;
+    }
+  }
+
   // ---------------------------------------------------- Attach pad
 
   onAttachClick(): void {
-    if (this.disabled()) {
+    if (this.disabled() || !this.attachEnabled()) {
       return;
     }
     const input = this.fileInput()?.nativeElement;
@@ -429,7 +514,7 @@ export class ChatInputComponent {
   }
 
   private trySubmit(): void {
-    if (this.disabled() || !this.canSubmit()) {
+    if (this.streaming() || this.disabled() || !this.canSubmit()) {
       return;
     }
     const text = this.value().trim();

@@ -1,12 +1,12 @@
 {
   "input": {
     "label": "Stel een vraag",
-    "attach": "PDF uploaden",
-    "attachTitle": "PDF bijvoegen",
     "fileInput": "PDF-bestand kiezen",
     "placeholder": "Stel je vraag...",
-    "sendLabel": "Verstuur vraag",
-    "send": "Verstuur",
+    "sendLabel": "Vraag versturen",
+    "more": "Meer acties",
+    "analyzePdf": "PDF analyseren",
+    "stop": "Antwoord stoppen",
     "dropOverlay": "Sleep een PDF om te uploaden"
   },
   "filePill": {
@@ -47,11 +47,6 @@
       "fusionStart": "Antwoorden combineren...",
       "fusionStreaming": "Antwoord opstellen..."
     }
-  },
-  "page": {
-    "stop": "Stop",
-    "stopLabel": "Stop antwoord",
-    "stopTitle": "Onderbreek dit antwoord"
   },
   "documents": {
     "progress": {

@@ -52,6 +52,7 @@ import { AccessBlockedOverlayComponent } from './components/access-blocked-overl
 import { AdminEntryButtonComponent } from './components/admin-entry-button.component';
 import { AuthStatusComponent } from './components/auth-status.component';
 import { ChatInputComponent } from './components/chat-input.component';
+import { ChatInputMenuComponent } from './components/chat-input-menu.component';
 import { CitationPanelComponent } from './components/citation-panel.component';
 import { ErrorBannerComponent } from './components/error-banner.component';
 import { ErrorInlineComponent } from './components/error-inline.component';
@@ -909,7 +910,40 @@ const CANDIDATES: Candidate[] = [
   },
   {
     name: 'ChatInputComponent',
-    scenarios: [{ name: 'composer', render: () => mount(ChatInputComponent) }],
+    scenarios: [
+      { name: 'composer', render: () => mount(ChatInputComponent) },
+      {
+        name: 'streaming',
+        render: () => mount(ChatInputComponent, { inputs: { streaming: true } }),
+      },
+      {
+        name: 'without documents',
+        render: () => mount(ChatInputComponent, { inputs: { attachEnabled: false } }),
+      },
+    ],
+  },
+  {
+    name: 'ChatInputMenuComponent',
+    scenarios: [
+      {
+        name: 'closed',
+        render: () =>
+          mount(ChatInputMenuComponent, {
+            inputs: { items: [{ id: 'a', labelKey: 'chat.input.analyzePdf', icon: 'document' }] },
+          }),
+      },
+      {
+        name: 'open',
+        render: () =>
+          mount(ChatInputMenuComponent, {
+            inputs: { items: [{ id: 'a', labelKey: 'chat.input.analyzePdf', icon: 'document' }] },
+            act: async (f) => {
+              await clickTestId(f, 'composer-more');
+              requireRendered(f, '[role="menu"]:not([hidden])');
+            },
+          }),
+      },
+    ],
   },
   {
     name: 'CitationPanelComponent',

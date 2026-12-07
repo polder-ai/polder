@@ -1,41 +1,248 @@
 /**
- * Unit test for `ChatInputComponent`'s attach controls.
+ * Unit test for `ChatInputComponent`'s controls: the "+" menu with its hidden
+ * file input, and the round Send/Stop button.
  *
- * The hidden file input is driven by the visible paperclip button, so it
- * must not be a second (invisible) tab stop, yet keep its accessible name
- * for assistive tech that reaches it directly.
+ * The hidden file input is opened from the menu, so it must not be a second
+ * (invisible) tab stop, yet keep its accessible name for assistive tech that
+ * reaches it directly. Send and Stop are one element, so focus survives the
+ * switch; Enter never submits during IME composition or while streaming.
  */
 
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { ChatInputComponent } from './chat-input.component';
 
-describe('ChatInputComponent attach controls', () => {
+describe('ChatInputComponent controls', () => {
   let fixture: ComponentFixture<ChatInputComponent>;
+  let sent: string[];
+  let attached: File[];
+  let stops: number;
 
-  function build(): HTMLElement {
-    TestBed.configureTestingModule({ imports: [ChatInputComponent] });
-    fixture = TestBed.createComponent(ChatInputComponent);
-    fixture.detectChanges();
+  function root(): HTMLElement {
     return fixture.nativeElement as HTMLElement;
   }
 
-  it('keeps the hidden file input out of the tab order but labelled', () => {
-    const root = build();
-    const fileInput = root.querySelector('[data-testid="composer-file-input"]') as HTMLInputElement;
-    expect(fileInput.tabIndex).toBe(-1);
-    expect(fileInput.getAttribute('aria-label')).toBe('Choose PDF file');
+  function q<T extends HTMLElement>(testId: string): T | null {
+    return root().querySelector<T>(`[data-testid="${testId}"]`);
+  }
+
+  function textarea(): HTMLTextAreaElement {
+    return root().querySelector('#pl-chat-input-textarea') as HTMLTextAreaElement;
+  }
+
+  async function render(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  async function build(inputs: Record<string, unknown> = {}): Promise<void> {
+    TestBed.configureTestingModule({ imports: [ChatInputComponent] });
+    fixture = TestBed.createComponent(ChatInputComponent);
+    for (const [name, value] of Object.entries(inputs)) {
+      fixture.componentRef.setInput(name, value);
+    }
+    sent = [];
+    attached = [];
+    stops = 0;
+    fixture.componentInstance.submitQuestion.subscribe((text) => sent.push(text));
+    fixture.componentInstance.attach.subscribe((file) => attached.push(file));
+    fixture.componentInstance.stopAnswer.subscribe(() => stops++);
+    await render();
+  }
+
+  async function type(text: string): Promise<void> {
+    textarea().value = text;
+    textarea().dispatchEvent(new Event('input'));
+    await render();
+  }
+
+  function pressEnter(init: KeyboardEventInit = {}): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, ...init });
+    textarea().dispatchEvent(event);
+    return event;
+  }
+
+  describe('attach', () => {
+    it('keeps the hidden file input out of the tab order but labelled', async () => {
+      await build();
+      const fileInput = q<HTMLInputElement>('composer-file-input')!;
+      expect(fileInput.tabIndex).toBe(-1);
+      expect(fileInput.getAttribute('aria-label')).toBe('Choose PDF file');
+    });
+
+    it('has no menu and no file input without document analysis', async () => {
+      await build({ attachEnabled: false });
+      expect(q('composer-more')).toBeNull();
+      expect(q('composer-attach')).toBeNull();
+      expect(q('composer-file-input')).toBeNull();
+      // Send stays, and stays on the right.
+      expect(q('composer-send')).not.toBeNull();
+    });
+
+    it('opens the file picker synchronously from the menu item', async () => {
+      await build();
+      const fileInput = q<HTMLInputElement>('composer-file-input')!;
+      let opened = 0;
+      // Replace the native picker so the test never opens a dialog.
+      fileInput.click = () => {
+        opened++;
+      };
+      q<HTMLButtonElement>('composer-more')!.click();
+      await render();
+      expect(opened).toBe(0);
+
+      q<HTMLButtonElement>('composer-attach')!.click();
+      expect(opened).toBe(1);
+    });
+
+    it('does not open the file picker while disabled', async () => {
+      await build({ disabled: true });
+      const fileInput = q<HTMLInputElement>('composer-file-input')!;
+      let opened = 0;
+      fileInput.click = () => {
+        opened++;
+      };
+      fixture.componentInstance.onMenuPick('analyze-pdf');
+      expect(opened).toBe(0);
+      expect(q<HTMLButtonElement>('composer-more')!.disabled).toBe(true);
+    });
+
+    it('emits attach for a PDF dropped on the composer', async () => {
+      await build();
+      const file = new File(['%PDF'], 'a.pdf', { type: 'application/pdf' });
+      const drop = new Event('drop', { bubbles: true, cancelable: true });
+      Object.defineProperty(drop, 'dataTransfer', { value: { files: [file], types: ['Files'] } });
+      root().querySelector('form.composer')!.dispatchEvent(drop);
+      expect(attached).toEqual([file]);
+    });
   });
 
-  it('opens the file picker from the visible attach button', () => {
-    const root = build();
-    const fileInput = root.querySelector('[data-testid="composer-file-input"]') as HTMLInputElement;
-    let opened = 0;
-    // Replace the native picker so the test never opens a dialog.
-    fileInput.click = () => {
-      opened++;
-    };
-    (root.querySelector('[data-testid="composer-attach"]') as HTMLButtonElement).click();
-    expect(opened).toBe(1);
+  describe('send', () => {
+    it('is disabled while the box is empty and names itself', async () => {
+      await build();
+      const send = q<HTMLButtonElement>('composer-send')!;
+      expect(send.disabled).toBe(true);
+      expect(send.type).toBe('button');
+      expect(send.getAttribute('aria-label')).toBe('Send question');
+      expect(send.getAttribute('title')).toBe('Send question');
+    });
+
+    it('emits the trimmed text on click and clears the box', async () => {
+      await build();
+      await type('  How do I request leave?  ');
+      const send = q<HTMLButtonElement>('composer-send')!;
+      expect(send.disabled).toBe(false);
+
+      send.click();
+      await render();
+
+      expect(sent).toEqual(['How do I request leave?']);
+      expect(textarea().value).toBe('');
+    });
+
+    it('stays disabled while the composer is disabled', async () => {
+      await build({ disabled: true });
+      await type('Question');
+      expect(q<HTMLButtonElement>('composer-send')!.disabled).toBe(true);
+    });
+  });
+
+  describe('stop', () => {
+    it('turns the same button into Stop, enabled with an empty box', async () => {
+      await build();
+      const send = q<HTMLButtonElement>('composer-send')!;
+
+      fixture.componentRef.setInput('streaming', true);
+      await render();
+
+      const stop = q<HTMLButtonElement>('composer-stop')!;
+      expect(stop).toBe(send);
+      expect(q('composer-send')).toBeNull();
+      expect(stop.disabled).toBe(false);
+      expect(stop.getAttribute('aria-label')).toBe('Stop answer');
+      expect(stop.getAttribute('title')).toBe('Stop answer');
+    });
+
+    it('emits stopAnswer (not submitQuestion) and focuses the textarea', async () => {
+      await build({ streaming: true });
+      await type('Next question');
+
+      q<HTMLButtonElement>('composer-stop')!.click();
+
+      expect(stops).toBe(1);
+      expect(sent).toEqual([]);
+      expect(document.activeElement).toBe(textarea());
+    });
+
+    it('moves focus from the button to the textarea when the answer ends', async () => {
+      await build({ streaming: true });
+      q<HTMLButtonElement>('composer-stop')!.focus();
+      expect(document.activeElement).toBe(q('composer-stop'));
+
+      fixture.componentRef.setInput('streaming', false);
+      await render();
+
+      expect(document.activeElement).toBe(textarea());
+    });
+
+    it('leaves focus alone when the answer ends elsewhere', async () => {
+      await build({ streaming: true });
+      const more = q<HTMLButtonElement>('composer-more')!;
+      more.focus();
+
+      fixture.componentRef.setInput('streaming', false);
+      await render();
+
+      expect(document.activeElement).toBe(more);
+    });
+
+    it('keeps the menu usable while streaming', async () => {
+      await build({ streaming: true });
+      expect(q<HTMLButtonElement>('composer-more')!.disabled).toBe(false);
+    });
+  });
+
+  describe('keyboard', () => {
+    it('does not submit on Enter while an input method composes', async () => {
+      await build();
+      await type('日本語');
+      const event = pressEnter({ isComposing: true });
+      expect(sent).toEqual([]);
+      expect(event.defaultPrevented).toBe(false);
+    });
+
+    it('does not submit on Enter with keyCode 229', async () => {
+      await build();
+      await type('Question');
+      const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true });
+      Object.defineProperty(event, 'keyCode', { value: 229 });
+      textarea().dispatchEvent(event);
+      expect(sent).toEqual([]);
+    });
+
+    it('ignores Enter while streaming and keeps the text', async () => {
+      await build({ streaming: true });
+      await type('Next question');
+      pressEnter();
+      await render();
+      expect(sent).toEqual([]);
+      expect(textarea().value).toBe('Next question');
+    });
+
+    it('does not submit on Shift+Enter', async () => {
+      await build();
+      await type('First line');
+      const event = pressEnter({ shiftKey: true });
+      expect(sent).toEqual([]);
+      expect(event.defaultPrevented).toBe(false);
+    });
+
+    it('submits on a plain Enter', async () => {
+      await build();
+      await type('Question');
+      pressEnter();
+      expect(sent).toEqual(['Question']);
+    });
   });
 });

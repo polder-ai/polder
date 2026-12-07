@@ -270,14 +270,16 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           @if (chat.askBlocked(); as reason) {
             <p class="composer-note" role="note" data-testid="ask-blocked">{{ reason | plText }}</p>
           }
-          <pl-project-picker />
           <pl-chat-input
             [preset]="presetQuestion()"
             [disabled]="docToolRunning() || chat.askBlocked() !== null"
+            [streaming]="chat.streaming()"
             [attachEnabled]="documentsAllowed()"
             (submitQuestion)="onSubmitQuestion($event)"
+            (stopAnswer)="chat.cancel()"
             (attach)="onAttachFile($event)"
           />
+          <pl-project-picker />
           @if (documentsAllowed()) {
             <pl-document-tool-picker
               [open]="pickerOpen()"
@@ -286,29 +288,6 @@ function mediaQuerySignal(query: string): Signal<boolean> {
               (pick)="onToolPick($event)"
               (cancel)="closePicker()"
             />
-          }
-          @if (chat.streaming()) {
-            <button
-              type="button"
-              class="cancel-btn"
-              data-testid="cancel-btn"
-              [attr.aria-label]="'chat.page.stopLabel' | transloco"
-              [attr.title]="'chat.page.stopTitle' | transloco"
-              (click)="chat.cancel()"
-            >
-              <span class="cancel-icon" aria-hidden="true">
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                  width="12"
-                  height="12"
-                >
-                  <rect x="6" y="6" width="12" height="12" rx="2" />
-                </svg>
-              </span>
-              {{ 'chat.page.stop' | transloco }}
-            </button>
           }
         </footer>
 
@@ -520,32 +499,14 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         max-width: 820px;
         width: 100%;
         margin: 0 auto;
-        padding: 12px 16px 24px;
+        padding: 12px 8px 24px;
         display: flex;
         flex-direction: column;
         gap: 8px;
         align-items: center;
       }
-      .cancel-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 6px 14px;
-        border: 1px solid var(--pl-border);
-        background: var(--pl-bg-muted);
-        color: var(--pl-fg-muted);
-        border-radius: 999px;
-        font-size: 0.82rem;
-        cursor: pointer;
-      }
-      .cancel-btn:hover {
-        background: var(--pl-hover);
-        color: var(--pl-fg);
-      }
-      .cancel-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+      .composer-wrap > pl-chat-input {
+        align-self: stretch;
       }
       .doc-tool-error {
         display: flex;
@@ -673,13 +634,6 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         .sidebar.sidebar-open,
         .skip-link {
           transition: none;
-        }
-      }
-      @media (max-width: 560px) {
-        /* The composer spans the column like the prompt chips above it,
-           instead of centring at its content width. */
-        .composer-wrap > pl-chat-input {
-          align-self: stretch;
         }
       }
     `,

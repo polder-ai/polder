@@ -333,6 +333,25 @@ describe('ChatPageComponent', () => {
     resetThemeState();
   });
 
+  describe('composer', () => {
+    it('puts the project picker below the composer, and Stop inside the composer', async () => {
+      const page = createPage(new FakeViewport(1200));
+      page.chat.submit('What is the onboarding procedure?');
+      await settle();
+
+      const input = root().querySelector('pl-chat-input')!;
+      const picker = root().querySelector('pl-project-picker')!;
+      expect(input.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(root().querySelector('.cancel-btn')).toBeNull();
+
+      const stop = input.querySelector('[data-testid="composer-stop"]') as HTMLButtonElement;
+      expect(stop).not.toBeNull();
+      stop.click();
+      await settle();
+      expect(page.chat.streaming()).toBe(false);
+    });
+  });
+
   describe('drawer state', () => {
     it('closes an open drawer when the viewport widens past the breakpoint', () => {
       const viewport = new FakeViewport(600);

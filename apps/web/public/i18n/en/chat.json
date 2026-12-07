@@ -1,12 +1,12 @@
 {
   "input": {
     "label": "Ask a question",
-    "attach": "Upload PDF",
-    "attachTitle": "Attach PDF",
     "fileInput": "Choose PDF file",
     "placeholder": "Ask your question...",
     "sendLabel": "Send question",
-    "send": "Send",
+    "more": "More actions",
+    "analyzePdf": "Analyze a PDF",
+    "stop": "Stop answer",
     "dropOverlay": "Drop a PDF to upload"
   },
   "filePill": {
@@ -47,11 +47,6 @@
       "fusionStart": "Combining answers...",
       "fusionStreaming": "Composing answer..."
     }
-  },
-  "page": {
-    "stop": "Stop",
-    "stopLabel": "Stop answer",
-    "stopTitle": "Interrupt this answer"
   },
   "documents": {
     "progress": {
