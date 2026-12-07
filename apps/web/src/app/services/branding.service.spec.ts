@@ -278,7 +278,7 @@ describe('BrandingService', () => {
     await loading;
     expect(svc.branding().logoId).toBe('b'.repeat(32));
     expect(logoAssetUrl('b'.repeat(32), 'logo')).toMatch(
-      new RegExp(`/api/branding/assets/${'b'.repeat(32)}/logo\.png$`),
+      new RegExp(`/api/branding/assets/${'b'.repeat(32)}/logo\\.png$`),
     );
   });
 
