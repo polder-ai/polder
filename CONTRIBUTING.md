@@ -102,7 +102,8 @@ Prerequisites:
 - [uv](https://docs.astral.sh/uv/) 0.9 or newer (it manages Python 3.12+ for you)
 - Node.js 26 LTS and the `pnpm` version that `packageManager` in `package.json` pins (see below).
   Polder itself also runs on Node.js 22.22.3 or newer and on 24.15 or newer, but the API unit
-  tests need Node.js 24.9 or newer (Jest loads the ESM-only NestJS 12 packages)
+  tests need Node.js 24.9 or newer (Jest loads the ESM-only NestJS 12 packages). On an older
+  Node.js the API `test` script stops with a message that says so
 - A C/C++ toolchain for native Node modules (`better-sqlite3`): Xcode Command Line Tools on macOS,
   `build-essential` and Python 3 on Debian/Ubuntu, Visual Studio Build Tools on Windows
 - Git 2.40 or newer

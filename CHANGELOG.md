@@ -54,6 +54,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   waits only after a failed start by double-click or with only options such as `--no-browser`.
   `stop`, `status`, `index`, `logs`, `doctor`, and `start` typed in a terminal print their message
   and return their exit code at once, the rule `Polder.cmd` follows after a run (#214).
+- `pnpm test` in `apps/api` now stops at once on Node.js older than 24.9 with one line that names
+  the version and points to `.node-version`. Before, most Jest suites failed with a confusing "Must
+  use import to load ES Module" error that looked like a broken checkout (#223). The Node.js
+  versions Polder itself runs on (`engines` in `package.json`) are unchanged.
 
 ### Security
 
