@@ -1,9 +1,11 @@
 """Pipeline orchestrator: scan -> partition -> parse -> classify -> store.
 
 Partition discipline: every scanned file lands in exactly one bucket (new /
-changed / resume / skipped) and database rows that were not seen in the scan
-become missing. Version columns are only advanced AFTER the corresponding step
-succeeded, so a mid-run crash auto-resumes on the next run.
+changed / resume / skipped / restored) and database rows that were not seen in
+the scan become missing. A missing row whose file is back unchanged is restored:
+active again, its domain touched; it is parsed again when a purge removed its
+text or its last parse failed. Version columns are only advanced AFTER the
+corresponding step succeeded, so a mid-run crash auto-resumes on the next run.
 
 Embedding never runs here: the index rebuild (``cli/rebuild_index.py``) is
 spawned as a subprocess by the caller (the pipeline command, the scheduler, or
@@ -63,6 +65,7 @@ class _WorkItem:
 class PartitionResult:
     work: list[_WorkItem] = field(default_factory=list)
     skipped: int = 0
+    restored: int = 0
     scanned: int = 0
 
 
@@ -158,6 +161,8 @@ class PipelineOrchestrator:
 
         for root_key, files in scans.items():
             seen: set[str] = set()
+            restore: list[tuple[int, str, str]] = []  # (id, root_key, relpath) as scanned now
+            rehome: list[tuple[int, str, str]] = []
             for sf in files:
                 part.scanned += 1
                 seen.add(sf.abspath)
@@ -209,6 +214,28 @@ class PipelineOrchestrator:
                     )
                     continue
 
+                # Missing in an earlier run, back unchanged (folder switched back, file
+                # moved out and back): its shard needs it again.
+                returning = row["status"] == "missing"
+                if returning:
+                    if row.get("domain") and row["domain"] not in result.domains_touched:
+                        result.domains_touched.append(row["domain"])
+                    home = (row["id"], sf.root_key, sf.relpath)
+                    if row.get("text_hash") is None or row.get("error_message"):
+                        # Text purged while it was away, or its last outcome was an error
+                        # (mark_missing overwrote it): parse again, which sets the status.
+                        rehome.append(home)
+                        part.work.append(
+                            _WorkItem(
+                                scanned=sf,
+                                file_id=row["id"],
+                                reason="resume_parse",
+                                content_hash=row["content_hash"] or "",
+                            )
+                        )
+                        continue
+                    restore.append(home)
+
                 if is_from_newer_version(
                     row["parser_version"], sf.extension, row["classification_version"]
                 ):
@@ -217,7 +244,10 @@ class PipelineOrchestrator:
                         "(downgrade/rolled-back deploy?)",
                         sf.abspath,
                     )
-                    part.skipped += 1
+                    if returning:
+                        part.restored += 1
+                    else:
+                        part.skipped += 1
                     continue
 
                 if needs_reparse(row["parser_version"], sf.extension):
@@ -244,9 +274,16 @@ class PipelineOrchestrator:
                             needs_parse=False,
                         )
                     )
+                elif returning:
+                    part.restored += 1
                 else:
                     part.skipped += 1
 
+            if not dry_run:
+                if restore:
+                    self.db.reactivate_files(restore)
+                if rehome:
+                    self.db.reactivate_files(rehome, activate=False)
             missing_count = sum(
                 1
                 for p, r in db_index.items()
@@ -276,6 +313,7 @@ class PipelineOrchestrator:
 
         result.files_scanned = part.scanned
         result.files_skipped = part.skipped
+        result.files_restored = part.restored
         result.files_new = sum(1 for w in part.work if w.reason == "new")
         result.files_changed = sum(1 for w in part.work if w.reason == "changed")
         result.files_resumed = sum(

@@ -302,9 +302,34 @@ class Database:
         """Bulk-load partition state for all files, keyed by abspath."""
         rows = self._query(
             "SELECT id, abspath, root_key, extension, size_bytes, mtime, file_created, "
-            "content_hash, parser_version, classification_version, domain, status FROM files"
+            "content_hash, text_hash, parser_version, classification_version, domain, status, "
+            "error_message FROM files"
         )
         return {r["abspath"]: dict(r) for r in rows}
+
+    def reactivate_files(self, files: list[tuple[int, str, str]], *, activate: bool = True) -> None:
+        """Re-home 'missing' rows whose file is present again, and set them 'active'.
+
+        ``files`` holds ``(file_id, root_key, relpath)`` as scanned now: the file may be back
+        under another root, and mark_missing only looks at the rows of the root it scans, so a
+        row left under the old key would never go missing again. ``activate=False`` only
+        re-homes, for rows that the parse step settles.
+
+        Only rows still 'missing', or made 'active' by touch_file in the same partition,
+        change. Text and embedding columns stay as they are: a rebuild while the file was
+        away reset its embedding columns, so get_domains_needing_embedding picks it up again;
+        without one its chunks never left the shard.
+        """
+        now = _now_iso()
+        with self._lock:
+            conn = self._connection
+            conn.executemany(
+                "UPDATE files SET status = CASE WHEN ? THEN 'active' ELSE status END, "
+                "root_key = ?, relpath = ?, last_seen_at = ? "
+                "WHERE id = ? AND status IN ('missing', 'active')",
+                [(activate, root_key, relpath, now, fid) for fid, root_key, relpath in files],
+            )
+            conn.commit()
 
     # --- File lifecycle -----------------------------------------------------
 

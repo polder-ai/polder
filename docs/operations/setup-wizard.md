@@ -188,14 +188,14 @@ Once setup is finished, `/setup` shows that Polder is set up and how to change t
   operator edits the documents agent's configuration). Polder saves the folder and restarts its
   documents agent at once, so it reads the new folder; the page then says so and shows which
   folder the next index run reads. Index the documents: the index run reports the previous
-  folder's documents as missing, and they drop out of the answers. During the few seconds the
-  agent restarts, a question that needs it may fail, and indexing is refused until the restart is
-  done. A project document that is being converted or indexed at that moment is queued again
-  when the agent is back; an upload that has not finished when the agent stops fails and has to
-  be sent again. A configuration edited by hand is left alone: the page says where to set the
-  folder, then restart Polder. If the restart fails, the page says to restart Polder and keeps
-  indexing off: stop Polder (`Polder.cmd stop`, `./Polder.command stop`, or `polder stop`), start
-  it again, then index.
+  folder's documents as missing, and they drop out of the answers. If you switch back later, the
+  next index run makes that folder's unchanged documents searchable again. During the few seconds
+  the agent restarts, a question that needs it may fail, and indexing is refused until the restart
+  is done. A project document that is being converted or indexed at that moment is queued again when
+  the agent is back; an upload that has not finished when the agent stops fails and has to be sent
+  again. A configuration edited by hand is left alone: the page says where to set the folder, then
+  restart Polder. If the restart fails, the page says to restart Polder and keeps indexing off: stop
+  Polder (`Polder.cmd stop`, `./Polder.command stop`, or `polder stop`), start it again, then index.
 - **Hardware profile or models:** the browser does not change these after setup; the supervisor
   refuses with "Polder is set up already". In a developer checkout, run
   `python3 tools/setup.py --profile auto`. In an installed Polder, stop Polder, delete
