@@ -128,6 +128,9 @@ class PipelineRunResult:
     files_changed: int = 0
     files_resumed: int = 0
     files_skipped: int = 0
+    # Unchanged files that were 'missing' and are present again; log line only, not
+    # stored in pipeline_runs.
+    files_restored: int = 0
     files_missing: int = 0
     files_failed: int = 0
     files_oversized: int = 0
@@ -144,7 +147,7 @@ class PipelineRunResult:
         line = (
             f"Partition: {self.files_new} new, {self.files_changed} changed, "
             f"{self.files_resumed} resume, {self.files_skipped} skipped, "
-            f"{self.files_missing} missing"
+            f"{self.files_restored} restored, {self.files_missing} missing"
         )
         if self.files_oversized:
             line += f", {self.files_oversized} oversized"
