@@ -2,8 +2,10 @@
  * AdminShellComponent — layout for the /admin section: a top bar (back to
  * chat, language switch, theme toggle, sign-in status) and a left
  * sub-sidebar hosting a router-outlet, with the access pages (Roles, Change
- * log) and the platform pages (Settings, Indexing). Gated on the configured admin
- * group, or the single-user admin, at the route level (adminGuard).
+ * log) and the platform pages (Settings, Indexing; in single-user mode also the
+ * documents folder, which the setup wizard at /setup changes). Gated on the
+ * configured admin group, or the single-user admin, at the route level
+ * (adminGuard).
  *
  * Like the chat page, the shell runs the connectivity poll and shows the
  * offline banner above its top bar. An admin page can be the first page
@@ -29,6 +31,7 @@ import { ErrorBannerComponent } from '../../components/error-banner.component';
 import { LanguageSwitchComponent } from '../../components/language-switch.component';
 import { LoginRequiredOverlayComponent } from '../../components/login-required-overlay.component';
 import { ThemeToggleComponent } from '../../components/theme-toggle.component';
+import { AuthService } from '../../services/auth.service';
 import { ConnectivityService } from '../../services/connectivity.service';
 
 @Component({
@@ -103,6 +106,11 @@ import { ConnectivityService } from '../../services/connectivity.service';
             <a routerLink="indexing" routerLinkActive="active" class="nav-item">
               {{ 'shell.admin.indexing' | transloco }}
             </a>
+            @if (!auth.enabled()) {
+              <a routerLink="/setup" class="nav-item" data-testid="admin-folder">
+                {{ 'shell.admin.folder' | transloco }}
+              </a>
+            }
           </div>
         </nav>
         <main class="admin-content"><router-outlet /></main>
@@ -281,4 +289,6 @@ export class AdminShellComponent {
   // Instantiating ConnectivityService starts the healthz poll, also when an
   // admin page is the first page opened.
   private readonly _connectivity = inject(ConnectivityService);
+  /** Single-user mode (no sign-in) has the setup wizard, where the documents folder is set. */
+  protected readonly auth = inject(AuthService);
 }

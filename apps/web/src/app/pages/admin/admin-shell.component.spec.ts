@@ -43,9 +43,12 @@ describe('AdminShellComponent', () => {
   const realFetch = globalThis.fetch;
   let gatewayUp: boolean;
   let requested: string[];
+  /** Whether sign-in is on (OIDC); off is single-user mode. */
+  const signInState = signal(true);
   beforeEach(() => {
     gatewayUp = true;
     requested = [];
+    signInState.set(true);
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       requested.push(typeof input === 'string' || input instanceof URL ? String(input) : input.url);
       if (!gatewayUp) {
@@ -56,7 +59,7 @@ describe('AdminShellComponent', () => {
     const auth: Partial<AuthService> = {
       user: signal(ADMIN).asReadonly(),
       loading: signal(false).asReadonly(),
-      enabled: signal(true).asReadonly(),
+      enabled: signInState.asReadonly(),
       loginView: signal<LoginView>(HIDDEN_VIEW).asReadonly(),
       login: () => undefined,
       logout: () => Promise.resolve(),
@@ -129,6 +132,25 @@ describe('AdminShellComponent', () => {
           ['Indexing', '/indexing'],
         ],
       },
+    ]);
+  });
+
+  it('links to the documents folder (the setup wizard) only in single-user mode', async () => {
+    const signedIn = await open();
+    expect(signedIn.el.querySelector('[data-testid="admin-folder"]')).toBeNull();
+    signedIn.fixture.destroy();
+
+    signInState.set(false);
+    const { el } = await open();
+    const platform = el.querySelector('[aria-labelledby="admin-nav-platform"]')!;
+    expect(
+      Array.from(platform.querySelectorAll<HTMLAnchorElement>('a.nav-item')).map((a) => [
+        a.textContent?.trim(),
+        a.getAttribute('href'),
+      ]),
+    ).toEqual([
+      ['Settings', '/settings'],
+      ['Documents folder', '/setup'],
     ]);
   });
 

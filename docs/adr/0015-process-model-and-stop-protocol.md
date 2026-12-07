@@ -140,3 +140,8 @@ and the gateway uses them only in single-user mode.
   never stored.
 
 See [Running the platform](../operations/run-all.md#setup-mode-and-setup-jobs).
+
+**Amendment (2026-12, issue #224).** In running mode a successful `filesystem-root` job restarts
+the services whose `requires_config` names the written config, on the supervisor's main thread
+through the stop protocol; `/index` is refused while that job runs. The services to restart come
+from run-all's own inventory, never from the request, and the channel gains no route or input.

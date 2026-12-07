@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -1076,6 +1077,175 @@ def test_jobs_never_see_the_control_token(tmp_path, monkeypatch):
     job = _wait(runner, runner.submit("demo", {})[1]["id"])
 
     assert job["result"] == []
+
+
+# ---------------------------------------------------------------------------
+# The restart hook (#224): after the last step, only when every step succeeded
+# ---------------------------------------------------------------------------
+
+
+def test_the_folder_job_names_the_config_whose_readers_restart(install, tmp_path):
+    plan = setup_jobs.plan_job("filesystem-root", {"path": str(tmp_path)}, _ctx(install))
+
+    assert plan.restart_services_for == "agents/filesystem/config.yaml"
+    for kind in ("hardware", "find-packs"):
+        assert setup_jobs.plan_job(kind, {}, _ctx(REPO_ROOT)).restart_services_for is None
+
+
+class _Hook:
+    """A restart hook that records what the job looked like when it was called."""
+
+    def __init__(self, runner_box: list[JobRunner], fail: bool = False) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.box = runner_box
+        self.fail = fail
+
+    def __call__(self, config: str) -> list[str]:
+        runner = self.box[0]
+        job_id = next(iter(runner._jobs))
+        self.calls.append((config, runner.get(job_id)[1]))
+        if self.fail:
+            raise TimeoutError("the restart did not end within 1 s")
+        return ["filesystem-agent"]
+
+
+def _hooked(tmp_path: Path, plan: JobPlan, fail: bool = False) -> tuple[JobRunner, _Hook]:
+    box: list[JobRunner] = []
+    hook = _Hook(box, fail=fail)
+    box.append(_runner(tmp_path, {"demo": plan}, restart=hook))
+    return box[0], hook
+
+
+def _plan(*steps: Step) -> JobPlan:
+    return JobPlan("demo", steps, restart_services_for="agents/filesystem/config.yaml")
+
+
+def test_the_restart_hook_runs_after_the_last_step_and_its_names_join_the_result(tmp_path):
+    seen = tmp_path / "seen"
+    first = _script(tmp_path, "first.py", PROGRESS)
+    second = _script(
+        tmp_path,
+        "second.py",
+        f"import json, pathlib\npathlib.Path({str(seen)!r}).write_text('x')\n"
+        "print(json.dumps({'result': {'config': 'c', 'root': '/docs'}}))\n",
+    )
+    runner, hook = _hooked(tmp_path, _plan(Step("one", (*PY, first)), Step("two", (*PY, second))))
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "succeeded", job
+    assert job["result"] == {"config": "c", "root": "/docs", "restarted": ["filesystem-agent"]}
+    assert len(hook.calls) == 1
+    config, during = hook.calls[0]
+    assert config == "agents/filesystem/config.yaml"
+    assert seen.exists(), "every step ran before the hook"
+    assert during["state"] == "running", "the job still runs while the hook works"
+    assert {k: during["progress"][k] for k in ("step", "step_index", "steps")} == {
+        "step": "restart",
+        "step_index": 3,
+        "steps": 3,
+    }
+
+
+def test_a_failed_step_never_reaches_the_restart_hook(tmp_path):
+    failing = _script(tmp_path, "failing.py", "import sys\nprint('ERROR: no')\nsys.exit(1)\n")
+    runner, hook = _hooked(tmp_path, _plan(Step("root", (*PY, failing))))
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert (job["state"], job["error"]) == ("failed", "root: ERROR: no")
+    assert hook.calls == []
+    assert job["progress"]["steps"] == 2, "the restart step was announced, never reached"
+
+
+def test_a_cancelled_job_never_reaches_the_restart_hook(tmp_path):
+    started = tmp_path / "started"
+    slow = _script(
+        tmp_path,
+        "slow.py",
+        f"import pathlib, time\npathlib.Path({str(started)!r}).write_text('x')\ntime.sleep(60)\n",
+    )
+    runner, hook = _hooked(tmp_path, _plan(Step("root", (*PY, slow))))
+    job_id = runner.submit("demo", {})[1]["id"]
+    _wait_for_file(started)
+
+    assert runner.cancel(job_id)[1]["state"] == "cancelled"
+    assert hook.calls == []
+
+
+def test_a_cancel_after_the_last_step_still_restarts(tmp_path):
+    ok = _script(tmp_path, "ok.py", "import json\nprint(json.dumps({'result': {'root': '/d'}}))\n")
+    runner, hook = _hooked(tmp_path, _plan(Step("root", (*PY, ok))))
+    run_step = runner._run_step
+
+    class LateCancel(threading.Event):
+        """A cancel that arrives just after the runner counted the last step as done: the
+        check right after the step still sees none, every later one does."""
+
+        armed = False
+        skipped = False
+
+        def is_set(self) -> bool:
+            if self.armed and not self.skipped:
+                self.skipped = True
+                return False
+            return self.armed or super().is_set()
+
+    def then_cancel(job: Any, index: int, step: Step) -> int:
+        job.cancel = LateCancel()
+        rc = run_step(job, index, step)
+        job.cancel.armed = True
+        return rc
+
+    runner._run_step = then_cancel  # type: ignore[method-assign]
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert len(hook.calls) == 1, "the written config is applied"
+    assert job["state"] == "succeeded"
+    assert job["result"] == {"root": "/d", "restarted": ["filesystem-agent"]}
+
+
+def test_a_failing_restart_hook_fails_the_job_with_restart_polder(tmp_path):
+    ok = _script(tmp_path, "ok.py", "import json\nprint(json.dumps({'result': {'root': '/d'}}))\n")
+    runner, hook = _hooked(tmp_path, _plan(Step("root", (*PY, ok))), fail=True)
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert len(hook.calls) == 1
+    assert job["state"] == "failed"
+    assert job["error"] == (
+        "The folder is saved, but the documents agent did not restart: restart Polder."
+    )
+    assert job["result"] is None
+    assert job["progress"]["step"] == "restart"
+
+
+def test_without_a_hook_the_job_ends_after_its_steps(tmp_path):
+    ok = _script(tmp_path, "ok.py", "import json\nprint(json.dumps({'result': {'root': '/d'}}))\n")
+    runner = _runner(tmp_path, {"demo": _plan(Step("root", (*PY, ok)))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["result"] == {"root": "/d"}, "no `restarted`: nothing was restarted"
+    assert job["progress"]["steps"] == 1
+
+
+def test_running_kind_names_the_job_that_runs(tmp_path):
+    started = tmp_path / "started"
+    slow = _script(
+        tmp_path,
+        "slow.py",
+        f"import pathlib, time\npathlib.Path({str(started)!r}).write_text('x')\ntime.sleep(60)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("slow", (*PY, slow)),))})
+    assert runner.running_kind() is None
+    job_id = runner.submit("demo", {})[1]["id"]
+    _wait_for_file(started)
+
+    assert runner.running_kind() == "demo"
+    runner.cancel(job_id)
+    assert runner.running_kind() is None
 
 
 # ---------------------------------------------------------------------------

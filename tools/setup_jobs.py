@@ -21,7 +21,9 @@ it as one-off child processes under its own supervision. This module holds both 
                         file the profile needs), then the configs, then the record.
 
   Both model jobs take only a profile whose ``role`` is ``serving``.
-  ``filesystem-root``   point the filesystem agent at a folder (this script's ``filesystem-root``)
+  ``filesystem-root``   point the filesystem agent at a folder (this script's ``filesystem-root``);
+                        then, in a running Polder, run-all restarts the agent (the runner's
+                        restart hook), so the next index run reads the new folder (#224)
   ``find-packs``        list the model packs on this computer (this script's ``find-packs``): a
                         read-only listing of the places in ``setup_jobs.find_packs`` of
                         ``tools/run-all.yaml``, for the wizard to choose from
@@ -87,6 +89,8 @@ KINDS = ("hardware", "download-models", "import-pack", "filesystem-root", "find-
 INSTALLING_KINDS = ("download-models", "import-pack")
 STATES = ("running", "succeeded", "failed", "cancelled")
 FILESYSTEM_EXAMPLE = Path("agents") / "filesystem" / "config.example.yaml"
+#: The config the filesystem agent's service names as its `requires_config` (tools/run-all.yaml).
+FILESYSTEM_CONFIG = FILESYSTEM_EXAMPLE.with_name("config.yaml")
 FILESYSTEM_CONFIG_ENV = "POLDER_FILESYSTEM_CONFIG"
 #: The one variable the sample config's folder may reference (config.example.yaml).
 FILESYSTEM_ROOT_ENV = "POLDER_FILESYSTEM_ROOT"
@@ -109,6 +113,10 @@ KEEP_JOBS = 20
 #: How long the cancel route waits for the job to end (then 202), and how long a stop waits.
 CANCEL_WAIT_S = 5.0
 CLOSE_WAIT_S = 15.0
+#: The progress step of a job's restart hook (after its last step), and why the job fails when
+#: the hook does: the job's own steps did their work, the running services do not use it yet.
+RESTART_STEP = "restart"
+RESTART_FAILED = "The folder is saved, but the documents agent did not restart: restart Polder."
 
 
 class JobError(ValueError):
@@ -157,6 +165,10 @@ class JobPlan:
     warnings: tuple[str, ...] = ()
     #: The result of a job whose steps report none.
     result: dict[str, Any] | None = None
+    #: A config the job writes (relative to the installation, `/` separated): once every step
+    #: succeeded, the runner's restart hook restarts the running services whose
+    #: `requires_config` names it (run-all; #224). None: nothing to restart.
+    restart_services_for: str | None = None
 
 
 _DRIVE_ROOT = re.compile(r"^[A-Za-z]:\\")
@@ -431,7 +443,12 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
         checked = _args(args, {"path"}, {"path"})
         folder, warnings = _folder(checked["path"])
         step = Step("filesystem-root", (*py, jobs_script, "filesystem-root", str(folder)))
-        return JobPlan(kind, (step,), warnings=warnings)
+        return JobPlan(
+            kind,
+            (step,),
+            warnings=warnings,
+            restart_services_for=FILESYSTEM_CONFIG.as_posix(),
+        )
     raise JobError(f"unknown job kind {kind!r}")
 
 
@@ -1085,6 +1102,13 @@ class JobRunner:
     """Runs one setup job at a time, each step a child process; remembers the last jobs.
 
     Every method answers ``(HTTP status, JSON body)`` for the control channel.
+
+    ``restart`` is called on the job's thread once every step of a job whose plan names a
+    config (``restart_services_for``) succeeded, also when a cancel arrived after the last step
+    (the config is written by then), as one more progress step (:data:`RESTART_STEP`). It gets
+    that config and returns the names of the services it restarted, which the result carries as
+    ``restarted``; when it raises, the job fails with :data:`RESTART_FAILED`. It must return
+    within a bounded time.
     """
 
     def __init__(
@@ -1096,6 +1120,7 @@ class JobRunner:
         log: Callable[[str], None],
         env: Callable[[], dict[str, str]] = job_env,
         popen: Callable[..., subprocess.Popen[str]] | None = None,
+        restart: Callable[[str], Sequence[str]] | None = None,
     ) -> None:
         self._planner = planner
         self._cwd = cwd
@@ -1103,6 +1128,7 @@ class JobRunner:
         self._log = log
         self._env = env
         self._popen = popen
+        self._restart = restart
         self._jobs: OrderedDict[str, Job] = OrderedDict()
         self._lock = threading.Lock()
         self._closed = False
@@ -1112,8 +1138,21 @@ class JobRunner:
         with self._lock:
             return self._running() is not None
 
+    def running_kind(self) -> str | None:
+        """The kind of the job that runs now, or None."""
+        with self._lock:
+            running = self._running()
+            return running.kind if running is not None else None
+
     def _running(self) -> Job | None:
         return next((job for job in self._jobs.values() if job.state == "running"), None)
+
+    def _restarts(self, job: Job) -> bool:
+        """Whether ``job`` ends with the restart step."""
+        return job.plan.restart_services_for is not None and self._restart is not None
+
+    def _step_count(self, job: Job) -> int:
+        return len(job.plan.steps) + (1 if self._restarts(job) else 0)
 
     def submit(self, kind: str, args: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         try:
@@ -1180,12 +1219,13 @@ class JobRunner:
     def _run(self, job: Job) -> None:
         state, error, done = "succeeded", None, 0
         steps = job.plan.steps
+        total = self._step_count(job)
         try:
             for index, step in enumerate(steps):
                 if job.cancel.is_set():
                     break
                 with self._lock:
-                    job.progress = {"step": step.name, "step_index": index + 1, "steps": len(steps)}
+                    job.progress = {"step": step.name, "step_index": index + 1, "steps": total}
                     job.progress.update(dict.fromkeys(EVENT_FIELDS))
                 rc = self._run_step(job, index, step)
                 if job.cancel.is_set():
@@ -1202,11 +1242,34 @@ class JobRunner:
         # A cancel that arrives once every step is done changes nothing: the work is complete.
         if job.cancel.is_set() and done < len(steps):
             state, error = "cancelled", "cancelled"
+        restarted: list[str] | None = None
+        # A cancel after the last step does not skip the restart: the config is written.
+        if state == "succeeded" and self._restarts(job):
+            restarted, error = self._run_restart(job, total)
+            if error is not None:
+                state = "failed"
         with self._lock:
             job.state, job.error, job.ended_at = state, error, _now()
             if state == "succeeded":
                 job.result = self._result(job)
+                if restarted is not None:
+                    result = job.result if isinstance(job.result, dict) else {"value": job.result}
+                    job.result = {**result, "restarted": restarted}
         self._log(f"setup job {job.id} ({job.kind}) {state}")
+
+    def _run_restart(self, job: Job, total: int) -> tuple[list[str] | None, str | None]:
+        """The restart step: ``(restarted service names, None)``, or ``(None, the error)``."""
+        target, restart = job.plan.restart_services_for, self._restart
+        if target is None or restart is None:
+            return None, None
+        with self._lock:
+            job.progress = {"step": RESTART_STEP, "step_index": total, "steps": total}
+            job.progress.update(dict.fromkeys(EVENT_FIELDS))
+        try:
+            return [str(name) for name in restart(target)], None
+        except Exception as exc:  # a failing hook fails the job, never the supervisor
+            self._log(f"setup job {job.id} ({job.kind}): restart failed: {exc}")
+            return None, RESTART_FAILED
 
     def _run_step(self, job: Job, index: int, step: Step) -> int:
         group: dict[str, Any] = {}
@@ -1272,7 +1335,7 @@ class JobRunner:
             if isinstance(value, dict):
                 if "phase" in value:
                     progress = {"step": step.name, "step_index": index + 1}
-                    progress["steps"] = len(job.plan.steps)
+                    progress["steps"] = self._step_count(job)
                     progress.update(_clean_event(value))
                     with self._lock:
                         job.progress = progress

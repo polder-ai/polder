@@ -114,6 +114,14 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
     : { ...ref, progress: null, result: null, error: null, startedAt: null, endedAt: null };
 }
 
+/** The services run-all restarted after a `filesystem-root` job (`restarted`), else []. */
+function restartedServices(job: SetupJob): string[] {
+  const restarted = (job.result as { restarted?: unknown } | null)?.restarted;
+  return Array.isArray(restarted)
+    ? restarted.filter((s): s is string => typeof s === 'string')
+    : [];
+}
+
 @Component({
   selector: 'pl-setup',
   imports: [
@@ -663,22 +671,36 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
 
               <h2>{{ 'setup.steps.finished.folderTitle' | transloco }}</h2>
               <ng-container [ngTemplateOutlet]="folderForm" />
-              @if (folderChangedAfterSetup()) {
+              @if (agentRestarted()) {
+                <p class="banner" role="status" data-testid="applied-note">
+                  {{ 'setup.steps.finished.applied' | transloco }}
+                </p>
+              } @else if (restartNeeded()) {
                 <p class="banner warn" role="status" data-testid="restart-note">
                   <pl-code-text [text]="'setup.steps.finished.restart' | transloco" />
                 </p>
               }
 
               <h2>{{ 'setup.steps.finished.indexTitle' | transloco }}</h2>
+              @if (!restartNeeded() && status()?.folder?.path; as path) {
+                <p data-testid="index-reads">
+                  {{ 'setup.steps.finished.indexReads' | transloco }} <code>{{ path }}</code>
+                </p>
+              }
               <button
                 class="pl-btn"
                 type="button"
                 data-testid="index"
-                [disabled]="acting()"
+                [disabled]="acting() || jobRunning() || restartNeeded()"
                 (click)="index()"
               >
                 {{ 'setup.steps.index.start' | transloco }}
               </button>
+              @if (restartNeeded()) {
+                <p class="muted" data-testid="restart-first">
+                  {{ 'setup.steps.finished.restartFirst' | transloco }}
+                </p>
+              }
               @if (indexAnswer(); as answer) {
                 <p role="status" data-testid="index-answer">
                   {{
@@ -1055,6 +1077,12 @@ export class SetupPageComponent {
   protected readonly folderPath = signal('');
   protected readonly folderProblem = signal<I18nText | null>(null);
   protected readonly folderChangedAfterSetup = signal(false);
+  /** run-all restarted the documents agent after the folder change: it reads the new folder. */
+  protected readonly agentRestarted = signal(false);
+  /** The folder changed but the agent still reads the previous one: indexing waits (#224). */
+  protected readonly restartNeeded = computed(
+    () => this.folderChangedAfterSetup() && !this.agentRestarted(),
+  );
   protected readonly indexAnswer = signal<'started' | 'already-running' | null>(null);
   /**
    * The id of the last index run seen before "Index the documents" was pressed (null: none), for
@@ -1261,9 +1289,16 @@ export class SetupPageComponent {
     this.forgetJob();
     this.maybeStartHardware();
     this.maybeSearchPacks();
-    if (job.kind === 'filesystem-root' && job.state === 'succeeded') {
+    if (job.kind === 'filesystem-root' && runningMode && job.progress?.step === 'restart') {
+      // The folder is saved. Applied when run-all restarted the agent; when that failed, or no
+      // agent ran, only a restart of Polder makes an agent read it.
+      this.folderChangedAfterSetup.set(true);
+      this.agentRestarted.set(job.state === 'succeeded' && restartedServices(job).length > 0);
+    } else if (job.kind === 'filesystem-root' && job.state === 'succeeded') {
       if (runningMode) {
+        // An older run-all without the restart step: a restart by hand applies the folder.
         this.folderChangedAfterSetup.set(true);
+        this.agentRestarted.set(false);
       } else {
         // Keep the folder step on screen while it has warnings to read.
         const keep = folderWarnings(job).length > 0;
@@ -1479,6 +1514,7 @@ export class SetupPageComponent {
     this.folderProblem.set(problem ? i18nText(problem) : null);
     if (problem) return;
     this.folderChangedAfterSetup.set(false);
+    this.agentRestarted.set(false);
     await this.act(async () => {
       this.follow(await this.api.folder(path, this.abort.signal));
     });

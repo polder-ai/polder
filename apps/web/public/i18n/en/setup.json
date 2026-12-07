@@ -138,10 +138,13 @@
       "body": "Setup was finished before. Polder is running.",
       "changeTitle": "Change things later",
       "changeBranding": "The name, colors, logo, and the assistant: Administration → Settings.",
-      "changeFolder": "The documents folder: below, then restart Polder.",
+      "changeFolder": "The documents folder: below, or later through Administration → Documents folder. Polder restarts its documents agent by itself when you change it.",
       "changeModels": "The hardware profile or the models: stop Polder, delete `state.json` in your Polder data folder, and start Polder again; this wizard then opens. In a developer checkout, run `python3 tools/setup.py --profile auto`.",
       "folderTitle": "Documents folder",
       "restart": "Saved. Restart Polder so it uses the new folder: stop it (`Polder.cmd stop` on Windows, `./Polder.command stop` on macOS, `polder stop` in a checkout) and start it again. Then index the documents.",
+      "applied": "Saved. Polder restarted its documents agent, which now reads this folder. Index the documents; documents from the previous folder drop out of the answers.",
+      "indexReads": "The next index run reads:",
+      "restartFirst": "Restart Polder first; until then indexing would read the previous folder.",
       "indexTitle": "Indexing"
     }
   },

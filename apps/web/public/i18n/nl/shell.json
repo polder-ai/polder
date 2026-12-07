@@ -46,7 +46,8 @@
     "audit": "Wijzigingslog",
     "platform": "Platform",
     "settings": "Instellingen",
-    "indexing": "Indexeren"
+    "indexing": "Indexeren",
+    "folder": "Documentenmap"
   },
   "access": {
     "summary": "Toegang via: {{ via }} · Bronnen: {{ sources }} · Documenten: {{ documents }}",

@@ -46,7 +46,8 @@
     "audit": "Change log",
     "platform": "Platform",
     "settings": "Settings",
-    "indexing": "Indexing"
+    "indexing": "Indexing",
+    "folder": "Documents folder"
   },
   "access": {
     "summary": "Access via: {{ via }} · Sources: {{ sources }} · Documents: {{ documents }}",

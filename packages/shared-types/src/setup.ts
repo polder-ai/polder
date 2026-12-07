@@ -155,6 +155,11 @@ export interface SetupFolderResult {
   /** The folder it now indexes. */
   root: string;
   warnings?: string[];
+  /**
+   * The services run-all restarted so they read the new folder (the filesystem agent); empty
+   * when none ran (setup mode). Absent from an older run-all, which restarts nothing.
+   */
+  restarted?: string[];
 }
 
 /**
