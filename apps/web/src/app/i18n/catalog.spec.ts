@@ -7,7 +7,8 @@
  *   - every API message code (shared-types) has its text under `errors.*`,
  *     and every agent source and access feature a display name;
  *   - every project document status and failure code has its text under
- *     `projects.*`, and a project snippet's source a display name.
+ *     `projects.*`, and a project snippet's source a display name;
+ *   - `{{ product }}` only appears in texts whose consumers pass it.
  */
 
 import {
@@ -44,6 +45,24 @@ function params(text: string): string[] {
   return [...text.matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)].map((m) => m[1]!).sort();
 }
 
+/**
+ * The texts that may use `{{ product }}`, next to the page titles
+ * (`shell.titles.*`). A consumer that does not pass the parameter shows a gap,
+ * so add a key here only after checking where it is rendered.
+ */
+const PRODUCT_KEYS = [
+  'admin.preview.admission.no',
+  'auth.blocked.body',
+  'auth.blocked.title',
+  'auth.login.loggedOut.body',
+  'auth.login.required.body',
+  'errors.api.fusion_unavailable',
+  'errors.auth.callback.forbidden.body',
+  'errors.auth.callback.forbidden.title',
+  'errors.chat.fusionUnavailable.body',
+  'setup.pageTitle',
+];
+
 function lookup(lang: 'en' | 'nl', key: string): unknown {
   return key
     .split('.')
@@ -71,6 +90,18 @@ describe('translation catalogs', () => {
       }
     });
   }
+
+  it('uses {{ product }} only where the product name is passed', () => {
+    for (const lang of AVAILABLE_LANGS) {
+      const keys = leaves(TRANSLATIONS[lang] as Tree)
+        .filter(
+          ([key, value]) =>
+            !key.startsWith('shell.titles.') && params(String(value)).includes('product'),
+        )
+        .map(([key]) => key);
+      expect(keys.sort(), lang).toEqual(PRODUCT_KEYS);
+    }
+  });
 
   const codeKeys: [string, string[]][] = [
     ['errors.api', [...API_ERROR_CODES]],

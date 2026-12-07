@@ -24,6 +24,9 @@
  * Autosize grows the textarea between MIN_ROWS and MAX_ROWS (8) by toggling
  * `height: auto` then snapping to `scrollHeight`, after every render that
  * changed the text. No external libs.
+ *
+ * The placeholder names the assistant once its name is known
+ * (ASSISTANT_NAME); the field's accessible label does not.
  */
 
 import {
@@ -32,6 +35,7 @@ import {
   afterRenderEffect,
   computed,
   effect,
+  inject,
   input,
   linkedSignal,
   output,
@@ -41,6 +45,7 @@ import {
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 
+import { ASSISTANT_NAME } from '../services/assistant.util';
 import { ChatInputMenuComponent, type ChatInputMenuItem } from './chat-input-menu.component';
 
 /** Prompt lifted into the composer by the parent (onboarding chips). */
@@ -87,7 +92,7 @@ const ANALYZE_PDF: ChatInputMenuItem = {
         [attr.aria-label]="'chat.input.label' | transloco"
         [attr.aria-disabled]="disabled() ? 'true' : 'false'"
         rows="1"
-        [attr.placeholder]="'chat.input.placeholder' | transloco"
+        [attr.placeholder]="placeholderKey() | transloco: { assistant: assistantName() }"
         (input)="onInput($event)"
         (keydown)="onKeydown($event)"
       ></textarea>
@@ -279,6 +284,11 @@ const ANALYZE_PDF: ChatInputMenuItem = {
   ],
 })
 export class ChatInputComponent {
+  protected readonly assistantName = inject(ASSISTANT_NAME);
+  protected readonly placeholderKey = computed(() =>
+    this.assistantName() ? 'chat.input.placeholderNamed' : 'chat.input.placeholder',
+  );
+
   readonly disabled = input<boolean>(false);
   /** An answer is streaming: the action button is Stop and Enter does not submit. */
   readonly streaming = input<boolean>(false);

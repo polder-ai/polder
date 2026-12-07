@@ -3,6 +3,7 @@
     "label": "Ask a question",
     "fileInput": "Choose PDF file",
     "placeholder": "Ask your question...",
+    "placeholderNamed": "Ask {{ assistant }} a question…",
     "sendLabel": "Send question",
     "more": "More actions",
     "analyzePdf": "Analyze a PDF",
@@ -19,6 +20,7 @@
   },
   "onboarding": {
     "title": "Ask your first question",
+    "titleNamed": "Ask {{ assistant }} your first question",
     "subtitle": "Or pick one of the examples below.",
     "examples": "Example questions",
     "prompts": {

@@ -3,12 +3,17 @@
  *
  * Verifies role-based rendering and that inline `[N]` markers in assistant
  * content become clickable buttons that emit `citationClick` with the index.
+ * Assistant messages are labelled with the assistant's name, and error texts
+ * get the product name.
  */
 
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
+import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
+import { LanguageService } from '../i18n/language.service';
 import type { ChatMessage } from '../models/chat-message.model';
 import { ASSISTANT_NAME } from '../services/assistant.util';
+import { BrandingService } from '../services/branding.service';
 import { MessageComponent } from './message.component';
 
 function makeMsg(
@@ -78,6 +83,63 @@ describe('MessageComponent', () => {
     fixture.detectChanges();
     expect(el.querySelector('[data-testid="msg-cancelled"]')).toBeTruthy();
     expect(el.querySelector('[data-testid="msg-interrupted"]')).toBeNull();
+  });
+
+  describe('configured names', () => {
+    const authorSelector = '[data-testid="msg-author"]';
+
+    afterEach(() => localStorage.removeItem(LANG_STORAGE_KEY));
+
+    async function render(lang: 'en' | 'nl', message: ChatMessage): Promise<HTMLElement> {
+      TestBed.inject(LanguageService).set(lang);
+      fixture.componentRef.setInput('message', message);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    }
+
+    it.each([
+      ['en', "Anne-Marie O'Neil Jr."],
+      ['en', '<b>x</b>'],
+      ['nl', "Anne-Marie O'Neil Jr."],
+      ['nl', '<b>x</b>'],
+    ] as const)('labels an answer in %s with the name %s', async (lang, name) => {
+      TestBed.inject(ASSISTANT_NAME).set(name);
+      const el = await render(lang, makeMsg({ role: 'assistant', content: 'Yes.' }));
+      expect(el.querySelector(authorSelector)?.textContent).toBe(name);
+      expect(el.querySelector('b')).toBeNull();
+    });
+
+    it.each(['en', 'nl'] as const)('has no label in %s while the name is unknown', async (lang) => {
+      const el = await render(lang, makeMsg({ role: 'assistant', content: 'Yes.' }));
+      expect(el.querySelector(authorSelector)).toBeNull();
+    });
+
+    it.each(['user', 'error'] as const)('has no label on a %s message', async (role) => {
+      TestBed.inject(ASSISTANT_NAME).set('Fien');
+      const el = await render('en', makeMsg({ role, content: 'hi' }));
+      expect(el.querySelector(authorSelector)).toBeNull();
+      expect(el.textContent).not.toContain('Fien');
+    });
+
+    it.each([
+      ['en', "If Acme O'Neil just started"],
+      ['nl', "Is Acme O'Neil net gestart"],
+    ] as const)('names the product in an error bubble in %s', async (lang, expected) => {
+      TestBed.inject(BrandingService).apply({
+        productName: "Acme O'Neil",
+        colors: {
+          light: { accent: '#2a7354', secondary: '#7a5810' },
+          dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+        },
+      });
+      const el = await render(
+        lang,
+        makeMsg({ role: 'error', content: '', errorKey: 'errors.chat.fusionUnavailable.body' }),
+      );
+      expect(el.querySelector('.error-text')?.textContent).toContain(expected);
+    });
   });
 
   describe('fixed gateway answers', () => {

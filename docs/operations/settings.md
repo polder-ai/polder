@@ -21,8 +21,17 @@ language wins over `fusion.language`.
 
 ## Branding: product name and colors
 
-The product name appears in page titles, the logo's text alternative, the start-up screen, and
-the sign-in texts. Each theme, light and dark, has two brand colors:
+The product name appears in:
+
+- page titles and the chat header;
+- the text alternatives of the logo and the start-up screen;
+- the text beside the mark, when you set a name other than "Polder AI" and no logo of your own;
+- the sign-in texts, and the error messages that say the product is still starting.
+
+The assistant's name appears in the question field, in the title of the welcome screen, and in the
+label above each answer.
+
+Each theme, light and dark, has two brand colors:
 
 - the **accent**: links, primary buttons, citation markers, and the keyboard focus ring;
 - the **secondary** color: dots and rules of notices.
@@ -81,6 +90,10 @@ the gateway never decodes an image:
 this browser and on the next page load in every other one. **Back to the default logo** removes
 the upload. Both are recorded in the audit log, and both are refused while the settings are
 [locked](#lock-the-settings).
+
+Without an upload, the app uses the logo files that `branding.json` points to. The default files
+spell out "Polder AI". So with another product name, the app shows the mark with your name as text
+beside it instead.
 
 The gateway checks every file again and refuses the whole upload (HTTP 400 `invalid_logo`, with
 a reason per file) unless each one is a plain PNG of the expected size:

@@ -7,7 +7,7 @@
     "invalid_request": "Het verzoek was onvolledig of ongeldig.",
     "thread_not_found": "Dit gesprek bestaat niet meer.",
     "access_policy_unavailable": "De toegangsinstellingen zijn nu niet te lezen. Probeer het zo opnieuw.",
-    "fusion_unavailable": "Polder is nog aan het opstarten, of het antwoordmodel draait niet. Probeer het zo opnieuw.",
+    "fusion_unavailable": "{{ product }} is nog aan het opstarten, of het antwoordmodel draait niet. Probeer het zo opnieuw.",
     "document_tool_missing": "Kies een analyse voor het document.",
     "document_file_missing": "Het bestand is leeg of ontbreekt. Kies een ander bestand.",
     "document_too_large": "Het bestand is te groot.",
@@ -116,7 +116,7 @@
       "body": "Alle bronnen werden overgeslagen of gaven een fout. Probeer het zo opnieuw."
     },
     "fusionUnavailable": {
-      "body": "Het antwoordmodel reageert nog niet. Is Polder net gestart, probeer het dan zo opnieuw. Anders kan een beheerder controleren of de fusion-service draait."
+      "body": "Het antwoordmodel reageert nog niet. Is {{ product }} net gestart, probeer het dan zo opnieuw. Anders kan een beheerder controleren of de fusion-service draait."
     },
     "fatal": {
       "body": "De vraag is niet beantwoord. Probeer het opnieuw."

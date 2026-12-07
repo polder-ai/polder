@@ -3,6 +3,7 @@
     "label": "Stel een vraag",
     "fileInput": "PDF-bestand kiezen",
     "placeholder": "Stel je vraag...",
+    "placeholderNamed": "Stel {{ assistant }} een vraag…",
     "sendLabel": "Vraag versturen",
     "more": "Meer acties",
     "analyzePdf": "PDF analyseren",
@@ -19,6 +20,7 @@
   },
   "onboarding": {
     "title": "Stel je eerste vraag",
+    "titleNamed": "Stel {{ assistant }} je eerste vraag",
     "subtitle": "Of pak één van de voorbeelden hieronder.",
     "examples": "Voorbeeldvragen",
     "prompts": {
