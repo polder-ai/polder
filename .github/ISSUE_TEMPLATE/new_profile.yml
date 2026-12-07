@@ -16,6 +16,19 @@ body:
       placeholder: "e.g. AMD Ryzen AI Max+ 395, 128 GB unified memory"
     validations:
       required: true
+  - type: textarea
+    id: hardware-report
+    attributes:
+      label: Hardware report
+      description: |
+        Strongly recommended: it lets a maintainer reproduce which profile Polder picks for your
+        computer. Paste the output of `uv run python -m polder_sdk.hardware`. When llama.cpp is
+        installed, add `--with-llama runtime/llama.cpp/<build>/llama-server`. The report holds
+        hardware facts only, but check `llama.server_path` and `errors` for personal paths first.
+        See [Saving a report and selecting from it](https://github.com/polder-ai/polder/blob/main/docs/operations/hardware-detection.md#saving-a-report-and-selecting-from-it).
+      render: json
+    validations:
+      required: false
   - type: dropdown
     id: os
     attributes:

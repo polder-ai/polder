@@ -244,7 +244,9 @@ example configurations.
 
 A good profile PR includes:
 
-- The hardware: CPU, RAM, GPU or accelerator, OS version
+- The hardware: CPU, RAM, GPU or accelerator, OS version, plus the hardware report
+  ([how to save it](docs/operations/hardware-detection.md#saving-a-report-and-selecting-from-it)),
+  pasted into the PR description or attached to the issue, never committed
 - Only settings, no machine names, hostnames, or personal paths
 - A separate `measured:` block with the date, tool versions, and the throughput you observed
 - Models with licenses that allow the intended use (check the model card)

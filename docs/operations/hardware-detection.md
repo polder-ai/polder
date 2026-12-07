@@ -27,7 +27,7 @@ out does not stop the report: it adds a line to `errors`, and the fields it woul
 | `gpus[]` | One entry per GPU: `source`, `name`, `vendor`, PCI `vendor_id` and `device_id`, `dedicated_memory_bytes`, `shared_memory_bytes`, `unified_memory` with `unified_memory_source` (see [unified memory](#unified-memory)), and where known `driver`, `pci_slot`, and `cores` |
 | `llama` | With `--with-llama`: the devices llama.cpp sees, with total and free memory |
 | `errors` | Probes that failed, as `probe: reason` |
-| `schema_version` | Raised when a field changes meaning or disappears |
+| `schema_version` | Raised when a field changes meaning or disappears. `select --report` reads every version up to the one it knows, ignores fields it does not know, and refuses a newer version. |
 
 Memory values are in bytes. What `dedicated_memory_bytes` and `shared_memory_bytes` mean depends on
 the source:
@@ -159,6 +159,65 @@ keeps the current one until the user confirms. When the recommendation is the re
 `select` stays read-only and exits 0. run-all and `polder doctor` keep warning about the changed
 fingerprint until setup runs.
 
+### Saving a report and selecting from it
+
+A saved report lets someone else see what Polder would recommend for your computer, without
+access to it. Save the report on the computer in question:
+
+```bash
+uv run python -m polder_sdk.hardware --with-llama runtime/llama.cpp/<build>/llama-server > hardware-report.json
+```
+
+Leave out `--with-llama` when llama.cpp is not installed. Before `uv sync` has run,
+`python3 packages/sdk/src/polder_sdk/hardware.py > hardware-report.json` does the same (`py -3` on
+Windows). Give `--with-llama` a path relative to the checkout: `llama.server_path` in the report
+holds the path exactly as you typed it.
+
+Then select from the file, on any computer that has the repository:
+
+```bash
+uv run python -m polder_sdk.profile select --report hardware-report.json
+```
+
+The output is the same as for `select` without the option, with a `Report: <file>` line in front.
+`--json` and `--role ingest` work as well; the JSON names the file in `report_file` and has no
+`state_file`. With `--report`, `select`:
+
+- reads the file and nothing else: it does not probe this computer, and it ignores `state.json`
+  and the profile recorded there, so there is no comparison and no hardware change to report;
+- never writes anything;
+- cannot be combined with `--with-llama` (a usage error, exit 2). A `llama` block saved in the
+  report is used as it is; without one, the backends are inferred as described above;
+- exits with 1 and a message, naming the field, when it cannot read the file, when the file is not
+  a hardware report, or when its `schema_version` is newer than this version of Polder reads. Make
+  the report with this version of Polder, or update Polder.
+
+A report from someone else is untrusted input, so the reader also refuses one that is larger than
+1 MiB, has more than 64 GPUs or llama.cpp devices or more than 256 error lines, holds a size or count
+outside 0 to 2^63, a string longer than 1,024 characters (4,096 for an error line), or a control
+character in any field other than the error lines.
+
+Windows PowerShell 5.1 writes a `>` redirect as UTF-16. `--report` reads that, plain UTF-8, and
+UTF-8 with a byte order mark.
+
+Check the report before you attach it to an issue, see [Privacy](#privacy).
+
+#### Turning a report into a test fixture
+
+Maintainers use a report from an issue to reproduce a selection and to extend the tests:
+
+1. Run `uv run python -m polder_sdk.profile select --report hardware-report.json` and compare the
+   recommendation with what the reporter expected.
+2. Translate the report by hand into a builder function in
+   `packages/sdk/tests/test_profile_selection.py`, next to the existing ones. Round the sizes with
+   `_gb()`, set `server_path="llama-server"`, and leave out `pci_slot`, so that the fixture holds
+   no data that identifies the machine. Never paste `errors` into a fixture: it holds operating
+   system error text that can include full file paths with a user name. Keep only the probe label
+   (for example `gpu.dxgi: ...`) or leave `errors` empty.
+3. Add the function to `FIXTURES` and its expected profile to the parametrized
+   `test_the_shipped_profiles_pick_the_expected_class`. The JSON round-trip and tie tests that
+   run over `FIXTURES` then cover it as well.
+
 ### Measured: UMA frame buffer size on an AMD Ryzen AI Max
 
 Measured on one machine: an AMD Ryzen AI Max+ PRO 395 with a Radeon 8060S and 128 GB, on
@@ -182,9 +241,19 @@ Still to be measured on real machines: other frame buffer sizes (a few hundred M
 
 ## Privacy
 
-The report holds hardware facts only: no host name, user name, serial numbers, or attached displays.
-It is printed locally and never sent anywhere. `state.json` keeps the same facts (CPU and GPU
-names, memory) next to the chosen profile, in the user's own data directory.
+The report holds hardware facts: no host name, serial numbers, or attached displays. Two fields can
+hold a path, and a path can contain a user name:
+
+- `llama.server_path` stores the path given to `--with-llama` exactly as typed. Pass a path
+  relative to the checkout, such as `runtime/llama.cpp/<build>/llama-server`, not an absolute one.
+- `errors` holds the reason a probe failed, and that text can name a path.
+
+The report is printed locally and never sent anywhere. It leaves the computer only when you attach
+it to an issue or pull request. Open the file and check these two fields first, and replace
+anything personal. `os_version`, `gpus[].driver`, and `pci_slot` together are a weak fingerprint of
+one machine, not personal data; blank `pci_slot` before you attach the report if you prefer.
+`state.json` keeps the same hardware facts (CPU and GPU names, memory) next to the chosen profile,
+in the user's own data directory.
 
 ## Using it before the environment exists
 

@@ -45,9 +45,15 @@ Usage::
     python -m polder_sdk.hardware                       # stage 1, JSON on stdout
     python -m polder_sdk.hardware --with-llama runtime/llama.cpp/current/llama-server
 
-    from polder_sdk.hardware import cpu_name, detect_hardware
+    from polder_sdk.hardware import cpu_name, detect_hardware, read_report
     report = detect_hardware()
     name = cpu_name()  # the CPU brand string alone, without the other probes
+    saved = read_report("hardware-report.json")  # a saved report; no probes run
+
+A saved report is read back with :meth:`HardwareReport.from_json` or
+:func:`read_report`. Both accept every ``schema_version`` up to the current one,
+ignore keys they do not know, and raise :class:`HardwareReportError` (naming the
+field) for anything else that is not a report.
 """
 
 from __future__ import annotations
@@ -61,6 +67,7 @@ import subprocess
 import sys
 import sysconfig
 import threading
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -78,6 +85,20 @@ DXGI_TIMEOUT_S = 10.0
 LLAMA_LIST_DEVICES_TIMEOUT_S = 30.0
 
 MIB = 1024 * 1024
+
+# A real report is a few KB; a file this large is not one, and is refused before it is parsed.
+MAX_REPORT_BYTES = 1 * MIB
+# Further bounds on a saved report, so a report from a stranger cannot overflow the profile
+# arithmetic, make name matching quadratic, or fill a terminal: integers (bytes, cores) lie in
+# 0..MAX_REPORT_INT, lists have a fixed number of entries, strings a fixed length.
+MAX_REPORT_INT = 2**63
+MAX_REPORT_DEVICES = 64  # entries in ``gpus`` and in ``llama.devices``
+MAX_REPORT_ERRORS = 256  # entries in ``errors`` and in ``llama.errors``
+MAX_REPORT_STRING = 1024  # characters in any string field except an error line
+MAX_REPORT_ERROR_STRING = 4096  # characters in one ``errors`` line
+# llama-server's exit code: negative for a signal on POSIX, an unsigned 32-bit status on Windows.
+MIN_RETURNCODE = -(2**31)
+MAX_RETURNCODE = 2**32
 
 VENDOR_MICROSOFT = 0x1414  # Microsoft Basic Render Driver (software rasterizer)
 VENDOR_NAMES: dict[int, str] = {
@@ -219,6 +240,312 @@ class HardwareReport:
 
     def to_json(self, indent: int | None = 2) -> str:
         return json.dumps(self.to_dict(), indent=indent, sort_keys=False)
+
+    @classmethod
+    def from_dict(cls, data: object) -> HardwareReport:
+        """Inverse of :meth:`to_dict`, for a report that was saved earlier.
+
+        Applies no limit on the size of ``data``; use :func:`read_report` for a file from
+        someone else.
+
+        Accepts every ``schema_version`` from 1 to :data:`SCHEMA_VERSION`, ignores keys it does
+        not know, and fills keys an older report lacks with the defaults. Nothing is inferred or
+        corrected: ``from_dict(r.to_dict()) == r``. Raises :class:`HardwareReportError`.
+        """
+        return _report_from(data)
+
+    @classmethod
+    def from_json(cls, text: str | bytes) -> HardwareReport:
+        """Parse JSON text (or UTF-8/UTF-16/UTF-32 bytes) with :meth:`from_dict`.
+
+        Applies no limit on the size of ``text``; use :func:`read_report` for a file from
+        someone else.
+        """
+        try:
+            data = json.loads(text)
+        except RecursionError:
+            raise HardwareReportError("not valid JSON: nested too deeply") from None
+        except ValueError as exc:
+            raise HardwareReportError(f"not valid JSON: {exc}") from None
+        return _report_from(data)
+
+
+class HardwareReportError(ValueError):
+    """A saved hardware report cannot be read.
+
+    ``field`` is the path of the offending field (``gpus[0].dedicated_memory_bytes``), or None
+    when the problem is not about one field (not JSON, too large).
+    """
+
+    def __init__(self, message: str, *, field: str | None = None) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+# ---------------------------------------------------------------------------
+# Reading a saved report (the inverse of to_dict)
+# ---------------------------------------------------------------------------
+# Explicit builders and typed readers instead of type hints: with ``from __future__ import
+# annotations`` and loading by path, annotations are strings that cannot always be resolved.
+
+
+def _kind(value: object) -> str:
+    """How a JSON value is named in an error message."""
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        text = value if len(value) <= 40 else value[:37] + "..."
+        return json.dumps(text)
+    if isinstance(value, (bool, int, float)):
+        number = json.dumps(value)
+        return number if len(number) <= 40 else number[:37] + "..."
+    if isinstance(value, list):
+        return "a list"
+    if isinstance(value, dict):
+        return "an object"
+    return type(value).__name__
+
+
+def _fail(path: str, problem: str) -> HardwareReportError:
+    return HardwareReportError(f"{path}: {problem}", field=path)
+
+
+def _join(path: str, key: str) -> str:
+    return f"{path}.{key}" if path else key
+
+
+def _obj(value: object, path: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise _fail(path, f"expected an object, got {_kind(value)}")
+    return value
+
+
+def _check_text(value: str, where: str, limit: int = MAX_REPORT_STRING) -> None:
+    """Refuse a string that is too long or would be unsafe to print (control characters)."""
+    if len(value) > limit:
+        raise _fail(where, f"{len(value)} characters; at most {limit} are allowed")
+    # isprintable() is also False for spaces such as U+00A0; those are harmless in a terminal.
+    if not all(ch.isprintable() or unicodedata.category(ch) == "Zs" for ch in value):
+        raise _fail(where, "contains control characters")
+
+
+def _str(obj: dict[str, Any], key: str, path: str, default: str | None = None) -> str:
+    where = _join(path, key)
+    if key not in obj:
+        if default is None:
+            raise _fail(where, "missing")
+        return default
+    value = obj[key]
+    if not isinstance(value, str):
+        raise _fail(where, f"expected a string, got {_kind(value)}")
+    _check_text(value, where)
+    return value
+
+
+def _opt_str(obj: dict[str, Any], key: str, path: str) -> str | None:
+    value = obj.get(key)
+    if value is None:
+        return None
+    where = _join(path, key)
+    if not isinstance(value, str):
+        raise _fail(where, f"expected a string or null, got {_kind(value)}")
+    _check_text(value, where)
+    return value
+
+
+def _bool(obj: dict[str, Any], key: str, path: str, default: bool) -> bool:
+    value = obj.get(key, default)
+    if not isinstance(value, bool):
+        raise _fail(_join(path, key), f"expected true or false, got {_kind(value)}")
+    return value
+
+
+def _opt_bool(obj: dict[str, Any], key: str, path: str) -> bool | None:
+    value = obj.get(key)
+    if value is not None and not isinstance(value, bool):
+        raise _fail(_join(path, key), f"expected true, false or null, got {_kind(value)}")
+    return value
+
+
+def _opt_int(
+    obj: dict[str, Any],
+    key: str,
+    path: str,
+    low: int = 0,
+    high: int = MAX_REPORT_INT,
+) -> int | None:
+    value = obj.get(key)
+    if value is None:
+        return None
+    where = _join(path, key)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise _fail(where, f"expected a whole number or null, got {_kind(value)}")
+    if not low <= value <= high:
+        raise _fail(
+            where, f"expected a whole number from {low} to {high} or null, got {_kind(value)}"
+        )
+    return value
+
+
+def _check_count(value: list[Any], where: str, limit: int) -> None:
+    if len(value) > limit:
+        raise _fail(where, f"{len(value)} entries; a report has at most {limit}")
+
+
+def _str_list(obj: dict[str, Any], key: str, path: str) -> list[str]:
+    """Error lines: probe text, so newlines are fine, and longer lines are allowed."""
+    where = _join(path, key)
+    value = obj.get(key, [])
+    if not isinstance(value, list):
+        raise _fail(where, f"expected a list of strings, got {_kind(value)}")
+    _check_count(value, where, MAX_REPORT_ERRORS)
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise _fail(f"{where}[{index}]", f"expected a string, got {_kind(item)}")
+        if len(item) > MAX_REPORT_ERROR_STRING:
+            raise _fail(
+                f"{where}[{index}]",
+                f"{len(item)} characters; at most {MAX_REPORT_ERROR_STRING} are allowed",
+            )
+    return list(value)
+
+
+def _list_of[T](
+    obj: dict[str, Any], key: str, path: str, build: Callable[[dict[str, Any], str], T]
+) -> list[T]:
+    where = _join(path, key)
+    value = obj.get(key, [])
+    if not isinstance(value, list):
+        raise _fail(where, f"expected a list, got {_kind(value)}")
+    _check_count(value, where, MAX_REPORT_DEVICES)
+    return [build(_obj(item, f"{where}[{i}]"), f"{where}[{i}]") for i, item in enumerate(value)]
+
+
+def _cpu_from(obj: dict[str, Any], path: str) -> CpuInfo:
+    d = CpuInfo()
+    return CpuInfo(
+        name=_str(obj, "name", path, d.name),
+        logical_cores=_opt_int(obj, "logical_cores", path),
+        physical_cores=_opt_int(obj, "physical_cores", path),
+        avx2=_opt_bool(obj, "avx2", path),
+        avx512f=_opt_bool(obj, "avx512f", path),
+        neon=_opt_bool(obj, "neon", path),
+    )
+
+
+def _memory_from(obj: dict[str, Any], path: str) -> MemoryInfo:
+    return MemoryInfo(
+        visible_bytes=_opt_int(obj, "visible_bytes", path),
+        installed_bytes=_opt_int(obj, "installed_bytes", path),
+    )
+
+
+def _gpu_from(obj: dict[str, Any], path: str) -> GpuInfo:
+    d = GpuInfo(source="")
+    return GpuInfo(
+        source=_str(obj, "source", path),
+        name=_opt_str(obj, "name", path),
+        vendor=_str(obj, "vendor", path, d.vendor),
+        vendor_id=_opt_str(obj, "vendor_id", path),
+        device_id=_opt_str(obj, "device_id", path),
+        dedicated_memory_bytes=_opt_int(obj, "dedicated_memory_bytes", path),
+        shared_memory_bytes=_opt_int(obj, "shared_memory_bytes", path),
+        unified_memory=_opt_bool(obj, "unified_memory", path),
+        unified_memory_source=_opt_str(obj, "unified_memory_source", path),
+        driver=_opt_str(obj, "driver", path),
+        pci_slot=_opt_str(obj, "pci_slot", path),
+        cores=_opt_int(obj, "cores", path),
+    )
+
+
+def _llama_device_from(obj: dict[str, Any], path: str) -> LlamaDevice:
+    return LlamaDevice(
+        id=_str(obj, "id", path),
+        backend=_str(obj, "backend", path),
+        name=_str(obj, "name", path),
+        total_bytes=_opt_int(obj, "total_bytes", path),
+        free_bytes=_opt_int(obj, "free_bytes", path),
+        unified_memory=_opt_bool(obj, "unified_memory", path),
+        unified_memory_source=_opt_str(obj, "unified_memory_source", path),
+    )
+
+
+def _llama_probe_from(obj: dict[str, Any], path: str) -> LlamaProbe:
+    return LlamaProbe(
+        server_path=_str(obj, "server_path", path),
+        returncode=_opt_int(obj, "returncode", path, MIN_RETURNCODE, MAX_RETURNCODE),
+        devices=_list_of(obj, "devices", path, _llama_device_from),
+        errors=_str_list(obj, "errors", path),
+    )
+
+
+def _sub_object(obj: dict[str, Any], key: str) -> dict[str, Any]:
+    """The object under ``key`` (an empty one when the key is absent)."""
+    return _obj(obj.get(key, {}), key)
+
+
+def _report_from(data: object) -> HardwareReport:
+    if not isinstance(data, dict):
+        raise HardwareReportError(
+            f"not a hardware report: the top level is {_kind(data)}, expected an object"
+        )
+    if "schema_version" not in data:
+        raise _fail(
+            "schema_version",
+            "missing; this is not a report from python -m polder_sdk.hardware",
+        )
+    version = data["schema_version"]
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise _fail(
+            "schema_version",
+            f"expected a whole number from 1 to {SCHEMA_VERSION}, got {_kind(version)}",
+        )
+    if version > SCHEMA_VERSION:
+        raise _fail(
+            "schema_version",
+            f"the report has version {version} and this Polder reads up to {SCHEMA_VERSION}; "
+            "make the report with this version or update Polder",
+        )
+    d = HardwareReport(os="", platform="")
+    llama = data.get("llama")
+    return HardwareReport(
+        os=_str(data, "os", ""),
+        platform=_str(data, "platform", ""),
+        os_version=_str(data, "os_version", "", d.os_version),
+        arch=_str(data, "arch", "", d.arch),
+        python_arch=_str(data, "python_arch", "", d.python_arch),
+        translated=_bool(data, "translated", "", d.translated),
+        cpu=_cpu_from(_sub_object(data, "cpu"), "cpu"),
+        memory=_memory_from(_sub_object(data, "memory"), "memory"),
+        gpus=_list_of(data, "gpus", "", _gpu_from),
+        llama=None if llama is None else _llama_probe_from(_obj(llama, "llama"), "llama"),
+        errors=_str_list(data, "errors", ""),
+        schema_version=version,
+    )
+
+
+def read_report(path: str | Path) -> HardwareReport:
+    """Read a saved report (``python -m polder_sdk.hardware > file``) from ``path``.
+
+    Reads UTF-8, UTF-8 with a BOM, and UTF-16 with a BOM (what Windows PowerShell 5.1 writes for
+    ``>``). Raises ``OSError`` when the file cannot be read and :class:`HardwareReportError`
+    when it is too large or not a report; no probe runs.
+    """
+    file = Path(path)
+    size = file.stat().st_size
+    if size > MAX_REPORT_BYTES:
+        raise _too_large(size)
+    with file.open("rb") as handle:
+        raw = handle.read(MAX_REPORT_BYTES + 1)
+    if len(raw) > MAX_REPORT_BYTES:
+        raise _too_large(len(raw))
+    return HardwareReport.from_json(raw)
+
+
+def _too_large(size: int) -> HardwareReportError:
+    return HardwareReportError(
+        f"{size} bytes is too large for a hardware report (the limit is {MAX_REPORT_BYTES} bytes)"
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -38,8 +38,12 @@ specific profile for a :class:`~polder_sdk.hardware.HardwareReport`, and
 ``state.json`` records the choice with a hardware fingerprint so a hardware
 change is proposed to the user instead of switching silently::
 
-    python -m polder_sdk.profile select [--with-llama PATH] [--json]
+    python -m polder_sdk.profile select [--with-llama PATH | --report FILE] [--json]
     python -m polder_sdk.profile record <profile-id>
+
+``select --report FILE`` selects for the hardware saved in FILE (the JSON from
+``python -m polder_sdk.hardware``) instead of this computer: no probe runs and
+state.json is neither read nor written.
 
 Usage:
     from polder_sdk.profile import apply_overlay
@@ -1301,9 +1305,9 @@ def check_recorded_profile(
 # ---------------------------------------------------------------------------
 
 
-def _print_selection(selection: Selection, state_path: Path) -> None:
+def _print_selection(selection: Selection, state_path: Path | None) -> None:
     print(selection.reason)
-    if selection.current_profile_id:
+    if selection.current_profile_id and state_path is not None:
         print(f"Current: {selection.current_profile_id} (recorded in {state_path})")
     if selection.needs_confirmation and selection.profile_id:
         print(
@@ -1319,6 +1323,41 @@ def _print_selection(selection: Selection, state_path: Path) -> None:
         print(f"Matching profiles: {shown}")
 
 
+def _select_from_report(report_file: Path, role: str, as_json: bool) -> int:
+    """``select --report``: pick a profile for a saved report, touching no state."""
+    from polder_sdk.hardware import HardwareReportError, read_report
+
+    try:
+        report = read_report(report_file)
+    except OSError as exc:
+        print(
+            f"error: cannot read the hardware report {report_file}: {exc.strerror or exc}",
+            file=sys.stderr,
+        )
+        return 1
+    except HardwareReportError as exc:
+        print(
+            f"error: {report_file} is not a hardware report Polder can read: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        profiles = load_all_profiles()
+        if not profiles:
+            print(f"no profiles found in {profiles_dir()}", file=sys.stderr)
+            return 1
+        selection = select_profile(report, profiles, state=None, role=role)
+    except (ProfileError, paths.DataDirError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps({**selection.to_dict(), "report_file": str(report_file)}))
+    else:
+        print(f"Report: {report_file}")
+        _print_selection(selection, None)
+    return 0 if selection.profile_to_use else 2
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1329,6 +1368,8 @@ def main(
     Exit codes: 0 done; 1 error; 2 (``select``) the user must choose, because the hardware
     changed since the recorded choice and the recommendation differs from it, or no profile
     matches. A hardware change that keeps the recorded profile exits 0 with a notice.
+    ``select --report FILE`` compares nothing with state.json, so it exits 2 only when no
+    profile matches and there is no fallback.
     """
     parser = argparse.ArgumentParser(
         prog="python -m polder_sdk.profile",
@@ -1336,11 +1377,19 @@ def main(
     )
     commands = parser.add_subparsers(dest="command", required=True)
     select = commands.add_parser("select", help="print the recommended profile")
-    select.add_argument(
+    source = select.add_mutually_exclusive_group()
+    source.add_argument(
         "--with-llama",
         metavar="PATH",
         type=Path,
         help="also ask PATH (llama-server) which devices it can use (--list-devices)",
+    )
+    source.add_argument(
+        "--report",
+        metavar="FILE",
+        type=Path,
+        help="select for the hardware in FILE (JSON from python -m polder_sdk.hardware) "
+        "instead of this computer; reads and writes no state",
     )
     select.add_argument("--json", action="store_true", help="print the selection as JSON")
     select.add_argument(
@@ -1358,6 +1407,8 @@ def main(
     )
     args = parser.parse_args(argv)
 
+    if args.command == "select" and args.report is not None:
+        return _select_from_report(args.report, args.role, args.json)
     if detect is None:
         from polder_sdk.hardware import detect_hardware
 
