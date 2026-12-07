@@ -1,0 +1,82 @@
+# apple-silicon-16gb: an Apple Silicon Mac with 16 to 24 GB of unified memory, as one serving
+# machine.
+#
+# Role: serving. This machine answers questions: the agents' HTTP APIs, fusion, rerank, the API
+# gateway, the shared embedding server (llama-server with bge-m3 on 127.0.0.1:8010), and the
+# inference server (llama-server on 127.0.0.1:8005). Like apple-silicon-32gb it also indexes its
+# own corpora, through the shared embedding server (embeddings.service_for_rebuild below).
+#
+# Before this profile these Macs got cpu-16gb. Its `llama.backend: cpu` still installs the same
+# Metal build (macOS arm64 has only that build), and llama-server b11803 offloads layers by
+# default (`--n-gpu-layers auto`, `--fit on`), so the model probably ran on Metal by a default
+# nobody chose. This profile makes the GPU choice explicit. The model and the context are the
+# same as in cpu-16gb.
+#
+# Memory: the model files are 2.7 GB (Qwen3.5-4B Q4_K_M) and 1.2 GB (bge-m3 F16), see
+# tools/models.yaml; the KV cache and the buffers come on top, on the GPU too. The reranker, the
+# agents, and the gateway run on the CPU side. An estimate, not a measurement: Polder takes about
+# half of 16 GB, so it should fit next to macOS, with little room left for other large apps.
+# Unified memory is shared with macOS and the apps you run. For large corpora, index on an
+# ingest machine (apple-silicon-36gb).
+#
+# Not measured on a 16 GB machine yet.
+
+profile:
+  id: apple-silicon-16gb
+  role: serving
+  description: "Apple Silicon (M-series), 16 to 24 GB unified memory, Metal, macOS"
+  reason: "it runs a small language model and the embeddings on the graphics processor through Metal."
+  match:
+    os: macos
+    arch: arm64
+    gpu_vendor: apple
+    unified_memory: true
+    backends: [metal]
+    # min has 2 GB of slack: it matches from 14 GB visible, so 8 GB Macs fall back to cpu-16gb.
+    # max has no slack: 28 sits between the 24 and 32 GB sizes, so 32 GB and larger Macs get
+    # apple-silicon-32gb. This profile has one more rule than apple-silicon-32gb (min and max
+    # count separately), so the two never tie.
+    memory_gb: { min: 16, max: 28 }
+  expect:
+    unified_memory_gb_min: 16
+
+  inference:
+    # The same model and context as cpu-16gb.
+    model: qwen3.5-4b-q4_k_m
+    ctx_size: 8192
+  llama:
+    backend: metal
+    # Layers offloaded to the GPU by every llama-server run-all starts.
+    gpu_layers: 99
+  setup:
+    # classifier = the Ollama client for the filesystem agent,
+    # model = torch and sentence-transformers for the rerank service.
+    extras: [classifier, model]
+
+components:
+  filesystem:
+    classifier:
+      # Only used with classifier.backend ollama: the base model (qwen3:14b, about 9 GB) does
+      # not fit next to the serving stack in 16 GB. The 4B model of the same family does; treat
+      # its classifications as provisional and re-classify on an ingest machine if quality
+      # matters.
+      model: "qwen3:4b"
+      # max_concurrent_classify stays at the base value (2), unlike cpu-16gb: on Metal the two
+      # requests share the inference server's slots and its preallocated KV cache, so the second
+      # one costs no extra memory. /ask is slower while a classification runs.
+    embeddings:
+      # Index rebuilds use the shared embedding server on Metal, so the machine needs the GGUF
+      # embedding model plus the bge-m3 tokenizer files, and no in-process bge-m3 weights.
+      service_for_rebuild: true
+
+  confluence:
+    embeddings:
+      service_for_rebuild: true
+
+  jira:
+    embeddings:
+      service_for_rebuild: true
+
+# Not measured on a 16 GB machine yet. See profiles/README.md to contribute numbers
+# (tools/bench-inference.py).
+measured: {}

@@ -447,6 +447,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 PROFILE_DIRS = (REPO_ROOT / "profiles", REPO_ROOT / "profiles" / "community")
 CORE_PROFILES = (
     "amd-unified-64gb",
+    "apple-silicon-16gb",
     "apple-silicon-32gb",
     "apple-silicon-36gb",
     "cpu-16gb",

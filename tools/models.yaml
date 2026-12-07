@@ -113,7 +113,15 @@ models:
     sha256: "08e9d9f201d26c70c605e6ebbd30c06e686adf948c10faf27e1b333a945fb4f3"
     size: 1157671200
     license: MIT
-    profiles: [cpu-16gb, strix-halo-128gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
+    profiles:
+      [
+        cpu-16gb,
+        strix-halo-128gb,
+        strix-halo-serving,
+        amd-unified-64gb,
+        apple-silicon-32gb,
+        apple-silicon-16gb,
+      ]
 
   # The same model for in-process embedding: on Apple Silicon, where
   # sentence-transformers runs on Metal (embeddings.service_url: ""), and as the
@@ -171,7 +179,7 @@ models:
   # and loads "BAAI/bge-m3" without a revision, hence `cache_ref: main`. Machines that
   # download the full `bge-m3` snapshot above already have these files. Serving profiles that
   # index through the server (cpu-16gb, strix-halo-serving, amd-unified-64gb,
-  # apple-silicon-32gb) need only these.
+  # apple-silicon-32gb, apple-silicon-16gb) need only these.
   - name: bge-m3-tokenizer
     kind: hf
     repo_id: BAAI/bge-m3
@@ -196,7 +204,8 @@ models:
       - path: "tokenizer_config.json"
         sha256: "a62b2b6784f990259fddef5f16388693a8043be4f69179e6a5257eeb3f9abac4"
     license: MIT
-    profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
+    profiles:
+      [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb, apple-silicon-16gb]
 
   # --- Answer synthesis (QA) ------------------------------------------------------
   # Served by the strict and general inference tiers (llama-server on :8005 and
@@ -217,7 +226,8 @@ models:
     # size in llama-server's startup log, divided by the context size, once measured.
     context_bytes_per_token: 147456
     license: Apache-2.0
-    profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
+    profiles:
+      [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb, apple-silicon-16gb]
 
   # --- Rerank ---------------------------------------------------------------------
   # Default cross-encoder of services/rerank (rerank.modelName in polder.yaml).
@@ -255,7 +265,8 @@ models:
       The weights are Apache-2.0. The model was trained on mMARCO, a machine
       translation of a public passage-ranking dataset that carries its own
       terms; check them if training-data licensing matters for your use.
-    profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
+    profiles:
+      [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb, apple-silicon-16gb]
 
   # --- Domain classifier (filesystem agent, through Ollama) -----------------------
   # Only for classifier.backend ollama (the ingest profiles): by default the
@@ -270,14 +281,14 @@ models:
     profiles:
       [strix-halo-128gb, apple-silicon-36gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
 
-  # The smaller classifier the cpu-16gb profile selects for classifier.backend
-  # ollama: the 14B model does not fit next to the serving stack in 16 GB.
+  # The smaller classifier the 16 GB profiles (cpu-16gb, apple-silicon-16gb) select for
+  # classifier.backend ollama: the 14B model does not fit next to the serving stack in 16 GB.
   - name: qwen3-4b
     kind: ollama
     repo_id: "qwen3:4b"
     sha256: null
     license: Apache-2.0
-    profiles: [cpu-16gb]
+    profiles: [cpu-16gb, apple-silicon-16gb]
 
 # Models you replaced and want tools/cleanup-models.py to remove. Only these
 # are ever deleted from the shared Hugging Face cache (hf: repo ids); for Ollama

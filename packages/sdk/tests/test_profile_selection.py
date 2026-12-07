@@ -256,7 +256,11 @@ def discrete_radeon_box(with_llama: bool = False) -> HardwareReport:
 
 
 FIXTURES = {
+    "m-series-8gb": mac("Apple M1", 8),
     "m-series-16gb": mac("Apple M2", 16),
+    "m-series-18gb": mac("Apple M3 Pro", 18),
+    "m-series-24gb": mac("Apple M4", 24),
+    "m-series-32gb": mac("Apple M2 Max", 32),
     "m-series-36gb": mac("Apple M3 Pro", 36),
     "ryzen-ai-max-windows": ryzen_ai_max_windows(),
     "ryzen-ai-max-linux-llama": ryzen_ai_max_linux_with_llama(),
@@ -291,7 +295,11 @@ def with_community(monkeypatch) -> list[Profile]:
 @pytest.mark.parametrize(
     ("fixture", "expected"),
     [
-        ("m-series-16gb", "cpu-16gb"),
+        ("m-series-8gb", "cpu-16gb"),
+        ("m-series-16gb", "apple-silicon-16gb"),
+        ("m-series-18gb", "apple-silicon-16gb"),
+        ("m-series-24gb", "apple-silicon-16gb"),
+        ("m-series-32gb", "apple-silicon-32gb"),
         ("m-series-36gb", "apple-silicon-32gb"),
         ("ryzen-ai-max-windows", "amd-unified-64gb"),
         ("ryzen-ai-max-linux-llama", "amd-unified-64gb"),
@@ -313,6 +321,37 @@ def test_the_shipped_profiles_pick_the_expected_class(fixture, expected):
     assert not selection.needs_confirmation
     assert selection.reason.startswith(f"Recommended: {expected}. This computer has ")
     assert ", so " in selection.reason
+
+
+def test_a_16_gb_mac_gets_the_apple_silicon_profile_and_says_why():
+    selection = select_profile(FIXTURES["m-series-16gb"], shipped())
+
+    assert selection.reason.startswith(
+        "Recommended: apple-silicon-16gb. This computer has 16 GB of memory and a graphics "
+        "processor that shares that memory (Apple M2), so it runs"
+    )
+
+
+def test_an_8_gb_mac_falls_back_and_hears_about_the_profile_it_misses():
+    selection = select_profile(FIXTURES["m-series-8gb"], shipped())
+
+    assert selection.profile_id == FALLBACK_PROFILE_ID
+    assert any(
+        "cpu-16gb is meant for at least 16 GB of memory and this computer shows 8 GB" in warning
+        for warning in selection.warnings
+    )
+    assert any(
+        warning.startswith("apple-silicon-16gb fits this computer except for its memory")
+        for warning in selection.warnings
+    )
+
+
+@pytest.mark.parametrize("fixture", ["m-series-32gb", "m-series-36gb"])
+def test_a_large_mac_is_not_told_the_16_gb_profile_almost_fits(fixture):
+    """A profile that misses only because of its memory max is no near miss."""
+    selection = select_profile(FIXTURES[fixture], shipped())
+
+    assert not any("apple-silicon-16gb" in warning for warning in selection.warnings)
 
 
 def test_the_reason_names_memory_and_the_gpu_for_a_unified_amd_machine():

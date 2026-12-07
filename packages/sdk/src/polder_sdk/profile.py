@@ -1183,7 +1183,9 @@ def select_profile(
         matched, failed = evaluate_match(profile.match, facts)
         if not failed:
             candidates.append(Candidate(profile.id, len(matched), matched))
-        elif all(label.startswith("memory_gb") for label in failed):
+        # Only a computer with too little memory is "almost" a fit. One with more memory than
+        # the profile's max is not, or every 32 GB Mac would hear that the 16 GB profile fits.
+        elif all(label == "memory_gb.min" for label in failed):
             memory = profile.match.get("memory_gb") or {}
             warnings.append(
                 f"{profile.id} fits this computer except for its memory: it is for "
