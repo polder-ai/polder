@@ -150,6 +150,7 @@ describe('AdminShellComponent', () => {
       ]),
     ).toEqual([
       ['Settings', '/settings'],
+      ['Indexing', '/indexing'],
       ['Documents folder', '/setup'],
     ]);
   });
