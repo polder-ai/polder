@@ -1,5 +1,5 @@
 /**
- * Spec for the /admin child routes: Roles, Change log and Settings, with
+ * Spec for the /admin child routes: Roles, Change log, Settings and Indexing, with
  * translated page titles, and /admin itself landing on Roles with sign-in on
  * and on Settings in single-user mode.
  *
@@ -57,10 +57,10 @@ async function visit(url: string, signIn = true): Promise<{ url: string; title: 
 }
 
 describe('admin routes', () => {
-  it('has exactly the Roles, Change log and Settings pages', () => {
+  it('has exactly the Roles, Change log, Settings and Indexing pages', () => {
     const [shell] = ADMIN_ROUTES;
     const paths = (shell?.children ?? []).filter((r) => r.component).map((r) => r.path);
-    expect(paths).toEqual(['roles', 'audit', 'settings']);
+    expect(paths).toEqual(['roles', 'audit', 'settings', 'indexing']);
   });
 
   it('lands /admin on Roles with sign-in on', async () => {
@@ -75,6 +75,7 @@ describe('admin routes', () => {
     ['roles', 'Roles · Administration · Polder AI'],
     ['audit', 'Change log · Administration · Polder AI'],
     ['settings', 'Settings · Administration · Polder AI'],
+    ['indexing', 'Indexing · Administration · Polder AI'],
   ] as const) {
     it(`/admin/${path} has a translated title`, async () => {
       expect(await visit(`/admin/${path}`)).toEqual({ url: `/admin/${path}`, title });

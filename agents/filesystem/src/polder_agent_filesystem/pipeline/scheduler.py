@@ -14,6 +14,7 @@ import logging
 import subprocess
 import sys
 from collections.abc import Coroutine
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from polder_agent_filesystem.config import Settings
 from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
+from polder_agent_filesystem.pipeline.progress import record_rebuild_exit
 from polder_agent_filesystem.storage.database import Database
 
 logger = logging.getLogger("filesystem.scheduler")
@@ -42,6 +44,11 @@ def _parse_cron(cron_str: str) -> dict[str, str]:
         "month": parts[3],
         "day_of_week": parts[4],
     }
+
+
+def tracked_rebuild_args(run_id: int | None) -> list[str]:
+    """Extra rebuild arguments that make the rebuild record itself in run ``run_id``'s row."""
+    return [] if run_id is None else ["--run-id", str(run_id)]
 
 
 def rebuild_command(
@@ -96,18 +103,26 @@ class PipelineScheduler:
             logger.warning("Pipeline already running; skipping this trigger")
             return
         self._running = True
+        rebuild_follows = self.settings.research.auto_rebuild_index_after_pipeline
         try:
-            result = await asyncio.to_thread(self._orchestrator.run)
+            result = await asyncio.to_thread(
+                partial(self._orchestrator.run, rebuild_follows=rebuild_follows)
+            )
             logger.info("Scheduled run finished: %s (%s)", result.status, result.partition_line())
-            if result.status == "done" and self.settings.research.auto_rebuild_index_after_pipeline:
-                await self._rebuild_index_in_subprocess()
+            if result.status == "done" and rebuild_follows:
+                await self._rebuild_index_in_subprocess(result.run_id)
         except Exception:
             logger.error("Scheduled pipeline run failed", exc_info=True)
         finally:
             self._running = False
 
-    async def _rebuild_index_in_subprocess(self) -> None:
-        cmd = rebuild_command(self.settings.source_path or None)
+    async def _rebuild_index_in_subprocess(self, run_id: int | None = None) -> None:
+        """Rebuild dirty shards in a subprocess.
+
+        With ``run_id`` the rebuild records itself in that run's row (GET /status ``index``);
+        without it (POST /api/rebuild-index) it is not tracked.
+        """
+        cmd = rebuild_command(self.settings.source_path or None, tracked_rebuild_args(run_id))
         logger.info("Rebuilding FAISS shards in a subprocess: %s", " ".join(cmd))
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -116,19 +131,27 @@ class PipelineScheduler:
                 stderr=asyncio.subprocess.PIPE,
             )
             stdout, stderr = await proc.communicate()
-            if proc.returncode == 0:
-                logger.info(
-                    "Shard rebuild done: %s",
-                    (stdout or b"").decode(errors="replace").strip()[-500:],
-                )
-            else:
-                logger.error(
-                    "Shard rebuild failed (exit %d): %s",
-                    proc.returncode,
-                    (stderr or b"").decode(errors="replace").strip()[-500:],
-                )
         except Exception:
             logger.error("Could not start the rebuild subprocess", exc_info=True)
+            if run_id is not None:
+                await asyncio.to_thread(
+                    self.db.set_rebuild, run_id, "failed", "Could not start the index rebuild."
+                )
+            return
+        returncode = proc.returncode if proc.returncode is not None else -1
+        if returncode == 0:
+            logger.info(
+                "Shard rebuild done: %s",
+                (stdout or b"").decode(errors="replace").strip()[-500:],
+            )
+        else:
+            logger.error(
+                "Shard rebuild failed (exit %d): %s",
+                returncode,
+                (stderr or b"").decode(errors="replace").strip()[-500:],
+            )
+        if run_id is not None:
+            await asyncio.to_thread(record_rebuild_exit, self.db, run_id, returncode)
 
     def start(self) -> None:
         """Start the scheduler, but only when schedule.enabled is true."""

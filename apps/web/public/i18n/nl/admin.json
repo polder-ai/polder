@@ -300,5 +300,35 @@
     "saved": "Opgeslagen.",
     "signOut": "Afmelden bij beheer",
     "signOutHint": "Beëindigt de beheersessie in elke browser. Start Polder opnieuw met het startprogramma voor een nieuwe aanmeldlink (of voer tools/admin-url.py uit in een ontwikkelkopie)."
+  },
+  "indexing": {
+    "title": "Indexeren",
+    "intro": "Hoe ver het indexeren is en welke mappen de gedeelde index dekt. Deze pagina volgt de lopende indexering."
+  },
+  "indexStatus": {
+    "adminsOnly": "Alleen beheerders kunnen de indexeerstatus zien.",
+    "starting": "Starten…",
+    "noStart": "Het indexeren lijkt niet te zijn gestart. Controleer “polder status” en “polder logs” en probeer het opnieuw.",
+    "unavailable": "De documentenagent is niet bereikbaar.",
+    "agentError": "De documentenagent gaf een onverwacht antwoord.",
+    "loadFailed": "De indexeerstatus kon niet worden geladen.",
+    "never": "Er is nog niets geïndexeerd.",
+    "running": "Indexeren…",
+    "phase": {
+      "scan": "Indexeren: bestanden zoeken",
+      "parse": "Indexeren: bestanden lezen",
+      "classify": "Indexeren: documenten indelen",
+      "embed": "Indexeren: de zoekindex opbouwen"
+    },
+    "finished": "Klaar op {{ time }}",
+    "failed": "Mislukt: {{ reason }}",
+    "failedNoReason": "Mislukt",
+    "interrupted": "Onderbroken: het indexeerproces is gestopt voordat het klaar was",
+    "progressLabel": "Voortgang van het indexeren",
+    "filesOf": "{{ done }} van {{ total }} bestanden",
+    "files": "{{ done }} bestanden",
+    "failedFiles": "Bestanden die niet verwerkt konden worden: {{ count }}",
+    "folders": "Mappen in de index",
+    "noFolders": "Er is geen map ingesteld."
   }
 }

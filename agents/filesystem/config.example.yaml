@@ -18,6 +18,10 @@ language: "en"
 
 pipeline:
   name: "Polder filesystem agent"         # title of the status page
+  # Seconds between two progress writes during a run (files done of total, shown in
+  # the web app's index status). A new phase is always written at once; 0 writes
+  # after every file.
+  progress_interval_s: 2
 
 # --- Source roots: add or remove entries here, no code changes needed ---------
 # key is a stable identifier stored in the database (files.root_key); never

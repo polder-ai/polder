@@ -121,7 +121,14 @@ describe('AdminShellComponent', () => {
           ['Change log', '/audit'],
         ],
       },
-      { role: 'group', heading: 'Platform', links: [['Settings', '/settings']] },
+      {
+        role: 'group',
+        heading: 'Platform',
+        links: [
+          ['Settings', '/settings'],
+          ['Indexing', '/indexing'],
+        ],
+      },
     ]);
   });
 

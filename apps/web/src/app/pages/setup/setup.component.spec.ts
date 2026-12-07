@@ -1063,6 +1063,63 @@ describe('SetupPageComponent', () => {
     await until(() => q('index-answer') !== null, 'the answer');
 
     expect(q('index-answer')!.textContent).toContain('Indexing is running already.');
+    // That run is the one to show: there is no new run to wait for.
+    expect(el().textContent).not.toContain('Starting…');
+  });
+
+  /* ---- index status ---------------------------------------------------------------- */
+
+  const INDEX_RUN = {
+    id: 'run-1',
+    state: 'finished',
+    startedAt: '2026-12-07T09:00:00Z',
+    endedAt: '2026-12-07T09:05:00Z',
+    error: null,
+    filesFailed: 0,
+  };
+  const INDEX_STATUS = {
+    agent: 'ok',
+    status: {
+      phase: null,
+      filesDone: null,
+      filesTotal: null,
+      failed: 0,
+      roots: [{ key: 'documents', path: '/srv/example/docs' }],
+      lastRun: INDEX_RUN,
+    },
+  };
+
+  it('shows the index status with the folder, and waits for the run it starts', async () => {
+    gateway.status(running());
+    gateway.on('GET /api/index/status', ok(INDEX_STATUS));
+    gateway.on('POST /api/setup/index', ok({ index: 'started' }, 202));
+    render();
+    await until(() => step() === 'finished', 'the finished view');
+    await until(() => q('index-roots') !== null, 'the index status');
+    expect(q('index-roots')!.textContent).toContain('/srv/example/docs');
+    expect(q('index-state')!.textContent).toContain('Finished at');
+
+    await click('index');
+    await until(() => q('index-answer') !== null, 'the answer');
+    // The last run is read once more just before the request (after the status component's
+    // own first read), so it is not mistaken for the new one.
+    const order = gateway.calls.map((c) => `${c.method} ${c.path}`);
+    const reads = order.slice(0, order.indexOf('POST /api/setup/index'));
+    expect(reads.filter((c) => c === 'GET /api/index/status').length).toBeGreaterThanOrEqual(2);
+    await until(() => q('index-state')!.textContent!.includes('Starting…'), 'the wait');
+  });
+
+  it('starts indexing also when the last run cannot be read', async () => {
+    gateway.status(running({ indexStarted: false, services: READY_SERVICES }));
+    gateway.on('GET /api/index/status', { status: 403, body: { statusCode: 403 } });
+    gateway.on('POST /api/setup/index', ok({ index: 'started' }, 202));
+    render();
+    await until(() => step() === 'index', 'the index step');
+
+    await click('index');
+    await until(() => step() === 'done', 'the done step');
+    expect(q('done')!.textContent).toContain('Indexing has started.');
+    expect(gateway.count('POST /api/setup/index')).toBe(1);
   });
 
   /* ---- resume and polling ---------------------------------------------------------- */

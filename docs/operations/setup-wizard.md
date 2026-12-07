@@ -32,7 +32,7 @@ routes do not exist, and the page says that the operators set up such an install
 | Branding | Optional: product name, assistant name, logo, and the four brand colors, through the same contrast check as **Administration > Settings** ([Settings](settings.md)). | none |
 | Documents | Points the documents agent at a folder on this computer, or keeps the sample documents for now. When `POLDER_FILESYSTEM_ROOT` is set, the step shows that folder, labeled as set by the variable. | none |
 | Start | Finishes setup: the supervisor starts every service for the chosen profile. The wizard waits until the documents agent, the language model, and the embeddings answer. | none |
-| Indexing | Starts indexing the documents folder. You can ask questions while it runs. | none |
+| Indexing | Starts indexing the documents folder and shows how far it is. You can ask questions while it runs. | none |
 
 Then the wizard sends you to the chat. Answers grow as documents are indexed: a question asked
 early may find more after indexing has finished.
@@ -59,6 +59,30 @@ When run-all refuses the request, the step shows its reason, for example
 the per-agent reasons; the gateway then shows `filesystem-agent: filesystem-agent is not running`.)
 `polder index` prints one line per agent, `Cannot index filesystem-agent: <why>`. It prints
 `Cannot index: <error>` only when run-all lists no agents.
+
+### Watching indexing
+
+The indexing step, the finished page, and **Administration > Indexing** show the run as it goes:
+
+- the step it is in: looking for files, reading files, sorting documents, or building the search
+  index;
+- files done of the total, and how many files could not be processed;
+- when it ends: **Finished** with the time, **Failed** with the reason, or **Interrupted** when
+  the indexing process stopped (for example, Polder was stopped or the computer went to sleep)
+  before it recorded an outcome. Run `polder index` to start again.
+
+Next to it, **Folders in the index** lists the folders that global search (no project chosen)
+covers: the filesystem agent's enabled `sources.roots`, with their full paths. If answers come
+from a folder you did not expect, check this list first.
+
+When the search index is rebuilt after the run (the default,
+`research.auto_rebuild_index_after_pipeline`), a run counts as finished only after that rebuild.
+While a run is going, the page asks the gateway for its state every 2 seconds, pauses while the
+browser tab is hidden, and stops when the run ends. **Administration > Indexing** also checks
+every 10 seconds while nothing runs, so it picks up a run started later with `polder index`.
+Only administrators see it: in single-user mode the administrator session, with OIDC the
+administrator group. From a terminal, `polder status` shows whether the run is still going, and
+`polder logs` shows the log.
 
 ### Models: download or import
 

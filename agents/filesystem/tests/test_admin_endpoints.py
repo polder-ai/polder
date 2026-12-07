@@ -1,7 +1,11 @@
-"""The admin endpoints (/api/run, /api/rebuild-index) fail closed without a configured key."""
+"""The admin endpoints (/api/run, /api/rebuild-index) fail closed without a configured key.
+
+Also GET /status, whose ``index`` block reports indexing progress (#225).
+"""
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -64,3 +68,47 @@ def test_correct_key_starts_the_job(tmp_path, path):
     db.close()
     assert res.status_code == 200
     assert res.json() == {"status": "started"}
+
+
+# --- GET /status: the index block (#225) ---
+
+_STATUS_KEYS = {"last_run", "stats", "pipeline_running", "potential_domains", "schedule"}
+
+
+def test_status_keeps_its_keys_and_adds_the_index_block(tmp_path):
+    from polder_agent_filesystem.config import SourceRootConfig, SourcesConfig
+
+    client, db = _client(tmp_path, api_key="")
+    with client:
+        empty = client.get("/status").json()
+    db.close()
+
+    assert set(empty) == _STATUS_KEYS | {"index"}
+    assert empty["index"] == {"roots": [], "run": None}
+
+    settings = Settings()
+    settings.media = MediaConfig(dir=str(tmp_path / "media"))
+    settings.embeddings = EmbeddingsConfig(index_dir=str(tmp_path))
+    settings.sources = SourcesConfig(
+        roots=[SourceRootConfig(key="docs", path=str(tmp_path / "docs"))]
+    )
+    db = Database(":memory:")
+    db.initialize()
+    run_id = db.start_run(os.getpid())  # this test process: alive
+    db.update_progress(run_id, "parse", 120, 800, 3)
+    with TestClient(create_app(settings, db)) as live:
+        index = live.get("/status").json()["index"]
+    db.close()
+
+    assert index["roots"] == [{"key": "docs", "path": str(tmp_path / "docs")}]
+    assert index["run"] == {
+        "id": run_id,
+        "state": "running",
+        "phase": "parse",
+        "files_done": 120,
+        "files_total": 800,
+        "files_failed": 3,
+        "started_at": index["run"]["started_at"],
+        "ended_at": None,
+        "error": None,
+    }

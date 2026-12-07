@@ -4,6 +4,7 @@
     "adminRoles": "Roles · Administration · {{ product }}",
     "adminAudit": "Change log · Administration · {{ product }}",
     "adminSettings": "Settings · Administration · {{ product }}",
+    "adminIndexing": "Indexing · Administration · {{ product }}",
     "projects": "Projects · {{ product }}"
   },
   "skipToConversation": "Skip to conversation",
@@ -44,7 +45,8 @@
     "roles": "Roles",
     "audit": "Change log",
     "platform": "Platform",
-    "settings": "Settings"
+    "settings": "Settings",
+    "indexing": "Indexing"
   },
   "access": {
     "summary": "Access via: {{ via }} · Sources: {{ sources }} · Documents: {{ documents }}",

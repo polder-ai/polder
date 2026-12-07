@@ -300,5 +300,35 @@
     "saved": "Saved.",
     "signOut": "Sign out of administration",
     "signOutHint": "Ends the administrator session in every browser. For a new sign-in link, start Polder again with the launcher (or run tools/admin-url.py in a developer checkout)."
+  },
+  "indexing": {
+    "title": "Indexing",
+    "intro": "How far indexing is, and which folders the shared index covers. This page follows the run that is going on."
+  },
+  "indexStatus": {
+    "adminsOnly": "Only administrators can see the indexing status.",
+    "starting": "Starting…",
+    "noStart": "Indexing did not appear to start. Check “polder status” and “polder logs”, then try again.",
+    "unavailable": "The filesystem agent is not reachable.",
+    "agentError": "The filesystem agent gave an unexpected answer.",
+    "loadFailed": "The indexing status could not be loaded.",
+    "never": "Nothing has been indexed yet.",
+    "running": "Indexing…",
+    "phase": {
+      "scan": "Indexing: looking for files",
+      "parse": "Indexing: reading files",
+      "classify": "Indexing: sorting documents",
+      "embed": "Indexing: building the search index"
+    },
+    "finished": "Finished at {{ time }}",
+    "failed": "Failed: {{ reason }}",
+    "failedNoReason": "Failed",
+    "interrupted": "Interrupted: the indexing process stopped before it finished",
+    "progressLabel": "Indexing progress",
+    "filesOf": "{{ done }} of {{ total }} files",
+    "files": "{{ done }} files",
+    "failedFiles": "Files that could not be processed: {{ count }}",
+    "folders": "Folders in the index",
+    "noFolders": "No folder is set up."
   }
 }

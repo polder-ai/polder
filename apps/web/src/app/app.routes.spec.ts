@@ -67,6 +67,7 @@ describe('app routes', () => {
       ['roles', 'shell.titles.adminRoles'],
       ['audit', 'shell.titles.adminAudit'],
       ['settings', 'shell.titles.adminSettings'],
+      ['indexing', 'shell.titles.adminIndexing'],
     ]);
   });
 
