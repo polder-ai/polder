@@ -30,14 +30,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Automatic selection now recommends it for these Macs instead of `cpu-16gb`. An install that
   recorded `cpu-16gb` keeps it until you choose the new profile with
   `python3 tools/setup.py --profile apple-silicon-16gb`. Not yet measured on a 16 GB machine.
-- The setup wizard's indexing and finished steps, and a new **Administration > Indexing** page,
-  show how far indexing is: the step, files done of the total, failed files, and whether the run
-  finished, failed (with the reason), or was interrupted. Next to it they list the folders global
-  search covers (#225). The gateway serves this to administrators only, as
-  `GET /api/index/status`, from a new `index` block in the filesystem agent's `GET /status`. The
-  agent records progress in its database, also for runs in a separate pipeline process; new
-  setting `pipeline.progress_interval_s`. See
-  [Setup wizard](docs/operations/setup-wizard.md#watching-indexing).
 
 ### Changed
 
@@ -53,10 +45,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- An indexing run that failed while reading or sorting files stayed recorded as running forever;
-  it is now recorded as failed with the reason. When the search index is rebuilt after the run (the
-  default), the run is recorded as done only after that rebuild, and a failed shard marks it
-  failed (#225).
 - The web build no longer gives a precompressed `.br` or `.gz` file the next second's
   modification time when its original was modified in the last half millisecond of a second.
   The gateway took such a copy for stale and sent the uncompressed file. The same rounding made
