@@ -1,0 +1,96 @@
+name: CI retry
+
+# Hosted macOS runners are scarce: now and then a job of CI never gets one, ends canceled after
+# about 15 minutes without a single step, and the gate "CI result" turns main red without a real
+# failure (#216). This workflow reruns the failed jobs of such a run once. tools/ci_retry.py
+# decides: only when every job that did not pass is the gate or a job GitHub annotated as "not
+# acquired by Runner". A real failure, a timeout, or a job canceled for any other reason keeps
+# the run red. An older red run is rerun even when a newer run on the branch already passed.
+#
+# Push runs only. Pull request runs cancel superseded runs (cancel-in-progress in ci.yml), so a
+# canceled job there says nothing, and a rerun with write access must never act on a run of
+# code from a fork. The first attempt only, so a rerun that again finds no runner is not retried
+# again and the workflow cannot loop.
+#
+# Two jobs: "decide" reads the run with read permissions only; "rerun" holds actions: write and
+# runs no repository code at all. A manual run with a run id is a dry run: it prints the decision
+# and never reaches the rerun job, so it never holds actions: write. A manual run checks out and
+# runs the script of the ref it is dispatched on: dispatch it from main.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main, "release/**"]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Id of a CI run to decide on (dry run: prints the decision, reruns nothing)"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  # One decision per CI run; a second event for the same run waits instead of canceling it.
+  group: ci-retry-${{ github.event_name }}-${{ github.event.workflow_run.id || inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    name: Decide on a CI retry
+    # The same checks as tools/ci_retry.py, so most runs end here without a runner minute spent
+    # on the decision. A manual dry run always reaches the script, which checks them again. The
+    # path accepts an @ref suffix, in case GitHub reports the workflow file with its ref.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' || (
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.run_attempt == 1 &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.path == '.github/workflows/ci.yml' ||
+         startsWith(github.event.workflow_run.path, '.github/workflows/ci.yml@')) &&
+        (github.event.workflow_run.conclusion == 'failure' ||
+         github.event.workflow_run.conclusion == 'cancelled')
+      ) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out tools/ci_retry.py
+      checks: read # read the "not acquired by Runner" annotations
+      actions: read # read the run and its jobs
+    outputs:
+      rerun: ${{ steps.decide.outputs.rerun }}
+    steps:
+      # For workflow_run, GitHub runs this workflow from the default branch, so this is main's
+      # copy of the script, never the CI run's head commit. A manual dispatch checks out the
+      # dispatched ref; it reruns nothing.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ci_retry.py
+          sparse-checkout-cone-mode: false
+      - name: Decide
+        id: decide
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 -I tools/ci_retry.py >> "$GITHUB_OUTPUT"
+
+  rerun:
+    name: Rerun the failed CI jobs
+    needs: decide
+    # Never for a manual dry run, and only after the decide job said yes.
+    if: ${{ github.event_name == 'workflow_run' && needs.decide.outputs.rerun == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # rerun the failed jobs
+    steps:
+      - name: Rerun the failed jobs
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # --failed reruns the failed and canceled jobs and the jobs that need them (the gate).
+        run: gh run rerun "$RUN_ID" --failed

@@ -141,6 +141,10 @@ documentation (Markdown and images under `docs/`, `mkdocs.yml`, Markdown files d
 `changelog.d/`, and Markdown files in the repository root) skips the Python and TypeScript jobs;
 the Docs and Public hygiene jobs still run, and `main` always runs everything.
 `tools/ci_changes.py` decides, and the `CI result` job is the check the branch ruleset requires.
+When a push run on `main` or `release/**` fails only because a job (in practice a macOS one)
+never got a hosted runner, `.github/workflows/ci-retry.yml` reruns the failed jobs once. It never
+retries a real failure or a pull request run; rerun those by hand.
+
 Run the checks before you push:
 
 ```bash
