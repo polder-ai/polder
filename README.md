@@ -20,7 +20,7 @@ offline when it has to.
 </p>
 
 > [!IMPORTANT]
-> **Status: beta (0.1.0-beta.2).** All v0.1 components are in the repository and their test suites
+> **Status: beta (0.1.0-beta.3).** All v0.1 components are in the repository and their test suites
 > pass. For you, beta means:
 >
 > - **Downloads.** A ZIP for Windows 11 (x86-64) and one for macOS on Apple silicon, from the

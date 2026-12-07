@@ -1,6 +1,6 @@
 [project]
 name = "polder-fusion"
-version = "0.1.0b2"
+version = "0.1.0b3"
 description = "Answer fusion service: builds one grounded, cited answer from the top hits of every agent."
 readme = "README.md"
 license = "Apache-2.0"

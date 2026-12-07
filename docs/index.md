@@ -6,7 +6,7 @@ Polder is a local-first, self-hosted AI platform for organizations that want to 
 models on their own data without handing that data to a cloud AI vendor.
 
 !!! warning "Beta"
-    This is 0.1.0-beta.2. All v0.1 components work. There are downloads for Windows 11 (x86-64)
+    This is 0.1.0-beta.3. All v0.1 components work. There are downloads for Windows 11 (x86-64)
     and macOS on Apple silicon, and they are not signed: the [install guide](install.md) shows
     how to open them. Linux is best effort. The first-answer tutorial has been verified end to end
     on macOS (Apple Silicon) and on Windows 11 (x86-64). Contracts are still changing before
