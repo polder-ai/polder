@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `python -m polder_sdk.profile select --report hardware-report.json` selects a profile for the
+  hardware in a saved report, so a maintainer can reproduce a tester's recommendation without the
+  tester's computer. It probes nothing and reads and writes no `state.json` (#228). The "New system
+  profile" issue form now asks for the report, and the hardware detection page explains how to save
+  and check it.
+
 ### Changed
 
 - CI no longer runs the temporary `TypeScript (Node.js 24)` job; TypeScript is tested on

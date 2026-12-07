@@ -171,6 +171,13 @@ without it, the backends are inferred from the GPUs. `--json` prints the result 
 object, and `--role ingest` chooses among the ingest profiles. The exit code is 0 when a profile
 can be used, 2 when the user must choose (see below), and 1 on an error.
 
+`--report FILE` selects for the hardware in a saved report instead of this computer. The file is
+the JSON that `python -m polder_sdk.hardware` prints; see
+[Saving a report and selecting from it](../docs/operations/hardware-detection.md#saving-a-report-and-selecting-from-it).
+It probes nothing, reads and writes no `state.json`, and cannot be combined with `--with-llama`: a
+`llama` block saved in the report is used as it is. A file that is unreadable, is not a hardware
+report, or has a newer `schema_version` than Polder reads exits with 1.
+
 The rules are data in the profiles, never code:
 
 1. Only profiles of the requested role (default `serving`) take part.
@@ -229,6 +236,8 @@ and those facts themselves, so a change can be named:
   decides changes, so nothing needs confirming. `select` names the change in a notice and exits 0.
   `setup --profile auto` records the new fingerprint, names the change once, and continues. Only
   `setup` or `record` writes `state.json`; `select` stays read-only.
+- `select --report FILE` does not read `state.json` either: it compares nothing with the recorded
+  profile and reports no hardware change.
 - `tools/run-all.py --profile auto` starts the recorded profile. When the hardware changed since,
   it warns and keeps that profile.
 - An explicit `--profile <id>` or `POLDER_PROFILE` always wins over detection.

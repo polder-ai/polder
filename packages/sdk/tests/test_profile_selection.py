@@ -903,3 +903,181 @@ def test_a_uma_0_from_llama_cpp_outranks_the_carve_out_inference():
     # The inference is undone, and the device's reported value applies to its GPU.
     assert machine_facts(report).gpus[0].unified is False
     assert select_profile(report, shipped()).profile_id == "cpu-16gb"
+
+
+# ---------------------------------------------------------------------------
+# select --report FILE: a saved hardware report instead of this computer
+# ---------------------------------------------------------------------------
+
+
+def _write_report(tmp_path: Path, report: HardwareReport, name: str = "report.json") -> Path:
+    path = tmp_path / name
+    path.write_text(report.to_json(), encoding="utf-8")
+    return path
+
+
+def _no_probe(*_args, **_kwargs):
+    raise AssertionError("--report must not probe this computer")
+
+
+@pytest.mark.parametrize("fixture", sorted(FIXTURES))
+def test_every_fixture_survives_a_json_round_trip(fixture):
+    report = FIXTURES[fixture]
+
+    assert HardwareReport.from_json(report.to_json()) == report
+    assert HardwareReport.from_json(report.to_json(indent=None)) == report
+
+
+def test_cli_select_report_selects_without_probing_or_state(capsys, monkeypatch, tmp_path):
+    from polder_sdk import hardware
+
+    recorded, _ = _fake_detect(mac("Apple M2", 16))
+    assert profile_mod.main(["record", "cpu-16gb", "--chosen", "auto"], detect=recorded) == 0
+    state_path = tmp_path / "data" / "state.json"
+    before = state_path.read_bytes()
+    capsys.readouterr()
+    report_path = _write_report(tmp_path, ryzen_ai_max_windows())
+    monkeypatch.setattr(hardware, "detect_hardware", _no_probe)
+    monkeypatch.setattr(hardware, "cpu_name", _no_probe)
+
+    rc = profile_mod.main(["select", "--report", str(report_path)], detect=_no_probe)
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert out.splitlines()[0] == f"Report: {report_path}"
+    assert "Recommended: amd-unified-64gb" in out
+    assert "Current:" not in out
+    assert "Not switched" not in out
+    assert state_path.read_bytes() == before
+
+
+def test_cli_select_report_json_has_no_state(capsys, tmp_path):
+    report_path = _write_report(tmp_path, ryzen_ai_max_windows())
+
+    rc = profile_mod.main(["select", "--report", str(report_path), "--json"], detect=_no_probe)
+
+    data = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert data["profile_id"] == "amd-unified-64gb"
+    assert data["current_profile_id"] is None
+    assert data["hardware_changed"] is False
+    assert data["needs_confirmation"] is False
+    assert "state_file" not in data
+    assert data["report_file"] == str(report_path)
+
+
+def test_cli_select_report_honors_role(capsys, tmp_path):
+    report = FIXTURES["m-series-36gb"]
+    report_path = _write_report(tmp_path, report)
+    expected = select_profile(report, shipped(), role="ingest")
+
+    rc = profile_mod.main(
+        ["select", "--report", str(report_path), "--role", "ingest", "--json"], detect=_no_probe
+    )
+
+    data = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert data["profile_id"] == expected.profile_id
+    assert data["reason"] == expected.reason
+
+
+def test_cli_select_report_does_not_resolve_the_state_file(capsys, monkeypatch, tmp_path):
+    report_path = _write_report(tmp_path, FIXTURES["m-series-36gb"])
+    monkeypatch.setenv("POLDER_DATA_DIR", "relative/data")
+
+    rc = profile_mod.main(["select", "--report", str(report_path)], detect=_no_probe)
+
+    assert rc == 0
+    assert "Recommended: apple-silicon-32gb" in capsys.readouterr().out
+    assert not (tmp_path / "data").exists()
+
+
+def test_cli_select_report_uses_the_saved_llama_block(capsys, tmp_path):
+    report_path = _write_report(tmp_path, FIXTURES["ryzen-ai-max-linux-llama"])
+
+    rc = profile_mod.main(["select", "--report", str(report_path)], detect=_no_probe)
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Recommended: amd-unified-64gb" in out
+    assert "llama.cpp was not asked" not in out
+    assert "WARNING" not in out
+
+
+def test_cli_select_report_missing_file_exits_1(capsys, tmp_path):
+    missing = tmp_path / "no-such-report.json"
+
+    rc = profile_mod.main(["select", "--report", str(missing)], detect=_no_probe)
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+    assert captured.err.startswith("error: cannot read the hardware report ")
+    assert "no-such-report.json" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("[]", "the top level is a list"),
+        ("this is not json", "not valid JSON"),
+        ('{"profile_id": "cpu-16gb", "chosen": "auto"}', "schema_version"),
+        ('{"schema_version": 1}', "os: missing"),
+        (
+            r'{"schema_version": 1, "os": "lin\u001bux", "platform": "Linux"}',
+            "os: contains control",
+        ),
+        (
+            '{"schema_version": 1, "os": "linux", "platform": "Linux", '
+            '"memory": {"visible_bytes": ' + "9" * 400 + "}}",
+            "memory.visible_bytes: expected a whole number from 0 to",
+        ),
+        ('{"schema_version": 1, "os": "linux", "platform": "Linux", "gpus": 7}', "gpus: expected"),
+    ],
+)
+def test_cli_select_report_that_is_not_a_hardware_report_exits_1(
+    capsys, tmp_path, content, expected
+):
+    report_path = tmp_path / "report.json"
+    report_path.write_text(content, encoding="utf-8")
+
+    rc = profile_mod.main(["select", "--report", str(report_path)], detect=_no_probe)
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+    assert f"error: {report_path} is not a hardware report Polder can read: " in captured.err
+    assert expected in captured.err
+
+
+def test_cli_select_report_with_a_newer_schema_version_exits_1(capsys, tmp_path):
+    data = FIXTURES["m-series-16gb"].to_dict()
+    data["schema_version"] = 99
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(data), encoding="utf-8")
+
+    rc = profile_mod.main(["select", "--report", str(report_path)], detect=_no_probe)
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "schema_version: the report has version 99" in err
+    assert "update Polder" in err
+
+
+def test_cli_select_report_and_with_llama_are_mutually_exclusive(capsys, tmp_path):
+    report_path = _write_report(tmp_path, FIXTURES["m-series-16gb"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        profile_mod.main(
+            [
+                "select",
+                "--report",
+                str(report_path),
+                "--with-llama",
+                str(tmp_path / "llama-server"),
+            ],
+            detect=_no_probe,
+        )
+
+    assert excinfo.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err

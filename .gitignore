@@ -82,5 +82,9 @@ runtime/
 /build/bundle/
 /bundle.json
 
+# A saved hardware report (docs/operations/hardware-detection.md): paste it into an issue or PR,
+# never commit it.
+/hardware-report.json
+
 # Angular build cache
 .angular/

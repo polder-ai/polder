@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import copy
+import dataclasses
 import importlib.util
 import json
 import subprocess
@@ -17,9 +19,14 @@ from polder_sdk import hardware
 from polder_sdk.hardware import (
     MIB,
     CommandResult,
+    CpuInfo,
     DxgiAdapterDesc,
     GpuInfo,
     HardwareReport,
+    HardwareReportError,
+    LlamaDevice,
+    LlamaProbe,
+    MemoryInfo,
     WindowsProbes,
 )
 
@@ -1066,6 +1073,428 @@ def test_cli_prints_the_report(monkeypatch, capsys, tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Reading a saved report back
+# ---------------------------------------------------------------------------
+
+
+def _full_report() -> HardwareReport:
+    """Every field of every dataclass set to something other than its default."""
+    return HardwareReport(
+        os="linux",
+        platform="Linux",
+        os_version="6.1.0-example",
+        arch="x86_64",
+        python_arch="arm64",
+        translated=True,
+        cpu=CpuInfo(
+            name="Example CPU",
+            logical_cores=16,
+            physical_cores=8,
+            avx2=True,
+            avx512f=False,
+            neon=True,
+        ),
+        memory=MemoryInfo(visible_bytes=16 * GIB, installed_bytes=32 * GIB),
+        gpus=[
+            GpuInfo(
+                source="drm",
+                name="Example GPU",
+                vendor="amd",
+                vendor_id="0x1002",
+                device_id="0x1586",
+                dedicated_memory_bytes=8 * GIB,
+                shared_memory_bytes=4 * GIB,
+                unified_memory=False,
+                unified_memory_source="reported",
+                driver="example-driver 1.0",
+                pci_slot="0000:c1:00.0",
+                cores=40,
+            )
+        ],
+        llama=LlamaProbe(
+            server_path="llama-server",
+            returncode=3,
+            devices=[
+                LlamaDevice(
+                    id="Vulkan0",
+                    backend="vulkan",
+                    name="Example GPU",
+                    total_bytes=8 * GIB,
+                    free_bytes=7 * GIB,
+                    unified_memory=True,
+                    unified_memory_source="inferred",
+                )
+            ],
+            errors=["llama.devices: example"],
+        ),
+        errors=["gpu.drm: example", "gpu.dxgi: example"],
+    )
+
+
+def _assert_no_field_is_default(obj: object, path: str = "report") -> None:
+    """Fail when a field still has its default, so a new field cannot dodge the round trip."""
+    assert dataclasses.is_dataclass(obj)
+    for f in dataclasses.fields(obj):
+        value = getattr(obj, f.name)
+        if f.name == "schema_version":
+            continue  # 1 is the only version there is
+        if f.default is not dataclasses.MISSING:
+            assert value != f.default, f"{path}.{f.name} is still its default"
+        elif f.default_factory is not dataclasses.MISSING:
+            assert value != f.default_factory(), f"{path}.{f.name} is still its default"
+        if dataclasses.is_dataclass(value):
+            _assert_no_field_is_default(value, f"{path}.{f.name}")
+        elif isinstance(value, list):
+            for i, item in enumerate(value):
+                if dataclasses.is_dataclass(item):
+                    _assert_no_field_is_default(item, f"{path}.{f.name}[{i}]")
+
+
+@pytest.mark.parametrize("indent", [2, None])
+def test_from_json_round_trips_a_report_with_every_field_set(indent):
+    report = _full_report()
+    _assert_no_field_is_default(report)
+
+    assert HardwareReport.from_json(report.to_json(indent=indent)) == report
+    assert HardwareReport.from_dict(report.to_dict()) == report
+
+
+def test_from_dict_ignores_unknown_keys_at_every_level():
+    data = _full_report().to_dict()
+    data["future"] = {"anything": 1}
+    data["cpu"]["future"] = 1
+    data["memory"]["future"] = 1
+    data["gpus"][0]["future"] = [1]
+    data["llama"]["future"] = None
+    data["llama"]["devices"][0]["future"] = "x"
+
+    assert HardwareReport.from_dict(data) == _full_report()
+
+
+def test_from_dict_fills_missing_optional_keys_with_defaults():
+    data = {
+        "schema_version": 1,
+        "os": "windows",
+        "platform": "Windows",
+        "gpus": [{"source": "dxgi", "name": "Example GPU", "dedicated_memory_bytes": GIB}],
+        "memory": {"visible_bytes": 8 * GIB},
+        "llama": {
+            "server_path": "llama-server",
+            "devices": [{"id": "A0", "backend": "a", "name": "n"}],
+        },
+    }
+
+    report = HardwareReport.from_dict(data)
+
+    assert report.arch == ""
+    assert report.translated is False
+    assert report.cpu == CpuInfo()
+    assert report.memory == MemoryInfo(visible_bytes=8 * GIB)
+    assert report.gpus == [GpuInfo(source="dxgi", name="Example GPU", dedicated_memory_bytes=GIB)]
+    assert report.llama == LlamaProbe(
+        server_path="llama-server", devices=[LlamaDevice(id="A0", backend="a", name="n")]
+    )
+    assert report.errors == []
+
+
+def test_from_dict_does_not_infer_unified_memory():
+    report = _full_report()
+    report.gpus[0].unified_memory = None
+    report.gpus[0].unified_memory_source = None
+    report.gpus[0].vendor = "amd"
+
+    assert HardwareReport.from_json(report.to_json()).gpus[0].unified_memory is None
+
+
+def test_from_dict_refuses_a_newer_schema_version():
+    data = _full_report().to_dict()
+    data["schema_version"] = hardware.SCHEMA_VERSION + 1
+
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_dict(data)
+
+    assert excinfo.value.field == "schema_version"
+    message = str(excinfo.value)
+    assert f"version {hardware.SCHEMA_VERSION + 1}" in message
+    assert f"reads up to {hardware.SCHEMA_VERSION}" in message
+
+
+@pytest.mark.parametrize("version", [0, -1, "1", True, 1.0, None, [1]])
+def test_from_dict_refuses_an_invalid_schema_version(version):
+    data = _full_report().to_dict()
+    data["schema_version"] = version
+
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_dict(data)
+
+    assert excinfo.value.field == "schema_version"
+    assert "expected a whole number from 1 to" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("data", "field", "text"),
+    [
+        ([], None, "the top level is a list"),
+        ("report", None, "the top level is"),
+        ({}, "schema_version", "not a report from python -m polder_sdk.hardware"),
+        ({"schema_version": 1}, "os", "os: missing"),
+        ({"schema_version": 1, "os": "linux"}, "platform", "platform: missing"),
+        (
+            {"profile_id": "cpu-16gb", "chosen": "auto", "recorded_at": "2026-01-01T00:00:00Z"},
+            "schema_version",
+            "schema_version: missing",
+        ),
+        (
+            {"schema_version": 1, "os": "linux", "platform": "Linux", "gpus": [{"name": "x"}]},
+            "gpus[0].source",
+            "gpus[0].source: missing",
+        ),
+        (
+            {"schema_version": 1, "os": "linux", "platform": "Linux", "llama": {}},
+            "llama.server_path",
+            "llama.server_path: missing",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "os": "linux",
+                "platform": "Linux",
+                "llama": {"server_path": "x", "devices": [{"id": "a", "name": "n"}]},
+            },
+            "llama.devices[0].backend",
+            "llama.devices[0].backend: missing",
+        ),
+    ],
+)
+def test_from_dict_names_the_missing_field_when_not_a_report(data, field, text):
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_dict(data)
+
+    assert excinfo.value.field == field
+    assert text in str(excinfo.value)
+
+
+def _with(path: list[object], value: object) -> dict:
+    """The full report as a dict with the value at ``path`` replaced."""
+    data = copy.deepcopy(_full_report().to_dict())
+    node: object = data
+    for step in path[:-1]:
+        node = node[step]  # type: ignore[index]
+    node[path[-1]] = value  # type: ignore[index]
+    return data
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "field", "text"),
+    [
+        (
+            ["gpus", 0, "dedicated_memory_bytes"],
+            "8 GB",
+            "gpus[0].dedicated_memory_bytes",
+            'got "8 GB"',
+        ),
+        (["gpus", 0, "dedicated_memory_bytes"], 1.5, "gpus[0].dedicated_memory_bytes", "got 1.5"),
+        (
+            ["gpus", 0, "dedicated_memory_bytes"],
+            float("nan"),
+            "gpus[0].dedicated_memory_bytes",
+            "got NaN",
+        ),
+        (["gpus", 0, "dedicated_memory_bytes"], True, "gpus[0].dedicated_memory_bytes", "got true"),
+        (["cpu", "avx2"], 1, "cpu.avx2", "expected true, false or null, got 1"),
+        (["memory", "visible_bytes"], True, "memory.visible_bytes", "got true"),
+        (["llama", "devices", 0, "id"], None, "llama.devices[0].id", "expected a string, got null"),
+        (["errors", 1], 5, "errors[1]", "expected a string, got 5"),
+        (["gpus"], {"source": "drm"}, "gpus", "expected a list, got an object"),
+        (["gpus", 0], "drm", "gpus[0]", 'expected an object, got "drm"'),
+        (["cpu"], [], "cpu", "expected an object, got a list"),
+        (["translated"], None, "translated", "expected true or false, got null"),
+        (["os"], 5, "os", "expected a string, got 5"),
+    ],
+)
+def test_from_dict_names_the_field_path_of_a_wrong_type(path, value, field, text):
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_dict(_with(path, value))
+
+    assert excinfo.value.field == field
+    assert str(excinfo.value).startswith(f"{field}: ")
+    assert text in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "field"),
+    [
+        (["gpus", 0, "name"], "Radeon\x1b]0;owned\x07", "gpus[0].name"),
+        (["cpu", "name"], "Example \u202e CPU", "cpu.name"),
+        (["llama", "devices", 0, "name"], "Example \ud800 GPU", "llama.devices[0].name"),
+        (["gpus", 0, "driver"], "1.0\n2.0", "gpus[0].driver"),
+        (["os"], "lin\x00ux", "os"),
+    ],
+)
+def test_from_dict_refuses_control_characters_in_strings(path, value, field):
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_dict(_with(path, value))
+
+    assert excinfo.value.field == field
+    assert str(excinfo.value) == f"{field}: contains control characters"
+
+
+def test_from_json_refuses_an_escaped_lone_surrogate():
+    text = _full_report().to_json().replace("Example GPU", r"Example \ud800 GPU", 1)
+    assert r"\ud800" in text
+
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_json(text)
+
+    assert excinfo.value.field == "gpus[0].name"
+
+
+def test_from_dict_keeps_ordinary_non_ascii_text():
+    report = _full_report()
+    report.gpus[0].name = "AMD Radeon\u2122\u00a08060S \u00e9\u00e8 \u30c6\u30b9\u30c8"
+
+    assert HardwareReport.from_json(report.to_json()) == report
+
+
+def test_error_lines_may_contain_newlines():
+    report = _full_report()
+    report.errors = ["probe said:\nline two\x1b[0m"]
+    assert report.llama is not None
+    report.llama.errors = ["tab\there\r\n"]
+
+    assert HardwareReport.from_json(report.to_json()) == report
+
+
+@pytest.mark.parametrize(
+    ("path", "ok", "bad", "field"),
+    [
+        (["memory", "visible_bytes"], 2**63, 2**63 + 1, "memory.visible_bytes"),
+        (["memory", "installed_bytes"], 0, -1, "memory.installed_bytes"),
+        (["gpus", 0, "dedicated_memory_bytes"], 2**63, -5, "gpus[0].dedicated_memory_bytes"),
+        (["gpus", 0, "cores"], 0, -1, "gpus[0].cores"),
+        (["cpu", "logical_cores"], 2**63, 10**400, "cpu.logical_cores"),
+        (["llama", "devices", 0, "total_bytes"], 2**63, 2**64, "llama.devices[0].total_bytes"),
+        (["llama", "returncode"], 2**32, 2**32 + 1, "llama.returncode"),
+        (["llama", "returncode"], -(2**31), -(2**31) - 1, "llama.returncode"),
+    ],
+)
+def test_from_dict_bounds_whole_numbers(path, ok, bad, field):
+    assert HardwareReport.from_dict(_with(path, ok)) is not None
+
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_dict(_with(path, bad))
+
+    assert excinfo.value.field == field
+    assert "expected a whole number from " in str(excinfo.value)
+    assert len(str(excinfo.value)) < 200  # a 400-digit number is not echoed in full
+
+
+def test_from_json_refuses_a_huge_number_with_a_named_field():
+    data = _full_report().to_dict()
+    data["memory"]["visible_bytes"] = 0
+    text = json.dumps(data).replace('"visible_bytes": 0', '"visible_bytes": ' + "9" * 400)
+
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_json(text)
+
+    assert excinfo.value.field == "memory.visible_bytes"
+
+
+def _gpu_dict() -> dict:
+    return _full_report().to_dict()["gpus"][0]
+
+
+def _device_dict() -> dict:
+    return _full_report().to_dict()["llama"]["devices"][0]
+
+
+@pytest.mark.parametrize(
+    ("path", "make", "limit"),
+    [
+        (["gpus"], _gpu_dict, hardware.MAX_REPORT_DEVICES),
+        (["llama", "devices"], _device_dict, hardware.MAX_REPORT_DEVICES),
+        (["errors"], lambda: "line", hardware.MAX_REPORT_ERRORS),
+        (["llama", "errors"], lambda: "line", hardware.MAX_REPORT_ERRORS),
+    ],
+)
+def test_from_dict_bounds_the_length_of_lists(path, make, limit):
+    field = ".".join(str(step) for step in path)
+    HardwareReport.from_dict(_with(path, [make() for _ in range(limit)]))
+
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_dict(_with(path, [make() for _ in range(limit + 1)]))
+
+    assert excinfo.value.field == field
+    assert str(excinfo.value) == f"{field}: {limit + 1} entries; a report has at most {limit}"
+
+
+def test_the_list_limits_are_the_documented_numbers():
+    assert hardware.MAX_REPORT_DEVICES == 64
+    assert hardware.MAX_REPORT_ERRORS == 256
+
+
+@pytest.mark.parametrize(
+    ("path", "limit", "field"),
+    [
+        (["cpu", "name"], hardware.MAX_REPORT_STRING, "cpu.name"),
+        (["gpus", 0, "driver"], hardware.MAX_REPORT_STRING, "gpus[0].driver"),
+        (["llama", "server_path"], hardware.MAX_REPORT_STRING, "llama.server_path"),
+        (["errors", 0], hardware.MAX_REPORT_ERROR_STRING, "errors[0]"),
+        (["llama", "errors", 0], hardware.MAX_REPORT_ERROR_STRING, "llama.errors[0]"),
+    ],
+)
+def test_from_dict_bounds_the_length_of_strings(path, limit, field):
+    assert HardwareReport.from_dict(_with(path, "x" * limit)) is not None
+
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_dict(_with(path, "x" * (limit + 1)))
+
+    assert excinfo.value.field == field
+    assert f"at most {limit}" in str(excinfo.value)
+
+
+def test_the_string_limits_are_the_documented_numbers():
+    assert hardware.MAX_REPORT_STRING == 1024
+    assert hardware.MAX_REPORT_ERROR_STRING == 4096
+
+
+@pytest.mark.parametrize("text", ["", "not json", "{", '{"schema_version": 1,}', "[" * 100000])
+def test_from_json_refuses_text_that_is_not_json(text):
+    with pytest.raises(HardwareReportError) as excinfo:
+        HardwareReport.from_json(text)
+
+    assert str(excinfo.value).startswith("not valid JSON: ")
+    assert excinfo.value.field is None
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_read_report_accepts_utf8_bom_and_utf16(tmp_path, encoding):
+    report = _full_report()
+    report.cpu.name = "Example CPU \u00e9"
+    file = tmp_path / "report.json"
+    file.write_bytes(report.to_json().encode(encoding))
+
+    assert hardware.read_report(file) == report
+    assert hardware.read_report(str(file)) == report
+
+
+def test_read_report_refuses_an_oversized_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(hardware, "MAX_REPORT_BYTES", 100)
+    file = tmp_path / "report.json"
+    file.write_text(_full_report().to_json(), encoding="utf-8")
+
+    with pytest.raises(HardwareReportError) as excinfo:
+        hardware.read_report(file)
+
+    assert "is too large for a hardware report" in str(excinfo.value)
+
+
+def test_read_report_raises_oserror_for_a_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        hardware.read_report(tmp_path / "missing.json")
+
+
+# ---------------------------------------------------------------------------
 # Self-contained: loadable by path before the workspace environment exists
 # ---------------------------------------------------------------------------
 
@@ -1094,6 +1523,11 @@ def test_module_loads_by_path_like_setup_py(monkeypatch):
     monkeypatch.setitem(sys.modules, name, module)
     spec.loader.exec_module(module)
     assert module.parse_llama_devices(LLAMA_VULKAN)[0].id == "Vulkan0"
+    report = _full_report()
+    # The by-path module reads what the installed one wrote, with its own classes.
+    loaded = module.HardwareReport.from_json(report.to_json())
+    assert loaded.to_dict() == report.to_dict()
+    assert isinstance(loaded, module.HardwareReport)
 
 
 # ---------------------------------------------------------------------------
