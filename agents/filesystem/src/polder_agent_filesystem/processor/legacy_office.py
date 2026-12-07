@@ -2,11 +2,12 @@
 
 Both formats are OLE2 compound files (CFB). The readers need no LibreOffice, no
 network and no runtime download: ``olefile`` opens the container, a small Word
-piece-table walk recovers the text of a .doc, and ``xlrd`` reads the cells of an
-.xls. What they do NOT recover: images (nothing is harvested natively), Word
-6.0/95 and older, Excel 4.0 and older, and encrypted files. Those raise
-:class:`LegacyUnsupported` with a reason, so the caller can report them instead of
-retrying on every run.
+piece-table walk recovers the text of a .doc, and a small BIFF5/BIFF8 record walk
+recovers the cells of an .xls (text, numbers, dates, booleans, error values and the
+cached results of formulas). What they do NOT recover: images (nothing is harvested
+natively), Word 6.0/95 and older, Excel 4.0 and older, and encrypted files. Those
+raise :class:`LegacyUnsupported` with a reason, so the caller can report them instead
+of retrying on every run.
 
 The input is hostile by default: a share holds files from anyone. Rules this module
 keeps:
@@ -20,15 +21,17 @@ keeps:
 - Anything malformed ends as :class:`LegacyCorrupt`; no ``IndexError``,
   ``struct.error`` or ``MemoryError`` leaves this module.
 - Loops over file-controlled counts check a wall-clock deadline (``DEADLINE_S``).
-- What olefile or xlrd would do before any of those checks is checked first, on the raw
-  bytes, following the same structures they follow: the directory size of the container
-  (``CFB_MAX_DIR_ENTRIES``, through the FAT as olefile builds it), the shared strings and
-  every sheet of a workbook (the cells xlrd would allocate, ``XLS_MAX_SHEET_CELLS``). What
-  cannot be followed is refused rather than left to the library: the checks fail closed.
-- xlrd sees only the records that cell text needs (an allowlist, ``_GLOBALS_KEPT`` and
-  ``_SHEET_KEPT``); every other record is switched off in a copy of the stream, so a
-  record type nobody thought of cannot reach one of xlrd's costly paths. Nothing in xlrd
-  or olefile is patched.
+- What olefile would do before any of those checks is checked first, on the raw bytes,
+  following the same structures it follows: the directory size of the container
+  (``CFB_MAX_DIR_ENTRIES``, through the FAT as olefile builds it). What cannot be followed
+  is refused rather than left to the library: the check fails closed. Nothing in olefile
+  is patched.
+- The workbook reader reads every record once, and only the records that cell text needs;
+  every other record type is stepped over by its length. Memory stays linear in the size
+  of the workbook stream: a cell is kept as 11 bytes (row, column, and where its value
+  sits in the stream) and its text is made only when it is written out; a string shared
+  by many cells is held once and cut to the characters still allowed before it is
+  decoded (``XLS_MAX_CHARS``).
 
 Messages name structure only, never document content: they reach logs and, later,
 summary lines.
@@ -39,6 +42,7 @@ the character formatting) is left out, as the .docx reader leaves it out; hidden
 kept, as there. Styles are not read, so a style that deletes text is not seen.
 """
 
+import datetime as dt
 import logging
 import os
 import re
@@ -48,12 +52,12 @@ from array import array
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
 from typing import BinaryIO
 
 import olefile
-import xlrd
 
 logger = logging.getLogger("filesystem.legacy_office")
 
@@ -82,28 +86,23 @@ DEADLINE_S = 60.0
 #: before any deadline here): 40,000 entries take about 4 s, 8,192 about 0.15 s. A Word
 #: document with several hundred embedded objects holds a few thousand; more is hostile.
 CFB_MAX_DIR_ENTRIES = 8192
-#: Cells one worksheet may take in xlrd's grid. xlrd pads every row up to its last
-#: column, so one cell at column 255 in each of 65,535 rows (under 1 MB of file) becomes
-#: 16.7 million cells (165 MB). The budget counts rows x width as xlrd allocates them;
-#: 5 million (about 50 MB of padding, 65,536 rows of 76 columns) is above any sheet
-#: that was typed or exported for reading.
+#: Cells kept from one worksheet (only the rows up to ``max_rows_per_sheet``; a cell
+#: written twice counts twice). A cell takes 11 bytes while its sheet is read, so this
+#: bounds a sheet at about 55 MB whatever the size limit of the file; 5 million is above
+#: any sheet that was typed or exported for reading.
 XLS_MAX_SHEET_CELLS = 5_000_000
-#: XF (cell format) records, and FORMAT (number format) records, each, in a workbook.
-#: xlrd builds an object of about 800 bytes per XF record of 24 bytes; Excel 97-2003
-#: writes at most about 4,000 of either.
-XLS_MAX_FORMATS = 8192
+#: Sheets (BOUNDSHEET records, of any kind) in a workbook. Each costs a name and an offset
+#: while the workbook is read, and a header in the text; real workbooks hold a few dozen,
+#: and 4,096 keeps the sheet table under 1 MB.
+XLS_MAX_SHEETS = 4096
 #: Characters of cell text read from a workbook, all sheets together; the rest is cut,
 #: as a Word story is cut at DOC_MAX_CHARS. Cells can share one string: 2,048 cells that
 #: name one 65,535-character shared string turn 95 KB of file into 134 million characters.
+#: Only cell text counts: the " | " separators, newlines and sheet headers come on top.
 XLS_MAX_CHARS = 10_000_000
-#: Characters of a number format (FORMAT record). Excel allows 255; xlrd's date check is
-#: quadratic in a format's length (a 64 KB format of "[" takes it 1.1 s).
+#: Characters of a number format (FORMAT record) that is checked for a date format. Excel
+#: allows 255; a longer format is not a date format, and is not decoded.
 XLS_MAX_FORMAT_CHARS = 255
-#: Rich-text formatting runs in the shared strings, all together. xlrd builds a tuple per
-#: run (about 120 bytes for 4 bytes of file) even without formatting_info; real workbooks
-#: format a few runs in a few strings. 65,536 runs cost it about 8 MB. Phonetic data is
-#: only skipped by xlrd, so it needs no cap.
-XLS_MAX_SST_RUNS = 65_536
 
 _MB = 1024 * 1024
 
@@ -131,67 +130,101 @@ _FIB_NEEDED = _OFF_FC_CLX + 8
 
 _BIFF_BOF = 0x0809
 _BIFF_OLD_BOFS = (0x0009, 0x0209, 0x0409)  # BIFF2, BIFF3, BIFF4
-_BIFF_BOFS = (_BIFF_BOF, *_BIFF_OLD_BOFS)  # xlrd takes any of them for a worksheet
+_BIFF_BOFS = (_BIFF_BOF, *_BIFF_OLD_BOFS)  # any of them opens a worksheet or a chart in it
 _BIFF_EOF = 0x000A
 _BIFF_FILEPASS = 0x002F
-_BIFF_BOUNDSHEET = 0x0085
+_BIFF_CODEPAGE = 0x0042  # how BIFF5 byte strings decode
+_BIFF_DATEMODE = 0x0022  # the 1900 or the 1904 date system
+_BIFF_BOUNDSHEET = 0x0085  # a sheet's offset, visibility, kind and name
 _BIFF_CONTINUE = 0x003C
-_BIFF_SST = 0x00FC
-_BIFF_XF = 0x00E0
-_BIFF_FORMAT = 0x041E
-_BIFF_LABEL = 0x0204
-_BIFF_RSTRING = 0x00D6
-_BIFF_MULRK = 0x00BD
-_BIFF_STRING = 0x0207
-_BIFF_FORMULAS = frozenset({0x0006, 0x0206, 0x0406})
+_BIFF_SST = 0x00FC  # the shared strings, with the CONTINUE records right behind it
+_BIFF_XF = 0x00E0  # which number format a cell has: a date is a number with a date format
+_BIFF_FORMAT = 0x041E  # a number format string
+_BIFF_NUMBER = 0x0203
+_BIFF_RK = 0x027E  # a number in 30 bits
+_BIFF_MULRK = 0x00BD  # a run of RK numbers in one row
+_BIFF_LABELSST = 0x00FD  # text from the shared strings
+_BIFF_LABEL = 0x0204  # text in the record itself (BIFF5, and some BIFF8 writers)
+_BIFF_RSTRING = 0x00D6  # the same, followed by rich-text runs (not read)
+_BIFF_BOOLERR = 0x0205  # a boolean or an error value
+_BIFF_STRING = 0x0207  # the text result of the FORMULA before it
+_BIFF_FORMULAS = frozenset({0x0006, 0x0206, 0x0406})  # BIFF5-8, and the BIFF3/4 opcodes
+# One SHRFMLA, ARRAY or TABLEOP record may sit between a FORMULA and its STRING record.
+_FORMULA_INTERLUDE = frozenset({0x04BC, 0x0221, 0x0236, 0x0037, 0x0021, 0x0036})
+_BIFF_GLOBALS = 0x0005  # the substream type in the workbook's first BOF
 _BIFF_WORKSHEET = 0x0010  # the substream type in a worksheet's BOF
 _BIFF5 = 0x0500
 _BIFF8 = 0x0600
-_BIFF_MAX_COL = 255  # BIFF8 sheets are 256 columns wide
-_BIFF_IGNORED = 0x0FFF  # not a record xlrd knows: it skips it
+_BIFF_MAX_COL = 255  # sheets are 256 columns wide
+# Shortest payload of each cell record: row, column, XF index, then the value.
+_CELL_SIZES = {
+    _BIFF_NUMBER: 14,
+    _BIFF_RK: 10,
+    _BIFF_LABELSST: 10,
+    _BIFF_LABEL: 8,
+    _BIFF_RSTRING: 8,
+    _BIFF_BOOLERR: 8,
+    **dict.fromkeys(_BIFF_FORMULAS, 16),
+}
 
-# xlrd gets a copy of the workbook stream in which every record that the text of a cell
-# does not need carries _BIFF_IGNORED as its opcode: an allowlist, so a record nobody
-# thought of cannot reach one of xlrd's costly paths. Among those switched off: DIMENSIONS
-# (resets xlrd's row count, so the same rows are allocated again and again), NAME (each
-# name may double the formula text of the one before), HLINK and QUICKTIP (a dict entry
-# per cell of a range), OBJ, TXO, NOTE, EXTERNSHEET, SUPBOOK, EXTERNNAME, a BOF inside the
-# globals, and FONT, STYLE, PALETTE, ROW, COLINFO and the like, which xlrd only reads with
-# formatting_info. A CONTINUE record is kept only behind a kept record that reads it.
-#
-# Kept in the workbook globals (xlrd's parse_globals, formatting_info=False):
-_GLOBALS_KEPT = frozenset(
-    {
-        _BIFF_EOF,  # ends the globals
-        _BIFF_BOUNDSHEET,  # a worksheet's name, place and offset (charts are switched off)
-        _BIFF_SST,  # the shared strings, with the CONTINUE records right behind it
-        0x0042,  # CODEPAGE: how BIFF5 byte strings decode
-        0x0022,  # DATEMODE: the 1900 or the 1904 date system
-        _BIFF_XF,  # which number format a cell has: a date is a number with a date format
-        _BIFF_FORMAT,  # the number format strings that tell which XFs are dates
-    }
+# Number formats Excel knows by index (no FORMAT record needed), and the ones of them that
+# show a date or a time (ECMA-376 part 1, 18.8.30, and the CJK and Thai ranges).
+_BUILTIN_FORMATS = frozenset({*range(0, 23), *range(27, 63), *range(67, 82)})
+_BUILTIN_DATE_FORMATS = frozenset(
+    {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59), *range(71, 82)}
 )
-# Kept in a worksheet (xlrd's Sheet.read): the records it stores as a cell, and the EOF.
-_SHEET_KEPT = frozenset(
-    {
-        _BIFF_EOF,  # ends the sheet
-        0x0203,  # NUMBER
-        0x027E,  # RK: a number in 30 bits
-        _BIFF_MULRK,  # a run of RK numbers in one row
-        0x00FD,  # LABELSST: text from the shared strings
-        _BIFF_LABEL,  # text in the record itself (BIFF5, and some BIFF8 writers)
-        0x0205,  # BOOLERR: a boolean or an error value
-        *_BIFF_FORMULAS,  # FORMULA (BIFF5-8, and the BIFF3/4 opcodes xlrd accepts): its result
-    }
-)
-# Kept only where xlrd reads them as part of a formula's text result: one SHRFMLA, ARRAY
-# or TABLEOP may sit between the FORMULA and its STRING record, and the STRING may go on
-# in CONTINUE records. RSTRING (text with rich-text runs) is rewritten to LABEL: the same
-# text, without the list of runs xlrd would keep (16 times the record's size).
-_FORMULA_INTERLUDE = frozenset({0x04BC, 0x0221, 0x0236, 0x0037, 0x0021, 0x0036})
-# Records xlrd stores as a cell: the cell budget counts them. BLANK and MULBLANK are
-# switched off (xlrd skips them without formatting_info anyway).
-_BIFF_CELLS = (_SHEET_KEPT - {_BIFF_EOF, _BIFF_MULRK}) | {_BIFF_RSTRING}
+_FORMAT_SKIPPED = frozenset("$-+/(): ")  # signs and separators: neither date nor number
+_FORMAT_NOT_DATES = frozenset({"0.00E+00", "##0.0E+0", "General", "GENERAL", "general", "@"})
+_FORMAT_DATE_CHARS = "ymdhsYMDHS"  # year, month or minute, day, hour, second
+_FORMAT_NUMBER_CHARS = "0#?"  # digit placeholders
+
+# Code pages of BIFF5 byte strings ([MS-XLS] 2.4.52 CodePage) that Python decodes. Text in
+# any other code page is read as Latin-1, which keeps every ASCII character.
+_CODEPAGES = {
+    367: "ascii",
+    **{cp: f"cp{cp}" for cp in (437, 720, 737, 775, 850, 852, 855, 857, 858, 860, 861, 862)},
+    **{cp: f"cp{cp}" for cp in (863, 864, 865, 866, 869, 874, 932, 949, 950)},
+    936: "gbk",
+    1200: "utf-16-le",
+    **{cp: f"cp{cp}" for cp in range(1250, 1259)},
+    1361: "johab",
+    10000: "mac-roman",
+    10006: "mac-greek",
+    10007: "mac-cyrillic",
+    10029: "mac-latin2",
+    10079: "mac-iceland",
+    10081: "mac-turkish",
+    32768: "mac-roman",
+    32769: "cp1252",
+}
+_NO_CODEPAGE = "latin-1"  # BIFF5 without a CODEPAGE record
+
+_ERROR_TEXTS = {  # BIFF error codes as Excel writes them; any other code reads as #N/A
+    0x00: "#NULL!",
+    0x07: "#DIV/0!",
+    0x0F: "#VALUE!",
+    0x17: "#REF!",
+    0x1D: "#NAME?",
+    0x24: "#NUM!",
+    0x2A: "#N/A",
+}
+_EPOCH_1900 = dt.datetime(1899, 12, 31)  # serial 1 is 1900-01-01
+_EPOCH_1900_LEAP = dt.datetime(1899, 12, 30)  # from serial 60 on: Excel counts 1900-02-29
+_EPOCH_1904 = dt.datetime(1904, 1, 1)
+# Control characters and line separators in a sheet name, written as a space: the name
+# goes into a "[sheet: ...]" line, which it must not end or forge.
+_NAME_CONTROLS = dict.fromkeys([*range(0x20), *range(0x7F, 0xA0), 0x2028, 0x2029], " ")
+
+# What a kept cell holds: the kind of its value in the low 3 bits, and above them the
+# stream offset of that value.
+_K_NUMBER = 0  # an XF index, then a double (NUMBER, and a FORMULA's number result)
+_K_RK = 1  # an XF index, then an RK number (RK, and each number of a MULRK)
+_K_SHARED = 2  # a shared string index
+_K_LABEL = 3  # a LABEL or RSTRING record
+_K_BOOL = 4  # a boolean byte
+_K_ERROR = 5  # an error code byte
+_K_STRING = 6  # the STRING record holding a FORMULA's text result
+_K_EMPTY = 7  # a FORMULA whose result is an empty string, or of a type not known
 
 # Control characters inside Word text (see the cleanup rules in _TextCleaner).
 _DROP = dict.fromkeys([*range(0, 7), 0x08, *range(0x0E, 0x13), *range(0x16, 0x1E), 0x1F])
@@ -745,11 +778,12 @@ def read_doc_text(path: str | Path) -> str:
 # --- .xls ---------------------------------------------------------------------
 
 
-def _next_record(data: bytes, pos: int) -> tuple[int, int]:
+def _next_record(data: bytes, pos: int, limit: int | None = None) -> tuple[int, int]:
     """(opcode, offset of the record after it) of the BIFF record at ``pos``.
 
     A stream that ends before a record does, or before an EOF that should come, is
-    refused: xlrd would read on into nothing or into another substream.
+    refused. ``limit`` is where the next worksheet starts: a record that reaches past it
+    belongs to two sheets, whose bytes would be read twice.
     """
     if pos + 4 > len(data):
         raise LegacyCorrupt("workbook stream ends before an EOF record")
@@ -757,96 +791,243 @@ def _next_record(data: bytes, pos: int) -> tuple[int, int]:
     following = pos + 4 + length
     if following > len(data):
         raise LegacyCorrupt("a record runs past the end of the workbook stream")
+    if limit is not None and following > limit:
+        raise LegacyCorrupt("worksheets overlap each other or the workbook globals")
     return record, following
 
 
-def _switch_off(out: bytearray, pos: int) -> None:
-    """Give the record at ``pos`` an opcode xlrd skips."""
-    struct.pack_into("<H", out, pos, _BIFF_IGNORED)
+class _SharedStrings:
+    """The shared string table: every string stripped, as UTF-16-LE in one buffer.
+
+    A buffer and an array of end offsets rather than a list of str: a short string costs
+    about 60 bytes as a Python object, here 2 bytes per character and 4 per string (the
+    buffer is at most twice the size of the stream).
+    """
+
+    def __init__(self) -> None:
+        self._text = bytearray()
+        self._ends = array("I", [0])
+
+    def __len__(self) -> int:
+        return len(self._ends) - 1
+
+    def add(self, text: str) -> None:
+        self._text += text.encode("utf-16-le")
+        self._ends.append(len(self._text))
+
+    def get(self, index: int, limit: int) -> str:
+        """String ``index``, cut to ``limit`` characters BEFORE it is decoded: many cells
+        may name one long string."""
+        start = self._ends[index]
+        # A character takes 2 or 4 bytes, so 4 * limit bytes hold at least limit of them.
+        stop = min(self._ends[index + 1], start + 4 * limit)
+        return self._text[start:stop].decode("utf-16-le", "replace")[:limit]
 
 
-def _walk_globals(data: bytes, out: bytearray, deadline: _Deadline) -> tuple[list[int], int]:
-    """Walk the workbook globals as xlrd's ``parse_globals`` does: up to the first EOF.
+@dataclass
+class _Workbook:
+    """The workbook stream and what its globals say about reading the sheets."""
 
-    Refuses old BIFF versions and encryption (xlrd does not tell those from damage),
-    checks the shared string table and counts the format records, and switches off in
-    ``out`` every record outside ``_GLOBALS_KEPT``. Returns the stream offsets of the
-    worksheets (charts and macro sheets are not read) and the offset after the EOF.
+    data: bytes
+    biff8: bool
+    deadline: _Deadline
+    encoding: str = _NO_CODEPAGE  # of BIFF5 byte strings; BIFF8 strings carry their own
+    datemode: int = 0  # 0: the 1900 date system, 1: the 1904 one
+    date_xfs: bytearray = field(default_factory=bytearray)  # per XF index: 1 for a date
+    strings: _SharedStrings = field(default_factory=_SharedStrings)
+    sheets: list[tuple[str, int]] = field(default_factory=list)  # (name, offset) per worksheet
+    end: int = 0  # offset after the EOF of the globals
+
+
+@dataclass
+class _Cells:
+    """The cells kept from one worksheet, in stream order: 11 bytes each."""
+
+    rows: array = field(default_factory=lambda: array("H"))
+    cols: array = field(default_factory=lambda: array("B"))
+    refs: array = field(default_factory=lambda: array("Q"))  # offset << 3 | _K_* kind
+    cut: bool = False  # the sheet has cells at or beyond the row cap
+
+
+def _string_at(book: _Workbook, pos: int, end: int, count_size: int) -> str:
+    """The string at ``pos`` in a record that ends at ``end``; characters past ``end`` are
+    not read.
+
+    A count of ``count_size`` bytes comes first. In BIFF8 an options byte follows (bit 0:
+    UTF-16 characters, else 8-bit Latin-1 ones; bit 3: a rich-text run count follows; bit
+    2: a phonetic size follows), then the characters; an empty string may lack the options
+    byte. In BIFF5 the count is of bytes, in the workbook's code page.
+    """
+    data = book.data
+    if pos + count_size > end:
+        raise LegacyCorrupt("a string is cut off")
+    count = data[pos] if count_size == 1 else _u16(data, pos)
+    pos += count_size
+    if not book.biff8:
+        return data[pos : min(pos + count, end)].decode(book.encoding, "replace")
+    if not count:
+        return ""
+    if pos >= end:
+        raise LegacyCorrupt("a string is cut off")
+    options = data[pos]
+    pos += 1 + (2 if options & 0x08 else 0) + (4 if options & 0x04 else 0)
+    if options & 0x01:
+        return data[pos : min(pos + 2 * count, end)].decode("utf-16-le", "replace")
+    return data[pos : min(pos + count, end)].decode("latin-1")
+
+
+def _read_globals(data: bytes, deadline: _Deadline) -> _Workbook:
+    """Read the workbook globals: the first BOF of the stream up to the first EOF.
+
+    Refuses old BIFF versions and encryption; reads the shared strings, the code page, the
+    date system, which XF indexes show a date, and the worksheets in their order (charts,
+    macro sheets and modules are skipped; hidden worksheets are read).
     """
     if len(data) < 8:
         raise LegacyCorrupt("workbook stream is too short")
     opcode, length = struct.unpack_from("<HH", data, 0)
     if opcode in _BIFF_OLD_BOFS:
         raise LegacyUnsupported("biff-too-old")
-    if opcode != _BIFF_BOF or length < 4 or 4 + length > len(data):
+    if opcode != _BIFF_BOF or not 4 <= length <= 20 or 4 + length > len(data):
         raise LegacyCorrupt("workbook stream does not start with a BOF record")
-    if _u16(data, 4) < _BIFF5:
+    version, kind = struct.unpack_from("<HH", data, 4)
+    if version < _BIFF5:
         raise LegacyUnsupported("biff-too-old")
-    biff8 = _u16(data, 4) == _BIFF8  # xlrd takes the workbook's version from this BOF only
+    if version not in (_BIFF5, _BIFF8) or kind != _BIFF_GLOBALS:
+        raise LegacyCorrupt("workbook stream does not start with the workbook globals")
+    book = _Workbook(data, biff8=version == _BIFF8, deadline=deadline)
+    # FORMAT index -> whether it is a date format: one entry per 16-bit index at most.
+    formats: dict[int, bool] = {}
+    # The format index of each XF a cell can name: its 16-bit XF index reaches no further.
+    xf_formats = array("H")
+    sheets = 0
     pos = 4 + length
-    sheets: list[int] = []
-    formats = {_BIFF_XF: 0, _BIFF_FORMAT: 0}
     steps = 0
     while True:
         steps += 1
         if steps % 4096 == 0:
             deadline.check()
         record, following = _next_record(data, pos)
+        payload, size = pos + 4, following - pos - 4
         if record == _BIFF_FILEPASS:
             raise LegacyUnsupported("encrypted")
         if record == _BIFF_EOF:
-            return sheets, following
-        if record == _BIFF_SST:
-            following = _check_sst(data, pos, deadline)
+            break
+        if record == _BIFF_SST:  # a later table replaces an earlier one
+            book.strings = _SharedStrings()
+            following = _read_sst(data, pos, book.strings, deadline)
         elif record == _BIFF_BOUNDSHEET:
-            if following - pos < 10:
+            if size < 7:
                 raise LegacyCorrupt("truncated sheet record in the workbook globals")
-            offset, _visibility, kind = struct.unpack_from("<iBB", data, pos + 4)
-            if kind == 0:
-                sheets.append(offset)
+            sheets += 1
+            if sheets > XLS_MAX_SHEETS:
+                raise LegacyCorrupt(f"workbook holds more than {XLS_MAX_SHEETS} sheets")
+            offset, _visibility, sheet_kind = struct.unpack_from("<iBB", data, payload)
+            if sheet_kind == 0:  # a worksheet, visible or not
+                book.sheets.append((_string_at(book, payload + 6, following, 1), offset))
+        elif record == _BIFF_FORMAT:
+            key, is_date = _read_format(book, pos, following)
+            formats[key] = is_date  # a later record replaces an earlier one
+        elif record == _BIFF_XF:
+            if size < (20 if book.biff8 else 16):
+                raise LegacyCorrupt("truncated cell format record")
+            if len(xf_formats) <= 0xFFFF:
+                key = _u16(data, payload + 2)
+                # Excel resolves the format when it meets the XF: an index that no FORMAT
+                # record so far defines, and Excel does not know, is General. A FORMAT record
+                # that defines a known index again later still decides whether it is a date.
+                xf_formats.append(key if key in formats or key in _BUILTIN_FORMATS else 0)
+        elif record in (_BIFF_CODEPAGE, _BIFF_DATEMODE):
+            if size < 2:
+                raise LegacyCorrupt("truncated code page or date system record")
+            value = _u16(data, payload)
+            if record == _BIFF_CODEPAGE:
+                book.encoding = _CODEPAGES.get(value, _NO_CODEPAGE)
             else:
-                _switch_off(out, pos)  # a chart, macro sheet or module: xlrd never reads it
-        elif record in formats:
-            formats[record] += 1
-            if formats[record] > XLS_MAX_FORMATS:
-                raise LegacyCorrupt(f"workbook holds more than {XLS_MAX_FORMATS} format records")
-            if record == _BIFF_FORMAT:
-                _check_format(data, pos, following, biff8)
-        elif record not in _GLOBALS_KEPT:
-            _switch_off(out, pos)
+                book.datemode = 1 if value else 0
         pos = following
+    book.end = following
+    book.date_xfs = bytearray(formats.get(key, key in _BUILTIN_DATE_FORMATS) for key in xf_formats)
+    return book
 
 
-def _check_format(data: bytes, pos: int, following: int, biff8: bool) -> None:
-    """Refuse a FORMAT record at ``pos`` whose format string is longer than
-    ``XLS_MAX_FORMAT_CHARS``, read as xlrd's ``handle_format`` reads it.
+def _read_format(book: _Workbook, pos: int, following: int) -> tuple[int, bool]:
+    """(format index, whether it is a date format) of the FORMAT record at ``pos``.
 
-    After the 2-byte format index comes the string: in BIFF8 with a 16-bit character count
-    (then an options byte, an optional rich-text count and phonetic size, the characters),
-    in BIFF5/7 with an 8-bit count. A record longer than the longest format allowed, its
-    optional header fields included, is refused as well.
+    After the 2-byte index comes the string: in BIFF8 with a 16-bit character count (then
+    an options byte, an optional rich-text count and phonetic size, the characters), in
+    BIFF5 with an 8-bit count. A string longer than ``XLS_MAX_FORMAT_CHARS`` (Excel allows
+    255) is not a date format; it is not decoded, so the date check never reads more than
+    that many characters.
     """
-    length = following - pos - 4
-    if biff8:
-        chars = _u16(data, pos + 6) if length >= 4 else 0
-        longest = 2 + 2 + 1 + 2 + 4 + 2 * XLS_MAX_FORMAT_CHARS
-    else:
-        chars = data[pos + 6] if length >= 3 else 0
-        longest = 2 + 1 + XLS_MAX_FORMAT_CHARS
-    if chars > XLS_MAX_FORMAT_CHARS or length > longest:
-        raise LegacyCorrupt(f"a number format is longer than {XLS_MAX_FORMAT_CHARS} characters")
+    data = book.data
+    size = following - pos - 4
+    if size < (4 if book.biff8 else 3):
+        raise LegacyCorrupt("truncated number format record")
+    key = _u16(data, pos + 4)
+    chars = _u16(data, pos + 6) if book.biff8 else data[pos + 6]
+    if chars > XLS_MAX_FORMAT_CHARS:
+        return key, False
+    return key, _is_date_format(_string_at(book, pos + 6, following, 2 if book.biff8 else 1))
 
 
-def _check_sst(data: bytes, pos: int, deadline: _Deadline) -> int:
-    """Check the shared string table at ``pos`` as xlrd's ``unpack_SST_table`` reads it.
+def _drop_bracketed(text: str) -> str:
+    """``text`` without its ``[...]`` sections (colors, conditions, locales, elapsed-time
+    codes such as ``[h]``), from left to right; a ``[`` that no ``]`` follows stays, and so
+    does what follows it. Linear: no search goes back over text it has passed."""
+    out: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("[", pos)
+        stop = text.find("]", start + 1) if start >= 0 else -1
+        if stop < 0:
+            out.append(text[pos:])
+            return "".join(out)
+        out.append(text[pos:start])
+        pos = stop + 1
+
+
+def _is_date_format(text: str) -> bool:
+    """Whether a number format shows a number as a date or a time.
+
+    A heuristic, the one other readers of .xls files use, so a cell reads as it does
+    there: quoted text, the character after a backslash, an underscore or an asterisk,
+    signs and separators are dropped, then every ``[...]`` section. What remains is a date
+    format when it holds more date characters (y, m, d, h, s, either case) than digit
+    placeholders (0, # and ?), unless it is General, @ or one of the two scientific
+    formats. One pass per step, over at most ``XLS_MAX_FORMAT_CHARS`` characters.
+    """
+    kept: list[str] = []
+    quoted = escaped = False
+    for ch in text:
+        if escaped:
+            escaped = False
+        elif quoted:
+            quoted = ch != '"'
+        elif ch == '"':
+            quoted = True
+        elif ch in ("\\", "_", "*"):
+            escaped = True
+        elif ch not in _FORMAT_SKIPPED:
+            kept.append(ch)
+    reduced = _drop_bracketed("".join(kept))
+    if reduced in _FORMAT_NOT_DATES:
+        return False
+    dates = sum(reduced.count(ch) for ch in _FORMAT_DATE_CHARS)
+    numbers = sum(reduced.count(ch) for ch in _FORMAT_NUMBER_CHARS)
+    return dates > numbers
+
+
+def _read_sst(data: bytes, pos: int, strings: _SharedStrings, deadline: _Deadline) -> int:
+    """Read the shared string table at ``pos`` into ``strings``; returns the offset after it.
 
     The table is the SST record and the CONTINUE records right behind it. A string count
     that is negative or above what the bytes can hold (a string takes 3 bytes at least) is
-    refused. Then the strings are walked the way xlrd walks them, without decoding them:
-    a negative phonetic size would send xlrd back over the same bytes for every string
-    still to come, and strings that run past the table would make it read the last record
-    again (with ``python -O``, which skips xlrd's assert). Both are refused, so xlrd reads
-    every byte of the table once. Returns the offset after the table.
+    refused. A string may go on in the next record, which then starts with a new options
+    byte: its characters may switch between 8-bit and UTF-16 there. Rich-text runs and
+    phonetic data are stepped over, across records too. A negative phonetic size (it would
+    go back over the same bytes) and strings that run past the table are refused, so every
+    byte of the table is read once.
     """
     size = len(data)
     first_end = pos + 4 + _u16(data, pos + 2)
@@ -854,7 +1035,11 @@ def _check_sst(data: bytes, pos: int, deadline: _Deadline) -> int:
         raise LegacyCorrupt("shared string table is truncated")
     end = first_end
     total = first_end - pos - 12  # string bytes: everything after the 8-byte header
+    parts = 0
     while end + 4 <= size and _u16(data, end) == _BIFF_CONTINUE:
+        parts += 1
+        if parts % 4096 == 0:
+            deadline.check()
         part_end = end + 4 + _u16(data, end + 2)
         if part_end > size:
             raise LegacyCorrupt("a record runs past the end of the workbook stream")
@@ -871,7 +1056,6 @@ def _check_sst(data: bytes, pos: int, deadline: _Deadline) -> int:
         return part_end + 4, part_end + 4 + _u16(data, part_end + 2)
 
     at, part_end = pos + 12, first_end
-    all_runs = 0
     for i in range(count):
         if i % 4096 == 4095:
             deadline.check()
@@ -885,11 +1069,6 @@ def _check_sst(data: bytes, pos: int, deadline: _Deadline) -> int:
                 raise LegacyCorrupt("a shared string header is cut off")
             runs = _u16(data, at)
             at += 2
-            all_runs += runs
-            if all_runs > XLS_MAX_SST_RUNS:
-                raise LegacyCorrupt(
-                    f"shared strings hold more than {XLS_MAX_SST_RUNS} formatting runs"
-                )
         if options & 0x04:  # phonetic text: its size in bytes
             if at + 4 > part_end:
                 raise LegacyCorrupt("a shared string header is cut off")
@@ -897,20 +1076,30 @@ def _check_sst(data: bytes, pos: int, deadline: _Deadline) -> int:
             at += 4
             if phonetic < 0:
                 raise LegacyCorrupt("a shared string has a negative phonetic size")
+        utf16 = bytearray()  # the parts of a string that goes on in the next records
         got = 0
         while True:  # the characters, possibly continued in the next records
             width = 2 if options & 0x01 else 1
             avail = min((part_end - at) // width, chars - got)
+            chunk = data[at : at + avail * width]
             at += avail * width
             got += avail
+            if got == chars and not utf16:  # all of it in one record: the common case
+                text = (
+                    chunk.decode("utf-16-le", "replace") if width == 2 else chunk.decode("latin-1")
+                )
+                break
+            utf16 += chunk if width == 2 else chunk.decode("latin-1").encode("utf-16-le")
             if got == chars:
+                text = utf16.decode("utf-16-le", "replace")
                 break
             at, part_end = next_part(part_end)
             if at == part_end:
                 raise LegacyCorrupt("an empty record continues a shared string")
             options = data[at]  # a continued string restates its width
             at += 1
-        while runs:  # 4 bytes per formatting run, possibly in the next records
+        strings.add(text.strip())
+        while runs:  # 4 bytes per run, stepped over a record at a time, not one by one
             if at == part_end:
                 at, part_end = next_part(part_end)
             if at + 4 > part_end:
@@ -930,98 +1119,24 @@ def _check_sst(data: bytes, pos: int, deadline: _Deadline) -> int:
     return end
 
 
-def _walk_sheet(data: bytes, start: int, out: bytearray, deadline: _Deadline) -> tuple[int, int]:
-    """Walk the worksheet at ``start`` (its BOF is checked) as xlrd's ``Sheet.read`` does.
+def _sheet_limits(book: _Workbook) -> list[int]:
+    """For each worksheet, the offset of the next one in the stream (or the stream's end).
 
-    Switches off in ``out`` every record outside ``_SHEET_KEPT`` (an embedded chart whole,
-    BOF to EOF), keeps the records xlrd reads as a formula's text result, and rewrites
-    RSTRING to LABEL. Returns (offset after the closing EOF, cells xlrd would allocate).
+    The offsets come from the globals and are bounds checked here, before any sheet is
+    read, not trusted: each must point at a worksheet BOF behind the globals, and no two
+    may be the same. A sheet's records must end by its limit: worksheets that overlapped
+    each other or the globals would have bytes read twice.
     """
-    pos = start + 4 + _u16(data, start + 2)
-    widest: dict[int, int] = {}  # row -> its last column
-    text_result = 0  # 1: a FORMULA wants its STRING, 2: so does the interlude, 3: in STRING
-    steps = 0
-    while True:
-        steps += 1
-        if steps % 4096 == 0:
-            deadline.check()
-        record, following = _next_record(data, pos)
-        if text_result == 3 and record == _BIFF_CONTINUE:
-            pos = following  # the STRING goes on: xlrd reads it (and ignores the rest)
-            continue
-        if text_result in (1, 2):
-            if record == _BIFF_STRING:
-                text_result = 3
-            elif text_result == 1 and record in _FORMULA_INTERLUDE:
-                text_result = 2
-            else:
-                raise LegacyCorrupt("a formula's text result is missing")
-            pos = following
-            continue
-        text_result = 0
-        if record == _BIFF_EOF:
-            return following, _padded_cells(widest)
-        if record in _BIFF_BOFS:  # an embedded chart: xlrd skips to the first EOF
-            _switch_off(out, pos)
-            pos = following
-            while True:
-                steps += 1
-                if steps % 4096 == 0:
-                    deadline.check()
-                inner, following = _next_record(data, pos)
-                _switch_off(out, pos)
-                pos = following
-                if inner == _BIFF_EOF:
-                    break
-            continue
-        if record in _BIFF_CELLS or record == _BIFF_MULRK:
-            length = following - pos - 4
-            if (record in _BIFF_CELLS and length >= 4) or length >= 6:
-                row, col = struct.unpack_from("<HH", data, pos + 4)
-                if record == _BIFF_MULRK:
-                    col = _u16(data, following - 2)  # the last column of the run
-                if col > _BIFF_MAX_COL:
-                    raise LegacyCorrupt("a cell lies beyond the last column of the sheet")
-                if col > widest.get(row, -1):
-                    widest[row] = col
-            if record == _BIFF_RSTRING:
-                struct.pack_into("<H", out, pos, _BIFF_LABEL)
-            elif (
-                record in _BIFF_FORMULAS
-                and length >= 16
-                and data[pos + 16 : pos + 18] == b"\xff\xff"  # the result is not a number
-                and data[pos + 10] == 0  # but text, in the records that follow
-            ):
-                text_result = 1
-        else:
-            _switch_off(out, pos)
-        pos = following
-
-
-def _padded_cells(widest: dict[int, int]) -> int:
-    """Cells xlrd allocates for rows whose last cell is at ``widest``: every row up to the
-    last one exists, and each is padded out to its own last column."""
-    if not widest:
-        return 0
-    return sum(widest.values()) + len(widest) + (max(widest) + 1 - len(widest))
-
-
-def _prepare_stream(data: bytes, deadline: _Deadline) -> bytes:
-    """The workbook stream as xlrd gets it: only the records the cell text needs.
-
-    Walks the globals and every worksheet substream (the offsets come from the globals and
-    are bounds checked here, not trusted), refuses a sheet that would take more than
-    ``XLS_MAX_SHEET_CELLS`` cells, and returns a copy in which every other record carries
-    an opcode xlrd skips. Worksheets must not overlap each other or the globals: xlrd would
-    read the same bytes more than once, and a record that one walk switches off could sit
-    inside a record another walk checked.
-    """
-    out = bytearray(data)
-    sheets, end_of_previous = _walk_globals(data, out, deadline)
-    for start in sorted(sheets):
+    data = book.data
+    by_offset = sorted(range(len(book.sheets)), key=lambda i: book.sheets[i][1])
+    limits = [len(data)] * len(book.sheets)
+    for rank, index in enumerate(by_offset):
+        if rank % 1024 == 1023:
+            book.deadline.check()
+        start = book.sheets[index][1]
         if start < 0 or start + 4 > len(data):
             raise LegacyCorrupt("a worksheet offset lies outside the workbook stream")
-        if start < end_of_previous:
+        if start < book.end:
             raise LegacyCorrupt("worksheets overlap each other or the workbook globals")
         opcode, length = struct.unpack_from("<HH", data, start)
         if (
@@ -1031,10 +1146,115 @@ def _prepare_stream(data: bytes, deadline: _Deadline) -> bytes:
             or _u16(data, start + 6) != _BIFF_WORKSHEET
         ):
             raise LegacyCorrupt("a worksheet offset does not point at a worksheet BOF record")
-        end_of_previous, cells = _walk_sheet(data, start, out, deadline)
-        if cells > XLS_MAX_SHEET_CELLS:
-            raise LegacyCorrupt(f"a sheet spans more than {XLS_MAX_SHEET_CELLS} cells")
-    return bytes(out)
+        if rank + 1 < len(by_offset):
+            limits[index] = book.sheets[by_offset[rank + 1]][1]
+            if limits[index] == start:
+                raise LegacyCorrupt("two worksheets overlap: they start at the same offset")
+    return limits
+
+
+def _read_sheet(book: _Workbook, start: int, limit: int, max_rows: int) -> _Cells:
+    """The cells of the worksheet whose BOF is at ``start``, read up to its EOF.
+
+    Keeps the cells of rows below ``max_rows``, each as where its value sits in the stream;
+    every record that holds no cell is stepped over, and so is a cell beyond the last
+    column, which no sheet shows. A chart embedded in the sheet (a BOF
+    inside it) is skipped up to the first EOF. A FORMULA whose result is text must be
+    followed by its STRING record, behind at most one SHRFMLA, ARRAY or TABLEOP record;
+    CONTINUE records right behind the STRING belong to it.
+    """
+    data = book.data
+    deadline = book.deadline
+    cells = _Cells()
+
+    def keep(row: int, col: int, kind: int, at: int) -> None:
+        if col > _BIFF_MAX_COL:
+            return
+        if row >= max_rows:
+            cells.cut = True
+            return
+        if len(cells.refs) >= XLS_MAX_SHEET_CELLS:
+            raise LegacyCorrupt(f"a sheet holds more than {XLS_MAX_SHEET_CELLS} cells")
+        cells.rows.append(row)
+        cells.cols.append(col)
+        cells.refs.append(at << 3 | kind)
+
+    pos = start + 4 + _u16(data, start + 2)
+    steps = 0
+    while True:
+        steps += 1
+        if steps % 4096 == 0:
+            deadline.check()
+        record, following = _next_record(data, pos, limit)
+        payload, size = pos + 4, following - pos - 4
+        if record == _BIFF_EOF:
+            return cells
+        if record in _BIFF_BOFS:  # an embedded chart
+            while record != _BIFF_EOF:
+                steps += 1
+                if steps % 4096 == 0:
+                    deadline.check()
+                record, following = _next_record(data, following, limit)
+        elif record in _CELL_SIZES:
+            if size < _CELL_SIZES[record]:
+                raise LegacyCorrupt("a cell record is truncated")
+            row, col = struct.unpack_from("<HH", data, payload)
+            result = payload + 6  # the value, after row, column and XF index
+            if record == _BIFF_NUMBER:
+                keep(row, col, _K_NUMBER, payload + 4)
+            elif record == _BIFF_RK:
+                keep(row, col, _K_RK, payload + 4)
+            elif record == _BIFF_LABELSST:
+                if _u32(data, result) >= len(book.strings):
+                    raise LegacyCorrupt("a cell names a shared string that does not exist")
+                keep(row, col, _K_SHARED, result)
+            elif record in (_BIFF_LABEL, _BIFF_RSTRING):
+                keep(row, col, _K_LABEL, pos)
+            elif record == _BIFF_BOOLERR:
+                keep(row, col, _K_ERROR if data[result + 1] else _K_BOOL, result)
+            elif data[result + 6 : result + 8] != b"\xff\xff":  # FORMULA: a number result
+                keep(row, col, _K_NUMBER, payload + 4)
+            elif data[result] in (1, 2):  # a boolean or an error code
+                keep(row, col, _K_BOOL if data[result] == 1 else _K_ERROR, result + 2)
+            elif data[result] != 0:  # 3: empty text, others: not a result Excel writes
+                keep(row, col, _K_EMPTY, 0)
+            else:  # text, in the STRING record that follows
+                string = following
+                record, following = _next_record(data, string, limit)
+                if record in _FORMULA_INTERLUDE:
+                    string = following
+                    record, following = _next_record(data, string, limit)
+                if record != _BIFF_STRING:
+                    raise LegacyCorrupt("a formula's text result is missing")
+                keep(row, col, _K_STRING, string)
+                while True:  # CONTINUE records right behind the STRING belong to it
+                    steps += 1
+                    if steps % 4096 == 0:
+                        deadline.check()
+                    record, after = _next_record(data, following, limit)
+                    if record != _BIFF_CONTINUE:
+                        break
+                    following = after
+        elif record == _BIFF_MULRK:  # row, first column, 6 bytes per cell, last column
+            if size < 6:
+                raise LegacyCorrupt("a cell record is truncated")
+            row, first = struct.unpack_from("<HH", data, payload)
+            last = _u16(data, following - 2)
+            if 6 + 6 * (last - first + 1) > size:
+                raise LegacyCorrupt("a cell record is truncated")
+            for k in range(min(last, _BIFF_MAX_COL) - first + 1):
+                keep(row, first + k, _K_RK, payload + 4 + 6 * k)
+        pos = following
+
+
+def _rk_value(rk: int) -> float:
+    """An RK number: in 30 bits either a signed integer (bit 1 set) or the top of a
+    double; divided by 100 when bit 0 is set."""
+    if rk & 0x02:
+        value = float((rk - (1 << 32) if rk & 0x80000000 else rk) >> 2)
+    else:
+        value = struct.unpack("<d", struct.pack("<Q", (rk & 0xFFFFFFFC) << 32))[0]
+    return value / 100 if rk & 0x01 else value
 
 
 def _number_text(value: float) -> str:
@@ -1044,86 +1264,197 @@ def _number_text(value: float) -> str:
     return str(value)
 
 
-def _cell_text(ctype: int, value: object, datemode: int) -> str:
-    """One cell as ``_read_xlsx_text`` renders the same cell; empty when there is none."""
-    if ctype == xlrd.XL_CELL_TEXT:
-        return str(value).strip()
-    if ctype == xlrd.XL_CELL_NUMBER:
-        return _number_text(float(value))  # type: ignore[arg-type]
-    if ctype == xlrd.XL_CELL_DATE:
-        number = float(value)  # type: ignore[arg-type]
-        try:
-            moment = xlrd.xldate_as_datetime(number, datemode)
-        except (ValueError, OverflowError):
-            return _number_text(number)
-        return str(moment.time()) if 0 <= number < 1 else str(moment)
-    if ctype == xlrd.XL_CELL_BOOLEAN:
-        return str(bool(value))
-    if ctype == xlrd.XL_CELL_ERROR:
-        return str(xlrd.error_text_from_code.get(value, "#N/A"))
+def _date_text(serial: float, datemode: int) -> str:
+    """A date serial the way openpyxl reads a date cell from an .xlsx: a date and time, or
+    the time alone below one day. Excel stores times to the millisecond; a time that rounds
+    up to a whole day is the next day. A serial that no date can hold (negative, not a
+    number, or beyond the year 9999) is written as a number: Excel shows no date for it
+    either."""
+    if not serial >= 0:  # negative, or not a number
+        return _number_text(serial)
+    if datemode:
+        epoch = _EPOCH_1904
+    elif serial < 60:
+        epoch = _EPOCH_1900
+    else:
+        epoch = _EPOCH_1900_LEAP
+    try:
+        days = int(serial)
+        millis = round((serial - days) * 86_400_000)
+        moment = epoch + dt.timedelta(days=days, milliseconds=millis)
+    except (ValueError, OverflowError):
+        return _number_text(serial)
+    return str(moment.time()) if days == 0 and millis < 86_400_000 else str(moment)
+
+
+def _number_cell(book: _Workbook, xf: int, value: float) -> str:
+    """A number cell: a date when its XF names a date format, else a plain number (also
+    for an XF index the workbook does not define)."""
+    if xf < len(book.date_xfs) and book.date_xfs[xf]:
+        return _date_text(value, book.datemode)
+    return _number_text(value)
+
+
+def _string_result(book: _Workbook, pos: int) -> str:
+    """The text of the STRING record at ``pos``, with the CONTINUE records that carry it on.
+
+    Its count is of all the records together. In BIFF8 it counts characters, and each
+    record's characters start with an options byte (bit 0: UTF-16). In BIFF5 it counts
+    bytes in the workbook's code page, where a character may take two; they are decoded
+    once, together.
+    """
+    data = book.data
+    end = pos + 4 + _u16(data, pos + 2)
+    if end - pos < 6:
+        raise LegacyCorrupt("a formula's text result is truncated")
+    expected = _u16(data, pos + 4)
+    at = pos + 6
+    text = bytearray()  # UTF-16-LE in BIFF8, code page bytes in BIFF5
+    got = 0
+    parts = 0
+    while True:
+        if book.biff8:
+            if at >= end:
+                if got == expected:  # an empty text written without its options byte
+                    break
+                raise LegacyCorrupt("a formula's text result is truncated")
+            wide = data[at] & 0x01
+            chunk = data[at + 1 : end]
+            if wide:
+                text += chunk[: len(chunk) & ~1]
+                got += len(chunk) // 2
+            else:
+                text += chunk.decode("latin-1").encode("utf-16-le")
+                got += len(chunk)
+        else:
+            text += data[at:end]
+            got += end - at
+        if got == expected:
+            break
+        if got > expected:
+            raise LegacyCorrupt("a formula's text result is longer than its count")
+        parts += 1
+        if parts % 4096 == 0:
+            book.deadline.check()
+        record, following = _next_record(data, end)
+        if record != _BIFF_CONTINUE:
+            raise LegacyCorrupt("a formula's text result is cut off")
+        at, end = end + 4, following
+    return text.decode("utf-16-le" if book.biff8 else book.encoding, "replace")
+
+
+def _cell_text(book: _Workbook, ref: int, limit: int) -> str:
+    """One kept cell as ``_read_xlsx_text`` writes the same cell; empty when it has none.
+
+    Text from the shared strings is cut to ``limit`` characters before it is decoded."""
+    data = book.data
+    kind, at = ref & 0x07, ref >> 3
+    if kind == _K_SHARED:
+        return book.strings.get(_u32(data, at), limit)
+    if kind == _K_NUMBER:
+        return _number_cell(book, _u16(data, at), struct.unpack_from("<d", data, at + 2)[0])
+    if kind == _K_RK:
+        return _number_cell(book, _u16(data, at), _rk_value(_u32(data, at + 2)))
+    if kind == _K_LABEL:
+        return _string_at(book, at + 10, at + 4 + _u16(data, at + 2), 2).strip()
+    if kind == _K_STRING:
+        return _string_result(book, at).strip()
+    if kind == _K_BOOL:
+        return str(bool(data[at]))
+    if kind == _K_ERROR:
+        return _ERROR_TEXTS.get(data[at], "#N/A")
     return ""
 
 
-def _xls_text(stream: bytes, max_rows_per_sheet: int, deadline: _Deadline) -> str:
-    """Cells of the BIFF ``stream`` of a workbook, laid out like ``_read_xlsx_text``.
-
-    xlrd gets the bare BIFF stream, not the file: its own compound-file parser follows a
-    mini-stream chain with no loop check, so a looping chain would grow memory until the
-    process dies. The stream here was read through olefile, which bounds it.
-    """
-    parts: list[str] = []
-    book = None
-    with open(os.devnull, "w", encoding="utf-8") as sink:
-        try:
-            book = xlrd.open_workbook(
-                file_contents=stream,
-                logfile=sink,
-                on_demand=True,
-                ragged_rows=True,
-                formatting_info=False,
-            )
-            budget = XLS_MAX_CHARS  # cell characters still to take, over all sheets
-            for index in range(book.nsheets):
+def _sheet_rows(book: _Workbook, cells: _Cells, budget: int) -> tuple[list[str], int]:
+    """The rows of a sheet as ``_read_xlsx_text`` writes them: rows in order, cells in
+    column order (a cell written twice keeps its last value), empty cells left out. At
+    most ``budget`` characters of cell text; returns the rows and what is left of it."""
+    deadline = book.deadline
+    rows, cols, refs = cells.rows, cells.cols, cells.refs
+    out: list[str] = []
+    if not refs:
+        return out, budget
+    # The row numbers walked: work for every row number up to the last one would let many
+    # sheets with one cell in a far row cost far more than their bytes. Where the rows are
+    # dense (no more than 4 per cell) that is every row number, which needs no object per
+    # row; else only the rows that hold a cell, fewer than the cells.
+    top = max(rows) + 1
+    present: range | list[int]
+    rank: range | dict[int, int]  # row number -> its place in ``present``
+    if top <= 4 * len(rows):
+        present = rank = range(top)
+    else:
+        present = sorted(set(rows))
+        rank = {row: n for n, row in enumerate(present)}
+    # A counting sort by that place: the cells of present[n] are order[starts[n]:starts[n
+    # + 1]], in stream order. 4 bytes per cell and per row, and no Python object per cell.
+    starts = array("I", bytes(4 * (len(present) + 1)))
+    for i, row in enumerate(rows):
+        if i % 65536 == 0:
+            deadline.check()
+        starts[rank[row] + 1] += 1
+    for n in range(len(present)):
+        starts[n + 1] += starts[n]
+    order = array("I", bytes(4 * len(refs)))
+    fill = array("I", starts)
+    for i, row in enumerate(rows):
+        if i % 65536 == 0:
+            deadline.check()
+        n = rank[row]
+        order[fill[n]] = i
+        fill[n] += 1
+    del fill, rank
+    for n in range(len(present)):
+        if n % 4096 == 0:
+            deadline.check()
+        latest: dict[int, int] = {}  # column -> its cell written last
+        for k in range(starts[n], starts[n + 1]):
+            if k % 65536 == 0:
                 deadline.check()
-                sheet = book.sheet_by_index(index)
-                try:
-                    rows: list[str] = []
-                    for r_idx in range(sheet.nrows):
-                        if r_idx >= max_rows_per_sheet:
-                            logger.info("Sheet row cap reached (%d)", max_rows_per_sheet)
-                            break
-                        if r_idx % 512 == 0:
-                            deadline.check()
-                        cells: list[str] = []
-                        for ctype, value in zip(
-                            sheet.row_types(r_idx), sheet.row_values(r_idx), strict=False
-                        ):
-                            text = _cell_text(ctype, value, book.datemode)
-                            if len(text) > budget:  # checked before the cell is taken
-                                text = text[:budget]
-                            budget -= len(text)
-                            if text:
-                                cells.append(text)
-                            if not budget:
-                                break
-                        if cells:
-                            rows.append(" | ".join(cells))
-                        if not budget:
-                            break
-                    if rows:
-                        parts.append(f"[sheet: {sheet.name}]\n" + "\n".join(rows))
-                finally:
-                    book.unload_sheet(index)
-                if not budget:
-                    logger.info("Workbook text cut at %d characters", XLS_MAX_CHARS)
-                    break
-        except (LegacyUnsupported, LegacyCorrupt):
-            raise
-        except Exception as e:  # xlrd raises XLRDError, CompDocError and, on bad input, worse
-            raise LegacyCorrupt(f"damaged workbook ({type(e).__name__})") from e
-        finally:
-            if book is not None:
-                book.release_resources()
+            latest[cols[order[k]]] = order[k]
+        texts: list[str] = []
+        for j, col in enumerate(sorted(latest)):
+            if j % 64 == 63:
+                deadline.check()
+            text = _cell_text(book, refs[latest[col]], budget)
+            if len(text) > budget:  # checked before the cell is taken
+                text = text[:budget]
+            budget -= len(text)
+            if text:
+                texts.append(text)
+            if not budget:
+                break
+        if texts:
+            out.append(" | ".join(texts))
+        if not budget:
+            break
+    return out, budget
+
+
+def _xls_text(data: bytes, max_rows_per_sheet: int, deadline: _Deadline) -> str:
+    """Cells of the BIFF5/BIFF8 workbook stream ``data``, laid out like ``_read_xlsx_text``.
+
+    One sheet at a time, in the order of the globals: only its cells are held while its
+    rows are written. Reading stops once ``XLS_MAX_CHARS`` characters of cell text are
+    taken.
+    """
+    book = _read_globals(data, deadline)
+    limits = _sheet_limits(book)
+    parts: list[str] = []
+    budget = XLS_MAX_CHARS  # cell characters still to take, over all sheets
+    for (name, start), limit in zip(book.sheets, limits, strict=True):
+        deadline.check()
+        cells = _read_sheet(book, start, limit, max_rows_per_sheet)
+        if cells.cut:
+            logger.info("Sheet row cap reached (%d)", max_rows_per_sheet)
+        rows, budget = _sheet_rows(book, cells, budget)
+        del cells
+        if rows:
+            parts.append(f"[sheet: {name.translate(_NAME_CONTROLS)}]\n" + "\n".join(rows))
+        if not budget:
+            logger.info("Workbook text cut at %d characters", XLS_MAX_CHARS)
+            break
     return "\n\n".join(parts)
 
 
@@ -1139,12 +1470,10 @@ def read_xls_text(path: str | Path, max_rows_per_sheet: int = 2000) -> str:
         with _open_ole(target) as (ole, size):
             name = "Workbook" if ole.exists("Workbook") else "Book"
             stream = _read_stream(ole, name, size)
-        prepared = _prepare_stream(stream, deadline)
-        del stream
-        return _xls_text(prepared, max_rows_per_sheet, deadline)
+        return _xls_text(stream, max_rows_per_sheet, deadline)
     except (LegacyUnsupported, LegacyCorrupt, OSError):
         raise
-    except Exception as e:
+    except Exception as e:  # the last guard: hostile bytes never leak a raw error type
         raise LegacyCorrupt(f"damaged workbook ({type(e).__name__})") from e
 
 

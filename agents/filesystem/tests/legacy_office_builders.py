@@ -362,6 +362,7 @@ def xls_stream(
     globals_extras: bytes = b"",
     sst: bytes | None = None,
     sheet_bof: int = 0x0809,
+    visibility: Mapping[str, int] | None = None,
 ) -> bytes:
     """The ``Workbook`` stream of a BIFF8 workbook.
 
@@ -371,7 +372,8 @@ def xls_stream(
     ``sheet_extras`` maps a sheet name to raw records written after its cells;
     ``globals_extras`` are raw records written into the globals before the sheet records;
     ``sst`` replaces the generated shared string table (raw SST and CONTINUE records);
-    ``sheet_bof`` is the opcode of every worksheet's BOF record.
+    ``sheet_bof`` is the opcode of every worksheet's BOF record; ``visibility`` maps a sheet
+    name to the visibility byte of its BOUNDSHEET record (1 hidden, 2 very hidden).
     """
     strings: list[str] = []
     for rows in sheets.values():
@@ -430,7 +432,8 @@ def xls_stream(
     offset = globals_len
     out = bytearray(head)
     for name, sheet in zip(names, sheet_streams, strict=True):
-        out += _rec(0x0085, struct.pack("<IBB", offset, 0, 0) + _xl_string(name, 1))
+        hidden = (visibility or {}).get(name, 0)
+        out += _rec(0x0085, struct.pack("<IBB", offset, hidden, 0) + _xl_string(name, 1))
         offset += len(sheet)
     out += _rec(0x000A)
     for sheet in sheet_streams:
@@ -454,18 +457,25 @@ def biff5_stream(
     *,
     globals_extras: bytes = b"",
     sheet_extras: Mapping[str, bytes] | None = None,
+    codepage: int | None = 1252,
+    encoding: str = "cp1252",
 ) -> bytes:
-    """The ``Book`` stream of a BIFF5 (Excel 5.0/95) workbook, cp1252 throughout.
+    """The ``Book`` stream of a BIFF5 (Excel 5.0/95) workbook.
 
     Cells: ``str`` (a LABEL record: BIFF5 has no shared strings), ``int``/``float``,
     ``bool``, ``date``/``datetime`` (a number with a date format, as in BIFF8), ``None``.
-    ``globals_extras`` and ``sheet_extras`` as for :func:`xls_stream`.
+    ``globals_extras`` and ``sheet_extras`` as for :func:`xls_stream`. Text and sheet names
+    are byte strings in ``encoding``; ``codepage`` is the value of the CODEPAGE record
+    (None writes no CODEPAGE record).
     """
 
     def bof(kind: int) -> bytes:
         return _rec(0x0809, struct.pack("<HHHH", 0x0500, kind, 0x0DBB, 0x07CC))
 
-    head = bof(0x0005) + _rec(0x0042, struct.pack("<H", 1252)) + _rec(0x0022, b"\0\0")
+    head = bof(0x0005)
+    if codepage is not None:
+        head += _rec(0x0042, struct.pack("<H", codepage))
+    head += _rec(0x0022, b"\0\0")
     for i, fmt in enumerate(_XF_FORMATS):
         style = 0x0004 if i < 15 else 0
         head += _rec(0x00E0, struct.pack("<HHHBBIi", 0, fmt, style, 0, 0, 0, 0))
@@ -481,7 +491,7 @@ def biff5_stream(
                 if isinstance(cell, bool):
                     body += _rec(0x0205, struct.pack("<HHHBB", r, c, 15, int(cell), 0))
                 elif isinstance(cell, str):
-                    raw = cell.encode("cp1252")
+                    raw = cell.encode(encoding)
                     body += _rec(0x0204, struct.pack("<HHHH", r, c, 15, len(raw)) + raw)
                 elif isinstance(cell, int | float):
                     body += _rec(0x0203, struct.pack("<HHHd", r, c, 15, float(cell)))
@@ -494,7 +504,7 @@ def biff5_stream(
         extra = (sheet_extras or {}).get(title, b"")
         sheet_streams.append(bytes(body) + extra + _rec(0x000A))
 
-    names = [n.encode("cp1252") for n in sheets]
+    names = [n.encode(encoding) for n in sheets]
     offset = len(head) + sum(4 + 7 + len(n) for n in names) + 4  # the closing EOF record
     out = bytearray(head)
     for name, sheet in zip(names, sheet_streams, strict=True):

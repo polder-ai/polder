@@ -121,7 +121,7 @@ _NEUTRAL_MARKERS_BUMP = (
 # replaces the LibreOffice pre-conversion unless parsers.<ext>.method is "libreoffice".
 _NATIVE_LEGACY_BUMP = (
     "2026-12-07 — built-in readers (issue #237): .doc (Word 97+) is read through its "
-    "piece table (olefile) and .xls (BIFF5 and newer) through xlrd, so neither needs "
+    "piece table (olefile) and .xls (BIFF5 and newer) through its BIFF records, so neither needs "
     "LibreOffice any more; parsers.<ext>.method defaults to 'native', 'libreoffice' stays "
     "an opt-in. full_text changes: a .doc holds the main story only (footnotes, headers "
     "and text boxes are left out), with blank-line paragraph breaks and ' | ' between "

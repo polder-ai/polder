@@ -86,7 +86,6 @@ What `uv sync --all-packages` installs for the workspace, without optional extra
 | uvloop | 0.23.0 | MIT License | https://github.com/MagicStack/uvloop |
 | watchfiles | 1.3.0 | MIT | https://github.com/samuelcolvin/watchfiles |
 | websockets | 17.4 | BSD-3-Clause | https://github.com/python-websockets/websockets |
-| xlrd | 2.0.2 | BSD | http://www.python-excel.org/ |
 
 ## Python: optional extras
 

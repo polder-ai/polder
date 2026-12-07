@@ -640,8 +640,15 @@ def test_cells_render_like_the_xlsx_reader(tmp_path):
     expected = parser_registry._read_xlsx_text(
         xlsx, ParserExtensionConfig(max_rows_per_sheet=100), data_only=True
     )
-    assert "2026-01-02 00:00:00 | 13:45:00 | 2026-03-04 05:06:07 | #DIV/0!" in expected
-    assert read_xls(xls, 100) == expected
+    assert (
+        read_xls(xls, 100)
+        == expected
+        == (
+            "[sheet: Sheet]\ntext | 1 | 2.5 | True | False | -3 | 42 | 1e+20 | 1e-06\n"
+            "2026-01-02 00:00:00 | 13:45:00 | 2026-03-04 05:06:07 | #DIV/0! | 123456789.123"
+            " | é ü €\n\n[sheet: Other]\nz"
+        )
+    )
 
 
 def test_the_1904_date_system(tmp_path):
@@ -680,29 +687,8 @@ def _name(text: bytes, tokens: bytes) -> bytes:
     return _rec(0x0018, header + b"\x00" + text + tokens)
 
 
-def _raw_xlrd_text(stream: bytes) -> str:
-    """What xlrd itself makes of ``stream``, with no record switched off."""
-    return legacy_office._xls_text(stream, 2000, legacy_office._Deadline())
-
-
-def _records_xlrd_reads(monkeypatch) -> list[int]:
-    """The opcodes xlrd reads from here on (filled as it reads)."""
-    import xlrd.book
-
-    seen: list[int] = []
-    original = xlrd.book.Book.get_record_parts
-
-    def _spy(self):
-        parts = original(self)
-        seen.append(parts[0])
-        return parts
-
-    monkeypatch.setattr(xlrd.book.Book, "get_record_parts", _spy)
-    return seen
-
-
 def _rich_biff8_stream() -> bytes:
-    """Every kind of cell xlrd reads, a split shared string table, and records that have no
+    """Every kind of cell record, a split shared string table, and records that have no
     part in cell text (formatting, window, names, links, an embedded chart)."""
     sst = _sst(
         3,
@@ -774,28 +760,38 @@ _RICH_TEXT = (
 )
 
 
-def test_a_workbook_using_all_of_biff8_reads_as_xlrd_reads_it_unfiltered(tmp_path):
-    """Switching records off changes no cell: formulas with cached text (behind a shared
-    formula, continued in a CONTINUE record), a split shared string table with rich text and
-    phonetic data, a custom date format, RSTRING, LABEL, MULRK, an embedded chart."""
-    stream = _rich_biff8_stream()
-    assert _raw_xlrd_text(stream) == _RICH_TEXT
-    path = b.build_cfb(tmp_path / "a.xls", {"Workbook": stream})
-    assert read_xls(path) == _RICH_TEXT
-
-
-def test_only_the_records_cell_text_needs_reach_xlrd(tmp_path, monkeypatch):
+def test_a_workbook_using_all_of_biff8_reads_every_cell(tmp_path):
+    """Formulas with cached text (behind a shared formula, continued in a CONTINUE record),
+    a split shared string table with rich text and phonetic data, a custom date format,
+    RSTRING, LABEL, MULRK, an embedded chart, and records that hold no cell around them."""
     path = b.build_cfb(tmp_path / "a.xls", {"Workbook": _rich_biff8_stream()})
-    seen = _records_xlrd_reads(monkeypatch)
     assert read_xls(path) == _RICH_TEXT
-    follow_ups = {0x0207, 0x003C, *legacy_office._FORMULA_INTERLUDE}  # of a formula's text
-    allowed = legacy_office._GLOBALS_KEPT | legacy_office._SHEET_KEPT | follow_ups | {0x0FFF}
-    assert set(seen) <= allowed
-    assert 0x0FFF in seen  # the rest was there, switched off
-    assert seen.count(0x0207) == 1  # the STRING of the formula, not the stray one
 
 
-def test_a_biff5_workbook_reads_as_xlrd_reads_it_unfiltered(tmp_path):
+# Opcodes the reader reads: in the globals, and in a sheet. Any other record is stepped over.
+_READ_IN_GLOBALS = {0x000A, 0x002F, 0x003C, 0x0042, 0x0022, 0x0085, 0x00E0, 0x00FC, 0x041E}
+_READ_IN_SHEETS = {
+    0x000A, 0x0009, 0x0209, 0x0409, 0x0809,  # EOF, the BOFs of an embedded chart
+    0x0203, 0x027E, 0x00BD, 0x00FD, 0x0204, 0x00D6, 0x0205, 0x0006, 0x0206, 0x0406,  # cells
+}  # fmt: skip
+
+
+def test_records_the_reader_does_not_read_change_no_cell(tmp_path):
+    """200 record types drawn at random from the rest of the 65,536, each with a payload of
+    junk, in the globals and in a sheet: every cell stays as it was."""
+    rng = random.Random(237)
+    sheets = {"S": [["a", 1, True], [dt.date(2026, 1, 2), b.XlsError(7)]], "T": [["z"]]}
+    plain = read_xls(_xls_stream_path(tmp_path, b.xls_stream(sheets), "plain.xls"))
+    assert plain == "[sheet: S]\na | 1 | True\n2026-01-02 00:00:00 | #DIV/0!\n\n[sheet: T]\nz"
+    pool = [op for op in range(0x10000) if op not in _READ_IN_GLOBALS | _READ_IN_SHEETS]
+    junk = b"".join(
+        _rec(opcode, rng.randbytes(rng.randrange(40))) for opcode in rng.sample(pool, 200)
+    )
+    stream = b.xls_stream(sheets, globals_extras=junk, sheet_extras={"S": junk})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == plain
+
+
+def test_a_biff5_workbook(tmp_path):
     date_format = struct.pack("<HB", 164, 8) + b"dd/mm/yy"
     string = _rec(0x0207, struct.pack("<H", 6) + b"result")
     extras = (
@@ -815,8 +811,433 @@ def test_a_biff5_workbook_reads_as_xlrd_reads_it_unfiltered(tmp_path):
         "[sheet: Alt]\ntext ä | 3 | 2026-01-02 00:00:00\nresult | riché | 2026-01-02 00:00:00"
         "\n\n[sheet: More]\nTrue | 2.5"
     )
-    assert _raw_xlrd_text(stream) == expected
     assert read_xls(b.build_cfb(tmp_path / "a.xls", {"Book": stream})) == expected
+
+
+# --- .xls: one kind of record at a time ------------------------------------------
+# The expected texts are what the earlier reader, built on a third-party library, wrote
+# for the same streams.
+
+
+def _rk_int(value: int) -> int:
+    """An RK value holding an integer (bit 1 set)."""
+    return ((value << 2) | 2) & 0xFFFFFFFF
+
+
+def _rk_float(value: float) -> int:
+    """An RK value holding the top 30 bits of a double (the rest is cut off)."""
+    return (struct.unpack("<Q", struct.pack("<d", value))[0] >> 32) & 0xFFFFFFFC
+
+
+def _rk_cell(row: int, col: int, rk: int, xf: int = 15) -> bytes:
+    return _rec(0x027E, struct.pack("<HHHI", row, col, xf, rk))
+
+
+def _number(row: int, col: int, value: float, xf: int = 15) -> bytes:
+    return _rec(0x0203, struct.pack("<HHHd", row, col, xf, value))
+
+
+def _label(row: int, col: int, text: str) -> bytes:
+    """A BIFF8 LABEL record: the string in the record itself."""
+    try:
+        chars, flag = text.encode("latin-1"), 0
+    except UnicodeEncodeError:
+        chars, flag = text.encode("utf-16-le"), 1
+    return _rec(0x0204, struct.pack("<HHHHB", row, col, 15, len(text), flag) + chars)
+
+
+def test_rk_numbers(tmp_path):
+    """Integers and doubles in 30 bits, each optionally divided by 100, and as dates."""
+    cells = (
+        _rk_cell(0, 0, _rk_int(7))
+        + _rk_cell(0, 1, _rk_int(-5))
+        + _rk_cell(0, 2, _rk_int(12345) | 1)  # / 100
+        + _rk_cell(0, 3, _rk_int(-1) | 1)
+        + _rk_cell(1, 0, _rk_float(1.5))
+        + _rk_cell(1, 1, _rk_float(1.5) | 1)
+        + _rk_cell(1, 2, _rk_float(-2.5))
+        + _rk_cell(1, 3, _rk_float(0.1))  # the low 34 bits of 0.1 are cut off
+        + _rk_cell(2, 0, _rk_int(46024), xf=16)  # a date format
+        + _rk_cell(2, 1, _rk_float(0.5), xf=18)  # a time format
+        + _rk_cell(2, 2, _rk_int(4602400) | 1, xf=16)
+        + _rk_cell(3, 0, _rk_int(2**29 - 1))
+        + _rk_cell(3, 1, _rk_int(-(2**29)))
+    )
+    stream = b.xls_stream({"RK": []}, sheet_extras={"RK": cells})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+        "[sheet: RK]\n7 | -5 | 123.45 | -0.01\n1.5 | 0.015 | -2.5 | 0.09999990463256836\n"
+        "2026-01-02 00:00:00 | 12:00:00 | 2026-01-02 00:00:00\n536870911 | -536870912"
+    )
+
+
+def _mulrk(row: int, first: int, values: list[tuple[int, int]]) -> bytes:
+    """A MULRK record: (XF index, RK value) for the columns from ``first`` on."""
+    body = b"".join(struct.pack("<HI", xf, rk) for xf, rk in values)
+    last = struct.pack("<H", first + len(values) - 1)
+    return _rec(0x00BD, struct.pack("<HH", row, first) + body + last)
+
+
+def test_mulrk_runs_of_numbers(tmp_path):
+    cells = (
+        _mulrk(0, 0, [(15, _rk_int(1)), (16, _rk_int(46024)), (15, _rk_float(2.5))])
+        + _mulrk(0, 3, [(15, _rk_int(7) | 1)])
+        + _number(1, 0, 9.0)
+        + _mulrk(1, 2, [(15, _rk_int(3))])
+        + _mulrk(2, 1, [(15, _rk_int(10)), (15, _rk_int(20)), (15, _rk_int(30))])
+        + _number(2, 2, 99.0)  # a later record for the same cell wins
+    )
+    stream = b.xls_stream({"M": []}, sheet_extras={"M": cells})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+        "[sheet: M]\n1 | 2026-01-02 00:00:00 | 2.5 | 0.07\n9 | 3\n10 | 99 | 30"
+    )
+
+
+def test_a_mulrk_without_room_for_its_last_column_is_refused(tmp_path):
+    """Row, first column, 6 bytes a cell, last column: a record 2 bytes short would read
+    the last column from the value of its last cell."""
+    record = (
+        struct.pack("<HH", 0, 0)
+        + struct.pack("<HI", 15, _rk_int(1))
+        + struct.pack("<HI", 15, 1 << 16)
+    )
+    stream = b.xls_stream({"M": [["a"]]}, sheet_extras={"M": _rec(0x00BD, record)})
+    with pytest.raises(LegacyCorrupt, match="cell record is truncated"):
+        read_xls(_xls_stream_path(tmp_path, stream))
+
+
+def test_cells_out_of_order_and_cells_written_twice(tmp_path):
+    """Rows and columns come out in order; a cell written twice keeps the last value, also
+    when that is a formula's empty text."""
+    cells = (
+        _number(3, 1, 31.0)
+        + _number(3, 0, 30.0)
+        + _label(1, 2, "one-two")
+        + _number(0, 0, 1.0)
+        + _label(1, 0, "one-zero")
+        + _number(0, 0, 2.0)
+        + _formula(0, 1, _result(1, 1))
+        + _label(0, 1, "overwritten formula")
+        + _number(0, 2, 5.0)
+        + _formula(0, 2, _result(3))  # empty text replaces the 5
+    )
+    stream = b.xls_stream({"O": []}, sheet_extras={"O": cells})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+        "[sheet: O]\n2 | overwritten formula\none-zero | one-two\n30 | 31"
+    )
+
+
+@pytest.mark.parametrize(
+    ("codepage", "encoding", "raw", "text"),
+    [
+        (1251, "cp1251", "Привет".encode("cp1251"), "Привет"),
+        (1252, "cp1252", b"\x80uro caf\xe9", "€uro café"),
+        (None, "latin-1", b"\x80uro caf\xe9", "\x80uro café"),  # no CODEPAGE: Latin-1
+        (10000, "mac-roman", b"caf\x8e", "café"),
+        (32769, "cp1252", b"\x80uro", "€uro"),
+        (932, "cp932", "日本語".encode("cp932"), "日本語"),  # two bytes a character
+        (950, "cp950", "中文字".encode("cp950"), "中文字"),
+    ],
+    ids=["cp1251", "cp1252", "none", "mac-roman", "32769", "cp932", "cp950"],
+)
+def test_biff5_text_decodes_in_the_workbooks_code_page(tmp_path, codepage, encoding, raw, text):
+    """LABEL, RSTRING, a formula's STRING and the sheet name are byte strings in BIFF5,
+    counted in bytes, not characters. A control character in a sheet name (U+0080 from
+    Latin-1) is written as a space in its header."""
+    label = _rec(0x0204, struct.pack("<HHHH", 0, 0, 15, len(raw)) + raw)
+    rstring = _rec(0x00D6, struct.pack("<HHHH", 0, 1, 15, len(raw)) + raw + b"\x00")
+    string = _rec(0x0207, struct.pack("<H", len(raw)) + raw)
+    extras = label + rstring + _formula(0, 2, _TEXT_RESULT) + string
+    name = raw.decode(encoding)
+    stream = b.biff5_stream(
+        {name: []}, sheet_extras={name: extras}, codepage=codepage, encoding=encoding
+    )
+    path = b.build_cfb(tmp_path / "a.xls", {"Book": stream})
+    header = text.replace("\x80", " ")
+    assert read_xls(path) == f"[sheet: {header}]\n{text} | {text} | {text}"
+
+
+def test_every_code_page_names_a_codec_python_has():
+    import codecs
+
+    for name in {*legacy_office._CODEPAGES.values(), legacy_office._NO_CODEPAGE}:
+        assert codecs.lookup(name)
+
+
+def test_shared_strings_split_across_continue_records(tmp_path):
+    """A string goes on in the next record with a new options byte, switching between 8-bit
+    and UTF-16; rich-text runs and phonetic data go on across records too, without one; a
+    string that starts a record has no extra byte."""
+    parts = [
+        struct.pack("<HB", 10, 0) + b"abcde",  # "abcdeFGHIJ": 5 characters here,
+        b"\x01" + "FG".encode("utf-16-le"),  # 2 in UTF-16,
+        b"\x00" + b"HIJ" + struct.pack("<HB", 3, 1) + "✓".encode("utf-16-le"),  # "✓ab"
+        b"\x00" + b"ab" + struct.pack("<HBH", 4, 0x08, 2) + b"rich" + struct.pack("<HH", 0, 1),
+        struct.pack("<HH", 2, 2)  # the second run of "rich"
+        + struct.pack("<HB", 3, 0)
+        + b"end"
+        + struct.pack("<HBi", 2, 0x04, 6)
+        + b"ph"
+        + b"\x01\x02\x03",  # half of the phonetic bytes of "ph"
+        b"\x04\x05\x06" + struct.pack("<HB", 3, 0) + b"fin" + struct.pack("<HB", 2, 0) + b"gg",
+        struct.pack("<HB", 2, 1) + "hé".encode("utf-16-le"),
+    ]
+    cells = b"".join(_labelsst(i // 4, i % 4, i) for i in range(8))
+    stream = b.xls_stream({"SST": []}, sst=_sst(8, *parts), sheet_extras={"SST": cells})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+        "[sheet: SST]\nabcdeFGHIJ | ✓ab | rich | end\nph | fin | gg | hé"
+    )
+
+
+def test_a_cell_naming_a_shared_string_that_does_not_exist_is_refused(tmp_path):
+    stream = b.xls_stream({"S": [["a"]]}, sheet_extras={"S": _labelsst(1, 0, 1)})
+    with pytest.raises(LegacyCorrupt, match="shared string that does not exist"):
+        read_xls(_xls_stream_path(tmp_path, stream))
+
+
+def _string(text: str) -> bytes:
+    """A BIFF8 STRING record: the text result of the FORMULA before it."""
+    try:
+        return _rec(0x0207, struct.pack("<HB", len(text), 0) + text.encode("latin-1"))
+    except UnicodeEncodeError:
+        return _rec(0x0207, struct.pack("<HB", len(text), 1) + text.encode("utf-16-le"))
+
+
+def test_cached_formula_results(tmp_path):
+    array = _rec(0x0221, struct.pack("<HHBBBxxxxxH", 1, 1, 0, 0, 0, 0))
+    cells = (
+        _formula(0, 0, _result(1, 0))
+        + _formula(0, 1, _result(1, 1))
+        + _formula(0, 2, _result(1, 2))  # any value but 0 is true
+        + _formula(1, 0, _result(2, 0x2A))
+        + _formula(1, 1, _result(2, 0x00))
+        + _formula(1, 2, _result(2, 0x63))  # not an error code: #N/A
+        + _formula(2, 0, _result(3))  # empty text
+        + _formula(2, 1, struct.pack("<d", 46024.25), xf=17)  # a number with a date format
+        + _formula(2, 2, struct.pack("<d", -7.25))
+        + _formula(3, 0, _TEXT_RESULT)
+        + _string("")
+        + _formula(3, 1, _TEXT_RESULT)
+        + _string("✓ ok")
+        + _formula(3, 2, _TEXT_RESULT)
+        + array
+        + _string("after array")
+        + _formula(3, 3, _TEXT_RESULT)
+        + _rec(0x0236, b"\0" * 16)  # TABLEOP
+        + _string("  after tableop  ")
+    )
+    stream = b.xls_stream({"F": []}, sheet_extras={"F": cells})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+        "[sheet: F]\nFalse | True | True\n#N/A | #NULL! | #N/A\n2026-01-02 06:00:00 | -7.25\n"
+        "✓ ok | after array | after tableop"
+    )
+
+
+@pytest.mark.parametrize(
+    ("chars", "parts", "message"),
+    [
+        (3, [b"\x00abcd"], "longer than its count"),
+        (6, [b"\x00abc"], "cut off"),  # no CONTINUE follows
+    ],
+)
+def test_a_formula_text_whose_count_does_not_match_is_refused(tmp_path, chars, parts, message):
+    string = _rec(0x0207, struct.pack("<H", chars) + parts[0])
+    stream = b.xls_stream({"S": [[1]]}, sheet_extras={"S": _formula(1, 0, _TEXT_RESULT) + string})
+    with pytest.raises(LegacyCorrupt, match=message):
+        read_xls(_xls_stream_path(tmp_path, stream))
+
+
+def test_boolean_and_error_cells(tmp_path):
+    codes = [0x00, 0x07, 0x0F, 0x17, 0x1D, 0x24, 0x2A, 0x63]
+    errors = b"".join(
+        _rec(0x0205, struct.pack("<HHHBB", 0, c, 15, code, 1)) for c, code in enumerate(codes)
+    )
+    bools = b"".join(
+        _rec(0x0205, struct.pack("<HHHBB", 1, c, 15, value, 0)) for c, value in enumerate((0, 1, 2))
+    )
+    stream = b.xls_stream({"E": []}, sheet_extras={"E": errors + bools})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+        "[sheet: E]\n#NULL! | #DIV/0! | #VALUE! | #REF! | #NAME? | #NUM! | #N/A | #N/A\n"
+        "False | True | True"
+    )
+
+
+_EDGE_NUMBERS = [
+    float("nan"), float("inf"), float("-inf"), -0.0, 1e15, 999999999999999.0, 1e-7,
+    123456789.123, -1e16, 2.0**53,
+]  # fmt: skip
+_EDGE_DATES = [
+    float("nan"), float("inf"), 1e10, -1.0, 0.0, 0.25, 59.0, 60.0, 61.0, 0.999999999,
+    2958465.9999, -0.25,
+]  # fmt: skip
+_EDGE_NUMBERS_TEXT = (
+    "nan | inf | -inf | 0 | 1000000000000000.0 | 999999999999999 | 1e-07 | 123456789.123"
+    " | -1e+16 | 9007199254740992.0"
+)
+
+
+@pytest.mark.parametrize(
+    ("datemode", "dates"),
+    [
+        (
+            0,
+            "nan | inf | 10000000000 | -1 | 00:00:00 | 06:00:00"
+            " | 1900-02-28 00:00:00 | 1900-02-28 00:00:00 | 1900-03-01 00:00:00"
+            " | 1900-01-01 00:00:00 | 9999-12-31 23:59:51.360000 | -0.25",
+        ),
+        (
+            1,
+            "nan | inf | 10000000000 | -1 | 00:00:00 | 06:00:00"
+            " | 1904-02-29 00:00:00 | 1904-03-01 00:00:00 | 1904-03-02 00:00:00"
+            " | 1904-01-02 00:00:00 | 2958465.9999 | -0.25",
+        ),
+    ],
+    ids=["1900", "1904"],
+)
+def test_numbers_and_dates_at_the_edges(tmp_path, datemode, dates):
+    """The 1900 system counts Excel's 1900-02-29 from serial 60 on; a serial no date can
+    hold, a negative one too, is written as a number; below one day only the time is
+    written, and a time that rounds up to a whole day is the next day, as openpyxl reads
+    it from an .xlsx."""
+    cells = b"".join(_number(0, c, v) for c, v in enumerate(_EDGE_NUMBERS))
+    cells += b"".join(_number(1, c, v, xf=17) for c, v in enumerate(_EDGE_DATES))
+    stream = b.xls_stream({"N": []}, sheet_extras={"N": cells}, datemode=datemode)
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+        f"[sheet: N]\n{_EDGE_NUMBERS_TEXT}\n{dates}"
+    )
+
+
+_DATE_FORMATS = [  # (number format, whether a number in it reads as a date)
+    ("yyyy-mm-dd", True),
+    ('"Total: "0.00', False),
+    ('"yyyy"0', False),  # quoted text does not count
+    ("[Red]0.00", False),
+    ("[h]:mm:ss", True),
+    ("\\d0", False),  # an escaped character does not count
+    ("d\\-m", True),
+    ("0.00E+00", False),
+    ("@", False),
+    ("General", False),
+    ('#,##0 "days"', False),
+    ("mm/dd/yy;@", True),
+    ("[$-409]d-mmm-yy", True),
+    ('h "0"', True),
+    ("yy0", True),  # more date characters than digit placeholders
+    ("y00", False),
+    ("[yyyy", True),  # a bracket that is never closed stays
+    ('""', False),
+    ("*d0", False),  # nor does the character after * or _
+    ("_d0", False),
+    ("[Blue][h]", False),
+    ("ss;0", True),
+    ("GENERAL", False),
+    ('0.0" h"', False),
+    ('"', False),
+    ('mmm "["d', True),
+    ("[[h]]", False),  # "[[h]" goes, "]" stays
+    ("h]", True),
+    ("yyyy年m月d日", True),
+]
+
+
+def _format(key: int, text: str) -> bytes:
+    """A BIFF8 FORMAT record."""
+    try:
+        chars, flag = text.encode("latin-1"), 0
+    except UnicodeEncodeError:
+        chars, flag = text.encode("utf-16-le"), 1
+    return _rec(0x041E, struct.pack("<HHB", key, len(text), flag) + chars)
+
+
+def _xf(format_key: int) -> bytes:
+    """A BIFF8 XF record naming ``format_key``."""
+    return _rec(0x00E0, struct.pack("<HHHBBBBIiH", 0, format_key, 0, 0, 0, 0, 0, 0, 0, 0))
+
+
+def test_date_formats(tmp_path):
+    """Custom formats, built-in formats as XFs name them, and the order of the records."""
+    labels = [f"custom {text}" for text, _ in _DATE_FORMATS]
+    dated = [is_date for _, is_date in _DATE_FORMATS]
+    records = b"".join(_format(164 + i, text) for i, (text, _) in enumerate(_DATE_FORMATS))
+    records += b"".join(_xf(164 + i) for i in range(len(_DATE_FORMATS)))
+    records += _xf(200) + _format(200, "yyyy")  # the XF comes first: it reads as General
+    records += _format(14, "0.00")  # a built-in date format redefined
+    records += _format(201, "0.0") + _format(201, "dd")  # the last definition counts
+    for label, key, is_date in [
+        ("XF before its FORMAT", None, False),
+        ("built-in 14 redefined", 14, False),
+        ("built-in 47", 47, True),
+        ("built-in 49", 49, False),
+        ("not built-in 23", 23, False),
+        ("built-in 81", 81, True),
+        ("built-in 59", 59, False),
+        ("unknown 300", 300, False),
+        ("redefined custom", 201, True),
+    ]:
+        labels.append(label)
+        dated.append(is_date)
+        records += _xf(key) if key is not None else b""
+    # The builder writes XFs 0-18; these follow, one per row.
+    cells = b"".join(_number(row, 1, 46024.5, xf=19 + row) for row in range(len(labels)))
+    stream = b.xls_stream(
+        {"Formats": [[label] for label in labels]},
+        globals_extras=records,
+        sheet_extras={"Formats": cells},
+    )
+    expected = [
+        f"{label} | {'2026-01-02 12:00:00' if is_date else '46024.5'}"
+        for label, is_date in zip(labels, dated, strict=True)
+    ]
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == "[sheet: Formats]\n" + "\n".join(
+        expected
+    )
+
+
+def test_the_date_format_check_is_linear():
+    """The cap on a format's length is not what keeps the check fast: the regular expression
+    that drops bracketed sections elsewhere takes 2.7 s for 100,000 unclosed brackets."""
+    started = time.perf_counter()
+    assert not legacy_office._is_date_format("[" * 100_000)
+    assert legacy_office._is_date_format("[" + "d" * 100_000)
+    assert not legacy_office._is_date_format("[]" * 50_000)
+    assert time.perf_counter() - started < 0.5
+
+
+def _boundsheet(offset: int, kind: int, name: str) -> bytes:
+    payload = struct.pack("<iBBBB", offset, 0, kind, len(name), 0) + name.encode()
+    return _rec(0x0085, payload)
+
+
+def test_hidden_worksheets_are_read_and_other_sheet_kinds_are_not(tmp_path):
+    """A chart, a macro sheet and a VBA module are listed in the globals and skipped,
+    wherever their offsets point."""
+    others = (
+        _boundsheet(0, 2, "Chart") + _boundsheet(0x7FFFFFFF, 1, "Macro") + _boundsheet(-1, 6, "VBA")
+    )
+    stream = b.xls_stream(
+        {"Visible": [["v"]], "Hidden": [["h"]], "VeryHidden": [["vh"]]},
+        visibility={"Hidden": 1, "VeryHidden": 2},
+        globals_extras=others,
+    )
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+        "[sheet: Visible]\nv\n\n[sheet: Hidden]\nh\n\n[sheet: VeryHidden]\nvh"
+    )
+
+
+def test_sheets_are_read_in_the_order_of_the_globals_not_of_the_stream(tmp_path):
+    stream = bytearray(b.xls_stream({"First": [["1st"]], "Second": [["2nd"]]}))
+    records = []
+    pos = 0
+    while len(records) < 2:  # swap the two worksheet offsets
+        opcode, length = struct.unpack_from("<HH", stream, pos)
+        if opcode == 0x0085:
+            records.append(pos)
+        pos += 4 + length
+    first, second = (struct.unpack_from("<I", stream, r + 4)[0] for r in records)
+    struct.pack_into("<I", stream, records[0] + 4, second)
+    struct.pack_into("<I", stream, records[1] + 4, first)
+    assert read_xls(_xls_stream_path(tmp_path, bytes(stream))) == (
+        "[sheet: First]\n2nd\n\n[sheet: Second]\n1st"
+    )
 
 
 def test_the_xls_through_the_registry(tmp_path):
@@ -826,24 +1247,12 @@ def test_the_xls_through_the_registry(tmp_path):
     assert parsed.media == []
 
 
-def test_the_workbook_is_released_even_when_reading_stops_early(tmp_path, monkeypatch):
-    """An early stop must still call xlrd's release_resources (it frees the workbook bytes)."""
-    import xlrd.book
-
-    released: list[bool] = []
-    original = xlrd.book.Book.release_resources
-
-    def _count(self):
-        released.append(True)
-        original(self)
-
-    monkeypatch.setattr(xlrd.book.Book, "release_resources", _count)
+def test_a_workbook_stopped_by_the_deadline_is_not_held_open(tmp_path, monkeypatch):
     path = b.build_xls(tmp_path / "a.xls", {"S": [["x"]]})
-    monkeypatch.setattr(legacy_office, "DEADLINE_S", -1)  # expires after the workbook opened
+    monkeypatch.setattr(legacy_office, "DEADLINE_S", -1)  # expires once the sheets are read
     with pytest.raises(LegacyCorrupt, match="time limit"):
         read_xls(path)
-    assert released == [True]
-    path.unlink()  # not held open
+    path.unlink()  # not held open (Windows refuses to delete an open file)
 
 
 # --- .xls: formats that are refused -------------------------------------------
@@ -1042,12 +1451,9 @@ def test_the_deadline_stops_a_slow_file(tmp_path, monkeypatch):
 
 
 def test_a_looping_mini_stream_chain_cannot_hang_the_xls_reader(tmp_path):
-    """xlrd's own container parser follows a mini-stream chain with no loop check.
-
-    The last mini sector of the workbook points back at its first. olefile reads exactly
-    the declared number of sectors, so the stream is whole; handing xlrd the file instead
-    of the stream would make it loop and grow memory without end.
-    """
+    """The last mini sector of the workbook points back at its first. olefile reads exactly
+    the declared number of sectors, so the stream is whole; a container parser that followed
+    the chain until it ends would loop and grow memory without end."""
     stream = b.xls_stream({"S": [["looped"]]})
     assert len(stream) < b.MINI_CUTOFF  # lives in the mini stream
     data = bytearray(b.cfb_bytes({"Workbook": stream}))
@@ -1086,13 +1492,14 @@ def test_olefile_stays_silent_on_hostile_files(tmp_path, caplog):
     assert not [r for r in caplog.records if r.name == "olefile"]
 
 
-# --- hostile workbooks: records xlrd would amplify -----------------------------
+# --- hostile workbooks: records a reader could amplify ----------------------------
 
 _HLINK_GUID = bytes.fromhex("d0c9ea79f9bace118c8200aa004ba90b")
 
 
 def _hlink(rows: int, cols: int) -> bytes:
-    """An HLINK record over ``rows`` x ``cols`` cells: 32 bytes of file, rows*cols for xlrd."""
+    """An HLINK record over ``rows`` x ``cols`` cells: 32 bytes of file, and rows*cols
+    entries for a reader that maps every cell of the range."""
     payload = struct.pack("<HHHH16s4si", 0, rows - 1, 0, cols - 1, _HLINK_GUID, b"\x02\0\0\0", 0)
     return b.biff_record(0x01B8, payload)
 
@@ -1113,8 +1520,8 @@ def _peak_bytes(call) -> tuple[object, int]:
 
 
 def test_a_hyperlink_over_a_huge_range_costs_no_memory(tmp_path):
-    """xlrd records a dict entry per cell of the range, even without formatting_info:
-    1,000 x 1,000 cells take 130 MB there, and 2,000 x 2,000 take 536 MB for 3 KB of file."""
+    """A reader that maps every cell of the range needs 130 MB for 1,000 x 1,000 cells,
+    and 536 MB for 2,000 x 2,000: 3 KB of file."""
     path = _xls_with(tmp_path, _hlink(1000, 1000))
     assert path.stat().st_size < 5000
     text, peak = _peak_bytes(lambda: read_xls(path))
@@ -1123,25 +1530,17 @@ def test_a_hyperlink_over_a_huge_range_costs_no_memory(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("record", "handler"),
-    [
-        (0x01B8, "handle_hlink"),
-        (0x0800, "handle_quicktip"),
-        (0x005D, "handle_obj"),
-        (0x01B6, "handle_txo"),
-        (0x001C, "handle_note"),
-    ],
+    "record",
+    [0x01B8, 0x0800, 0x005D, 0x01B6, 0x001C],
+    ids=["HLINK", "QUICKTIP", "OBJ", "TXO", "NOTE"],
 )
-def test_records_that_cannot_change_a_cell_never_reach_xlrd(tmp_path, monkeypatch, record, handler):
-    import xlrd.sheet
-
-    calls = []
-    monkeypatch.setattr(xlrd.sheet.Sheet, handler, lambda *a, **k: calls.append(handler))
+def test_records_that_hold_no_cell_are_stepped_over(tmp_path, record):
     # A CONTINUE record follows, as it does after a text box; the cell after it must survive.
-    extra = b.biff_record(record, b"\0" * 24) + b.biff_record(0x003C, b"\0hello")
+    extra = (
+        b.biff_record(record, b"\0" * 24) + b.biff_record(0x003C, b"\0hello") + _number(1, 0, 5.0)
+    )
     path = _xls_with(tmp_path, extra)
-    assert read_xls(path) == "[sheet: S]\nhello"
-    assert calls == []
+    assert read_xls(path) == "[sheet: S]\nhello\n5"
 
 
 def test_neutralized_records_leave_every_cell_and_the_other_sheets_alone(tmp_path):
@@ -1153,14 +1552,14 @@ def test_neutralized_records_leave_every_cell_and_the_other_sheets_alone(tmp_pat
     assert read_xls(path) == read_xls(plain) == "[sheet: One]\na | 1\nb | 2\n\n[sheet: Two]\nz"
 
 
-def test_records_after_an_embedded_chart_are_neutralized_too(tmp_path):
-    """xlrd skips an embedded BOF to its first EOF; the walk here must end the sheet where
-    xlrd does, or a record behind the chart escapes it."""
+def test_cells_after_an_embedded_chart_are_read_and_the_chart_is_not(tmp_path):
+    """An embedded chart runs from its BOF to the first EOF: the sheet goes on after it."""
     chart_bof = b.biff_record(0x0809, struct.pack("<HHHHII", 0x0600, 0x0020, 0, 0, 0, 6))
-    chart = chart_bof + b.biff_record(0x005D, b"\0" * 8) + b.biff_record(0x000A)
-    path = _xls_with(tmp_path, chart + _hlink(1000, 1000))
+    in_chart = _number(5, 0, 66.0)  # inside the chart: not a cell of the sheet
+    chart = chart_bof + b.biff_record(0x005D, b"\0" * 8) + in_chart + b.biff_record(0x000A)
+    path = _xls_with(tmp_path, chart + _hlink(1000, 1000) + _number(1, 0, 2.0))
     text, peak = _peak_bytes(lambda: read_xls(path))
-    assert text == "[sheet: S]\nhello"
+    assert text == "[sheet: S]\nhello\n2"
     assert peak < 5_000_000
 
 
@@ -1168,30 +1567,35 @@ def _rk(row: int, col: int) -> bytes:
     return b.biff_record(0x027E, struct.pack("<HHHI", row, col, 15, 0x3FF00000))
 
 
-def test_one_cell_at_the_last_column_of_every_row_is_refused_before_xlrd_pads_it(tmp_path):
-    """65,535 rows x 256 columns for a 0.9 MB file: 165 MB in xlrd's grid."""
+@pytest.mark.parametrize("max_rows", [2000, 65535])
+def test_one_cell_at_the_last_column_of_every_row_costs_no_padding(tmp_path, max_rows):
+    """65,535 rows x 256 columns for a 0.9 MB file: 165 MB in a grid that pads every row to
+    its last cell. Only the cells that exist are kept, 11 bytes each."""
     path = _xls_with(tmp_path, b"".join(_rk(r, 255) for r in range(65535)))
     started = time.perf_counter()
-    with pytest.raises(LegacyCorrupt, match="spans more than"):
-        read_xls(path)
-    assert time.perf_counter() - started < 2
+    text, peak = _peak_bytes(lambda: read_xls(path, max_rows))
+    assert time.perf_counter() - started < 3
+    assert text == "[sheet: S]\nhello | 1\n" + "\n".join(["1"] * (max_rows - 1))
+    assert peak < 6_000_000
 
 
-def test_the_cell_budget_counts_what_xlrd_allocates(tmp_path, monkeypatch):
-    # Row 0 holds 1 cell, rows 1-3 are empty rows xlrd creates, row 4 is padded to 3 cells.
+def test_the_cell_cap_counts_the_cells_kept(tmp_path, monkeypatch):
+    # "hello" and the RK in row 0 are two cells of one place; the RK in row 4 is the third.
     path = _xls_with(tmp_path, _rk(0, 0) + _rk(4, 2))
-    monkeypatch.setattr(legacy_office, "XLS_MAX_SHEET_CELLS", 7)
-    assert read_xls(path)
-    monkeypatch.setattr(legacy_office, "XLS_MAX_SHEET_CELLS", 6)
-    with pytest.raises(LegacyCorrupt, match="spans more than 6"):
+    monkeypatch.setattr(legacy_office, "XLS_MAX_SHEET_CELLS", 3)
+    assert read_xls(path) == "[sheet: S]\n1\n1"
+    monkeypatch.setattr(legacy_office, "XLS_MAX_SHEET_CELLS", 2)
+    assert read_xls(path, 1) == "[sheet: S]\n1"  # rows beyond the row cap are not kept
+    with pytest.raises(LegacyCorrupt, match="holds more than 2 cells"):
         read_xls(path)
 
 
-def test_a_cell_beyond_the_last_column_is_refused_by_the_walk_not_by_an_assert(tmp_path):
-    """xlrd checks the column with an assert; python -O would let it pad 65,535 columns."""
-    path = _xls_with(tmp_path, _rk(0, 300))
-    with pytest.raises(LegacyCorrupt, match="beyond the last column"):
-        read_xls(path)
+def test_a_cell_beyond_the_last_column_is_stepped_over(tmp_path):
+    """No sheet shows a column past 255: such a cell is left out, the rest of the workbook
+    is read. A MULRK that runs past it keeps the cells up to it."""
+    run = _mulrk(1, 254, [(15, _rk_int(n)) for n in (254, 255, 256, 257)])
+    path = _xls_with(tmp_path, _rk(0, 300) + _rk(0, 65535) + run + _rk(2, 0))
+    assert read_xls(path) == "[sheet: S]\nhello\n254 | 255\n1"
 
 
 def test_worksheets_that_share_bytes_are_refused(tmp_path):
@@ -1209,14 +1613,84 @@ def test_worksheets_that_share_bytes_are_refused(tmp_path):
         read_xls(_corrupt(tmp_path / "a.xls", streams))
 
 
+def _boundsheet_offsets(stream: bytes) -> list[int]:
+    """Where the offset of each BOUNDSHEET record of the globals sits in ``stream``."""
+    found, pos = [], 0
+    while True:
+        opcode, length = struct.unpack_from("<HH", stream, pos)
+        if opcode == 0x000A:
+            return found
+        if opcode == 0x0085:
+            found.append(pos + 4)
+        pos += 4 + length
+
+
+def test_worksheets_at_the_same_offset_are_refused_before_any_is_read(tmp_path, monkeypatch):
+    """A million BOUNDSHEET records that all name one worksheet: refused while the offsets
+    are checked, not after the sheets before them are read."""
+    stream = b.xls_stream({"One": [["a"]], "Two": [["b"]], "Three": [["c"]]})
+    at = _boundsheet_offsets(stream)
+    second = struct.unpack_from("<I", stream, at[1])[0]
+    streams = _with({"Workbook": stream}, "Workbook", at[2], "<I", second)
+    read: list[int] = []
+    real = legacy_office._read_sheet
+    monkeypatch.setattr(
+        legacy_office,
+        "_read_sheet",
+        lambda book, start, *a: read.append(start) or real(book, start, *a),
+    )
+    with pytest.raises(LegacyCorrupt, match="same offset"):
+        read_xls(_corrupt(tmp_path / "a.xls", streams))
+    assert read == []
+
+
+def test_sheets_beyond_the_limit_are_refused(tmp_path, monkeypatch):
+    """Every sheet record costs a name and an offset while the workbook is read; charts and
+    other sheet kinds count too."""
+    monkeypatch.setattr(legacy_office, "XLS_MAX_SHEETS", 3)
+    chart = _boundsheet(0, 2, "Chart")
+    fits = b.xls_stream({"One": [["a"]], "Two": [["b"]]}, globals_extras=chart)
+    assert read_xls(_xls_stream_path(tmp_path, fits)) == "[sheet: One]\na\n\n[sheet: Two]\nb"
+    stream = b.xls_stream({"One": [["a"]], "Two": [["b"]]}, globals_extras=chart * 2)
+    with pytest.raises(LegacyCorrupt, match="more than 3 sheets"):
+        read_xls(_xls_stream_path(tmp_path, stream))
+
+
+def test_the_sheet_offsets_are_checked_against_the_deadline():
+    stream = b.xls_stream({f"S{i}": [] for i in range(1024)})
+    book = legacy_office._read_globals(stream, legacy_office._Deadline())
+    book.deadline._end = float("-inf")
+    with pytest.raises(LegacyCorrupt, match="time limit"):
+        legacy_office._sheet_limits(book)
+
+
+def test_many_sheets_with_one_cell_in_a_far_row_cost_no_more_than_their_cells(tmp_path):
+    """Work for every row number up to the last cell's takes 4 s for 150 sheets of one cell
+    in row 65,534 (a 6 KB stream); only the rows that hold cells are walked."""
+    sheets = {f"S{i}": [] for i in range(150)}
+    stream = b.xls_stream(sheets, sheet_extras=dict.fromkeys(sheets, _rk(65534, 0)))
+    path = _xls_stream_path(tmp_path, stream)
+    started = time.perf_counter()
+    text = read_xls(path, 65535)
+    assert time.perf_counter() - started < 1
+    assert text == "\n\n".join(f"[sheet: S{i}]\n1" for i in range(150))
+
+
+def test_a_sheet_name_cannot_end_its_header_line(tmp_path):
+    """Line breaks and other control characters in a name are written as spaces."""
+    name = "A\r\n[sheet: B]\x00\x85\u2028C"
+    stream = b.xls_stream({name: [["x"]]})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == "[sheet: A  [sheet: B]   C]\nx"
+
+
 def _xls_stream_path(tmp_path: Path, stream: bytes, name: str = "a.xls") -> Path:
     return b.build_cfb(tmp_path / name, {"Workbook": stream})
 
 
 @pytest.mark.parametrize("opcode", [0x0409, 0x0209, 0x0009])
 def test_a_worksheet_behind_an_older_bof_opcode_is_walked_like_any_other(tmp_path, opcode):
-    """xlrd takes any BOF opcode at a worksheet offset; a walk that only knew 0x0809 left
-    such a sheet, and its 1,000 x 1,000 hyperlink (130 MB in xlrd), alone."""
+    """Any BOF opcode opens a worksheet; a walk that only knew 0x0809 left such a sheet,
+    and its 1,000 x 1,000 hyperlink, alone."""
     stream = b.xls_stream(
         {"S": [["hello"]]}, sheet_bof=opcode, sheet_extras={"S": _hlink(1000, 1000)}
     )
@@ -1248,14 +1722,13 @@ def test_a_worksheet_offset_must_point_at_a_worksheet_bof(tmp_path, target):
 
 
 def test_a_worksheet_inside_the_workbook_globals_is_refused(tmp_path):
-    """A BOF and a cell inside the globals, and the sheet offset pointing there: xlrd ignores
-    both while it reads the globals and reads them again as the sheet."""
+    """A BOF and a cell inside the globals, and the sheet offset pointing there: the globals
+    step over both, and the sheet would read them again."""
     sheet_bof = _rec(0x0809, struct.pack("<HHHHII", 0x0600, 0x0010, 0, 0, 0, 6))
     inner = sheet_bof + _rec(0x0203, struct.pack("<HHHd", 0, 0, 15, 7.0))
     stream = bytearray(b.xls_stream({"S": [["x"]]}, globals_extras=inner))
     record, _offset = _sheet_offset(bytes(stream))
     struct.pack_into("<I", stream, record + 4, bytes(stream).index(sheet_bof))
-    assert _raw_xlrd_text(bytes(stream)) == "[sheet: S]\n7"  # xlrd does read it
     with pytest.raises(LegacyCorrupt, match="overlap each other or the workbook globals"):
         read_xls(_xls_stream_path(tmp_path, bytes(stream)))
 
@@ -1264,8 +1737,8 @@ _STRAY_BOF = _rec(0x0809, struct.pack("<HHHHII", 0x0600, 0x0020, 0, 0, 0, 6))
 
 
 def test_a_bof_inside_the_globals_hides_no_later_record(tmp_path):
-    """xlrd reads the globals to their EOF and passes over a BOF; the walk must too, or the
-    sheets (and an encryption record) behind that BOF go unchecked."""
+    """The globals run to their EOF and pass over a BOF; a walk that stopped at the BOF
+    would leave the sheets (and an encryption record) behind it unchecked."""
     stream = b.xls_stream(
         {"S": [["hello"]]}, globals_extras=_STRAY_BOF, sheet_extras={"S": _hlink(1000, 1000)}
     )
@@ -1279,9 +1752,9 @@ def test_a_bof_inside_the_globals_hides_no_later_record(tmp_path):
     assert excinfo.value.reason == "encrypted"
 
 
-def test_dimensions_records_cannot_make_xlrd_allocate_the_rows_again(tmp_path):
-    """Every DIMENSIONS record resets xlrd's row count, and the next cell in row 9,999 then
-    appends 10,000 rows again: 20 pairs of records (0.7 KB) cost 27 MB."""
+def test_dimensions_records_change_nothing_and_cost_nothing(tmp_path):
+    """A reader whose row count every DIMENSIONS record resets appends 10,000 rows again
+    at the next cell in row 9,999: 20 pairs of records (0.7 KB) cost 27 MB."""
     cell = _rec(0x0203, struct.pack("<HHHd", 9999, 0, 15, 1.0))
     dimensions = _rec(0x0200, struct.pack("<IIHHH", 0, 1, 0, 1, 0))
     path = _xls_with(tmp_path, (cell + dimensions) * 20, cells=((1,),))
@@ -1299,26 +1772,23 @@ def _doubling_names(count: int) -> bytes:
     return names
 
 
-def test_names_never_reach_xlrd(tmp_path):
-    """xlrd evaluates every name at the end of the globals: the text doubles per name (16
-    names of 3.5 KB take 17 MB, 18 names 67 MB)."""
+def test_names_are_not_evaluated(tmp_path):
+    """A reader that evaluates every defined name doubles the text per name: 16 names of
+    3.5 KB take 17 MB, 18 names 67 MB."""
     stream = b.xls_stream({"S": [["hello"]]}, globals_extras=_doubling_names(16))
     text, peak = _peak_bytes(lambda: read_xls(_xls_stream_path(tmp_path, stream)))
     assert text == "[sheet: S]\nhello"
     assert peak < 5_000_000
 
 
-def test_format_records_beyond_the_limit_are_refused(tmp_path, monkeypatch):
-    """xlrd builds an object of about 800 bytes per XF record of 24 bytes."""
-    monkeypatch.setattr(legacy_office, "XLS_MAX_FORMATS", 20)  # the builder writes 19 XFs
-    xf = _rec(0x00E0, struct.pack("<HHHBBBBIiH", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-    number_format = _rec(0x041E, struct.pack("<HHB", 200, 1, 0) + b"0")
-    fits = b.xls_stream({"S": [["x"]]}, globals_extras=xf + number_format * 20)
-    assert read_xls(_xls_stream_path(tmp_path, fits)) == "[sheet: S]\nx"
-    for extra in (xf * 2, number_format * 21):
-        stream = b.xls_stream({"S": [["x"]]}, globals_extras=extra)
-        with pytest.raises(LegacyCorrupt, match="more than 20 format records"):
-            read_xls(_xls_stream_path(tmp_path, stream))
+def test_many_format_records_are_read(tmp_path):
+    """A FORMAT index and an XF index are 16 bits, so what is kept of them is bounded
+    whatever their count; the work per record is bounded by its bytes. 9,000 of each, more
+    than Excel writes, and the XF after them still names its date format."""
+    extra = _format(201, "0.00") * 9000 + _format(200, "yyyy-mm-dd") + _xf(0) * 9000 + _xf(200)
+    cells = _number(1, 0, 46024.0, xf=19 + 9000)
+    stream = b.xls_stream({"S": [["x"]]}, globals_extras=extra, sheet_extras={"S": cells})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == "[sheet: S]\nx\n2026-01-02 00:00:00"
 
 
 def test_a_formula_whose_text_result_is_missing_is_refused(tmp_path):
@@ -1329,7 +1799,7 @@ def test_a_formula_whose_text_result_is_missing_is_refused(tmp_path):
 
 @pytest.mark.parametrize("count", [-1, 1_000_000])
 def test_a_shared_string_count_beyond_its_bytes_is_refused(tmp_path, count):
-    """xlrd loops over the declared count: a million strings from 4 bytes take 1.3 s."""
+    """A loop over the declared count takes 1.3 s for a million strings from 4 bytes."""
     stream = b.xls_stream({"S": [[1]]}, sst=_sst(count, b"\x01\x00\x00a"))
     started = time.perf_counter()
     with pytest.raises(LegacyCorrupt, match="counts more strings than it holds"):
@@ -1337,13 +1807,12 @@ def test_a_shared_string_count_beyond_its_bytes_is_refused(tmp_path, count):
     assert time.perf_counter() - started < 1
 
 
-def test_a_negative_phonetic_size_cannot_send_xlrd_back_over_the_strings(tmp_path):
-    """The phonetic size points back to the string's own start, so xlrd decodes the same
-    3,000 characters once for every string the count still allows."""
+def test_a_negative_phonetic_size_cannot_send_the_reader_back_over_the_strings(tmp_path):
+    """The phonetic size points back to the string's own start: a reader that follows it
+    decodes the same 3,000 characters once for every string the count allows."""
     text = b"x" * 3000
     string = struct.pack("<HBi", len(text), 0x04, -(len(text) + 7)) + text
     stream = b.xls_stream({"S": [[1]]}, sst=_sst(len(string) // 3, string))
-    assert len(_raw_xlrd_text(stream)) < 100  # xlrd reads it without complaint
     with pytest.raises(LegacyCorrupt, match="negative phonetic size"):
         read_xls(_xls_stream_path(tmp_path, stream))
 
@@ -1364,50 +1833,51 @@ def test_cells_that_share_one_long_string_are_cut_at_the_character_limit(
     assert "cut at 2500 characters" in caplog.text
 
 
-def test_a_number_format_longer_than_excel_allows_is_refused(tmp_path):
-    """xlrd's date check is quadratic in the format's length: one 64 KB format of "[" takes
-    it 1.1 s, twenty take 23 s, all inside open_workbook where no deadline reaches."""
-    longest = _rec(0x041E, struct.pack("<HHB", 200, 255, 0) + b"[" * 255)
-    fits = b.xls_stream({"S": [["x"]]}, globals_extras=longest)
-    assert read_xls(_xls_stream_path(tmp_path, fits)) == "[sheet: S]\nx"
-    too_long = _rec(0x041E, struct.pack("<HHB", 200, 256, 0) + b"[" * 256)
-    padded = _rec(0x041E, struct.pack("<HHB", 200, 1, 0) + b"[" + b"\0" * 600)
-    for extra in (too_long, padded):
-        stream = b.xls_stream({"S": [["x"]]}, globals_extras=extra)
-        with pytest.raises(LegacyCorrupt, match="longer than 255 characters"):
-            read_xls(_xls_stream_path(tmp_path, stream))
+@pytest.mark.parametrize(("chars", "shown"), [(255, "2026-01-02 00:00:00"), (256, "46024")])
+def test_a_number_format_longer_than_excel_allows_is_not_a_date(tmp_path, chars, shown):
+    """Excel allows 255 characters; a longer format is not decoded, so the date check
+    reads no more than that, and the workbook is still read."""
+    extra = _format(200, "d" * chars) + _xf(200)
+    cells = _number(1, 0, 46024.0, xf=19)
+    stream = b.xls_stream({"S": [["x"]]}, globals_extras=extra, sheet_extras={"S": cells})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == f"[sheet: S]\nx\n{shown}"
 
 
-def test_a_long_format_in_a_biff5_workbook_is_refused_too(tmp_path, monkeypatch):
+def test_a_long_format_in_a_biff5_workbook_is_not_a_date_either(tmp_path, monkeypatch):
     """BIFF5 counts a format's characters in one byte; the check must read that byte."""
     monkeypatch.setattr(legacy_office, "XLS_MAX_FORMAT_CHARS", 8)
-    for chars, refused in ((8, False), (9, True)):
-        extra = _rec(0x041E, struct.pack("<HB", 164, chars) + b"0" * chars)
-        stream = b.biff5_stream({"S": [["x"]]}, globals_extras=extra)
+    xf = _rec(0x00E0, struct.pack("<HHHBBIi", 0, 164, 0, 0, 0, 0, 0))
+    cells = _rec(0x0203, struct.pack("<HHHd", 1, 0, 19, 46024.0))
+    for chars, shown in ((8, "2026-01-02 00:00:00"), (9, "46024")):
+        extra = _rec(0x041E, struct.pack("<HB", 164, chars) + b"d" * chars) + xf
+        stream = b.biff5_stream({"S": [["x"]]}, globals_extras=extra, sheet_extras={"S": cells})
         path = b.build_cfb(tmp_path / f"{chars}.xls", {"Book": stream})
-        if refused:
-            with pytest.raises(LegacyCorrupt, match="longer than 8 characters"):
-                read_xls(path)
-        else:
-            assert read_xls(path) == "[sheet: S]\nx"
+        assert read_xls(path) == f"[sheet: S]\nx\n{shown}"
 
 
-def test_formatting_runs_in_the_shared_strings_are_capped(tmp_path, monkeypatch):
-    """xlrd keeps a tuple per run even without formatting_info: 3.1 MB of runs take 107 MB."""
-    monkeypatch.setattr(legacy_office, "XLS_MAX_SST_RUNS", 10)
+def test_formatting_runs_in_the_shared_strings_are_stepped_over_whatever_their_number(tmp_path):
+    """Runs are stepped over a record at a time, so their number costs nothing: 20,000
+    strings with 4 runs each, as a formatted export may hold, are read."""
 
-    def rich(runs: int) -> bytes:  # an empty string with ``runs`` formatting runs
-        return struct.pack("<HBH", 0, 0x08, runs) + struct.pack("<HH", 0, 0) * runs
+    def rich(n: int) -> bytes:  # a string with 4 formatting runs
+        return struct.pack("<HBH", 6, 0x08, 4) + f"s{n:05d}".encode() + struct.pack("<HH", 0, 1) * 4
 
-    fits = b.xls_stream({"S": [[1]]}, sst=_sst(2, rich(4) + rich(6)))
-    assert read_xls(_xls_stream_path(tmp_path, fits)) == "[sheet: S]\n1"
-    stream = b.xls_stream({"S": [[1]]}, sst=_sst(2, rich(4) + rich(7)))
-    with pytest.raises(LegacyCorrupt, match="more than 10 formatting runs"):
-        read_xls(_xls_stream_path(tmp_path, stream))
+    count = 20_000
+    parts, part = [], b""
+    for n in range(count):
+        if len(part) + 30 > 8000:
+            parts.append(part)
+            part = b""
+        part += rich(n)
+    parts.append(part)
+    cells = _labelsst(1, 0, 0) + _labelsst(1, 1, count - 1)
+    stream = b.xls_stream({"S": [[1]]}, sst=_sst(count, *parts), sheet_extras={"S": cells})
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == "[sheet: S]\n1\ns00000 | s19999"
 
 
 def test_shared_strings_that_run_past_their_table_are_refused(tmp_path):
-    """Only xlrd's assert stops this one; under python -O it reads the last record again."""
+    """A reader that stops this one with an assert only reads the last record again under
+    python -O."""
     stream = b.xls_stream({"S": [[1]]}, sst=_sst(2, b"\x03\x00\x00abc"))
     with pytest.raises(LegacyCorrupt, match="run past the end of their table"):
         read_xls(_xls_stream_path(tmp_path, stream))
@@ -1601,11 +2071,24 @@ def test_mutated_doc_files_only_ever_raise_the_modules_own_errors(tmp_path):
     _fuzz(tmp_path, streams, read_doc, parse)
 
 
-def test_mutated_xls_files_only_ever_raise_the_modules_own_errors(tmp_path):
+def _fuzz_seed(kind: str) -> dict[str, bytes]:
     sheets = {
         "One": [["a", 1, 2.5, True], [dt.date(2026, 1, 2), b.XlsError(7), "text"]],
         "Two": [["z"]],
     }
-    streams = {"Workbook": b.xls_stream(sheets)}
+    if kind == "biff8":
+        return {"Workbook": b.xls_stream(sheets)}
+    if kind == "rich-biff8":
+        return {"Workbook": _rich_biff8_stream()}
+    rstring = _rec(0x00D6, struct.pack("<HHHH", 2, 0, 15, 4) + b"r\xe9ch\x00")
+    string = _rec(0x0207, struct.pack("<H", 3) + b"f\xe9x")
+    extras = _formula(2, 1, _TEXT_RESULT) + string + rstring
+    biff5 = {"One": [["a", 1, 2.5, True], [dt.date(2026, 1, 2), "text"]], "Two": [["z"]]}
+    return {"Book": b.biff5_stream(biff5, sheet_extras={"One": extras})}
+
+
+@pytest.mark.parametrize("seed", ["biff8", "rich-biff8", "biff5"])
+def test_mutated_xls_files_only_ever_raise_the_modules_own_errors(tmp_path, seed):
+    streams = _fuzz_seed(seed)
     parse = lambda p: parser_registry.parse_xls(p, ParserExtensionConfig(), None)  # noqa: E731
     _fuzz(tmp_path, streams, read_xls, parse)

@@ -52,25 +52,28 @@ download LibreOffice.
   it leaves out the text of tracked deletions and keeps hidden text. It does not read styles, so a
   character style that marks deletion is not seen. If the formatting tables are damaged, it keeps
   all text, deleted text included, instead of dropping the document.
-- **`.xls`:** Excel 5.0 and newer (BIFF5 and BIFF8). `xlrd` (BSD) reads the cells, including cached
-  formula values and dates. The text has the same layout as the `.xlsx` reader's output.
+- **`.xls`:** Excel 5.0 and newer (BIFF5 and BIFF8). A reader of Polder's own, on top of `olefile`,
+  makes one pass over the workbook records. It reads shared strings, numbers, cached formula
+  results (text, number, boolean, and error), and dates in the 1900 and 1904 date systems with
+  built-in and custom date formats, and it handles BIFF5 code pages. It skips the records it does
+  not need (hyperlinks, cell notes, drawing objects, defined names, and charts) without parsing
+  them. The text has the same layout as the `.xlsx` reader's output: `[sheet: name]` blocks.
 - **Text and numbers only.** The readers harvest no images and run no OCR on embedded pictures.
-- **Both are new dependencies of the filesystem agent**, pure Python and small. Their licenses are
-  listed in `THIRD-PARTY-LICENSES.md`.
+- **`olefile` is the only new dependency** of the filesystem agent. It is pure Python and small. Its
+  license is listed in `THIRD-PARTY-LICENSES.md`.
 - **The input is untrusted.** The reader checks every size, count, and offset it takes from the file
   before it allocates or loops, runs `olefile` in strict mode, stops after a time limit, and turns
   anything malformed into a parse error. It never starts another program.
-- **Hard limits refuse hostile files.** A compound file may hold at most 8192 directory entries
-  and a worksheet at most 5,000,000 cells as the reader lays it out. Columns beyond 255,
-  overlapping worksheets, and records that run past the end of the stream count as damage. The
-  text of one document or workbook is cut at 10 million characters, and number formats longer
-  than Excel's own limit of 255 characters are refused. The example configuration caps `.doc` and
-  `.xls` files at 20 MB.
-- **`xlrd` sees only an allowlist of records.** Before `xlrd` runs, the reader walks every record
-  of the workbook and switches off each one that is not needed for cell values, dates, shared
-  strings, and sheet names (for example hyperlinks, cell notes, drawing objects, defined names,
-  and sheet dimensions). A record type that is not on the list never reaches `xlrd`, so a parsing
-  cost in a part of `xlrd` that Polder does not need cannot be triggered by a file.
+- **Hard limits refuse hostile files.** A compound file may hold at most 8192 directory entries,
+  a workbook at most 4096 sheets, and a worksheet at most 5,000,000 cells, counted as the cells
+  it keeps (present in the file and within the row cap), not as a padded grid. Overlapping worksheets and malformed or truncated
+  records, including records that run past the end of the stream, count as damage. Cells beyond
+  column 255 are skipped, and a number format longer than Excel's own limit of 255 characters is
+  read as "not a date" without being examined. The text of one document or workbook is cut at
+  10 million characters. The example configuration caps `.doc` and `.xls` files at 20 MB.
+- **The own reader is bounded by its own limits.** Polder's code does all the parsing, so the limits
+  above and a deadline that every loop over file-controlled counts checks cover the whole parse.
+  No third-party parsing code runs on the workbook records.
 - **No process-level backstop yet.** The limits above live in the reader. A hard time and memory
   limit per parse, for every parser, is
   [#244](https://github.com/polder-ai/polder/issues/244).
@@ -150,5 +153,9 @@ download LibreOffice.
 - **Detect an installed LibreOffice and switch it on from the settings.** Deferred to
   [#239](https://github.com/polder-ai/polder/issues/239), where it is an opt-in on top of the
   built-in readers, with its own validation and hardening.
+- **Read `.xls` with `xlrd`.** Considered and dropped. Part of its code carries an old four-clause
+  BSD license, with an advertising and acknowledgment clause that the project's dependency review
+  does not allow. A security review also found parsing costs inside `xlrd` that the reader's own
+  limits could not bound. Polder reads the workbook itself instead.
 - **Skip `.doc` and `.xls` and ask users to convert them.** Rejected: the common case, text and
   numbers, is covered by small pure-Python readers.

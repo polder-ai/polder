@@ -132,7 +132,7 @@ class ParserExtensionConfig:
     # (needs parsers.libreoffice_path). Validated against PARSER_METHODS when loaded.
     method: str = "native"
     max_pages: int = 200  # pdf only
-    max_rows_per_sheet: int = 2000  # xlsx only
+    max_rows_per_sheet: int = 2000  # xlsx and xls
 
     # --- Structured formats (xml/json/xsl/xslt) and html ---------------------
     # An EMPTY include_globs means NO restriction. Set it for extensions whose

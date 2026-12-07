@@ -7,8 +7,8 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
 ## What it indexes
 
 - **Office and PDF:** `.pdf` (pypdf), `.docx` (python-docx), `.xlsx` (openpyxl), and legacy
-  `.doc` (Word 97 and newer, olefile) and `.xls` (Excel 5.0 and newer, xlrd) through built-in
-  readers that need no LibreOffice. They read text and numbers only; see
+  `.doc` (Word 97 and newer) and `.xls` (Excel 5.0 and newer) through built-in readers
+  (on top of olefile) that need no LibreOffice. They read text and numbers only; see
   [Older Word and Excel files](#older-word-and-excel-files).
 - **Structured and web files:** `.json`, `.xml`, `.xsl`, `.xslt`, `.html`, `.htm`, flattened
   structure-aware instead of indexed as raw markup.
@@ -119,8 +119,9 @@ to apply), for example before backing up the database.
 
 ## Older Word and Excel files
 
-The agent reads `.doc` and `.xls` with two pure-Python readers: `olefile` (BSD-2-Clause) opens the
-container and `xlrd` (BSD) reads the workbook. Nothing else is installed, started, or downloaded.
+The agent reads `.doc` and `.xls` with two pure-Python readers of its own. `olefile`
+(BSD-2-Clause) opens the compound-file container, and Polder's code reads the Word text and the
+workbook records. Nothing else is installed, started, or downloaded.
 
 ```yaml
 parsers:
@@ -136,14 +137,15 @@ parsers:
 | What | Supported | Not supported |
 |---|---|---|
 | `.doc` | Word 97 and newer: the text of the main body, with table cells joined by ` \| `, and hidden text | Headers, footers, footnotes, comments, and text boxes; the text of tracked deletions (revision marks), as with `.docx`; deletions that only a character style marks |
-| `.xls` | Excel 5.0 and newer (BIFF5 and BIFF8): cell text, numbers, dates, and cached formula values, as `[sheet: name]` blocks | Charts, hyperlinks, cell notes, and drawing objects: anything that is not a cell value |
+| `.xls` | Excel 5.0 and newer (BIFF5 and BIFF8): cell text, numbers, dates (1900 and 1904 date systems, built-in and custom formats), and cached formula results (text, number, boolean, error), as `[sheet: name]` blocks | Charts, hyperlinks, cell notes, drawing objects, and defined names: anything that is not a cell value. The reader skips these records without parsing them |
 | Both | A file named `.doc` or `.xls` that is really a `.docx` or `.xlsx` goes to the OOXML parser | Images: none are harvested and no embedded picture is OCR'd |
 
 These files get the status `unsupported`: password-protected (encrypted) `.doc` and `.xls`, and
 encrypted `.docx` and `.xlsx`; Word 6.0/95 and older; Excel 4.0 and older; and RTF or HTML saved
 with a `.doc` or `.xls` extension. A damaged file is still an error. Very large or malformed files
-are refused as errors: for example a compound file with more than 8192 directory entries, or a
-worksheet that needs more than 5,000,000 cells.
+are refused as errors: for example a compound file with more than 8192 directory entries, a
+workbook with more than 4096 sheets, or a worksheet with more than 5,000,000 kept cells.
+The text of one document or workbook is cut at 10 million characters.
 
 **An unsupported file is not retried.** The agent stores its parser version, size, modification
 time, and hash, so it tries the file again only when the file or the parser version changes. Before
