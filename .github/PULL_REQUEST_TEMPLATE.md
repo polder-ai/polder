@@ -12,6 +12,6 @@
 - [ ] Title follows Conventional Commits (it becomes the squash commit message)
 - [ ] All commits are signed off (`git commit -s`)
 - [ ] Tests added or updated, and they run offline
-- [ ] `CHANGELOG.md` updated under **Unreleased** (user-facing changes)
+- [ ] User-facing change: a fragment in `changelog.d/` (see `changelog.d/README.md`); `CHANGELOG.md` is assembled at release
 - [ ] Docs updated (US English)
 - [ ] No secrets, real hostnames, private IPs, real email addresses, real data, or model files

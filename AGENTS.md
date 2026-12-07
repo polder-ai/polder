@@ -38,6 +38,8 @@ applies here too.
 - Tests run offline. Mock HTTP, use temporary directories, and never require downloaded models.
 - Commit messages follow Conventional Commits and carry a DCO sign-off (`git commit -s`).
 - Documentation is written in US English.
+- A user-facing change adds a fragment in [`changelog.d/`](changelog.d/README.md). Only the release
+  step edits `CHANGELOG.md`.
 - Trunk-based development: branch from `main` (`feature/*`, `fix/*`, `docs/*`, `ci/*`) and open PRs
   against `main`. See [CONTRIBUTING.md](CONTRIBUTING.md#branching-model-trunk-based).
 - Commit or push only when asked. Before a destructive git command (`reset --hard`, `clean`,
@@ -49,6 +51,7 @@ applies here too.
 uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
 pnpm -r lint && pnpm -r test && pnpm -r build
 python3 tools/check_public_hygiene.py
+python3 tools/changelog.py check
 uv run mkdocs build --strict    # when docs/ or mkdocs.yml changed
 ```
 

@@ -20,8 +20,8 @@ apply in full.
 
 - **Branch and history**: based on `main`; every commit follows Conventional Commits and
   carries a `Signed-off-by` trailer that matches its author (`git log --format='%an <%ae>%n%(trailers:key=Signed-off-by)' main..HEAD`).
-- **Changelog and docs**: user-facing changes have an **Unreleased** entry; docs describe the new
-  behavior; commands in docs exist.
+- **Changelog and docs**: user-facing changes have a valid fragment under `changelog.d/`
+  (`python3 tools/changelog.py check`); docs describe the new behavior; commands in docs exist.
 - **Hygiene**: `python3 tools/check_public_hygiene.py` passes; no secrets, real hostnames,
   private IP addresses, real email addresses, personal paths, real data, binaries, or model files.
 - **Licenses**: new dependencies are compatible with Apache-2.0, or isolated in an optional extra
