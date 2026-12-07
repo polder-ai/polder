@@ -49,6 +49,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   modification time when its original was modified in the last half millisecond of a second.
   The gateway took such a copy for stale and sent the uncompressed file. The same rounding made
   the gateway's precompression test fail now and then.
+- `Polder.command` on macOS and Linux no longer waits for Return after every non-zero exit, so
+  `./Polder.command status` (exit 3 while Polder is stopped) no longer hangs a script. It now
+  waits only after a failed start by double-click or with only options such as `--no-browser`.
+  `stop`, `status`, `index`, `logs`, `doctor`, and `start` typed in a terminal print their message
+  and return their exit code at once, the rule `Polder.cmd` follows after a run (#214).
 
 ### Security
 

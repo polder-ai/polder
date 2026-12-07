@@ -33,14 +33,31 @@ has_control() {
   return 1
 }
 
+# Without a command (a double-click, or only options such as --no-browser): start.
+implied_start=
+case "${1:-}" in
+  start | stop | status | index | logs | doctor) ;;
+  *) set -- start "$@"; implied_start=1 ;;
+esac
+
+# Keep the window open only after a failed implied start: a double-click window can close at
+# once, so the message would be lost. A command typed in a terminal (stop, status, index, logs,
+# doctor, or an explicit start) returns at once with its exit code, as Polder.cmd does:
+# `status` also exits non-zero when Polder simply is not running, and a script that runs it must
+# not wait for Return (#214).
+pause_after_failure() {
+  [ -n "$implied_start" ] || return 0
+  printf 'Press Return to close this window. '
+  read -r _
+}
+
 if [ ! -x "$python" ]; then
   if has_control "$python"; then
     printf '%s\n' "Polder is incomplete: its Python is missing. Install Polder again."
   else
     printf 'Polder is incomplete: %s is missing. Install Polder again.\n' "$python"
   fi
-  printf 'Press Return to close this window. '
-  read -r _
+  pause_after_failure
   exit 1
 fi
 
@@ -159,17 +176,10 @@ explain_quarantine() {
     "  /usr/bin/xattr -drs com.apple.quarantine $folder" ""
 }
 
-# Without a command (a double-click, or only options such as --no-browser): start.
-case "${1:-}" in
-  start | stop | status | index | logs | doctor) ;;
-  *) set -- start "$@" ;;
-esac
-
 # Every command but stop: each loads native modules of the Python. A stop must always be possible.
 if [ "$1" != stop ] && folder_marked; then
   explain_quarantine before
-  printf 'Press Return to close this window. '
-  read -r _
+  pause_after_failure
   exit 1
 fi
 
@@ -192,8 +202,5 @@ elif [ "$status" -gt 128 ] && [ "$status" -ne 130 ]; then
   # A signal (status 128 + its number) ended the launcher; 130 is Ctrl-C, which the user chose.
   printf '\nPolder stopped unexpectedly (signal %s).\n\n' "$((status - 128))"
 fi
-if [ "$status" -ne 0 ]; then
-  printf 'Press Return to close this window. '
-  read -r _
-fi
+if [ "$status" -ne 0 ]; then pause_after_failure; fi
 exit "$status"
