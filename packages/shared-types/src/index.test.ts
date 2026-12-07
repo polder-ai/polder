@@ -233,11 +233,32 @@ describe('projects', () => {
   });
 
   it('allows the planned file types and nothing else', () => {
-    expect([...PROJECT_DOCUMENT_EXTENSIONS]).toEqual(['pdf', 'docx', 'xlsx', 'txt', 'md', 'html']);
+    expect([...PROJECT_DOCUMENT_EXTENSIONS]).toEqual([
+      'pdf',
+      'docx',
+      'xlsx',
+      'txt',
+      'md',
+      'html',
+      'doc',
+      'xls',
+    ]);
     for (const ext of PROJECT_DOCUMENT_EXTENSIONS) {
       expect(isProjectDocumentExtension(ext)).toBe(true);
     }
-    for (const value of ['PDF', '.pdf', 'doc', 'xls', 'zip', 'htm', '', null, undefined, 1]) {
+    for (const value of [
+      'PDF',
+      '.pdf',
+      'DOC',
+      '.xls',
+      'docm',
+      'zip',
+      'htm',
+      '',
+      null,
+      undefined,
+      1,
+    ]) {
       expect(isProjectDocumentExtension(value)).toBe(false);
     }
     expect(PROJECT_DEFAULT_MAX_FILE_SIZE_MB).toBe(25);

@@ -337,7 +337,7 @@ describe('validate()', () => {
       expect(validate(MINIMAL, 'dev', ROOT).projects).toEqual({
         enabled: true,
         maxFileSizeMb: 25,
-        allowedExtensions: ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html'],
+        allowedExtensions: ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html', 'doc', 'xls'],
         maxDocumentsPerProject: 200,
         maxProjectsPerUser: 50,
         maxBytesPerUser: 1024 * 1024 * 1024,
@@ -385,7 +385,7 @@ describe('validate()', () => {
 
     it.each([
       [
-        { allowedExtensions: ['pdf', 'doc'] },
+        { allowedExtensions: ['pdf', 'zip'] },
         /projects\.allowedExtensions must only hold pdf, docx/,
       ],
       [{ allowedExtensions: ['PDF'] }, /projects\.allowedExtensions must only hold/],

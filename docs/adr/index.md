@@ -23,7 +23,8 @@ A new ADR starts as a pull request and stays open for comments for at least five
 | [0014](0014-signing-and-distribution.md) | Signing and distribution | Proposed |
 | [0015](0015-process-model-and-stop-protocol.md) | Process model and stop protocol | Proposed |
 | [0016](0016-cleanup-after-a-supervisor-crash.md) | Cleaning up after a supervisor crash (macOS, Linux) | Proposed |
-| [0017](0017-projects.md) | Projects: private document collections | Accepted |
+| [0017](0017-projects.md) | Projects: private document collections | Accepted, upload types amended by 0019 |
 | [0018](0018-web-ui-framework.md) | Web UI framework: stay on Angular | Accepted |
+| [0019](0019-built-in-legacy-office-readers.md) | Built-in readers for legacy Word and Excel files | Accepted |
 
 To add one, copy the structure of an existing ADR, take the next number, and open a PR.

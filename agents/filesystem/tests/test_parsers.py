@@ -65,6 +65,17 @@ def no_fitz(monkeypatch):
     monkeypatch.setattr(parser_registry, "_FITZ_MISSING_LOGGED", False)
 
 
+def _fake_soffice_path(tmp_path: Path) -> str:
+    """A file that stands in for soffice: the tests mock subprocess.run, never run it.
+
+    It must exist, because ``method: "libreoffice"`` falls back to the built-in reader
+    when parsers.libreoffice_path does not resolve.
+    """
+    fake = tmp_path / "fake-soffice"
+    fake.write_bytes(b"")
+    return str(fake)
+
+
 def _png_bytes(width: int = 128, height: int = 128, noisy: bool = True) -> bytes:
     """A PNG fixture. Noise is incompressible, so it clears media.min_bytes;
     a flat colour of the same dimensions stays a few hundred bytes and is the
@@ -326,8 +337,8 @@ def test_legacy_office_gives_each_process_its_own_profile(tmp_path, monkeypatch)
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
 
     cfg = ParsersConfig(
-        extensions={"doc": ParserExtensionConfig(enabled=True)},
-        libreoffice_path="/fake/soffice",
+        extensions={"doc": ParserExtensionConfig(enabled=True, method="libreoffice")},
+        libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.doc"
     f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
@@ -353,8 +364,8 @@ def test_legacy_office_silent_failure_still_reports_a_reason(tmp_path, monkeypat
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
 
     cfg = ParsersConfig(
-        extensions={"doc": ParserExtensionConfig(enabled=True)},
-        libreoffice_path="/fake/soffice",
+        extensions={"doc": ParserExtensionConfig(enabled=True, method="libreoffice")},
+        libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.doc"
     f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
@@ -1041,8 +1052,8 @@ def test_libreoffice_does_not_inherit_the_venv_python_env(tmp_path, monkeypatch)
     monkeypatch.setenv("FSAGENT_MARKER", "keep-me")
 
     cfg = ParsersConfig(
-        extensions={"doc": ParserExtensionConfig(enabled=True)},
-        libreoffice_path="/fake/soffice",
+        extensions={"doc": ParserExtensionConfig(enabled=True, method="libreoffice")},
+        libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.doc"
     f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
@@ -1528,7 +1539,8 @@ def test_legacy_doc_harvests_its_images(tmp_path, media_cfg, monkeypatch):
     monkeypatch.setattr(parser_registry.subprocess, "run", _fake_soffice([_png_bytes()]))
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
     cfg = ParsersConfig(
-        extensions={"doc": ParserExtensionConfig(enabled=True)}, libreoffice_path="/fake/soffice"
+        extensions={"doc": ParserExtensionConfig(enabled=True, method="libreoffice")},
+        libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.doc"
     f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
@@ -1546,7 +1558,8 @@ def test_legacy_xls_harvests_its_images(tmp_path, media_cfg, monkeypatch):
     monkeypatch.setattr(parser_registry.subprocess, "run", _fake_soffice([_png_bytes()]))
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
     cfg = ParsersConfig(
-        extensions={"xls": ParserExtensionConfig(enabled=True)}, libreoffice_path="/fake/soffice"
+        extensions={"xls": ParserExtensionConfig(enabled=True, method="libreoffice")},
+        libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.xls"
     f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
@@ -1565,7 +1578,8 @@ def test_legacy_office_without_media_config_still_has_no_markers(
     monkeypatch.setattr(parser_registry.subprocess, "run", _fake_soffice([_png_bytes()]))
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
     cfg = ParsersConfig(
-        extensions={"doc": ParserExtensionConfig(enabled=True)}, libreoffice_path="/fake/soffice"
+        extensions={"doc": ParserExtensionConfig(enabled=True, method="libreoffice")},
+        libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.doc"
     f.write_bytes(b"\xd0\xcf\x11\xe0legacy")

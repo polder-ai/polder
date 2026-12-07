@@ -357,10 +357,93 @@ class Database:
                 (message[:1000], _now_iso(), file_id),
             )
 
+    def mark_unsupported(
+        self,
+        file_id: int,
+        message: str,
+        parser_version: int,
+        size_bytes: int,
+        mtime: float,
+        content_hash: str,
+    ) -> str | None:
+        """Flag a file whose format Polder does not read (encrypted, Word 95, RTF, ...).
+
+        Distinct from 'error' (a parse that failed, retried on every run because
+        no parser version is stored) and from 'oversized' (we chose not to read
+        it): the file is intact but unreadable by the built-in readers, so
+        retrying it is pointless until the file or the parser changes. That is
+        why the parser version, size, mtime and hash are stored here, exactly as
+        for a parsed file: the partition then skips the file until one of them
+        moves.
+
+        The text goes (full_text, text_hash, embedded_text_hash) so a file that
+        used to parse stops answering from stale text. The archived generations
+        go with it (like an oversized file, which is never archived): a file that
+        was readable and is now password-protected must not leave its old text in
+        file_versions, where nothing would ever delete it and ``--rollback`` could
+        put it back. The images the file yielded before (the LibreOffice route
+        harvests them) stop being its own too: its media_refs go, so /media/{id}
+        stops serving them for this file. When the file had been
+        embedded, its domain is also copied to prev_domain: that marker is what
+        puts the shard on the rebuild list (get_domains_needing_embedding) and
+        forces a full rebuild (domain_needs_full_rebuild), because a FAISS flat
+        index has no point-delete. Returns that domain (None when no shard held
+        the file) so the caller can report it as touched.
+
+        All of it is one transaction: a failure halfway leaves the file as it
+        was, never marked unsupported with its old text still archived.
+        """
+        now = _now_iso()
+        with self._lock:
+            conn = self._connection
+            try:
+                row = conn.execute(
+                    "SELECT abspath, domain, embedding_version FROM files WHERE id = ?",
+                    (file_id,),
+                ).fetchone()
+                stale = None
+                if row and row["domain"] and row["embedding_version"] is not None:
+                    stale = row["domain"]
+                conn.execute(
+                    "UPDATE files SET status = 'unsupported', error_message = ?, "
+                    "full_text = NULL, text_hash = NULL, embedded_text_hash = NULL, "
+                    "prev_domain = COALESCE(?, prev_domain), parser_version = ?, "
+                    "parsed_at = ?, size_bytes = ?, mtime = ?, content_hash = ?, "
+                    "last_seen_at = ? WHERE id = ?",
+                    (
+                        message[:1000],
+                        stale,
+                        parser_version,
+                        now,
+                        size_bytes,
+                        mtime,
+                        content_hash,
+                        now,
+                        file_id,
+                    ),
+                )
+                conn.execute("DELETE FROM file_versions WHERE file_id = ?", (file_id,))
+                if row:
+                    conn.execute(
+                        "DELETE FROM media_refs WHERE ref_kind = 'file' AND ref_id = ?",
+                        (row["abspath"],),
+                    )
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        return stale
+
     def touch_file(self, file_id: int, mtime: float) -> None:
-        """Refresh last_seen/mtime for an unchanged file (touch-only edit)."""
+        """Refresh last_seen/mtime for an unchanged file (touch-only edit).
+
+        An unsupported file keeps its status: it has no text, so calling it
+        'active' would leave an empty row that no run ever looks at again.
+        """
         self._execute(
-            "UPDATE files SET last_seen_at = ?, mtime = ?, status = 'active' WHERE id = ?",
+            "UPDATE files SET last_seen_at = ?, mtime = ?, "
+            "status = CASE WHEN status = 'unsupported' THEN status ELSE 'active' END "
+            "WHERE id = ?",
             (_now_iso(), mtime, file_id),
         )
 
@@ -479,7 +562,8 @@ class Database:
         """
         rows = self._query(
             "SELECT id, abspath, domain FROM files "
-            "WHERE root_key = ? AND status IN ('active', 'error', 'oversized')",
+            "WHERE root_key = ? "
+            "AND status IN ('active', 'error', 'oversized', 'unsupported')",
             (root_key,),
         )
         affected: set[str] = set()
@@ -687,7 +771,7 @@ class Database:
         )
         self._execute(
             "UPDATE files SET embedding_version = NULL, embedded_text_hash = NULL "
-            "WHERE domain = ? AND status = 'missing'",
+            "WHERE domain = ? AND status IN ('missing', 'unsupported')",
             (domain,),
         )
 
@@ -893,7 +977,8 @@ class Database:
         totals = self._query(
             "SELECT COUNT(*) AS total, "
             "SUM(CASE WHEN status = 'missing' THEN 1 ELSE 0 END) AS missing, "
-            "SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors "
+            "SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors, "
+            "SUM(CASE WHEN status = 'unsupported' THEN 1 ELSE 0 END) AS unsupported "
             "FROM files"
         )
         return {
@@ -901,4 +986,5 @@ class Database:
             "total": totals[0]["total"] if totals else 0,
             "missing": totals[0]["missing"] or 0 if totals else 0,
             "errors": totals[0]["errors"] or 0 if totals else 0,
+            "unsupported": totals[0]["unsupported"] or 0 if totals else 0,
         }

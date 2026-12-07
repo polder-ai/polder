@@ -1,12 +1,19 @@
 /**
  * Content sniffing of uploads: PDF by its `%PDF-` prefix, docx and xlsx by a zip central
- * directory that lists a `word/` or `xl/` member, and text (txt, md, html) as UTF-8 without
+ * directory that lists a `word/` or `xl/` member, legacy doc and xls by a Compound File whose
+ * directory lists a `WordDocument` or `Workbook`/`Book` stream, and text (txt, md, html) as UTF-8 without
  * NUL bytes. Every sample is synthetic and built in memory.
  */
 
-import { syntheticFile, syntheticZip } from '../projects/projects.test-utils';
+import { syntheticCfb, syntheticFile, syntheticZip } from '../projects/projects.test-utils';
 
-import { contentMatchesExtension, isPdfMagic, isUtf8Text, isZipWithMember } from './magic-bytes';
+import {
+  contentMatchesExtension,
+  isCfbWithStream,
+  isPdfMagic,
+  isUtf8Text,
+  isZipWithMember,
+} from './magic-bytes';
 
 describe('magic bytes', () => {
   it('isPdfMagic: the %PDF- prefix only', () => {
@@ -47,6 +54,133 @@ describe('magic bytes', () => {
     });
   });
 
+  describe('isCfbWithStream', () => {
+    const WORD = ['WordDocument'];
+    const EXCEL = ['Workbook', 'Book'];
+    /** Byte offset of the first directory entry of a synthetic container of 512-byte sectors. */
+    const DIRECTORY = 2 * 512;
+
+    it('finds a stream by name, case-insensitively, in 512 and 4096 byte sectors', () => {
+      expect(isCfbWithStream(syntheticCfb(['1Table', 'WordDocument']), WORD)).toBe(true);
+      expect(isCfbWithStream(syntheticCfb(['WORDDOCUMENT']), WORD)).toBe(true);
+      expect(isCfbWithStream(syntheticCfb(['Workbook']), EXCEL)).toBe(true);
+      expect(isCfbWithStream(syntheticCfb(['BOOK']), EXCEL)).toBe(true);
+      expect(isCfbWithStream(syntheticCfb(['WordDocument'], { sectorShift: 12 }), WORD)).toBe(true);
+      expect(isCfbWithStream(syntheticCfb(['Workbook'], { sectorShift: 12 }), EXCEL)).toBe(true);
+    });
+
+    it('follows the directory chain over several sectors', () => {
+      // Four entries fit in a 512-byte sector: the target is in the third sector.
+      const fillers = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+      expect(isCfbWithStream(syntheticCfb([...fillers, 'WordDocument']), WORD)).toBe(true);
+      expect(isCfbWithStream(syntheticCfb([...fillers, 'Other']), WORD)).toBe(false);
+    });
+
+    it('reads FAT sectors listed in the DIFAT chain', () => {
+      // The directory sits in a sector whose FAT entry lives in the 110th FAT sector.
+      const big = syntheticCfb(['WordDocument'], { fatSectors: 110, gap: 13952 - 110 - 1 });
+      expect(isCfbWithStream(big, WORD)).toBe(true);
+    });
+
+    it('refuses a stream of the other kind', () => {
+      expect(isCfbWithStream(syntheticCfb(['Workbook']), WORD)).toBe(false);
+      expect(isCfbWithStream(syntheticCfb(['WordDocument']), EXCEL)).toBe(false);
+      expect(isCfbWithStream(syntheticCfb(['WordDocumentX']), WORD)).toBe(false);
+    });
+
+    it('takes only stream entries: a storage of the same name does not count', () => {
+      expect(isCfbWithStream(syntheticCfb([{ name: 'WordDocument', type: 1 }]), WORD)).toBe(false);
+    });
+
+    it('refuses a truncated header, a bad signature and random bytes', () => {
+      const cfb = syntheticCfb(['WordDocument']);
+      expect(isCfbWithStream(cfb.subarray(0, 511), WORD)).toBe(false);
+      expect(isCfbWithStream(cfb.subarray(0, 512), WORD)).toBe(false);
+      expect(isCfbWithStream(cfb.subarray(0, 1024), WORD)).toBe(false);
+      const unsigned = Buffer.from(cfb);
+      unsigned[0] = 0x00;
+      expect(isCfbWithStream(unsigned, WORD)).toBe(false);
+      expect(isCfbWithStream(Buffer.alloc(0), WORD)).toBe(false);
+      expect(isCfbWithStream(Buffer.alloc(2048, 0x5a), WORD)).toBe(false);
+      const noise = Buffer.alloc(4096);
+      for (let i = 0; i < noise.length; i += 1) noise[i] = (i * 2654435761) >>> 24;
+      expect(isCfbWithStream(noise, WORD)).toBe(false);
+    });
+
+    it('refuses a sector shift other than 9 and 12, and a wrong byte order', () => {
+      // Consistent layouts of other sector sizes: only the shift makes them unsupported.
+      expect(isCfbWithStream(syntheticCfb(['WordDocument'], { sectorShift: 10 }), WORD)).toBe(
+        false,
+      );
+      expect(isCfbWithStream(syntheticCfb(['WordDocument'], { sectorShift: 13 }), WORD)).toBe(
+        false,
+      );
+      for (const shift of [0, 8, 16]) {
+        const cfb = syntheticCfb(['WordDocument']);
+        cfb.writeUInt16LE(shift, 0x1e);
+        expect(isCfbWithStream(cfb, WORD)).toBe(false);
+      }
+      const swapped = syntheticCfb(['WordDocument']);
+      swapped.writeUInt16LE(0xfeff, 0x1c);
+      expect(isCfbWithStream(swapped, WORD)).toBe(false);
+    });
+
+    it('refuses a directory chain that starts out of range or ends in a marker', () => {
+      for (const first of [3, 1000, 0xfffffffa, 0xfffffffc, 0xfffffffd, 0xfffffffe, 0xffffffff]) {
+        const cfb = syntheticCfb(['WordDocument']);
+        cfb.writeUInt32LE(first, 0x30);
+        expect(isCfbWithStream(cfb, WORD)).toBe(false);
+      }
+    });
+
+    it('refuses a directory chain that leaves the file', () => {
+      const cfb = syntheticCfb(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'WordDocument']);
+      // FAT entry of the first directory sector (sector 1) points past the end.
+      cfb.writeUInt32LE(0x00ffffff, 512 + 4 * 1);
+      expect(isCfbWithStream(cfb, WORD)).toBe(false);
+    });
+
+    it('stops at a cyclic FAT chain', () => {
+      const cfb = syntheticCfb(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'Other']);
+      // Sector 1 -> 2 -> 3 -> 1, never an end marker.
+      cfb.writeUInt32LE(1, 512 + 4 * 3);
+      expect(isCfbWithStream(cfb, WORD)).toBe(false);
+      // A sector that points at itself.
+      const own = syntheticCfb(['WordDocument']);
+      own.fill(0, DIRECTORY, DIRECTORY + 128 * 4);
+      own.writeUInt32LE(1, 512 + 4 * 1);
+      expect(isCfbWithStream(own, WORD)).toBe(false);
+    });
+
+    it('refuses a FAT sector that is out of range', () => {
+      const cfb = syntheticCfb(['WordDocument']);
+      cfb.writeUInt32LE(99, 0x4c);
+      expect(isCfbWithStream(cfb, WORD)).toBe(false);
+      const none = syntheticCfb(['WordDocument']);
+      none.writeUInt32LE(0, 0x2c);
+      expect(isCfbWithStream(none, WORD)).toBe(false);
+    });
+
+    it('does not trust a bogus name length', () => {
+      // The second entry (the stream) starts 128 bytes into the directory.
+      const lengthAt = DIRECTORY + 128 + 64;
+      const nameLength = 'WordDocument'.length * 2 + 2;
+      for (const bogus of [0, 1, nameLength + 1, nameLength - 2, 66, 0xffff]) {
+        const cfb = syntheticCfb(['WordDocument']);
+        cfb.writeUInt16LE(bogus, lengthAt);
+        expect(isCfbWithStream(cfb, WORD)).toBe(false);
+      }
+      // The terminating NUL counts: here the length cuts off the last character of the name.
+      const unterminated = syntheticCfb(['WordDocumentX']);
+      unterminated.writeUInt16LE(nameLength, lengthAt);
+      expect(isCfbWithStream(unterminated, WORD)).toBe(false);
+      // The control: the unmodified length matches.
+      const cfb = syntheticCfb(['WordDocument']);
+      expect(cfb.readUInt16LE(lengthAt)).toBe(nameLength);
+      expect(isCfbWithStream(cfb, WORD)).toBe(true);
+    });
+  });
+
   describe('isUtf8Text', () => {
     it('accepts UTF-8 with and without a BOM', () => {
       expect(isUtf8Text(Buffer.from('Grüße, Ærø — 東京', 'utf-8'))).toBe(true);
@@ -64,7 +198,7 @@ describe('magic bytes', () => {
   });
 
   describe('contentMatchesExtension', () => {
-    it.each(['pdf', 'docx', 'xlsx', 'txt', 'md', 'html'] as const)(
+    it.each(['pdf', 'docx', 'xlsx', 'doc', 'xls', 'txt', 'md', 'html'] as const)(
       'accepts a synthetic %s',
       (ext) => {
         expect(contentMatchesExtension(syntheticFile(ext), ext)).toBe(true);
@@ -78,6 +212,14 @@ describe('magic bytes', () => {
       ['docx', 'pdf'],
       ['txt', 'pdf'],
       ['html', 'docx'],
+      ['xls', 'doc'],
+      ['doc', 'xls'],
+      ['docx', 'doc'],
+      ['xlsx', 'xls'],
+      ['txt', 'doc'],
+      ['pdf', 'xls'],
+      ['doc', 'docx'],
+      ['xls', 'txt'],
     ] as const)('refuses %s bytes posted as .%s', (actual, claimed) => {
       expect(contentMatchesExtension(syntheticFile(actual), claimed)).toBe(false);
     });

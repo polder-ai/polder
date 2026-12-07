@@ -768,9 +768,18 @@ export const PROJECT_DOCUMENT_NAME_MAX_LENGTH = 255;
  * Every file type a project can hold: lowercase extensions without the dot.
  * `projects.allowedExtensions` in polder.yaml picks from these (default: all).
  * The gateway and the agent both check that the leading bytes match the
- * extension. No archives and no legacy `.doc`/`.xls`.
+ * extension (a `.doc` or `.xls` must hold a Word or Excel stream). No archives.
  */
-export const PROJECT_DOCUMENT_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html'] as const;
+export const PROJECT_DOCUMENT_EXTENSIONS = [
+  'pdf',
+  'docx',
+  'xlsx',
+  'txt',
+  'md',
+  'html',
+  'doc',
+  'xls',
+] as const;
 export type ProjectDocumentExtension = (typeof PROJECT_DOCUMENT_EXTENSIONS)[number];
 
 export function isProjectDocumentExtension(value: unknown): value is ProjectDocumentExtension {

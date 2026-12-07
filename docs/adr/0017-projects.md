@@ -1,6 +1,7 @@
 # 0017. Projects: private document collections
 
-- **Status:** Accepted
+- **Status:** Accepted. The supported upload types are amended by
+  [0019](0019-built-in-legacy-office-readers.md): `doc` and `xls` are now accepted.
 - **Date:** 2026-11-29
 
 ## Context

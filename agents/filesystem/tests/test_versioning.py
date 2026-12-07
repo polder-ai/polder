@@ -80,4 +80,19 @@ def test_neutral_marker_bump_covers_every_extension_that_writes_markers():
         if ext in ("txt", "md"):
             assert bumped == [], f"{ext}: writes no markers, needs no re-parse"
             continue
-        assert bumped == [PARSER_VERSIONS[ext]], f"{ext}: no neutral-marker bump"
+        # Later bumps may follow (the doc/xls native readers); the rename must be in history.
+        assert len(bumped) == 1, f"{ext}: no neutral-marker bump"
+        assert bumped[0] <= PARSER_VERSIONS[ext]
+
+
+def test_native_legacy_readers_bump_doc_and_xls_to_the_current_version():
+    """Issue #237: .doc/.xls output changed when the built-in readers replaced LibreOffice
+    as the default, so both re-parse once; no other extension is touched by that change."""
+    from polder_agent_filesystem.pipeline.versioning import _NATIVE_LEGACY_BUMP
+
+    for ext in ("doc", "xls"):
+        assert PARSER_VERSIONS[ext] == 6
+        assert PARSER_VERSION_HISTORY[ext][6] is _NATIVE_LEGACY_BUMP
+    for ext, history in PARSER_VERSION_HISTORY.items():
+        if ext not in ("doc", "xls"):
+            assert _NATIVE_LEGACY_BUMP not in history.values()

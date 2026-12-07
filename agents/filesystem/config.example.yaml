@@ -134,13 +134,20 @@ parsers:
     xlsx:
       enabled: true
       max_rows_per_sheet: 10000
+    # Legacy Word 97+ (.doc) and Excel (.xls) are read by built-in readers: text and
+    # numbers, no images, no LibreOffice. "libreoffice" is the opt-in: it also harvests
+    # images and needs parsers.libreoffice_path. Without a usable path the built-in
+    # reader is used and one warning is logged. The built-in reader reports encrypted
+    # files, Word 6.0/95 and Excel 4.0 and older as unsupported.
     doc:
-      enabled: true                       # needs parsers.libreoffice_path
-      method: "libreoffice"
+      enabled: true
+      method: "native"                    # "native" | "libreoffice"
+      max_bytes_mb: 20
     xls:
       enabled: true
-      method: "libreoffice"
+      method: "native"                    # "native" | "libreoffice"
       max_rows_per_sheet: 10000
+      max_bytes_mb: 20
     # Structured formats are flattened structure-aware (processor/structured.py)
     # instead of indexed as raw text: a Node-RED flow becomes one block per node
     # with wires resolved to the target node's name. Every value comes verbatim
@@ -180,9 +187,9 @@ parsers:
       enabled: true
       block_max_chars: 900
       max_bytes_mb: 20
-  # LibreOffice headless pre-converts legacy .doc/.xls to OOXML. A bare name is
-  # looked up on PATH; use an absolute path otherwise. Empty turns the legacy
-  # parsers off (set doc/xls enabled: false as well).
+  # Used only by doc/xls entries with method: "libreoffice": LibreOffice headless
+  # pre-converts the file to OOXML. A bare name is looked up on PATH; use an absolute
+  # path otherwise. Empty or not found: the built-in reader is used instead.
   libreoffice_path: "soffice"
   # Secret redaction runs on every parser's output before the text is stored,
   # classified, or embedded. It reliably catches machine-shaped secrets (PEM
@@ -368,7 +375,7 @@ projects:
   enabled: true
   dir: "data/projects"                    # moves to <data>/index/filesystem/projects with a data directory
   max_file_size_mb: 25                    # largest upload, checked while it streams in
-  allowed_extensions: ["pdf", "docx", "xlsx", "txt", "md", "html"]
+  allowed_extensions: ["pdf", "docx", "xlsx", "txt", "md", "html", "doc", "xls"]
   max_concurrent_jobs: 1                  # ingest processes at the same time (they compete for CPU)
   job_timeout_s: 600                      # per document a job works on; a job running longer is killed
   max_attempts: 3                         # failed jobs a document may take part in before it ends failed

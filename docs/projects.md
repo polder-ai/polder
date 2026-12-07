@@ -48,7 +48,8 @@ Open the project, then drag files onto the page or choose "Choose files".
 | Allowed type | Notes |
 |---|---|
 | `pdf` | Text is read directly. A scanned PDF needs OCR, see [Scanned PDFs](#scanned-pdfs). |
-| `docx`, `xlsx` | Word and Excel files in the current format. The older `.doc` and `.xls` formats are not accepted. |
+| `docx`, `xlsx` | Word and Excel files in the current format. |
+| `doc`, `xls` | Word 97 and newer, and Excel 5.0 and newer. Polder reads text and numbers only: no images, and for a `.doc` only the main body (no headers, footers, footnotes, comments, or text boxes). It never runs LibreOffice on an upload. A password-protected file, Word 6.0/95 and older, and Excel 4.0 and older end as failed. |
 | `txt`, `md`, `html` | Must be UTF-8 (a byte-order mark is fine). See [Known issues](known-issues.md#projects). |
 
 The default size limit is 25 MB per file. The page shows the limits that apply on your server.
@@ -60,7 +61,7 @@ the content, so a renamed file does not get through. A refused file shows one of
 | Message | Meaning |
 |---|---|
 | This file type is not allowed | The extension is not in the allowed list |
-| The content of the file does not match its file type | For example a `.pdf` that is not a PDF, or a text file that is not UTF-8 |
+| The content of the file does not match its file type | For example a `.pdf` that is not a PDF, a text file that is not UTF-8, or a `.doc` that is really a `.docx` (a `.doc` must be a Word file and an `.xls` an Excel file in the older format) |
 | The file is too large | The file is above the size limit |
 | The file is empty or missing | There was nothing to upload |
 | You have reached the maximum number of projects | See [Limits](#limits) |
@@ -92,7 +93,7 @@ filesystem agent starts.
 | No text could be found in this file | The file has no readable text, or it is a scan and OCR is not set up. See [Scanned PDFs](#scanned-pdfs). |
 | The content of this file does not match its file type | The file is not what its extension says. Convert it and upload it again. |
 | The content of this file is too large to process | The file passed the upload limit, but what is inside is too big, for example a DOCX or XLSX that unpacks to a huge size, or an image with too many pixels. Split or shrink it. |
-| The file could not be read | It may be damaged or protected with a password. Remove the password and upload it again. |
+| The file could not be read | It may be damaged or protected with a password. Remove the password and upload it again. A `.doc` or `.xls` in Word 6.0/95 or Excel 4.0 format ends here too: save it in a newer format first. |
 | The text was read but could not be indexed | Usually the local embedding server is not running. Start Polder, delete the document, and add it again. |
 | The stored file is missing on the server | The agent's data was restored or cleaned without the file. Delete the document and add it again. |
 
@@ -148,7 +149,7 @@ for how the copy works), then restart Polder.
 |---|---|---|
 | `projects.enabled` | `true` | Turns projects on or off. Off answers every `/api/projects` route with 404 and hides the page. |
 | `projects.maxFileSizeMb` | `25` | Largest upload in megabytes |
-| `projects.allowedExtensions` | `pdf, docx, xlsx, txt, md, html` | File types you accept. Only these six exist; leave out the ones you do not want. |
+| `projects.allowedExtensions` | `pdf, docx, xlsx, txt, md, html, doc, xls` | File types you accept. Only these eight exist; leave out the ones you do not want. |
 | `projects.maxDocumentsPerProject` | `200` | Documents in one project |
 | `projects.maxProjectsPerUser` | `50` | Projects per user |
 | `projects.maxBytesPerUser` | `1073741824` (1 GiB) | Total size of one user's documents |
@@ -160,6 +161,11 @@ The filesystem agent checks the file size and the file types again, with its own
 section in `agents/filesystem/config.yaml` (`max_file_size_mb`, `allowed_extensions`). Keep the
 two in line: when you raise the size limit, raise it in both files. See the
 [agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#projects).
+
+**Upgrading.** `doc` and `xls` are new in the default list. If your `polder.yaml` already sets
+`projects.allowedExtensions`, Polder keeps that list: add `doc` and `xls` to it, and to
+`allowed_extensions` in the agent's `config.yaml`, to accept them. Without a list of your own you
+get the new default.
 
 Indexing runs one job at a time by default (`max_concurrent_jobs: 1` in the agent's
 configuration), and it competes with other work for the CPU. On a small machine, a large upload

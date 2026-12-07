@@ -7,7 +7,9 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
 ## What it indexes
 
 - **Office and PDF:** `.pdf` (pypdf), `.docx` (python-docx), `.xlsx` (openpyxl), and legacy
-  `.doc`/`.xls` through a LibreOffice headless pre-conversion.
+  `.doc` (Word 97 and newer, olefile) and `.xls` (Excel 5.0 and newer, xlrd) through built-in
+  readers that need no LibreOffice. They read text and numbers only; see
+  [Older Word and Excel files](#older-word-and-excel-files).
 - **Structured and web files:** `.json`, `.xml`, `.xsl`, `.xslt`, `.html`, `.htm`, flattened
   structure-aware instead of indexed as raw markup.
 - **Images:** embedded raster images are harvested into a content-addressed media store and
@@ -81,7 +83,7 @@ Key settings:
 | `sources.roots` | Folders to index; `key` is stored in the database, so never rename it |
 | `sources.exclude_patterns` | File and folder names to skip everywhere (lock files, credential stores) |
 | `domains.known_file` | Taxonomy file: one shard per domain, keywords for classification and routing |
-| `parsers.*` | Per-extension toggles and limits, OCR, redaction, LibreOffice path |
+| `parsers.*` | Per-extension toggles and limits, OCR, redaction, and for `.doc`/`.xls` the reader (`method`) and the optional LibreOffice path |
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
@@ -114,6 +116,64 @@ uv run polder-filesystem-project-ingest --project <project id>  # parse and inde
 `--dry-run` opens the database read-only and records no run. `polder-filesystem-purge-full-text`
 removes the stored text of deleted files and archived generations (dry run by default, `--yes`
 to apply), for example before backing up the database.
+
+## Older Word and Excel files
+
+The agent reads `.doc` and `.xls` with two pure-Python readers: `olefile` (BSD-2-Clause) opens the
+container and `xlrd` (BSD) reads the workbook. Nothing else is installed, started, or downloaded.
+
+```yaml
+parsers:
+  extensions:
+    doc:
+      enabled: true
+      method: "native"          # "native" | "libreoffice"
+    xls:
+      enabled: true
+      method: "native"
+```
+
+| What | Supported | Not supported |
+|---|---|---|
+| `.doc` | Word 97 and newer: the text of the main body, with table cells joined by ` \| `, and hidden text | Headers, footers, footnotes, comments, and text boxes; the text of tracked deletions (revision marks), as with `.docx`; deletions that only a character style marks |
+| `.xls` | Excel 5.0 and newer (BIFF5 and BIFF8): cell text, numbers, dates, and cached formula values, as `[sheet: name]` blocks | Charts, hyperlinks, cell notes, and drawing objects: anything that is not a cell value |
+| Both | A file named `.doc` or `.xls` that is really a `.docx` or `.xlsx` goes to the OOXML parser | Images: none are harvested and no embedded picture is OCR'd |
+
+These files get the status `unsupported`: password-protected (encrypted) `.doc` and `.xls`, and
+encrypted `.docx` and `.xlsx`; Word 6.0/95 and older; Excel 4.0 and older; and RTF or HTML saved
+with a `.doc` or `.xls` extension. A damaged file is still an error. Very large or malformed files
+are refused as errors: for example a compound file with more than 8192 directory entries, or a
+worksheet that needs more than 5,000,000 cells.
+
+**An unsupported file is not retried.** The agent stores its parser version, size, modification
+time, and hash, so it tries the file again only when the file or the parser version changes. Before
+this, a `.doc` or `.xls` that failed became an error row and was retried, with one warning per
+file, on every run. A file that was indexed and becomes unsupported leaves the index, and its earlier versions (the
+ones `--rollback` can restore) and image references are deleted, so none of its old text or images
+stays available. Each run that
+finds new ones logs one INFO line, with counts by reason and no file names:
+
+```text
+3 files in an unsupported format could not be read (2 password-protected, 1 Word 95 and older). They are not tried again until they change. LibreOffice may read them (parsers.extensions.<ext>.method: libreoffice).
+```
+
+The LibreOffice hint is left out when every file is password-protected. The partition part of the
+`Pipeline done` line then ends with `, 3 unsupported`.
+
+**LibreOffice is an opt-in.** Set `method: "libreoffice"` for `doc` or `xls` and set
+`parsers.libreoffice_path` to `soffice` (looked up on `PATH`) or an absolute path. LibreOffice
+headless then converts the file to `.docx` or `.xlsx` first, which also harvests its images.
+If the path is empty or not found, the agent logs one warning per process and uses the built-in
+reader. The agent never installs or downloads LibreOffice. `method` accepts only `native` and
+`libreoffice`; the configuration does not load with any other value. An administrator switch
+that detects LibreOffice for you is planned in
+[#239](https://github.com/polder-ai/polder/issues/239) and does not exist yet.
+
+**Upgrading.** The parser versions of `doc` and `xls` are now 6, so the next run parses every
+existing `.doc` and `.xls` once more. The parser version does not depend on `method`. If you
+indexed these files through LibreOffice and want to keep their images, put `method: "libreoffice"`
+for `doc` and `xls` in your own `config.yaml` before that run. With `native`, the image markers of
+the old route disappear from these files.
 
 ## Endpoints
 
@@ -175,7 +235,7 @@ projects:
   enabled: true
   dir: "data/projects"
   max_file_size_mb: 25
-  allowed_extensions: ["pdf", "docx", "xlsx", "txt", "md", "html"]
+  allowed_extensions: ["pdf", "docx", "xlsx", "txt", "md", "html", "doc", "xls"]
   max_concurrent_jobs: 1
   job_timeout_s: 600
   max_attempts: 3
@@ -187,7 +247,7 @@ projects:
 | `enabled` | `false` turns every `/projects` route off: they answer 503 |
 | `dir` | Where the project folders live. Relative paths resolve like the other data paths: `agents/filesystem/data/projects` in a checkout, `<data>/index/filesystem/projects` with `POLDER_DATA_DIR` set. It must not be the media directory, the index directory, or a parent of either. |
 | `max_file_size_mb` | Largest upload in megabytes (at least 1), checked while the file streams in. Keep it in line with `projects.maxFileSizeMb` in `polder.yaml`. |
-| `allowed_extensions` | A non-empty subset of `pdf`, `docx`, `xlsx`, `txt`, `md`, `html`. Keep it in line with `projects.allowedExtensions` in `polder.yaml`. |
+| `allowed_extensions` | A non-empty subset of `pdf`, `docx`, `xlsx`, `txt`, `md`, `html`, `doc`, `xls`. Keep it in line with `projects.allowedExtensions` in `polder.yaml`. |
 | `max_concurrent_jobs` | Ingest processes at the same time (at least 1). They compete for CPU with pipeline runs. |
 | `job_timeout_s` | Time limit per pending document of an ingest job, in seconds (default 600). A job over its limit is killed and counts as a failed attempt. |
 | `max_attempts` | Failed ingest attempts before a document ends as failed (default 3). |
@@ -205,7 +265,10 @@ subprocess, as the index rebuild does. The job parses each queued document, then
 project's shard. A document moves through `queued`, `parsing`, and `indexing` to `ready`, or ends
 `failed` with a reason code. The agent queues documents that a crash left half-done again when it
 starts. Scanned PDFs need OCR: Tesseract, the `ocr` extra, and the `pdf-fallback-agpl` extra
-(see [Install](#install)); without them such a document fails with `no_text`.
+(see [Install](#install)); without them such a document fails with `no_text`. Uploaded `.doc` and
+`.xls` files always use the built-in readers, whatever `parsers.extensions.<ext>.method` says
+(see [Older Word and Excel files](#older-word-and-excel-files)); a password-protected one, or one
+in an unsupported format, ends `failed` with the reason `parse_failed`.
 
 You can run one job by hand, for example to see its log output. Do it only while the server runs
 no job for that project, and give it the same configuration as the server (`--config`, or
@@ -231,9 +294,11 @@ with 1 for an unexpected error.
   `logs/potential-domains.csv` until you add them.
 - Browsers block `file://` links from `https` pages; the hits therefore also carry a plain path
   to copy.
-- Legacy `.doc`/`.xls` need LibreOffice, and OCR needs Tesseract; without them those files are
-  skipped with a warning. OCR of scanned PDFs also needs the AGPL-licensed `pdf-fallback-agpl`
-  extra (see above).
+- Legacy `.doc` and `.xls` are read without LibreOffice, but as text and numbers only: no images,
+  and for `.doc` only the main body. Encrypted files, Word 6.0/95 and older, and Excel 4.0 and
+  older get the status `unsupported` (see [Older Word and Excel files](#older-word-and-excel-files)).
+- OCR needs Tesseract; without it those files are skipped with a warning. OCR of scanned PDFs
+  also needs the AGPL-licensed `pdf-fallback-agpl` extra (see above).
 
 ## Tests
 

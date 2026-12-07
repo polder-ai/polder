@@ -34,6 +34,7 @@ from polder_agent_filesystem.processor.parser_registry import (
     EmptyContentError,
     OversizedError,
     ParseError,
+    UnsupportedFormatError,
     extract_document,
     sniff_matches_extension,
 )
@@ -129,6 +130,12 @@ def _parse(
         return ERROR_TOO_LARGE, "", []
     except EmptyContentError:
         return ERROR_NO_TEXT, "", []
+    except UnsupportedFormatError as exc:
+        # Intact but unreadable (password-protected, Word 95, RTF saved as .doc, ...).
+        # The wire contract has no separate code for it, so it is parse_failed; the
+        # reason code says which kind it was and never quotes the document.
+        logger.debug("Project document %s: unsupported format (%s)", document_id, exc.reason)
+        return ERROR_PARSE_FAILED, "", []
     except ParseError as exc:
         # Only the exception type: a parser's message may quote the document.
         logger.debug("Project document %s: parse error %s", document_id, type(exc).__name__)
