@@ -3,8 +3,8 @@
  * CapabilitiesService with a stubbed gateway whose capabilities carry an
  * `access`:
  *   - no `documents`, or documents without local chat (`no_chat`): no
- *     attach button, drop-zone or tool picker, and the tool list is never
- *     fetched;
+ *     "Analyze a PDF" menu item, drop-zone or tool picker, and the tool
+ *     list is never fetched;
  *   - no local chat: the composer is disabled with the reason;
  *   - a policy 403 on a question: the inline notice, and the question back
  *     in the composer;
@@ -202,7 +202,7 @@ describe('ChatPageComponent — roles and permissions', () => {
     expect(root().querySelector<HTMLTextAreaElement>('textarea')?.disabled).toBe(true);
   });
 
-  it('offers no attach button when the role grants documents but no local chat', async () => {
+  it('offers no Analyze a PDF menu item when the role grants documents but no local chat', async () => {
     // What the server sends for such a role: documents off, unavailable for no_chat.
     await render({
       access: access({}, { unavailable: [{ feature: 'documents', reason: 'no_chat' }] }),
@@ -218,7 +218,7 @@ describe('ChatPageComponent — roles and permissions', () => {
     expect(toolListCalls).toBe(0);
   });
 
-  it('never offers an attach button on a disabled composer, whatever the access says', async () => {
+  it('never offers the Analyze a PDF menu item on a disabled composer, whatever the access says', async () => {
     await render({ access: access({ documents: true }) });
 
     expect(q('ask-blocked')).not.toBeNull();
