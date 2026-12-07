@@ -80,7 +80,7 @@ Key settings:
 | Setting | Meaning |
 |---|---|
 | `language` | `en` or `nl`: language of the status page, the classifier prompt, and the synthesized answers |
-| `sources.roots` | Folders to index; `key` is stored in the database, so never rename it |
+| `sources.roots` | Folders to index; `key` is stored in the database. Keep it stable: after a rename or removal, the next index run takes documents that no configured folder contains out of search. A disabled root keeps its documents only under the same key |
 | `sources.exclude_patterns` | File and folder names to skip everywhere (lock files, credential stores) |
 | `domains.known_file` | Taxonomy file: one shard per domain, keywords for classification and routing |
 | `parsers.*` | Per-extension toggles and limits, OCR, redaction, and for `.doc`/`.xls` the reader (`method`) and the optional LibreOffice path |
