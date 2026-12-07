@@ -35,6 +35,7 @@ import {
   initialMemory,
   modelProfile,
   packSearchFailure,
+  pastedPath,
   pathProblem,
   percentDone,
   profileChoices,
@@ -407,6 +408,25 @@ describe('pathProblem', () => {
 
   it.each(['/Users/Shared/Documents', '\\\\nas\\docs'])('leaves %j to the gateway', (value) => {
     expect(pathProblem(value)).toBeNull();
+  });
+});
+
+describe('pastedPath', () => {
+  it.each([
+    ['"\\\\nas.example.test\\Documents"', '\\\\nas.example.test\\Documents'],
+    ['"\\\\nas.example.test\\My Documents"\r\n', '\\\\nas.example.test\\My Documents'],
+    ['/Users/Shared/Documents', '/Users/Shared/Documents'],
+    ['\t/Users/Shared/Documents\n', '/Users/Shared/Documents'],
+    ['/Users/Shared/Docs ', '/Users/Shared/Docs '],
+    ['"/Users/Shared/Docs "', '/Users/Shared/Docs '],
+    ['"/Users/example/Copy "of" docs"', '"/Users/example/Copy "of" docs"'],
+    ['"\\\\nas.example.test\\docs', '"\\\\nas.example.test\\docs'],
+    ['\\\\nas.example.test\\docs"', '\\\\nas.example.test\\docs"'],
+    ['"', '"'],
+    ['""', ''],
+    ['', ''],
+  ] as const)('turns %j into %j', (text, expected) => {
+    expect(pastedPath(text)).toBe(expected);
   });
 });
 
