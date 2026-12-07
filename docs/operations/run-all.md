@@ -23,7 +23,7 @@ Polder folder:
 | `uv run polder index` | starts indexing the documents, without a second terminal |
 | `uv run polder logs [--follow] [-n N]` | the end of the newest daily log, and with `--follow` the new lines as they come |
 | `uv run polder stop` | stops cleanly (see [Stopping](#stopping)) and reports which services stopped cleanly and which had to be killed |
-| `uv run polder doctor` | checks uv, Node.js, pnpm, the profile, the data directory, the run file, and per service the configuration, the models and llama.cpp, and the ports, and says how to fix each problem |
+| `uv run polder doctor` | checks uv, Node.js, pnpm, the profile (and whether its models fit in memory), the data directory, the run file, and per service the configuration, the models and llama.cpp, and the ports, and says how to fix each problem |
 
 `polder start` options: `--profile <id>` (default: `auto` when `tools/setup.py` recorded a profile
 for this computer, else none), `--no-browser`, `--timeout <s>` (600), and for developers `--only`,

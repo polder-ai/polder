@@ -42,7 +42,16 @@
 #                   <copy>`: LFS files take the SHA256 the repository listing gives
 #                   (?blobs=true), small Git files are fetched to a temporary folder
 #                   and hashed. Review the copy and commit it here. Never guess one.
-#   size            file size in bytes, informational (gguf)
+#   size            file size in bytes (gguf). download-models.py stops a download
+#                   that grows past it (without one it uses its general cap), and
+#                   the memory check (memory_fit below) adds it up to see whether a
+#                   profile's models fit in memory; for that check it is required,
+#                   and a gguf entry without one makes the check fail.
+#   context_bytes_per_token
+#                   gguf only, optional (default 0): bytes of context (KV cache) the
+#                   server keeps per token of `ctx_size`. Set it for the language
+#                   model, not for an embedding model. The memory check multiplies it
+#                   by the profile's inference.ctx_size.
 #   license         SPDX identifier of the model license, or "other"
 #   license_warning set for non-commercial or otherwise restricted licenses.
 #                   download-models.py and setup-ollama.py refuse such a model
@@ -66,6 +75,28 @@
 # polder.yaml moves them anywhere; `models/` in target_path stands for that
 # directory, and the Hugging Face cache goes to its huggingface/ subfolder. Keep
 # that directory read-only for the service account that runs the servers.
+#
+# memory_fit: the allowances of the memory check (polder_sdk.model_fit), which
+# tools/setup.py and `polder doctor` use to warn when a profile's models do not fit in
+# the computer's memory. Only the gguf entries a profile downloads are counted (the
+# `profiles` rule above); Ollama and in-process Hugging Face models are not. All
+# figures are in GB (2^30 bytes), as elsewhere in Polder.
+#   default_ctx_size   context size used when the profile sets no inference.ctx_size
+#   server_overhead_gb added per llama-server: compute buffers and runtime
+#   stack_gb           everything else Polder runs on the machine
+#   system_reserve_gb  left for the operating system and desktop
+
+memory_fit:
+  # = run-all.yaml services.inference.ctx_size (a test keeps them equal)
+  default_ctx_size: 8192
+  # per llama-server: compute buffers (the embedding server runs batch/ubatch 2048)
+  server_overhead_gb: 0.5
+  # agents, fusion, rerank (torch + ~0.5 GB cross-encoder), document tools, gateway,
+  # run-all
+  stack_gb: 4.0
+  # OS and desktop (Windows 11 and macOS idle at about 3 GB); headroom so unified
+  # memory is not nearly full
+  system_reserve_gb: 3.0
 
 models:
   # --- Embeddings ---------------------------------------------------------------
@@ -180,6 +211,11 @@ models:
     target_path: models/Qwen3.5-4B-Q4_K_M.gguf
     sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
     size: 2740937888
+    # Upper bound, as for a dense 4B model: 36 layers x 8 KV heads x 128 x (K and V) x 2 bytes
+    # (F16) = 147456 bytes per token. Qwen3.5 mixes in attention that keeps no per-token
+    # cache, so the real figure is probably smaller. Replace this with the `llama_kv_cache`
+    # size in llama-server's startup log, divided by the context size, once measured.
+    context_bytes_per_token: 147456
     license: Apache-2.0
     profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
 

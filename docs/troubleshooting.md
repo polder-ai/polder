@@ -89,6 +89,49 @@ these files itself; where it cannot create links, it moves each file into the sn
 without a warning and without a second copy. On an older release, set `HF_HUB_DISABLE_SYMLINKS_WARNING` to `1` in the terminal you run setup from
 (PowerShell: `$env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"`) to hide it.
 
+### `doctor` or setup says the models do not fit
+
+Setup prints this before it downloads the models:
+
+```text
+[setup] WARNING: the models of profile <id> do not fit in this computer's <pool> (<pool>: X GB needed, Y GB available) ...
+```
+
+`uv run polder doctor` shows `[warning]` under the profile check, with advice that ends "Use a
+profile with a smaller model, or one meant for this computer."
+
+Polder added up what the profile's language models need (the model files, the memory for their
+context, and an allowance for the rest of Polder and the operating system) and found that this
+computer has less. The pool is the system memory, or the graphics memory when the profile runs
+the models on the graphics processor. A warning does not stop anything: setup goes on with the
+download, and Polder still starts. But models that do not fit make the computer move memory to
+disk, or make llama.cpp keep part of the model on the processor, so answers come slowly.
+
+Choose a profile with a smaller model, or one meant for this computer. First see which one Polder
+recommends:
+
+```bash
+uv run python -m polder_sdk.profile select
+```
+
+Then, in a checkout, run setup with that profile (`py -3` instead of `python3` on Windows):
+
+```bash
+python3 tools/setup.py --profile <id>
+```
+
+In an installed Polder, stop Polder, delete `state.json` in your Polder data folder, and start
+Polder again. The setup wizard opens, and model files that are already there are not downloaded
+again (see [Setup wizard](operations/setup-wizard.md#changing-things-after-setup)). The wizard
+does not show this check yet; run `doctor` after you finish it.
+
+To check a profile before you choose it, or for another computer, use `profile fit`
+(see [Checking whether a profile fits](operations/hardware-detection.md#checking-whether-a-profiles-models-fit)).
+The numbers are estimates, and on macOS `doctor` compares against the total memory, not against
+the part Metal may use, so it can say "fits" where the model is still too big. If a profile that
+you think should fit gets this warning, [report it](operations/reporting-a-problem.md) with the
+output of `uv run python -m polder_sdk.profile fit <id> --json`.
+
 ## Starting Polder
 
 ### "Polder did not start:", `Killed: 9`, "Polder stopped unexpectedly (signal 9)", or "macOS stopped the Python"

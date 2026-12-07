@@ -8,6 +8,7 @@ Offline: no command runs, no daemon is contacted; everything the script would re
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -768,7 +769,7 @@ def _fake_commands(monkeypatch, selection_output: str, active_server: tuple[int,
     captured: list[list[str]] = []
     ran: list[list[str]] = []
 
-    def capture(self, cmd):
+    def capture(self, cmd, env=None):
         captured.append(list(cmd))
         if "--active-server" in cmd:
             return active_server
@@ -1019,3 +1020,264 @@ def test_an_unpinned_llama_cpp_build_warns_once(tmp_path, monkeypatch, capsys):
     assert len(warnings) == 1
     assert "not pinned" in warnings[0]
     assert "--allow-unpinned" in warnings[0]
+
+
+# --- the memory fit check before the model download (issue #230) -------------------------
+
+
+def _fit(status: str = "fits", **overrides) -> str:
+    """The JSON `python -m polder_sdk.profile fit --json` prints (the contract's keys)."""
+    result = {
+        "profile": "cpu-16gb",
+        "status": status,
+        "message": "The models fit in memory",
+        "advice": "",
+        "models": ["example-model"],
+        "pools": [{"pool": "ram", "needed_gb": 4.0, "available_gb": 16.0}],
+        "reason": "",
+    }
+    result.update(overrides)
+    return setup.json.dumps(result)
+
+
+def _models_phase(
+    monkeypatch,
+    fit_answer: tuple[int, str],
+    *,
+    active_server: tuple[int, str] = (0, "{}"),
+    dry_run: bool = False,
+    download_rc: int = 0,
+):
+    """A Setup whose models phase runs against fake commands.
+
+    Returns ``(instance, events)``: ``events`` lists ``("fit", cmd)`` for the memory check,
+    ``("download", cmd)`` for the download, and ``("llama-query", cmd)``, in the order they ran.
+    """
+    monkeypatch.setattr(setup, "find_uv", lambda: "/usr/bin/uv")
+    events: list[tuple[str, list[str]]] = []
+    fit_envs: list[dict[str, str] | None] = []
+
+    def capture(self, cmd, env=None):
+        if "--active-server" in cmd:
+            events.append(("llama-query", list(cmd)))
+            return active_server
+        assert "fit" in cmd, f"unexpected captured command: {cmd}"
+        events.append(("fit", list(cmd)))
+        fit_envs.append(env)
+        return fit_answer
+
+    def run(self, cmd, env=None):
+        kind = "fit" if "fit" in cmd else "download"
+        events.append((kind, list(cmd)))
+        return download_rc
+
+    monkeypatch.setattr(setup.Runner, "capture", capture)
+    monkeypatch.setattr(setup.Runner, "run", run)
+    instance = setup.Setup(_args(dry_run=dry_run, allow_unpinned=False), "cpu-16gb", ("models",))
+    instance.fit_envs = fit_envs  # type: ignore[attr-defined]
+    return instance, events
+
+
+def _kinds(events) -> list[str]:
+    return [kind for kind, _ in events if kind != "llama-query"]
+
+
+def test_fit_check_runs_before_the_model_download(monkeypatch):
+    """Catches a check placed after (or instead of) the download: a warning that comes too late."""
+    instance, events = _models_phase(monkeypatch, (0, _fit()))
+
+    assert instance.phase_models() is True
+
+    assert _kinds(events) == ["fit", "download"]
+    fit_cmd = next(cmd for kind, cmd in events if kind == "fit")
+    assert fit_cmd[-5:] == ["-m", "polder_sdk.profile", "fit", "cpu-16gb", "--json"][-5:]
+    assert "--with-llama" not in fit_cmd  # nothing installed here
+
+
+def test_fit_check_passes_a_gpu_llama_build_to_the_check(tmp_path, monkeypatch):
+    """Catches a check that ignores the installed llama.cpp and so knows no device memory."""
+    server, record = _server_record(tmp_path, "vulkan")
+    instance, events = _models_phase(monkeypatch, (0, _fit()), active_server=(0, record))
+
+    assert instance.phase_models() is True
+
+    fit_cmd = next(cmd for kind, cmd in events if kind == "fit")
+    assert fit_cmd[-3:] == ["--json", "--with-llama", server]
+
+
+def test_fit_warning_does_not_block_the_download(monkeypatch, capsys):
+    """Catches a check that stops setup (or skips the download) when the models do not fit."""
+    answer = _fit(
+        "does_not_fit",
+        message="The models of cpu-16gb need 40.0 GB, 16.0 GB is available",
+        advice="Choose a smaller profile.",
+    )
+    instance, events = _models_phase(monkeypatch, (0, answer))
+
+    assert instance.phase_models() is True
+
+    assert _kinds(events) == ["fit", "download"]
+    warnings = [
+        line for line in capsys.readouterr().err.splitlines() if line.startswith("[setup] WARNING:")
+    ]
+    assert warnings == [
+        "[setup] WARNING: The models of cpu-16gb need 40.0 GB, 16.0 GB is available. "
+        "Choose a smaller profile. The download continues; to choose another profile, "
+        "run setup again with --profile <id>."
+    ]
+
+
+def test_a_failing_download_is_still_reported_after_a_warning(monkeypatch):
+    """Catches a fit check that swallows the download's own result."""
+    instance, events = _models_phase(
+        monkeypatch, (0, _fit("does_not_fit", advice="x")), download_rc=1
+    )
+
+    assert instance.phase_models() is False
+    assert _kinds(events) == ["fit", "download"]
+
+
+@pytest.mark.parametrize("status", ["fits", "skipped"])
+def test_a_fit_or_skipped_check_is_one_information_line(monkeypatch, capsys, status):
+    """Catches a warning (or silence) for a check that found nothing wrong."""
+    message = "The models fit in memory" if status == "fits" else "Memory is not known here"
+    instance, _ = _models_phase(monkeypatch, (0, _fit(status, message=message)))
+
+    assert instance.phase_models() is True
+
+    shown = capsys.readouterr()
+    assert f"[setup] {message}\n" in shown.out
+    assert "WARNING" not in shown.err
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (1, "error: unknown profile 'cpu-16gb'\n"),
+        (0, "this is not json\n"),
+        (0, '{"status": "fits"}\n'),  # no message
+        (0, '{"status": "maybe", "message": "?"}\n'),  # a status the contract does not have
+        (127, "cannot run uv"),
+    ],
+)
+def test_failed_fit_check_only_warns(monkeypatch, capsys, answer):
+    """Catches a check that fails the phase, or hides the failure, on rc 1 or malformed JSON."""
+    instance, events = _models_phase(monkeypatch, answer)
+
+    assert instance.phase_models() is True
+
+    assert _kinds(events) == ["fit", "download"]
+    err_lines = capsys.readouterr().err.splitlines()
+    warnings = [line for line in err_lines if line.startswith("[setup] WARNING:")]
+    assert len(warnings) == 1
+    assert "could not check whether the models of profile cpu-16gb fit in memory" in warnings[0]
+    assert f"(rc={answer[0]})" in warnings[0]
+    assert warnings[0].endswith("the download continues")
+    assert not any(line.startswith("[setup] ERROR:") for line in err_lines)
+
+
+def test_a_failed_fit_check_shows_a_short_printable_last_line(monkeypatch, capsys):
+    """Catches subprocess output reaching the terminal uncapped or with control characters."""
+    noisy = "first line\n\x1b[31m" + "x" * 5000 + "\x07\x00 end\n"
+    instance, _ = _models_phase(monkeypatch, (1, noisy))
+
+    assert instance.phase_models() is True
+
+    warning = capsys.readouterr().err
+    for control in ("\x1b", "\x07", "\x00"):
+        assert control not in warning
+    assert "first line" not in warning  # only the last line
+    assert len(warning) < 600
+
+
+def test_dry_run_fit_check_never_passes_with_llama(tmp_path, monkeypatch, capsys):
+    """Catches a dry run that runs a third-party llama-server (or the check) through the fit CLI."""
+    server, record = _server_record(tmp_path, "vulkan")
+    instance, events = _models_phase(
+        monkeypatch, (0, _fit()), active_server=(0, record), dry_run=True
+    )
+
+    assert instance.phase_models() is True
+
+    fit_runs = [cmd for kind, cmd in events if kind == "fit"]
+    assert len(fit_runs) == 1  # only printed through Runner.run (a dry run runs nothing)
+    assert "--with-llama" not in fit_runs[0]
+    assert fit_runs[0][-3:] == ["fit", "cpu-16gb", "--json"]
+    assert (
+        f"a real run would pass --with-llama {setup.shlex.quote(server)} to the fit check"
+        in capsys.readouterr().out
+    )
+
+
+def _unpinned_record(tmp_path: Path) -> tuple[str, str]:
+    server = str(tmp_path / "llama.cpp" / "llama-server")
+    record = setup.json.dumps(
+        {"server": server, "backend": "vulkan", "version": "b1", "pinned": False}
+    )
+    return server, record
+
+
+def test_fit_check_does_not_run_an_unpinned_llama_build(tmp_path, monkeypatch, capsys):
+    """Catches `--with-llama` for a build installed with --allow-unpinned: its checksum was
+    never verified, and `--with-llama` makes the fit CLI execute it."""
+    server, record = _unpinned_record(tmp_path)
+    instance, events = _models_phase(monkeypatch, (0, _fit()), active_server=(0, record))
+
+    assert instance.phase_models() is True
+
+    fit_cmd = next(cmd for kind, cmd in events if kind == "fit")
+    assert "--with-llama" not in fit_cmd
+    assert server not in fit_cmd
+    assert fit_cmd[-3:] == ["fit", "cpu-16gb", "--json"]
+    assert "not asking the unpinned llama.cpp build" in capsys.readouterr().out
+
+
+def test_an_unpinned_build_with_auto_warns_once_and_is_not_run_by_the_fit_check(
+    tmp_path, monkeypatch, capsys
+):
+    """Catches the warning printing a second time (once for detection, once for the fit check),
+    and the build being asked twice."""
+    _auto_checkout(tmp_path, monkeypatch)
+    server, record = _unpinned_record(tmp_path)
+    captured, _ = _fake_commands(monkeypatch, setup.json.dumps(_selection()), (0, record))
+    instance = setup.Setup(_args(profile="auto", allow_unpinned=False), "", ("profile", "models"))
+
+    assert instance.choose_auto_profile() is True
+    assert instance.phase_models() is True
+
+    err_lines = capsys.readouterr().err.splitlines()
+    assert len([line for line in err_lines if "is not pinned" in line]) == 1
+    assert len([cmd for cmd in captured if "--active-server" in cmd]) == 1
+    assert _select_command(captured)[-3:] == ["--json", "--with-llama", server]  # as before
+    fit_cmd = next(cmd for cmd in captured if "fit" in cmd)
+    assert "--with-llama" not in fit_cmd
+
+
+def test_a_failed_llama_query_warns_once_across_detection_and_the_fit_check(
+    tmp_path, monkeypatch, capsys
+):
+    _auto_checkout(tmp_path, monkeypatch)
+    _fake_commands(monkeypatch, setup.json.dumps(_selection()), (1, "broken"))
+    instance = setup.Setup(_args(profile="auto", allow_unpinned=False), "", ("profile", "models"))
+
+    assert instance.choose_auto_profile() is True
+    instance.phase_models()
+
+    err_lines = capsys.readouterr().err.splitlines()
+    assert (
+        len([line for line in err_lines if "could not read the installed llama.cpp" in line]) == 1
+    )
+
+
+def test_fit_check_reads_the_checkout_not_another_polder_root(monkeypatch):
+    """Catches a fit subprocess that resolves POLDER_ROOT from the caller's environment and
+    so reads another tools/models.yaml than the download does."""
+    monkeypatch.setenv("POLDER_ROOT", "/elsewhere/not-this-checkout")
+    instance, _ = _models_phase(monkeypatch, (0, _fit()))
+
+    assert instance.phase_models() is True
+
+    [env] = instance.fit_envs
+    assert env is not None
+    assert env["POLDER_ROOT"] == str(setup.REPO_ROOT)
+    assert env["PATH"] == os.environ["PATH"]  # the rest of the environment is kept

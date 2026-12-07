@@ -239,6 +239,36 @@ Still to be measured on real machines: other frame buffer sizes (a few hundred M
 96 GB, and the firmware's automatic setting), the same figures on Linux, and whether
 `--list-devices` reports `uma: 1` there on Linux.
 
+## Checking whether a profile's models fit
+
+A profile can be right for a machine's hardware class and still be too big for the memory it has.
+`polder_sdk.model_fit` compares what a profile's language models need with the memory in the
+report. `tools/setup.py` runs it before the download and `polder doctor` shows it under the
+profile check. Both only warn. The rule and the allowances are in [System
+profiles](https://github.com/polder-ai/polder/blob/main/profiles/README.md#memory-the-models-must-fit).
+
+```bash
+uv run python -m polder_sdk.profile fit cpu-16gb                                      # this computer
+uv run python -m polder_sdk.profile fit amd-unified-64gb --with-llama runtime/llama.cpp/<build>/llama-server
+uv run python -m polder_sdk.profile fit amd-unified-64gb --report hardware-report.json  # a saved report
+```
+
+Without an option the command detects this computer. `--with-llama` adds llama.cpp's figures for
+the graphics memory, which are better than the ones of the system probes. `--report FILE` reads a
+report saved as described under [Saving a report and selecting from it](#saving-a-report-and-selecting-from-it),
+so you can check a profile against another computer. It probes nothing and cannot be combined with
+`--with-llama`. `--json` prints the result as one JSON object.
+
+The exit code is 0 when the check ran, whether the profile fits or not, and 1 on an error, such
+as an unknown profile or a report that cannot be read. When the memory or the graphics memory is
+unknown, the check is skipped and says which figure is missing; that is not an error either. A
+profile that uses no llama.cpp models is skipped too, and the message says so.
+
+Known limits: the allowances are estimates until they are measured. On macOS, `doctor` compares
+with the total memory, not with the working-set limit that Metal enforces on the graphics
+processor, so it is optimistic there. Only GGUF models count; the embedding model and the
+cross-encoder that run inside Python services, and Ollama models, are not counted yet.
+
 ## Privacy
 
 The report holds hardware facts: no host name, serial numbers, or attached displays. Two fields can

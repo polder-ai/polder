@@ -18,6 +18,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (prompt and generation speed, time to first token) from the server's own timings, on synthetic
   text. It prints a block to paste under `measured:` in a profile, so profile numbers come from
   one method (#229). See [Maintenance tools](docs/operations/maintenance.md#inference-benchmark).
+- `tools/setup.py` and `polder doctor` warn when the language models of a profile do not fit in the
+  memory of the computer, instead of leaving the user to find out from a slow or failed start. The
+  check is an estimate, never blocks, and counts only GGUF models (#230).
+  `python -m polder_sdk.profile fit <id>` runs it, also against a saved hardware report, and the
+  profile tests require every profile to fit the smallest machine its own `match` rules select. See
+  [System profiles](profiles/README.md#memory-the-models-must-fit).
 
 ### Changed
 
