@@ -5,10 +5,14 @@ uv run pytest packages/launcher/tests/test_bundle_command_quarantine.py -q
 The script runs for real, in every POSIX shell found on the machine, against a fake bundled
 Python and fake `uname` and `xattr` commands. The shipped script names /usr/bin/xattr; the copy a
 test runs names the fake instead. Nothing here needs macOS or Gatekeeper.
+
+The window waits for Return only after a failed implied start (a double-click); a command typed
+in a terminal returns at once (#214).
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shlex
@@ -694,6 +698,7 @@ def test_a_missing_python_is_named_as_text(tmp_path, shell):
     assert result.returncode == 1
     assert f"Polder is incomplete: {bundle.python} is missing." in result.stdout
     assert "\x1b" not in result.stdout
+    assert PROMPT in result.stdout  # a double-click: the window waits (#214)
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -753,8 +758,17 @@ def _only_reads_bundle_json(bundle: Bundle) -> None:
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-@pytest.mark.parametrize("args", [(), ("start",), ("start", "--no-browser"), ("--no-browser",)])
-def test_a_marked_folder_is_explained_before_the_python_runs(tmp_path, shell, args):
+@pytest.mark.parametrize(
+    ("args", "waits"),
+    [
+        ((), True),
+        (("start",), False),
+        (("start", "--no-browser"), False),
+        (("--no-browser",), True),
+    ],
+)
+def test_a_marked_folder_is_explained_before_the_python_runs(tmp_path, shell, args, waits):
+    # The window waits only after an implied start (#214); an explicit start returns at once.
     bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="marked")
 
     result = bundle.run(shell, *args)
@@ -765,7 +779,7 @@ def test_a_marked_folder_is_explained_before_the_python_runs(tmp_path, shell, ar
     assert '"Open Anyway" does not get past that.' in result.stdout
     assert HINT not in result.stdout
     assert _command_lines(result.stdout) == [f"{COMMAND}'{bundle.root}'"]
-    assert PROMPT in result.stdout
+    assert (PROMPT in result.stdout) is waits
     assert result.stderr == ""
     assert bundle.xattr_calls(), "the script reads the mark"
     _only_reads_bundle_json(bundle)
@@ -797,6 +811,7 @@ def test_other_commands_are_explained_before_the_python_runs_too(tmp_path, shell
     assert result.returncode == 1
     assert not (tmp_path / "ran").exists()
     assert BEFORE in result.stdout
+    assert PROMPT not in result.stdout
     assert _command_lines(result.stdout) == [f"{COMMAND}'{bundle.root}'"]
     _only_reads_bundle_json(bundle)
 
@@ -878,3 +893,115 @@ def test_a_marked_folder_with_a_control_character_gets_no_command_before_the_sta
     assert "xattr" not in result.stdout
     assert _no_control_characters(result.stdout)
     assert result.stderr == ""
+
+
+# -- when the window waits (#214) ------------------------------------------------------------
+# `./Polder.command status` exits non-zero when Polder is stopped, and a script that runs it must
+# not wait for Return. stdin=DEVNULL would prove nothing: read hits end of file at once. These
+# tests keep stdin open with no data, so a read blocks, and fail when the script waits.
+
+NO_WAIT_SECONDS = 10
+WAIT_SECONDS = 2
+
+
+def _start(bundle: Bundle, shell: str, *args: str) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [shell, str(bundle.script), *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=bundle.env(),
+        cwd=bundle.root.parent,
+        start_new_session=True,
+    )
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    # The group may be gone already (or, on macOS, be only a zombie leader): that is fine.
+    if process.poll() is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+    process.communicate()
+
+
+def _run_without_input(bundle: Bundle, shell: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run the script with stdin open and empty; fail when it waits for a line."""
+    process = _start(bundle, shell, *args)
+    try:
+        try:
+            process.wait(timeout=NO_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            # The finally below kills the group.
+            pytest.fail(f"the script waited on stdin for {NO_WAIT_SECONDS} s (args: {args})")
+        stdout, stderr = process.communicate()  # closes stdin, then reads what was printed
+    finally:
+        _kill_group(process)
+    return subprocess.CompletedProcess(
+        process.args,
+        process.returncode,
+        stdout.decode("utf-8", "replace"),
+        stderr.decode("utf-8", "replace"),
+    )
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("command", ["status", "stop", "index", "logs", "doctor", "start"])
+def test_a_command_from_a_terminal_returns_without_waiting(tmp_path, shell, command):
+    bundle = make_bundle(tmp_path, "exit 3\n")
+
+    result = _run_without_input(bundle, shell, command)
+
+    assert result.returncode == 3
+    assert PROMPT not in result.stdout
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_status_returns_without_waiting_when_the_python_is_missing(tmp_path, shell):
+    bundle = make_bundle(tmp_path, "exit 0\n")
+    bundle.python.unlink()
+
+    result = _run_without_input(bundle, shell, "status")
+
+    assert result.returncode == 1
+    assert "Polder is incomplete" in result.stdout
+    assert PROMPT not in result.stdout
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_status_in_a_marked_folder_returns_without_waiting(tmp_path, shell):
+    bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="marked")
+
+    result = _run_without_input(bundle, shell, "status")
+
+    assert result.returncode == 1
+    assert BEFORE in result.stdout
+    assert PROMPT not in result.stdout
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_status_killed_by_a_signal_says_so_without_waiting(tmp_path, shell):
+    bundle = make_bundle(tmp_path, KILLED_LAUNCHER_ONLY)
+
+    result = _run_without_input(bundle, shell, "status")
+
+    assert result.returncode == 137
+    assert SIGNAL.format(9) in result.stdout
+    assert PROMPT not in result.stdout
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("args", [(), ("--no-browser",)])
+def test_a_failed_implied_start_waits_for_return(tmp_path, shell, args):
+    # Also proves the method of the tests above: a script that reads from an open stdin with no
+    # data is still running after WAIT_SECONDS.
+    bundle = make_bundle(tmp_path, "exit 1\n")
+    process = _start(bundle, shell, *args)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            process.wait(timeout=WAIT_SECONDS)
+        stdout, _stderr = process.communicate(input=b"\n", timeout=20)
+    finally:
+        _kill_group(process)
+
+    assert process.returncode == 1
+    assert PROMPT in stdout.decode("utf-8", "replace")

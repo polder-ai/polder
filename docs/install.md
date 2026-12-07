@@ -126,11 +126,13 @@ When you extract the ZIP, macOS marks every extracted file as downloaded (a *qua
 attribute, `com.apple.quarantine`). Polder's beta builds are unsigned, and the install folder
 holds many native programs and libraries that are unsigned or only ad-hoc signed. With the mark
 still on them, macOS refuses to run them. `Polder.command` checks for the mark before it runs the
-Python, for every command except `stop`. If the mark is there, it does not start the Python: the window begins with "Polder did not
-start:", explains the mark, shows the command below for your install folder, and waits for you to
-press Return. If the window says
-instead "Polder stopped unexpectedly (signal 9).", the mark is still the cause. In both cases,
-follow this section.
+Python, for every command except `stop`. If the mark is there, it does not start the Python: the
+window begins with "Polder did not start:", explains the mark, and shows the command below for
+your install folder. When you double-click `Polder.command` (or start it with only options), the
+window then waits for you to press Return. A command you type in Terminal, such as
+`./Polder.command status` or `./Polder.command start`, prints the message and returns at once.
+If the window says instead "Polder stopped unexpectedly (signal 9).", the mark is still the
+cause. In both cases, follow this section.
 
 If you double-click `Polder.command` while the mark is still on it, macOS 27 does not run it at
 all. It shows its own dialog that says the file was not opened, and offers to move it to the
