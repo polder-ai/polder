@@ -553,7 +553,11 @@ The `setup` block of `GET /status` is derived from the files every time, never s
 `missing`; a profile is recorded only once its files are verified, and this checks they are still
 there), `configs` (the platform config in the data directory and the filesystem agent's config
 exist), and `filesystem_root` (`state`: `missing`, `sample`, `set`, or `edited`, and the `path`
-of the first root).
+of the first root). For `sample` the `path` is the folder that root stands for: the
+`POLDER_FILESYSTEM_ROOT` value, else the sample corpus (a relative value is taken against the
+installation's `agents/filesystem` folder), or `null` when it cannot be expanded. No other
+environment variable is expanded. `from_env: true` is present when `POLDER_FILESYSTEM_ROOT` is
+set and so picks that folder. For the other states the `path` is the text in the config file.
 
 `POST /reload` finishes the setup. It answers 409 unless run-all is in setup mode, a profile is
 recorded, and no setup job or other reload runs; otherwise it answers `202 {"status":

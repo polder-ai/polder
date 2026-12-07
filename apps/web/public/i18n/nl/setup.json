@@ -10,6 +10,9 @@
   "cancel": "Annuleren",
   "next": "Verder",
   "folderSample": "(de voorbeelddocumenten)",
+  "folderFromEnv": "(ingesteld via POLDER_FILESYSTEM_ROOT)",
+  "folderSampleOnly": "de voorbeelddocumenten",
+  "folderFromEnvOnly": "de map die POLDER_FILESYSTEM_ROOT instelt",
   "flow": {
     "label": "Stappen van de installatie",
     "hardware": "Hardware",

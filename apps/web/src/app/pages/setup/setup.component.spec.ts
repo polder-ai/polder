@@ -848,6 +848,70 @@ describe('SetupPageComponent', () => {
     expect(q('summary-folder')!.textContent).toBe('\\\\nas\\docs');
   });
 
+  it.each([
+    [
+      'the user folder set by the environment',
+      { state: 'sample', path: '/srv/example/docs', fromEnv: true },
+      '/srv/example/docs',
+      '(set by POLDER_FILESYSTEM_ROOT)',
+    ],
+    [
+      'the sample documents at their path',
+      { state: 'sample', path: '/srv/polder/sample' },
+      '/srv/polder/sample',
+      '(the sample documents)',
+    ],
+  ] as const)('labels a sample-state folder: %s', async (_label, folder, path, label) => {
+    gateway.status(ready({ folder }));
+    gateway.on('GET /api/settings', { status: 503, body: { statusCode: 503 } });
+    render();
+    await until(() => step() === 'branding', 'the branding step');
+    await click('branding-skip');
+    await until(() => step() === 'folder', 'the folder step');
+
+    const current = q('folder-current')!;
+    expect(current.querySelector('code')!.textContent).toBe(path);
+    expect(current.querySelector('.muted')!.textContent).toBe(label);
+
+    await click('folder-keep');
+    await until(() => step() === 'finish', 'the finish step');
+    const summary = q('summary-folder')!.closest('dd')!;
+    expect(q('summary-folder')!.textContent).toBe(path);
+    expect(summary.querySelector('.muted')!.textContent).toBe(label);
+  });
+
+  it.each([
+    ['the sample documents', { state: 'sample', path: null }, 'the sample documents'],
+    [
+      'a folder the environment sets',
+      { state: 'sample', path: null, fromEnv: true },
+      'the folder set by POLDER_FILESYSTEM_ROOT',
+    ],
+  ] as const)(
+    'shows words, not an empty path, for %s without a path',
+    async (_l, folder, words) => {
+      gateway.status(ready({ folder }));
+      gateway.on('GET /api/settings', { status: 503, body: { statusCode: 503 } });
+      render();
+      await until(() => step() === 'branding', 'the branding step');
+      await click('branding-skip');
+      await until(() => step() === 'folder', 'the folder step');
+
+      const current = q('folder-current')!;
+      expect(current.textContent).toContain('Now:');
+      expect(current.textContent).toContain(words);
+      expect(current.querySelector('code')).toBeNull();
+      expect(current.querySelector('.muted')).toBeNull();
+
+      await click('folder-keep');
+      await until(() => step() === 'finish', 'the finish step');
+      const summary = q('summary-folder')!;
+      expect(summary.textContent).toBe(words);
+      expect(summary.closest('dd')!.querySelector('code[data-testid="summary-folder"]')).toBeNull();
+      expect(summary.closest('dd')!.querySelector('.muted')).toBeNull();
+    },
+  );
+
   it('says to restart Polder after a folder change outside setup mode', async () => {
     gateway.status(running());
     gateway.on(

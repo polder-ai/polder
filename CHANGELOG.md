@@ -58,6 +58,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the version and points to `.node-version`. Before, most Jest suites failed with a confusing "Must
   use import to load ES Module" error that looked like a broken checkout (#223). The Node.js
   versions Polder itself runs on (`engines` in `package.json`) are unchanged.
+- The setup wizard's documents step no longer shows the raw
+  `${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}` placeholder as the current folder. It
+  shows the folder itself: the sample documents, or the folder that `POLDER_FILESYSTEM_ROOT` sets
+  (no longer labeled as the sample documents). run-all's `GET /status` expands only that one
+  variable, and reports `from_env: true` when it picks the folder (#215).
 
 ### Security
 

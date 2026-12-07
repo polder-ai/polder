@@ -631,7 +631,111 @@ def test_models_without_configs_is_configs_missing_then_ready(install, tmp_path)
 
     assert status["state"] == "ready"
     assert status["configs"] is True
-    assert status["filesystem_root"]["state"] == "sample"
+    assert status["filesystem_root"] == {
+        "state": "sample",
+        "path": os.path.normpath(install / "examples" / "corpus"),
+    }
+
+
+def _sample_status(install: Path, env: dict[str, str], *, in_data_dir: bool) -> dict[str, Any]:
+    """The status of an installation whose filesystem config is the untouched example."""
+    if in_data_dir:
+        data = Path(env["POLDER_DATA_DIR"])
+        target = data / "config" / "agents" / "filesystem" / "config.yaml"
+    else:
+        target = install / "agents" / "filesystem" / "config.yaml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(EXAMPLE.encode("utf-8"))
+    return setup_jobs.setup_status(
+        install, env, tools_dir=TOOLS_DIR, models_present=lambda profile: True
+    )["filesystem_root"]
+
+
+def test_sample_root_without_variable_is_the_sample_corpus(install):
+    base = install / "agents" / "filesystem"
+
+    shown = setup_jobs.sample_root("${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}", {}, base)
+
+    assert shown == os.path.normpath(install / "examples" / "corpus")
+    assert Path(shown).parts[-2:] == ("examples", "corpus")
+
+
+def test_sample_root_with_variable_is_that_folder(install, tmp_path):
+    folder = tmp_path / "my documents"
+    env = {"POLDER_DATA_DIR": str(tmp_path / "data"), "POLDER_FILESYSTEM_ROOT": str(folder)}
+
+    shown = setup_jobs.sample_root(
+        "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}", env, install / "agents" / "filesystem"
+    )
+    status = _sample_status(install, env, in_data_dir=True)
+
+    assert shown == os.path.normpath(folder)
+    assert status == {"state": "sample", "path": os.path.normpath(folder), "from_env": True}
+
+
+def test_sample_root_with_an_empty_variable_falls_back(install, tmp_path):
+    env = {"POLDER_DATA_DIR": str(tmp_path / "data"), "POLDER_FILESYSTEM_ROOT": ""}
+
+    status = _sample_status(install, env, in_data_dir=True)
+
+    assert status == {"state": "sample", "path": os.path.normpath(install / "examples" / "corpus")}
+
+
+def test_a_blank_variable_is_set_like_the_agent_takes_it(install, tmp_path):
+    # The agent indexes a blank value as given, so the wizard must not call it the sample.
+    env = {"POLDER_DATA_DIR": str(tmp_path / "data"), "POLDER_FILESYSTEM_ROOT": "   "}
+
+    status = _sample_status(install, env, in_data_dir=True)
+
+    assert status == {"state": "sample", "path": None, "from_env": True}
+
+
+@pytest.mark.parametrize("in_data_dir", [False, True])
+def test_a_relative_variable_resolves_against_the_agent_folder(install, tmp_path, in_data_dir):
+    env = {"POLDER_FILESYSTEM_ROOT": "docs/team"}
+    if in_data_dir:
+        env["POLDER_DATA_DIR"] = str(tmp_path / "data")
+
+    status = _sample_status(install, env, in_data_dir=in_data_dir)
+
+    expected = os.path.normpath(install / "agents" / "filesystem" / "docs" / "team")
+    assert status == {"state": "sample", "path": expected, "from_env": True}
+
+
+@pytest.mark.parametrize("path", ["${HOME}/x", "${POLDER_FILESYSTEM_API_KEY}"])
+def test_sample_root_expands_only_the_documented_variable(install, path):
+    env = {
+        "HOME": "/home/example",
+        "POLDER_FILESYSTEM_API_KEY": "not-a-real-value",
+        "POLDER_FILESYSTEM_ROOT": "/srv/documents",
+    }
+
+    assert setup_jobs.sample_root(path, env, install / "agents" / "filesystem") is None
+
+
+def test_sample_root_gives_none_without_a_usable_path(install):
+    base = install / "agents" / "filesystem"
+
+    assert setup_jobs.sample_root(None, {}, base) is None
+    assert setup_jobs.sample_root("${POLDER_FILESYSTEM_ROOT:-}", {}, base) is None
+    assert setup_jobs.sample_root("$${HOME}", {}, base) is None
+
+
+def test_an_edited_root_is_never_expanded(install, tmp_path):
+    data = tmp_path / "data"
+    target = data / "config" / "agents" / "filesystem" / "config.yaml"
+    target.parent.mkdir(parents=True)
+    edited = EXAMPLE.replace("../../examples/corpus", "x").replace('"en"', '"nl"')
+    target.write_text(edited, encoding="utf-8")
+    env = {"POLDER_DATA_DIR": str(data), "POLDER_FILESYSTEM_ROOT": str(tmp_path / "other")}
+
+    status = setup_jobs.setup_status(
+        install, env, tools_dir=TOOLS_DIR, models_present=lambda profile: True
+    )
+
+    assert status["filesystem_root"]["state"] == "edited"
+    assert status["filesystem_root"]["path"] == "${POLDER_FILESYSTEM_ROOT:-x}"
+    assert "from_env" not in status["filesystem_root"]
 
 
 def test_a_broken_state_file_is_reported_not_raised(install, tmp_path):

@@ -926,6 +926,41 @@ describe('setup HTTP API', () => {
       expect(res.body).not.toHaveProperty('indexStarted');
     });
 
+    it('passes on from_env when POLDER_FILESYSTEM_ROOT picks the folder', async () => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: {
+          mode: 'running',
+          setup: {
+            filesystem_root: { state: 'sample', path: '/srv/example/docs', from_env: true },
+          },
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body.folder).toEqual({
+        state: 'sample',
+        path: '/srv/example/docs',
+        fromEnv: true,
+      });
+    });
+
+    it.each([
+      ['absent', { state: 'sample', path: '/srv/example/docs' }],
+      ['false', { state: 'sample', path: '/srv/example/docs', from_env: false }],
+      ['not a boolean', { state: 'sample', path: '/srv/example/docs', from_env: 'yes' }],
+    ])('leaves fromEnv out when run-all does not say true (%s)', async (_label, root) => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: { mode: 'running', setup: { filesystem_root: root } },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.status).toBe(200);
+      expect(res.body.folder).toEqual({ state: 'sample', path: '/srv/example/docs' });
+      expect(res.body.folder).not.toHaveProperty('fromEnv');
+    });
+
     const empty = {
       channel: { available: false, mode: null },
       state: null,
