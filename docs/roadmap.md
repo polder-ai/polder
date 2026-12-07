@@ -33,9 +33,9 @@ documents, and chat with cited answers.
 - [x] Services: answer fusion with citation validation, cross-encoder reranking, document tools
 - [x] Web UI and API gateway with OIDC (Keycloak-compatible) and a local single-user mode
 - [ ] Generic OpenID Connect discovery and claim-to-role mapping
-- [x] System profiles: CPU-only (`cpu-16gb`), Apple Silicon (`apple-silicon-32gb`,
-      `apple-silicon-36gb`), AMD unified memory (`amd-unified-64gb`, `strix-halo-128gb`). Only
-      `cpu-16gb` has been run end to end, on macOS and Windows 11
+- [x] System profiles: CPU-only (`cpu-16gb`), Apple Silicon (`apple-silicon-16gb`,
+      `apple-silicon-32gb`, `apple-silicon-36gb`), AMD unified memory (`amd-unified-64gb`,
+      `strix-halo-128gb`). Only `cpu-16gb` has been run end to end, on macOS and Windows 11
 - [x] A published profile schema (`profiles/schema.json`)
 - [ ] System profile for NVIDIA GPUs
 - [x] Process supervisor for native installs

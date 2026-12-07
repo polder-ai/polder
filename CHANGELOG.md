@@ -24,6 +24,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `python -m polder_sdk.profile fit <id>` runs it, also against a saved hardware report, and the
   profile tests require every profile to fit the smallest machine its own `match` rules select. See
   [System profiles](profiles/README.md#memory-the-models-must-fit).
+- System profile `apple-silicon-16gb` for Apple Silicon Macs with 16 to 24 GB of unified memory
+  (#231). It runs the language model and the embeddings on the GPU through Metal on purpose
+  (`llama.backend: metal`, `llama.gpu_layers: 99`), with the same model and context as `cpu-16gb`.
+  Automatic selection now recommends it for these Macs instead of `cpu-16gb`. An install that
+  recorded `cpu-16gb` keeps it until you choose the new profile with
+  `python3 tools/setup.py --profile apple-silicon-16gb`. Not yet measured on a 16 GB machine.
 
 ### Changed
 
@@ -34,6 +40,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the macOS and Windows ones; Docs and Public hygiene still run, and `main` still runs
   everything. A new `CI result` job passes only when every job that had to run passed, and
   replaces the per-job Python and TypeScript checks in the branch ruleset (#221).
+- Automatic selection no longer warns about a profile that a computer misses only because it has
+  more memory than that profile's `memory_gb.max` (#231).
 
 ### Fixed
 

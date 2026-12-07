@@ -8,6 +8,7 @@ runnable on its own; a profile changes only what it names.
 | Profile | Role | Hardware class |
 |---|---|---|
 | [`cpu-16gb`](cpu-16gb.yaml) | serving | any x86-64 or ARM64 machine, 6 or more cores, 16 GB RAM, no GPU needed; verified on Apple Silicon. The fallback for every machine. |
+| [`apple-silicon-16gb`](apple-silicon-16gb.yaml) | serving | Apple Silicon, 16 to 24 GB unified memory, Metal |
 | [`amd-unified-64gb`](amd-unified-64gb.yaml) | serving | AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan, Windows or Linux |
 | [`apple-silicon-32gb`](apple-silicon-32gb.yaml) | serving | Apple Silicon, 32 GB unified memory or more, Metal |
 | [`strix-halo-128gb`](strix-halo-128gb.yaml) | ingest | AMD Ryzen AI Max (Strix Halo), 128 GB unified memory, Vulkan |
