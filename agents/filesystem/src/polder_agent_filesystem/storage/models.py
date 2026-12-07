@@ -111,6 +111,8 @@ class PipelineRunResult:
     """Counters for one pipeline run (every scanned file lands in one partition)."""
 
     status: str = "running"
+    # The pipeline_runs row of this run; None for a dry-run, which records nothing.
+    run_id: int | None = None
     files_scanned: int = 0
     files_new: int = 0
     files_changed: int = 0

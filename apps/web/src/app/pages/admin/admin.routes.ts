@@ -14,6 +14,7 @@ import { AuthService } from '../../services/auth.service';
 import { AccessAuditPageComponent } from './access-audit.component';
 import { AccessRolesPageComponent } from './access-roles.component';
 import { AdminShellComponent } from './admin-shell.component';
+import { IndexingPageComponent } from './indexing.component';
 import { SettingsPageComponent } from './settings.component';
 
 export const ADMIN_ROUTES: Routes = [
@@ -42,6 +43,11 @@ export const ADMIN_ROUTES: Routes = [
         path: 'settings',
         title: 'shell.titles.adminSettings',
         component: SettingsPageComponent,
+      },
+      {
+        path: 'indexing',
+        title: 'shell.titles.adminIndexing',
+        component: IndexingPageComponent,
       },
     ],
   },

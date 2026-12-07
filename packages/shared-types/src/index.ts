@@ -1797,3 +1797,4 @@ export const SETUP_ERROR_CODES: readonly SetupErrorCode[] = [
 ];
 
 export type * from './setup.js';
+export type * from './index-status.js';

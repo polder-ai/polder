@@ -86,30 +86,47 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
+    from polder_agent_filesystem.pipeline.progress import record_rebuild_exit
+    from polder_agent_filesystem.pipeline.scheduler import tracked_rebuild_args
 
-    orchestrator = PipelineOrchestrator(settings, db)
-    result = orchestrator.run(dry_run=args.dry_run)
-    logger.info(
-        "[pipeline] %s | %s | failed: %d | domains: %s",
-        result.status,
-        result.partition_line(),
-        result.files_failed,
-        result.domains_touched,
-    )
-    db.close()
-
-    # A failed run must not exit 0: supervisors and schedulers can only see the
-    # exit code, and a silent success there hides a broken ingest until someone
-    # reads the log by hand.
-    if result.status == "failed":
-        raise SystemExit(1)
-
-    if (
-        result.status == "done"
+    # Decided before the run, so a successful run's row says "rebuild pending" (not
+    # "finished") until the rebuild below has made its documents searchable.
+    rebuild_follows = (
+        not args.dry_run
         and not args.no_rebuild
         and settings.research.auto_rebuild_index_after_pipeline
-    ):
-        raise SystemExit(run_rebuild_subprocess(settings.source_path))
+    )
+    orchestrator = PipelineOrchestrator(settings, db)
+    try:
+        result = orchestrator.run(dry_run=args.dry_run, rebuild_follows=rebuild_follows)
+        logger.info(
+            "[pipeline] %s | %s | failed: %d | domains: %s",
+            result.status,
+            result.partition_line(),
+            result.files_failed,
+            result.domains_touched,
+        )
+
+        # A failed run must not exit 0: supervisors and schedulers can only see the
+        # exit code, and a silent success there hides a broken ingest until someone
+        # reads the log by hand.
+        if result.status == "failed":
+            raise SystemExit(1)
+
+        if result.status == "done" and rebuild_follows and result.run_id is not None:
+            # The database stays open while the rebuild runs (WAL: an idle connection holds
+            # no lock), to close the rebuild state when the subprocess could not record it.
+            try:
+                returncode = run_rebuild_subprocess(
+                    settings.source_path, tracked_rebuild_args(result.run_id)
+                )
+            except OSError:
+                db.set_rebuild(result.run_id, "failed", "Could not start the index rebuild.")
+                raise
+            record_rebuild_exit(db, result.run_id, returncode)
+            raise SystemExit(returncode)
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":

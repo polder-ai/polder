@@ -6,7 +6,8 @@ Endpoints:
     POST /ask                 search + LLM synthesis (serialized, one at a time)
     GET  /media/{media_id}    bytes of one harvested image
     GET  /healthz             liveness + shard inventory
-    GET  /status              last pipeline run, counters, potential domains
+    GET  /status              last pipeline run, counters, potential domains, and the
+                              ``index`` block: roots plus the current run's progress
     POST /api/run             trigger a pipeline run (essential when the scheduler
                               is disabled with schedule.enabled: false)
     POST /api/rebuild-index   rebuild dirty shards in a subprocess
@@ -30,6 +31,7 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from polder_agent_filesystem.config import Settings, message_catalog
+from polder_agent_filesystem.pipeline.progress import index_status
 from polder_agent_filesystem.pipeline.scheduler import PipelineScheduler
 from polder_agent_filesystem.projects.api import (
     PATH_PREFIX as PROJECTS_PATH_PREFIX,
@@ -53,6 +55,7 @@ from polder_sdk.mediastore import (
     mime_for_extension,
     parse_variant_width,
 )
+from polder_sdk.runfile import pid_alive
 
 logger = logging.getLogger("filesystem.server")
 
@@ -143,6 +146,9 @@ def create_app(
                 "enabled": settings.schedule.enabled,
                 "cron": settings.schedule.cron,
             },
+            # Works for runs started by the scheduler AND by a separate pipeline process:
+            # both record their progress in the shared run row (pipeline/progress.py).
+            "index": index_status(db, settings, pid_alive),
         }
 
     @app.post("/search")

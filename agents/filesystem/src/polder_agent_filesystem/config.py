@@ -38,6 +38,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -74,6 +75,9 @@ SERVICE_NAME = "filesystem agent"
 @dataclass
 class PipelineConfig:
     name: str = "Polder filesystem agent"
+    # Seconds between two progress writes to the run row (GET /status `index`); a phase
+    # change is always written at once.
+    progress_interval_s: float = 2.0
 
 
 @dataclass
@@ -827,9 +831,14 @@ def load_config(config_path: str | Path | None = None) -> Settings:
 
     projects = _build_projects(raw.get("projects"), state, media.dir, embeddings.index_dir)
 
+    pipeline = _build_dataclass(PipelineConfig, raw.get("pipeline"))
+    pipeline.progress_interval_s = float(pipeline.progress_interval_s)
+    if not math.isfinite(pipeline.progress_interval_s) or pipeline.progress_interval_s < 0:
+        raise ValueError("pipeline.progress_interval_s must be a number of 0 or more")
+
     return Settings(
         language=_validate_language(raw.get("language")),
-        pipeline=_build_dataclass(PipelineConfig, raw.get("pipeline")),
+        pipeline=pipeline,
         sources=sources,
         domains=domains,
         routing=_build_dataclass(RoutingConfig, raw.get("routing")),

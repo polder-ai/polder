@@ -328,3 +328,120 @@ def test_potential_domains(db):
     summary = db.get_potential_domains_summary()
     assert summary[0]["suggested_domain"] == "legal"
     assert summary[0]["count"] == 2
+
+
+# --- Run progress (#225) ---
+
+_OLD_PIPELINE_RUNS = """
+CREATE TABLE pipeline_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL DEFAULT 'running',
+    files_scanned INTEGER DEFAULT 0,
+    files_new INTEGER DEFAULT 0,
+    files_changed INTEGER DEFAULT 0,
+    files_resumed INTEGER DEFAULT 0,
+    files_skipped INTEGER DEFAULT 0,
+    files_missing INTEGER DEFAULT 0,
+    files_failed INTEGER DEFAULT 0,
+    error_message TEXT
+);
+"""
+
+_PROGRESS_COLUMNS = {"phase", "files_done", "files_total", "pid", "rebuild_status"}
+
+
+def test_an_old_pipeline_runs_table_gets_the_progress_columns(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(_OLD_PIPELINE_RUNS)
+    conn.execute(
+        "INSERT INTO pipeline_runs (started_at, status, files_new) VALUES ('2026-01-01', 'done', 4)"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(path)
+    db.initialize()
+    last = db.get_last_run()
+    db.close()
+
+    assert set(last) >= _PROGRESS_COLUMNS
+    assert (last["status"], last["files_new"], last["rebuild_status"]) == ("done", 4, None)
+
+
+def test_a_migration_that_lost_the_race_to_another_process_is_tolerated(tmp_path):
+    """Two processes opening an old database at once: the second ALTER finds the column."""
+    db = Database(tmp_path / "race.db")
+    db.initialize()
+    real = db._conn
+
+    class _StalePragma:
+        """Answers the pipeline_runs column query as it looked before the other process."""
+
+        def execute(self, sql, *args):
+            if sql == "PRAGMA table_info(pipeline_runs)":
+                return iter([{"name": "id"}])
+            return real.execute(sql, *args)
+
+    db._conn = _StalePragma()  # type: ignore[assignment]
+    try:
+        db._run_migrations()  # every ALTER hits "duplicate column name"
+    finally:
+        db._conn = real
+        db.close()
+
+
+def test_start_run_closes_runs_whose_process_is_gone(db):
+    alive = {111}
+
+    def pid_alive(pid):
+        return pid in alive
+
+    live = db.start_run(111, pid_alive=pid_alive)
+    dead = db.start_run(222, pid_alive=pid_alive)
+    no_pid = db.start_run(None, pid_alive=pid_alive)
+    waiting = db.start_run(333, pid_alive=pid_alive)
+    from polder_agent_filesystem.storage.models import PipelineRunResult
+
+    db.finish_run(waiting, PipelineRunResult(status="done"), rebuild_follows=True)
+
+    new = db.start_run(444, pid_alive=pid_alive)
+
+    assert db.get_run(live)["status"] == "running"
+    assert db.get_run(dead)["status"] == "interrupted"
+    assert db.get_run(no_pid)["status"] == "interrupted"
+    assert db.get_run(dead)["error_message"]
+    assert (db.get_run(waiting)["status"], db.get_run(waiting)["rebuild_status"]) == (
+        "done",
+        "interrupted",
+    )
+    row = db.get_run(new)
+    assert (row["status"], row["phase"], row["pid"]) == ("running", "scan", 444)
+
+
+def test_finish_run_marks_the_rebuild_pending_in_the_same_update(db):
+    from polder_agent_filesystem.storage.models import PipelineRunResult
+
+    follows = db.start_run(1, pid_alive=lambda _pid: True)
+    db.finish_run(follows, PipelineRunResult(status="done"), rebuild_follows=True)
+    alone = db.start_run(1, pid_alive=lambda _pid: True)
+    db.finish_run(alone, PipelineRunResult(status="done"))
+    failed = db.start_run(1, pid_alive=lambda _pid: True)
+    db.finish_run(failed, PipelineRunResult(status="failed"), rebuild_follows=True)
+
+    assert (db.get_run(follows)["rebuild_status"], db.get_run(follows)["phase"]) == (
+        "pending",
+        "embed",
+    )
+    assert db.get_run(alone)["rebuild_status"] is None
+    assert db.get_run(failed)["rebuild_status"] is None  # no rebuild after a failed run
+
+
+def test_set_rebuild_rejects_an_unknown_status(db):
+    run_id = db.start_run(1, pid_alive=lambda _pid: True)
+    with pytest.raises(ValueError, match="unknown rebuild status"):
+        db.set_rebuild(run_id, "finished")

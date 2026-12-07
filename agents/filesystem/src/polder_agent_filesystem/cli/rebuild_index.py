@@ -12,6 +12,11 @@ this module leaves the environment alone. Also works standalone:
     polder-filesystem-rebuild-index --force-full             # wipe + rebuild ALL shards
     polder-filesystem-rebuild-index --migrate-metadata       # sidecars -> format 2, no embedding
 
+``--run-id N`` (passed by the pipeline command and the scheduler, not meant for manual use)
+records the rebuild in pipeline run N's row: phase ``embed`` while it runs, then ``done``, or
+``failed`` with the preflight cause or the number of failed shards. Exit codes do not change:
+a failed shard still exits 0, as before, but the run row no longer calls the run finished.
+
 Shard rebuilds are reconstruct-based: vectors of unchanged documents are read
 back out of the previous shard, so only the chunks of changed or new documents
 are embedded. Every shard line reports the split as
@@ -286,6 +291,13 @@ def main(argv: list[str] | None = None) -> None:
         "(adds doc_key per record). Embedding-free: no "
         "model is loaded and no .faiss file is touched.",
     )
+    parser.add_argument(
+        "--run-id",
+        type=int,
+        default=None,
+        help="Record this rebuild in the given pipeline run (set by the pipeline command and "
+        "the scheduler; GET /status shows it as the run's embed phase).",
+    )
     args = parser.parse_args(argv)
 
     from polder_agent_filesystem.config import load_config
@@ -303,6 +315,14 @@ def main(argv: list[str] | None = None) -> None:
 
     db = Database(settings.storage.database_path)
     db.initialize()
+    run_id: int | None = args.run_id
+
+    def record(status: str, error: str | None = None) -> None:
+        """Record the rebuild state in the run row when this rebuild belongs to a run."""
+        if run_id is not None:
+            db.set_rebuild(run_id, status, error, pid=os.getpid())
+
+    record("running")
 
     if args.force_full:
         stats = db.get_stats()
@@ -316,6 +336,7 @@ def main(argv: list[str] | None = None) -> None:
         force_domains = set(domains)
         if not domains:
             logger.info("[done] Nothing to do: no indexed domains in the database.")
+            record("done")
             db.close()
             return
         logger.info("[plan] --force-full: rebuilding %d shards: %s", len(domains), domains)
@@ -330,6 +351,7 @@ def main(argv: list[str] | None = None) -> None:
         force_domains = set()
         if not domains:
             logger.info("[done] Nothing to do: all shards are up-to-date.")
+            record("done")
             db.close()
             return
         logger.info("[plan] %d dirty shards: %s", len(domains), domains)
@@ -356,6 +378,7 @@ def main(argv: list[str] | None = None) -> None:
         logger.debug("Embedding model preflight traceback", exc_info=True)
         if command:
             print(command)
+        record("failed", cause)
         db.close()
         sys.exit(1)
     logger.info("[preflight] embedding model ready (dim=%d)", dim)
@@ -368,6 +391,7 @@ def main(argv: list[str] | None = None) -> None:
     from tqdm.contrib.logging import logging_redirect_tqdm
 
     summary: list[tuple[str, str, int, int, int]] = []
+    failed_shards = 0
     with logging_redirect_tqdm(loggers=[logging.getLogger("filesystem")]):
         for i, domain in enumerate(domains, start=1):
             logger.info("[%d/%d] processing domain %s ...", i, len(domains), domain)
@@ -383,6 +407,7 @@ def main(argv: list[str] | None = None) -> None:
                 # log line above.
                 first_line = (str(e).splitlines() or [type(e).__name__])[0]
                 summary.append((domain, f"ERROR: {first_line[:70]}", 0, 0, 0))
+                failed_shards += 1
 
     logger.info("=== Summary ===")
     total = total_reused = total_embedded = 0
@@ -406,6 +431,11 @@ def main(argv: list[str] | None = None) -> None:
         total_reused,
         total_embedded,
     )
+    if failed_shards:
+        # Still exit 0 (unchanged CLI contract), but the run is not searchable as a whole.
+        record("failed", f"{failed_shards} of {len(domains)} shards failed to rebuild.")
+    else:
+        record("done")
     db.close()
 
 

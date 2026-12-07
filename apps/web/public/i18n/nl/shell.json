@@ -4,6 +4,7 @@
     "adminRoles": "Rollen · Beheer · {{ product }}",
     "adminAudit": "Wijzigingslog · Beheer · {{ product }}",
     "adminSettings": "Instellingen · Beheer · {{ product }}",
+    "adminIndexing": "Indexeren · Beheer · {{ product }}",
     "projects": "Projecten · {{ product }}"
   },
   "skipToConversation": "Spring naar het gesprek",
@@ -44,7 +45,8 @@
     "roles": "Rollen",
     "audit": "Wijzigingslog",
     "platform": "Platform",
-    "settings": "Instellingen"
+    "settings": "Instellingen",
+    "indexing": "Indexeren"
   },
   "access": {
     "summary": "Toegang via: {{ via }} · Bronnen: {{ sources }} · Documenten: {{ documents }}",

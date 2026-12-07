@@ -41,11 +41,13 @@ import { RouterLink } from '@angular/router';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { FoundPack, SetupJob, SetupJobRef, SetupStatus } from '@polder-ai/shared-types';
 
+import { IndexStatusComponent } from '../../components/index-status/index-status.component';
 import { LanguageSwitchComponent } from '../../components/language-switch.component';
 import { ThemeToggleComponent } from '../../components/theme-toggle.component';
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
 import { LanguageService } from '../../i18n/language.service';
+import { IndexStatusService } from '../../services/index-status.service';
 import { CodeTextComponent } from '../admin/code-text.component';
 import { SetupApiError, SetupApiService } from './setup-api.service';
 import { SetupBrandingComponent } from './setup-branding.component';
@@ -124,6 +126,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
     ThemeToggleComponent,
     SetupBrandingComponent,
     SetupJobComponent,
+    IndexStatusComponent,
   ],
   template: `
     <div class="setup">
@@ -630,6 +633,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                 }}
               </p>
               <p>{{ 'setup.steps.done.grow' | transloco }}</p>
+              <pl-index-status [awaitNewRunAfter]="indexAwaitAfter()" />
               <div class="actions">
                 <a routerLink="/" class="pl-btn pl-btn--primary" data-testid="to-chat">
                   {{ 'setup.toChat' | transloco }}
@@ -685,6 +689,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                   }}
                 </p>
               }
+              <pl-index-status [awaitNewRunAfter]="indexAwaitAfter()" />
             }
           }
 
@@ -967,6 +972,7 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
 })
 export class SetupPageComponent {
   private readonly api = inject(SetupApiService);
+  private readonly indexStatus = inject(IndexStatusService);
   private readonly intervals = inject(SETUP_POLL_INTERVALS);
   private readonly language = inject(LanguageService);
   private readonly abort = new AbortController();
@@ -1050,6 +1056,11 @@ export class SetupPageComponent {
   protected readonly folderProblem = signal<I18nText | null>(null);
   protected readonly folderChangedAfterSetup = signal(false);
   protected readonly indexAnswer = signal<'started' | 'already-running' | null>(null);
+  /**
+   * The id of the last index run seen before "Index the documents" was pressed (null: none), for
+   * the status to tell the run just started from an older one; undefined: not waiting for a run.
+   */
+  protected readonly indexAwaitAfter = signal<string | null | undefined>(undefined);
 
   /** The model packs found on this computer, and whether the search runs. */
   protected readonly packSearch = signal<PackSearch>(PACK_SEARCH_IDLE);
@@ -1498,10 +1509,26 @@ export class SetupPageComponent {
 
   protected async index(): Promise<void> {
     await this.act(async () => {
+      const before = await this.lastIndexRunId();
       const answer = await this.api.index(this.abort.signal);
+      // A run that was running already is the one to show: there is no new run to wait for.
+      this.indexAwaitAfter.set(answer.index === 'started' ? before : undefined);
       this.indexAnswer.set(answer.index);
       this.memory.update((m) => ({ ...m, indexRequested: true }));
     });
+  }
+
+  /**
+   * The id of the latest index run, null when there is none or it cannot be read (the status is
+   * for admins and needs the filesystem agent; indexing starts regardless).
+   */
+  private async lastIndexRunId(): Promise<string | null> {
+    try {
+      const res = await this.indexStatus.status(this.abort.signal);
+      return res.status?.lastRun?.id ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /**

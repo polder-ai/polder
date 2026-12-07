@@ -17,11 +17,14 @@ Schema overview:
 
 import hashlib
 import logging
+import re
 import sqlite3
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
+
+from polder_sdk.runfile import pid_alive as _pid_alive
 
 logger = logging.getLogger("filesystem.storage")
 
@@ -117,7 +120,14 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     files_skipped INTEGER DEFAULT 0,
     files_missing INTEGER DEFAULT 0,
     files_failed INTEGER DEFAULT 0,
-    error_message TEXT
+    error_message TEXT,
+    -- Live progress, readable by any process (WAL): see pipeline/progress.py.
+    phase TEXT,                -- scan | parse | classify | embed; NULL once ended
+    files_done INTEGER,
+    files_total INTEGER,
+    pid INTEGER,               -- process responsible right now (pipeline, then rebuild)
+    rebuild_status TEXT        -- NULL (no rebuild follows) | pending | running | done
+                               -- | failed | interrupted
 );
 
 CREATE INDEX IF NOT EXISTS idx_files_root ON files(root_key);
@@ -128,6 +138,45 @@ CREATE INDEX IF NOT EXISTS idx_potential_domain ON potential_domains(suggested_d
 """
     + MEDIA_SCHEMA
 )
+
+
+#: Columns added to pipeline_runs after its first release, with their SQL type.
+_PIPELINE_RUN_COLUMNS = (
+    ("phase", "TEXT"),
+    ("files_done", "INTEGER"),
+    ("files_total", "INTEGER"),
+    ("pid", "INTEGER"),
+    ("rebuild_status", "TEXT"),
+)
+
+#: Longest error_message a pipeline_runs row keeps: a short reason, never a traceback.
+RUN_ERROR_MAX_CHARS = 500
+
+#: error_message of a run whose process ended without recording an outcome.
+INTERRUPTED_REASON = (
+    "The indexing process stopped before it finished (it was stopped, crashed, "
+    "or the computer shut down)."
+)
+
+
+#: ``user:password@`` in a URL (``scheme://user:password@host``), kept out of a stored reason.
+_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@")
+
+
+def redact_url_credentials(text: str) -> str:
+    """``text`` with the user info of every URL in it replaced by ``***``."""
+    return _URL_USERINFO.sub(r"\1***@", text)
+
+
+def _short_error(message: str | None) -> str | None:
+    """First line of ``message``, without URL credentials, capped; None for an empty message.
+
+    The result is shown to administrators in the web app (GET /status ``index.run.error``).
+    """
+    if not message:
+        return None
+    first = redact_url_credentials((message.strip().splitlines() or [""])[0].strip())
+    return first[:RUN_ERROR_MAX_CHARS] or None
 
 
 # SQLite's default SQLITE_MAX_VARIABLE_NUMBER is 999 on older builds; stay
@@ -217,6 +266,19 @@ class Database:
         if "file_created" not in cols:
             conn.execute("ALTER TABLE files ADD COLUMN file_created REAL")
             logger.info("Migration: added files.file_created")
+        run_cols = {r["name"] for r in conn.execute("PRAGMA table_info(pipeline_runs)")}
+        for name, sql_type in _PIPELINE_RUN_COLUMNS:
+            if name in run_cols:
+                continue
+            try:
+                conn.execute(f"ALTER TABLE pipeline_runs ADD COLUMN {name} {sql_type}")
+            except sqlite3.OperationalError as e:
+                # The server and a pipeline process may open an old database at the same
+                # moment; the one that loses the race finds the column already there.
+                if "duplicate column" not in str(e).lower():
+                    raise
+            else:
+                logger.info("Migration: added pipeline_runs.%s", name)
 
     def close(self) -> None:
         if self._conn is not None:
@@ -704,19 +766,75 @@ class Database:
 
     # --- Pipeline runs --------------------------------------------------------------
 
-    def start_run(self) -> int:
-        cur = self._execute(
-            "INSERT INTO pipeline_runs (started_at, status) VALUES (?, 'running')",
-            (_now_iso(),),
-        )
+    def start_run(
+        self, pid: int | None = None, *, pid_alive: Callable[[int], bool] = _pid_alive
+    ) -> int:
+        """Open a run row in phase ``scan``, owned by process ``pid``.
+
+        Older rows that still claim to be running (or to wait for their index rebuild) while
+        their process is gone are closed as ``interrupted`` first, so a killed run cannot
+        look busy forever. A row without a pid comes from code that did not record one and
+        counts as gone. ``pid_alive`` is injectable for tests.
+        """
+        with self._lock:
+            conn = self._connection
+            stale = conn.execute(
+                "SELECT id, status, pid FROM pipeline_runs WHERE status = 'running' "
+                "OR (status = 'done' AND rebuild_status IN ('pending', 'running'))"
+            ).fetchall()
+            for row in stale:
+                if row["pid"] is not None and pid_alive(int(row["pid"])):
+                    continue
+                if row["status"] == "running":
+                    conn.execute(
+                        "UPDATE pipeline_runs SET status = 'interrupted', phase = NULL, "
+                        "error_message = ? WHERE id = ?",
+                        (INTERRUPTED_REASON, row["id"]),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE pipeline_runs SET rebuild_status = 'interrupted', phase = NULL, "
+                        "error_message = ? WHERE id = ?",
+                        (INTERRUPTED_REASON, row["id"]),
+                    )
+                logger.info("Run %d was interrupted; marked as such", row["id"])
+            cur = conn.execute(
+                "INSERT INTO pipeline_runs (started_at, status, phase, pid) "
+                "VALUES (?, 'running', 'scan', ?)",
+                (_now_iso(), pid),
+            )
+            conn.commit()
         assert cur.lastrowid is not None  # always set after a successful INSERT
         return cur.lastrowid
 
-    def finish_run(self, run_id: int, result) -> None:
+    def update_progress(
+        self,
+        run_id: int,
+        phase: str,
+        files_done: int | None,
+        files_total: int | None,
+        files_failed: int,
+    ) -> None:
+        """Record where a running run is (see pipeline/progress.py for the throttling)."""
+        self._execute(
+            "UPDATE pipeline_runs SET phase = ?, files_done = ?, files_total = ?, "
+            "files_failed = ? WHERE id = ? AND status = 'running'",
+            (phase, files_done, files_total, files_failed, run_id),
+        )
+
+    def finish_run(self, run_id: int, result, rebuild_follows: bool = False) -> None:
+        """Record the outcome of the pipeline part of a run.
+
+        With ``rebuild_follows`` (and a ``done`` result) the same UPDATE marks the index
+        rebuild as pending, so a reader never sees the run as finished before its documents
+        are searchable.
+        """
+        pending = rebuild_follows and result.status == "done"
         self._execute(
             "UPDATE pipeline_runs SET finished_at = ?, status = ?, files_scanned = ?, "
             "files_new = ?, files_changed = ?, files_resumed = ?, files_skipped = ?, "
-            "files_missing = ?, files_failed = ?, error_message = ? WHERE id = ?",
+            "files_missing = ?, files_failed = ?, error_message = ?, phase = ?, "
+            "rebuild_status = ? WHERE id = ?",
             (
                 _now_iso(),
                 result.status,
@@ -727,10 +845,41 @@ class Database:
                 result.files_skipped,
                 result.files_missing,
                 result.files_failed,
-                result.error_message or None,
+                _short_error(result.error_message),
+                "embed" if pending else None,
+                "pending" if pending else None,
                 run_id,
             ),
         )
+
+    def set_rebuild(
+        self, run_id: int, status: str, error: str | None = None, *, pid: int | None = None
+    ) -> None:
+        """Record the state of the index rebuild that follows run ``run_id``.
+
+        ``running`` takes over the row's pid (the rebuild process is now the one that has to
+        stay alive); ``done`` and ``failed`` end the run, and ``failed`` keeps ``error`` as
+        the run's short reason.
+        """
+        if status == "running":
+            self._execute(
+                "UPDATE pipeline_runs SET rebuild_status = 'running', phase = 'embed', "
+                "files_done = NULL, files_total = NULL, pid = COALESCE(?, pid) WHERE id = ?",
+                (pid, run_id),
+            )
+        elif status in ("done", "failed"):
+            self._execute(
+                "UPDATE pipeline_runs SET rebuild_status = ?, phase = NULL, finished_at = ?, "
+                "error_message = ? WHERE id = ?",
+                (status, _now_iso(), _short_error(error) if status == "failed" else None, run_id),
+            )
+        else:
+            raise ValueError(f"unknown rebuild status: {status!r}")
+
+    def get_run(self, run_id: int) -> dict | None:
+        """One pipeline_runs row by id."""
+        rows = self._query("SELECT * FROM pipeline_runs WHERE id = ?", (run_id,))
+        return dict(rows[0]) if rows else None
 
     def get_last_run(self) -> dict | None:
         rows = self._query("SELECT * FROM pipeline_runs ORDER BY id DESC LIMIT 1")

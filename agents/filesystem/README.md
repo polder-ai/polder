@@ -85,6 +85,7 @@ Key settings:
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
+| `pipeline.progress_interval_s` | How often, in seconds, a run writes its file counters to the database for `GET /status` (default 2; a new phase is always written at once) |
 | `server.*` | Host (loopback only; anything else is refused), port, and the API key for the operator endpoints |
 | `projects.*` | Private document collections that users upload through the web app; see [Projects](#projects) |
 
@@ -123,10 +124,36 @@ to apply), for example before backing up the database.
 | `POST /ask` | Hits plus an answer synthesized by the local inference server, with `[n]` citations |
 | `GET /media/{media_id}` | Bytes of one harvested image (`?w=` for a thumbnail); immutable and cacheable |
 | `GET /healthz` | Liveness and shard inventory |
-| `GET /status` | Last pipeline run, counters, potential new domains |
+| `GET /status` | Last pipeline run, counters, potential new domains, and an `index` block: the indexed roots and the current or last run's state, phase, and file counters (see below) |
 | `POST /api/run` | Start a pipeline run (requires the `X-API-Key` header) |
 | `POST /api/rebuild-index` | Rebuild dirty shards in a subprocess (requires the `X-API-Key` header) |
 | `/projects/...` | Store, list, delete, and search the documents of one project; for the API gateway only (bearer token; see [Projects](#projects)) |
+
+### Index status
+
+`GET /status` includes `index`, which the API gateway serves to administrators as
+`GET /api/index/status` (issue #225):
+
+```json
+"index": {
+  "roots": [{"key": "docs", "path": "/srv/docs"}],
+  "run": {"id": 42, "state": "running", "phase": "parse", "files_done": 120, "files_total": 800,
+          "files_failed": 3, "started_at": "2026-12-07T09:00:00+00:00", "ended_at": null, "error": null}
+}
+```
+
+- `roots`: the enabled roots, in configuration order, with their resolved paths.
+- `run`: the current run, else the last one; `null` before the first run. `state` is `running`,
+  `finished`, `failed`, or `interrupted`; `phase` (`scan`, `parse`, `classify`, `embed`) and the
+  file counters are set only while it runs, and `embed` has no counters.
+- The run is tracked in the `pipeline_runs` table, so it works whether the run started through
+  `POST /api/run`, the schedule, or a separate `polder-filesystem-pipeline` process. When the
+  index is rebuilt after the run (`research.auto_rebuild_index_after_pipeline`, on by default, and
+  no `--no-rebuild`), the run is `finished` only after that rebuild
+  (`polder-filesystem-rebuild-index --run-id` records it), and a failed shard makes it `failed`;
+  otherwise it is `finished` when the pipeline ends. A run whose process is gone without an
+  outcome is `interrupted`.
+- A rebuild started on its own (`POST /api/rebuild-index`, `--rebuild-only`) is not tracked.
 
 The agent manifest is [`agent.yaml`](agent.yaml). These endpoints move under `/v1/` when the
 agent contract in `docs/architecture/overview.md` is finalized.

@@ -11,6 +11,7 @@ the /api/rebuild-index endpoint).
 """
 
 import logging
+import os
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
@@ -20,6 +21,7 @@ from polder_agent_filesystem.classifier.domain_classifier import DomainClassifie
 from polder_agent_filesystem.config import MediaConfig, ParsersConfig, Settings
 from polder_agent_filesystem.fetcher.filesystem_fetcher import scan_all_roots
 from polder_agent_filesystem.logging_config import init_worker_logging, start_worker_log_listener
+from polder_agent_filesystem.pipeline.progress import ProgressWriter, failure_detail
 from polder_agent_filesystem.pipeline.versioning import (
     CLASSIFICATION_VERSION,
     is_from_newer_version,
@@ -269,18 +271,28 @@ class PipelineOrchestrator:
 
     # --- Run ---------------------------------------------------------------------
 
-    def run(self, dry_run: bool = False) -> PipelineRunResult:
+    def run(self, dry_run: bool = False, rebuild_follows: bool = False) -> PipelineRunResult:
+        """Run the pipeline once.
+
+        ``rebuild_follows``: the caller starts the index rebuild for this run afterwards
+        (``cli/rebuild_index.py --run-id``), so a successful run stays "running" in its
+        row until the rebuild has made the documents searchable.
+
+        A scan failure ends the run as failed and is returned; any later exception also ends
+        the run as failed, with a short reason, and is then raised again.
+        """
         # A dry-run writes NOTHING, run administration included: the
         # database may well be opened read-only, and a report that mutates the
         # thing it reports on is not a report. Cost: a dry-run does not prove
         # that the database is writable.
-        run_id = None if dry_run else self.db.start_run()
-        keep = self.settings.storage.keep_previous_generations
+        run_id = None if dry_run else self.db.start_run(os.getpid())
         try:
             part, result = self.partition(dry_run=dry_run)
         except Exception as e:
             logger.error("Scan failed: %s", e, exc_info=True)
-            failed = PipelineRunResult(status="failed", error_message=str(e))
+            failed = PipelineRunResult(
+                status="failed", run_id=run_id, error_message=failure_detail(e)
+            )
             if run_id is not None:
                 self.db.finish_run(run_id, failed)
             return failed
@@ -291,6 +303,32 @@ class PipelineOrchestrator:
             result.status = "dry-run"
             return result
 
+        assert run_id is not None  # only a dry-run has no run row, and it returned above
+        result.run_id = run_id
+        progress = ProgressWriter(self.db, run_id, self.settings.pipeline.progress_interval_s)
+        try:
+            return self._process(part, result, progress, rebuild_follows)
+        except Exception as e:
+            phase = progress.phase or "parse"
+            logger.error("Pipeline run failed during %s: %s", phase, e, exc_info=True)
+            result.status = "failed"
+            result.error_message = f"Indexing failed during the {phase} step: {failure_detail(e)}"
+            try:
+                self.db.finish_run(run_id, result)
+            except Exception:  # never hide the original failure behind this one
+                logger.error("Could not record the failed run %d", run_id, exc_info=True)
+            raise
+
+    def _process(
+        self,
+        part: PartitionResult,
+        result: PipelineRunResult,
+        progress: ProgressWriter,
+        rebuild_follows: bool,
+    ) -> PipelineRunResult:
+        """Parse and classify the partitioned work, then close the run row."""
+        assert result.run_id is not None
+        keep = self.settings.storage.keep_previous_generations
         # Parse phase: hashing is network-I/O bound and the OCR fallback is
         # CPU-bound, so files go through a worker pool (processes, not
         # threads: PyMuPDF is not thread-safe). Workers never touch the database;
@@ -317,6 +355,7 @@ class PipelineOrchestrator:
             max_file_size_mb=self.settings.sources.max_file_size_mb,
         )
         tasks = [(w.scanned.abspath, w.scanned.extension, w.content_hash) for w in to_parse]
+        progress.update("parse", 0, total_parse, result.files_failed)
 
         def _consume(results) -> None:
             for i, (item, res) in enumerate(zip(to_parse, results, strict=True), start=1):
@@ -324,6 +363,9 @@ class PipelineOrchestrator:
                 # Merge before any `continue`: a file that failed to yield text
                 # may still have harvested (or dropped) images.
                 result.media.merge(media_stats)
+                # Reported before the file's own outcome is stored: `i` files have come
+                # back from the workers. The last one is always written (ProgressWriter).
+                progress.update("parse", i, total_parse, result.files_failed)
                 if i % 50 == 0 or i == total_parse:
                     logger.info("Parse: %d/%d (failed: %d)", i, total_parse, result.files_failed)
                 sf = item.scanned
@@ -389,6 +431,7 @@ class PipelineOrchestrator:
 
         # Classify phase (parallel: LLM-bound, Ollama handles concurrency)
         to_classify = [w for w in part.work if w.full_text]
+        progress.update("classify", 0, len(to_classify), result.files_failed)
         if to_classify:
             classifier = self._get_classifier()
             max_workers = max(1, self.settings.classifier.max_concurrent_classify)
@@ -434,14 +477,14 @@ class PipelineOrchestrator:
                     )
                     if i % 50 == 0 or i == total_cls:
                         logger.info("Classify: %d/%d %s", i, total_cls, method_counts)
+                    progress.update("classify", i, total_cls, result.files_failed)
 
             # How much repairing _resolve_key had to do on the keys this model
             # emitted. A quality signal that needs no gold labels; see log_resolve_stats().
             classifier.log_resolve_stats()
 
         result.status = "done"
-        assert run_id is not None  # only a dry-run has no run row, and it returned above
-        self.db.finish_run(run_id, result)
+        self.db.finish_run(result.run_id, result, rebuild_follows=rebuild_follows)
         # One media line per run, always, also when it is all zeroes:
         # "0 harvested" after a run that parsed hundreds of PDFs is exactly the
         # signal that goes unnoticed without it.

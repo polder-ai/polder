@@ -1,6 +1,7 @@
 """End-to-end orchestrator tests: real files + real parsers, mocked classifier."""
 
 import re
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -521,3 +522,75 @@ def test_parallel_worker_log_records_reach_main_process(env):
     assert result.status == "done"
     worker_msgs = [r.getMessage() for r in records if r.name == "filesystem.parser"]
     assert any("data_only=False" in m for m in worker_msgs), worker_msgs
+
+
+# --- Run progress and failure handling (#225) ------------------------------------
+
+
+class _BrokenClassifier(StubClassifier):
+    def classify_file(self, file_id, relpath, filename, full_text):
+        raise RuntimeError("classifier backend went away")
+
+
+def test_progress_reaches_the_run_row_phase_by_phase(env, monkeypatch):
+    settings, db, _root = env
+    settings.pipeline.progress_interval_s = 0
+    writes: list[tuple] = []
+    real = db.update_progress
+
+    def record(run_id, phase, files_done, files_total, files_failed):
+        writes.append((phase, files_done, files_total, files_failed))
+        real(run_id, phase, files_done, files_total, files_failed)
+
+    monkeypatch.setattr(db, "update_progress", record)
+
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert result.run_id == db.get_last_run()["id"]
+    assert [w[0] for w in writes] == ["parse", "parse", "parse", "classify", "classify", "classify"]
+    assert writes[2] == ("parse", 2, 2, 0)
+    assert writes[-1] == ("classify", 2, 2, 0)
+    row = db.get_last_run()
+    assert (row["status"], row["phase"], row["rebuild_status"]) == ("done", None, None)
+
+
+def test_a_run_with_a_rebuild_to_follow_ends_pending(env):
+    settings, db, _root = env
+
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run(
+        rebuild_follows=True
+    )
+
+    row = db.get_run(result.run_id)
+    assert (row["status"], row["rebuild_status"], row["phase"]) == ("done", "pending", "embed")
+
+
+def test_a_classify_failure_ends_the_run_as_failed_and_is_raised(env):
+    settings, db, _root = env
+
+    with pytest.raises(RuntimeError, match="classifier backend went away"):
+        PipelineOrchestrator(settings, db, classifier=_BrokenClassifier()).run(rebuild_follows=True)
+
+    row = db.get_last_run()
+    assert row["status"] == "failed"  # used to stay 'running' forever
+    assert row["rebuild_status"] is None
+    assert "classify" in row["error_message"]
+    assert "RuntimeError" in row["error_message"]
+
+
+def test_a_parse_phase_failure_ends_the_run_as_failed_and_is_raised(env, monkeypatch):
+    settings, db, _root = env
+
+    def broken(*_a, **_kw):
+        raise sqlite3.OperationalError("disk I/O error\nsecond line stays out")
+
+    monkeypatch.setattr(db, "update_after_parse", broken)
+
+    with pytest.raises(sqlite3.OperationalError):
+        PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    row = db.get_last_run()
+    assert row["status"] == "failed"
+    assert row["error_message"] == (
+        "Indexing failed during the parse step: OperationalError: disk I/O error"
+    )

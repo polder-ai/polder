@@ -195,6 +195,7 @@ can read the token is the admin, of these settings and of roles and permissions 
 | `GET`                            | `/api/config/capabilities`    | The assistant's name and the current user's access       |
 | `GET`                            | `/api/branding`               | Product name, colors and assistant name (public)         |
 | `GET`, `PUT`                     | `/api/settings`               | Runtime settings (admins only)                           |
+| `GET`                            | `/api/index/status`           | Indexing progress and indexed folders (admins only)      |
 | `GET`                            | `/admin/claim?code=…`         | Single-user admin sign-in: sets `polder_admin`           |
 | `POST`                           | `/admin/logout`               | Single-user admin sign-out: ends every admin session     |
 | `GET`                            | `/api/whoami`                 | The current user id (anonymous single-user identity)     |
