@@ -7,7 +7,8 @@
  *
  * The NestJS 12 packages are ESM-only. The specs stay CommonJS and load them
  * through Jest's require(esm) support, which needs Node.js 24.9+ and the
- * `--experimental-vm-modules` flag; the `test` script passes that flag.
+ * `--experimental-vm-modules` flag; the `test` script passes that flag. It also checks the
+ * Node.js version first (scripts/check-node.mjs), so an older Node stops with a clear message.
  */
 
 /** @type {import('jest').Config} */
