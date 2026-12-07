@@ -33,6 +33,7 @@ accept `--root` to point at another installation.
 | `config-snapshot.py` | Record the effective configuration of a machine | A YAML file |
 | `verify-embedding-parity.py` | Check a shared embedding server against the reference model | Nothing |
 | `bench-embedding.py` | Find the best thread count and batch size | Nothing |
+| `bench-inference.py` | Measure the inference server at RAG prompt sizes | Nothing |
 | `checkpoint-dbs.py` | Fold the SQLite WAL back so the `.db` files are safe to copy | Databases |
 | `prune-media.py` | Delete orphaned images from the media stores | Media files (dry run by default) |
 | `media-stats.py` | Report image size and pixel distributions | Nothing |
@@ -93,6 +94,109 @@ The output ends with the setting to apply, for example
 `export POLDER_CONFLUENCE_EMBED_THREADS=16`. No code change is needed. Do not run it while a
 pipeline is running. The model, sequence length, and default batch size come from the chosen
 agent's `embeddings` section.
+
+## Inference benchmark
+
+`bench-inference.py` measures the running inference server (llama-server) at the prompt sizes a
+RAG answer uses, and prints a block you can paste into a profile's `measured:` section. It sends
+synthetic text to `POST /v1/chat/completions` and reads the numbers from the server's own
+timings. No document is read.
+
+Start Polder first, so the inference server runs:
+
+```bash
+uv run polder start
+uv run polder status
+```
+
+Then run the benchmark. The commands are the same on Windows, Linux, and macOS.
+
+```bash
+uv run python tools/bench-inference.py                                 # 100, 1000, 4000, 7000 tokens, 3 repeats
+uv run python tools/bench-inference.py --sizes 500,2000,6000           # other prompt sizes
+uv run python tools/bench-inference.py --repeats 5                     # more repeats, steadier medians
+uv run python tools/bench-inference.py --output-tokens 512             # closer to real answers
+uv run python tools/bench-inference.py --url http://127.0.0.1:8005     # another server
+```
+
+The default is 128 output tokens, which keeps a run short. Use `--output-tokens 512` when you
+want generation speed over a length closer to a real answer.
+
+The run starts with one small warm-up request that does not count, then sends the repeats for each
+size, smallest first. Every request has a unique first line and the server's prompt cache is off,
+so each request processes the whole prompt. The table has one row per size:
+
+| Column | Meaning |
+|---|---|
+| `target` | The prompt size you asked for, in tokens |
+| `prompt_n` | The prompt size the server counted. This is the number that goes into the block, not the target. |
+| `prompt tok/s` | Prompt processing speed |
+| `gen tok/s` | Generation speed |
+| `TTFT s` | Time to first token: the server's prompt time plus one generated token |
+| `note` | `short generation` when the server stopped before the output length, `prompt cache used` when it reused part of the prompt |
+
+Every number is the median of the repeats, taken from the `timings` the server returns, not from
+a stopwatch around the request.
+
+### Access and limits
+
+- **The key.** llama-server answers 401 without its API key. The tool reads the key from the
+  run file that [run-all](run-all.md#the-llama-server-api-key) writes, so run it with the same
+  `POLDER_DATA_DIR` as run-all, or set `POLDER_LLAMA_API_KEY`.
+- **Remote servers.** The tool refuses a URL that is not loopback unless you add
+  `--allow-remote`. It never sends the key to such a server, so that server must answer without
+  one, and it connects directly, never through a proxy. Prefer running the benchmark on the
+  machine that runs the server over exposing a llama-server without a key to the network.
+- **Context size.** A size that does not fit the server's context window is skipped with a
+  note, and the run still succeeds. When no size fits, nothing is measured and the run fails.
+- **Slow machines.** `--timeout` (default 900 seconds) is the most one request may take. A
+  7,000-token prompt on the processor alone can take minutes.
+- **Profile id.** The block names the profile run-all started with, else `POLDER_PROFILE`, else
+  the recorded choice. Use `--profile <id>` to name another.
+- **Exit codes.** `0` done; `1` a request failed, timed out, or the server's answer had no
+  timings, or no size fit (no block is printed); `2` usage error, or a non-loopback URL without
+  `--allow-remote`; `3` the server is unreachable, still loading, or wants a key it did not get;
+  `130` you pressed Ctrl+C.
+- **Quiet machine.** Do not run it while indexing or while the server answers other requests:
+  the numbers would measure the load, not the hardware. An abandoned request (a timeout or
+  Ctrl+C) keeps running on the server until it ends, so wait before you run it again.
+
+### Publishing the numbers
+
+The tool ends with a comment line that names the profile file, followed by a block that starts
+with `inference_by_prompt_size:`. A size that was skipped is listed under `skipped:`, and a row
+with a `note` in the table gets the same `note:` in the block. The numbers below are illustrative
+only:
+
+```yaml
+  inference_by_prompt_size:
+    date: "2026-12-07"
+    tool: "tools/bench-inference.py"
+    profile: "amd-unified-64gb"
+    os: "windows 10.0.26100"
+    hardware: "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S"
+    llama_cpp: "b11803-0a1b2c3"
+    model: "Qwen3.5-4B-Q4_K_M.gguf"
+    ctx_size: 8192
+    method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 128 output tokens, median of 3 after 1 warm-up, server timings"
+    results:
+      - { prompt_tokens: 104, prompt_tokens_per_s: 612.3, generation_tokens_per_s: 48.1, time_to_first_token_s: 0.19 }
+    skipped: []
+```
+
+To publish it, paste the block under `measured:` in `profiles/<profile>.yaml` and replace
+`measured: {}` with `measured:` when the profile had no numbers yet. The schema accepts any
+object there, and the profile tests validate the file against it. See
+[Measurements](https://github.com/polder-ai/polder/blob/main/profiles/README.md#measurements)
+for what belongs in the block.
+
+Review the block before you commit it. It contains the CPU name, the OS version, and the model
+file name (the file name only, never a path). Remove anything you do not want in a public
+repository.
+
+On Windows PowerShell 5.1, `>` writes UTF-16, which YAML tools and editors may misread. Copy the
+block from the console, or pipe the output with `| Out-File -Encoding ascii <file>` (the output
+is ASCII only, and `utf8` would add a byte order mark).
 
 ## Database checkpointing
 

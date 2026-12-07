@@ -14,6 +14,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tester's computer. It probes nothing and reads and writes no `state.json` (#228). The "New system
   profile" issue form now asks for the report, and the hardware detection page explains how to save
   and check it.
+- `tools/bench-inference.py` measures the running inference server at several RAG prompt sizes
+  (prompt and generation speed, time to first token) from the server's own timings, on synthetic
+  text. It prints a block to paste under `measured:` in a profile, so profile numbers come from
+  one method (#229). See [Maintenance tools](docs/operations/maintenance.md#inference-benchmark).
 
 ### Changed
 
