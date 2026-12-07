@@ -45,6 +45,11 @@ change is proposed to the user instead of switching silently::
 ``python -m polder_sdk.hardware``) instead of this computer: no probe runs and
 state.json is neither read nor written.
 
+``fit`` checks that the models a profile downloads fit in this computer's memory
+(:mod:`polder_sdk.model_fit`); it takes the same ``--with-llama`` and ``--report``::
+
+    python -m polder_sdk.profile fit <profile-id> [--with-llama PATH | --report FILE] [--json]
+
 Usage:
     from polder_sdk.profile import apply_overlay
     raw = apply_overlay(raw, "confluence")
@@ -58,6 +63,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -167,24 +173,38 @@ def active_profile_id() -> str | None:
     return value or None
 
 
-def available_profiles() -> list[str]:
-    """Profile ids present on disk, sorted."""
-    directory = profiles_dir()
+def available_profiles(directory: Path | None = None) -> list[str]:
+    """Profile ids present in ``directory`` (default: :func:`profiles_dir`), sorted."""
+    directory = directory if directory is not None else profiles_dir()
     if not directory.is_dir():
         return []
     return sorted(p.stem for p in directory.glob("*.yaml"))
 
 
-def load_profile(profile_id: str) -> Profile:
-    """Load and validate ``profiles/<profile_id>.yaml``.
+#: A profile id is a file name: no separators, no leading dot, so it cannot leave the folder.
+_PROFILE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def check_profile_id(profile_id: str) -> None:
+    """Raise :class:`ProfileError` unless ``profile_id`` is a plain name (no path parts)."""
+    if _PROFILE_ID_RE.fullmatch(profile_id) is None:
+        raise ProfileError(
+            f"invalid profile id {profile_id!a}: use letters, digits, '.', '_' and '-' only"
+        )
+
+
+def load_profile(profile_id: str, *, directory: Path | None = None) -> Profile:
+    """Load and validate ``<directory>/<profile_id>.yaml`` (default: :func:`profiles_dir`).
 
     Raises:
-        ProfileError: the file is missing, unparseable, or lacks a valid
-            ``profile.id`` / ``profile.role``.
+        ProfileError: the id is not a plain name, the file is missing or unparseable, or it
+            lacks a valid ``profile.id`` / ``profile.role``.
     """
-    path = profiles_dir() / f"{profile_id}.yaml"
+    check_profile_id(profile_id)
+    directory = directory if directory is not None else profiles_dir()
+    path = directory / f"{profile_id}.yaml"
     if not path.is_file():
-        known = ", ".join(available_profiles()) or "(none)"
+        known = ", ".join(available_profiles(directory)) or "(none)"
         raise ProfileError(
             f"unknown profile '{profile_id}': {path} does not exist. Available: {known}"
         )
@@ -1085,7 +1105,7 @@ def _gpu_phrase(gpu: GpuFacts | None) -> str:
     return f"a graphics processor ({gpu.name})"
 
 
-def _shown_gpu(facts: MachineFacts, profile: Profile | None) -> GpuFacts | None:
+def profile_gpu(facts: MachineFacts, profile: Profile | None) -> GpuFacts | None:
     """The GPU the sentence names: the one the profile's GPU rules picked, else the largest."""
     if not facts.gpus:
         return None
@@ -1105,11 +1125,11 @@ def recommendation_sentence(profile: Profile, facts: MachineFacts) -> str:
         because += "."
     return (
         f"Recommended: {profile.id}. This computer has {_memory_phrase(facts)} and "
-        f"{_gpu_phrase(_shown_gpu(facts, profile))}, so {because}"
+        f"{_gpu_phrase(profile_gpu(facts, profile))}, so {because}"
     )
 
 
-def _memory_floor(profile: Profile) -> float | None:
+def memory_floor(profile: Profile) -> float | None:
     """The least memory a profile asks for: ``match.memory_gb.min`` or ``expect``."""
     values = (
         (profile.match.get("memory_gb") or {}).get("min"),
@@ -1194,12 +1214,12 @@ def select_profile(
     if chosen is None:
         reason = (
             f"No {role + ' ' if role else ''}profile matches this computer, which has "
-            f"{_memory_phrase(facts)} and {_gpu_phrase(_shown_gpu(facts, None))}. "
+            f"{_memory_phrase(facts)} and {_gpu_phrase(profile_gpu(facts, None))}. "
             "Choose one with --profile <id>."
         )
     else:
         reason = recommendation_sentence(chosen, facts)
-        floor = _memory_floor(chosen)
+        floor = memory_floor(chosen)
         if floor is not None and (
             facts.memory_gb is None or facts.memory_gb + MEMORY_SLACK_GB < floor
         ):
@@ -1301,7 +1321,7 @@ def check_recorded_profile(
 
 
 # ---------------------------------------------------------------------------
-# CLI: python -m polder_sdk.profile select | record
+# CLI: python -m polder_sdk.profile select | record | fit
 # ---------------------------------------------------------------------------
 
 
@@ -1323,23 +1343,29 @@ def _print_selection(selection: Selection, state_path: Path | None) -> None:
         print(f"Matching profiles: {shown}")
 
 
-def _select_from_report(report_file: Path, role: str, as_json: bool) -> int:
-    """``select --report``: pick a profile for a saved report, touching no state."""
+def _read_saved_report(report_file: Path) -> HardwareReport | None:
+    """The report in ``report_file``, or None after printing why it cannot be used."""
     from polder_sdk.hardware import HardwareReportError, read_report
 
     try:
-        report = read_report(report_file)
+        return read_report(report_file)
     except OSError as exc:
         print(
             f"error: cannot read the hardware report {report_file}: {exc.strerror or exc}",
             file=sys.stderr,
         )
-        return 1
     except HardwareReportError as exc:
         print(
             f"error: {report_file} is not a hardware report Polder can read: {exc}",
             file=sys.stderr,
         )
+    return None
+
+
+def _select_from_report(report_file: Path, role: str, as_json: bool) -> int:
+    """``select --report``: pick a profile for a saved report, touching no state."""
+    report = _read_saved_report(report_file)
+    if report is None:
         return 1
     try:
         profiles = load_all_profiles()
@@ -1358,6 +1384,45 @@ def _select_from_report(report_file: Path, role: str, as_json: bool) -> int:
     return 0 if selection.profile_to_use else 2
 
 
+def _fit_command(
+    profile_id: str,
+    report_file: Path | None,
+    llama_server: Path | None,
+    as_json: bool,
+    detect: Callable[..., HardwareReport] | None,
+) -> int:
+    """``fit``: do the models of ``profile_id`` fit in this computer's (or a saved) memory."""
+    from polder_sdk.model_fit import check_profile_fit
+
+    try:
+        check_profile_id(profile_id)  # before anything is probed or read
+    except ProfileError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if report_file is not None:
+        report = _read_saved_report(report_file)
+        if report is None:
+            return 1
+    else:
+        if detect is None:
+            from polder_sdk.hardware import detect_hardware
+
+            detect = detect_hardware
+        report = detect(llama_server=llama_server)
+    try:
+        result = check_profile_fit(profile_id, report)
+    except (ProfileError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(result.to_dict()))
+    else:
+        print(result.message)
+        if result.advice:
+            print(result.advice)
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1370,6 +1435,9 @@ def main(
     matches. A hardware change that keeps the recorded profile exits 0 with a notice.
     ``select --report FILE`` compares nothing with state.json, so it exits 2 only when no
     profile matches and there is no fallback.
+
+    ``fit`` exits 0 whenever the check ran, whatever it found (the status is in the output),
+    and 1 when it could not run.
     """
     parser = argparse.ArgumentParser(
         prog="python -m polder_sdk.profile",
@@ -1405,8 +1473,29 @@ def main(
         default="explicit",
         help="whether the profile was recommended (auto) or named by the user (explicit)",
     )
+    fit = commands.add_parser(
+        "fit", help="check that a profile's models fit in this computer's memory"
+    )
+    fit.add_argument("profile_id")
+    fit_source = fit.add_mutually_exclusive_group()
+    fit_source.add_argument(
+        "--with-llama",
+        metavar="PATH",
+        type=Path,
+        help="also ask PATH (llama-server) how much memory its devices have",
+    )
+    fit_source.add_argument(
+        "--report",
+        metavar="FILE",
+        type=Path,
+        help="check against the hardware in FILE (JSON from python -m polder_sdk.hardware) "
+        "instead of this computer; no probe runs",
+    )
+    fit.add_argument("--json", action="store_true", help="print the result as JSON")
     args = parser.parse_args(argv)
 
+    if args.command == "fit":
+        return _fit_command(args.profile_id, args.report, args.with_llama, args.json, detect)
     if args.command == "select" and args.report is not None:
         return _select_from_report(args.report, args.role, args.json)
     if detect is None:

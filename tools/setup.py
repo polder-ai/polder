@@ -79,12 +79,18 @@ TOOLS_DIR = REPO_ROOT / "tools"
 # The SDK's data-directory resolver; standard library only, so it loads before the venv exists.
 SDK_PATHS_FILE = REPO_ROOT / "packages" / "sdk" / "src" / "polder_sdk" / "paths.py"
 ENV_PROFILE = "POLDER_PROFILE"
+ENV_ROOT = "POLDER_ROOT"
 ENV_PROFILES_DIR = "POLDER_PROFILES_DIR"
 # `--profile auto`: detect the hardware and use the recommended profile (polder_sdk.profile).
 AUTO_PROFILE = "auto"
 # The backend name `setup-llama.py --active-server` reports for a build without a GPU backend.
 CPU_BACKEND = "cpu"
 OLLAMA_INSTALL_URL = "https://ollama.com"
+# The `status` values `python -m polder_sdk.profile fit --json` reports.
+FIT_STATUSES = ("fits", "does_not_fit", "skipped")
+# Output of a subprocess is shown capped: a line of an error, a message of the check.
+LINE_LIMIT = 200
+FIT_MESSAGE_LIMIT = 600
 FILESYSTEM_CONFIG = Path("agents") / "filesystem" / "config.yaml"
 FILESYSTEM_CONFIG_EXAMPLE = Path("agents") / "filesystem" / "config.example.yaml"
 PLATFORM_CONFIG = Path("polder.yaml")
@@ -126,6 +132,13 @@ def warn(message: str) -> None:
 
 def err(message: str) -> None:
     print(f"[setup] ERROR: {message}", file=sys.stderr, flush=True)
+
+
+def printable_line(text: str, *, limit: int = LINE_LIMIT) -> str:
+    """``text`` from a subprocess on one line: control characters dropped, capped at ``limit``."""
+    clean = "".join(ch if ch.isprintable() else " " for ch in text)
+    clean = " ".join(clean.split())
+    return clean if len(clean) <= limit else clean[: limit - 3].rstrip() + "..."
 
 
 # ---------------------------------------------------------------------------
@@ -190,10 +203,16 @@ class Runner:
             err(f"cannot run {cmd[0]}: {exc}")
             return 127
 
-    def capture(self, cmd: Sequence[str]) -> tuple[int, str]:
+    def capture(self, cmd: Sequence[str], *, env: dict[str, str] | None = None) -> tuple[int, str]:
         try:
             done = subprocess.run(
-                list(cmd), cwd=REPO_ROOT, capture_output=True, text=True, check=False, timeout=600
+                list(cmd),
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=600,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             return 127, str(exc)
@@ -416,6 +435,9 @@ class Setup:
         self.extras: list[str] = list(dict.fromkeys(args.extra))
         self.runner = Runner(dry_run=args.dry_run)
         self.uv = find_uv()
+        #: What ``setup-llama.py --active-server`` said, asked once per run (see below).
+        self._active_build: tuple[str, bool] | None = None
+        self._asked_build = False
 
     def uv_python(self, script: str, *script_args: str) -> list[str]:
         assert self.uv is not None
@@ -426,20 +448,23 @@ class Setup:
         assert self.uv is not None
         return [self.uv, "run", "--no-sync", "python", "-m", "polder_sdk.profile", *cli_args]
 
-    def active_llama_server(self) -> str | None:
-        """The installed GPU ``llama-server``, which detection can then ask; else None.
+    def active_llama_build(self) -> tuple[str, bool] | None:
+        """The installed GPU build as ``(llama-server, pinned)``; else None.
 
         Asks ``tools/setup-llama.py --active-server``, which only reads ``active.json``, so a
-        dry run asks too. A build installed with ``--allow-unpinned`` gets one warning, since
-        detection would run an unverified binary. Nothing installed, or a CPU-only build, is
-        None without a word; a failed query is None with one warning, and selection carries on
-        inferring the backend from the graphics hardware.
+        dry run asks too. Nothing installed, or a CPU-only build, is None without a word; a
+        failed query is None with one warning, and selection carries on inferring the backend
+        from the graphics hardware. The answer is kept for the rest of the run, so that
+        warning (and the query) happens once however many steps ask.
         """
+        if self._asked_build:
+            return self._active_build
+        self._asked_build = True
         rc, output = self.runner.capture(self.uv_python("setup-llama.py", "--active-server"))
         try:
             if rc != 0:
                 raise ValueError(f"rc={rc}")
-            found = parse_active_server(output)
+            self._active_build = parse_active_server(output)
         except ValueError as exc:
             lines = [line.strip() for line in output.splitlines() if line.strip()]
             detail = f": {lines[-1]}" if lines else ""
@@ -447,7 +472,15 @@ class Setup:
                 f"could not read the installed llama.cpp ({exc}{detail}); the backend is "
                 "inferred from the graphics hardware instead"
             )
-            return None
+        return self._active_build
+
+    def active_llama_server(self) -> str | None:
+        """The installed GPU ``llama-server``, which detection can then ask; else None.
+
+        A build installed with ``--allow-unpinned`` gets a warning, since detection would run an
+        unverified binary. Only detection asks this way: the fit check never runs such a build.
+        """
+        found = self.active_llama_build()
         if found is None:
             return None
         server, pinned = found
@@ -652,6 +685,64 @@ class Setup:
             extra.append("--allow-unpinned")
         return self.runner.run(self.uv_python("setup-llama.py", *extra)) == 0
 
+    def check_model_fit(self) -> None:
+        """Warn when the models of the profile do not fit in memory; never blocks the download.
+
+        Runs ``python -m polder_sdk.profile fit <id> --json``, with ``--with-llama`` when a GPU
+        llama.cpp build is installed (the llama phase runs first, so its device figure is
+        usually known). A dry run only prints the command: it never runs the llama-server or
+        the check. Any failure of the check is one warning, so this always returns normally.
+        """
+        assert self.uv is not None
+        profile = self.profile_id
+        cmd = self.profile_cli("fit", profile, "--json")
+        found = self.active_llama_build()
+        if found is not None and not found[1]:
+            # Asking runs the binary; one whose checksum was never verified is not run for this.
+            info("not asking the unpinned llama.cpp build for its memory figures")
+        elif found is not None:
+            server = found[0]
+            if self.args.dry_run:
+                info(f"a real run would pass --with-llama {shlex.quote(server)} to the fit check")
+            else:
+                cmd += ["--with-llama", server]
+        if self.args.dry_run:
+            self.runner.run(cmd)  # prints the command, runs nothing
+            return
+        info("checking whether the models fit in memory: " + shlex.join(cmd))
+        # The check reads the profile and tools/models.yaml of this checkout, as the download
+        # does, not those of a POLDER_ROOT that points elsewhere.
+        rc, output = self.runner.capture(cmd, env={**os.environ, ENV_ROOT: str(REPO_ROOT)})
+        result = parse_selection(output) if rc == 0 else None
+        status = result.get("status") if result else None
+        message = result.get("message") if result else None
+        if (
+            result is None
+            or status not in FIT_STATUSES
+            or not isinstance(message, str)
+            or not message.strip()
+        ):
+            lines = [line for line in output.splitlines() if line.strip()]
+            detail = f": {printable_line(lines[-1])}" if lines else ""
+            warn(
+                f"could not check whether the models of profile {profile} fit in memory "
+                f"(rc={rc}){detail}; the download continues"
+            )
+            return
+        text = printable_line(message, limit=FIT_MESSAGE_LIMIT)
+        if status != "does_not_fit":
+            info(text)
+            return
+        advice = result.get("advice")
+        advice_text = (
+            printable_line(advice, limit=FIT_MESSAGE_LIMIT) if isinstance(advice, str) else ""
+        )
+        warn(
+            f"{text.rstrip('.')}. {advice_text + ' ' if advice_text else ''}"
+            f"The download continues; to choose another profile, run setup again with "
+            f"--profile <id>."
+        )
+
     def phase_models(self) -> bool:
         if not self.profile_id:
             warn(
@@ -662,6 +753,7 @@ class Setup:
         if self.uv is None:
             err("uv not found")
             return False
+        self.check_model_fit()
         extra = ["download", "--profile", self.profile_id]
         for token in self.args.accept_license:
             extra += ["--accept-license", token]

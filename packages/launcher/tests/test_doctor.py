@@ -13,12 +13,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from polder_launcher import cli, doctor
 from polder_launcher.cli import Context
 from polder_launcher.client import Supervisor, SupervisorState
 from polder_launcher.layout import Installation
 from polder_sdk import paths
+from polder_sdk.hardware import HardwareReport, MemoryInfo
+from polder_sdk.model_fit import ADVICE_MEMORY
+from polder_sdk.profile import GIB, record_profile_state
 from polder_sdk.runfile import RunInfo, write_run_file
 
 REPO = Path(__file__).resolve().parents[3]
@@ -465,6 +469,340 @@ def test_a_hardware_change_since_setup_is_reported(installation):
     checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}), detect=detect)
 
     assert any("hardware could not be checked" in c.text for c in checks)
+
+
+# --- the memory check of the recorded profile (#230) -------------------------------------------
+
+#: Two models of 1 GB and 3 GB, 0.5 GB per server, 4 GB stack, 3 GB system: 12.0 GB on the CPU.
+_MODELS_YAML = {
+    "memory_fit": {
+        "default_ctx_size": 8192,
+        "server_overhead_gb": 0.5,
+        "stack_gb": 4.0,
+        "system_reserve_gb": 3.0,
+    },
+    "models": [
+        {"name": "embed", "kind": "gguf", "size": GIB},
+        {"name": "chat", "kind": "gguf", "size": 3 * GIB},
+    ],
+}
+
+
+def _fit_files(
+    installation: Installation, backend: str = "cpu", models: dict[str, Any] | None = None
+) -> None:
+    """The profile cpu-16gb and ``tools/models.yaml`` of a synthetic installation."""
+    (installation.root / "profiles").mkdir(exist_ok=True)
+    (installation.root / "profiles" / "cpu-16gb.yaml").write_text(
+        yaml.safe_dump(
+            {"profile": {"id": "cpu-16gb", "role": "serving", "llama": {"backend": backend}}}
+        ),
+        encoding="utf-8",
+    )
+    (installation.root / "tools" / "models.yaml").write_text(
+        yaml.safe_dump(_MODELS_YAML if models is None else models), encoding="utf-8"
+    )
+
+
+def _report(memory_gb: int = 16) -> HardwareReport:
+    return HardwareReport(
+        os="linux", platform="Linux", memory=MemoryInfo(visible_bytes=memory_gb * GIB)
+    )
+
+
+def _fit_checks(
+    installation: Installation, report: HardwareReport, **kwargs: Any
+) -> list[doctor.Check]:
+    """Record cpu-16gb for ``report`` (so no hardware change is reported) and run the doctor."""
+    record_profile_state("cpu-16gb", report, chosen="auto", path=installation.state_file)
+    return doctor.run_checks(
+        installation, [], run=_preflight(), which=_which({}), detect=lambda: report, **kwargs
+    )
+
+
+def _fit_line(checks: list[doctor.Check]) -> doctor.Check:
+    [check] = [c for c in checks if "memory check" in c.text or "fit in this computer" in c.text]
+    return check
+
+
+def test_doctor_reports_fit_with_numbers(installation, monkeypatch):
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+
+    check = _fit_line(_fit_checks(installation, _report(16)))
+
+    assert check.level == doctor.OK
+    assert check.text == (
+        "the models of profile cpu-16gb fit in this computer's memory "
+        "(memory: 12.0 GB needed, 16.0 GB available)"
+    )
+    assert "[ok]      the models of profile cpu-16gb fit" in "\n".join(doctor.render([check])[0])
+
+
+def test_doctor_warns_when_models_do_not_fit(installation, monkeypatch):
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+
+    check = _fit_line(_fit_checks(installation, _report(10)))
+
+    assert check.level == doctor.WARN
+    assert check.text == (
+        "the models of profile cpu-16gb do not fit in this computer's memory "
+        "(memory: 12.0 GB needed, 10.0 GB available)"
+    )
+    assert check.fix == (
+        f"{ADVICE_MEMORY} Run `python3 tools/setup.py --profile <id>` to choose another profile."
+    )
+
+
+def test_doctor_names_the_browser_setup_when_models_do_not_fit_in_a_bundle(
+    installation, monkeypatch
+):
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+    report = _report(10)
+    record_profile_state("cpu-16gb", report, chosen="auto", path=installation.state_file)
+
+    [check] = [
+        c
+        for c in doctor._profile(installation, lambda: report, "Polder.cmd")
+        if "do not fit" in c.text
+    ]
+
+    assert check.level == doctor.WARN
+    assert check.fix == (
+        f"{ADVICE_MEMORY} Stop Polder (`Polder.cmd stop`), remove {installation.state_file}, "
+        "then start Polder with `Polder.cmd` and finish the setup in the browser; choose a "
+        "profile that fits this hardware."
+    )
+    assert "setup.py" not in check.fix
+
+
+def test_doctor_says_the_check_was_skipped_for_unknown_gpu_memory(installation, monkeypatch):
+    # A GPU profile on a computer with no graphics memory in the report: unknown, not a warning.
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation, backend="vulkan")
+
+    check = _fit_line(_fit_checks(installation, _report(16)))
+
+    assert check.level == doctor.OK
+    assert check.text == (
+        "the memory check of profile cpu-16gb was skipped: "
+        "this computer's graphics memory is not known"
+    )
+
+
+def test_doctor_detects_hardware_once(installation, monkeypatch):
+    # Probing is slow (system_profiler on macOS): the profile check and the memory check share it.
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+    report = _report(16)
+    record_profile_state("cpu-16gb", report, chosen="auto", path=installation.state_file)
+    calls: list[int] = []
+
+    def detect() -> HardwareReport:
+        calls.append(1)
+        return report
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}), detect=detect)
+
+    assert len(calls) == 1
+    assert _fit_line(checks).level == doctor.OK
+
+
+def test_doctor_warns_that_the_memory_check_could_not_run(installation, monkeypatch):
+    # No tools/models.yaml (or one without memory_fit): a warning with the reason, never a crash.
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+    (installation.root / "tools" / "models.yaml").unlink()
+
+    check = _fit_line(_fit_checks(installation, _report(16)))
+
+    assert check.level == doctor.WARN
+    assert check.text.startswith("the memory check of profile cpu-16gb could not run: cannot read ")
+    assert "\n" not in check.text
+    assert "models.yaml" in check.text
+
+
+def test_doctor_warns_that_the_memory_check_could_not_run_for_an_unknown_profile(
+    installation, monkeypatch
+):
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+    (installation.root / "profiles" / "cpu-16gb.yaml").unlink()
+
+    check = _fit_line(_fit_checks(installation, _report(16)))
+
+    assert check.level == doctor.WARN
+    assert check.text.startswith("the memory check of profile cpu-16gb could not run: unknown ")
+
+
+def test_doctor_uses_the_installations_files_not_the_working_directory(
+    installation, tmp_path, monkeypatch
+):
+    # Another folder holds a profile that would not fit; only the installation's files count.
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "tools").mkdir(parents=True)
+    (elsewhere / "profiles").mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    monkeypatch.delenv("POLDER_ROOT", raising=False)
+    _fit_files(installation)
+
+    check = _fit_line(_fit_checks(installation, _report(16)))
+
+    assert check.level == doctor.OK
+    assert "12.0 GB needed" in check.text
+
+
+def test_doctor_without_hardware_shows_no_memory_check(installation, monkeypatch):
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+    record_profile_state("cpu-16gb", _report(10), chosen="auto", path=installation.state_file)
+    lines: list[str] = []
+    ctx = Context(load=lambda: installation, run=_preflight(), out=lines.append)
+
+    cli.main(["doctor", "--no-hardware"], ctx)
+
+    assert any("profile cpu-16gb (chosen auto" in line for line in lines)
+    assert not any("memory" in line and "profile cpu-16gb" in line for line in lines)
+
+
+def test_doctor_shows_no_memory_check_when_the_hardware_cannot_be_detected(installation):
+    _fit_files(installation)
+    record_profile_state("cpu-16gb", _report(16), chosen="auto", path=installation.state_file)
+
+    def detect() -> HardwareReport:
+        raise RuntimeError("no probe in a test")
+
+    checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}), detect=detect)
+
+    assert any("hardware could not be checked" in c.text for c in checks)
+    assert not [c for c in checks if "fit in this computer" in c.text or "memory check" in c.text]
+
+
+def _assert_could_not_run(check: doctor.Check) -> None:
+    assert check.level == doctor.WARN
+    assert check.text.startswith("the memory check of profile cpu-16gb could not run: ")
+    assert "\n" not in check.text
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+        ValueError("Exceeds the limit (4300 digits) for integer string conversion"),
+        RecursionError("maximum recursion depth exceeded"),
+        OverflowError("int too large to convert to float"),
+        RuntimeError(),
+    ],
+    ids=lambda exc: type(exc).__name__,
+)
+def test_any_failure_of_the_memory_check_is_a_warning_not_a_crash(installation, monkeypatch, exc):
+    """Catches a doctor that dies on an error other than ProfileError or OSError."""
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+
+    def explode(*_args: Any, **_kwargs: Any) -> None:
+        raise exc
+
+    monkeypatch.setattr(doctor, "check_profile_fit", explode)
+
+    _assert_could_not_run(_fit_line(_fit_checks(installation, _report(16))))
+
+
+@pytest.mark.parametrize("flaw", ["models-not-utf8", "profile-not-utf8", "huge-ctx", "huge-int"])
+def test_a_broken_profile_or_models_file_is_a_warning_not_a_crash(installation, monkeypatch, flaw):
+    """The real files, end to end: nothing may crash the doctor or print a traceback."""
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+    profile_file = installation.root / "profiles" / "cpu-16gb.yaml"
+    models_file = installation.root / "tools" / "models.yaml"
+    if flaw == "models-not-utf8":
+        models_file.write_bytes(b"memory_fit: \xff\n")
+    elif flaw == "profile-not-utf8":
+        profile_file.write_bytes(b"profile: \xff\n")
+    elif flaw == "huge-ctx":
+        profile_file.write_text(
+            "profile:\n  id: cpu-16gb\n  role: serving\n  inference:\n    ctx_size: 1"
+            + "0" * 400
+            + "\n",
+            encoding="utf-8",
+        )
+    else:
+        models_file.write_text("memory_fit: {stack_gb: " + "9" * 5000 + "}\n", encoding="utf-8")
+
+    _assert_could_not_run(_fit_line(_fit_checks(installation, _report(16))))
+
+
+def test_control_and_format_characters_from_the_files_never_reach_the_terminal(
+    installation, monkeypatch
+):
+    """An escape sequence (Cc) or a bidirectional override (Cf) in a profile.id is data."""
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+    (installation.root / "profiles" / "cpu-16gb.yaml").write_text(
+        yaml.safe_dump(
+            {"profile": {"id": "\x1b[31mevil\u202e\x07drow", "role": "serving"}},
+        ),
+        encoding="utf-8",
+    )
+
+    check = _fit_line(_fit_checks(installation, _report(16)))
+
+    _assert_could_not_run(check)
+    assert "evil" in check.text  # the text is kept, only the characters that act are dropped
+    for bad in ("\x1b", "\x07", "\u202e"):
+        assert bad not in check.text
+
+
+def test_control_and_format_characters_in_the_result_are_dropped_too(installation, monkeypatch):
+    from polder_sdk.model_fit import DOES_NOT_FIT, POOL_MEMORY, FitResult, PoolFit
+
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation)
+    hostile = FitResult(
+        profile_id="cpu-16gb\x1b[2J\u202e",
+        status=DOES_NOT_FIT,
+        models=(),
+        pools=(PoolFit(POOL_MEMORY, 12.0, 10.0),),
+    )
+    monkeypatch.setattr(doctor, "check_profile_fit", lambda *_a, **_k: hostile)
+
+    for entry in (None, "Polder.cmd"):
+        record_profile_state("cpu-16gb", _report(10), chosen="auto", path=installation.state_file)
+        [check] = [
+            c
+            for c in doctor._profile(installation, lambda: _report(10), entry)
+            if "do not fit" in c.text
+        ]
+        assert check.level == doctor.WARN
+        for bad in ("\x1b", "\u202e"):
+            assert bad not in check.text
+            assert bad not in check.fix
+    ok = FitResult(profile_id="cpu-16gb\x1b[2J", status="fits", models=(), pools=(), reason="")
+    monkeypatch.setattr(doctor, "check_profile_fit", lambda *_a, **_k: ok)
+    [check] = [
+        c
+        for c in doctor._profile(installation, lambda: _report(10), None)
+        if "fit in this computer" in c.text
+    ]
+    assert "\x1b" not in check.text
+
+
+def test_doctor_shows_the_skip_for_a_profile_with_no_llama_cpp_model_as_ok(
+    installation, monkeypatch
+):
+    monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    _fit_files(installation, models={**_MODELS_YAML, "models": []})
+
+    check = _fit_line(_fit_checks(installation, _report(16)))
+
+    assert check.level == doctor.OK
+    assert check.text == (
+        "the memory check of profile cpu-16gb was skipped: it uses no llama.cpp models, "
+        "and Ollama and Hugging Face models are not counted yet"
+    )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")

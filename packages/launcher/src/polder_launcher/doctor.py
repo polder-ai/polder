@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,6 +25,7 @@ from polder_launcher.layout import (
 from polder_launcher.runall import Preflight, Runner, preflight
 from polder_sdk import paths
 from polder_sdk.bundle import Bundle
+from polder_sdk.model_fit import DOES_NOT_FIT, check_profile_fit
 from polder_sdk.profile import ProfileError, check_recorded_profile, read_profile_state
 from polder_sdk.runfile import RunInfo, private_file_problems
 
@@ -279,11 +281,13 @@ def _profile(
         )
         return [Check(WARN, f"No profile is recorded for this computer ({path}).", fix)]
     checks = [Check(OK, f"profile {state.profile_id} (chosen {state.chosen}, {path})")]
-    checks += _index_started(installation)
     if detect is not None:
+        report = None
         try:
-            warning = check_recorded_profile(state.profile_id, detect(), state)
+            report = detect()  # once: probing the hardware is slow
+            warning = check_recorded_profile(state.profile_id, report, state)
         except Exception as exc:  # detection is best effort here
+            report = None
             warning = f"the hardware could not be checked ({type(exc).__name__})"
         if warning:
             fix = (
@@ -293,7 +297,58 @@ def _profile(
                 else f"Run `{SETUP_AUTO}` to choose a profile for this hardware."
             )
             checks.append(Check(WARN, warning, fix))
+        if report is not None:
+            checks.append(_model_fit(installation, state.profile_id, report, entry))
+    # After the hardware lines, so everything about the profile stays together.
+    checks += _index_started(installation)
     return checks
+
+
+#: The longest text of the memory check that is shown; a YAML error can run to many lines.
+_FIT_TEXT_MAX_CHARS = 400
+
+
+def _one_printable_line(text: str, limit: int = _FIT_TEXT_MAX_CHARS) -> str:
+    """``text`` on one line, safe to print: control and format characters dropped, capped.
+
+    Exception text and names from a profile or ``tools/models.yaml`` are data: an escape
+    sequence (Unicode category Cc) or a bidirectional override (Cf) in them must not drive
+    the terminal or reorder what is shown.
+    """
+    kept = "".join(
+        ch for ch in text if ch.isspace() or unicodedata.category(ch) not in ("Cc", "Cf")
+    )
+    clean = " ".join(kept.split())
+    return clean if len(clean) <= limit else clean[: limit - 3].rstrip() + "..."
+
+
+def _model_fit(
+    installation: Installation, profile_id: str, report: Any, entry: str | None
+) -> Check:
+    """Whether the recorded profile's models fit in this computer's memory (#230).
+
+    The installation's root is passed on, so the profile and ``tools/models.yaml`` are those of
+    the installation the doctor checks, not of the working directory. A check that cannot run
+    (a profile or ``tools/models.yaml`` that is missing or invalid) is a warning, never a crash.
+    """
+    try:
+        result = check_profile_fit(profile_id, report, root=installation.root)
+    except Exception as exc:  # like check_recorded_profile above: the doctor never crashes on it
+        reason = _one_printable_line(str(exc) or type(exc).__name__)
+        shown = _one_printable_line(profile_id)
+        return Check(WARN, f"the memory check of profile {shown} could not run: {reason}")
+    if result.status != DOES_NOT_FIT:
+        return Check(OK, _one_printable_line(result.message))
+    if entry:
+        change = (
+            f"Stop Polder (`{entry} stop`), remove {installation.state_file}, then "
+            f"{_in_browser(entry)}; choose a profile that fits this hardware."
+        )
+    else:
+        change = "Run `python3 tools/setup.py --profile <id>` to choose another profile."
+    return Check(
+        WARN, _one_printable_line(result.message), f"{_one_printable_line(result.advice)} {change}"
+    )
 
 
 #: The most of ``index-state.json`` that is read; run-all writes well under 100 bytes.

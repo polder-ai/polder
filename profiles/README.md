@@ -260,6 +260,90 @@ profile 'strix-halo-128gb': profile expects >= 96 GB of memory, measured 36 GB; 
 | `match.cpu_contains` | case-insensitive substring of the CPU brand name (`/proc/cpuinfo`, `sysctl`, or the registry's processor name on Windows, such as `AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S`, not `PROCESSOR_IDENTIFIER`) |
 | `expect.unified_memory_gb_min` | total physical memory visible to the OS, with 2 GB of slack. On machines with a firmware GPU carve-out, that is what remains after it. |
 
+## Memory: the models must fit
+
+A profile's models have to fit in the memory of the machine it selects. `polder_sdk.model_fit`
+compares the two. The check never blocks: `tools/setup.py` and `polder doctor` warn when a profile
+does not fit, and setup goes on with the download (see
+[Troubleshooting](../docs/troubleshooting.md#doctor-or-setup-says-the-models-do-not-fit)).
+
+**What the profile needs**, in GB (2^30 bytes), is the sum of:
+
+- the `size` of every GGUF model the profile uses: the `kind: gguf` entries in
+  [`tools/models.yaml`](../tools/models.yaml) whose `profiles:` list names the profile or is
+  empty, the same set setup downloads;
+- a context allowance for each of those models: `inference.ctx_size` of the profile (else
+  `memory_fit.default_ctx_size`) times the model's `context_bytes_per_token`;
+- `server_overhead_gb` for each llama-server;
+- `stack_gb`: the agents, fusion, rerank, document tools, the gateway, and run-all;
+- `system_reserve_gb`: the operating system and desktop, plus headroom.
+
+Only GGUF models count. Ollama models, and the models that run inside a Python service (the
+`bge-m3` embedding model and the cross-encoder of the rerank service), are not counted yet.
+
+**What the machine has** depends on `llama.backend`. With `cpu` there is one pool, the system
+memory. With a GPU backend there are two: graphics memory must hold the GGUF part (models and
+context), and system memory holds the rest, and the GGUF part as well when the GPU shares system
+memory. The graphics memory is llama.cpp's figure for the device when it is known (`--with-llama`),
+else the one in the hardware report. When a figure is unknown, the check is skipped and says so.
+A profile that uses no llama.cpp models (its language model runs on Ollama) is skipped as well,
+because the check counts only GGUF models; the profile test accepts that skip.
+
+The allowances are the `memory_fit:` block of `tools/models.yaml`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `default_ctx_size` | 8192 | context size, in tokens, for a profile without `inference.ctx_size` |
+| `server_overhead_gb` | 0.5 | memory each llama-server needs besides the model and its context |
+| `stack_gb` | 4.0 | the rest of the Polder stack |
+| `system_reserve_gb` | 3.0 | what the operating system and desktop keep |
+
+These are estimates, until someone measures them. Change a number only with a measurement behind
+it, and put the measurement in the pull request.
+
+### Context bytes per token
+
+Every GGUF model that an `inference.model` can name must have `context_bytes_per_token` in
+`tools/models.yaml`: the memory the context (the KV cache) takes for one token. It depends on the
+model, so a profile that brings a new inference model brings this number too. To measure it, start
+`llama-server` with the model and an explicit context size, and read the `llama_kv_cache` line of
+its startup log:
+
+```text
+llama_kv_cache: size =  288.00 MiB (  8192 cells,  36 layers, 1/1 seqs), K (f16): ..., V (f16): ...
+```
+
+Divide the size in bytes by the number of cells: `288 * 1048576 / 8192 = 36864` bytes per token.
+The line above is a made-up example for the arithmetic, not a measurement of a shipped model. The
+wording of the line differs a little between llama.cpp versions; use the size and the cell count.
+`tools/run-all.py` writes the server's output to its log (`uv run polder logs`).
+
+### Checking a profile
+
+```bash
+uv run python -m polder_sdk.profile fit cpu-16gb
+uv run python -m polder_sdk.profile fit amd-unified-64gb --report hardware-report.json
+```
+
+The command checks the profile against this computer; `--with-llama <path to llama-server>` adds
+llama.cpp's device figures, and `--json` prints the result as one JSON object. `--report FILE`
+checks it against the hardware in a saved report instead, so you can check a profile for a
+computer you do not have (see
+[Saving a report and selecting from it](../docs/operations/hardware-detection.md#saving-a-report-and-selecting-from-it)).
+`--with-llama` and `--report` exclude each other. The exit code is 0 when the check ran, whether
+the profile fits or not, and 1 on an error.
+
+### The profile test
+
+The profile tests check every profile in `profiles/` and `profiles/community/`: it must fit the
+smallest machine its own `match` rules select. That machine has the higher of `match.memory_gb.min`
+and `expect.unified_memory_gb_min` as its memory, minus the 2 GB of slack that selection allows. Its
+graphics memory is `match.gpu_memory_gb_min` minus the same slack, or, for a profile for unified
+memory (`match.unified_memory: true` or an `expect.unified_memory_gb_min`), the same figure as its
+memory. When the rules give no memory figure, the test fails and asks you to state
+`match.memory_gb.min`, `match.gpu_memory_gb_min`, or `match.unified_memory`. A profile whose models
+cannot fit its own minimum needs a smaller model, a smaller `ctx_size`, or a higher minimum.
+
 ## Measurements
 
 Numbers belong in the top-level `measured:` block, not in comments next to the settings: what you
