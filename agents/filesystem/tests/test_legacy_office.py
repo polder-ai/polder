@@ -1572,11 +1572,48 @@ def test_one_cell_at_the_last_column_of_every_row_costs_no_padding(tmp_path, max
     """65,535 rows x 256 columns for a 0.9 MB file: 165 MB in a grid that pads every row to
     its last cell. Only the cells that exist are kept, 11 bytes each."""
     path = _xls_with(tmp_path, b"".join(_rk(r, 255) for r in range(65535)))
-    started = time.perf_counter()
     text, peak = _peak_bytes(lambda: read_xls(path, max_rows))
-    assert time.perf_counter() - started < 3
     assert text == "[sheet: S]\nhello | 1\n" + "\n".join(["1"] * (max_rows - 1))
     assert peak < 6_000_000
+
+
+def _reader_lines(call) -> int:
+    """How many lines of legacy_office.py ``call()`` runs: the work done, the same on a
+    slow runner as on a fast one. A tool id of its own, so a coverage tracer may run too."""
+    mon = sys.monitoring
+    tool = next(i for i in range(6) if mon.get_tool(i) is None)
+    source = legacy_office.__file__
+    count = 0
+
+    def on_line(code, _line):
+        nonlocal count
+        if code.co_filename != source:
+            return mon.DISABLE
+        count += 1
+        return None
+
+    mon.use_tool_id(tool, "polder-test-line-count")
+    mon.register_callback(tool, mon.events.LINE, on_line)
+    mon.set_events(tool, mon.events.LINE)
+    try:
+        call()
+    finally:
+        mon.set_events(tool, 0)
+        mon.register_callback(tool, mon.events.LINE, None)
+        mon.free_tool_id(tool)
+        mon.restart_events()  # the lines DISABLE turned off report to other tools again
+    return count
+
+
+def test_a_cell_at_the_last_column_costs_no_more_work_than_one_at_the_second(tmp_path):
+    """The work side of the test above: walking every column up to the last cell of each
+    row costs 256 steps per row instead of one. Counted in lines run, not in seconds, so
+    a busy runner cannot fail it: the same cells at column 1 are the baseline."""
+    far = _xls_with(tmp_path, b"".join(_rk(r, 255) for r in range(4000)), name="far.xls")
+    near = _xls_with(tmp_path, b"".join(_rk(r, 1) for r in range(4000)), name="near.xls")
+    baseline = _reader_lines(lambda: read_xls(near, 4000))
+    assert baseline > 4000  # every cell was walked
+    assert _reader_lines(lambda: read_xls(far, 4000)) < 1.1 * baseline
 
 
 def test_the_cell_cap_counts_the_cells_kept(tmp_path, monkeypatch):
