@@ -121,12 +121,18 @@ class RoutingConfig:
     fallback_all_domains: bool = True
 
 
+#: Values of parsers.extensions.<ext>.method.
+PARSER_METHODS: tuple[str, ...] = ("native", "libreoffice")
+
+
 @dataclass
 class ParserExtensionConfig:
     enabled: bool = True
-    method: str = "native"  # "native" | "libreoffice"
+    # doc/xls only: "native" = the built-in readers, "libreoffice" = opt-in pre-conversion
+    # (needs parsers.libreoffice_path). Validated against PARSER_METHODS when loaded.
+    method: str = "native"
     max_pages: int = 200  # pdf only
-    max_rows_per_sheet: int = 2000  # xlsx only
+    max_rows_per_sheet: int = 2000  # xlsx and xls
 
     # --- Structured formats (xml/json/xsl/xslt) and html ---------------------
     # An EMPTY include_globs means NO restriction. Set it for extensions whose
@@ -497,9 +503,9 @@ class ServerConfig:
     api_key: str = ""
 
 
-#: File types a project can hold (shared-types PROJECT_DOCUMENT_EXTENSIONS). No archives and no
-#: legacy .doc/.xls: those need LibreOffice, which project uploads do not run.
-PROJECT_EXTENSIONS: tuple[str, ...] = ("pdf", "docx", "xlsx", "txt", "md", "html")
+#: File types a project can hold (shared-types PROJECT_DOCUMENT_EXTENSIONS). No archives. The
+#: legacy .doc/.xls are read by the built-in readers; project uploads never run LibreOffice.
+PROJECT_EXTENSIONS: tuple[str, ...] = ("pdf", "docx", "xlsx", "txt", "md", "html", "doc", "xls")
 
 
 @dataclass
@@ -640,6 +646,19 @@ def _build_dataclass(cls: Any, data: dict[str, Any] | None) -> Any:
     valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
     filtered = {k: v for k, v in data.items() if k in valid_fields}
     return cls(**filtered)
+
+
+def _build_extension(ext: str, data: dict[str, Any] | None) -> ParserExtensionConfig:
+    """One ``parsers.extensions.<ext>`` entry, with ``method`` checked and normalized."""
+    cfg: ParserExtensionConfig = _build_dataclass(ParserExtensionConfig, data)
+    method = str(cfg.method).strip().lower()
+    if method not in PARSER_METHODS:
+        raise ValueError(
+            f"parsers.extensions.{ext}.method must be one of {list(PARSER_METHODS)}, "
+            f"got {cfg.method!r}"
+        )
+    cfg.method = method
+    return cfg
 
 
 def _anchor(value: str, base: Path) -> str:
@@ -783,7 +802,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     parsers_data = raw.get("parsers", {}) or {}
     parsers = ParsersConfig(
         extensions={
-            ext: _build_dataclass(ParserExtensionConfig, cfg)
+            ext: _build_extension(ext, cfg)
             for ext, cfg in (parsers_data.get("extensions", {}) or {}).items()
         },
         libreoffice_path=parsers_data.get("libreoffice_path", ""),

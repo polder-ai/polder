@@ -33,12 +33,17 @@ from polder_agent_filesystem.processor.parser_registry import (
     EmptyContentError,
     OversizedError,
     ParseError,
+    UnsupportedFormatError,
     extract_document,
 )
 from polder_agent_filesystem.storage.database import Database, compute_file_hash
 from polder_agent_filesystem.storage.models import MediaCounters, PipelineRunResult, ScannedFile
 
 logger = logging.getLogger("filesystem.pipeline")
+
+
+#: Error tag of a file in a format the built-in readers do not handle.
+_UNSUPPORTED_TAG = "unsupported"
 
 
 @dataclass
@@ -73,7 +78,9 @@ def _parse_worker(
     processes rather than threads because PyMuPDF is not thread-safe and
     OCR is CPU-bound. Returns (content_hash, full_text, error_tag, message,
     media, media_counters) with error_tag in {None, "hash_error", "empty",
-    "oversized", "parse_error"}.
+    "oversized", "parse_error"} or "unsupported:<reason>" (the reason code of an
+    UnsupportedFormatError; the exception is caught here, so only this string
+    crosses the process boundary).
 
     The worker writes harvested image BYTES itself (the MediaStore is
     content-addressed and idempotent, so concurrent workers cannot collide)
@@ -100,6 +107,8 @@ def _parse_worker(
         return content_hash, None, "oversized", str(e), [], counters
     except EmptyContentError as e:
         return content_hash, None, "empty", str(e), [], counters
+    except UnsupportedFormatError as e:  # before ParseError, its base class
+        return content_hash, None, f"{_UNSUPPORTED_TAG}:{e.reason}", str(e), [], counters
     except ParseError as e:
         return content_hash, None, "parse_error", str(e), [], counters
     except Exception as e:  # unexpected/unpicklable: never abort the phase
@@ -220,6 +229,11 @@ class PipelineOrchestrator:
                             content_hash=row["content_hash"] or "",
                         )
                     )
+                elif row["status"] == "unsupported":
+                    # Same file, same parser: parsing it again would end the same
+                    # way. It has no text, so it must not reach needs_reclassify
+                    # (a resume_classify would degrade to a full parse).
+                    part.skipped += 1
                 elif needs_reclassify(row["classification_version"]):
                     part.work.append(
                         _WorkItem(
@@ -238,7 +252,7 @@ class PipelineOrchestrator:
                 for p, r in db_index.items()
                 if r["root_key"] == root_key
                 and p not in seen
-                and r["status"] in ("active", "error", "oversized")
+                and r["status"] in ("active", "error", "oversized", "unsupported")
             )
             result.files_missing += missing_count
             if not dry_run:
@@ -254,7 +268,7 @@ class PipelineOrchestrator:
                     if (
                         r["root_key"] == root_key
                         and p not in seen
-                        and r["status"] in ("active", "error", "oversized")
+                        and r["status"] in ("active", "error", "oversized", "unsupported")
                         and r.get("domain")
                         and r["domain"] not in result.domains_touched
                     ):
@@ -391,6 +405,31 @@ class PipelineOrchestrator:
                     self.db.mark_error(item.file_id, msg)
                     result.files_failed += 1
                     continue
+                if tag is not None and tag.partition(":")[0] == _UNSUPPORTED_TAG:
+                    # Intact but unreadable (password-protected, Word 95, RTF as
+                    # .doc, ...). Stored WITH the parser version, so it is not
+                    # retried until the file or the parser changes, and counted
+                    # into the one summary line instead of a warning per file.
+                    reason = tag.partition(":")[2]
+                    logger.debug("Parse unsupported [%s]: %s", sf.relpath, msg)
+                    # No archive_generation: the old text is dropped, not kept for a
+                    # rollback. mark_unsupported also deletes the earlier generations
+                    # and the file's image refs, in the same transaction.
+                    stale = self.db.mark_unsupported(
+                        item.file_id,
+                        msg,
+                        parser_version_for(sf.extension),
+                        sf.size_bytes,
+                        sf.mtime,
+                        item.content_hash,
+                    )
+                    if stale and stale not in result.domains_touched:
+                        result.domains_touched.append(stale)
+                    result.files_unsupported += 1
+                    result.unsupported_reasons[reason] = (
+                        result.unsupported_reasons.get(reason, 0) + 1
+                    )
+                    continue
                 if tag == "parse_error":
                     logger.warning("Parse failed [%s]: %s", sf.relpath, msg)
                     self.db.mark_error(item.file_id, msg)
@@ -428,6 +467,10 @@ class PipelineOrchestrator:
                 manager.shutdown()
         else:
             _consume(map(worker, tasks))
+
+        summary = result.unsupported_summary_line()
+        if summary:
+            logger.info(summary)
 
         # Classify phase (parallel: LLM-bound, Ollama handles concurrency)
         to_classify = [w for w in part.work if w.full_text]

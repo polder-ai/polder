@@ -87,7 +87,8 @@ module = ["faiss", "faiss.*", "pytesseract", "ollama", "fitz", "torch", "torch.*
   "sentence_transformers", "sentence_transformers.*", "docx", "docx.*", "openpyxl", "openpyxl.*",
   "apscheduler.*", "pythonjsonlogger", "pythonjsonlogger.*", "defusedxml", "defusedxml.*",
   "transformers", "transformers.*", "tqdm", "tqdm.*",
-  "pdfplumber", "pdfplumber.*", "markdownify", "lxml", "lxml.*", "pycountry", "reportlab", "reportlab.*"]
+  "pdfplumber", "pdfplumber.*", "markdownify", "lxml", "lxml.*", "pycountry", "reportlab", "reportlab.*",
+  "olefile"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

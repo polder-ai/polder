@@ -184,7 +184,7 @@ def test_status_reports_the_agent_limits(client, projects_settings):
     assert response.json() == {
         "available": True,
         "maxFileSizeMb": 25,
-        "allowedExtensions": ["pdf", "docx", "xlsx", "txt", "md", "html"],
+        "allowedExtensions": ["pdf", "docx", "xlsx", "txt", "md", "html", "doc", "xls"],
     }
 
 
@@ -207,7 +207,7 @@ def test_unknown_projects_have_no_documents_and_no_hits(client, projects_setting
 # --- upload checks -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("ext", ["exe", "doc", "zip", "", "TXT", "txt/../x"])
+@pytest.mark.parametrize("ext", ["exe", "rtf", "zip", "", "TXT", "txt/../x"])
 def test_an_extension_outside_the_allow_list_is_415(client, projects_settings, ext):
     response = _put(client, KIWI.encode(), ext=ext)
     assert response.status_code == 415
@@ -711,6 +711,31 @@ def test_a_parse_error_logs_its_type_never_its_message(projects_settings, caplog
     ingest_project(projects_settings, PID, embedder=None)
 
     assert "ParseError" in caplog.text
+    assert "kiwi" not in caplog.text.lower()
+
+
+def test_an_unsupported_format_fails_as_parse_failed_and_logs_only_its_reason(
+    projects_settings, caplog, monkeypatch
+):
+    from polder_agent_filesystem.processor.parser_registry import UnsupportedFormatError
+    from polder_agent_filesystem.projects import ingest as ingest_mod
+
+    def locked(*args, **kwargs):
+        raise UnsupportedFormatError("unsupported format: quoted kiwi orchard text", "encrypted")
+
+    monkeypatch.setattr(ingest_mod, "extract_document", locked)
+    caplog.set_level(logging.DEBUG, logger="filesystem.projects.ingest")
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.files_dir.mkdir(parents=True)
+    paths.file_path(DID, "txt").write_text(KIWI, encoding="utf-8")
+    with open_project_db(paths.db_path, create=True) as db:
+        db.add_document(DID, "txt", len(KIWI), "0" * 64)
+
+    ingest_project(projects_settings, PID, embedder=None)
+
+    with open_project_db(paths.db_path, create=False) as db:
+        assert db.list_documents() == [{"id": DID, "status": "failed", "errorCode": "parse_failed"}]
+    assert "unsupported format (encrypted)" in caplog.text
     assert "kiwi" not in caplog.text.lower()
 
 

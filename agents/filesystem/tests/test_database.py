@@ -1,5 +1,6 @@
 """Storage layer tests: lifecycle, generations, rollback, embed-dirty logic."""
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,163 @@ def test_missing_files(db):
     assert affected == ["finance"]
     assert db.domain_needs_full_rebuild("finance", 1) is True
     assert db.get_files_with_text_for_domain("finance") == []  # missing excluded
+
+
+def _mark_unsupported(db, fid, **overrides):
+    args = {
+        "message": "unsupported format: password-protected (encrypted) file",
+        "parser_version": 6,
+        "size_bytes": 321,
+        "mtime": 2000.0,
+        "content_hash": "hash-2",
+    }
+    args.update(overrides)
+    return db.mark_unsupported(fid, **args)
+
+
+def test_mark_unsupported_stores_the_verdict_and_drops_the_text(db):
+    fid = _insert_processed(db)
+    db.mark_embedded(fid, 1, compute_text_hash("text v1"))
+
+    _mark_unsupported(db, fid)
+
+    row = db._query("SELECT * FROM files WHERE id = ?", (fid,))[0]
+    assert row["status"] == "unsupported"
+    assert row["error_message"] == "unsupported format: password-protected (encrypted) file"
+    # The partition decides "unchanged" from exactly these four values.
+    assert (row["parser_version"], row["size_bytes"], row["mtime"], row["content_hash"]) == (
+        6,
+        321,
+        2000.0,
+        "hash-2",
+    )
+    assert (row["full_text"], row["text_hash"], row["embedded_text_hash"]) == (None, None, None)
+    assert db.get_files_with_text_for_domain("finance") == []
+
+
+def test_mark_unsupported_deletes_the_archived_generations(db):
+    """The old text of a file that is now unreadable must not wait in file_versions: nothing
+    would ever delete it, and a rollback would put it back."""
+    fid = _insert_processed(db)
+    db.archive_generation(fid, keep=3)
+    db.update_after_parse(fid, "text v2", 1, 100, 1000.0, "hash-2")
+    db.archive_generation(fid, keep=3)
+    other = _insert_processed(db, abspath=f"{_ROOT}other.docx")
+    db.archive_generation(other, keep=3)
+    count = "SELECT COUNT(*) AS c FROM file_versions WHERE file_id = ?"
+    assert db._query(count, (fid,))[0]["c"] == 2
+
+    _mark_unsupported(db, fid)
+
+    assert db._query(count, (fid,))[0]["c"] == 0
+    assert db.rollback_file(fid) is False
+    assert db.get_full_text(fid) is None
+    assert db._query(count, (other,))[0]["c"] == 1  # other files keep theirs
+
+
+def test_mark_unsupported_removes_an_embedded_file_from_its_shard(db):
+    fid = _insert_processed(db)
+    db.mark_embedded(fid, 1, compute_text_hash("text v1"))
+    assert db.get_domains_needing_embedding(1) == []
+
+    assert _mark_unsupported(db, fid) == "finance"
+
+    # Same path a domain move takes: prev_domain puts the shard on the rebuild
+    # list and forces a FULL rebuild, because FAISS cannot delete a point.
+    assert db.get_domains_needing_embedding(1) == ["finance"]
+    assert db.domain_needs_full_rebuild("finance", 1) is True
+    assert db.get_files_to_embed_for_domain("finance", 1) == []
+    db.finalize_domain_rebuild("finance")
+    assert db.domain_needs_full_rebuild("finance", 1) is False
+    assert db.get_domains_needing_embedding(1) == []
+    row = db._query("SELECT embedding_version FROM files WHERE id = ?", (fid,))[0]
+    assert row["embedding_version"] is None  # nothing of it is in the shard any more
+
+
+def test_mark_unsupported_drops_the_files_image_refs(db):
+    """Images the file yielded before are no longer its own; another file keeps its refs."""
+    fid = _insert_processed(db)
+    other = f"{_ROOT}other.docx"
+    db.upsert_media_for_file(_DOC, [_media()])
+    db.upsert_media_for_file(other, [_media()])
+
+    _mark_unsupported(db, fid)
+
+    assert db.get_media_for_file(_DOC) == []
+    assert [r["media_id"] for r in db.get_media_for_file(other)] == ["a" * 64]
+
+
+class _FailingConnection:
+    """The real connection, except that the statement containing ``fail_on`` raises."""
+
+    def __init__(self, conn, fail_on: str):
+        self._conn = conn
+        self._fail_on = fail_on
+
+    def execute(self, sql, params=()):
+        if self._fail_on in sql:
+            raise sqlite3.OperationalError("disk I/O error")
+        return self._conn.execute(sql, params)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+@pytest.mark.parametrize("fail_on", ["DELETE FROM file_versions", "DELETE FROM media_refs"])
+def test_mark_unsupported_is_all_or_nothing(db, fail_on):
+    """A failure halfway must not leave a file marked unsupported (and so skipped by every
+    later run) while its old text still waits in file_versions or its images stay served."""
+    fid = _insert_processed(db)
+    db.archive_generation(fid, keep=3)
+    db.upsert_media_for_file(_DOC, [_media()])
+    real = db._conn
+    db._conn = _FailingConnection(real, fail_on)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            _mark_unsupported(db, fid)
+    finally:
+        db._conn = real
+
+    row = db._query("SELECT status, full_text FROM files WHERE id = ?", (fid,))[0]
+    assert (row["status"], row["full_text"]) == ("active", "text v1")
+    versions = db._query("SELECT COUNT(*) AS c FROM file_versions WHERE file_id = ?", (fid,))
+    assert versions[0]["c"] == 1
+    assert len(db.get_media_for_file(_DOC)) == 1
+
+
+def test_mark_unsupported_of_a_never_embedded_file_leaves_every_shard_alone(db):
+    fid = _insert_processed(db)  # parsed and classified, but never embedded
+
+    assert _mark_unsupported(db, fid) is None
+
+    assert db.get_domains_needing_embedding(1) == []
+    assert db.domain_needs_full_rebuild("finance", 1) is False
+
+
+def test_an_unsupported_file_that_is_deleted_becomes_missing(db):
+    fid = db.insert_file(_scanned(), "hash-1")
+    _mark_unsupported(db, fid)
+
+    db.mark_missing("test", seen_abspaths=set())
+
+    assert db._query("SELECT status FROM files WHERE id = ?", (fid,))[0]["status"] == "missing"
+
+
+def test_touching_an_unsupported_file_keeps_it_unsupported(db):
+    fid = db.insert_file(_scanned(), "hash-1")
+    _mark_unsupported(db, fid)
+
+    db.touch_file(fid, 3000.0)
+
+    row = db._query("SELECT status, mtime FROM files WHERE id = ?", (fid,))[0]
+    assert (row["status"], row["mtime"]) == ("unsupported", 3000.0)
+
+
+def test_stats_count_unsupported_files(db):
+    fid = db.insert_file(_scanned(), "hash-1")
+    _mark_unsupported(db, fid)
+    stats = db.get_stats()
+    assert (stats["unsupported"], stats["errors"], stats["total"]) == (1, 0, 1)
 
 
 def test_embedding_version_bump_triggers_rebuild(db):

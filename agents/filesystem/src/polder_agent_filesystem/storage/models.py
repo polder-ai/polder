@@ -106,6 +106,16 @@ class MediaCounters:
         return f"{line} ({reasons})" if reasons else line
 
 
+#: Plain-English label per ``UnsupportedFormatError.reason`` for the run summary.
+UNSUPPORTED_REASON_LABELS: dict[str, str] = {
+    "encrypted": "password-protected",
+    "word-6/95": "Word 95 and older",
+    "biff-too-old": "Excel 4 and older",
+    "rtf": "RTF saved as .doc",
+    "html": "HTML saved as .doc or .xls",
+}
+
+
 @dataclass
 class PipelineRunResult:
     """Counters for one pipeline run (every scanned file lands in one partition)."""
@@ -121,6 +131,11 @@ class PipelineRunResult:
     files_missing: int = 0
     files_failed: int = 0
     files_oversized: int = 0
+    # Files that BECAME unsupported in this run (newly parsed and refused), by
+    # reason code. Unchanged files that stay unsupported are skipped, not counted.
+    # In-memory only: the pipeline_runs table has no column for it.
+    files_unsupported: int = 0
+    unsupported_reasons: dict[str, int] = field(default_factory=dict)
     domains_touched: list[str] = field(default_factory=list)
     error_message: str = ""
     media: MediaCounters = field(default_factory=MediaCounters)
@@ -133,4 +148,36 @@ class PipelineRunResult:
         )
         if self.files_oversized:
             line += f", {self.files_oversized} oversized"
+        if self.files_unsupported:
+            line += f", {self.files_unsupported} unsupported"
+        return line
+
+    def unsupported_summary_line(self) -> str:
+        """The one log line for files that became unsupported this run ("" when none).
+
+        Names the reasons (counts only, never a path or a document's words) and
+        says they will not be retried, so a reader knows why the same files do
+        not come back next run. The LibreOffice hint is left out when every file
+        is password-protected: no converter opens those without the password.
+        """
+        if not self.files_unsupported:
+            return ""
+        parts = ", ".join(
+            f"{count} {UNSUPPORTED_REASON_LABELS.get(reason, reason or 'unsupported format')}"
+            for reason, count in sorted(
+                self.unsupported_reasons.items(), key=lambda item: (-item[1], item[0])
+            )
+        )
+        one = self.files_unsupported == 1
+        line = (
+            f"{self.files_unsupported} {'file' if one else 'files'} in an unsupported format "
+            f"could not be read ({parts}). "
+            f"{'It is' if one else 'They are'} not tried again until "
+            f"{'it changes' if one else 'they change'}."
+        )
+        if any(reason != "encrypted" for reason in self.unsupported_reasons):
+            line += (
+                f" LibreOffice may read {'it' if one else 'them'}"
+                " (parsers.extensions.<ext>.method: libreoffice)."
+            )
         return line

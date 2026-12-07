@@ -9,6 +9,11 @@ here + registry entry + config toggle + version constant.
 Magic-byte sniffing guards against renamed files (a .pdf that is really a
 zip/docx is rejected rather than mis-parsed).
 
+Legacy .doc (Word 97+) and .xls are read by the built-in readers in
+processor/legacy_office.py: no LibreOffice, text and numbers only, no images.
+LibreOffice pre-conversion (which does harvest images) runs only when
+``parsers.<ext>.method`` is ``"libreoffice"`` and ``parsers.libreoffice_path`` resolves.
+
 PyMuPDF (``fitz``) is an OPTIONAL dependency: it is AGPL-licensed and only
 installed through the ``pdf-fallback-agpl`` extra. It is imported lazily, and
 every PDF path that uses it degrades to "skip, with one warning per process"
@@ -64,6 +69,7 @@ from polder_agent_filesystem.config import (
     ParsersConfig,
     RedactionConfig,
 )
+from polder_agent_filesystem.processor import legacy_office
 from polder_agent_filesystem.processor.ocr import (
     get_ocr_engine,
     hybrid_image_bytes_to_text,
@@ -83,6 +89,9 @@ _LO_PROFILE_DIR: str | None = None
 
 # Set once the "PyMuPDF is not installed" warning has been logged in this process.
 _FITZ_MISSING_LOGGED = False
+
+# Set once the "method is libreoffice but soffice was not found" warning has been logged.
+_LO_MISSING_LOGGED = False
 
 # --- Embedded image harvesting (markers + filters) ---------------------------
 
@@ -201,6 +210,38 @@ class EmptyContentError(ParseError):
     """
 
 
+class UnsupportedFormatError(ParseError):
+    """Raised for a file in a format Polder does not read: not damaged, not too large.
+
+    ``reason`` is a short machine-readable code (``encrypted``, ``word-6/95``,
+    ``biff-too-old``, ``rtf``, ``html``) so a caller can count and summarize these files
+    instead of treating each as a parse failure. The message is plain English, names the
+    format and never quotes the document.
+    """
+
+    def __init__(self, message: str, reason: str = "") -> None:
+        super().__init__(message)
+        self.reason = reason
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Survives a trip through a process pool with the reason intact.
+        return (type(self), (str(self), self.reason))
+
+
+_UNSUPPORTED_DESCRIPTIONS = {
+    "encrypted": "password-protected (encrypted) file",
+    "word-6/95": "Word 6.0/95 or older document (Word 97 and newer is supported)",
+    "biff-too-old": "Excel 4.0 or older workbook (Excel 5.0 and newer is supported)",
+    "rtf": "RTF document saved with a .doc extension",
+    "html": "HTML document saved with a .doc or .xls extension",
+}
+
+
+def _unsupported(reason: str) -> UnsupportedFormatError:
+    description = _UNSUPPORTED_DESCRIPTIONS.get(reason, reason)
+    return UnsupportedFormatError(f"unsupported format: {description}", reason)
+
+
 class OversizedError(ParseError):
     """Raised when a file exceeds this extension's own max_bytes_mb.
 
@@ -304,9 +345,10 @@ def _sniff_text(path: Path) -> bool:
 def sniff_matches_extension(path: str | Path, extension: str) -> bool:
     """True when the leading bytes of ``path`` fit ``extension``; the parsers' own checks.
 
-    Covers the file types a project can hold (pdf, docx, xlsx, txt, md, html) with the same
-    tests the parsers run before parsing, so an upload that passes here is not refused later
-    for its type. Any other extension, and an unreadable file, is False.
+    Covers the file types a project can hold (pdf, docx, xlsx, doc, xls, txt, md, html) with
+    the same tests the parsers run before parsing, so an upload that passes here is not refused
+    later for its type. A .doc must be a compound file with a WordDocument stream and an .xls
+    one with a Workbook or Book stream. Any other extension, and an unreadable file, is False.
     """
     ext = extension.lower().lstrip(".")
     p = Path(path)
@@ -317,6 +359,10 @@ def sniff_matches_extension(path: str | Path, extension: str) -> bool:
             return _sniff_ooxml(p, "word/")
         if ext == "xlsx":
             return _sniff_ooxml(p, "xl/")
+        if ext == "doc":
+            return legacy_office.ole_has_stream(p, ("WordDocument",))
+        if ext == "xls":
+            return legacy_office.ole_has_stream(p, ("Workbook", "Book"))
         if ext in ("txt", "md", "html"):
             return _sniff_text(p)
     except OSError:
@@ -335,6 +381,12 @@ def _is_ooxml_media(name: str) -> bool:
     if name.lower().endswith((".xml", ".rels")):
         return False
     return any(part in _OOXML_MEDIA_DIRS for part in name.split("/")[:-1])
+
+
+def _refuse_encrypted_package(path: Path) -> None:
+    """A password-protected .docx/.xlsx is a compound file around an EncryptedPackage stream."""
+    if legacy_office.ole_has_stream(path, ("EncryptedPackage",)):
+        raise _unsupported("encrypted")
 
 
 def _check_ooxml_expansion(
@@ -1340,6 +1392,7 @@ def parse_docx(
     import docx
 
     if not _sniff_ooxml(path, "word/"):
+        _refuse_encrypted_package(path)
         raise ParseError("not a DOCX (missing word/ zip member)")
     _check_ooxml_expansion(path, cfg, max_file_size_mb)
     harvested, pre_ocr = _harvest_zip_images(
@@ -1374,27 +1427,30 @@ def parse_docx(
 def _read_xlsx_text(path: Path, cfg: ParserExtensionConfig, data_only: bool) -> str:
     from openpyxl import load_workbook
 
-    wb = load_workbook(str(path), read_only=True, data_only=data_only)
     parts: list[str] = []
-    try:
-        for ws in wb.worksheets:
-            rows: list[str] = []
-            for r_idx, row in enumerate(ws.iter_rows(values_only=True)):
-                if r_idx >= cfg.max_rows_per_sheet:
-                    logger.info(
-                        "Sheet row cap reached (%d) in %s [%s]",
-                        cfg.max_rows_per_sheet,
-                        path,
-                        ws.title,
-                    )
-                    break
-                cells = [str(c).strip() for c in row if c is not None and str(c).strip()]
-                if cells:
-                    rows.append(" | ".join(cells))
-            if rows:
-                parts.append(f"[sheet: {ws.title}]\n" + "\n".join(rows))
-    finally:
-        wb.close()
+    # A file object, not a path: openpyxl refuses a path by its extension, and an .xlsx
+    # saved as .xls (parse_xls routes it here) would be rejected as "the old .xls format".
+    with open(path, "rb") as source:
+        wb = load_workbook(source, read_only=True, data_only=data_only)
+        try:
+            for ws in wb.worksheets:
+                rows: list[str] = []
+                for r_idx, row in enumerate(ws.iter_rows(values_only=True)):
+                    if r_idx >= cfg.max_rows_per_sheet:
+                        logger.info(
+                            "Sheet row cap reached (%d) in %s [%s]",
+                            cfg.max_rows_per_sheet,
+                            path,
+                            ws.title,
+                        )
+                        break
+                    cells = [str(c).strip() for c in row if c is not None and str(c).strip()]
+                    if cells:
+                        rows.append(" | ".join(cells))
+                if rows:
+                    parts.append(f"[sheet: {ws.title}]\n" + "\n".join(rows))
+        finally:
+            wb.close()
     return "\n\n".join(parts)
 
 
@@ -1439,6 +1495,7 @@ def parse_xlsx(
     max_file_size_mb: int | None = None,
 ) -> tuple[str, list[dict]]:
     if not _sniff_ooxml(path, "xl/"):
+        _refuse_encrypted_package(path)
         raise ParseError("not a XLSX (missing xl/ zip member)")
     _check_ooxml_expansion(path, cfg, max_file_size_mb, streams_worksheets=True)
 
@@ -1654,6 +1711,103 @@ def parse_text(path: Path, cfg: ParserExtensionConfig) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _libreoffice_available(parsers: ParsersConfig, ext: str) -> bool:
+    """True when ``parsers.libreoffice_path`` points at something that can run.
+
+    Called only for an extension whose ``method`` is ``"libreoffice"``. When the path is
+    empty or does not resolve (not on PATH, not a file), the built-in reader takes over
+    and ONE warning per process says so: a parse worker is a separate process, so each
+    worker reports once rather than once per file.
+    """
+    global _LO_MISSING_LOGGED
+    configured = parsers.libreoffice_path
+    if configured and (shutil.which(configured) or Path(configured).is_file()):
+        return True
+    if not _LO_MISSING_LOGGED:
+        _LO_MISSING_LOGGED = True
+        logger.warning(
+            "parsers.extensions.%s.method is 'libreoffice' but parsers.libreoffice_path is "
+            "%s: using the built-in reader (text and numbers, no images)",
+            ext,
+            "not found" if configured else "empty",
+        )
+    return False
+
+
+def _legacy_failure(kind: str, error: Exception) -> ParseError:
+    """Map a legacy reader's error to the registry's: unsupported stays distinct."""
+    if isinstance(error, legacy_office.LegacyUnsupported):
+        return _unsupported(error.reason)
+    return ParseError(f"corrupt or unreadable {kind} file: {error}")
+
+
+def _refuse_foreign(path: Path, kind: str) -> None:
+    """Refuse a non-compound file that is a known other format; else do nothing."""
+    reason = legacy_office.foreign_format(path, kind)
+    if reason:
+        # Follow-up: read RTF and HTML saved under a .doc/.xls extension instead of refusing it.
+        raise _unsupported(reason)
+
+
+def parse_doc(
+    path: Path,
+    cfg: ParserExtensionConfig,
+    ocr_cfg: OcrConfig | None = None,
+    media_cfg: MediaConfig | None = None,
+    counters: MediaCounters | None = None,
+    max_file_size_mb: int | None = None,
+) -> tuple[str, list[dict]]:
+    """Word 97-2003 .doc via the built-in reader: main-story text, no images.
+
+    A file named .doc that is really a .docx goes to :func:`parse_docx`. Encrypted
+    files, Word 6.0/95 and older, and RTF or HTML saved as .doc raise
+    :class:`UnsupportedFormatError`; damaged files raise ParseError.
+    """
+    _check_byte_cap(path, cfg)
+    if _sniff_ooxml(path, "word/"):
+        return parse_docx(path, cfg, ocr_cfg, media_cfg, counters, max_file_size_mb)
+    found = legacy_office.ole_streams(path, ("WordDocument", "EncryptedPackage"))
+    if "EncryptedPackage" in found:
+        raise _unsupported("encrypted")
+    if "WordDocument" not in found:
+        _refuse_foreign(path, "doc")
+        raise ParseError("not a Word 97-2003 document (no WordDocument stream)")
+    try:
+        return legacy_office.read_doc_text(path), []
+    except (legacy_office.LegacyUnsupported, legacy_office.LegacyCorrupt) as e:
+        raise _legacy_failure(".doc", e) from e
+
+
+def parse_xls(
+    path: Path,
+    cfg: ParserExtensionConfig,
+    ocr_cfg: OcrConfig | None = None,
+    media_cfg: MediaConfig | None = None,
+    counters: MediaCounters | None = None,
+    max_file_size_mb: int | None = None,
+) -> tuple[str, list[dict]]:
+    """Excel 5.0-2003 .xls via the built-in reader: cell text and numbers, no images.
+
+    A file named .xls that is really an .xlsx goes to :func:`parse_xlsx`. Encrypted
+    files, Excel 4.0 and older, and HTML saved as .xls raise
+    :class:`UnsupportedFormatError`; damaged files raise ParseError. Output follows
+    :func:`_read_xlsx_text`.
+    """
+    _check_byte_cap(path, cfg)
+    if _sniff_ooxml(path, "xl/"):
+        return parse_xlsx(path, cfg, ocr_cfg, media_cfg, counters, max_file_size_mb)
+    found = legacy_office.ole_streams(path, ("Workbook", "Book", "EncryptedPackage"))
+    if "EncryptedPackage" in found:
+        raise _unsupported("encrypted")
+    if not found & {"Workbook", "Book"}:
+        _refuse_foreign(path, "xls")
+        raise ParseError("not an Excel 5.0-2003 workbook (no Workbook stream)")
+    try:
+        return legacy_office.read_xls_text(path, cfg.max_rows_per_sheet), []
+    except (legacy_office.LegacyUnsupported, legacy_office.LegacyCorrupt) as e:
+        raise _legacy_failure(".xls", e) from e
+
+
 def parse_legacy_office(
     path: Path,
     cfg: ParserExtensionConfig,
@@ -1662,10 +1816,11 @@ def parse_legacy_office(
     counters: MediaCounters | None = None,
     max_file_size_mb: int | None = None,
 ) -> tuple[str, list[dict]]:
-    """Legacy .doc/.xls via LibreOffice headless pre-conversion.
+    """Legacy .doc/.xls via LibreOffice headless pre-conversion (opt-in).
 
-    Converts to the OOXML equivalent in a temp dir, then delegates to the
-    native parser. Requires parsers.libreoffice_path in config.
+    Used only when the extension's ``method`` is ``"libreoffice"`` (see
+    :func:`extract_document`). Converts to the OOXML equivalent in a temp dir, then
+    delegates to the native parser. Requires parsers.libreoffice_path in config.
 
     soffice runs with PYTHONHOME/PYTHONPATH stripped from its environment.
     Inheriting them from the agent's venv makes LibreOffice's bundled Python
@@ -1734,10 +1889,11 @@ def extract_document(
     ``max_file_size_mb`` is sources.max_file_size_mb: the size cap the OOXML
     zip-bomb guard multiplies when the extension sets no max_bytes_mb.
 
-    With ``media_cfg`` set, pdf/docx/xlsx and the legacy doc/xls that convert
-    into them also harvest their embedded images into the MediaStore and return
-    the row-shaped metadata; the caller (the orchestrator, on the main process)
-    writes media/media_refs.
+    With ``media_cfg`` set, pdf/docx/xlsx, and the legacy doc/xls that LibreOffice
+    converts into them (``method: "libreoffice"``), also harvest their embedded images
+    into the MediaStore and return the row-shaped metadata; the caller (the
+    orchestrator, on the main process) writes media/media_refs. The built-in .doc/.xls
+    readers harvest no images.
 
     ``counters`` may be supplied by the caller so the harvest tally survives a
     ParseError: a screenshot-only PDF harvests images and THEN raises
@@ -1760,9 +1916,18 @@ def extract_document(
         elif ext == "xlsx":
             text, media = parse_xlsx(path, cfg, parsers.ocr, media_cfg, counters, max_file_size_mb)
         elif ext in ("doc", "xls"):
-            text, media = parse_legacy_office(
-                path, cfg, parsers, media_cfg, counters, max_file_size_mb
-            )
+            if cfg.method == "libreoffice" and _libreoffice_available(parsers, ext):
+                text, media = parse_legacy_office(
+                    path, cfg, parsers, media_cfg, counters, max_file_size_mb
+                )
+            elif ext == "doc":
+                text, media = parse_doc(
+                    path, cfg, parsers.ocr, media_cfg, counters, max_file_size_mb
+                )
+            else:
+                text, media = parse_xls(
+                    path, cfg, parsers.ocr, media_cfg, counters, max_file_size_mb
+                )
         elif ext == "json":
             text = parse_json(path, cfg, parsers.redaction)
         elif ext in ("xml", "xsl", "xslt"):

@@ -319,6 +319,8 @@ export const PROJECT_EXTENSIONS = [
   'txt',
   'md',
   'html',
+  'doc',
+  'xls',
 ] as const satisfies readonly ProjectDocumentExtension[];
 
 /**

@@ -349,8 +349,8 @@ projects:
   enabled: true
   # Largest upload in megabytes; bigger files are rejected with HTTP 413.
   maxFileSizeMb: 25
-  # File types that may be uploaded: any of pdf, docx, xlsx, txt, md, html.
-  allowedExtensions: [pdf, docx, xlsx, txt, md, html]
+  # File types that may be uploaded: any of pdf, docx, xlsx, txt, md, html, doc, xls.
+  allowedExtensions: [pdf, docx, xlsx, txt, md, html, doc, xls]
   # Documents one project may hold.
   maxDocumentsPerProject: 200
   # Projects one user may have.

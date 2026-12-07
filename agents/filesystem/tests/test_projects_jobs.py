@@ -393,7 +393,7 @@ def test_projects_settings_are_read_and_normalized(tmp_path):
     "projects",
     [
         "projects:\n  allowed_extensions: [exe]\n",
-        "projects:\n  allowed_extensions: [doc]\n",
+        "projects:\n  allowed_extensions: [rtf]\n",
         "projects:\n  allowed_extensions: []\n",
         "projects:\n  max_file_size_mb: 0\n",
         "projects:\n  max_concurrent_jobs: 0\n",

@@ -54,6 +54,7 @@ What `uv sync --all-packages` installs for the workspace, without optional extra
 | lxml | 6.1.3 | BSD-3-Clause | https://lxml.de/ |
 | markdownify | 1.2.4 | MIT License | http://github.com/matthewwithanm/python-markdownify |
 | numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://numpy.org |
+| olefile | 0.47 | BSD | https://www.decalage.info/python/olefileio |
 | openpyxl | 3.1.5 | MIT | https://openpyxl.readthedocs.io |
 | opentelemetry-api | 1.45.2 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-api |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause | https://github.com/pypa/packaging |
@@ -106,7 +107,7 @@ Adds nothing beyond the default install: `media`.
 | cuda-bindings | 13.4.4 | **UNKNOWN** | - |
 | cuda-pathfinder | 1.8.5 | **UNKNOWN** | - |
 | cuda-toolkit | 13.2.2 | **UNKNOWN** | - |
-| filelock | 4.2.8 | MIT | https://github.com/tox-dev/filelock |
+| filelock | 4.3.0 | MIT | https://github.com/tox-dev/filelock |
 | fsspec | 2026.9.0 | BSD-3-Clause | https://github.com/fsspec/filesystem_spec |
 | hf-xet | 1.8.0 | Apache-2.0 | https://github.com/huggingface/xet-core |
 | httpcore2 | 2.16.0 | BSD-3-Clause | https://github.com/pydantic/httpx2 |

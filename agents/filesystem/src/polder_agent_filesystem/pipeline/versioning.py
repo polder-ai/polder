@@ -116,13 +116,29 @@ _NEUTRAL_MARKERS_BUMP = (
     "shards."
 )
 
+# Shared history text: .doc/.xls stopped depending on LibreOffice. Both extensions get the
+# same entry because the change is the same: a built-in reader (processor/legacy_office.py)
+# replaces the LibreOffice pre-conversion unless parsers.<ext>.method is "libreoffice".
+_NATIVE_LEGACY_BUMP = (
+    "2026-12-07 — built-in readers (issue #237): .doc (Word 97+) is read through its "
+    "piece table (olefile) and .xls (BIFF5 and newer) through its BIFF records, so neither needs "
+    "LibreOffice any more; parsers.<ext>.method defaults to 'native', 'libreoffice' stays "
+    "an opt-in. full_text changes: a .doc holds the main story only (footnotes, headers "
+    "and text boxes are left out), with blank-line paragraph breaks and ' | ' between "
+    "table cells; an .xls reads like an .xlsx ('[sheet: name]' blocks, ' | ' between cell "
+    "values). The built-in readers harvest no images, so image markers of the "
+    "LibreOffice route are gone from these files. Encrypted files, Word 6.0/95 and older "
+    "and Excel 4.0 and older raise a distinct unsupported-format error instead of a "
+    "LibreOffice conversion failure."
+)
+
 # Version per file extension: bump the single extension whose parser changed.
 PARSER_VERSIONS: dict[str, int] = {
     "pdf": 6,
     "docx": 6,
     "xlsx": 6,
-    "doc": 5,
-    "xls": 5,
+    "doc": 6,
+    "xls": 6,
     "json": 3,
     "xml": 3,
     "xsl": 3,
@@ -164,6 +180,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         3: _LEGACY_MEDIA_BUMP,
         4: _LABELED_REDACTION_BUMP,
         5: _NEUTRAL_MARKERS_BUMP,
+        6: _NATIVE_LEGACY_BUMP,
     },
     "xls": {
         1: "2026-07-08 — initial LibreOffice headless pre-conversion (optional)",
@@ -171,6 +188,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         3: _LEGACY_MEDIA_BUMP,
         4: _LABELED_REDACTION_BUMP,
         5: _NEUTRAL_MARKERS_BUMP,
+        6: _NATIVE_LEGACY_BUMP,
     },
     "json": {
         1: "2026-07-15 — initial structure-aware flattener (structured.py): shape "

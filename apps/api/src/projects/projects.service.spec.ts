@@ -290,6 +290,30 @@ describe('ProjectsService', () => {
       expect(await ds.getRepository(ProjectDocumentEntity).count()).toBe(0);
     });
 
+    it('takes a legacy .doc and .xls by their streams, and refuses them swapped', async () => {
+      const svc = service({ allowedExtensions: ['doc', 'xls'] });
+      const p = await svc.create('user-a', 'Docs');
+      const code = async (name: string, buffer: Buffer) =>
+        (await errorOf(svc.upload('user-a', p.id, upload(name, buffer)))).code;
+
+      expect(await code('a.doc', syntheticFile('xls'))).toBe('project_content_mismatch');
+      expect(await code('a.xls', syntheticFile('doc'))).toBe('project_content_mismatch');
+      expect(await code('a.doc', syntheticFile('docx'))).toBe('project_content_mismatch');
+      expect(agent.putDocument).not.toHaveBeenCalled();
+
+      const word = await svc.upload('user-a', p.id, upload('Old Plan.DOC', syntheticFile('doc')));
+      const sheet = await svc.upload('user-a', p.id, upload('old.xls', syntheticFile('xls')));
+      expect(word.document).toMatchObject({ name: 'Old Plan.DOC', extension: 'doc' });
+      expect(sheet.document).toMatchObject({ name: 'old.xls', extension: 'xls' });
+      expect(agent.putDocument).toHaveBeenCalledWith(
+        p.id,
+        sheet.document.id,
+        'xls',
+        syntheticFile('xls'),
+        expect.anything(),
+      );
+    });
+
     it('409 at maxDocumentsPerProject, also for parallel uploads', async () => {
       const svc = service({ maxDocumentsPerProject: 2 });
       const p = await svc.create('user-a', 'Docs');

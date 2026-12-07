@@ -45,11 +45,13 @@ describe('document extension', () => {
     ['folder\\someone\\sheet.xlsx', 'xlsx'],
     ['../../etc/page.html', 'html'],
     ['.txt', 'txt'],
+    ['Old Plan.DOC', 'doc'],
+    ['legacy.xls', 'xls'],
   ])('%s → %s', (name, ext) => {
     expect(projectDocumentExtension(name)).toBe(ext);
   });
 
-  it.each(['archive.zip', 'old.doc', 'legacy.xls', 'README', 'report.pdf.exe', 'dir.pdf/file'])(
+  it.each(['archive.zip', 'old.docm', 'legacy.xlsb', 'README', 'report.pdf.exe', 'dir.pdf/file'])(
     'refuses %s',
     (name) => {
       expect(projectDocumentExtension(name)).toBeNull();

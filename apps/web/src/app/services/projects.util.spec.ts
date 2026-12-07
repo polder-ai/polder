@@ -68,7 +68,7 @@ describe('projects helpers', () => {
     expect(uploadLimits(capability)).toEqual({ maxFileSizeMb: 5, allowedExtensions: ['txt'] });
     expect(uploadLimits(undefined)).toEqual({
       maxFileSizeMb: 25,
-      allowedExtensions: ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html'],
+      allowedExtensions: ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html', 'doc', 'xls'],
     });
   });
 

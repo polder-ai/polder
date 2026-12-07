@@ -1,7 +1,10 @@
 """End-to-end orchestrator tests: real files + real parsers, mocked classifier."""
 
+import importlib.util
+import os
 import re
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +21,8 @@ from polder_agent_filesystem.config import (
     SourceRootConfig,
     SourcesConfig,
 )
+from polder_agent_filesystem.pipeline import orchestrator as orchestrator_module
+from polder_agent_filesystem.pipeline import versioning
 from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
 from polder_agent_filesystem.storage.database import Database
 from polder_agent_filesystem.storage.models import ClassificationResult
@@ -594,3 +599,288 @@ def test_a_parse_phase_failure_ends_the_run_as_failed_and_is_raised(env, monkeyp
     assert row["error_message"] == (
         "Indexing failed during the parse step: OperationalError: disk I/O error"
     )
+
+
+# --- Files in a format Polder does not read -------------------------------------------------------
+
+
+def _load_builders():
+    name = "legacy_office_builders"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses resolve their module through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+_builders = _load_builders()
+
+_ENCRYPTED_FLAGS = 0x0300  # fEncrypted | fWhichTblStm in the FIB
+
+
+def _enable_doc(settings) -> None:
+    settings.parsers.extensions["doc"] = ParserExtensionConfig(enabled=True)
+
+
+def _encrypted_doc(path: Path, text: str = "secret") -> None:
+    _builders.build_doc(path, text, flags=_ENCRYPTED_FLAGS)
+
+
+def _rtf_doc(path: Path) -> None:
+    path.write_bytes(b"{\\rtf1\\ansi An invoice in RTF form}")
+
+
+def _readable_doc(path: Path, text: str) -> None:
+    _builders.build_doc(path, text)
+
+
+def _summary_lines(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "filesystem.pipeline" and "unsupported format" in r.getMessage()
+    ]
+
+
+@pytest.fixture
+def parse_calls(monkeypatch):
+    """Paths handed to the parser in this process (serial runs only)."""
+    calls: list[str] = []
+    real = orchestrator_module.extract_document
+
+    def counting(abspath, *args, **kwargs):
+        calls.append(Path(abspath).name)
+        return real(abspath, *args, **kwargs)
+
+    monkeypatch.setattr(orchestrator_module, "extract_document", counting)
+    return calls
+
+
+def test_an_unsupported_file_gets_its_own_status_and_is_not_a_failure(env, caplog):
+    settings, db, root = env
+    _enable_doc(settings)
+    _encrypted_doc(root / "locked.doc")
+    stub = StubClassifier()
+
+    with caplog.at_level("DEBUG", logger="filesystem.pipeline"):
+        result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert (result.files_unsupported, result.files_failed) == (1, 0)
+    assert result.unsupported_reasons == {"encrypted": 1}
+    row = _row(db, "locked.doc")
+    assert row["status"] == "unsupported"
+    assert row["parser_version"] == versioning.parser_version_for("doc")
+    assert row["content_hash"]
+    assert stub.calls == 2, "an unsupported file has no text to classify"
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    assert db.get_stats()["errors"] == 0
+
+
+def test_an_unchanged_unsupported_file_is_not_parsed_again(env, parse_calls):
+    settings, db, root = env
+    _enable_doc(settings)
+    _encrypted_doc(root / "locked.doc")
+    stub = StubClassifier()
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    assert parse_calls.count("locked.doc") == 1
+    parse_calls.clear()
+
+    result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert parse_calls == []
+    assert (result.files_skipped, result.files_resumed, result.files_unsupported) == (3, 0, 0)
+    assert stub.calls == 2
+    assert _row(db, "locked.doc")["status"] == "unsupported"
+
+
+def test_touching_an_unsupported_file_does_not_parse_it_or_make_it_active(env, parse_calls):
+    settings, db, root = env
+    _enable_doc(settings)
+    _encrypted_doc(root / "locked.doc")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    parse_calls.clear()
+
+    stat = (root / "locked.doc").stat()
+    os.utime(root / "locked.doc", (stat.st_atime, stat.st_mtime + 60))
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert parse_calls == []
+    assert result.files_changed == 0
+    assert _row(db, "locked.doc")["status"] == "unsupported"
+
+
+def test_a_parser_version_bump_reads_an_unsupported_file_again(env, parse_calls, monkeypatch):
+    settings, db, root = env
+    _enable_doc(settings)
+    _encrypted_doc(root / "locked.doc")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    parse_calls.clear()
+
+    bumped = versioning.parser_version_for("doc") + 1
+    monkeypatch.setitem(versioning.PARSER_VERSIONS, "doc", bumped)
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert parse_calls == ["locked.doc"]
+    assert result.files_resumed == 1
+    row = _row(db, "locked.doc")
+    assert (row["status"], row["parser_version"]) == ("unsupported", bumped)
+
+
+def test_a_changed_unsupported_file_is_read_again_and_can_become_active(env, parse_calls):
+    settings, db, root = env
+    _enable_doc(settings)
+    _encrypted_doc(root / "locked.doc")
+    stub = StubClassifier()
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    parse_calls.clear()
+
+    _readable_doc(root / "locked.doc", "The invoice is readable now.\r")
+    result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert parse_calls == ["locked.doc"]
+    assert (result.files_changed, result.files_unsupported) == (1, 0)
+    row = _row(db, "locked.doc")
+    assert row["status"] == "active"
+    assert "readable now" in db.get_full_text(row["id"])
+    assert stub.calls == 3
+
+
+def test_an_indexed_file_that_becomes_unsupported_leaves_its_shard(env):
+    settings, db, root = env
+    _enable_doc(settings)
+    _readable_doc(root / "memo.doc", "An invoice memo.\r")
+    stub = StubClassifier()
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    for file in db.get_files_with_text_for_domain("FINANCE"):
+        db.mark_embedded(file["id"], 1, file["text_hash"])
+    assert db.get_domains_needing_embedding(1) == []
+    assert len(db.get_files_with_text_for_domain("FINANCE")) == 3
+
+    _encrypted_doc(root / "memo.doc", "Now it is password-protected, and a bit longer.")
+    result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert result.files_unsupported == 1
+    row = _row(db, "memo.doc")
+    assert (row["status"], db.get_full_text(row["id"])) == ("unsupported", None)
+    assert len(db.get_files_with_text_for_domain("FINANCE")) == 2
+    assert "FINANCE" in result.domains_touched
+    # The shard still holds its chunks: it must be rebuilt, from scratch.
+    assert db.get_domains_needing_embedding(1) == ["FINANCE"]
+    assert db.domain_needs_full_rebuild("FINANCE", 1) is True
+
+
+def test_a_file_that_becomes_unsupported_keeps_no_old_text_and_no_images(env):
+    settings, db, root = env
+    _enable_doc(settings)
+    stub = StubClassifier()
+    _readable_doc(root / "memo.doc", "First version of the invoice memo.\r")
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    _readable_doc(root / "memo.doc", "Second version of the invoice memo, a bit longer.\r")
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    row = _row(db, "memo.doc")
+    # What an earlier LibreOffice conversion would have left behind.
+    db.upsert_media_for_file(
+        row["abspath"],
+        [{"media_id": "m" * 64, "ext": "png", "mime": "image/png", "byte_size": 9, "position": 0}],
+    )
+    versions = "SELECT COUNT(*) AS c FROM file_versions WHERE file_id = ?"
+    assert db._query(versions, (row["id"],))[0]["c"] == 1
+    assert len(db.get_media_for_file(row["abspath"])) == 1
+
+    _encrypted_doc(root / "memo.doc", "Now it is password-protected, and a bit longer still.")
+    result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert result.files_unsupported == 1
+    assert _row(db, "memo.doc")["status"] == "unsupported"
+    assert db._query(versions, (row["id"],))[0]["c"] == 0
+    assert db.rollback_file(row["id"]) is False
+    assert db.get_full_text(row["id"]) is None
+    assert db.get_media_for_file(row["abspath"]) == []
+
+
+def test_a_deleted_unsupported_file_is_reported_missing(env):
+    settings, db, root = env
+    _enable_doc(settings)
+    _encrypted_doc(root / "locked.doc")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    (root / "locked.doc").unlink()
+    dry = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run(dry_run=True)
+    assert dry.files_missing == 1
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert result.files_missing == 1
+    assert _row(db, "locked.doc")["status"] == "missing"
+
+
+def test_one_summary_line_per_run_names_the_reasons(env, caplog):
+    settings, db, root = env
+    _enable_doc(settings)
+    _encrypted_doc(root / "locked-1.doc")
+    _encrypted_doc(root / "locked-2.doc", "another secret, a different size")
+    _rtf_doc(root / "rich.doc")
+    (root / "old.doc").write_bytes(b"\xdb\xa5" + b"\x00" * 100)
+
+    with caplog.at_level("INFO", logger="filesystem.pipeline"):
+        PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert _summary_lines(caplog) == [
+        "4 files in an unsupported format could not be read (2 password-protected, "
+        "1 RTF saved as .doc, 1 Word 95 and older). They are not tried again until they "
+        "change. LibreOffice may read them (parsers.extensions.<ext>.method: libreoffice)."
+    ]
+    # Detail per file stays at DEBUG: no per-file line at INFO or above.
+    assert not [r for r in caplog.records if "locked-1" in r.getMessage()]
+
+
+def test_unchanged_unsupported_files_add_no_line_to_later_runs(env, caplog):
+    settings, db, root = env
+    _enable_doc(settings)
+    _encrypted_doc(root / "locked.doc")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    with caplog.at_level("INFO", logger="filesystem.pipeline"):
+        PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert _summary_lines(caplog) == []
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_the_unsupported_reason_survives_the_process_pool(env, caplog):
+    """Workers return a tag, not the exception: the reason has to ride along."""
+    settings, db, root = env
+    _enable_doc(settings)
+    settings.parsers.max_concurrent_parse = 2
+    _encrypted_doc(root / "locked.doc")
+    _rtf_doc(root / "rich.doc")
+
+    with caplog.at_level("INFO", logger="filesystem.pipeline"):
+        result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert result.unsupported_reasons == {"encrypted": 1, "rtf": 1}
+    assert result.files_failed == 0
+    assert [_row(db, n)["status"] for n in ("locked.doc", "rich.doc")] == ["unsupported"] * 2
+    assert len(_summary_lines(caplog)) == 1
+
+
+def test_the_partition_line_counts_unsupported_files(env):
+    settings, db, root = env
+    _enable_doc(settings)
+    _encrypted_doc(root / "locked.doc")
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    assert result.partition_line().endswith(", 1 unsupported")
+
+
+def test_the_summary_omits_the_libreoffice_hint_when_every_file_is_encrypted():
+    from polder_agent_filesystem.storage.models import PipelineRunResult
+
+    result = PipelineRunResult(files_unsupported=1, unsupported_reasons={"encrypted": 1})
+    assert result.unsupported_summary_line() == (
+        "1 file in an unsupported format could not be read (1 password-protected). "
+        "It is not tried again until it changes."
+    )
+    assert PipelineRunResult().unsupported_summary_line() == ""
