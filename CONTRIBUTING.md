@@ -248,7 +248,8 @@ A good profile PR includes:
   ([how to save it](docs/operations/hardware-detection.md#saving-a-report-and-selecting-from-it)),
   pasted into the PR description or attached to the issue, never committed
 - Only settings, no machine names, hostnames, or personal paths
-- A separate `measured:` block with the date, tool versions, and the throughput you observed
+- A separate `measured:` block with the date, tool versions, and the throughput you observed (for
+  the inference server, `tools/bench-inference.py` prints it)
 - Models with licenses that allow the intended use (check the model card)
 
 ## Style

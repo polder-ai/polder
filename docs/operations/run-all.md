@@ -178,9 +178,10 @@ service with an API key:
   inherited, and does not take it, or the control channel's variables, from `.env`.
 - The run file holds the key as `llama_api_key`, next to the control token and protected the
   same way (see [Control channel](#control-channel)). A program you start outside run-all, such
-  as `uv run polder-<agent>-pipeline` in a second terminal, `tools/run-pipelines.py`, or a
-  classifier eval, reads it from there when `POLDER_LLAMA_API_KEY` is not set. It looks for the
-  run file where run-all writes it, so set the same `POLDER_DATA_DIR`, or none, in that terminal.
+  as `uv run polder-<agent>-pipeline` in a second terminal, `tools/run-pipelines.py`,
+  `tools/bench-inference.py`, or a classifier eval, reads it from there when
+  `POLDER_LLAMA_API_KEY` is not set. It looks for the run file where run-all writes it, so set
+  the same `POLDER_DATA_DIR`, or none, in that terminal.
   A run file that is not yours alone, or that cannot be read, gives no key, and the server then
   answers 401. With `--no-control` there is no run file, so only run-all's own services have
   the key.

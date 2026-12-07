@@ -267,6 +267,11 @@ observed (throughput, latency, parity), when, and with which tool versions. Sett
 and readers can tell a measured fact from a recommendation. An empty `measured: {}` says that no
 one has published numbers for the class yet.
 
+For the inference server, `tools/bench-inference.py` prints a ready-made block with the key
+`inference_by_prompt_size`: prompt and generation speed and time to first token at several prompt
+sizes, with the date, the llama.cpp build, and the method. Paste it under `measured:`. See
+[Inference benchmark](../docs/operations/maintenance.md#inference-benchmark).
+
 ## Contributing a profile
 
 New hardware classes start as community profiles in [`community/`](community/). A good pull
