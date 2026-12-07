@@ -195,5 +195,6 @@ describe('nearestPassingTone', () => {
         }
       }
     }
-  });
+    // 864 palettes, each fixed twice: well past the 5 s default on a slow CI runner.
+  }, 60_000);
 });
