@@ -331,6 +331,23 @@ class Database:
             )
             conn.commit()
 
+    def rehome_files(self, files: list[tuple[int, str, str]]) -> None:
+        """Move rows to the root key and relpath they were scanned under now; status stays.
+
+        ``files`` holds ``(file_id, root_key, relpath)``. For present files whose row still
+        carries the key of a root that is no longer configured (removed, or its key renamed):
+        mark_missing only looks at the keys it scans, so a row left under the old key would never
+        go missing when its file is deleted later.
+        """
+        now = _now_iso()
+        with self._lock:
+            conn = self._connection
+            conn.executemany(
+                "UPDATE files SET root_key = ?, relpath = ?, last_seen_at = ? WHERE id = ?",
+                [(root_key, relpath, now, fid) for fid, root_key, relpath in files],
+            )
+            conn.commit()
+
     # --- File lifecycle -----------------------------------------------------
 
     def insert_file(self, sf, content_hash: str, status: str = "active") -> int:
@@ -601,6 +618,31 @@ class Database:
                 if r["domain"]:
                     affected.add(r["domain"])
         return sorted(affected)
+
+    def mark_missing_outside_roots(self, root_keys: set[str], seen_abspaths: set[str]) -> list[str]:
+        """Mark rows under a root key not in ``root_keys`` as missing, unless seen in this scan.
+
+        The counterpart of mark_missing for roots that left the configuration (removed, or the
+        key renamed). ``root_keys`` must be every configured key, scanned or not, so a disabled
+        or unreachable root never loses its rows here. Returns the affected domains.
+        """
+        if not root_keys:
+            raise ValueError("root_keys must not be empty")
+        placeholders = ",".join("?" * len(root_keys))
+        rows = self._query(
+            "SELECT id, abspath, domain FROM files "
+            f"WHERE root_key NOT IN ({placeholders}) "
+            "AND status IN ('active', 'error', 'oversized', 'unsupported')",
+            tuple(sorted(root_keys)),
+        )
+        gone = [r for r in rows if r["abspath"] not in seen_abspaths]
+        with self._lock:
+            conn = self._connection
+            conn.executemany(
+                "UPDATE files SET status = 'missing' WHERE id = ?", [(r["id"],) for r in gone]
+            )
+            conn.commit()
+        return sorted({r["domain"] for r in gone if r["domain"]})
 
     def get_classification_cache(self, file_id: int) -> tuple[str | None, str | None, float | None]:
         """Return (input_hash, domain, confidence) for the LLM classification cache."""

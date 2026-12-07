@@ -2,10 +2,12 @@
 
 Partition discipline: every scanned file lands in exactly one bucket (new /
 changed / resume / skipped / restored) and database rows that were not seen in
-the scan become missing. A missing row whose file is back unchanged is restored:
-active again, its domain touched; it is parsed again when a purge removed its
-text or its last parse failed. Version columns are only advanced AFTER the
-corresponding step succeeded, so a mid-run crash auto-resumes on the next run.
+the scan become missing, also those under a root key that is no longer
+configured (a removed root, or a key renamed by hand). A missing row whose file
+is back unchanged is restored: active again, its domain touched; it is parsed
+again when a purge removed its text or its last parse failed. Version columns
+are only advanced AFTER the corresponding step succeeded, so a mid-run crash
+auto-resumes on the next run.
 
 Embedding never runs here: the index rebuild (``cli/rebuild_index.py``) is
 spawned as a subprocess by the caller (the pipeline command, the scheduler, or
@@ -158,15 +160,25 @@ class PipelineOrchestrator:
 
         db_index = self.db.get_files_index()
         part = PartitionResult()
+        # Every key in the configuration, scanned or not: a disabled root keeps its rows. As text,
+        # the way SQLite stores it (YAML reads `key: 2024` as a number).
+        configured = {str(root.key) for root in self.settings.sources.roots}
+        all_seen: set[str] = set()
 
         for root_key, files in scans.items():
             seen: set[str] = set()
             restore: list[tuple[int, str, str]] = []  # (id, root_key, relpath) as scanned now
             rehome: list[tuple[int, str, str]] = []
+            orphan_home: list[tuple[int, str, str]] = []
             for sf in files:
                 part.scanned += 1
                 seen.add(sf.abspath)
                 row = db_index.get(sf.abspath)
+                if row is not None and row["root_key"] not in configured:
+                    # Present, but under the key of a root that left the configuration (key
+                    # renamed, or a removed root inside this one): move it to this root, or its
+                    # later deletion would go unnoticed.
+                    orphan_home.append((row["id"], sf.root_key, sf.relpath))
 
                 # Present and healthy, but deliberately not parsed (too big).
                 # It gets its own row and status so it stays queryable and the
@@ -279,7 +291,10 @@ class PipelineOrchestrator:
                 else:
                     part.skipped += 1
 
+            all_seen |= seen
             if not dry_run:
+                if orphan_home:
+                    self.db.rehome_files(orphan_home)
                 if restore:
                     self.db.reactivate_files(restore)
                 if rehome:
@@ -311,6 +326,8 @@ class PipelineOrchestrator:
                     ):
                         result.domains_touched.append(r["domain"])
 
+        self._sweep_orphaned_roots(db_index, configured, all_seen, result, dry_run)
+
         result.files_scanned = part.scanned
         result.files_skipped = part.skipped
         result.files_restored = part.restored
@@ -320,6 +337,49 @@ class PipelineOrchestrator:
             1 for w in part.work if w.reason in ("resume_parse", "resume_classify")
         )
         return part, result
+
+    def _sweep_orphaned_roots(
+        self,
+        db_index: dict[str, dict],
+        configured: set[str],
+        all_seen: set[str],
+        result: PipelineRunResult,
+        dry_run: bool,
+    ) -> None:
+        """Mark missing the rows under root keys that are no longer configured.
+
+        A root removed from the configuration, or a key renamed by hand, leaves rows under a key
+        that no scan looks at, so they used to stay searchable forever. Files still present under
+        a configured root were seen (and re-homed) in this scan and are left alone. A configured
+        root that cannot be reached never gets here: its scan raises and the run fails first.
+        """
+        if not configured:
+            # An empty root list is far more likely a broken configuration than a request to
+            # drop every document; leave the rows alone.
+            logger.warning("No source roots configured; existing documents are left as they are")
+            return
+        orphaned = [
+            r
+            for p, r in db_index.items()
+            if r["root_key"] not in configured
+            and p not in all_seen
+            and r["status"] in ("active", "error", "oversized", "unsupported")
+        ]
+        if not orphaned:
+            return
+        logger.info(
+            "%d documents under roots no longer configured become missing: %s",
+            len(orphaned),
+            ", ".join(sorted({r["root_key"] for r in orphaned})),
+        )
+        result.files_missing += len(orphaned)
+        if dry_run:
+            touched = sorted({r["domain"] for r in orphaned if r.get("domain")})
+        else:
+            touched = self.db.mark_missing_outside_roots(configured, all_seen)
+        for d in touched:
+            if d not in result.domains_touched:
+                result.domains_touched.append(d)
 
     # --- Run ---------------------------------------------------------------------
 
