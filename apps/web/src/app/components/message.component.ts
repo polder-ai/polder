@@ -17,7 +17,10 @@
  * fallback the gateway streamed. The `identity` text names the assistant
  * (`{{ assistant }}`, from ASSISTANT_NAME); until that name is known it
  * shows the gateway's text, which already carries it. Error messages show
- * their `errorKey`.
+ * their `errorKey`, with the product name as `{{ product }}`.
+ *
+ * Once the assistant's name is known, assistant messages carry it as a small
+ * label above the answer. User messages have no label.
  *
  * A finished answer that fusion could not link to any source (`uncited`)
  * gets a short note right under its text, so the reader checks it before
@@ -70,6 +73,7 @@ import { LanguageService } from '../i18n/language.service';
 import type { ChatMessage } from '../models/chat-message.model';
 import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
 import { ASSISTANT_NAME } from '../services/assistant.util';
+import { BrandingService } from '../services/branding.service';
 import { answerSourceUrls, gateAnswerLinks } from './answer-markup.util';
 import {
   type CitationMarker,
@@ -130,7 +134,7 @@ const MAX_STRIP_IMAGES = 6;
           <div class="bubble error-bubble">
             <span class="error-text">
               @if (message().errorKey; as key) {
-                {{ key | transloco }}
+                {{ key | transloco: { product: branding.name() } }}
               } @else {
                 {{ message().content }}
               }
@@ -148,6 +152,9 @@ const MAX_STRIP_IMAGES = 6;
           (click)="onHostClick($event)"
         >
           <div class="bubble assistant-bubble">
+            @if (assistantName(); as author) {
+              <div class="msg-author" data-testid="msg-author">{{ author }}</div>
+            }
             @if (isDocumentToolResult() && message().documentToolResult; as docResult) {
               <pl-document-tool-result
                 [result]="docResult"
@@ -262,6 +269,14 @@ const MAX_STRIP_IMAGES = 6;
       }
       .assistant-bubble :last-child {
         margin-bottom: 0;
+      }
+
+      .msg-author {
+        margin-bottom: 4px;
+        color: var(--pl-fg-muted);
+        font-size: 0.78rem;
+        font-weight: 600;
+        line-height: 1.4;
       }
 
       .fixed-answer {
@@ -390,7 +405,8 @@ export class MessageComponent {
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly destroyRef = inject(DestroyRef);
   private readonly access = inject(CURRENT_ACCESS);
-  private readonly assistantName = inject(ASSISTANT_NAME);
+  protected readonly assistantName = inject(ASSISTANT_NAME);
+  protected readonly branding = inject(BrandingService);
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);
 

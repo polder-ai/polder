@@ -148,6 +148,20 @@ describe('plText', () => {
     );
   });
 
+  it('gives nested texts the product name too', () => {
+    const fixture = TestBed.createComponent(TextHost);
+    fixture.componentInstance.text.set(
+      i18nText('errors.admin.field', {
+        message: i18nText('errors.api.fusion_unavailable'),
+        field: 'name',
+      }),
+    );
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('p')!.textContent).toMatch(
+      /^Polder AI is still starting/,
+    );
+  });
+
   it('renders null as nothing', () => {
     const fixture = TestBed.createComponent(TextHost);
     fixture.detectChanges();

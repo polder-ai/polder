@@ -1,12 +1,13 @@
 /**
  * Inline error block per state: each `kind` renders its own testid and the
  * English texts of the `errors.*` keys; the agent label resolves to the
- * source's display name.
+ * source's display name, and texts that name the portal use the product name.
  */
 
 import { TestBed } from '@angular/core/testing';
 
 import { i18nText } from '../i18n/i18n-text';
+import { BrandingService } from '../services/branding.service';
 import type { ChatErrorState } from '../services/chat.service';
 import { ErrorInlineComponent } from './error-inline.component';
 
@@ -97,6 +98,41 @@ describe('ErrorInlineComponent', () => {
       'Too many requests in a short time. Wait a moment and try again.',
     );
     expect(el.textContent).not.toContain('boom');
+  });
+
+  function rename(productName: string): void {
+    TestBed.inject(BrandingService).apply({
+      productName,
+      colors: {
+        light: { accent: '#2a7354', secondary: '#7a5810' },
+        dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+      },
+    });
+  }
+
+  it('names the configured product in the fusion hint', () => {
+    rename("Acme O'Neil");
+    const fix = renderWith({
+      kind: 'fusion-unavailable',
+      text: i18nText('errors.stream.fusion_unavailable'),
+      detail: '',
+    });
+    const hint = fix.nativeElement.querySelector('[data-testid="error-inline-fusion-hint"]');
+    expect(text(hint)).toContain("If Acme O'Neil just started");
+  });
+
+  it('names the configured product in a fatal text, and follows a rename', () => {
+    rename('Acme Docs');
+    const fix = renderWith({
+      kind: 'fatal',
+      text: i18nText('errors.api.fusion_unavailable'),
+      detail: '',
+    });
+    const title = fix.nativeElement.querySelector('[data-testid="error-inline-fatal"] .title');
+    expect(text(title)).toMatch(/^Acme Docs is still starting/);
+    rename('Example Works');
+    fix.detectChanges();
+    expect(text(title)).toMatch(/^Example Works is still starting/);
   });
 
   it('emits retry when the retry button is clicked', () => {

@@ -108,6 +108,21 @@ describe('withGatewayBranding', () => {
   });
 });
 
+describe('a product name with interpolation braces', () => {
+  // Transloco would interpolate it again and, for some names, never finish.
+  it('is refused from the operator file and from the gateway', () => {
+    const name = 'Polder Knowledge {{product}}';
+    expect(parseBranding({ name }).name).toBe(DEFAULT_BRANDING.name);
+    expect(withGatewayBranding(DEFAULT_BRANDING, { productName: name }).name).toBe(
+      DEFAULT_BRANDING.name,
+    );
+  });
+
+  it('keeps a name with a single brace', () => {
+    expect(parseBranding({ name: 'Acme {beta}' }).name).toBe('Acme {beta}');
+  });
+});
+
 describe('brandingVars', () => {
   it('keeps today’s tokens for the default palette', () => {
     const vars = brandingVars(DEFAULT_BRANDING);
@@ -354,3 +369,31 @@ const DEFAULT_COLORS = {
 function gatewayDown(http: HttpTestingController): void {
   http.expectOne(BRANDING_API_URL).error(new ProgressEvent('error'));
 }
+
+describe('BrandingService splash screen', () => {
+  let splash: HTMLElement;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+    splash = document.createElement('div');
+    splash.id = 'splash-screen';
+    splash.setAttribute('aria-label', 'Polder AI');
+    document.body.append(splash);
+  });
+
+  afterEach(() => {
+    splash.remove();
+    localStorage.removeItem(BRANDING_CACHE_KEY);
+  });
+
+  it('names the splash after the product', async () => {
+    const loading = TestBed.inject(BrandingService).load();
+    const http = TestBed.inject(HttpTestingController);
+    http.expectOne(BRANDING_URL).flush({ name: 'Example Works' });
+    http.expectOne(BRANDING_API_URL).error(new ProgressEvent('error'));
+    await loading;
+    expect(splash.getAttribute('aria-label')).toBe('Example Works');
+  });
+});

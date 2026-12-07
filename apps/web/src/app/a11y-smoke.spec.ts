@@ -717,7 +717,10 @@ function brandingProviders(): (Provider | EnvironmentProviders)[] {
   };
   return [
     { provide: AppSettingsService, useValue: { get: async () => settings } },
-    { provide: BrandingService, useValue: { apply: () => undefined } },
+    {
+      provide: BrandingService,
+      useValue: { name: () => 'Polder AI', apply: () => undefined },
+    },
     {
       provide: CapabilitiesService,
       useValue: { reload: () => undefined, capabilities: signal({}).asReadonly() },

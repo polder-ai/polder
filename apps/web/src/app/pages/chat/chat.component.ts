@@ -77,6 +77,7 @@ import {
   accessDeniedText,
   documentsOffered,
 } from '../../services/access.util';
+import { BrandingService } from '../../services/branding.service';
 import { ChatService, type ComposerText, nextComposerTick } from '../../services/chat.service';
 import { ConnectivityService } from '../../services/connectivity.service';
 import { DocumentToolsError, DocumentToolsService } from '../../services/document-tools.service';
@@ -211,7 +212,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           </button>
           <!-- On the drawer layout the sidebar logo is off-screen. -->
           <pl-brand-logo class="header-logo" variant="compact" />
-          <span class="header-title">{{ 'shell.header.title' | transloco }}</span>
+          <span class="header-title">{{ branding.name() }}</span>
           <div class="header-actions">
             <pl-projects-entry-button />
             <pl-admin-entry-button />
@@ -477,6 +478,8 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         gap: 12px;
       }
       .header-title {
+        min-width: 0;
+        overflow-wrap: anywhere;
         font-weight: 500;
         color: var(--pl-fg-muted);
       }
@@ -556,7 +559,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         .hamburger-btn {
           display: inline-flex;
         }
-        /* Compact header: menu, logo (in place of the static title) and
+        /* Compact header: menu, logo (in place of the title) and
            the icon-only admin/language/theme/auth controls in one row. */
         .header {
           flex-wrap: wrap;
@@ -641,6 +644,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
 })
 export class ChatPageComponent implements OnDestroy {
   readonly chat = inject(ChatService);
+  protected readonly branding = inject(BrandingService);
   private readonly documentTools = inject(DocumentToolsService);
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);

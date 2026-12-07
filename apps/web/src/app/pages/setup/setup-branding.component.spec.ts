@@ -69,7 +69,10 @@ async function setup(get: () => Promise<AppSettingsResponse> = async () => respo
           },
         },
       },
-      { provide: BrandingService, useValue: { apply: (b: unknown) => applied.push(b) } },
+      {
+        provide: BrandingService,
+        useValue: { name: () => 'Polder AI', apply: (b: unknown) => applied.push(b) },
+      },
       {
         provide: CapabilitiesService,
         useValue: { reload: () => reloads++, capabilities: signal({}).asReadonly() },

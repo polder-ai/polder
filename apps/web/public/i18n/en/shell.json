@@ -9,7 +9,6 @@
   },
   "skipToConversation": "Skip to conversation",
   "header": {
-    "title": "Workspace",
     "openSidebar": "Open conversation list",
     "closeSidebar": "Close conversation list",
     "projects": "Projects"

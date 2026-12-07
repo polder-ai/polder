@@ -121,7 +121,10 @@ async function setup(
           },
         },
       },
-      { provide: BrandingService, useValue: { apply: (b: unknown) => applied.push(b) } },
+      {
+        provide: BrandingService,
+        useValue: { name: () => 'Polder AI', apply: (b: unknown) => applied.push(b) },
+      },
       { provide: LOGO_PROCESSOR, useValue: processLogoStub },
       {
         provide: CapabilitiesService,

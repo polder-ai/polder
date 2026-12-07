@@ -5,6 +5,9 @@
  * user/assistant message arrives) or a request starts or finishes (so the
  * loading indicator stays in view). Not on every streamed token: the reader
  * keeps their place while an answer is being written.
+ *
+ * The onboarding title names the assistant once its name is known
+ * (ASSISTANT_NAME).
  */
 
 import {
@@ -22,6 +25,7 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import type { StreamPhase } from '@polder-ai/shared-types';
 
 import type { ChatMessage } from '../models/chat-message.model';
+import { ASSISTANT_NAME } from '../services/assistant.util';
 import { ErrorInlineComponent } from './error-inline.component';
 import type { SnippetImageRef } from './image-lightbox.component';
 import { LoadingIndicatorComponent } from './loading-indicator.component';
@@ -54,7 +58,13 @@ export const ONBOARDING_PROMPTS: readonly string[] = [
     <div #scroller class="scroller" role="log" aria-live="polite">
       @if (messages().length === 0 && !loading()) {
         <section class="empty" data-testid="onboarding">
-          <h2 class="empty-title">{{ 'chat.onboarding.title' | transloco }}</h2>
+          <h2 class="empty-title">
+            @if (assistantName(); as assistant) {
+              {{ 'chat.onboarding.titleNamed' | transloco: { assistant } }}
+            } @else {
+              {{ 'chat.onboarding.title' | transloco }}
+            }
+          </h2>
           <p class="empty-sub">{{ 'chat.onboarding.subtitle' | transloco }}</p>
           <ul class="prompt-chips" [attr.aria-label]="'chat.onboarding.examples' | transloco">
             @for (chip of prompts; track chip) {
@@ -155,6 +165,7 @@ export class MessageListComponent {
   /** Onboarding prompt chips — exposed as a static class field for testability. */
   readonly prompts = ONBOARDING_PROMPTS;
 
+  protected readonly assistantName = inject(ASSISTANT_NAME);
   private readonly i18n = inject(TranslocoService);
   private readonly scroller = viewChild<ElementRef<HTMLDivElement>>('scroller');
   /** Changes with the number of messages only, not with every streamed token. */

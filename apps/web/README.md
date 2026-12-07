@@ -286,9 +286,10 @@ shares one focus ring (`global.css`). Form controls use the shared classes in `g
 
 The product name and the brand colors come from the gateway: `GET /api/branding` answers what an
 admin saved under Administration > Settings, else the `branding` section of `polder.yaml` (see
-the API README). Operators rebrand the logos without rebuilding by replacing `branding.json` next
-to `index.html` (`public/branding.json` in the source tree) and the images it points to; its
-name and colors are the fallback while the gateway is unreachable:
+the API README). Operators rebrand the logos without rebuilding. Add your own image files to
+`images/` next to `index.html`, under their own names. Then point `logo.light` and `logo.dark` in
+`branding.json` at them (`public/images/` and `public/branding.json` in the source tree). The name
+and colors in `branding.json` are the fallback while the gateway is unreachable. The default file:
 
 ```json
 {
@@ -299,6 +300,12 @@ name and colors are the fallback while the gateway is unreachable:
   "secondaryColor": { "light": "#7A5810", "dark": "#E3C26B" }
 }
 ```
+
+Do not overwrite `images/polder-logo.svg` or `images/polder-logo-dark.svg` in place. The app
+recognizes the default logo by its path, not its content, because those files spell out the default
+name. With a product name other than "Polder AI" and no uploaded logo, a theme that points at one
+of these paths shows the `mark` image with the product name as text beside it. This applies to the
+sidebar and to the compact header of narrow screens.
 
 The branding files (`branding.json`, `favicon.svg`, and everything in `images/`) get no
 variants, so replacing them needs no cleanup. If you replace any other file, delete the `.br` and
@@ -325,8 +332,9 @@ The administration (`/admin`) opens for members of the admin group with sign-in 
 single-user mode for the browser that opened the gateway's admin claim URL
 (`GET /api/config/capabilities` then says `admin: true`). There the Settings page edits the
 runtime settings (`GET`/`PUT /api/settings`), read-only when `settings.locked` is set. The
-gateway decides; the route guard only spares others the download. The start-up splash in `src/index.html` shows
-`images/polder-mark.svg` before any script runs.
+gateway decides; the route guard only spares others the download. The start-up splash in
+`src/index.html` shows the cached uploaded logo, else `images/polder-mark.svg`. It does not read
+`mark` from `branding.json`.
 
 Inter and JetBrains Mono are self-hosted (`src/styles/fonts/`, SIL Open Font License; the build
 copies the `OFL-*.txt` files to `fonts/`).

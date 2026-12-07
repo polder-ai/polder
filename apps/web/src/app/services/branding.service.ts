@@ -32,6 +32,8 @@
  * both themes (logoAssetUrl), and the favicon links in <head>: the PNG
  * favicons and the apple-touch icon of its set, else the defaults again.
  *
+ * The product name also becomes the accessible name of the start-up splash.
+ *
  * No flash of the default brand: whenever the gateway reported the branding,
  * the product name, those properties and the logo id (only the id, never a
  * URL) are cached in localStorage (BRANDING_CACHE_KEY), and
@@ -173,6 +175,8 @@ export class BrandingService {
     this.names.next(branding.name);
     this.applyColors(branding);
     this.applyIcons(branding.logoId);
+    // The start-up splash of index.html, while it is still on screen.
+    this.document.getElementById('splash-screen')?.setAttribute('aria-label', branding.name);
   }
 
   /** The favicon links in <head>: the uploaded set's PNGs, or the defaults of index.html. */
@@ -347,8 +351,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * A display name. One with `{{` is refused: translations insert the name as a
+ * parameter, and Transloco interpolates it again, which can loop forever.
+ */
 function text(value: unknown, fallback: string): string {
-  return typeof value === 'string' && value.trim() !== '' ? value.trim().slice(0, 60) : fallback;
+  return typeof value === 'string' && value.trim() !== '' && !value.includes('{{')
+    ? value.trim().slice(0, 60)
+    : fallback;
 }
 
 function hexColor(value: unknown, fallback: string): string {

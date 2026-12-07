@@ -43,6 +43,7 @@ import type {
 
 import { ApiService } from '../../services/api.service';
 import { AuthService } from '../../services/auth.service';
+import { BrandingService } from '../../services/branding.service';
 import { HIDDEN_VIEW, type LoginView } from '../../services/login-flow';
 import { ChatService } from '../../services/chat.service';
 import { ConnectivityService } from '../../services/connectivity.service';
@@ -349,6 +350,24 @@ describe('ChatPageComponent', () => {
       stop.click();
       await settle();
       expect(page.chat.streaming()).toBe(false);
+    });
+  });
+
+  describe('header', () => {
+    it('shows the product name, and follows a rename', async () => {
+      createPage(new FakeViewport(1200));
+      const title = (): string | undefined =>
+        root().querySelector('.header-title')?.textContent?.trim();
+      expect(title()).toBe('Polder AI');
+      TestBed.inject(BrandingService).apply({
+        productName: "Acme O'Neil",
+        colors: {
+          light: { accent: '#2a7354', secondary: '#7a5810' },
+          dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+        },
+      });
+      await settle();
+      expect(title()).toBe("Acme O'Neil");
     });
   });
 

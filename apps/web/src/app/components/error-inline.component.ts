@@ -8,19 +8,21 @@
  *   - `fatal`              error block with the state's text + Try again
  *
  * Every text is a translation key under `errors.*` (the state's own `text`
- * for `fatal`, which comes from an API code or HTTP status).
+ * for `fatal`, which comes from an API code or HTTP status). Texts that
+ * name the portal get the product name as `{{ product }}`.
  *
  * Reserves `--pl-accent` for genuinely fatal copy; soft muted for the
  * agent-skip case so the visual weight matches the severity.
  */
 
-import { Component, computed, input, output } from '@angular/core';
+import { Component, computed, inject, input, output } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 import { AGENT_SOURCES, type RetrievalSource } from '@polder-ai/shared-types';
 
 import { type I18nText, i18nText } from '../i18n/i18n-text';
 import { I18nTextPipe } from '../i18n/i18n-text.pipe';
 import { sourceNameKey } from '../services/access.util';
+import { BrandingService } from '../services/branding.service';
 import type { ChatErrorState } from '../services/chat.service';
 
 @Component({
@@ -46,7 +48,7 @@ import type { ChatErrorState } from '../services/chat.service';
         <div class="block fatal" role="alert" data-testid="error-inline-fusion">
           <p class="title">{{ 'errors.stream.fusion_unavailable' | transloco }}</p>
           <p class="body" data-testid="error-inline-fusion-hint">
-            {{ 'errors.chat.fusionUnavailable.body' | transloco }}
+            {{ 'errors.chat.fusionUnavailable.body' | transloco: { product: branding.name() } }}
           </p>
           <button type="button" class="action" (click)="retry.emit()">
             {{ 'common.actions.retry' | transloco }}
@@ -125,6 +127,8 @@ import type { ChatErrorState } from '../services/chat.service';
   ],
 })
 export class ErrorInlineComponent {
+  protected readonly branding = inject(BrandingService);
+
   readonly state = input.required<ChatErrorState>();
   readonly retry = output<void>();
 

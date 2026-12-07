@@ -10,6 +10,9 @@
 
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
+import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
+import { LanguageService } from '../i18n/language.service';
+import { ASSISTANT_NAME } from '../services/assistant.util';
 import { ChatInputComponent } from './chat-input.component';
 
 describe('ChatInputComponent controls', () => {
@@ -62,6 +65,28 @@ describe('ChatInputComponent controls', () => {
     textarea().dispatchEvent(event);
     return event;
   }
+
+  describe('assistant name', () => {
+    afterEach(() => localStorage.removeItem(LANG_STORAGE_KEY));
+
+    it.each([
+      ['en', null, 'Ask your question...', 'Ask a question'],
+      ['en', "Anne-Marie O'Neil Jr.", "Ask Anne-Marie O'Neil Jr. a question…", 'Ask a question'],
+      ['en', '<b>x</b>', 'Ask <b>x</b> a question…', 'Ask a question'],
+      ['nl', null, 'Stel je vraag...', 'Stel een vraag'],
+      ['nl', "Anne-Marie O'Neil Jr.", "Stel Anne-Marie O'Neil Jr. een vraag…", 'Stel een vraag'],
+      ['nl', '<b>x</b>', 'Stel <b>x</b> een vraag…', 'Stel een vraag'],
+    ] as const)('placeholder in %s with the name %s', async (lang, name, placeholder, label) => {
+      await build();
+      TestBed.inject(LanguageService).set(lang);
+      TestBed.inject(ASSISTANT_NAME).set(name);
+      await render();
+      expect(textarea().getAttribute('placeholder')).toBe(placeholder);
+      // The accessible label stays neutral.
+      expect(textarea().getAttribute('aria-label')).toBe(label);
+      expect(root().querySelector('b')).toBeNull();
+    });
+  });
 
   describe('attach', () => {
     it('keeps the hidden file input out of the tab order but labelled', async () => {
