@@ -10,6 +10,9 @@
   "cancel": "Cancel",
   "next": "Continue",
   "folderSample": "(the sample documents)",
+  "folderFromEnv": "(set by POLDER_FILESYSTEM_ROOT)",
+  "folderSampleOnly": "the sample documents",
+  "folderFromEnvOnly": "the folder set by POLDER_FILESYSTEM_ROOT",
   "flow": {
     "label": "Setup steps",
     "hardware": "Hardware",

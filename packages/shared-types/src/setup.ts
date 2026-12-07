@@ -302,7 +302,11 @@ export interface SetupStatus {
   models: { verified: boolean | null };
   /** Whether the configuration files exist. */
   configs: { present: boolean | null };
-  folder: { state: SetupFolderState | null; path: string | null };
+  /**
+   * The documents folder. `fromEnv` is true when `POLDER_FILESYSTEM_ROOT` picks the folder (the
+   * state then stays `sample`, but the folder is the user's own); absent when run-all did not say.
+   */
+  folder: { state: SetupFolderState | null; path: string | null; fromEnv?: boolean };
   reload: SetupReloadState | null;
   services: SetupServiceStatus[];
   /**

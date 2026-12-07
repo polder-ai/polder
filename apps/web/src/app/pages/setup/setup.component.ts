@@ -559,9 +559,13 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
                   </dd>
                   <dt>{{ 'setup.steps.finish.folder' | transloco }}</dt>
                   <dd>
-                    <code data-testid="summary-folder">{{ status()?.folder?.path }}</code>
-                    @if (status()?.folder?.state === 'sample') {
-                      <span class="muted">{{ 'setup.folderSample' | transloco }}</span>
+                    @if (status()?.folder?.path || status()?.folder?.state !== 'sample') {
+                      <code data-testid="summary-folder">{{ status()?.folder?.path }}</code>
+                      @if (status()?.folder?.state === 'sample') {
+                        <span class="muted">{{ folderLabelKey() | transloco }}</span>
+                      }
+                    } @else {
+                      <span data-testid="summary-folder">{{ folderWordsKey() | transloco }}</span>
                     }
                   </dd>
                 </dl>
@@ -703,12 +707,16 @@ function asJob(ref: SetupJobRef | SetupJob): SetupJob {
 
     <ng-template #folderForm>
       @if (status()?.folder; as folder) {
-        @if (folder.path) {
+        @if (folder.path || folder.state === 'sample') {
           <p data-testid="folder-current">
             {{ 'setup.steps.folder.current' | transloco }}
-            <code>{{ folder.path }}</code>
-            @if (folder.state === 'sample') {
-              <span class="muted">{{ 'setup.folderSample' | transloco }}</span>
+            @if (folder.path) {
+              <code>{{ folder.path }}</code>
+              @if (folder.state === 'sample') {
+                <span class="muted">{{ folderLabelKey() | transloco }}</span>
+              }
+            } @else {
+              {{ folderWordsKey() | transloco }}
             }
           </p>
         }
@@ -1012,6 +1020,14 @@ export class SetupPageComponent {
   /** A job runs that this page follows: its step hides the forms that would start another. */
   protected readonly jobRunning = computed(() => this.memory().runningJob !== null);
   protected readonly warnings = computed(() => folderWarnings(this.folderJob()));
+  /** The label after a sample-state folder path: the user's own folder when the environment sets it. */
+  protected readonly folderLabelKey = computed(() =>
+    this.status()?.folder?.fromEnv ? 'setup.folderFromEnv' : 'setup.folderSample',
+  );
+  /** Words for a sample-state folder that run-all could not show as a path. */
+  protected readonly folderWordsKey = computed(() =>
+    this.status()?.folder?.fromEnv ? 'setup.folderFromEnvOnly' : 'setup.folderSampleOnly',
+  );
 
   protected readonly services = computed(() => {
     const status = this.status();

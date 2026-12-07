@@ -336,6 +336,8 @@ function toStatus(body: Record<string, unknown>): SetupStatus {
     const root = setup['filesystem_root'];
     if (isRecord(root)) {
       status.folder = { state: oneOf(root['state'], FOLDER_STATES), path: text(root['path']) };
+      // True when POLDER_FILESYSTEM_ROOT picks the folder; an older run-all does not say.
+      if (root['from_env'] === true) status.folder.fromEnv = true;
     }
     const problem = text(setup['problem'], 300);
     if (problem) status.problem = problem;

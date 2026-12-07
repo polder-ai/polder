@@ -77,6 +77,7 @@ import yaml
 
 from control_channel import ENV_CONTROL_TOKEN, ENV_CONTROL_URL
 from polder_sdk import paths
+from polder_sdk.env import UnresolvedEnvVarError, resolve_env_refs
 from polder_sdk.profile import ProfileError, read_profile_state, state_file
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -87,6 +88,8 @@ INSTALLING_KINDS = ("download-models", "import-pack")
 STATES = ("running", "succeeded", "failed", "cancelled")
 FILESYSTEM_EXAMPLE = Path("agents") / "filesystem" / "config.example.yaml"
 FILESYSTEM_CONFIG_ENV = "POLDER_FILESYSTEM_CONFIG"
+#: The one variable the sample config's folder may reference (config.example.yaml).
+FILESYSTEM_ROOT_ENV = "POLDER_FILESYSTEM_ROOT"
 PLATFORM_CONFIG = Path("polder.yaml")
 PLATFORM_CONFIG_ENV = "POLDER_CONFIG"
 #: The root entry of the example that the job points at the chosen folder.
@@ -506,6 +509,28 @@ def root_state(current: bytes | None, example: bytes) -> tuple[str, str | None]:
     return "edited", path
 
 
+def sample_root(path: str | None, env: Mapping[str, str], base: Path) -> str | None:
+    """The folder the sample config's ``path`` stands for, expanded for display.
+
+    Only ``POLDER_FILESYSTEM_ROOT`` is expanded (the resolver sees a one-key environment), so no
+    other variable can reach the UI. A relative result is joined to ``base``, the folder the
+    filesystem agent resolves relative roots against (``agents/filesystem`` of the installation),
+    and normalized without touching the filesystem. ``None`` when the path cannot be expanded.
+    """
+    if path is None:
+        return None
+    # The value as the agent takes it: not stripped, so the status names the folder it indexes.
+    limited = {FILESYSTEM_ROOT_ENV: env.get(FILESYSTEM_ROOT_ENV, "")}
+    try:
+        expanded = resolve_env_refs(path, limited)
+    except UnresolvedEnvVarError:
+        return None
+    # A leftover "${" (the "$${" escape, or a value that holds one) is never shown as a folder.
+    if not isinstance(expanded, str) or not expanded.strip() or "${" in expanded:
+        return None
+    return os.path.normpath(base / expanded)
+
+
 def write_root(target: Path, example: Path, folder: str) -> dict[str, Any]:
     """Point the filesystem config at ``folder`` while it is untouched; raises JobError if not."""
     try:
@@ -691,6 +716,10 @@ def setup_status(
     except OSError:
         example = b""
     fs_state, fs_path = root_state(current, example)
+    # The variable picks the folder only while the config is still the sample.
+    from_env = fs_state == "sample" and bool(env.get(FILESYSTEM_ROOT_ENV))
+    if fs_state == "sample":
+        fs_path = sample_root(fs_path, env, (root / FILESYSTEM_EXAMPLE).parent)
     filesystem_ok = current is not None or bool(env.get(FILESYSTEM_CONFIG_ENV, "").strip())
     configs = filesystem_ok and _platform_config_present(root, env)
     if models != "verified":
@@ -699,12 +728,15 @@ def setup_status(
         state = "configs-missing"
     else:
         state = "ready"
+    filesystem_root: dict[str, Any] = {"state": fs_state, "path": fs_path}
+    if from_env:
+        filesystem_root["from_env"] = True
     status: dict[str, Any] = {
         "state": state,
         "profile": profile_id,
         "models": models,
         "configs": configs,
-        "filesystem_root": {"state": fs_state, "path": fs_path},
+        "filesystem_root": filesystem_root,
         "index_started": _index_started(root, env, problems),
     }
     if problems:
