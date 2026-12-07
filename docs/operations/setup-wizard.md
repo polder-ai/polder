@@ -162,9 +162,19 @@ computer. After setup, the services run offline.
 Once setup is finished, `/setup` shows that Polder is set up and how to change things:
 
 - **Product name, colors, logo, assistant:** **Administration > Settings**, at any time.
-- **Documents folder:** on the `/setup` page, or by editing the documents agent's configuration.
-  The new folder is used after a restart of Polder: stop it (`Polder.cmd stop`,
-  `./Polder.command stop`, or `polder stop`) and start it again, then index the documents.
+- **Documents folder:** **Administration > Documents folder** opens the `/setup` page, where you
+  choose another folder (single-user mode only; with sign-in through an identity provider the
+  operator edits the documents agent's configuration). Polder saves the folder and restarts its
+  documents agent at once, so it reads the new folder; the page then says so and shows which
+  folder the next index run reads. Index the documents: the index run reports the previous
+  folder's documents as missing, and they drop out of the answers. During the few seconds the
+  agent restarts, a question that needs it may fail, and indexing is refused until the restart is
+  done. A project document that is being converted or indexed at that moment is queued again
+  when the agent is back; an upload that has not finished when the agent stops fails and has to
+  be sent again. A configuration edited by hand is left alone: the page says where to set the
+  folder, then restart Polder. If the restart fails, the page says to restart Polder and keeps
+  indexing off: stop Polder (`Polder.cmd stop`, `./Polder.command stop`, or `polder stop`), start
+  it again, then index.
 - **Hardware profile or models:** the browser does not change these after setup; the supervisor
   refuses with "Polder is set up already". In a developer checkout, run
   `python3 tools/setup.py --profile auto`. In an installed Polder, stop Polder, delete
@@ -185,6 +195,7 @@ Once setup is finished, `/setup` shows that Polder is set up and how to change t
 | No pack is listed although you have one | The search looks only in the places above, one level deep. Copy the pack into the Polder folder and choose **Search again**, or type its path. |
 | A pack is refused | The reason is shown under the path: it must be a full path to a `.zip` on this computer, not on a network share. |
 | The folder step warns about a network share | The folder works, but indexing is slower and stops while the share cannot be reached. |
+| After a folder change: "The folder is saved, but the documents agent did not restart: restart Polder." | The new folder is saved, but the documents agent may still read the previous one, so indexing stays off until Polder is restarted, also when the agent comes back by itself. Restart Polder, then index. `polder logs` shows why the restart failed, for example a port that was still in use. |
 | A service does not start after "Finish setup and start" | `polder doctor` (or `Polder.cmd doctor`, `./Polder.command doctor`) says why; `polder logs` shows the log. **Continue anyway** goes on to indexing and the chat. |
 | Indexing is refused | The step shows run-all's reason, for example `no agent could start indexing: filesystem-agent is not running`. Wait until the services answer and try again. |
 | The wizard opens at the indexing step after a restart | No index run has started yet, so setup is not over. Start indexing, or run `polder index`. |

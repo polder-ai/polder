@@ -138,10 +138,13 @@
       "body": "De installatie is eerder afgerond. Polder draait.",
       "changeTitle": "Later iets veranderen",
       "changeBranding": "De naam, de kleuren, het logo en de assistent: Beheer → Instellingen.",
-      "changeFolder": "De documentenmap: hieronder, en daarna Polder opnieuw starten.",
+      "changeFolder": "De documentenmap: hieronder, of later via Beheer → Documentenmap. Polder start de documentenagent zelf opnieuw als je de map wijzigt.",
       "changeModels": "Het hardwareprofiel of de modellen: stop Polder, verwijder `state.json` in je gegevensmap van Polder en start Polder opnieuw; dan opent deze wizard. In een ontwikkelkopie: `python3 tools/setup.py --profile auto`.",
       "folderTitle": "Documentenmap",
       "restart": "Opgeslagen. Start Polder opnieuw zodat het de nieuwe map gebruikt: stop het (`Polder.cmd stop` op Windows, `./Polder.command stop` op macOS, `polder stop` in een ontwikkelkopie) en start het weer. Indexeer daarna de documenten.",
+      "applied": "Opgeslagen. Polder heeft de documentenagent opnieuw gestart; die leest nu deze map. Indexeer de documenten; documenten uit de vorige map verdwijnen uit de antwoorden.",
+      "indexReads": "De volgende indexering leest:",
+      "restartFirst": "Start Polder eerst opnieuw; tot dan leest indexeren nog de vorige map.",
       "indexTitle": "Indexeren"
     }
   },

@@ -463,7 +463,7 @@ that is not yours alone, and neither prints the token or the key.
 |---|---|
 | `GET /status` | the supervisor, every service (state, pid, port, whether the port answers, `last_error`, `last_error_from_previous_start`, `up_s`, and `start_waits`), the skipped services and why, index runs, `mode` (`setup` or `running`), `setup` (what setup has done so far, including `index_started`: true once an index run started, read from `index-state.json`), and `reload` (how the last reload went) |
 | `POST /stop` | the stop protocol (see [Stopping](#stopping)); answers with the report when it is done |
-| `POST /index` | starts indexing through each running service with an `index:` block; answers 202 (started), 200 (already running), or 409 with a top-level `error` and the per-service `results`; on 202 and 200 it writes `<data>/index-state.json`, never on 409 |
+| `POST /index` | starts indexing through each running service with an `index:` block; answers 202 (started), 200 (already running), or 409 with a top-level `error` and the per-service `results`; on 202 and 200 it writes `<data>/index-state.json`, never on 409; refused (409) while a `filesystem-root` job runs |
 | `POST /jobs` | starts a setup job (see [Setup mode and setup jobs](#setup-mode-and-setup-jobs)); body `{"kind": ..., "args": {...}}` |
 | `GET /jobs/<id>` | a setup job's state, progress, result, and error |
 | `POST /jobs/<id>/cancel` | ends a running setup job; waits up to 5 seconds for it |
@@ -516,7 +516,7 @@ invalid arguments get 400.
 | `download-models` | `profile`, `accept_licenses` (a list of license ids) | `tools/download-models.py download --profile <id>`, which verifies every file against its pin; then creates the configs; then records the profile |
 | `import-pack` | `profile`, `path` (an absolute path to a `.zip` on this computer, not on a network share) | checks the pack, `tools/model-pack.py import`, then `download-models.py verify --profile <id>`; then the configs and the record |
 | `find-packs` | none | lists the model packs on this computer (`{"packs": [...]}`, each with `path`, `size`, `modified`, `profile`); read-only, opens no pack; see [Setup jobs configuration](#setup-jobs-configuration) |
-| `filesystem-root` | `path` (an existing folder; a network share works, with a warning in the result) | points the filesystem agent at the folder |
+| `filesystem-root` | `path` (an existing folder; a network share works, with a warning in the result) | points the filesystem agent at the folder; in running mode it then restarts the agent (step `restart`) |
 
 `download-models` and `import-pack` change the installation, so run-all accepts them only in
 setup mode (409 otherwise; to change the profile or the models later, run `tools/setup.py`).
@@ -539,6 +539,27 @@ while it is untouched: the example setup copies, byte for byte, or what an earli
 `filesystem-root` job wrote. A config you edited is left alone, and the job says where to set the
 folder yourself. The download job is the only one that uses the network, and only when the wizard
 asks for it ([ADR 0008](../adr/0008-network-policy-and-model-provisioning.md)).
+
+In running mode a `filesystem-root` job that wrote the config ends with one more step, `restart`
+(#224). run-all's main loop restarts every running service whose `requires_config` names
+`agents/filesystem/config.yaml` (the filesystem agent). It stops an index run of that service that
+still goes on, then the service, with the grace period of a stop
+([stop protocol](#control-channel)); waits up to the grace period for the service's port to come
+free; and starts the service again with the same command, keys, and tokens. Meanwhile the loop
+supervises nothing else, for up to about twice the grace period. A service in crash backoff is
+left alone: its next start reads the new config anyway. The job's `result` names the restarted
+services in `restarted`; in setup mode it is empty, because no agent runs yet.
+
+`POST /index` answers 409 while the job or its restart runs, so no index run reaches the agent with
+the previous folder, nor continues an index run of it. When the restart does not finish in time,
+the port is still taken, or the service cannot start, the job fails with "The folder is saved, but
+the documents agent did not restart: restart Polder." A service whose port is still taken is not
+started, not even by the crash backoff, because whatever holds the port may still write the
+agent's data: it stays down until Polder is restarted. The crash backoff starts a service that
+could not start later. From then on `POST /index` answers 409
+("the documents agent may still read the previous folder: restart Polder") until a later restart of
+that service succeeds or Polder is restarted. In a console run on Windows the services cannot be
+asked one by one, so the agent is stopped with `TerminateProcess`, without its clean shutdown.
 
 A job answers `{"id", "kind", "state", "progress", "result", "error", "started_at",
 "ended_at"}`, with `state` one of `running`, `succeeded`, `failed`, or `cancelled`. `progress`

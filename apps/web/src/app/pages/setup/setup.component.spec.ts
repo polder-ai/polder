@@ -938,6 +938,83 @@ describe('SetupPageComponent', () => {
 
     expect(q('restart-note')!.textContent).toContain('Restart Polder');
     expect(step()).toBe('finished');
+    // An older run-all restarted nothing: indexing would read the previous folder.
+    expect(q<HTMLButtonElement>('index')!.disabled).toBe(true);
+    expect(q('restart-first')!.textContent).toContain('Restart Polder first');
+    expect(q('index-reads')).toBeNull();
+    expect(q('applied-note')).toBeNull();
+  });
+
+  it('keeps indexing off while the folder changes, and on once run-all restarted the agent', async () => {
+    let folder = '/srv/polder/sample';
+    gateway.status(() => running({ folder: { state: 'set', path: folder } }));
+    let fsJob = job({
+      id: 'fs-3',
+      kind: 'filesystem-root',
+      progress: progress({ step: 'restart', step_index: 2, steps: 2, phase: null }),
+    });
+    gateway.on(
+      'POST /api/setup/folder',
+      ok({ id: 'fs-3', kind: 'filesystem-root', state: 'running' }, 202),
+    );
+    gateway.on('GET /api/setup/jobs/fs-3', () => ok(fsJob));
+    render();
+    await until(() => step() === 'finished', 'the finished view');
+    expect(q('index-reads')!.textContent).toContain('/srv/polder/sample');
+    expect(q<HTMLButtonElement>('index')!.disabled).toBe(false);
+
+    type('folder-path', '/Users/Shared/Documents');
+    await click('folder-set');
+    await until(() => q<HTMLButtonElement>('index')!.disabled, 'indexing off during the job');
+
+    folder = '/Users/Shared/Documents';
+    fsJob = {
+      ...fsJob,
+      state: 'succeeded',
+      result: { config: 'c', root: folder, restarted: ['filesystem-agent'] },
+    };
+    await until(() => q('applied-note') !== null, 'the applied note');
+
+    expect(q('applied-note')!.textContent).toContain('Polder restarted its documents agent');
+    expect(q('restart-note')).toBeNull();
+    expect(q('restart-first')).toBeNull();
+    await until(() => !q<HTMLButtonElement>('index')!.disabled, 'indexing on again');
+    await until(
+      () => (q('index-reads')?.textContent ?? '').includes(folder),
+      'the folder the next index run reads',
+    );
+    expect(q('index-reads')!.textContent).toContain('The next index run reads:');
+  });
+
+  it('keeps indexing off when run-all could not restart the agent', async () => {
+    gateway.status(running());
+    gateway.on(
+      'POST /api/setup/folder',
+      ok({ id: 'fs-4', kind: 'filesystem-root', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/fs-4',
+      ok(
+        job({
+          id: 'fs-4',
+          kind: 'filesystem-root',
+          state: 'failed',
+          progress: progress({ step: 'restart', step_index: 2, steps: 2, phase: null }),
+          error: 'The folder is saved, but the documents agent did not restart: restart Polder.',
+        }),
+      ),
+    );
+    render();
+    await until(() => step() === 'finished', 'the finished view');
+
+    type('folder-path', '/Users/Shared/Documents');
+    await click('folder-set');
+    await until(() => q('restart-note') !== null, 'the restart note');
+
+    expect(q<HTMLButtonElement>('index')!.disabled).toBe(true);
+    expect(q('restart-first')).not.toBeNull();
+    expect(q('index-reads')).toBeNull();
+    expect(q('applied-note')).toBeNull();
   });
 
   /* ---- finish and index ------------------------------------------------------------ */

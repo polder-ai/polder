@@ -118,7 +118,7 @@ import urllib.error
 import urllib.request
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -2966,11 +2966,36 @@ def _installed_llama_server() -> Path | None:
     return build.server
 
 
+def _config_key(value: object) -> str:
+    """A `requires_config` path as one comparable text (`/` separated, no `./`); "" for none."""
+    text = str(value or "").strip()
+    return Path(text).as_posix() if text else ""
+
+
+@dataclass
+class RestartRequest:
+    """A setup job's request to restart the services that read ``config`` (#224).
+
+    The job's thread posts it and waits; run()'s main thread does the work
+    (:meth:`SupervisorControl.handle_restart`) and calls :meth:`finish`.
+    """
+
+    config: str
+    names: list[str] | None = None
+    error: str | None = None
+    done: threading.Event = field(default_factory=threading.Event)
+
+    def finish(self, names: list[str] | None = None, error: str | None = None) -> None:
+        self.names, self.error = names, error
+        self.done.set()
+
+
 class SupervisorControl:
     """What the control channel asks of run(): status, stop, index, setup jobs, and reload.
 
-    The routes run on the channel's threads; the stop and the reload run on run()'s main
-    thread, which hands the answer back through :meth:`finish` and :meth:`handle_reload`.
+    The routes run on the channel's threads; the stop, the reload, and a setup job's restart
+    run on run()'s main thread, which hands the answer back through :meth:`finish`,
+    :meth:`handle_reload`, and :meth:`handle_restart`.
     """
 
     def __init__(
@@ -3002,8 +3027,19 @@ class SupervisorControl:
         # "setup" until a reload starts the selection for the recorded profile.
         self.mode = "setup" if options.setup_mode else "running"
         self.jobs = setup_jobs.JobRunner(
-            self.plan_job, cwd=REPO_ROOT, new_group=options.detached, log=info
+            self.plan_job,
+            cwd=REPO_ROOT,
+            new_group=options.detached,
+            log=info,
+            restart=self.restart_config_readers,
         )
+        # A setup job's restart request (#224), until run()'s loop takes it (handle_restart).
+        self._restart_request: RestartRequest | None = None
+        # From the moment a restart is asked for until handle_restart() ends: /index waits.
+        self._restarting = False
+        # The services a restart left on the previous config (a port still taken, a start that
+        # failed): /index is refused until a restart of them succeeds or run-all starts anew.
+        self._restart_failed: set[str] = set()
         self._reloading = False
         self._reload_requested = threading.Event()
         # The service groups run.json names now; tick() rewrites it when they change.
@@ -3177,6 +3213,11 @@ class SupervisorControl:
         on, and a running setup job is cancelled (a download keeps its .part files)."""
         with self._lock:
             self._stopping = True
+            pending, self._restart_request = self._restart_request, None
+            if pending is not None:
+                self._restarting = False
+        if pending is not None:  # its job fails at once instead of waiting for a loop that ends
+            pending.finish(error="Polder is stopping")
         self.jobs.close()
 
     def _arm_gateway(self, runners: list[Service]) -> None:
@@ -3457,6 +3498,163 @@ class SupervisorControl:
         except (RunFileError, OSError) as exc:
             warn(f"could not update {path}: {exc}")
 
+    # --- restart after a config change (#224) ----------------------------------------------
+
+    def restart_config_readers(self, config: str) -> list[str]:
+        """The setup jobs' restart hook (a job's thread): restart the services that read
+        ``config``, and return their names.
+
+        ``config`` comes from the job's plan (``JobPlan.restart_services_for``), never from the
+        request. In setup mode nothing but the gateway runs: nothing to restart. Otherwise
+        run()'s loop does the work (:meth:`handle_restart`) while this waits, at most
+        :meth:`_restart_wait_s`; raises when it fails, times out, or Polder stops meanwhile.
+        """
+        with self._lock:
+            if self._stopping:
+                raise RuntimeError("Polder is stopping")
+            if self.mode == "setup":
+                return []
+            request = RestartRequest(config)
+            self._restart_request = request
+            self._restarting = True
+        wait_s = self._restart_wait_s()
+        if not request.done.wait(wait_s):
+            with self._lock:
+                if self._restart_request is request:  # not taken yet: withdraw it
+                    self._restart_request = None
+                    self._restarting = False
+                # Taken: handle_restart() is still at work and clears the flag when it ends.
+            raise TimeoutError(f"the restart did not end within {wait_s:g} s")
+        if request.error is not None:
+            raise RuntimeError(request.error)
+        return list(request.names or [])
+
+    def _restart_wait_s(self) -> float:
+        """How long a restart may take: the stop protocol's grace period, as long again for
+        the ports to come free, a step per service, and a margin for the loop to take it."""
+        return 2 * self.grace_s + self.options.step_s * (len(self.runners) + 1) + 15
+
+    def handle_restart(self) -> None:
+        """Do a requested restart (run()'s main thread, between supervisor ticks)."""
+        with self._lock:
+            request, self._restart_request = self._restart_request, None
+            stopping = self._stopping
+        if request is None:
+            return
+        try:
+            if stopping:
+                request.finish(error="Polder is stopping")
+                return
+            request.finish(names=self._restart(request.config))
+        except Exception as exc:  # the supervisor must outlive a failing restart
+            err(f"restart for {request.config} failed: {type(exc).__name__}: {exc}")
+            request.finish(error=f"{type(exc).__name__}: {exc}")
+        finally:
+            with self._lock:
+                self._restarting = False
+
+    def _restart(self, config: str) -> list[str]:
+        """Restart every running service whose `requires_config` is ``config``; their names.
+
+        Each is stopped as the stop protocol stops it, after its index run if one still goes
+        on (an index run of the previous folder must not finish after the change), and started
+        again with the same command and environment (this run's keys and tokens). A service
+        whose port is still taken after the stop is not started: whatever holds the port may
+        still write its data, which a new start would recover from. It stays down until the
+        usual crash backoff starts it again. Raises when a port is still taken, a start fails,
+        or Polder began to stop; the job then says to restart Polder, and /index is refused
+        until a restart of these services succeeds.
+        """
+        wanted = _config_key(config)
+        specs = dict(self.selected)
+        # Only running services: one in crash backoff reads the new config at its next start.
+        targets = [
+            r
+            for r in self.runners
+            if r.running and _config_key(specs.get(r.name, {}).get("requires_config")) == wanted
+        ]
+        if not targets:
+            info(f"{config} changed; no running service reads it")
+            return []
+        names = [r.name for r in targets]
+        with self._lock:
+            runs = [run for name, run in self.index_runs.items() if name in names and run.running]
+        info(f"{config} changed: restarting {', '.join(names)}")
+        to_stop = [*targets, *runs]
+        stop_in_order(
+            to_stop,
+            grace_s=self.grace_s,
+            step_s=self.options.step_s,
+            clean_stop=Service.request_clean_stop,
+            hard_stop=Service.hard_stop,
+            reason="config change",
+            log=info,
+        )
+        for r in to_stop:
+            r.sweep_group()
+        busy = self._wait_for_free_ports(targets)
+        failed: list[str] = []
+        stopped_by_stop: list[str] = []
+        for r in targets:
+            r.restart_at = None
+            r.gave_up = False
+            if r.name in busy:
+                warn(f"{r.name}: its port is still in use after the stop; it stays down")
+                if not r.running:  # one that outlived even the kill: supervision sees it exit
+                    # Reaped by the stop, but a child of it may still hold the port with the
+                    # previous folder (`uv` on Windows): no backoff start next to it, whose
+                    # startup recovery would touch that child's data. The job says to restart.
+                    r.proc = None
+                    r.gave_up = True
+                continue
+            with self._lock:
+                stopping = self._stopping
+            if stopping:  # a stop began meanwhile: start nothing it would have to stop again
+                stopped_by_stop.append(r.name)
+                continue
+            if not r.start():
+                failed.append(r.name)
+                _on_exit(r, -1, time.monotonic)  # the usual backoff, as supervise_tick does
+        with self._lock:
+            # Only the index runs stopped here: one started meanwhile is not forgotten.
+            for name, run in list(self.index_runs.items()):
+                if any(run is stopped for stopped in runs):
+                    del self.index_runs[name]
+                    self._index_rc.pop(name, None)
+            for name in names:
+                self._index_via_agent.pop(name, None)
+            left = {*busy, *failed, *stopped_by_stop}
+            self._restart_failed.difference_update(n for n in names if n not in left)
+            self._restart_failed.update(left)
+        problems: list[str] = []
+        if busy:
+            problems.append(f"port still in use: {', '.join(busy)}")
+        if failed:
+            problems.append(f"could not start: {', '.join(failed)}")
+        if stopped_by_stop:
+            problems.append(f"not started, Polder is stopping: {', '.join(stopped_by_stop)}")
+        if problems:
+            raise RuntimeError("; ".join(problems))
+        info(f"restarted {', '.join(names)}")
+        return names
+
+    def _wait_for_free_ports(self, runners: list[Service]) -> list[str]:
+        """Wait up to the grace period until no one listens on the ports of ``runners`` any
+        more; the names whose port is still taken. A console run on Windows stops a `uv`
+        service with TerminateProcess, which may leave its Python behind for a moment."""
+        specs = dict(self.selected)
+        ports = {r.name: service_port(specs.get(r.name, {})) for r in runners}
+        deadline = time.monotonic() + self.grace_s
+        while True:
+            busy = [
+                name
+                for name, port in ports.items()
+                if port is not None and is_listening(f"127.0.0.1:{port}", timeout_s=0.3)
+            ]
+            if not busy or time.monotonic() >= deadline:
+                return busy
+            time.sleep(0.2)
+
     def stop(self, reason: str) -> tuple[int, dict[str, Any]]:
         self.request_stop(reason)
         budget = self.grace_s + self.options.step_s * len(self.stoppable) + 15
@@ -3467,6 +3665,15 @@ class SupervisorControl:
     def index(self) -> tuple[int, dict[str, Any]]:
         if self._stopping:
             return 409, {"error": "Polder is stopping"}
+        with self._lock:
+            restarting, left_behind = self._restarting, bool(self._restart_failed)
+        if restarting or self.jobs.running_kind() == "filesystem-root":
+            # The agent still has the previous folder until the job's restart step is done.
+            return 409, {"error": "the documents folder is changing; index once that is done"}
+        if left_behind:
+            return 409, {
+                "error": "the documents agent may still read the previous folder: restart Polder"
+            }
         candidates = [(n, s) for n, s in self.selected if s.get("index")]
         if not candidates:
             started = ", ".join(r.name for r in self.runners) or "nothing"
@@ -3825,6 +4032,7 @@ def run(
             if supervisor is not None:
                 supervisor.tick()
                 supervisor.handle_reload()
+                supervisor.handle_restart()
             if not any_alive(runners):
                 note_stop_reason("all services stopped")
                 err("all services exited; nothing left to supervise")
