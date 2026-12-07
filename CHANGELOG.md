@@ -69,6 +69,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Releases are immutable from the next release on: once a release is published, GitHub no longer
   lets anyone replace its ZIPs or move its tag. See
   [CONTRIBUTING](CONTRIBUTING.md#releases-maintainers).
+- The SDK's media store now rejects any media id that is not 64 lowercase hex characters, and
+  checks that every path it builds stays inside the media folder. Until now only the agents'
+  `/media` routes checked the id, so a future caller that skipped that check could have read or
+  written outside the folder. No current route was exploitable (#220).
 
 ## [0.1.0-beta.2] - 2026-12-03
 

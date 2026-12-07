@@ -24,6 +24,12 @@ is out of reach for them; the sidecar gives the same reuse without one. The
 first line of the sidecar is a fingerprint of the OCR configuration, so a
 change to the OCR language or page-segmentation mode invalidates the cache
 instead of silently keeping stale text.
+
+The store confines its own paths: every path it builds goes through one
+helper that accepts only a lowercase sha256 hex digest as media id and checks
+that the resolved path stays inside the resolved store root. Callers such as
+the ``GET /media/{media_id}`` routes validate the id too, but the store does
+not rely on them.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,6 +83,15 @@ VARIANT_SKIP_EXTENSIONS: frozenset[str] = frozenset({"svg", "gif"})
 # media id, so a live image never loses its variants as "orphans".
 VARIANT_INFIX = ".w"
 
+# A media id is the sha256 hex digest of the stored bytes (see MediaStore.put).
+# Use is_media_id() rather than this pattern's match(): match() would let a
+# trailing newline through, fullmatch() does not.
+MEDIA_ID_RE = re.compile(r"[0-9a-f]{64}")
+
+# A stored file extension: plain lowercase alphanumerics, so it can carry
+# neither a path separator nor an NTFS alternate-data-stream colon.
+EXTENSION_RE = re.compile(r"[a-z0-9]{1,10}")
+
 
 @dataclass
 class MediaRecord:
@@ -88,6 +104,11 @@ class MediaRecord:
     width: int | None
     height: int | None
     path: Path
+
+
+def is_media_id(value: str) -> bool:
+    """True when ``value`` is a media id: exactly 64 lowercase hex characters."""
+    return MEDIA_ID_RE.fullmatch(value) is not None
 
 
 def mime_for_extension(ext: str) -> str:
@@ -183,8 +204,14 @@ class MediaStore:
             data: raw image bytes.
             ext: file extension without dot (e.g. "png"); lowercased.
             mime: content type; derived from ``ext`` when empty.
+
+        Raises:
+            ValueError: ``ext`` is not 1 to 10 lowercase letters or digits
+                after lowercasing and stripping a leading dot.
         """
         ext = ext.lower().lstrip(".")
+        if EXTENSION_RE.fullmatch(ext) is None:
+            raise ValueError("not a plain file extension")
         media_id = hashlib.sha256(data).hexdigest()
         path = self._path(media_id, ext)
         if not path.exists():
@@ -201,9 +228,15 @@ class MediaStore:
         )
 
     def find(self, media_id: str) -> Path | None:
-        """Locate a stored file by media id, trying all known extensions."""
+        """Locate a stored file by media id, trying all known extensions.
+
+        Returns None for anything that is not a media id, like a miss.
+        """
         for ext in KNOWN_EXTENSIONS:
-            path = self._path(media_id, ext)
+            try:
+                path = self._path(media_id, ext)
+            except ValueError:
+                return None
             if path.exists():
                 return path
         return None
@@ -216,8 +249,12 @@ class MediaStore:
         the requested one the cache counts as absent and None is returned.
         Returns "" when the cache holds a genuinely empty result (an image
         without readable text) — callers must distinguish that from None.
+        Anything that is not a media id is a miss too.
         """
-        path = self._ocr_path(media_id)
+        try:
+            path = self._ocr_path(media_id)
+        except ValueError:
+            return None
         try:
             content = path.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):
@@ -234,15 +271,18 @@ class MediaStore:
     def put_ocr(self, media_id: str, text: str, *, params: str = "") -> None:
         """Cache OCR text for media_id. Empty text is cached too, so an image
         without text is not re-OCR'd on every run. Atomic temp+rename write,
-        same idiom as put()."""
+        same idiom as put(). Raises ValueError when media_id is not a media id."""
         payload = f"{_normalize_params(params)}\n{text}".encode()
         # Binary write on purpose: text mode would rewrite "\n" to "\r\n" on
         # Windows and the cached text would no longer round-trip.
         _atomic_write(self._ocr_path(media_id), payload)
 
     def variant_path(self, media_id: str, width: int) -> Path:
-        """Where the ``width``-wide thumbnail of ``media_id`` lives."""
-        return self.root / media_id[:2] / f"{media_id}{VARIANT_INFIX}{width}.{VARIANT_EXT}"
+        """Where the ``width``-wide thumbnail of ``media_id`` lives.
+
+        Raises ValueError when media_id is not a media id.
+        """
+        return self._safe_path(media_id, f"{VARIANT_INFIX}{int(width)}.{VARIANT_EXT}")
 
     def ensure_variant(
         self, media_id: str, width: int, *, max_pixels: int | None = None
@@ -250,10 +290,11 @@ class MediaStore:
         """Return the cached thumbnail, rendering it on first request.
 
         Returns None whenever the ORIGINAL should be served instead, which is
-        the answer for every case that is not a win: an unknown width, a
-        format that must not be resized (svg, gif), a source already narrower
-        than the target, or a render that failed. Serving a large image beats
-        serving none, so nothing here is allowed to turn into an error.
+        the answer for every case that is not a win: an invalid media id, an
+        unknown width, a format that must not be resized (svg, gif), a source
+        already narrower than the target, or a render that failed. Serving a
+        large image beats serving none, so nothing here is allowed to turn
+        into an error.
 
         Args:
             media_id: sha256 of the original bytes.
@@ -272,7 +313,10 @@ class MediaStore:
         if source.suffix.lstrip(".").lower() in VARIANT_SKIP_EXTENSIONS:
             return None
 
-        variant = self.variant_path(media_id, width)
+        try:
+            variant = self.variant_path(media_id, width)
+        except ValueError:
+            return None
         if variant.exists():
             return variant
 
@@ -309,7 +353,32 @@ class MediaStore:
         return variant
 
     def _path(self, media_id: str, ext: str) -> Path:
-        return self.root / media_id[:2] / f"{media_id}.{ext}"
+        return self._safe_path(media_id, f".{ext}")
 
     def _ocr_path(self, media_id: str) -> Path:
-        return self.root / media_id[:2] / f"{media_id}{OCR_SIDECAR_SUFFIX}"
+        return self._safe_path(media_id, OCR_SIDECAR_SUFFIX)
+
+    def _safe_path(self, media_id: str, suffix: str) -> Path:
+        """Return ``{root}/{id[:2]}/{id}{suffix}``, resolved and confined to the root.
+
+        The single place where the store turns a media id into a path. Raises
+        ValueError when media_id is not a media id or when the resolved path
+        would leave the resolved root (for example through a symlinked shard
+        directory). ``suffix`` must come from this module's constants or an
+        extension the store's callers whitelist, never from a request.
+
+        Both sides are resolved with realpath, so a root behind a symlink, a
+        different drive-letter form or path case on Windows still compares
+        equal. The check runs on the normalized string in this function on
+        purpose: that is the shape static analysis recognizes as a path
+        sanitizer.
+        """
+        if not is_media_id(media_id):
+            raise ValueError("not a media id")
+        root = os.path.realpath(self.root)
+        candidate = os.path.realpath(os.path.join(root, media_id[:2], media_id + suffix))
+        # join(root, "") appends exactly one separator, also for a drive or
+        # filesystem root that already ends in one.
+        if not candidate.startswith(os.path.join(root, "")):
+            raise ValueError("media path leaves the store root")
+        return Path(candidate)

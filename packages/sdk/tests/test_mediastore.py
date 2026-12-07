@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import hashlib
 
+import pytest
+
 from polder_sdk.mediastore import OCR_SIDECAR_SUFFIX, MediaStore
 
 PARAMS = "tesseract|eng+fra|--psm 3"
@@ -306,3 +308,133 @@ def test_variants_do_not_shadow_the_original(tmp_path) -> None:
     store.ensure_variant(record.media_id, 256)
 
     assert store.find(record.media_id) == record.path
+
+
+# --- Path confinement (#220) ------------------------------------------------
+# The media routes check the id before they call the store, but the store must
+# not depend on that: an id is a lowercase sha256 hex digest or it is nothing.
+# Every store below sits two levels deep (tmp_path/outer/media), so an id of
+# "../secret" would resolve to tmp_path/secret.* without the store's own check.
+
+
+def _nested_store(tmp_path) -> MediaStore:
+    return MediaStore(tmp_path / "outer" / "media")
+
+
+def test_is_media_id_accepts_only_a_lowercase_sha256_hex_digest() -> None:
+    from polder_sdk.mediastore import is_media_id
+
+    assert is_media_id(MEDIA_ID)
+    assert not is_media_id(MEDIA_ID + "\n"), "a trailing newline must not pass"
+    assert not is_media_id(MEDIA_ID.upper())
+    assert not is_media_id(MEDIA_ID[:-1])
+    assert not is_media_id(MEDIA_ID + "0")
+    assert not is_media_id("../" + MEDIA_ID[3:])
+    assert not is_media_id("")
+
+
+def test_find_refuses_a_traversal_id(tmp_path) -> None:
+    store = _nested_store(tmp_path)
+    (tmp_path / "secret.png").write_bytes(b"outside the store")
+
+    assert store.find("../secret") is None
+
+
+def test_get_ocr_refuses_a_traversal_id(tmp_path) -> None:
+    store = _nested_store(tmp_path)
+    (tmp_path / f"secret{OCR_SIDECAR_SUFFIX}").write_bytes(b"\nsecret text")
+
+    assert store.get_ocr("../secret") is None
+
+
+def test_put_ocr_refuses_a_traversal_id_and_writes_nothing(tmp_path) -> None:
+    store = _nested_store(tmp_path)
+
+    with pytest.raises(ValueError, match="not a media id"):
+        store.put_ocr("../secret", "text")
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
+def test_a_trailing_newline_is_not_a_media_id(tmp_path) -> None:
+    store = _nested_store(tmp_path)
+    record = store.put(b"synthetic-image-bytes", ext="png")
+    store.put_ocr(record.media_id, "text")
+    padded = record.media_id + "\n"
+
+    assert store.find(padded) is None
+    assert store.get_ocr(padded) is None
+    assert store.ensure_variant(padded, 256) is None
+    with pytest.raises(ValueError, match="not a media id"):
+        store.put_ocr(padded, "text")
+
+
+def test_ensure_variant_with_a_traversal_id_writes_nothing_outside(tmp_path) -> None:
+    store = _nested_store(tmp_path)
+    (tmp_path / "secret.png").write_bytes(_png(1200, 900))
+
+    assert store.ensure_variant("../secret", 256) is None
+    assert list(tmp_path.rglob("*.webp")) == []
+
+
+def test_variant_path_refuses_an_invalid_id(tmp_path) -> None:
+    with pytest.raises(ValueError, match="not a media id"):
+        _nested_store(tmp_path).variant_path("../secret", 256)
+
+
+def test_a_symlinked_root_still_serves_its_media(tmp_path) -> None:
+    """The root is resolved too, so a store behind a symlink keeps working."""
+    real = tmp_path / "real-media"
+    real.mkdir()
+    link = tmp_path / "linked-media"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating symlinks is not permitted here")
+
+    store = MediaStore(link)
+    record = store.put(b"synthetic-image-bytes", ext="png")
+    store.put_ocr(record.media_id, "text")
+
+    found = store.find(record.media_id)
+    assert found is not None
+    assert found.read_bytes() == b"synthetic-image-bytes"
+    assert store.get_ocr(record.media_id) == "text"
+    assert (real / MEDIA_ID[:2] / f"{MEDIA_ID}.png").is_file()
+
+
+def test_a_shard_symlinked_out_of_the_root_is_refused(tmp_path) -> None:
+    """A valid id whose shard directory leads outside the root is still refused."""
+    data = b"synthetic-image-bytes"
+    media_id = hashlib.sha256(data).hexdigest()
+    store = _nested_store(tmp_path)
+    store.root.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / f"{media_id}.png").write_bytes(data)
+    (outside / f"{media_id}{OCR_SIDECAR_SUFFIX}").write_bytes(b"\nsecret text")
+    try:
+        (store.root / media_id[:2]).symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating symlinks is not permitted here")
+
+    assert store.find(media_id) is None
+    assert store.get_ocr(media_id) is None
+    with pytest.raises(ValueError, match="leaves the store root"):
+        store.put(data, ext="gif")
+    assert not (outside / f"{media_id}.gif").exists()
+
+
+@pytest.mark.parametrize("ext", ["png/../x", "png\\..\\x", "png:s", "", ".", "p g", "a" * 11])
+def test_put_refuses_an_extension_that_is_not_plain(tmp_path, ext) -> None:
+    store = _nested_store(tmp_path)
+
+    with pytest.raises(ValueError, match="not a plain file extension"):
+        store.put(b"synthetic-image-bytes", ext=ext)
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
+def test_put_still_normalizes_case_and_a_leading_dot(tmp_path) -> None:
+    record = MediaStore(tmp_path).put(b"synthetic-image-bytes", ext=".PNG")
+
+    assert record.ext == "png"
+    assert record.path.name == f"{record.media_id}.png"

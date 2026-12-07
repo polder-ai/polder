@@ -530,7 +530,7 @@ class ZipFetcher(BaseFetcher):
                     # An empty mime lets the store derive it from the extension,
                     # which for a sniffed image is the only honest answer.
                     record = store.put(data, ext=ext, mime=store_mime)
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     logger.warning("could not store image %s: %s", file_name, exc)
                     counters.store_errors += 1
                     continue
@@ -596,7 +596,7 @@ class ZipFetcher(BaseFetcher):
             return text
         try:
             store.put_ocr(media_id, text, params=params)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             logger.warning("could not cache OCR text for %s: %s", media_id[:12], exc)
         return text
 
