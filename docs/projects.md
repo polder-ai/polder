@@ -162,10 +162,11 @@ section in `agents/filesystem/config.yaml` (`max_file_size_mb`, `allowed_extensi
 two in line: when you raise the size limit, raise it in both files. See the
 [agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#projects).
 
-**Upgrading.** `doc` and `xls` are new in the default list. If your `polder.yaml` already sets
-`projects.allowedExtensions`, Polder keeps that list: add `doc` and `xls` to it, and to
-`allowed_extensions` in the agent's `config.yaml`, to accept them. Without a list of your own you
-get the new default.
+**Upgrading.** `doc` and `xls` are new in the default list. A list that is exactly the one
+beta.1 and beta.2 shipped, `pdf, docx, xlsx, txt, md, html` in that order, counts as unchanged and
+gets the new default, in `polder.yaml` and in the agent's `config.yaml`. Any other list stays as
+you wrote it: to keep `doc` and `xls` out, change the order of that list. Without a list of your
+own you get the new default.
 
 Indexing runs one job at a time by default (`max_concurrent_jobs: 1` in the agent's
 configuration), and it competes with other work for the CPU. On a small machine, a large upload

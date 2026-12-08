@@ -383,6 +383,45 @@ describe('validate()', () => {
       });
     });
 
+    it('gives the list beta.1 and beta.2 shipped the current default, with doc and xls', () => {
+      const projects = { allowedExtensions: ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html'] };
+      expect(validate({ ...MINIMAL, projects }, 'dev', ROOT).projects.allowedExtensions).toEqual([
+        ...PROJECT_EXTENSIONS,
+      ]);
+    });
+
+    it.each([
+      // Reordered: the documented way to keep doc and xls out.
+      [
+        ['docx', 'pdf', 'xlsx', 'txt', 'md', 'html'],
+        ['docx', 'pdf', 'xlsx', 'txt', 'md', 'html'],
+      ],
+      [
+        ['pdf', 'docx', 'xlsx', 'txt', 'md'],
+        ['pdf', 'docx', 'xlsx', 'txt', 'md'],
+      ],
+      [
+        ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html', 'xls'],
+        ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html', 'xls'],
+      ],
+      [
+        ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html', 'pdf'],
+        ['pdf', 'docx', 'xlsx', 'txt', 'md', 'html'],
+      ],
+    ])('keeps the edited list %j as written', (allowedExtensions, expected) => {
+      const projects = { allowedExtensions };
+      expect(validate({ ...MINIMAL, projects }, 'dev', ROOT).projects.allowedExtensions).toEqual(
+        expected,
+      );
+    });
+
+    it('gives a projects section without allowedExtensions every file type', () => {
+      const projects = { maxFileSizeMb: 10 };
+      expect(validate({ ...MINIMAL, projects }, 'dev', ROOT).projects.allowedExtensions).toEqual([
+        ...PROJECT_EXTENSIONS,
+      ]);
+    });
+
     it.each([
       [
         { allowedExtensions: ['pdf', 'zip'] },

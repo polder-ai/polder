@@ -409,3 +409,45 @@ def test_projects_settings_are_read_and_normalized(tmp_path):
 def test_invalid_projects_settings_stop_the_load(tmp_path, projects):
     with pytest.raises(ValueError, match="projects"):
         load_config(_config(tmp_path, projects))
+
+
+@pytest.mark.parametrize(
+    "shipped",
+    [
+        '["pdf", "docx", "xlsx", "txt", "md", "html"]',
+        # The loader's normalization (case, leading dot) applies before the comparison.
+        '[".PDF", "docx", "XLSX", "txt", "md", ".html"]',
+    ],
+)
+def test_the_list_beta_2_shipped_gets_the_current_default(tmp_path, caplog, shipped):
+    with caplog.at_level("WARNING", logger="filesystem.config"):
+        settings = load_config(_config(tmp_path, f"projects:\n  allowed_extensions: {shipped}\n"))
+    assert settings.projects.allowed_extensions == list(PROJECT_EXTENSIONS)
+    assert {"doc", "xls"} <= set(settings.projects.allowed_extensions)
+    assert "projects.allowed_extensions" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("edited", "expected"),
+    [
+        # Reordered: the documented way to keep doc and xls out.
+        (
+            '["docx", "pdf", "xlsx", "txt", "md", "html"]',
+            ["docx", "pdf", "xlsx", "txt", "md", "html"],
+        ),
+        ('["pdf", "docx", "xlsx", "txt", "md"]', ["pdf", "docx", "xlsx", "txt", "md"]),
+        (
+            '["pdf", "docx", "xlsx", "txt", "md", "html", "doc"]',
+            ["pdf", "docx", "xlsx", "txt", "md", "html", "doc"],
+        ),
+        (
+            '["pdf", "docx", "xlsx", "txt", "md", "html", "pdf"]',
+            ["pdf", "docx", "xlsx", "txt", "md", "html"],
+        ),
+    ],
+)
+def test_an_edited_extension_list_is_left_as_written(tmp_path, caplog, edited, expected):
+    with caplog.at_level("WARNING", logger="filesystem.config"):
+        settings = load_config(_config(tmp_path, f"projects:\n  allowed_extensions: {edited}\n"))
+    assert settings.projects.allowed_extensions == expected
+    assert "projects.allowed_extensions" not in caplog.text

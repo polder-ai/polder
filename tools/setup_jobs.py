@@ -49,14 +49,16 @@ it as one-off child processes under its own supervision. This module holds both 
 
 The filesystem agent's root is rewritten only while its config is untouched: byte for byte the
 example setup copies (``agents/filesystem/config.example.yaml``; line ends do not count), or what
-this job wrote for an earlier folder. A config edited by hand is never changed; the job says how
-to set the folder there.
+this job wrote for an earlier folder. The example that 0.1.0-beta.1 and beta.2 shipped counts too
+(a pinned digest): updates keep the copy setup made of it. A config edited by hand is never
+changed; the job says how to set the folder there.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import importlib.util
 import json
 import os
@@ -460,6 +462,16 @@ _KEY_LINE = re.compile(r"""^\s*-\s*key:\s*["']?(?P<key>[^"'#\s]+)["']?\s*(#.*)?$
 _PATH_LINE = re.compile(r"^(?P<indent>\s*)path:\s*\S")
 _ITEM_LINE = re.compile(r"^\s*-\s")
 
+#: SHA-256 of ``agents/filesystem/config.example.yaml`` as 0.1.0-beta.1 and 0.1.0-beta.2 shipped
+#: it (the same bytes at both tags, ``\n`` line ends). Setup copied it to the agent's config.yaml
+#: and updates keep that copy, so it still counts as untouched, also with a folder this job set
+#: (#308). Any other difference makes it edited: write_root replaces the whole file.
+_EARLIER_EXAMPLE_SHA256 = frozenset(
+    {"ee5145c30f90947f3d72b422d1fcd7f04fbec8713792f0813e25d9893f46dc83"}
+)
+#: The root ``path:`` line of those examples, put back before hashing a copy.
+_EARLIER_EXAMPLE_ROOT_LINE = '      path: "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}"\n'
+
 
 def _text(raw: bytes) -> str | None:
     """``raw`` as text with ``\\n`` line ends; None when it is not UTF-8."""
@@ -476,23 +488,49 @@ def set_root(template: str, folder: str) -> str:
     as ``folder``.
     """
     lines = template.splitlines(keepends=True)
+    at = _root_path_line(lines)
+    found = _PATH_LINE.match(lines[at]) if at is not None else None
+    if at is None or found is None:
+        raise ValueError(f"the filesystem config has no `{ROOT_KEY}` root with a `path:`")
+    ending = "\n" if lines[at].endswith("\n") else ""
+    # JSON is a YAML double-quoted scalar; ASCII only, so no line separator slips in.
+    lines[at] = f"{found.group('indent')}path: {json.dumps(folder)}{ending}"
+    result = "".join(lines)
+    if _first_root(result) != folder:
+        raise ValueError("the folder does not read back from the config")
+    return result
+
+
+def _root_path_line(lines: Sequence[str]) -> int | None:
+    """The index of the ``path:`` line of the ``corpus`` root in ``lines``; None without one."""
     for index, line in enumerate(lines):
         match = _KEY_LINE.match(line)
         if match is None or match.group("key") != ROOT_KEY:
             continue
         for at in range(index + 1, len(lines)):
-            found = _PATH_LINE.match(lines[at])
-            if found is not None:
-                ending = "\n" if lines[at].endswith("\n") else ""
-                # JSON is a YAML double-quoted scalar; ASCII only, so no line separator slips in.
-                lines[at] = f"{found.group('indent')}path: {json.dumps(folder)}{ending}"
-                result = "".join(lines)
-                if _first_root(result) != folder:
-                    raise ValueError("the folder does not read back from the config")
-                return result
+            if _PATH_LINE.match(lines[at]) is not None:
+                return at
             if _ITEM_LINE.match(lines[at]):
                 break
-    raise ValueError(f"the filesystem config has no `{ROOT_KEY}` root with a `path:`")
+    return None
+
+
+def _earlier_example(text: str) -> str | None:
+    """The example an earlier release shipped, when ``text`` differs from it at most in the root.
+
+    ``text`` has ``\\n`` line ends. Its root ``path:`` line is put back as shipped, and the result
+    must hash to :data:`_EARLIER_EXAMPLE_SHA256`; root_state then checks that this job wrote the
+    root line. None for any other text.
+    """
+    lines = text.splitlines(keepends=True)
+    at = _root_path_line(lines)
+    if at is None:
+        return None
+    lines[at] = _EARLIER_EXAMPLE_ROOT_LINE
+    restored = "".join(lines)
+    if hashlib.sha256(restored.encode("utf-8")).hexdigest() not in _EARLIER_EXAMPLE_SHA256:
+        return None
+    return restored
 
 
 def _first_root(text: str) -> str | None:
@@ -509,6 +547,7 @@ def root_state(current: bytes | None, example: bytes) -> tuple[str, str | None]:
 
     ``missing`` (no config), ``sample`` (the example, untouched: the sample corpus), ``set`` (the
     example with a folder this job set), or ``edited`` (changed by hand: the job leaves it alone).
+    The example that 0.1.0-beta.1 and beta.2 shipped counts as the example too (#308).
     """
     if current is None:
         return "missing", None
@@ -517,12 +556,16 @@ def root_state(current: bytes | None, example: bytes) -> tuple[str, str | None]:
         return "edited", None
     path = _first_root(text)
     template = _text(example)
-    if template is not None and text == template:
+    earlier = _earlier_example(text)
+    if text in (template, earlier):
         return "sample", path
-    if template is not None and path is not None:
-        with contextlib.suppress(ValueError):
-            if set_root(template, path) == text:
-                return "set", path
+    if path is not None:
+        for base in (template, earlier):
+            if base is None:
+                continue
+            with contextlib.suppress(ValueError):
+                if set_root(base, path) == text:
+                    return "set", path
     return "edited", path
 
 

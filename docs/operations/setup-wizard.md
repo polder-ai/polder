@@ -193,9 +193,13 @@ Once setup is finished, `/setup` shows that Polder is set up and how to change t
   the agent restarts, a question that needs it may fail, and indexing is refused until the restart
   is done. A project document that is being converted or indexed at that moment is queued again when
   the agent is back; an upload that has not finished when the agent stops fails and has to be sent
-  again. A configuration edited by hand is left alone: the page says where to set the folder, then
-  restart Polder. If the restart fails, the page says to restart Polder and keeps indexing off: stop
-  Polder (`Polder.cmd stop`, `./Polder.command stop`, or `polder stop`), start it again, then index.
+  again. Choosing a folder writes the current example configuration with that folder, also over an
+  unchanged one that an earlier beta created. That older file used LibreOffice, when installed,
+  for `.doc` and `.xls`; the new one uses the built-in readers, which read no images and skip
+  files over 20 MB. A configuration edited by hand is left alone: the
+  page says where to set the folder, then restart Polder. If the restart fails, the page says to
+  restart Polder and keeps indexing off: stop Polder (`Polder.cmd stop`, `./Polder.command stop`,
+  or `polder stop`), start it again, then index.
 - **Hardware profile or models:** the browser does not change these after setup; the supervisor
   refuses with "Polder is set up already". In a developer checkout, run
   `python3 tools/setup.py --profile auto`. In an installed Polder, stop Polder, delete

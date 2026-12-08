@@ -114,7 +114,9 @@ download LibreOffice.
 - **An unsupported upload ends `failed`** with the reason `parse_failed`.
 - **The default list grows** to `pdf, docx, xlsx, txt, md, html, doc, xls`. A configuration that
   sets `projects.allowedExtensions` itself keeps its list until the administrator adds `doc` and
-  `xls`.
+  `xls`, with one exception (#306): exactly the list that beta.1 and beta.2 shipped, in the same
+  order, counts as unchanged and gets the new default, because first setup copied it into every
+  install.
 
 **Parser versions** of `doc` and `xls` go from 5 to 6.
 

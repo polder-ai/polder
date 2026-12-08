@@ -172,10 +172,15 @@ that detects LibreOffice for you is planned in
 [#239](https://github.com/polder-ai/polder/issues/239) and does not exist yet.
 
 **Upgrading.** The parser versions of `doc` and `xls` are now 6, so the next run parses every
-existing `.doc` and `.xls` once more. The parser version does not depend on `method`. If you
-indexed these files through LibreOffice and want to keep their images, put `method: "libreoffice"`
-for `doc` and `xls` in your own `config.yaml` before that run. With `native`, the image markers of
-the old route disappear from these files.
+existing `.doc` and `.xls` once more. The parser version does not depend on `method`. A
+`config.yaml` that 0.1.0-beta.1 or beta.2 created still has `method: "libreoffice"` for `doc` and
+`xls`, `libreoffice_path: "soffice"`, and no `max_bytes_mb` for either, and updates keep it. With
+`soffice` on the `PATH`, LibreOffice keeps converting these files and their images stay; without
+it, the built-in reader runs after one warning. For the built-in readers, the `unsupported` status,
+and the 20 MB cap of the current example, set `method: "native"` and `max_bytes_mb: 20` for both.
+With `native`, files parsed from then on have no image markers. If you never changed
+that `config.yaml`, choosing the documents folder in the setup wizard replaces it with the current
+example and that folder, which sets all of this.
 
 ## Endpoints
 
