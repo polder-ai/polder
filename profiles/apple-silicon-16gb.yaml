@@ -14,10 +14,11 @@
 #
 # Memory: the model files are 2.7 GB (Qwen3.5-4B Q4_K_M) and 1.2 GB (bge-m3 F16), see
 # tools/models.yaml; the KV cache and the buffers come on top, on the GPU too. The reranker, the
-# agents, and the gateway run on the CPU side. An estimate, not a measurement: Polder takes about
-# half of 16 GB, so it should fit next to macOS, with little room left for other large apps.
-# Unified memory is shared with macOS and the apps you run. For large corpora, index on an
-# ingest machine (apple-silicon-36gb).
+# agents, and the gateway run on the CPU side. Polder stays under about 10 GB by the models.yaml
+# allowances (model files, context, server overhead, and the rest of the stack); the rest is for
+# macOS and your apps. An estimate, not a measurement: it should fit next to macOS on a 16 GB
+# machine, with little room left for other large apps. Unified memory is shared with macOS and
+# the apps you run. For large corpora, index on an ingest machine (apple-silicon-36gb).
 #
 # Not measured on a 16 GB machine yet.
 
@@ -34,8 +35,8 @@ profile:
     backends: [metal]
     # min has 2 GB of slack: it matches from 14 GB visible, so 8 GB Macs fall back to cpu-16gb.
     # max has no slack: 28 sits between the 24 and 32 GB sizes, so 32 GB and larger Macs get
-    # apple-silicon-32gb. This profile has one more rule than apple-silicon-32gb (min and max
-    # count separately), so the two never tie.
+    # apple-silicon-32gb, -48gb, or -64gb. The ranges of the four Apple serving profiles are
+    # disjoint, so they never tie.
     memory_gb: { min: 16, max: 28 }
   expect:
     unified_memory_gb_min: 16

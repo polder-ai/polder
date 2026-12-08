@@ -1,0 +1,76 @@
+# apple-silicon-64gb: an Apple Silicon Mac with 64 GB of unified memory or more, as one serving
+# machine.
+#
+# Role: serving. This machine answers questions: the agents' HTTP APIs, fusion, rerank, the API
+# gateway, the shared embedding server (llama-server with bge-m3 on 127.0.0.1:8010), and the
+# inference server (llama-server on 127.0.0.1:8005). Like apple-silicon-32gb it also indexes its
+# own corpora, through the shared embedding server (embeddings.service_for_rebuild below). For an
+# Apple Silicon machine that only builds indexes, see apple-silicon-36gb.
+#
+# GPU work runs on Metal in llama.cpp (the macOS arm64 build): both llama-server instances run
+# with every layer on the GPU, as run-all adds --n-gpu-layers from llama.gpu_layers. The
+# filesystem classifier uses the inference server too (classifier.backend openai in
+# config.example.yaml), so no Ollama is needed.
+#
+# Model: Qwen3.6-35B-A3B in the higher UD-Q6_K quantization (27.3 GB) with a context of 16384
+# tokens. The same mixture-of-experts model as apple-silicon-48gb (about 3 billion of 35 billion
+# parameters active per token), with less quantization loss. Provisional: an A/B test against the
+# UD-Q4_K_M file decides; if Q6_K is not visibly better, this profile switches to the Q4_K_M file.
+# Thinking is off, as for the other profiles (see tools/models.yaml). Larger Macs (96, 128, and
+# 192 GB) get this profile too, with the same model.
+#
+# Memory: Polder stays under about 48 GB by the models.yaml allowances (model files, context,
+# server overhead, and the rest of the stack); the rest is for macOS and your apps. That keeps
+# about 16 GB free on a 64 GB Mac, and 48 GB is also about the default share of unified memory
+# that macOS lets the GPU use (roughly 75%). An estimate, not a measurement. Unified memory is
+# shared with macOS and the apps you run; leave room for them.
+
+profile:
+  id: apple-silicon-64gb
+  role: serving
+  description: "Apple Silicon (M-series), 64 GB unified memory or more, Metal, macOS"
+  reason: "it runs a large language model and the embeddings on the graphics processor through Metal, and keeps room for your other apps."
+  match:
+    os: macos
+    arch: arm64
+    gpu_vendor: apple
+    unified_memory: true
+    backends: [metal]
+    # min has 2 GB of slack: it matches from 62 GB visible, so 48 GB Macs keep apple-silicon-48gb.
+    # No max: every larger Mac (96, 128, 192 GB) gets this profile. It has one rule less than the
+    # others, but the ranges of the four Apple serving profiles are disjoint, so they never tie.
+    memory_gb: { min: 64 }
+  expect:
+    unified_memory_gb_min: 64
+
+  inference:
+    # A tools/models.yaml name. 16384 tokens of context are a small part of the budget above.
+    model: qwen3.6-35b-a3b-ud-q6_k
+    ctx_size: 16384
+  llama:
+    backend: metal
+    # Layers offloaded to the GPU by every llama-server run-all starts.
+    gpu_layers: 99
+  setup:
+    # classifier = the Ollama client for the filesystem agent,
+    # model = torch and sentence-transformers for the rerank service.
+    extras: [classifier, model]
+
+components:
+  filesystem:
+    embeddings:
+      # Index rebuilds use the shared embedding server on Metal, so the machine needs the GGUF
+      # embedding model plus the bge-m3 tokenizer files, and no in-process bge-m3 weights.
+      service_for_rebuild: true
+
+  confluence:
+    embeddings:
+      service_for_rebuild: true
+
+  jira:
+    embeddings:
+      service_for_rebuild: true
+
+# Not measured yet: no published numbers for this hardware class. See profiles/README.md to
+# contribute yours.
+measured: {}

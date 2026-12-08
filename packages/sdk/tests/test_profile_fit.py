@@ -17,6 +17,7 @@ from polder_sdk.model_fit import (
     FITS,
     NO_MODELS_REASON,
     SKIPPED,
+    MachineMemory,
     check_fit,
     load_inventory,
     smallest_machine,
@@ -86,4 +87,32 @@ def test_default_ctx_size_equals_run_all_inference_ctx_size():
     assert (
         load_inventory(MODELS_YAML).allowances.default_ctx_size
         == run_all["services"]["inference"]["ctx_size"]
+    )
+
+
+# What Polder may use on a Mac, in GiB (owner decision for #280): the budget keeps the Mac usable
+# for other apps. A 64 GB Mac keeps about 16 GB free, and 48 GB is also macOS's default Metal
+# working-set limit of about 75%. The check counts the system reserve on top of the budget, so
+# each profile must fit a unified-memory machine of budget + system_reserve_gb.
+APPLE_BUDGETS_GIB = {
+    "apple-silicon-16gb": 10,
+    "apple-silicon-32gb": 20,
+    "apple-silicon-48gb": 36,
+    "apple-silicon-64gb": 48,
+}
+
+
+@pytest.mark.parametrize(("profile_id", "budget"), sorted(APPLE_BUDGETS_GIB.items()))
+def test_an_apple_serving_profile_stays_within_its_memory_budget(profile_id, budget):
+    inventory = load_inventory(MODELS_YAML)
+    size = budget + inventory.allowances.system_reserve_gb
+    machine = MachineMemory(memory_gb=size, gpu_memory_gb=size, gpu_unified=True)
+
+    result = check_fit(
+        load_profile(profile_id, directory=REPO_ROOT / "profiles"), inventory, machine
+    )
+
+    assert result.status == FITS, (
+        f"{profile_id}: {result.message}. Its models need more than the {budget} GB budget "
+        "plus the system reserve."
     )

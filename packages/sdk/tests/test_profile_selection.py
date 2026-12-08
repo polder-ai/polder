@@ -262,6 +262,11 @@ FIXTURES = {
     "m-series-24gb": mac("Apple M4", 24),
     "m-series-32gb": mac("Apple M2 Max", 32),
     "m-series-36gb": mac("Apple M3 Pro", 36),
+    "m-series-48gb": mac("Apple M4 Pro", 48),
+    "m-series-64gb": mac("Apple M2 Max", 64),
+    "m-series-96gb": mac("Apple M2 Ultra", 96),
+    "m-series-128gb": mac("Apple M4 Max", 128),
+    "m-series-192gb": mac("Apple M2 Ultra", 192),
     "ryzen-ai-max-windows": ryzen_ai_max_windows(),
     "ryzen-ai-max-linux-llama": ryzen_ai_max_linux_with_llama(),
     "ryzen-ai-max-windows-llama": ryzen_ai_max_windows_with_llama(),
@@ -301,6 +306,11 @@ def with_community(monkeypatch) -> list[Profile]:
         ("m-series-24gb", "apple-silicon-16gb"),
         ("m-series-32gb", "apple-silicon-32gb"),
         ("m-series-36gb", "apple-silicon-32gb"),
+        ("m-series-48gb", "apple-silicon-48gb"),
+        ("m-series-64gb", "apple-silicon-64gb"),
+        ("m-series-96gb", "apple-silicon-64gb"),
+        ("m-series-128gb", "apple-silicon-64gb"),
+        ("m-series-192gb", "apple-silicon-64gb"),
         ("ryzen-ai-max-windows", "amd-unified-64gb"),
         ("ryzen-ai-max-linux-llama", "amd-unified-64gb"),
         ("ryzen-ai-max-windows-llama", "amd-unified-64gb"),
@@ -346,12 +356,50 @@ def test_an_8_gb_mac_falls_back_and_hears_about_the_profile_it_misses():
     )
 
 
-@pytest.mark.parametrize("fixture", ["m-series-32gb", "m-series-36gb"])
-def test_a_large_mac_is_not_told_the_16_gb_profile_almost_fits(fixture):
-    """A profile that misses only because of its memory max is no near miss."""
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "m-series-16gb",
+        "m-series-18gb",
+        "m-series-24gb",
+        "m-series-32gb",
+        "m-series-36gb",
+        "m-series-48gb",
+        "m-series-64gb",
+        "m-series-96gb",
+        "m-series-128gb",
+        "m-series-192gb",
+    ],
+)
+def test_a_mac_with_a_profile_hears_about_no_near_miss(fixture):
+    """A profile that misses only because of its memory max is no near miss, and a larger
+    profile's floor is not one either: the chosen profile is the most specific one."""
     selection = select_profile(FIXTURES[fixture], shipped())
 
-    assert not any("apple-silicon-16gb" in warning for warning in selection.warnings)
+    assert not any("fits this computer except for its memory" in w for w in selection.warnings)
+
+
+def test_an_8_gb_mac_hears_only_about_the_nearest_profile_above_it():
+    selection = select_profile(FIXTURES["m-series-8gb"], shipped())
+
+    near = [w for w in selection.warnings if "fits this computer except for its memory" in w]
+    assert len(near) == 1
+    assert near[0].startswith("apple-silicon-16gb fits")
+
+
+def test_a_near_miss_with_no_more_rules_than_the_choice_is_not_mentioned():
+    chosen = Profile(id="chosen", role="serving", match={"os": "macos", "arch": "arm64"})
+    flat = Profile(id="flat", role="serving", match={"os": "macos", "memory_gb": {"min": 64}})
+    above = Profile(
+        id="above",
+        role="serving",
+        match={"os": "macos", "arch": "arm64", "memory_gb": {"min": 64}},
+    )
+
+    selection = select_profile(FIXTURES["m-series-16gb"], [chosen, flat, above])
+
+    assert selection.profile_id == "chosen"
+    assert [w.split()[0] for w in selection.warnings if "except for its memory" in w] == ["above"]
 
 
 def test_the_reason_names_memory_and_the_gpu_for_a_unified_amd_machine():
