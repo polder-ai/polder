@@ -68,6 +68,34 @@ components:
     embeddings:
       service_for_rebuild: true
 
-# Not measured yet: no published numbers for this hardware class. See profiles/README.md to
-# contribute yours.
-measured: {}
+# Measured on a 64 GB Apple Silicon Mac (M5 Pro) with this profile, not on a 48 GB Mac: the
+# speed of a base chip with fewer GPU cores will be lower. tools/run-all.yaml as shipped
+# (--cache-ram 1024). Memory is the resident size of the inference llama-server.
+measured:
+  inference_by_prompt_size:
+    date: "2026-12-08"
+    tool: "tools/bench-inference.py"
+    profile: "apple-silicon-48gb"
+    os: "macos 27.2.1"
+    hardware: "Apple M5 Pro"
+    llama_cpp: "b11803-a37cc4610"
+    model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+    ctx_size: 16384
+    method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
+    results:
+      - { prompt_tokens: 115, prompt_tokens_per_s: 586.4, generation_tokens_per_s: 70.0, time_to_first_token_s: 0.21 }
+      - { prompt_tokens: 1024, prompt_tokens_per_s: 1593.2, generation_tokens_per_s: 69.3, time_to_first_token_s: 0.66 }
+      - { prompt_tokens: 4126, prompt_tokens_per_s: 1733.5, generation_tokens_per_s: 67.4, time_to_first_token_s: 2.40 }
+      - { prompt_tokens: 7444, prompt_tokens_per_s: 1667.8, generation_tokens_per_s: 65.3, time_to_first_token_s: 4.48 }
+      - { prompt_tokens: 13106, prompt_tokens_per_s: 1563.3, generation_tokens_per_s: 62.3, time_to_first_token_s: 8.40 }
+    skipped: []
+  memory:
+    inference_server_rss_gb: "21.9 idle, about 23 after the benchmark and the eval"
+    kv_cache: "320 MiB at ctx 16384 (20480 bytes per token); recurrent state 251 MiB for 4 slots"
+  answer_quality:
+    tool: "services/fusion/eval/run_eval.py (50 Dutch items, synthetic), 3 runs"
+    citation_correctness: "100%"
+    hallucination_rate: "2-4%"
+    multi_source_coherence: "58%"
+    answers_in_english: "0-1 of 50"
+    latency_p50_s: "0.70 (one run with the shipped run-all.yaml)"

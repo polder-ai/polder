@@ -6,3 +6,6 @@
   `apple-silicon-32gb` needs the new model file: run
   `uv run python tools/download-models.py download --profile apple-silicon-32gb`, or import the
   new offline model pack (#280).
+- The inference server's prompt cache is capped at 1 GiB (`--cache-ram 1024` in
+  `tools/run-all.yaml`). The llama.cpp default of 8 GiB let it grow by 3.5 to 5.6 GB outside the
+  memory budget, for no measurable speed gain (#280).
