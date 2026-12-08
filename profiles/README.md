@@ -29,8 +29,10 @@ Community-contributed profiles live in [`community/`](community/), for example
 ## Apple Silicon: model and memory budget per class
 
 The four Apple Silicon serving profiles split the Macs by unified memory. Each class runs the
-language model that fits its memory budget, with Metal and all layers on the GPU. None of them has
-measurements yet: speed and answer quality are not measured yet.
+language model that fits its memory budget, with Metal and all layers on the GPU. Speed and answer
+quality are measured on one 64 GB Mac only (see
+[Measured on a 64 GB Mac](#measured-on-a-64-gb-mac)). On a Mac with 16, 32, or 48 GB, speed is
+unverified: expect it to be lower, because those Macs often have fewer GPU cores.
 
 | Memory | Profile | Language model | Context | Budget |
 |---|---|---|---|---|
@@ -38,24 +40,49 @@ measurements yet: speed and answer quality are not measured yet.
 | 16 to 24 GB | `apple-silicon-16gb` | Qwen3.5-4B Q4_K_M | 8192 tokens | up to 10 GiB |
 | 32 to 36 GB | `apple-silicon-32gb` | Qwen3.5-9B Q4_K_M | 16384 tokens | up to 20 GiB |
 | 48 GB | `apple-silicon-48gb` | Qwen3.6-35B-A3B UD-Q4_K_M | 16384 tokens | up to 36 GiB |
-| 64 GB or more | `apple-silicon-64gb` | Qwen3.6-35B-A3B UD-Q6_K (provisional) | 16384 tokens | up to 48 GiB |
+| 64 GB or more | `apple-silicon-64gb` | Qwen3.6-35B-A3B UD-Q4_K_M (same file as 48 GB) | 16384 tokens | up to 48 GiB |
 
 - **Budget** is what Polder itself needs on the machine, by the allowances in
   [Memory: the models must fit](#memory-the-models-must-fit): the model files, the context,
   `server_overhead_gb`, and `stack_gb`, without `system_reserve_gb`. The rest of the memory stays
   free for macOS and your other apps. The 64 GB class keeps about 16 GB free for other apps.
-- **The 64 GB model is provisional.** The profile starts with the larger UD-Q6_K file of the
-  same model. If a comparison against UD-Q4_K_M on a real Mac shows no visible difference in
-  answers, the profile switches to the UD-Q4_K_M file and the Q6 entry leaves
-  `tools/models.yaml`. Macs with 96 GB or more also get `apple-silicon-64gb`.
+- **The inference server's prompt cache is capped.** `tools/run-all.yaml` starts it with
+  `--cache-ram 1024`. The llama.cpp default of 8192 MiB let the server grow by 3.5 to 5.6 GB after
+  a benchmark, outside the budget, with no gain in speed.
+- **The 64 GB class uses the same model file as 48 GB.** A comparison on a 64 GB Mac of the
+  UD-Q6_K file against UD-Q4_K_M showed the same answer quality. Q6_K was about 5% slower and took
+  7 GB more memory, so it left `tools/models.yaml`. The two profiles differ in the Macs they match
+  and in their budget. Macs with 96 GB or more also get `apple-silicon-64gb`.
 - **An 8 GB Mac has no serving profile.** The fixed allowances (`stack_gb` 4 and
   `system_reserve_gb` 3) already take 7 of its 8 GB before any model is loaded, and the smallest
-  serving model file alone is about 2.6 GB. The Mac falls back to `cpu-16gb`, with a warning. Use
+  serving model file alone is about 2.7 GB. The Mac falls back to `cpu-16gb`, with a warning. Use
   it as a client: open Polder in the browser against a machine that serves.
 - **The ranges do not overlap.** Selection allows 2 GB of slack below each minimum, so the
   classes are 14 to 28 GB, 30 to 42 GB, 46 to 56 GB, and 62 GB or more, and no two profiles tie.
 - **A Mac that already recorded a profile keeps it** until you choose again. See
   [Never switching silently](#never-switching-silently).
+
+### Measured on a 64 GB Mac
+
+All numbers come from one Apple M5 Pro Mac with 64 GB, macOS 27.2, and llama.cpp b11803 on Metal
+(December 2026). Time to first token (TTFT) is for a prompt of about 7.4k tokens. The evaluation
+is the fusion eval on 50 Dutch questions, three runs each.
+
+| Profile | Model | TTFT | Generation | Inference server memory | Evaluation |
+|---|---|---|---|---|---|
+| `apple-silicon-16gb` | Qwen3.5-4B Q4_K_M | 3.6 s | 72 tok/s | 3.2 GB idle, 5 GB after use | citations 95-100%, hallucination 4-6%, multi-source 33%, 2 of 50 answers in English |
+| `apple-silicon-32gb` | Qwen3.5-9B Q4_K_M | 6.3 s | 45 tok/s | 6.2 GB idle, 9 GB after use | citations 100%, hallucination 2-4%, multi-source 67-75%, 0 of 50 in English |
+| `apple-silicon-48gb`, `apple-silicon-64gb` | Qwen3.6-35B-A3B UD-Q4_K_M | 4.5 s | 65 tok/s | 22 GB idle, 23 GB after use | citations 100%, hallucination 2-4%, multi-source 58%, 0 to 1 of 50 in English |
+
+- The 35B model generates faster than the 9B model although it is larger: only about 3 billion of
+  its 35 billion parameters are active per token. It still needs the whole 22.1 GB file in memory.
+- The rest of the stack took about 1.3 GB for the embedding server and 1.7 GB for rerank. Fusion
+  and document tools took less than 0.1 GB each. Agents and the gateway were not measured.
+- The evaluation reports no abstain rate: it reads 0% for every model, because it accepts only
+  the exact catalog phrase, although all models declined the unanswerable questions
+  ([#310](https://github.com/polder-ai/polder/issues/310)).
+- On a 16 GB Mac the measured stack comes close to the 10 GiB budget, so little room is left for
+  other large apps.
 
 ## Roles
 

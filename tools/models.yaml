@@ -251,17 +251,18 @@ models:
     target_path: models/Qwen3.5-9B-Q4_K_M.gguf
     sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
     size: 5680522464
-    # Derived from config.json, not measured: full attention on 8 of 32 layers, 4 KV heads,
-    # head_dim 256 -> 8 x 4 x 256 x 2 (K and V) x 2 bytes (F16) = 32768 bytes per token. Replace
-    # it with the `llama_kv_cache` size in llama-server's startup log, divided by the context
-    # size, once measured.
+    # Measured with llama.cpp b11803 on Metal (2026-12): KV buffer 512 MiB at --ctx-size 16384,
+    # so 32768 bytes per token, as config.json predicts (full attention on 8 of 32 layers, 4 KV
+    # heads, head_dim 256 -> 8 x 4 x 256 x 2 (K and V) x 2 bytes).
     context_bytes_per_token: 32768
     license: Apache-2.0
     profiles: [apple-silicon-32gb]
 
-  # The language model of apple-silicon-48gb: a mixture-of-experts model (35B parameters, about
-  # 3B active per token), so it is much faster than its size suggests but needs all of the file
-  # in memory. The 3.6 chat template turns thinking off only when enable_thinking is false;
+  # The language model of apple-silicon-48gb and apple-silicon-64gb: a mixture-of-experts model
+  # (35B parameters, about 3B active per token), so it is much faster than its size suggests but
+  # needs all of the file in memory. An A/B against UD-Q6_K on a 64 GB Mac (Dutch fusion eval,
+  # 3 runs each) showed no difference in answer quality, while Q6_K was about 5% slower and took
+  # 7 GB more memory, so both profiles use this file. The 3.6 chat template turns thinking off only when enable_thinking is false;
   # run-all passes --chat-template-kwargs '{"enable_thinking":false}' to every llama-server and
   # the classifier sends it per request, so answers come without a thinking phase. Unlike the
   # 3.5 templates, this one silently drops a system message that is not the first message
@@ -274,29 +275,12 @@ models:
     target_path: models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
     sha256: "ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61"
     size: 22134528992
-    # Derived from config.json, not measured: full attention on 10 of 40 layers, 2 KV heads,
-    # head_dim 256 -> 10 x 2 x 256 x 2 (K and V) x 2 bytes (F16) = 20480 bytes per token. Replace
-    # it with the `llama_kv_cache` size in llama-server's startup log, divided by the context
-    # size, once measured.
+    # Measured with llama.cpp b11803 on Metal (2026-12): KV buffer 320 MiB at --ctx-size 16384,
+    # so 20480 bytes per token, as config.json predicts (full attention on 10 of 40 layers, 2 KV
+    # heads, head_dim 256 -> 10 x 2 x 256 x 2 (K and V) x 2 bytes).
     context_bytes_per_token: 20480
     license: Apache-2.0
-    profiles: [apple-silicon-48gb]
-
-  # The same model in a higher quantization, provisionally for apple-silicon-64gb. An A/B
-  # against the Q4_K_M file above decides: if Q6_K is not visibly better, 64 GB Macs switch to
-  # the Q4_K_M file and this entry goes. Thinking is off as described above.
-  - name: qwen3.6-35b-a3b-ud-q6_k
-    kind: gguf
-    repo_id: unsloth/Qwen3.6-35B-A3B-GGUF
-    filename: Qwen3.6-35B-A3B-UD-Q6_K.gguf
-    revision: "a483e9e6cbd595906af30beda3187c2663a1118c"
-    target_path: models/Qwen3.6-35B-A3B-UD-Q6_K.gguf
-    sha256: "4fe53b148b46f9b88830e2a3055c5b15c3a4d1e3ddc9a1384a108d8b9d59f043"
-    size: 29308320736
-    # Derived from config.json, not measured; see the Q4_K_M entry (same architecture).
-    context_bytes_per_token: 20480
-    license: Apache-2.0
-    profiles: [apple-silicon-64gb]
+    profiles: [apple-silicon-48gb, apple-silicon-64gb]
 
   # --- Rerank ---------------------------------------------------------------------
   # Default cross-encoder of services/rerank (rerank.modelName in polder.yaml).

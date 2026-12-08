@@ -11,10 +11,11 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 ## Platforms and hardware
 
 - **Only one profile has been run end to end.** The quickstart is verified with the `cpu-16gb`
-  profile on macOS (Apple Silicon) and on Windows 11 (x86-64). The `apple-silicon-16gb`,
-  `apple-silicon-32gb`, `apple-silicon-48gb`, and `apple-silicon-64gb` profiles have no
-  measurements yet, and the numbers in `amd-unified-64gb` come from one community machine that
-  the maintainers have not verified. A Mac with 8 GB has no serving profile: it falls back to
+  profile on macOS (Apple Silicon) and on Windows 11 (x86-64). The language models of
+  `apple-silicon-16gb`, `apple-silicon-32gb`, `apple-silicon-48gb`, and `apple-silicon-64gb` are
+  measured on one 64 GB Mac only. Speed on a Mac with 16, 32, or 48 GB is unverified. The numbers
+  in `amd-unified-64gb` come from one community machine that the maintainers have not verified.
+  A Mac with 8 GB has no serving profile: it falls back to
   `cpu-16gb` with a warning, so use Polder in the browser against a serving machine. See
   [System profiles](https://github.com/polder-ai/polder/blob/main/profiles/README.md).
 - **Linux is best effort.** There is no download for Linux, and the quickstart has not been
