@@ -204,6 +204,8 @@ In detail:
       ([#249](https://github.com/polder-ai/polder/issues/249),
       [#250](https://github.com/polder-ai/polder/issues/250),
       [#251](https://github.com/polder-ai/polder/issues/251))
+- [ ] A file that is already in a project is not added and indexed a second time
+      ([#314](https://github.com/polder-ai/polder/issues/314))
 - [ ] Incognito chat: questions and files are removed from Polder when the session ends
       ([#252](https://github.com/polder-ai/polder/issues/252))
 - [ ] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
@@ -225,6 +227,17 @@ In detail:
       profile for Macs with 48 GB or more ([#279](https://github.com/polder-ai/polder/issues/279), [#280](https://github.com/polder-ai/polder/issues/280))
 - [ ] Two checks left from beta.2: the macOS bundle in a clean standard account, and a Microsoft
       Defender scan of the Windows bundle ([#277](https://github.com/polder-ai/polder/issues/277), [#278](https://github.com/polder-ai/polder/issues/278))
+- [ ] Extracting the Windows download takes less time: it holds about 62,800 files
+      ([#305](https://github.com/polder-ai/polder/issues/305))
+- [ ] The maximum file size is set in the Administration pages and in setup, 25 MB by default
+      ([#307](https://github.com/polder-ai/polder/issues/307))
+- [ ] A short test in the setup wizard recommends the profile that suits the computer best
+      ([#313](https://github.com/polder-ai/polder/issues/313))
+- [ ] Inference follow-ups: check a model file against its pin before the server starts, turn
+      thinking off with the current llama.cpp flag, and let the fusion evaluation recognize a
+      declined answer ([#310](https://github.com/polder-ai/polder/issues/310),
+      [#311](https://github.com/polder-ai/polder/issues/311),
+      [#312](https://github.com/polder-ai/polder/issues/312))
 - [ ] `cpu-16gb` no longer says the model runs on the processor on Apple Silicon
       ([#263](https://github.com/polder-ai/polder/issues/263))
 - [ ] Project housekeeping: the OpenSSF Best Practices badge

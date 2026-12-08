@@ -47,6 +47,10 @@ applies here too.
   against `main`. See [CONTRIBUTING.md](CONTRIBUTING.md#branching-model-trunk-based).
 - Commit or push only when asked. Before a destructive git command (`reset --hard`, `clean`,
   `checkout -- .`), read `git status`: uncommitted work may belong to someone else.
+- Spare CI. Documentation that stands on its own goes in its own pull request, where CI skips the
+  code jobs (`tools/ci_changes.py` says what counts as documentation). Documentation that belongs
+  to a code change is pushed together with the last code change, not on its own afterwards: CI
+  looks at the whole pull request, so every extra push runs everything again.
 
 ## Verify before you finish
 

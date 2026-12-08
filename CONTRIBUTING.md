@@ -339,6 +339,13 @@ Microsoft redistribution clause in CPython's Windows license (see
 `deploy/bundle/licenses/cpython/manifest.yaml`). The workflow also checks that the tag is on
 `main` and that it still points at the commit it built.
 
+Write the release notes on the draft by hand, in two languages: US English (en-US) as the main
+text, and a Dutch (nl-NL) version of it in a collapsed `<details>` block at the top, with the
+summary "Lees dit in het Nederlands". Put `<a name="nederlands"></a>` right after the summary:
+the Dutch website links to `#user-content-nederlands`, which opens the block. They replace the generated list of pull requests. Both
+versions cover the download and start steps (extract the whole ZIP first), the highlights, the
+fixes, the upgrade steps, and the known limitations. Use the previous release as the model.
+
 A tag push runs the workflow as it exists at the tagged commit. So "draft only, built from
 `main`" holds only if the repository limits who can create `v*` tags. Keep a tag ruleset on
 `v*`: creation by maintainers only, no update, no deletion. Without this ruleset, anyone who can
