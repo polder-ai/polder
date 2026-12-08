@@ -9,6 +9,7 @@ the installation are temporary folders with synthetic files.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -495,6 +496,97 @@ def test_the_root_state_says_whether_the_job_may_rewrite():
     edited = own.replace(b'language: "en"', b'language: "nl"')
     assert setup_jobs.root_state(edited, example) == ("edited", "/srv/documents")
     assert setup_jobs.root_state(b"\xff not yaml: [", example) == ("edited", None)
+
+
+# The example 0.1.0-beta.1 and beta.2 shipped (the same bytes at both tags), which setup copied
+# and updates keep (#308). The fixture is that file as released.
+EARLIER = Path(__file__).resolve().parent / "fixtures" / "filesystem-config.example.beta2.yaml"
+SAMPLE_PATH = "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}"
+
+
+def _earlier() -> str:
+    return EARLIER.read_bytes().decode("utf-8")
+
+
+def _crlf(text: str) -> str:
+    return text.replace("\n", "\r\n")
+
+
+def test_the_fixture_is_the_pinned_earlier_example():
+    digest = hashlib.sha256(EARLIER.read_bytes()).hexdigest()
+    assert digest in setup_jobs._EARLIER_EXAMPLE_SHA256
+    assert setup_jobs._EARLIER_EXAMPLE_ROOT_LINE in _earlier()
+
+
+@pytest.mark.parametrize("ends", [str, _crlf], ids=["lf", "crlf"])
+def test_an_untouched_earlier_example_is_the_sample(ends):
+    current = EXAMPLE.encode("utf-8")
+
+    state = setup_jobs.root_state(ends(_earlier()).encode("utf-8"), current)
+
+    assert state == ("sample", SAMPLE_PATH)
+
+
+@pytest.mark.parametrize("ends", [str, _crlf], ids=["lf", "crlf"])
+def test_an_earlier_example_with_a_set_folder_is_set(ends):
+    own = ends(setup_jobs.set_root(_earlier(), "/srv/documents")).encode("utf-8")
+
+    assert setup_jobs.root_state(own, EXAMPLE.encode("utf-8")) == ("set", "/srv/documents")
+
+
+@pytest.mark.parametrize("folder", [None, "/srv/first"], ids=["sample", "set"])
+@pytest.mark.parametrize("ends", [str, _crlf], ids=["lf", "crlf"])
+def test_an_earlier_example_is_replaced_by_the_current_one(install, tmp_path, folder, ends):
+    target = tmp_path / "config.yaml"
+    old = _earlier() if folder is None else setup_jobs.set_root(_earlier(), folder)
+    target.write_bytes(ends(old).encode("utf-8"))
+    example = install / "agents" / "filesystem" / "config.example.yaml"
+
+    setup_jobs.write_root(target, example, "/srv/documents")
+
+    assert target.read_text(encoding="utf-8") == setup_jobs.set_root(EXAMPLE, "/srv/documents")
+
+
+def _set(text: str) -> str:
+    return setup_jobs.set_root(text, "/srv/documents")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda t: t.replace('language: "en"', 'language: "nl"'),
+        lambda t: _set(t).replace('language: "en"', 'language: "nl"'),
+        # A comment on the root line: not what the job writes.
+        lambda t: t.replace(
+            setup_jobs._EARLIER_EXAMPLE_ROOT_LINE,
+            '      path: "/srv/documents"  # mine\n',
+        ),
+        lambda t: t + "\n",
+        lambda t: t[:-1],
+        # The by-hand fix of the project file types (PowerShell's Set-Content writes CRLF).
+        lambda t: _crlf(t.replace('"md", "html"]', '"md", "html", "doc", "xls"]')),
+    ],
+    ids=[
+        "language",
+        "set-and-language",
+        "root-comment",
+        "extra-newline",
+        "no-final-newline",
+        "doc-xls-added",
+    ],
+)
+def test_an_earlier_example_with_any_other_change_is_edited(install, tmp_path, change):
+    changed = change(_earlier())
+    assert changed != _earlier()
+    raw = changed.encode("utf-8")
+    target = tmp_path / "config.yaml"
+    target.write_bytes(raw)
+    example = install / "agents" / "filesystem" / "config.example.yaml"
+
+    assert setup_jobs.root_state(raw, example.read_bytes())[0] == "edited"
+    with pytest.raises(JobError):
+        setup_jobs.write_root(target, example, "/srv/other")
+    assert target.read_bytes() == raw
 
 
 # ---------------------------------------------------------------------------

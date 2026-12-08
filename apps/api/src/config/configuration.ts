@@ -1370,9 +1370,39 @@ export function validate(
 /** Default of projects.maxBytesPerUser: 1 GiB. */
 export const DEFAULT_PROJECT_MAX_BYTES_PER_USER = 1024 * 1024 * 1024;
 
+/**
+ * projects.allowedExtensions as polder.example.yaml shipped it in 0.1.0-beta.1 and beta.2. First
+ * setup copied that file, and updates keep it, so this exact list (same entries, same order)
+ * counts as never edited and gets the current default. Any other list is the administrator's.
+ */
+const SHIPPED_PROJECT_EXTENSIONS_BETA_2: readonly string[] = [
+  'pdf',
+  'docx',
+  'xlsx',
+  'txt',
+  'md',
+  'html',
+];
+
+/** Set once the shipped-list notice is logged: loadConfig runs several times per boot. */
+let shippedExtensionsNoticeLogged = false;
+
 /** The `projects` section: every key has a default; an unknown file type stops the boot. */
 function validateProjects(p: Section): ProjectsConfig {
-  const extensions = p.strs('allowedExtensions', [...PROJECT_EXTENSIONS]);
+  let extensions = p.strs('allowedExtensions', [...PROJECT_EXTENSIONS]);
+  if (
+    extensions.length === SHIPPED_PROJECT_EXTENSIONS_BETA_2.length &&
+    extensions.every((ext, i) => ext === SHIPPED_PROJECT_EXTENSIONS_BETA_2[i])
+  ) {
+    extensions = [...PROJECT_EXTENSIONS];
+    if (!shippedExtensionsNoticeLogged) {
+      shippedExtensionsNoticeLogged = true;
+      logger.log(
+        'projects.allowedExtensions is the list an earlier release shipped: using the current ' +
+          `default (${PROJECT_EXTENSIONS.join(', ')}). Reorder the list to keep it as written.`,
+      );
+    }
+  }
   for (const ext of extensions) {
     if (!(PROJECT_EXTENSIONS as readonly string[]).includes(ext)) {
       p.fail(

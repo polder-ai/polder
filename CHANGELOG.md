@@ -78,11 +78,23 @@ beta testers found in the setup wizard, the documents folder, and `Polder.comman
   reader. Other values are refused when the configuration loads. An administrator switch that
   detects LibreOffice is planned in #239.
 - **Upgrade note.** The parser versions of `doc` and `xls` are now 6, so the next index run parses
-  every existing `.doc` and `.xls` once more (#237). If you indexed them through LibreOffice and
-  want to keep their images, set `method: "libreoffice"` for `doc` and `xls` in your own
-  `config.yaml` first; with `native` the image markers of those files disappear. A `polder.yaml`
-  that sets `projects.allowedExtensions` keeps its list: add `doc` and `xls` to it, and to
-  `allowed_extensions` in the agent's `config.yaml`, to accept them in projects.
+  every existing `.doc` and `.xls` once more (#237). The agent's `config.yaml` that beta.1 or
+  beta.2 created still says `method: "libreoffice"` for `doc` and `xls`, and updates keep that
+  file, with `parsers.libreoffice_path: "soffice"`. When `soffice` is on the `PATH`, LibreOffice
+  is still used and the images stay; otherwise the built-in reader runs and the agent logs one
+  warning per process. That file sets no `max_bytes_mb` for
+  `doc` and `xls`, and through LibreOffice a password-protected or very old file fails instead of
+  getting the `unsupported` status. For the built-in readers, the `unsupported` status, and the
+  20 MB cap of the new example, set `method: "native"` and `max_bytes_mb: 20` for both; files
+  parsed from then on have no image markers. If you never changed that
+  file, choosing the documents folder again in the setup wizard or under **Administration >
+  Documents folder** does this for you: it replaces the file with the current example and the
+  folder you chose (#308). Projects have
+  two lists of file types: `projects.allowedExtensions` in `polder.yaml` and
+  `projects.allowed_extensions` in the agent's `config.yaml`. A list that holds exactly what beta.1
+  and beta.2 shipped, `pdf, docx, xlsx, txt, md, html` in that order, now gets the new default. A
+  list you changed stays as you wrote it, and projects accept a type only when both lists have it.
+  To keep `.doc` and `.xls` out with the old types, change the order of the list in `polder.yaml`.
 - The chat input now looks like a chat app and is as wide as the answers. A "+" menu at the bottom
   left holds "Analyze a PDF", and the send button turns into Stop in the same place while an answer
   streams. The project choice moves under the box. Enter no longer sends while an input method is
@@ -131,6 +143,18 @@ beta testers found in the setup wizard, the documents folder, and `Polder.comman
   modification time when its original was modified in the last half millisecond of a second.
   The gateway took such a copy for stale and sent the uncompressed file. The same rounding made
   the gateway's precompression test fail now and then.
+- After an update from beta.1 or beta.2, projects accept `.doc` and `.xls` uploads. First setup had
+  copied the example configuration files with the old list of project file types written out, and
+  updates keep those files, so the gateway and the documents agent kept refusing both types. That
+  exact old list now counts as unchanged and gets the current default; an edited list is kept
+  (#306).
+- After an update from beta.1 or beta.2, the setup wizard and **Administration > Documents folder**
+  can change the documents folder again. They compared the documents agent's `config.yaml` with
+  the current example only, so the unchanged copy that first setup had made of the older example
+  counted as edited by hand, and choosing a folder was refused. That older example, unchanged or
+  with only a folder that setup chose, now counts as unchanged, and choosing a folder replaces the
+  file with the current example and the new folder. A file with any other change is still left
+  alone (#308).
 
 ### Security
 

@@ -536,8 +536,10 @@ The profile is recorded and the configs are created
 only after every file is verified: a failed or cancelled download records nothing and leaves its
 `.part` files, so the next attempt resumes. `filesystem-root` changes the agent's config only
 while it is untouched: the example setup copies, byte for byte, or what an earlier
-`filesystem-root` job wrote. A config you edited is left alone, and the job says where to set the
-folder yourself. The download job is the only one that uses the network, and only when the wizard
+`filesystem-root` job wrote. The example that 0.1.0-beta.1 and beta.2 shipped counts as untouched
+too, also with a folder that job set (#308). Line ends do not count. The job then writes the
+current example with the chosen folder. A config you edited is left alone, and the job says where
+to set the folder yourself. The download job is the only one that uses the network, and only when the wizard
 asks for it ([ADR 0008](../adr/0008-network-policy-and-model-provisioning.md)).
 
 In running mode a `filesystem-root` job that wrote the config ends with one more step, `restart`

@@ -507,6 +507,11 @@ class ServerConfig:
 #: legacy .doc/.xls are read by the built-in readers; project uploads never run LibreOffice.
 PROJECT_EXTENSIONS: tuple[str, ...] = ("pdf", "docx", "xlsx", "txt", "md", "html", "doc", "xls")
 
+#: ``projects.allowed_extensions`` as config.example.yaml shipped it in 0.1.0-beta.1 and beta.2.
+#: First setup copied that file and updates keep it, so this exact list (same entries, same
+#: order, after normalization) counts as never edited and gets the current default.
+_SHIPPED_PROJECT_EXTENSIONS_BETA_2: tuple[str, ...] = ("pdf", "docx", "xlsx", "txt", "md", "html")
+
 
 @dataclass
 class ProjectsConfig:
@@ -695,6 +700,15 @@ def _build_projects(
     """
     projects = _build_dataclass(ProjectsConfig, data if isinstance(data, dict) else None)
     extensions = [str(ext).strip().lower().lstrip(".") for ext in projects.allowed_extensions]
+    if tuple(extensions) == _SHIPPED_PROJECT_EXTENSIONS_BETA_2:
+        extensions = list(PROJECT_EXTENSIONS)
+        # A warning, like the example-config notice above: load_config runs before
+        # setup_logging, so only WARNING and up reach the console here.
+        logger.warning(
+            "projects.allowed_extensions is the list an earlier release shipped: using the "
+            "current default (%s). Reorder the list to keep it as written.",
+            ", ".join(PROJECT_EXTENSIONS),
+        )
     unknown = sorted(set(extensions) - set(PROJECT_EXTENSIONS))
     if unknown or not extensions:
         raise ValueError(
