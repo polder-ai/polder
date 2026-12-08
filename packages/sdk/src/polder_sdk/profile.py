@@ -1164,7 +1164,9 @@ def select_profile(
        wins; the test suite fails on a tie among the shipped profiles.
     3. When nothing matches, :data:`FALLBACK_PROFILE_ID` is recommended with a warning.
     4. A memory floor (``memory_gb.min``, ``expect.unified_memory_gb_min``) above what the
-       machine shows adds a warning.
+       machine shows adds a warning. So does a profile that fits except for its memory
+       floor, but only the nearest more specific one (the lowest floor among those with more
+       rules than the choice; the fallback counts as 0).
     5. With ``state`` (the recorded choice): a different hardware fingerprint sets
        ``hardware_changed``. When the recommendation is the recorded profile it stays, with
        a notice naming the change; any other recommendation sets ``needs_confirmation``.
@@ -1179,6 +1181,7 @@ def select_profile(
     by_id = {p.id: p for p in pool}
     warnings: list[str] = []
     candidates: list[Candidate] = []
+    near_misses: list[tuple[Profile, int]] = []
     for profile in pool:
         matched, failed = evaluate_match(profile.match, facts)
         if not failed:
@@ -1186,12 +1189,7 @@ def select_profile(
         # Only a computer with too little memory is "almost" a fit. One with more memory than
         # the profile's max is not, or every 32 GB Mac would hear that the 16 GB profile fits.
         elif all(label == "memory_gb.min" for label in failed):
-            memory = profile.match.get("memory_gb") or {}
-            warnings.append(
-                f"{profile.id} fits this computer except for its memory: it is for "
-                f"{_range_text(memory)} and this computer shows "
-                f"{_memory_phrase(facts).removesuffix(' of memory')}."
-            )
+            near_misses.append((profile, len(matched) + len(failed)))
     candidates.sort(key=lambda c: (-c.score, c.profile_id))
 
     chosen: Profile | None = None
@@ -1212,6 +1210,26 @@ def select_profile(
         chosen = by_id[FALLBACK_PROFILE_ID]
         fallback = True
         warnings.append(f"no profile matches this computer; falling back to {chosen.id}.")
+
+    # Warn only about the nearest step up: of the near misses more specific than the choice
+    # (the fallback counts as 0), the one(s) with the lowest memory floor. A 16 GB profile
+    # with a 32 GB sibling above it need not hear about every larger profile.
+    chosen_score = candidates[0].score if candidates else 0
+    upgrades = [
+        (profile, float((profile.match.get("memory_gb") or {}).get("min", 0)))
+        for profile, rules in near_misses
+        if rules > chosen_score
+    ]
+    if upgrades:
+        lowest = min(low for _, low in upgrades)
+        for profile, low in upgrades:
+            if low == lowest:
+                memory = profile.match.get("memory_gb") or {}
+                warnings.append(
+                    f"{profile.id} fits this computer except for its memory: it is for "
+                    f"{_range_text(memory)} and this computer shows "
+                    f"{_memory_phrase(facts).removesuffix(' of memory')}."
+                )
 
     if chosen is None:
         reason = (

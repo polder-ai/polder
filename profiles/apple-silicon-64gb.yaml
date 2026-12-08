@@ -1,0 +1,108 @@
+# apple-silicon-64gb: an Apple Silicon Mac with 64 GB of unified memory or more, as one serving
+# machine.
+#
+# Role: serving. This machine answers questions: the agents' HTTP APIs, fusion, rerank, the API
+# gateway, the shared embedding server (llama-server with bge-m3 on 127.0.0.1:8010), and the
+# inference server (llama-server on 127.0.0.1:8005). Like apple-silicon-32gb it also indexes its
+# own corpora, through the shared embedding server (embeddings.service_for_rebuild below). For an
+# Apple Silicon machine that only builds indexes, see apple-silicon-36gb.
+#
+# GPU work runs on Metal in llama.cpp (the macOS arm64 build): both llama-server instances run
+# with every layer on the GPU, as run-all adds --n-gpu-layers from llama.gpu_layers. The
+# filesystem classifier uses the inference server too (classifier.backend openai in
+# config.example.yaml), so no Ollama is needed.
+#
+# Model: Qwen3.6-35B-A3B UD-Q4_K_M (22.1 GB) with a context of 16384 tokens, the same file as
+# apple-silicon-48gb: a mixture-of-experts model with about 3 billion of 35 billion parameters
+# active per token. The higher UD-Q6_K quantization was measured on a 64 GB Mac and gave the same
+# answer quality, about 5% slower and with 7 GB more memory, so this profile differs from
+# apple-silicon-48gb only in the Macs it matches and in its budget. Thinking is off, as for the
+# other profiles (see tools/models.yaml). Larger Macs (96, 128, and 192 GB) get this profile too.
+#
+# Memory: Polder stays under about 48 GB by the models.yaml allowances (model files, context,
+# server overhead, and the rest of the stack); the rest is for macOS and your apps. That keeps
+# about 16 GB free on a 64 GB Mac. Measured on a 64 GB Mac: the language model's server takes
+# about 23 GB, and macOS let the GPU use 51.8 GiB (81% of memory). Unified memory is
+# shared with macOS and the apps you run; leave room for them.
+
+profile:
+  id: apple-silicon-64gb
+  role: serving
+  description: "Apple Silicon (M-series), 64 GB unified memory or more, Metal, macOS"
+  reason: "it runs a large language model and the embeddings on the graphics processor through Metal, and keeps room for your other apps."
+  match:
+    os: macos
+    arch: arm64
+    gpu_vendor: apple
+    unified_memory: true
+    backends: [metal]
+    # min has 2 GB of slack: it matches from 62 GB visible, so 48 GB Macs keep apple-silicon-48gb.
+    # No max: every larger Mac (96, 128, 192 GB) gets this profile. It has one rule less than the
+    # others, but the ranges of the four Apple serving profiles are disjoint, so they never tie.
+    memory_gb: { min: 64 }
+  expect:
+    unified_memory_gb_min: 64
+
+  inference:
+    # A tools/models.yaml name. 16384 tokens of context are a small part of the budget above.
+    model: qwen3.6-35b-a3b-ud-q4_k_m
+    ctx_size: 16384
+  llama:
+    backend: metal
+    # Layers offloaded to the GPU by every llama-server run-all starts.
+    gpu_layers: 99
+  setup:
+    # classifier = the Ollama client for the filesystem agent,
+    # model = torch and sentence-transformers for the rerank service.
+    extras: [classifier, model]
+
+components:
+  filesystem:
+    embeddings:
+      # Index rebuilds use the shared embedding server on Metal, so the machine needs the GGUF
+      # embedding model plus the bge-m3 tokenizer files, and no in-process bge-m3 weights.
+      service_for_rebuild: true
+
+  confluence:
+    embeddings:
+      service_for_rebuild: true
+
+  jira:
+    embeddings:
+      service_for_rebuild: true
+
+# Measured on a 64 GB Apple Silicon Mac (M5 Pro) with this profile and tools/run-all.yaml as
+# shipped (--cache-ram 1024). Memory is the resident size of the inference llama-server.
+measured:
+  inference_by_prompt_size:
+    date: "2026-12-08"
+    tool: "tools/bench-inference.py"
+    profile: "apple-silicon-64gb"
+    os: "macos 27.2.1"
+    hardware: "Apple M5 Pro"
+    llama_cpp: "b11803-a37cc4610"
+    model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+    ctx_size: 16384
+    method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
+    results:
+      - { prompt_tokens: 116, prompt_tokens_per_s: 593.7, generation_tokens_per_s: 69.7, time_to_first_token_s: 0.21 }
+      - { prompt_tokens: 1025, prompt_tokens_per_s: 1585.4, generation_tokens_per_s: 69.2, time_to_first_token_s: 0.66 }
+      - { prompt_tokens: 4127, prompt_tokens_per_s: 1735.0, generation_tokens_per_s: 67.3, time_to_first_token_s: 2.39 }
+      - { prompt_tokens: 7445, prompt_tokens_per_s: 1667.2, generation_tokens_per_s: 65.4, time_to_first_token_s: 4.48 }
+      - { prompt_tokens: 13107, prompt_tokens_per_s: 1560.9, generation_tokens_per_s: 62.3, time_to_first_token_s: 8.41 }
+    skipped: []
+  memory:
+    inference_server_rss_gb: "21.7 idle, about 23 after the benchmark and the eval"
+    kv_cache: "320 MiB at ctx 16384 (20480 bytes per token); recurrent state 251 MiB for 4 slots"
+    metal_working_set: "51.8 GiB (llama-server --list-devices: 53084 MiB), 81% of memory"
+  answer_quality:
+    tool: "services/fusion/eval/run_eval.py (50 Dutch items, synthetic), 3 runs"
+    citation_correctness: "100%"
+    hallucination_rate: "2-4%"
+    multi_source_coherence: "58%"
+    answers_in_english: "0-1 of 50"
+    latency_p50_s: "0.70 (one run with the shipped run-all.yaml)"
+  quantization_ab:
+    compared: "UD-Q6_K (29.3 GB) against UD-Q4_K_M (22.1 GB), same eval, 3 runs each"
+    q6_k: "citations 100%, hallucination 2%, multi-source 50-58%, 1 of 50 in English; TTFT 4.7 s at 7445 prompt tokens, 64 tok/s; server about 30 GB"
+    outcome: "no visible quality difference; Q4_K_M kept (about 5% faster, 7 GB less memory)"

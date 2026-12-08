@@ -10,18 +10,79 @@ runnable on its own; a profile changes only what it names.
 | [`cpu-16gb`](cpu-16gb.yaml) | serving | any x86-64 or ARM64 machine, 6 or more cores, 16 GB RAM, no GPU needed; verified on Apple Silicon. The fallback for every machine. |
 | [`apple-silicon-16gb`](apple-silicon-16gb.yaml) | serving | Apple Silicon, 16 to 24 GB unified memory, Metal |
 | [`amd-unified-64gb`](amd-unified-64gb.yaml) | serving | AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan, Windows or Linux |
-| [`apple-silicon-32gb`](apple-silicon-32gb.yaml) | serving | Apple Silicon, 32 GB unified memory or more, Metal |
+| [`apple-silicon-32gb`](apple-silicon-32gb.yaml) | serving | Apple Silicon, 32 to 36 GB unified memory, Metal |
+| [`apple-silicon-48gb`](apple-silicon-48gb.yaml) | serving | Apple Silicon, 48 GB unified memory, Metal |
+| [`apple-silicon-64gb`](apple-silicon-64gb.yaml) | serving | Apple Silicon, 64 GB unified memory or more, Metal |
 | [`strix-halo-128gb`](strix-halo-128gb.yaml) | ingest | AMD Ryzen AI Max (Strix Halo), 128 GB unified memory, Vulkan |
 | [`apple-silicon-36gb`](apple-silicon-36gb.yaml) | ingest | Apple Silicon, 36 GB unified memory, Metal |
 
 **Which one?** Let Polder choose: `python3 tools/setup.py --profile auto` detects the hardware and
 picks the serving profile that fits (see [Automatic selection](#automatic-selection)). By hand:
 one laptop, any platform: `cpu-16gb`; an AMD Ryzen AI Max or an Apple Silicon Mac with enough
-memory: the serving profile for that class. The two ingest profiles build indexes for larger
-corpora.
+memory: the serving profile for that class (an Apple Silicon Mac with 8 GB has none, see
+[Apple Silicon: model and memory budget per class](#apple-silicon-model-and-memory-budget-per-class)).
+The two ingest profiles build indexes for larger corpora.
 
 Community-contributed profiles live in [`community/`](community/), for example
 `strix-halo-serving`, which runs the whole serving stack on a Strix Halo machine.
+
+## Apple Silicon: model and memory budget per class
+
+The four Apple Silicon serving profiles split the Macs by unified memory. Each class runs the
+language model that fits its memory budget, with Metal and all layers on the GPU. Speed and answer
+quality are measured on one 64 GB Mac only (see
+[Measured on a 64 GB Mac](#measured-on-a-64-gb-mac)). On a Mac with 16, 32, or 48 GB, speed is
+unverified: expect it to be lower, because those Macs often have fewer GPU cores.
+
+| Memory | Profile | Language model | Context | Budget |
+|---|---|---|---|---|
+| 8 GB | none (falls back to `cpu-16gb`) | not suitable | | |
+| 16 to 24 GB | `apple-silicon-16gb` | Qwen3.5-4B Q4_K_M | 8192 tokens | up to 10 GiB |
+| 32 to 36 GB | `apple-silicon-32gb` | Qwen3.5-9B Q4_K_M | 16384 tokens | up to 20 GiB |
+| 48 GB | `apple-silicon-48gb` | Qwen3.6-35B-A3B UD-Q4_K_M | 16384 tokens | up to 36 GiB |
+| 64 GB or more | `apple-silicon-64gb` | Qwen3.6-35B-A3B UD-Q4_K_M (same file as 48 GB) | 16384 tokens | up to 48 GiB |
+
+- **Budget** is what Polder itself needs on the machine, by the allowances in
+  [Memory: the models must fit](#memory-the-models-must-fit): the model files, the context,
+  `server_overhead_gb`, and `stack_gb`, without `system_reserve_gb`. The rest of the memory stays
+  free for macOS and your other apps. The 64 GB class keeps about 16 GB free for other apps.
+- **The inference server's prompt cache is capped.** `tools/run-all.yaml` starts it with
+  `--cache-ram 1024`. The llama.cpp default of 8192 MiB let the server grow by 3.5 to 5.6 GB after
+  a benchmark, outside the budget, with no gain in speed.
+- **The 64 GB class uses the same model file as 48 GB.** A comparison on a 64 GB Mac of the
+  UD-Q6_K file against UD-Q4_K_M showed the same answer quality. Q6_K was about 5% slower and took
+  7 GB more memory, so it left `tools/models.yaml`. The two profiles differ in the Macs they match
+  and in their budget. Macs with 96 GB or more also get `apple-silicon-64gb`.
+- **An 8 GB Mac has no serving profile.** The fixed allowances (`stack_gb` 4 and
+  `system_reserve_gb` 3) already take 7 of its 8 GB before any model is loaded, and the smallest
+  serving model file alone is about 2.7 GB. The Mac falls back to `cpu-16gb`, with a warning. Use
+  it as a client: open Polder in the browser against a machine that serves.
+- **The ranges do not overlap.** Selection allows 2 GB of slack below each minimum, so the
+  classes are 14 to 28 GB, 30 to 42 GB, 46 to 56 GB, and 62 GB or more, and no two profiles tie.
+- **A Mac that already recorded a profile keeps it** until you choose again. See
+  [Never switching silently](#never-switching-silently).
+
+### Measured on a 64 GB Mac
+
+All numbers come from one Apple M5 Pro Mac with 64 GB, macOS 27.2, and llama.cpp b11803 on Metal
+(December 2026). Time to first token (TTFT) is for a prompt of about 7.4k tokens. The evaluation
+is the fusion eval on 50 Dutch questions, three runs each.
+
+| Profile | Model | TTFT | Generation | Inference server memory | Evaluation |
+|---|---|---|---|---|---|
+| `apple-silicon-16gb` | Qwen3.5-4B Q4_K_M | 3.6 s | 72 tok/s | 3.2 GB idle, 5 GB after use | citations 95-100%, hallucination 4-6%, multi-source 33%, 2 of 50 answers in English |
+| `apple-silicon-32gb` | Qwen3.5-9B Q4_K_M | 6.3 s | 45 tok/s | 6.2 GB idle, 9 GB after use | citations 100%, hallucination 2-4%, multi-source 67-75%, 0 of 50 in English |
+| `apple-silicon-48gb`, `apple-silicon-64gb` | Qwen3.6-35B-A3B UD-Q4_K_M | 4.5 s | 65 tok/s | 22 GB idle, 23 GB after use | citations 100%, hallucination 2-4%, multi-source 58%, 0 to 1 of 50 in English |
+
+- The 35B model generates faster than the 9B model although it is larger: only about 3 billion of
+  its 35 billion parameters are active per token. It still needs the whole 22.1 GB file in memory.
+- The rest of the stack took about 1.3 GB for the embedding server and 1.7 GB for rerank. Fusion
+  and document tools took less than 0.1 GB each. Agents and the gateway were not measured.
+- The evaluation reports no abstain rate: it reads 0% for every model, because it accepts only
+  the exact catalog phrase, although all models declined the unanswerable questions
+  ([#310](https://github.com/polder-ai/polder/issues/310)).
+- On a 16 GB Mac the measured stack comes close to the 10 GiB budget, so little room is left for
+  other large apps.
 
 ## Roles
 
@@ -164,8 +225,12 @@ inference server.
 ```text
 $ uv run python -m polder_sdk.profile select
 Recommended: apple-silicon-32gb. This computer has 36 GB of memory and a graphics processor that shares that memory (Apple M3 Pro), so it runs the language model and the embeddings on the graphics processor through Metal.
-Matching profiles: apple-silicon-32gb (6 rules), cpu-16gb (0 rules)
+Matching profiles: apple-silicon-32gb (7 rules), cpu-16gb (0 rules)
 ```
+
+When a machine misses a profile only on memory, `select` warns about the nearest larger profile
+it misses, not about every larger one. An 8 GB Mac hears about `apple-silicon-16gb`; a Mac that
+matches one of the four Apple Silicon profiles gets no such warning.
 
 `--with-llama <path to llama-server>` also asks the installed llama.cpp which devices it can use;
 without it, the backends are inferred from the GPUs. `--json` prints the result as one JSON
@@ -307,17 +372,38 @@ it, and put the measurement in the pull request.
 Every GGUF model that an `inference.model` can name must have `context_bytes_per_token` in
 `tools/models.yaml`: the memory the context (the KV cache) takes for one token. It depends on the
 model, so a profile that brings a new inference model brings this number too. To measure it, start
-`llama-server` with the model and an explicit context size, and read the `llama_kv_cache` line of
-its startup log:
+`llama-server` with the model and an explicit context size, and read the KV buffer line of its
+startup log. llama.cpp b11803 prints it as:
 
 ```text
-llama_kv_cache: size =  288.00 MiB (  8192 cells,  36 layers, 1/1 seqs), K (f16): ..., V (f16): ...
+llama_kv_cache:       MTL0 KV buffer size =   256.00 MiB
 ```
 
-Divide the size in bytes by the number of cells: `288 * 1048576 / 8192 = 36864` bytes per token.
-The line above is a made-up example for the arithmetic, not a measurement of a shipped model. The
-wording of the line differs a little between llama.cpp versions; use the size and the cell count.
-`tools/run-all.py` writes the server's output to its log (`uv run polder logs`).
+Divide the size in bytes by the context size you passed: with `--ctx-size 8192`,
+`256 * 1048576 / 8192 = 32768` bytes per token (Qwen3.5-4B, measured on Metal). The wording of the
+line differs a little between llama.cpp versions and backends; use the size and the context size.
+
+Start the server by hand. `tools/run-all.py` starts the inference server with `--log-disable`
+(see `tools/run-all.yaml`), so `uv run polder logs` does not show the line. Find the installed
+`llama-server`, check the model file against its pin, and start the server on a port no Polder
+service uses, with a throwaway key and the same hardening flags run-all passes:
+
+```bash
+uv run python tools/setup-llama.py --active-server    # prints JSON; "server" is the path
+uv run python tools/download-models.py verify --only <model name>
+export LLAMA_API_KEY="$(openssl rand -hex 16)"
+<path to llama-server> --model models/<model file>.gguf --ctx-size 16384 \
+  --n-gpu-layers 99 --host 127.0.0.1 --port 8099 --no-webui --no-slots \
+  --no-cors-credentials --verbose
+```
+
+On Windows the binary is `llama-server.exe`, the command goes on one line without the `\`, and you
+set the key with `$env:LLAMA_API_KEY = "<random value>"`. Read the KV buffer line from the
+server's own output, then stop it with Ctrl+C. A model with linear-attention layers (Qwen3.5 and
+3.6) also logs a `llama_memory_recurrent: ... RS buffer size` line: a fixed per-sequence state
+that does not grow with the context, so leave it out of the division. A
+`context_bytes_per_token` in `tools/models.yaml` whose comment says "derived from config.json, not
+measured" waits for this measurement.
 
 ### Checking a profile
 

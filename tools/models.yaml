@@ -119,6 +119,8 @@ models:
         strix-halo-128gb,
         strix-halo-serving,
         amd-unified-64gb,
+        apple-silicon-64gb,
+        apple-silicon-48gb,
         apple-silicon-32gb,
         apple-silicon-16gb,
       ]
@@ -179,7 +181,7 @@ models:
   # and loads "BAAI/bge-m3" without a revision, hence `cache_ref: main`. Machines that
   # download the full `bge-m3` snapshot above already have these files. Serving profiles that
   # index through the server (cpu-16gb, strix-halo-serving, amd-unified-64gb,
-  # apple-silicon-32gb, apple-silicon-16gb) need only these.
+  # apple-silicon-64gb, apple-silicon-48gb, apple-silicon-32gb, apple-silicon-16gb) need only these.
   - name: bge-m3-tokenizer
     kind: hf
     repo_id: BAAI/bge-m3
@@ -205,7 +207,15 @@ models:
         sha256: "a62b2b6784f990259fddef5f16388693a8043be4f69179e6a5257eeb3f9abac4"
     license: MIT
     profiles:
-      [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb, apple-silicon-16gb]
+      [
+        cpu-16gb,
+        strix-halo-serving,
+        amd-unified-64gb,
+        apple-silicon-64gb,
+        apple-silicon-48gb,
+        apple-silicon-32gb,
+        apple-silicon-16gb,
+      ]
 
   # --- Answer synthesis (QA) ------------------------------------------------------
   # Served by the strict and general inference tiers (llama-server on :8005 and
@@ -220,14 +230,57 @@ models:
     target_path: models/Qwen3.5-4B-Q4_K_M.gguf
     sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
     size: 2740937888
-    # Upper bound, as for a dense 4B model: 36 layers x 8 KV heads x 128 x (K and V) x 2 bytes
-    # (F16) = 147456 bytes per token. Qwen3.5 mixes in attention that keeps no per-token
-    # cache, so the real figure is probably smaller. Replace this with the `llama_kv_cache`
-    # size in llama-server's startup log, divided by the context size, once measured.
-    context_bytes_per_token: 147456
+    # Measured with llama.cpp b11803 on Metal (2026-12): `llama_kv_cache: MTL0 KV buffer size =
+    # 256.00 MiB` at --ctx-size 8192, so 256 x 1048576 / 8192 = 32768 bytes per token. That equals
+    # config.json: full attention on every 4th layer only (8 of 32 layers, 4 KV heads, head_dim
+    # 256 -> 8 x 4 x 256 x 2 (K and V) x 2 bytes). The other layers keep a fixed per-sequence
+    # state (201 MiB for 4 slots), which server_overhead_gb covers.
+    context_bytes_per_token: 32768
     license: Apache-2.0
-    profiles:
-      [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb, apple-silicon-16gb]
+    profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-16gb]
+
+  # The language model of apple-silicon-32gb (32 to 36 GB Macs), same family as the 4B above.
+  # Its chat template thinks only when enable_thinking is true; run-all passes
+  # --chat-template-kwargs '{"enable_thinking":false}' to every llama-server and the classifier
+  # sends it per request.
+  - name: qwen3.5-9b-q4_k_m
+    kind: gguf
+    repo_id: unsloth/Qwen3.5-9B-GGUF
+    filename: Qwen3.5-9B-Q4_K_M.gguf
+    revision: "3885219b6810b007914f3a7950a8d1b469d598a5"
+    target_path: models/Qwen3.5-9B-Q4_K_M.gguf
+    sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+    size: 5680522464
+    # Measured with llama.cpp b11803 on Metal (2026-12): KV buffer 512 MiB at --ctx-size 16384,
+    # so 32768 bytes per token, as config.json predicts (full attention on 8 of 32 layers, 4 KV
+    # heads, head_dim 256 -> 8 x 4 x 256 x 2 (K and V) x 2 bytes).
+    context_bytes_per_token: 32768
+    license: Apache-2.0
+    profiles: [apple-silicon-32gb]
+
+  # The language model of apple-silicon-48gb and apple-silicon-64gb: a mixture-of-experts model
+  # (35B parameters, about 3B active per token), so it is much faster than its size suggests but
+  # needs all of the file in memory. An A/B against UD-Q6_K on a 64 GB Mac (Dutch fusion eval,
+  # 3 runs each) showed no difference in answer quality, while Q6_K was about 5% slower and took
+  # 7 GB more memory, so both profiles use this file. The 3.6 chat template turns thinking off only when enable_thinking is false;
+  # run-all passes --chat-template-kwargs '{"enable_thinking":false}' to every llama-server and
+  # the classifier sends it per request, so answers come without a thinking phase. Unlike the
+  # 3.5 templates, this one silently drops a system message that is not the first message
+  # instead of refusing it; every Polder caller sends one leading system message.
+  - name: qwen3.6-35b-a3b-ud-q4_k_m
+    kind: gguf
+    repo_id: unsloth/Qwen3.6-35B-A3B-GGUF
+    filename: Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+    revision: "a483e9e6cbd595906af30beda3187c2663a1118c"
+    target_path: models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+    sha256: "ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61"
+    size: 22134528992
+    # Measured with llama.cpp b11803 on Metal (2026-12): KV buffer 320 MiB at --ctx-size 16384,
+    # so 20480 bytes per token, as config.json predicts (full attention on 10 of 40 layers, 2 KV
+    # heads, head_dim 256 -> 10 x 2 x 256 x 2 (K and V) x 2 bytes).
+    context_bytes_per_token: 20480
+    license: Apache-2.0
+    profiles: [apple-silicon-48gb, apple-silicon-64gb]
 
   # --- Rerank ---------------------------------------------------------------------
   # Default cross-encoder of services/rerank (rerank.modelName in polder.yaml).
@@ -266,7 +319,15 @@ models:
       translation of a public passage-ranking dataset that carries its own
       terms; check them if training-data licensing matters for your use.
     profiles:
-      [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb, apple-silicon-16gb]
+      [
+        cpu-16gb,
+        strix-halo-serving,
+        amd-unified-64gb,
+        apple-silicon-64gb,
+        apple-silicon-48gb,
+        apple-silicon-32gb,
+        apple-silicon-16gb,
+      ]
 
   # --- Domain classifier (filesystem agent, through Ollama) -----------------------
   # Only for classifier.backend ollama (the ingest profiles): by default the
@@ -279,7 +340,15 @@ models:
     sha256: null
     license: Apache-2.0
     profiles:
-      [strix-halo-128gb, apple-silicon-36gb, strix-halo-serving, amd-unified-64gb, apple-silicon-32gb]
+      [
+        strix-halo-128gb,
+        apple-silicon-36gb,
+        strix-halo-serving,
+        amd-unified-64gb,
+        apple-silicon-64gb,
+        apple-silicon-48gb,
+        apple-silicon-32gb,
+      ]
 
   # The smaller classifier the 16 GB profiles (cpu-16gb, apple-silicon-16gb) select for
   # classifier.backend ollama: the 14B model does not fit next to the serving stack in 16 GB.

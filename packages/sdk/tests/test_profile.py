@@ -450,6 +450,8 @@ CORE_PROFILES = (
     "apple-silicon-16gb",
     "apple-silicon-32gb",
     "apple-silicon-36gb",
+    "apple-silicon-48gb",
+    "apple-silicon-64gb",
     "cpu-16gb",
     "strix-halo-128gb",
 )

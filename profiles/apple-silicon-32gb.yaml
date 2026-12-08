@@ -1,4 +1,4 @@
-# apple-silicon-32gb: an Apple Silicon Mac with 32 GB of unified memory or more, as one serving
+# apple-silicon-32gb: an Apple Silicon Mac with 32 to 36 GB of unified memory, as one serving
 # machine.
 #
 # Role: serving. This machine answers questions: the agents' HTTP APIs, fusion, rerank, the API
@@ -12,12 +12,18 @@
 # filesystem classifier uses the inference server too (classifier.backend openai in
 # config.example.yaml), so no Ollama is needed.
 #
-# Unified memory is shared with macOS and the apps you run; leave room for them.
+# Model: Qwen3.5-9B (Q4_K_M, 5.3 GB) with a context of 16384 tokens. At this size the 4B model of
+# the 16 GB profile leaves memory unused; the 9B model of the same family answers better and still
+# leaves room for other apps. Macs with 48 GB or more have their own profiles with larger models.
+#
+# Memory: Polder stays under about 20 GB by the models.yaml allowances (model files, context,
+# server overhead, and the rest of the stack); the rest is for macOS and your apps. An estimate,
+# not a measurement. Unified memory is shared with macOS and the apps you run; leave room for them.
 
 profile:
   id: apple-silicon-32gb
   role: serving
-  description: "Apple Silicon (M-series), 32 GB unified memory or more, Metal, macOS"
+  description: "Apple Silicon (M-series), 32 to 36 GB unified memory, Metal, macOS"
   reason: "it runs the language model and the embeddings on the graphics processor through Metal."
   match:
     os: macos
@@ -25,14 +31,17 @@ profile:
     gpu_vendor: apple
     unified_memory: true
     backends: [metal]
-    memory_gb: { min: 32 }
+    # min has 2 GB of slack: it matches from 30 GB visible. max has no slack: 42 sits between the
+    # 36 and 48 GB sizes, so 48 GB and larger Macs get apple-silicon-48gb or -64gb. The ranges of
+    # the four Apple serving profiles are disjoint, so they never tie.
+    memory_gb: { min: 32, max: 42 }
   expect:
     unified_memory_gb_min: 32
 
   inference:
-    # The same model and context as cpu-16gb until a larger one is measured here.
-    model: qwen3.5-4b-q4_k_m
-    ctx_size: 8192
+    # A tools/models.yaml name. 16384 tokens of context fit easily: see the budget above.
+    model: qwen3.5-9b-q4_k_m
+    ctx_size: 16384
   llama:
     backend: metal
     # Layers offloaded to the GPU by every llama-server run-all starts.
@@ -57,6 +66,34 @@ components:
     embeddings:
       service_for_rebuild: true
 
-# Not measured yet: no published numbers for this hardware class. See profiles/README.md to
-# contribute yours.
-measured: {}
+# Measured on a 64 GB Apple Silicon Mac (M5 Pro) with this profile, not on a 32 GB Mac: the
+# speed of a base chip with fewer GPU cores will be lower. tools/run-all.yaml as shipped
+# (--cache-ram 1024). Memory is the resident size of the inference llama-server.
+measured:
+  inference_by_prompt_size:
+    date: "2026-12-08"
+    tool: "tools/bench-inference.py"
+    profile: "apple-silicon-32gb"
+    os: "macos 27.2.1"
+    hardware: "Apple M5 Pro"
+    llama_cpp: "b11803-a37cc4610"
+    model: "Qwen3.5-9B-Q4_K_M.gguf"
+    ctx_size: 16384
+    method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
+    results:
+      - { prompt_tokens: 115, prompt_tokens_per_s: 473.8, generation_tokens_per_s: 46.5, time_to_first_token_s: 0.26 }
+      - { prompt_tokens: 1024, prompt_tokens_per_s: 1095.3, generation_tokens_per_s: 46.8, time_to_first_token_s: 0.96 }
+      - { prompt_tokens: 4126, prompt_tokens_per_s: 1206.0, generation_tokens_per_s: 46.0, time_to_first_token_s: 3.44 }
+      - { prompt_tokens: 7444, prompt_tokens_per_s: 1188.9, generation_tokens_per_s: 45.0, time_to_first_token_s: 6.28 }
+      - { prompt_tokens: 13106, prompt_tokens_per_s: 1145.4, generation_tokens_per_s: 43.3, time_to_first_token_s: 11.46 }
+    skipped: []
+  memory:
+    inference_server_rss_gb: "6.2 idle, about 9 after the benchmark and the eval"
+    kv_cache: "512 MiB at ctx 16384 (32768 bytes per token); recurrent state 201 MiB for 4 slots"
+  answer_quality:
+    tool: "services/fusion/eval/run_eval.py (50 Dutch items, synthetic), 3 runs"
+    citation_correctness: "100%"
+    hallucination_rate: "2-4%"
+    multi_source_coherence: "67-75%"
+    answers_in_english: "0 of 50"
+    latency_p50_s: "0.96 (one run with the shipped run-all.yaml)"

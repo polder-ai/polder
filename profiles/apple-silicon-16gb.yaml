@@ -14,12 +14,13 @@
 #
 # Memory: the model files are 2.7 GB (Qwen3.5-4B Q4_K_M) and 1.2 GB (bge-m3 F16), see
 # tools/models.yaml; the KV cache and the buffers come on top, on the GPU too. The reranker, the
-# agents, and the gateway run on the CPU side. An estimate, not a measurement: Polder takes about
-# half of 16 GB, so it should fit next to macOS, with little room left for other large apps.
-# Unified memory is shared with macOS and the apps you run. For large corpora, index on an
-# ingest machine (apple-silicon-36gb).
+# agents, and the gateway run on the CPU side. Polder stays under about 10 GB by the models.yaml
+# allowances (model files, context, server overhead, and the rest of the stack); the rest is for
+# macOS and your apps. An estimate, not a measurement: it should fit next to macOS on a 16 GB
+# machine, with little room left for other large apps. Unified memory is shared with macOS and
+# the apps you run. For large corpora, index on an ingest machine (apple-silicon-36gb).
 #
-# Not measured on a 16 GB machine yet.
+# Measured on a 64 GB Mac with this profile, not on a 16 GB machine (see measured: below).
 
 profile:
   id: apple-silicon-16gb
@@ -34,8 +35,8 @@ profile:
     backends: [metal]
     # min has 2 GB of slack: it matches from 14 GB visible, so 8 GB Macs fall back to cpu-16gb.
     # max has no slack: 28 sits between the 24 and 32 GB sizes, so 32 GB and larger Macs get
-    # apple-silicon-32gb. This profile has one more rule than apple-silicon-32gb (min and max
-    # count separately), so the two never tie.
+    # apple-silicon-32gb, -48gb, or -64gb. The ranges of the four Apple serving profiles are
+    # disjoint, so they never tie.
     memory_gb: { min: 16, max: 28 }
   expect:
     unified_memory_gb_min: 16
@@ -77,6 +78,35 @@ components:
     embeddings:
       service_for_rebuild: true
 
-# Not measured on a 16 GB machine yet. See profiles/README.md to contribute numbers
-# (tools/bench-inference.py).
-measured: {}
+# Measured on a 64 GB Apple Silicon Mac (M5 Pro) with this profile, not on a 16 GB Mac: the
+# speed of a base chip with fewer GPU cores will be lower. tools/run-all.yaml as shipped
+# (--cache-ram 1024). Memory is the resident size of the inference llama-server.
+measured:
+  inference_by_prompt_size:
+    date: "2026-12-08"
+    tool: "tools/bench-inference.py"
+    profile: "apple-silicon-16gb"
+    os: "macos 27.2.1"
+    hardware: "Apple M5 Pro"
+    llama_cpp: "b11803-a37cc4610"
+    model: "Qwen3.5-4B-Q4_K_M.gguf"
+    ctx_size: 8192
+    method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
+    results:
+      - { prompt_tokens: 116, prompt_tokens_per_s: 829.2, generation_tokens_per_s: 77.8, time_to_first_token_s: 0.15 }
+      - { prompt_tokens: 1025, prompt_tokens_per_s: 1950.1, generation_tokens_per_s: 77.0, time_to_first_token_s: 0.54 }
+      - { prompt_tokens: 4127, prompt_tokens_per_s: 2117.6, generation_tokens_per_s: 74.3, time_to_first_token_s: 1.96 }
+      - { prompt_tokens: 7445, prompt_tokens_per_s: 2053.2, generation_tokens_per_s: 72.0, time_to_first_token_s: 3.64 }
+    skipped:
+      - { prompt_tokens: 12000, reason: "needs ~12612 tokens, server context is 8192" }
+
+  memory:
+    inference_server_rss_gb: "3.2 idle, about 5 after the benchmark and the eval"
+    kv_cache: "256 MiB at ctx 8192 (32768 bytes per token); recurrent state 201 MiB for 4 slots"
+  answer_quality:
+    tool: "services/fusion/eval/run_eval.py (50 Dutch items, synthetic), 3 runs"
+    citation_correctness: "94.6-100%"
+    hallucination_rate: "4-6%"
+    multi_source_coherence: "33%"
+    answers_in_english: "2 of 50"
+    latency_p50_s: "0.64 (one run with the shipped run-all.yaml)"

@@ -31,8 +31,9 @@ In the repository today:
 - [x] Services: answer fusion with citation validation, cross-encoder reranking, document tools
 - [x] Web UI and API gateway with OIDC (Keycloak-compatible) and a local single-user mode
 - [x] System profiles: CPU-only (`cpu-16gb`), Apple Silicon (`apple-silicon-16gb`,
-      `apple-silicon-32gb`, `apple-silicon-36gb`), AMD unified memory (`amd-unified-64gb`,
-      `strix-halo-128gb`). Only `cpu-16gb` has been run end to end, on macOS and Windows 11
+      `apple-silicon-32gb`, `apple-silicon-48gb`, `apple-silicon-64gb`, `apple-silicon-36gb`),
+      AMD unified memory (`amd-unified-64gb`, `strix-halo-128gb`). Only `cpu-16gb` has been run end
+      to end, on macOS and Windows 11
 - [x] A published profile schema (`profiles/schema.json`)
 - [x] Process supervisor for native installs
 - [x] English UI with an i18n layer (Dutch included)
@@ -159,7 +160,8 @@ In detail:
       [#229](https://github.com/polder-ai/polder/issues/229),
       [#230](https://github.com/polder-ai/polder/issues/230))
 - [x] System profile `apple-silicon-16gb` for Macs with 16 to 24 GB, recommended automatically. It
-      has no measurements yet ([#231](https://github.com/polder-ai/polder/issues/231))
+      has its model measured on one 64 GB Mac only
+      ([#231](https://github.com/polder-ai/polder/issues/231))
 - [x] `Polder.command` no longer waits for Return after `status`, `stop`, and other terminal
       commands, and `pnpm test` in `apps/api` names the Node.js version it needs
       ([#214](https://github.com/polder-ai/polder/issues/214),
@@ -177,7 +179,7 @@ In detail:
 ### beta.4: find and control Polder, upload from the chat
 
 Planned. The [beta.4 milestone](https://github.com/polder-ai/polder/milestone/4) holds the issues.
-Nothing below exists yet.
+Only the ticked items below exist yet.
 
 Coming in short:
 
@@ -223,8 +225,11 @@ In detail:
       [#271](https://github.com/polder-ai/polder/issues/271),
       [#272](https://github.com/polder-ai/polder/issues/272),
       [#274](https://github.com/polder-ai/polder/issues/274))
-- [ ] The setup wizard also offers smaller profiles than the recommended one, and a decision on a
-      profile for Macs with 48 GB or more ([#279](https://github.com/polder-ai/polder/issues/279), [#280](https://github.com/polder-ai/polder/issues/280))
+- [ ] The setup wizard also offers smaller profiles than the recommended one
+      ([#279](https://github.com/polder-ai/polder/issues/279))
+- [x] Apple Silicon serving profiles per memory class: a larger model for 32 to 36 GB, and new
+      profiles for 48 GB and for 64 GB or more. Measured on one 64 GB Mac; speed on 16, 32, and
+      48 GB Macs is unverified ([#280](https://github.com/polder-ai/polder/issues/280))
 - [ ] Two checks left from beta.2: the macOS bundle in a clean standard account, and a Microsoft
       Defender scan of the Windows bundle ([#277](https://github.com/polder-ai/polder/issues/277), [#278](https://github.com/polder-ai/polder/issues/278))
 - [ ] Extracting the Windows download takes less time: it holds about 62,800 files
