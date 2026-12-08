@@ -1,6 +1,6 @@
 [project]
 name = "polder-sdk"
-version = "0.1.0b2"
+version = "0.1.0b3"
 description = "Shared library for Polder agents and services: config, profiles, inference clients, retrieval."
 readme = "README.md"
 license = "Apache-2.0"

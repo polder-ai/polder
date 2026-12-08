@@ -1,7 +1,7 @@
 # Agent manifest (draft). The schema follows the agent contract draft in
 # docs/architecture/overview.md and may change before v0.1.
 id: jira
-version: 0.1.0b2
+version: 0.1.0b3
 display_name: Jira issues
 description: >-
   Indexes Jira Server system XML backups (issues, comments, attachments with OCR, links,

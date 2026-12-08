@@ -7,8 +7,44 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0-beta.3] - 2026-12-08
+
+The third beta reads `.doc` and `.xls` files with built-in readers, shows how far indexing is, and
+adds tools to choose, check, and measure system profiles. It also fixes several problems that
+beta testers found in the setup wizard, the documents folder, and `Polder.command`.
+
 ### Added
 
+- `.doc` (Word 97 and newer) and `.xls` (Excel 5.0 and newer) are read by built-in readers
+  instead of LibreOffice, so a default install indexes them offline on every platform, and
+  projects accept them as uploads (#237). The `.xls` reader is Polder's own, and `olefile` is the
+  only new dependency. The readers give text and numbers only: no images, and for a `.doc` only
+  the main body. Uploads never run LibreOffice, and the gateway refuses a `.doc` that is really a
+  `.docx`. See the
+  [filesystem agent README](agents/filesystem/README.md#older-word-and-excel-files),
+  [Projects](docs/projects.md#add-documents), and
+  [ADR 0019](docs/adr/0019-built-in-legacy-office-readers.md).
+- Files that Polder cannot read in a legacy format get a new status, `unsupported` (#237):
+  password-protected `.doc`, `.xls`, `.docx`, and `.xlsx`, Word 6.0/95 and older, Excel 4.0 and
+  older, and RTF or HTML saved as `.doc` or `.xls`. They are stored with the parser version, so
+  they are not tried again until the file or the parser changes, and a run logs one summary line
+  (counts by reason, no file names) instead of one warning per file. When a file becomes
+  `unsupported`, its earlier archived versions and image references are deleted, so no old text or
+  images of it stay available.
+- The setup wizard's indexing and finished steps, and a new **Administration > Indexing** page,
+  show how far indexing is: the step, files done of the total, failed files, and whether the run
+  finished, failed (with the reason), or was interrupted. Next to it they list the folders global
+  search covers (#225). The gateway serves this to administrators only, as
+  `GET /api/index/status`, from a new `index` block in the filesystem agent's `GET /status`. The
+  agent records progress in its database, also for runs in a separate pipeline process; new
+  setting `pipeline.progress_interval_s`. A run that fails while reading or sorting files is
+  recorded as failed with the reason, and when the search index is rebuilt after the run (the
+  default), the run counts as done only after that rebuild. See
+  [Setup wizard](docs/operations/setup-wizard.md#watching-indexing).
+- The setup wizard's folder step explains how to copy a folder's path on Windows, macOS and Linux
+  (#226). A path pasted with surrounding quotes, as Windows "Copy as path" gives it, is now
+  accepted in the folder and model-pack steps. There is no Browse button on purpose: see
+  [Why there is no Browse button](docs/operations/setup-wizard.md#why-there-is-no-browse-button).
 - `python -m polder_sdk.profile select --report hardware-report.json` selects a profile for the
   hardware in a saved report, so a maintainer can reproduce a tester's recommendation without the
   tester's computer. It probes nothing and reads and writes no `state.json` (#228). The "New system
@@ -27,42 +63,74 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - System profile `apple-silicon-16gb` for Apple Silicon Macs with 16 to 24 GB of unified memory
   (#231). It runs the language model and the embeddings on the GPU through Metal on purpose
   (`llama.backend: metal`, `llama.gpu_layers: 99`), with the same model and context as `cpu-16gb`.
-  Automatic selection now recommends it for these Macs instead of `cpu-16gb`. An install that
-  recorded `cpu-16gb` keeps it until you choose the new profile with
-  `python3 tools/setup.py --profile apple-silicon-16gb`. Not yet measured on a 16 GB machine.
+  Automatic selection now recommends it for these Macs instead of `cpu-16gb`, and no longer warns
+  about a profile that a computer misses only because it has more memory than that profile's
+  `memory_gb.max`. An install that recorded `cpu-16gb` keeps it until you choose the new profile
+  with `python3 tools/setup.py --profile apple-silicon-16gb`. Not yet measured on a 16 GB machine.
 
 ### Changed
 
-- CI no longer runs the temporary `TypeScript (Node.js 24)` job; TypeScript is tested on
-  Node.js 26 only (#163). Node.js 24.15 and newer stay allowed by the `engines` fields.
-- A pull request that changes only documentation (Markdown and images under `docs/`,
-  `mkdocs.yml`, root Markdown files) no longer runs the Python and TypeScript jobs, including
-  the macOS and Windows ones; Docs and Public hygiene still run, and `main` still runs
-  everything. A new `CI result` job passes only when every job that had to run passed, and
-  replaces the per-job Python and TypeScript checks in the branch ruleset (#221).
-- Automatic selection no longer warns about a profile that a computer misses only because it has
-  more memory than that profile's `memory_gb.max` (#231).
+- `parsers.extensions.doc.method` and `parsers.extensions.xls.method` default to `native` (the
+  built-in readers), and `projects.allowedExtensions` and the agent's `projects.allowed_extensions`
+  default to `pdf, docx, xlsx, txt, md, html, doc, xls` (#237). `libreoffice` is an opt-in that
+  keeps the old pre-conversion and its image harvesting, and needs `parsers.libreoffice_path`; if
+  that path is empty or not found, the agent logs one warning per process and uses the built-in
+  reader. Other values are refused when the configuration loads. An administrator switch that
+  detects LibreOffice is planned in #239.
+- **Upgrade note.** The parser versions of `doc` and `xls` are now 6, so the next index run parses
+  every existing `.doc` and `.xls` once more (#237). If you indexed them through LibreOffice and
+  want to keep their images, set `method: "libreoffice"` for `doc` and `xls` in your own
+  `config.yaml` first; with `native` the image markers of those files disappear. A `polder.yaml`
+  that sets `projects.allowedExtensions` keeps its list: add `doc` and `xls` to it, and to
+  `allowed_extensions` in the agent's `config.yaml`, to accept them in projects.
+- The chat input now looks like a chat app and is as wide as the answers. A "+" menu at the bottom
+  left holds "Analyze a PDF", and the send button turns into Stop in the same place while an answer
+  streams. The project choice moves under the box. Enter no longer sends while an input method is
+  still composing a word, Enter during a streaming answer is ignored instead of replacing it, and
+  the 16 px text stops iOS from zooming in (#246).
+- The web app uses your configured names. The product name replaces the "Workspace" header and
+  appears beside the mark when you set a name but no logo, and the assistant's name appears in the
+  question field, on the welcome screen, and above each answer (#248). If you replaced the default
+  logo files in place and use another product name, rename your files and update `branding.json`.
+- A pull request now adds its changelog entry as a file under `changelog.d/` instead of editing
+  `CHANGELOG.md`, so open pull requests no longer conflict there (#247). `tools/changelog.py`
+  assembles the entries at release. See [CONTRIBUTING](CONTRIBUTING.md#changelog-entries).
+- CI got cheaper and steadier. The temporary `TypeScript (Node.js 24)` job is gone, and TypeScript
+  is tested on Node.js 26 only (#163); Node.js 24.15 and newer stay allowed by the `engines`
+  fields. A pull request that changes only documentation no longer runs the Python and TypeScript
+  jobs, and a new `CI result` job replaces the per-job checks in the branch ruleset (#221). On
+  `main` and `release/**`, the failed jobs rerun once when the only problem is a job that never
+  got a hosted runner (#216).
 
 ### Fixed
 
-- The web build no longer gives a precompressed `.br` or `.gz` file the next second's
-  modification time when its original was modified in the last half millisecond of a second.
-  The gateway took such a copy for stale and sent the uncompressed file. The same rounding made
-  the gateway's precompression test fail now and then.
 - `Polder.command` on macOS and Linux no longer waits for Return after every non-zero exit, so
   `./Polder.command status` (exit 3 while Polder is stopped) no longer hangs a script. It now
   waits only after a failed start by double-click or with only options such as `--no-browser`.
   `stop`, `status`, `index`, `logs`, `doctor`, and `start` typed in a terminal print their message
   and return their exit code at once, the rule `Polder.cmd` follows after a run (#214).
-- `pnpm test` in `apps/api` now stops at once on Node.js older than 24.9 with one line that names
-  the version and points to `.node-version`. Before, most Jest suites failed with a confusing "Must
-  use import to load ES Module" error that looked like a broken checkout (#223). The Node.js
-  versions Polder itself runs on (`engines` in `package.json`) are unchanged.
 - The setup wizard's documents step no longer shows the raw
   `${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}` placeholder as the current folder. It
   shows the folder itself: the sample documents, or the folder that `POLDER_FILESYSTEM_ROOT` sets
   (no longer labeled as the sample documents). run-all's `GET /status` expands only that one
   variable, and reports `from_env: true` when it picks the folder (#215).
+- Changing the documents folder after setup now restarts the documents agent, so the next index
+  run reads the new folder and documents from the previous folder drop out; indexing is refused
+  until then. Administration links to the folder setting in single-user mode (#224).
+- A file that was missing during one index run and is back unchanged is searchable again after
+  the next index run. Before, switching the documents folder away and back, or moving a file out
+  and back, left those files out of search permanently (#259).
+- After a documents folder is removed from the filesystem agent's configuration, or its key is
+  renamed by hand, the next index run takes the documents that no configured folder contains out
+  of search. Before, they kept answering questions (#273).
+- `pnpm test` in `apps/api` now stops at once on Node.js older than 24.9 with one line that names
+  the version and points to `.node-version`. Before, most Jest suites failed with a confusing "Must
+  use import to load ES Module" error that looked like a broken checkout (#223). The Node.js
+  versions Polder itself runs on (`engines` in `package.json`) are unchanged.
+- The web build no longer gives a precompressed `.br` or `.gz` file the next second's
+  modification time when its original was modified in the last half millisecond of a second.
+  The gateway took such a copy for stale and sent the uncompressed file. The same rounding made
+  the gateway's precompression test fail now and then.
 
 ### Security
 
@@ -634,7 +702,8 @@ and evaluation sets per agent (see the roadmap).
 - The API checks the id_token nonce, requires a session secret of at least 32 characters, and
   allows anonymous mode only on loopback.
 
-[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.2...main
+[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.3...main
+[0.1.0-beta.3]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.2...v0.1.0-beta.3
 [0.1.0-beta.2]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/polder-ai/polder/compare/v0.1.0-alpha.3...v0.1.0-beta.1
 [0.1.0-alpha.3]: https://github.com/polder-ai/polder/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
