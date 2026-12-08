@@ -1,7 +1,8 @@
 # Model downloads and offline model packs
 
-Polder needs about 4 to 7 GB of model files that the installer does not contain. It gets them in
-exactly one networked phase: setup, which you start yourself
+Polder needs model files that the installer does not contain: about 4 to 7 GB for most profiles,
+up to about 35 GB for `apple-silicon-64gb`. It gets them in exactly one networked phase: setup,
+which you start yourself
 ([ADR 0008](../adr/0008-network-policy-and-model-provisioning.md)). After setup the services run
 with `HF_HUB_OFFLINE=1` and download nothing.
 

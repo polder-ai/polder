@@ -345,35 +345,38 @@ it, and put the measurement in the pull request.
 Every GGUF model that an `inference.model` can name must have `context_bytes_per_token` in
 `tools/models.yaml`: the memory the context (the KV cache) takes for one token. It depends on the
 model, so a profile that brings a new inference model brings this number too. To measure it, start
-`llama-server` with the model and an explicit context size, and read the `llama_kv_cache` line of
-its startup log:
+`llama-server` with the model and an explicit context size, and read the KV buffer line of its
+startup log. llama.cpp b11803 prints it as:
 
 ```text
-llama_kv_cache: size =  288.00 MiB (  8192 cells,  36 layers, 1/1 seqs), K (f16): ..., V (f16): ...
+llama_kv_cache:       MTL0 KV buffer size =   256.00 MiB
 ```
 
-Divide the size in bytes by the number of cells: `288 * 1048576 / 8192 = 36864` bytes per token.
-The line above is a made-up example for the arithmetic, not a measurement of a shipped model. The
-wording of the line differs a little between llama.cpp versions; use the size and the cell count.
+Divide the size in bytes by the context size you passed: with `--ctx-size 8192`,
+`256 * 1048576 / 8192 = 32768` bytes per token (Qwen3.5-4B, measured on Metal). The wording of the
+line differs a little between llama.cpp versions and backends; use the size and the context size.
 
 Start the server by hand. `tools/run-all.py` starts the inference server with `--log-disable`
-(see `tools/run-all.yaml`), so `uv run polder logs` does not show the `llama_kv_cache` line. Stop
-the stack first, find the installed `llama-server`, and start it with the profile's model and
-`ctx_size`:
+(see `tools/run-all.yaml`), so `uv run polder logs` does not show the line. Find the installed
+`llama-server`, check the model file against its pin, and start the server on a port no Polder
+service uses, with a throwaway key and the same hardening flags run-all passes:
 
 ```bash
-uv run polder stop
 uv run python tools/setup-llama.py --active-server    # prints JSON; "server" is the path
+uv run python tools/download-models.py verify --only <model name>
+export LLAMA_API_KEY="$(openssl rand -hex 16)"
 <path to llama-server> --model models/<model file>.gguf --ctx-size 16384 \
-  --n-gpu-layers 99 --host 127.0.0.1 --port 8005
+  --n-gpu-layers 99 --host 127.0.0.1 --port 8099 --no-webui --no-slots \
+  --no-cors-credentials --verbose
 ```
 
-On Windows the binary is `llama-server.exe`, and the command goes on one line without the `\`.
-Read the `llama_kv_cache` line from the server's own output, then stop it with Ctrl+C. A model
-with linear-attention layers may log its fixed per-sequence state on a separate line. That state
-does not grow with the context, so leave it out of the division. A `context_bytes_per_token` in
-`tools/models.yaml` whose comment says "derived from config.json, not measured" waits for this
-measurement.
+On Windows the binary is `llama-server.exe`, the command goes on one line without the `\`, and you
+set the key with `$env:LLAMA_API_KEY = "<random value>"`. Read the KV buffer line from the
+server's own output, then stop it with Ctrl+C. A model with linear-attention layers (Qwen3.5 and
+3.6) also logs a `llama_memory_recurrent: ... RS buffer size` line: a fixed per-sequence state
+that does not grow with the context, so leave it out of the division. A
+`context_bytes_per_token` in `tools/models.yaml` whose comment says "derived from config.json, not
+measured" waits for this measurement.
 
 ### Checking a profile
 

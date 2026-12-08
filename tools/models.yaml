@@ -230,19 +230,17 @@ models:
     target_path: models/Qwen3.5-4B-Q4_K_M.gguf
     sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
     size: 2740937888
-    # Upper bound until measured. Qwen3.5 has full attention on every 4th layer only (8 of 32
-    # layers, 4 KV heads, head_dim 256, from config.json); the other layers keep a fixed
-    # per-sequence state, not a per-token cache. That gives 8 x 4 x 256 x 2 (K and V) x 2 bytes
-    # (F16) = 32768 bytes per token. The value below, 147456 (36 layers x 8 KV heads x 128 x 2 x
-    # 2, the layout of a dense 4B model), stays as a generous margin. Replace it with the
-    # `llama_kv_cache` size in llama-server's startup log, divided by the context size, once
-    # measured.
-    context_bytes_per_token: 147456
+    # Measured with llama.cpp b11803 on Metal (2026-12): `llama_kv_cache: MTL0 KV buffer size =
+    # 256.00 MiB` at --ctx-size 8192, so 256 x 1048576 / 8192 = 32768 bytes per token. That equals
+    # config.json: full attention on every 4th layer only (8 of 32 layers, 4 KV heads, head_dim
+    # 256 -> 8 x 4 x 256 x 2 (K and V) x 2 bytes). The other layers keep a fixed per-sequence
+    # state (201 MiB for 4 slots), which server_overhead_gb covers.
+    context_bytes_per_token: 32768
     license: Apache-2.0
     profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-16gb]
 
   # The language model of apple-silicon-32gb (32 to 36 GB Macs), same family as the 4B above.
-  # The 3.5 chat template also thinks by default; run-all passes
+  # Its chat template thinks only when enable_thinking is true; run-all passes
   # --chat-template-kwargs '{"enable_thinking":false}' to every llama-server and the classifier
   # sends it per request.
   - name: qwen3.5-9b-q4_k_m
@@ -265,7 +263,9 @@ models:
   # 3B active per token), so it is much faster than its size suggests but needs all of the file
   # in memory. The 3.6 chat template turns thinking off only when enable_thinking is false;
   # run-all passes --chat-template-kwargs '{"enable_thinking":false}' to every llama-server and
-  # the classifier sends it per request, so answers come without a thinking phase.
+  # the classifier sends it per request, so answers come without a thinking phase. Unlike the
+  # 3.5 templates, this one silently drops a system message that is not the first message
+  # instead of refusing it; every Polder caller sends one leading system message.
   - name: qwen3.6-35b-a3b-ud-q4_k_m
     kind: gguf
     repo_id: unsloth/Qwen3.6-35B-A3B-GGUF
