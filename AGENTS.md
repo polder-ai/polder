@@ -38,6 +38,9 @@ applies here too.
 - Tests run offline. Mock HTTP, use temporary directories, and never require downloaded models.
 - Commit messages follow Conventional Commits and carry a DCO sign-off (`git commit -s`).
 - Documentation is written in US English.
+- `docs/roadmap.md` follows the GitHub milestones. Every open item there has an issue with a
+  milestone; when you file, move, or close an issue that the roadmap names, update the page in the
+  same pull request or the next one.
 - A user-facing change adds a fragment in [`changelog.d/`](changelog.d/README.md). Only the release
   step edits `CHANGELOG.md`.
 - Trunk-based development: branch from `main` (`feature/*`, `fix/*`, `docs/*`, `ci/*`) and open PRs
