@@ -75,7 +75,7 @@ instead. It uses a Git checkout.
     ```
 
     Only assets of a **published** release count: a draft is not a release, and its files carry
-    no attestation you should trust. This check passes for both downloads of 0.1.0-beta.2.
+    no attestation you should trust. This check passes for both downloads of 0.1.0-beta.3.
 
 ## Extract to a short path
 

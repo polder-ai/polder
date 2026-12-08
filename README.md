@@ -13,10 +13,10 @@ on hardware you already own, keeps every service on infrastructure you control, 
 offline when it has to.
 
 <p align="center">
-  <a href="https://polder-ai.com/#clips"><img src="docs/images/cited-answer.jpg" alt="The Polder web app answers &quot;How quickly must on-call acknowledge a SEV1 page?&quot; with &quot;within 10 minutes&quot;, cites oncall-runbook.md, and lists the four sample documents it searched." width="800"></a>
+  <a href="https://polder-ai.com/#clips"><img src="docs/images/cited-answer.jpg" alt="The Polder web app answers &quot;How quickly must on-call acknowledge a SEV1 page?&quot; with &quot;within 10 minutes&quot;, cites oncall-runbook.md, and lists the sample documents it searched above the question box." width="800"></a>
   <br>
-  <em>A real answer over the bundled sample documents, from a screen recording of 0.1.0-beta.2.
-  <a href="https://polder-ai.com/#clips">Watch three short clips</a>: ask, add your own documents, and rebrand.</em>
+  <em>A real answer over the bundled sample documents, from a screen recording of 0.1.0-beta.3.
+  <a href="https://polder-ai.com/#clips">Watch four short clips</a>: ask, add your own documents, rebrand, and follow indexing.</em>
 </p>
 
 > [!IMPORTANT]
