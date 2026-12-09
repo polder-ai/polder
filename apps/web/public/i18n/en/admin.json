@@ -340,6 +340,8 @@
     "intro": "Polder reads older Word and Excel files (.doc and .xls) with its own readers, which read text and numbers. LibreOffice reads more of them, such as files with images or from Word 6 and 95. Polder never ships or downloads LibreOffice. You can switch on a copy that is already installed on this computer; Polder checks it first and keeps it in its own protected profile. You keep that copy up to date yourself.",
     "notHere": "This setting is available in single-user installations only. An installation with sign-in is set up by its operators.",
     "stateUnknown": "Looking for the current setting…",
+    "stateUnreadable": "The current setting is not known. Search again to read it.",
+    "stateDamaged": "The stored setting could not be read. Choose LibreOffice again or turn it off.",
     "stateOff": "Off. Polder reads .doc and .xls files with its own readers.",
     "stateOn": "On. Polder reads .doc and .xls files with LibreOffice {{ version }}, program:",
     "problem": "The saved setting could not be read:",
@@ -370,7 +372,7 @@
       "body": "Polder's own readers are fast and need nothing extra. They read the main text of .doc files and the cells of .xls files. An installed LibreOffice reads more:",
       "parts": "Headers, footers, footnotes, comments and text boxes in .doc files.",
       "images": "Pictures in .doc and .xls files, so OCR can read the text in them.",
-      "old": "Files from Word 6.0/95 and Excel 5.0/95, which the own readers mark as unsupported.",
+      "old": "Files from Word 6.0/95 and Excel 5.0/95, which Polder's own readers mark as unsupported.",
       "notNeeded": "If your older files are mostly plain text and tables, you do not need it."
     }
   }

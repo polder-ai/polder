@@ -341,7 +341,7 @@ describe('OfficeFilesComponent', () => {
     expect(q(el, 'office-path')).toBeNull();
   });
 
-  it('shows the answer of a busy run-all, and searches again on request', async () => {
+  it('does not raise an alert when run-all is busy on load: the setting is just not known', async () => {
     routes.set('POST /api/setup/libreoffice/find', () => ({
       status: 409,
       body: { statusCode: 409, code: 'busy', message: 'another setup job runs' },
@@ -355,14 +355,149 @@ describe('OfficeFilesComponent', () => {
     await settle(fixture);
     const el = fixture.nativeElement as HTMLElement;
 
-    expect(text(el, 'office-error')).toContain('busy with another setup step');
-    expect(text(el, 'office-error')).toContain('another setup job runs');
+    expect(q(el, 'office-error')).toBeNull();
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(text(el, 'office-state')).toContain('The current setting is not known');
+    expect(q<HTMLButtonElement>(el, 'office-search').disabled).toBe(false);
 
     jobRoute('/api/setup/libreoffice/find', 'find-libreoffice', found());
     q<HTMLButtonElement>(el, 'office-search').click();
     await settle(fixture);
     expect(q(el, 'office-error')).toBeNull();
+    expect(text(el, 'office-state')).toContain('Off.');
     expect(el.querySelectorAll('[data-testid="office-found-item"]')).toHaveLength(2);
+  });
+
+  it('shows the answer of a busy run-all when the user searches again', async () => {
+    const { fixture, el } = await setup();
+    routes.set('POST /api/setup/libreoffice/find', () => ({
+      status: 409,
+      body: { statusCode: 409, code: 'busy', message: 'another setup job runs' },
+    }));
+    q<HTMLButtonElement>(el, 'office-search').click();
+    await settle(fixture);
+
+    expect(text(el, 'office-error')).toContain('busy with another setup step');
+    expect(text(el, 'office-error')).toContain('another setup job runs');
+  });
+
+  it('says the setting is not known once a search ended without a result', async () => {
+    const { el } = await setup(job('find-libreoffice', { state: 'failed', error: 'it broke' }));
+
+    expect(text(el, 'office-state')).toContain('The current setting is not known');
+    expect(text(el, 'office-state')).not.toContain('Looking for');
+  });
+
+  it('keeps the typed path usable while a search runs, and cancels the search on request', async () => {
+    const { fixture, el } = await setup(job('find-libreoffice', { state: 'running' }));
+    expect(text(el, 'office-state')).toContain('Looking for the current setting');
+    expect(q<HTMLInputElement>(el, 'office-path').disabled).toBe(false);
+    expect(q<HTMLButtonElement>(el, 'office-on').disabled).toBe(true);
+
+    routes.set('POST /api/setup/jobs/job-1/cancel', () => ({
+      status: 200,
+      body: job('find-libreoffice', { state: 'cancelled' }),
+    }));
+    q<HTMLButtonElement>(el, 'job-cancel').click();
+    await settle(fixture);
+
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toContain(
+      'POST /api/setup/jobs/job-1/cancel',
+    );
+    expect(text(el, 'office-error')).toContain('The search was cancelled');
+    expect(text(el, 'office-state')).toContain('The current setting is not known');
+    expect(q(el, 'job-cancel')).toBeNull();
+  });
+
+  it('disables the typed path while a change runs, and offers no cancel for it', async () => {
+    const { fixture, el } = await setup();
+    routes.set('POST /api/setup/libreoffice', () => ({
+      status: 202,
+      body: { id: 'job-2', kind: 'libreoffice', state: 'running' },
+    }));
+    routes.set('GET /api/setup/jobs/job-2', () => ({
+      status: 200,
+      body: job('libreoffice', { id: 'job-2', state: 'running' }),
+    }));
+    q<HTMLButtonElement>(el, 'office-use').click();
+    await settle(fixture);
+
+    expect(q<HTMLInputElement>(el, 'office-path').disabled).toBe(true);
+    expect(q(el, 'job-cancel')).toBeNull();
+  });
+
+  it('moves focus to the outcome when a change ends, and to the error when it fails', async () => {
+    const { fixture, el } = await setup();
+    document.body.appendChild(el);
+    jobRoute(
+      '/api/setup/libreoffice',
+      'libreoffice',
+      job('libreoffice', { result: { enabled: true, path: PROGRAM, version: '24.8.2.1' } }),
+    );
+    q<HTMLButtonElement>(el, 'office-use').click();
+    await settle(fixture);
+    expect(document.activeElement).toBe(q(el, 'office-outcome'));
+
+    routes.set('POST /api/setup/libreoffice', () => ({
+      status: 500,
+      body: { statusCode: 500, message: 'broken' },
+    }));
+    q<HTMLButtonElement>(el, 'office-off').click();
+    await settle(fixture);
+    expect(q(el, 'office-error')).not.toBeNull();
+    expect(document.activeElement).toBe(q(el, 'office-error'));
+    el.remove();
+  });
+
+  it('links each "use this" button to the path it applies to', async () => {
+    const { el } = await setup(
+      found({ installations: [{ path: PROGRAM, version: '24.8.2.1', error: null }] }),
+    );
+    const button = q<HTMLButtonElement>(el, 'office-use');
+    const id = button.getAttribute('aria-describedby');
+    expect(id).toBeTruthy();
+    expect(el.querySelector(`#${id}`)?.textContent).toBe(PROGRAM);
+  });
+
+  it('points the typed path at its error while one shows', async () => {
+    const { fixture, el } = await setup();
+    const input = q<HTMLInputElement>(el, 'office-path');
+    expect(input.getAttribute('aria-describedby')).toBe('office-path-hint');
+
+    q<HTMLButtonElement>(el, 'office-on').click();
+    await settle(fixture);
+
+    expect(q(el, 'office-path-error').id).toBe('office-path-error');
+    expect(input.getAttribute('aria-describedby')).toBe('office-path-hint office-path-error');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('shows the reason for a refused found program in the general area, not under the field', async () => {
+    const { fixture, el } = await setup();
+    routes.set('POST /api/setup/libreoffice', () => ({
+      status: 400,
+      body: {
+        statusCode: 400,
+        code: 'invalid',
+        message: 'Invalid setup request: path',
+        fieldErrors: { path: 'must be an absolute path' },
+      },
+    }));
+    q<HTMLButtonElement>(el, 'office-use').click();
+    await settle(fixture);
+
+    expect(q(el, 'office-path-error')).toBeNull();
+    expect(q<HTMLInputElement>(el, 'office-path').getAttribute('aria-invalid')).toBeNull();
+    expect(text(el, 'office-error')).toContain('Type the full path, starting with');
+  });
+
+  it('shows a stored setting that could not be read as such, never as Off', async () => {
+    const { el } = await setup(found({ current: null, currentUnreadable: true }));
+
+    expect(text(el, 'office-state')).toContain('The stored setting could not be read');
+    expect(text(el, 'office-state')).not.toContain('Off.');
+    // The message offers to turn it off, so the button is there.
+    expect(q(el, 'office-off')).not.toBeNull();
   });
 
   it('has Dutch texts', async () => {

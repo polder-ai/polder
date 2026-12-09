@@ -827,6 +827,7 @@ describe('setup HTTP API', () => {
         { path: SOFFICE, version: null, error: 'LibreOffice did not report a version' },
       ]);
       expect(res.body.result.current).toBeNull();
+      expect(res.body.result.currentUnreadable).toBe(true);
     });
 
     it('reuses a running search and starts a new one once it ended', async () => {
@@ -847,6 +848,68 @@ describe('setup HTTP API', () => {
       state = 'succeeded';
       const again = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
       expect(again.body.id).toBe('lo-2');
+    });
+
+    it('reuses a search that succeeded within five minutes, not an older one, and not after a change', async () => {
+      let endedAt = new Date(Date.now() - 60_000).toISOString();
+      let n = 0;
+      channel.routes.set('POST /jobs', (req) => ({
+        status: 202,
+        body: {
+          id: `lo-${++n}`,
+          kind: (req.body as { kind: string }).kind,
+          state: 'running',
+        },
+      }));
+      channel.routes.set('GET /jobs/*', (req) => ({
+        status: 200,
+        body: {
+          id: req.path.split('/')[2],
+          kind: 'find-libreoffice',
+          state: 'succeeded',
+          ended_at: endedAt,
+          result: { installations: [], current: null },
+        },
+      }));
+      await start();
+      const find = () => asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      const first = await find();
+      const second = await find();
+      expect([first.body.id, second.body.id]).toEqual(['lo-1', 'lo-1']);
+
+      endedAt = new Date(Date.now() - 301_000).toISOString();
+      const old = await find();
+      expect(old.body.id).toBe('lo-2');
+
+      endedAt = new Date(Date.now() - 1000).toISOString();
+      await asAdmin(request(server()).post('/api/setup/libreoffice')).send({ enabled: false });
+      const afterChange = await find();
+      expect(afterChange.body.id).not.toBe('lo-2');
+      expect(afterChange.body.id).toBe('lo-4');
+    });
+
+    it('marks a switched-on choice that names no usable program as unreadable, not as off', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: { enabled: true, path: 'relative/soffice', version: VERSION },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result.current).toBeNull();
+      expect(res.body.result.currentUnreadable).toBe(true);
+    });
+
+    it('does not mark a switched-off choice, or none, as unreadable', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: { enabled: false, path: '', version: '' },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result).toEqual({
+        installations: [],
+        current: { enabled: false, path: '', version: '' },
+      });
     });
 
     it("passes an older run-all's refusal of the kind on as 400 invalid", async () => {

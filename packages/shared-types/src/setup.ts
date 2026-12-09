@@ -226,6 +226,11 @@ export interface SetupFindLibreOfficeResult {
   installations: LibreOfficeInstallation[];
   current: LibreOfficeChoice | null;
   problem?: string;
+  /**
+   * True when the stored choice is switched on but names no program the install route takes, so
+   * `current` is null although it is not "off". Absent otherwise (and from an older gateway).
+   */
+  currentUnreadable?: boolean;
 }
 
 /**

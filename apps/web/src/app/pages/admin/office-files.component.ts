@@ -13,16 +13,30 @@
  *     installations (path, version or the reason it cannot be used) and the stored choice.
  *   - "Turn on" with a typed path, or with a found installation: the `libreoffice` job checks
  *     the program, runs `soffice --version` once, stores the choice and restarts the documents
- *     agent. A path the gateway refuses shows its reason under the field.
+ *     agent. A typed path the gateway refuses shows its reason under the field; the reason for a
+ *     found program shows in the general error area.
+ *   - While the search runs it can be cancelled, and a path can be typed meanwhile. When it ends
+ *     without a result the state says the setting is not known; a setting the gateway could not
+ *     read is shown as such, never as "Off".
  *   - "Turn off": the built-in readers apply again.
  *   - The outcome says whether the documents agent restarted. When the restart failed, the
  *     setting is saved and Polder must restart; the job's own error text is shown as plain text.
+ *     When a change ends, focus moves to its outcome or error.
  *
  * A change applies to files read from now on; stored `.doc`/`.xls` rows are not re-parsed.
  * Texts from the server (versions, paths, errors) are rendered with interpolation, never as HTML.
  */
 
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 import {
   SETUP_LIBREOFFICE_BINARY_NAMES,
@@ -111,7 +125,12 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
         <p class="state" role="status" aria-live="polite" data-testid="office-state">
           @let c = current();
           @if (c === undefined) {
-            {{ 'admin.libreoffice.stateUnknown' | transloco }}
+            {{
+              (searched() ? 'admin.libreoffice.stateUnreadable' : 'admin.libreoffice.stateUnknown')
+                | transloco
+            }}
+          } @else if (unreadable()) {
+            {{ 'admin.libreoffice.stateDamaged' | transloco }}
           } @else if (c?.enabled) {
             {{ 'admin.libreoffice.stateOn' | transloco: { version: c?.version || '?' } }}
             <code data-testid="office-current-path">{{ c?.path }}</code>
@@ -127,7 +146,13 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
         }
 
         @if (outcomeKey(); as key) {
-          <p class="outcome" role="status" aria-live="polite" data-testid="office-outcome">
+          <p
+            class="outcome"
+            role="status"
+            aria-live="polite"
+            tabindex="-1"
+            data-testid="office-outcome"
+          >
             {{ key | transloco }}
             @if (outcomeServer(); as server) {
               <span class="server-text" data-testid="office-outcome-server">{{ server }}</span>
@@ -152,7 +177,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
               ) | transloco
             }}
           </button>
-          @if (current()?.enabled) {
+          @if (current()?.enabled || unreadable()) {
             <button
               type="button"
               class="pl-btn"
@@ -173,9 +198,9 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
           } @else {
             <p class="found-title">{{ 'admin.libreoffice.found' | transloco }}</p>
             <ul class="found" data-testid="office-found">
-              @for (item of f.installations; track item.path) {
+              @for (item of f.installations; track item.path; let i = $index) {
                 <li [attr.data-testid]="'office-found-item'">
-                  <code>{{ item.path }}</code>
+                  <code [id]="'office-found-path-' + i">{{ item.path }}</code>
                   <span class="muted">
                     @if (item.version) {
                       {{ 'admin.libreoffice.foundVersion' | transloco: { version: item.version } }}
@@ -189,6 +214,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
                       type="button"
                       class="pl-btn"
                       data-testid="office-use"
+                      [attr.aria-describedby]="'office-found-path-' + i"
                       [disabled]="busy() !== null"
                       (click)="turnOn(item)"
                     >
@@ -211,17 +237,21 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
               autocomplete="off"
               spellcheck="false"
               data-testid="office-path"
-              aria-describedby="office-path-hint"
+              [attr.aria-describedby]="
+                pathError() ? 'office-path-hint office-path-error' : 'office-path-hint'
+              "
               [attr.aria-invalid]="pathError() ? 'true' : null"
               [value]="typed()"
-              [disabled]="busy() !== null"
+              [disabled]="busy() === 'change'"
               (input)="typePath($event)"
             />
             <small class="hint" id="office-path-hint">{{
               'admin.libreoffice.pathHint' | transloco
             }}</small>
             @if (pathError(); as e) {
-              <small class="field-error" data-testid="office-path-error">{{ e | plText }}</small>
+              <small class="field-error" id="office-path-error" data-testid="office-path-error">{{
+                e | plText
+              }}</small>
             }
           </label>
           <button
@@ -235,10 +265,12 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
         </form>
 
         @if (showJob(); as j) {
-          <pl-setup-job [job]="j" />
+          <div tabindex="-1" data-testid="office-job">
+            <pl-setup-job [job]="j" [cancellable]="busy() === 'search'" (cancel)="cancelSearch()" />
+          </div>
         }
         @if (error(); as e) {
-          <div class="error" role="alert" data-testid="office-error">
+          <div class="error" role="alert" tabindex="-1" data-testid="office-error">
             <p>{{ e.text | plText }}</p>
             @if (e.server) {
               <p class="server-text">{{ e.server }}</p>
@@ -332,6 +364,8 @@ export class OfficeFilesComponent {
   private readonly api = inject(SetupApiService);
   private readonly intervals = inject(SETUP_POLL_INTERVALS);
   private readonly abort = new AbortController();
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
   private readonly poller = new Poller(() => this.poll(), this.intervals.job);
   /** The job being followed; null when none. */
   private jobId: string | null = null;
@@ -340,11 +374,19 @@ export class OfficeFilesComponent {
   private run = 0;
   /** What the running change asked for, for the outcome. */
   private asked: boolean | null = null;
+  /** True while the running change was started with the typed path. */
+  private typedChange = false;
+  /** The `run` of the search started on load; its "busy" answer is not an error to show. */
+  private loadRun = -1;
 
   /** What the last search found; null until one answered. */
   protected readonly found = signal<SetupFindLibreOfficeResult | null>(null);
   /** The stored choice: undefined until known, null when none was ever made. */
   protected readonly current = signal<LibreOfficeChoice | null | undefined>(undefined);
+  /** A search ended (or failed) without telling the stored choice. */
+  protected readonly searched = signal(false);
+  /** The gateway could not read the stored choice (damaged file, or a program that fails checks). */
+  protected readonly unreadable = signal(false);
   protected readonly busy = signal<Action | null>(null);
   protected readonly job = signal<SetupJob | null>(null);
   protected readonly outcome = signal<OfficeOutcome | null>(null);
@@ -354,7 +396,9 @@ export class OfficeFilesComponent {
   /** The setup routes do not exist here: sign-in is on. */
   protected readonly notHere = signal(false);
 
-  protected readonly problem = computed(() => this.found()?.problem ?? null);
+  protected readonly problem = computed(() =>
+    this.unreadable() ? (this.found()?.problem ?? null) : null,
+  );
 
   /** The job to show: while it runs, or when it failed (its error text). */
   protected readonly showJob = computed(() => {
@@ -381,6 +425,8 @@ export class OfficeFilesComponent {
       this.abort.abort();
     });
     void this.search();
+    // begin() ran synchronously inside search().
+    this.loadRun = this.run;
   }
 
   protected typePath(event: Event): void {
@@ -401,7 +447,7 @@ export class OfficeFilesComponent {
       this.pathError.set(problem);
       return;
     }
-    await this.change({ enabled: true, path });
+    await this.change({ enabled: true, path }, true);
   }
 
   protected async turnOn(item: LibreOfficeInstallation): Promise<void> {
@@ -412,8 +458,32 @@ export class OfficeFilesComponent {
     await this.change({ enabled: false });
   }
 
-  private async change(request: SetupLibreOfficeRequest): Promise<void> {
+  /** Asks the gateway to cancel the search that runs; the next poll shows how it ended. */
+  protected async cancelSearch(): Promise<void> {
+    const id = this.jobId;
+    if (id === null || this.action !== 'search') return;
+    const run = this.run;
+    try {
+      const job = await this.api.cancel(id, this.abort.signal);
+      if (run !== this.run) return;
+      this.job.set(job);
+      if (job.state !== 'running') {
+        this.poller.stop();
+        this.ended(job);
+      }
+    } catch (err) {
+      if (isAbort(err) || run !== this.run) return;
+      this.error.set(
+        err instanceof SetupApiError
+          ? { text: err.text, server: err.serverMessage }
+          : { text: i18nText('errors.network'), server: null },
+      );
+    }
+  }
+
+  private async change(request: SetupLibreOfficeRequest, typed = false): Promise<void> {
     this.begin('change');
+    this.typedChange = typed;
     this.asked = request.enabled;
     await this.start(() => this.api.libreOffice(request, this.abort.signal));
   }
@@ -428,6 +498,20 @@ export class OfficeFilesComponent {
     this.pathError.set(null);
     this.job.set(null);
     if (action === 'change') this.outcome.set(null);
+    else this.searched.set(false);
+  }
+
+  /** Moves focus to what the change ended with: its outcome, its error, or its failed job. */
+  private focusResult(): void {
+    afterNextRender(
+      () => {
+        const target = this.host.nativeElement.querySelector<HTMLElement>(
+          '[data-testid="office-outcome"], [data-testid="office-error"], [data-testid="office-job"]',
+        );
+        target?.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   private async start(starter: () => Promise<{ id: string }>): Promise<void> {
@@ -487,8 +571,12 @@ export class OfficeFilesComponent {
           ...(found.problem ? { problem: found.problem } : {}),
         });
         this.current.set(found.current ?? null);
-      } else if (job.state === 'cancelled') {
-        this.error.set({ text: i18nText('admin.libreoffice.cancelled'), server: null });
+        this.unreadable.set(Boolean(found.problem || found.currentUnreadable));
+      } else {
+        this.searched.set(true);
+        if (job.state === 'cancelled') {
+          this.error.set({ text: i18nText('admin.libreoffice.cancelled'), server: null });
+        }
       }
       return;
     }
@@ -504,38 +592,57 @@ export class OfficeFilesComponent {
         kind: enabled ? 'on' : 'off',
         restarted: Array.isArray(done.restarted) ? done.restarted.length > 0 : null,
       });
+      this.unreadable.set(false);
       if (enabled) this.typed.set('');
+      this.focusResult();
       return;
     }
     if (job.state === 'succeeded') {
       // No result to read (an unexpected answer): ask what is stored now.
       this.outcome.set({ kind: this.asked ? 'on' : 'off', restarted: null });
+      this.focusResult();
       void this.search();
       return;
     }
     if (job.state === 'failed' && job.progress?.step === 'restart') {
       // The program was checked and the choice is saved; only the restart failed. Read it back.
       this.outcome.set({ kind: 'restart-failed', server: serverText(job.error) });
+      this.focusResult();
       void this.search();
+      return;
     }
+    if (job.state === 'failed') this.focusResult();
   }
 
   private failed(err: unknown): void {
     this.busy.set(null);
     if (isAbort(err)) return;
+    const change = this.action === 'change';
+    if (!change) this.searched.set(true);
     if (!(err instanceof SetupApiError)) {
       this.error.set({ text: i18nText('errors.network'), server: null });
+      if (change) this.focusResult();
       return;
     }
     if (err.signIn) {
       this.notHere.set(true);
       return;
     }
+    // Run-all busy with another setup job when the page opens: the setting is just not known
+    // yet; the state line says so and the search button tries again. No alert for that.
+    if (!change && err.code === 'busy' && this.run === this.loadRun) return;
     const reason = err.fieldErrors['path'];
-    if (reason !== undefined && this.action === 'change') {
-      this.pathError.set(officeReason(reason));
+    if (reason !== undefined && change) {
+      if (this.typedChange) {
+        this.pathError.set(officeReason(reason));
+        return;
+      }
+      // A found program: the typed field is not at fault.
+      this.error.set({ text: officeReason(reason), server: null });
+      this.focusResult();
       return;
     }
     this.error.set({ text: err.text, server: err.serverMessage });
+    if (change) this.focusResult();
   }
 }

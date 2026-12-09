@@ -171,10 +171,12 @@ The section runs setup jobs through the gateway: `POST /api/setup/libreoffice/fi
 installations found and the stored choice) and `POST /api/setup/libreoffice` with `{"enabled":
 true, "path": "..."}` or `{"enabled": false}`. Like every setup route, they exist in
 **single-user mode only**: with sign-in through an identity provider they answer 404, the section
-is not shown, and the operator uses `python -m polder_sdk.libreoffice` instead. They need the admin cookie, and they need
-Polder to have been started by `polder start` (otherwise 503). The path is validated again by the
-gateway and by the job. See [ADR 0021](../adr/0021-installed-libreoffice-opt-in.md) for the
-checks and for how every conversion is hardened.
+is not shown, and the operator uses `python -m polder_sdk.libreoffice` instead. They need the
+admin cookie, and they need Polder to have been started by `polder start` (otherwise 503). The
+path is validated again by the gateway and by the job. A search that succeeded in the last five
+minutes is answered again until the setting changes. See
+[ADR 0021](../adr/0021-installed-libreoffice-opt-in.md) for the checks and for how every
+conversion is hardened.
 
 ## Who is an admin
 
