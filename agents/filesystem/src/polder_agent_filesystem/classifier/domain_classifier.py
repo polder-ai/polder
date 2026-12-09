@@ -7,7 +7,9 @@ Flow per file:
    ``classifier.backend: openai``): strict-JSON classification with an
    input-hash cache (SHA-256 of system prompt + user message + model) so
    unchanged files never pay for a second LLM call.
-3. Low confidence or errors -> the configured fallback domain.
+3. Low confidence -> the configured fallback domain. An error is not a classification:
+   the result says so (``method="fallback"``, ``unreachable`` for a server that cannot be
+   reached), and the pipeline keeps such a file to classify again on its next run.
 
 The prompts come from the message catalog of ``settings.language``.
 
@@ -35,6 +37,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from polder_agent_filesystem.classifier.ollama_backend import OllamaBackend
 from polder_agent_filesystem.classifier.openai_backend import OpenAIBackend
 from polder_agent_filesystem.classifier.prompts import build_system_prompt, build_user_message
@@ -45,6 +49,28 @@ from polder_agent_filesystem.storage.models import ClassificationResult
 from polder_sdk.locale import Catalog
 
 logger = logging.getLogger("filesystem.classifier")
+
+#: Errors that mean the classifier server could not be reached at all, as opposed to a server
+#: that answered badly. The inference-server client lets httpx's own errors through. The
+#: Ollama client turns httpx.ConnectError into a bare built-in ConnectionError (exactly that
+#: class; see is_unreachable).
+UNREACHABLE_ERRORS: tuple[type[BaseException], ...] = (
+    ConnectionRefusedError,
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+)
+
+
+def is_unreachable(error: BaseException) -> bool:
+    """True when ``error`` says the server could not be reached, so later calls would fail too.
+
+    Deliberately narrow: a connection reset or broken pipe in the middle of a request
+    (ConnectionResetError, httpx.ReadError, ...) is a failure on this file, as the server may
+    have dropped just this request. The next file shows whether the server is down. Only the
+    bare ConnectionError counts of that family, because the Ollama client raises exactly that
+    for a refused connection; its subclasses (reset, aborted, broken pipe) do not.
+    """
+    return isinstance(error, UNREACHABLE_ERRORS) or type(error) is ConnectionError
 
 
 def create_backend(settings: Settings, catalog: Catalog | None = None) -> Any:
@@ -348,21 +374,29 @@ class DomainClassifier:
         )
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
-    def classify_file(
+    def _classify_locally(
         self, file_id: int, relpath: str, filename: str, full_text: str
-    ) -> ClassificationResult:
-        """Classify one file. Never raises: falls back on any error."""
+    ) -> tuple[ClassificationResult | None, str, str]:
+        """The keyword pre-pass and the cache: everything that needs no backend.
+
+        Returns (result or None, user_message, input_hash); None when only the backend can
+        answer.
+        """
         cfg = self.settings.classifier
         excerpt = full_text[: cfg.excerpt_chars]
 
         if cfg.keyword_pre_pass:
             hit = self._keyword_match(relpath, filename, excerpt)
             if hit is not None:
-                return ClassificationResult(
-                    domain=hit[0],
-                    confidence=0.9,
-                    method="keyword",
-                    rationale=f"keyword pre-pass ({hit[1]} matches)",
+                return (
+                    ClassificationResult(
+                        domain=hit[0],
+                        confidence=0.9,
+                        method="keyword",
+                        rationale=f"keyword pre-pass ({hit[1]} matches)",
+                    ),
+                    "",
+                    "",
                 )
 
         user_message = build_user_message(relpath, filename, excerpt, self.catalog)
@@ -370,15 +404,47 @@ class DomainClassifier:
 
         cached_hash, cached_domain, cached_conf = self.db.get_classification_cache(file_id)
         if cached_hash == input_hash and cached_domain:
-            return ClassificationResult(
-                # No `or 0.0`: that would turn a NULL from the database back
-                # into a hard 0, exactly the lie _parse_confidence removes.
-                domain=cached_domain,
-                confidence=cached_conf,
-                method="llm",
-                cached=True,
-                input_hash=input_hash,
+            return (
+                ClassificationResult(
+                    # No `or 0.0`: that would turn a NULL from the database back
+                    # into a hard 0, exactly the lie _parse_confidence removes.
+                    domain=cached_domain,
+                    confidence=cached_conf,
+                    method="llm",
+                    cached=True,
+                    input_hash=input_hash,
+                ),
+                user_message,
+                input_hash,
             )
+        return None, user_message, input_hash
+
+    def classify_without_backend(
+        self, file_id: int, relpath: str, filename: str, full_text: str
+    ) -> ClassificationResult | None:
+        """Classify one file by the keyword pre-pass or the cache only; None otherwise.
+
+        What the pipeline uses for the rest of a run once the backend turned out to be
+        unreachable: a file the keywords settle still gets its domain, and the down server is
+        not asked again for every remaining file. Never raises, never calls the backend.
+        """
+        return self._classify_locally(file_id, relpath, filename, full_text)[0]
+
+    def classify_file(
+        self, file_id: int, relpath: str, filename: str, full_text: str
+    ) -> ClassificationResult:
+        """Classify one file. Never raises.
+
+        A backend error gives the fallback domain with ``method="fallback"``: no
+        classification took place, so the result carries no ``input_hash`` (it must never
+        become a cache entry) and the pipeline does not store it as final. ``unreachable`` is
+        set when the server could not be reached at all.
+        """
+        local, user_message, input_hash = self._classify_locally(
+            file_id, relpath, filename, full_text
+        )
+        if local is not None:
+            return local
 
         try:
             raw = self.backend.classify(self._system_prompt, user_message)
@@ -393,7 +459,8 @@ class DomainClassifier:
                 confidence=0.0,
                 method="fallback",
                 rationale=f"error: {type(e).__name__}",
-                input_hash=input_hash,
+                input_hash=None,
+                unreachable=is_unreachable(e),
             )
         return result
 
