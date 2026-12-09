@@ -1168,3 +1168,9 @@ def test_cli_select_report_and_with_llama_are_mutually_exclusive(capsys, tmp_pat
 
     assert excinfo.value.code == 2
     assert "not allowed with" in capsys.readouterr().err
+
+
+def test_cpu_16gb_does_not_claim_a_mac_runs_the_model_on_the_processor_only():
+    # #263: llama.cpp's Metal build offloads to the GPU by its own defaults.
+    (profile,) = [p for p in shipped() if p.id == "cpu-16gb"]
+    assert "graphics processor of a Mac" in profile.reason
