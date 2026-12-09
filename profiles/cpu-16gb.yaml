@@ -24,7 +24,7 @@ profile:
   role: serving
   description: "Single machine, no GPU required: 6 or more cores, 16 GB RAM"
   # The end of the recommendation sentence: "This computer has ..., so <reason>".
-  reason: "it runs the language model on the processor, or on the graphics processor of a Mac (through Metal), which works on any computer with 16 GB of memory or more."
+  reason: "it runs the language model on the processor (on a Mac, on its graphics processor through Metal) and works on any computer with 16 GB of memory or more."
   # Any platform and CPU vendor. With no rules this profile matches every machine, and
   # automatic selection falls back to it when no other profile matches.
   match: {}
