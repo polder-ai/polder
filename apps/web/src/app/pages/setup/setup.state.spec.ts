@@ -461,6 +461,12 @@ describe('pastedPath', () => {
     ['"', '"'],
     ['""', ''],
     ['', ''],
+    ["'/Users/Shared/My Documents'", '/Users/Shared/My Documents'],
+    ["'/Users/example/Sam's docs'\n", "/Users/example/Sam's docs"],
+    ["'/Users/Shared/Documents", "'/Users/Shared/Documents"],
+    ["/Users/Shared/Documents'", "/Users/Shared/Documents'"],
+    ["'relative/folder'", "'relative/folder'"],
+    ["'", "'"],
   ] as const)('turns %j into %j', (text, expected) => {
     expect(pastedPath(text)).toBe(expected);
   });

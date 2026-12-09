@@ -76,6 +76,8 @@ languages:
     - documenten bevatten geen
     - document bevat geen
     - context bevat geen
+    - bronnen geven geen informatie
+    - bronnen geven geen specifieke informatie
     - bronnen bieden geen
     - bron biedt geen
     - bronnen vermelden geen
@@ -83,6 +85,7 @@ languages:
     - bronnen noemen geen
     - bron noemt geen
     - niet vermeld in de bronnen
+    - niet vermeld in de beschikbare bronnen
     - niet genoemd in de bronnen
     - niet behandeld in de bronnen
     - niet terug te vinden in de bronnen
