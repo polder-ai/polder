@@ -20,6 +20,8 @@ import type {
   SetupStatus,
 } from '@polder-ai/shared-types';
 
+import { LANG_STORAGE_KEY } from '../../i18n/i18n.config';
+import { LanguageService } from '../../i18n/language.service';
 import { SetupPageComponent } from './setup.component';
 import { SETUP_JOB_STORAGE_KEY, SETUP_POLL_INTERVALS } from './setup.state';
 
@@ -224,6 +226,7 @@ describe('SetupPageComponent', () => {
     fixture?.nativeElement.remove();
     globalThis.fetch = originalFetch;
     localStorage.removeItem(SETUP_JOB_STORAGE_KEY);
+    localStorage.removeItem(LANG_STORAGE_KEY);
   });
 
   function render(): ComponentFixture<SetupPageComponent> {
@@ -437,12 +440,64 @@ describe('SetupPageComponent', () => {
     });
     type('pack-path', 'models.zip');
     await click('pack-import');
-    await until(() => q('pack-error')?.textContent?.includes('absolute') === true, 'the reason');
+    await until(
+      () => q('pack-error')?.textContent?.includes('Type the full path, starting') === true,
+      'the reason',
+    );
 
     const [request] = gateway.calls.filter((c) => c.path === '/api/setup/models/import');
     expect(request?.body).toEqual({ profileId: 'cpu-16gb', path: 'models.zip' });
     expect(q('action-error')!.textContent).toContain('Polder refused this request.');
+    expect(q('action-error-message')).toBeNull();
   });
+
+  it.each([
+    [
+      'en',
+      'must not start or end with white space',
+      'This path must not start or end with a space.',
+    ],
+    [
+      'nl',
+      'must not start or end with white space',
+      'Dit pad mag niet met een spatie beginnen of eindigen.',
+    ],
+    [
+      'nl',
+      'must be an absolute path',
+      'Typ het volledige pad, beginnend met de stationsletter of met /.',
+    ],
+    [
+      'nl',
+      'a reason a newer gateway words differently',
+      'Dit pad kan niet worden gebruikt. Controleer of het het volledige pad van een map op deze computer is.',
+    ],
+  ] as const)(
+    'says why a folder is refused, in %s, for the reason %j',
+    async (lang, reason, text) => {
+      gateway.status(running());
+      gateway.on('POST /api/setup/folder', {
+        status: 400,
+        body: {
+          statusCode: 400,
+          code: 'invalid',
+          message: 'Invalid setup request: path',
+          fieldErrors: { path: reason },
+        },
+      });
+      render();
+      TestBed.inject(LanguageService).set(lang);
+      await until(() => step() === 'finished', 'the finished view');
+
+      type('folder-path', '/Users/Shared/Documents ');
+      await click('folder-set');
+      await until(() => q('folder-error') !== null, 'the reason');
+
+      expect(q('folder-error')!.textContent).toBe(text);
+      expect(el().textContent).not.toContain('Invalid setup request');
+      expect(el().textContent).not.toContain(reason);
+    },
+  );
 
   it('lists the model packs it finds, and choosing one fills the path for the usual import', async () => {
     gateway.status(status());

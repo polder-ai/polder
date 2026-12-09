@@ -44,6 +44,8 @@ import {
   type SetupStatus,
 } from '@polder-ai/shared-types';
 
+import { type I18nText, i18nText } from '../../i18n/i18n-text';
+
 /** How often the wizard asks for the status, in ms (2–3 s). */
 export const STATUS_POLL_MS = 2_500;
 
@@ -274,6 +276,48 @@ export function pathProblem(value: string): string | null {
   if (value.length > SETUP_MAX_PATH_LENGTH) return 'setup.path.tooLong';
   if (/[\u0000-\u001f\u007f]/.test(value)) return 'setup.path.control';
   return null;
+}
+
+/**
+ * The steps a setup job reports in its progress (`step`): the names tools/setup_jobs.py gives
+ * its steps, plus its restart step. Each has a text under `setup.job.steps.<id>`; a test in
+ * tools/tests keeps this list and the catalogs in step with the server.
+ */
+export const SETUP_STEP_IDS: readonly string[] = [
+  'hardware',
+  'find-packs',
+  'download',
+  'check',
+  'import',
+  'verify',
+  'configs',
+  'record',
+  'filesystem-root',
+  'restart',
+];
+
+/** The translation key of a job step's name, or null for a step this page does not know. */
+export function stepNameKey(step: string): string | null {
+  return SETUP_STEP_IDS.includes(step) ? `setup.job.steps.${step}` : null;
+}
+
+/** Translated reasons for the paths the gateway refuses, as `[server reason, key]`. */
+const PATH_REASONS: readonly (readonly [RegExp, string])[] = [
+  [/^must be a non-empty string$/, 'setup.path.empty'],
+  [/^must be at most \d+ characters$/, 'setup.path.tooLong'],
+  [/^must not contain control characters$/, 'setup.path.control'],
+  [/^must not start or end with white space$/, 'setup.path.whitespace'],
+  [/^must be an absolute path$/, 'setup.path.absolute'],
+];
+
+/**
+ * The gateway's reason for a refused path (English, from `fieldErrors`) in the page language:
+ * a known reason has its own text, any other one the generic `setup.path.refused`, so the
+ * English wording of a newer gateway never shows next to a Dutch page.
+ */
+export function pathReason(reason: string): I18nText {
+  const known = PATH_REASONS.find(([pattern]) => pattern.test(reason));
+  return i18nText(known ? known[1] : 'setup.path.refused');
 }
 
 /* ---- model packs on this computer ----------------------------------------------------- */

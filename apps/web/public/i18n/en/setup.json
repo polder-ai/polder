@@ -167,12 +167,27 @@
     "rate": "{{ rate }}",
     "eta": "about {{ eta }} left",
     "failed": "This step failed:",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "steps": {
+      "hardware": "Checking this computer.",
+      "find-packs": "Searching for model packs.",
+      "download": "Downloading the models.",
+      "check": "Checking the model pack.",
+      "import": "Importing the model pack.",
+      "verify": "Verifying the model files.",
+      "configs": "Writing the configuration.",
+      "record": "Saving the hardware profile.",
+      "filesystem-root": "Saving the documents folder.",
+      "restart": "Restarting the services."
+    }
   },
   "path": {
     "empty": "Type the full path.",
     "tooLong": "This path is too long.",
-    "control": "This path contains characters that are not allowed."
+    "control": "This path contains characters that are not allowed.",
+    "whitespace": "This path must not start or end with a space.",
+    "absolute": "Type the full path, starting with the drive letter or with /.",
+    "refused": "This path cannot be used. Check that it is the full path of a folder on this computer."
   },
   "errors": {
     "invalid": "Polder refused this request.",
