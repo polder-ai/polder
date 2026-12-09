@@ -33,9 +33,9 @@ def _server_step_ids() -> set[str]:
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id == "Step"
-            and node.args
         ):
-            first = node.args[0]
+            keyword = next((k.value for k in node.keywords if k.arg == "name"), None)
+            first = node.args[0] if node.args else keyword
             name = first.value if isinstance(first, ast.Constant) else None
             assert isinstance(name, str), (
                 f"line {node.lineno}: a Step needs a literal name, so the wizard can translate it"

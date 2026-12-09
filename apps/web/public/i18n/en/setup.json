@@ -187,7 +187,7 @@
     "control": "This path contains characters that are not allowed.",
     "whitespace": "This path must not start or end with a space.",
     "absolute": "Type the full path, starting with the drive letter or with /.",
-    "refused": "This path cannot be used. Check that it is the full path of a folder on this computer."
+    "refused": "This path cannot be used. Check that it is the full path on this computer."
   },
   "errors": {
     "invalid": "Polder refused this request.",

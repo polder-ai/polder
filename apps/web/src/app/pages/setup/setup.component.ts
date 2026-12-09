@@ -100,7 +100,9 @@ function isAbort(err: unknown): boolean {
 function toActionError(err: unknown): ActionError {
   if (err instanceof SetupApiError) {
     // "Invalid setup request: path" only names the field; the page shows the reason at the field.
-    const namesPathOnly = err.code === 'invalid' && err.fieldErrors['path'] !== undefined;
+    const fields = Object.keys(err.fieldErrors);
+    const namesPathOnly =
+      err.code === 'invalid' && fields.length > 0 && fields.every((k) => k === 'path');
     return {
       text: err.text,
       message: namesPathOnly ? null : err.serverMessage,

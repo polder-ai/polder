@@ -470,7 +470,7 @@ describe('SetupPageComponent', () => {
     [
       'nl',
       'a reason a newer gateway words differently',
-      'Dit pad kan niet worden gebruikt. Controleer of het het volledige pad van een map op deze computer is.',
+      'Dit pad kan niet worden gebruikt. Controleer of dit het volledige pad op deze computer is.',
     ],
   ] as const)(
     'says why a folder is refused, in %s, for the reason %j',

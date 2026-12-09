@@ -54,10 +54,10 @@ describe('SetupJobComponent step names', () => {
 
   it.each([
     ['en', 'restart', 'Step 2 of 2: Restarting the services.'],
-    ['nl', 'restart', 'Stap 2 van 2: De services opnieuw starten.'],
+    ['nl', 'restart', 'Stap 2 van 2: De diensten opnieuw starten.'],
     ['en', 'filesystem-root', 'Step 2 of 2: Saving the documents folder.'],
     ['nl', 'filesystem-root', 'Stap 2 van 2: De documentenmap opslaan.'],
-    ['nl', 'configs', 'Stap 2 van 2: De configuratie schrijven.'],
+    ['nl', 'configs', 'Stap 2 van 2: De configuratie aanmaken.'],
   ] as const)('shows %s step %s as a name', async (lang, step, text) => {
     expect(await stepText(lang, step)).toBe(text);
   });

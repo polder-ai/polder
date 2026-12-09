@@ -169,16 +169,16 @@
     "failed": "Deze stap is mislukt:",
     "cancel": "Annuleren",
     "steps": {
-      "hardware": "Deze computer controleren.",
+      "hardware": "Deze computer bekijken.",
       "find-packs": "Zoeken naar modelpakketten.",
       "download": "De modellen downloaden.",
       "check": "Het modelpakket controleren.",
       "import": "Het modelpakket importeren.",
       "verify": "De modelbestanden controleren.",
-      "configs": "De configuratie schrijven.",
+      "configs": "De configuratie aanmaken.",
       "record": "Het hardwareprofiel opslaan.",
       "filesystem-root": "De documentenmap opslaan.",
-      "restart": "De services opnieuw starten."
+      "restart": "De diensten opnieuw starten."
     }
   },
   "path": {
@@ -187,7 +187,7 @@
     "control": "Dit pad bevat tekens die niet zijn toegestaan.",
     "whitespace": "Dit pad mag niet met een spatie beginnen of eindigen.",
     "absolute": "Typ het volledige pad, beginnend met de stationsletter of met /.",
-    "refused": "Dit pad kan niet worden gebruikt. Controleer of het het volledige pad van een map op deze computer is."
+    "refused": "Dit pad kan niet worden gebruikt. Controleer of dit het volledige pad op deze computer is."
   },
   "errors": {
     "invalid": "Polder weigerde dit verzoek.",
