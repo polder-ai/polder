@@ -129,6 +129,7 @@ from urllib.parse import urlparse
 # this script runs as `python tools/run-all.py`.
 import diagnostics
 import llama_install
+import model_pin
 from bootstrap_helpers import (
     ENV_UV_BIN,
     needs_shell,
@@ -1170,6 +1171,7 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     model = model_file(settings.model)
     if not model.is_file():
         raise FileNotFoundError(f"{name}: model not found at {model}: {_models_missing_hint()}")
+    verify_model_pin(name, settings.model, model)
     cmd = [
         str(bin_path),
         "--model",
@@ -1189,6 +1191,37 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     return ResolvedCommand(
         cmd=cmd, cwd=REPO_ROOT, env=spec.get("env") or {}, llama_key_env=LLAMA_SERVER_KEY_ENV
     )
+
+
+def verify_model_pin(name: str, model: str, path: Path, inventory: Path | None = None) -> None:
+    """Refuse a model that does not match its tools/models.yaml pin (#311).
+
+    A model without a pin (an operator's own file, or an entry with ``sha256: null``) starts with
+    a warning. A full hash runs only when the stamp beside the model does not match (see
+    tools/model_pin.py).
+
+    Raises:
+        ValueError: (model_pin.ModelPinError) the file's SHA-256 is not the pin.
+    """
+    inventory = inventory or MODELS_INVENTORY
+    try:
+        raw = yaml.safe_load(inventory.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        _warn_once(f"{name}: cannot read {inventory.name} ({exc}); {model} is not verified")
+        return
+    pin = model_pin.pin_for(raw, model)
+    if pin is None:
+        _warn_once(f"{name}: {model} has no SHA-256 pin in tools/models.yaml; it is not verified")
+        return
+    if not model_pin.stamp_path(path).is_file():
+        info(
+            f"{name}: verifying {path.name} against its pin "
+            "(once after a download; this can take a while)"
+        )
+    try:
+        model_pin.verify_model(path, pin)
+    except model_pin.ModelPinError as exc:
+        raise model_pin.ModelPinError(f"{name}: {exc}") from exc
 
 
 def _describe_llama_server(spec: dict[str, Any]) -> str:

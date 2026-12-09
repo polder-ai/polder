@@ -127,6 +127,10 @@ uv run python tools/setup-ollama.py --profile cpu-16gb              # optional: 
 
 - `gguf` files are fetched at a pinned repository revision and checked against their SHA256 pin;
   a mismatch deletes the download. The inference units run `verify` before every start.
+  `tools/run-all.py` (macOS, the bundle, and `polder start`) checks the pin too, and refuses to
+  start a llama-server whose model does not match. It hashes the file once and then keeps a stamp
+  beside it (`.<file>.verified.json`: pin, size, modification time, inode), so it hashes again only
+  when the file or the pin changed. A model without a pin starts with a warning.
 - `hf` snapshots go into the Hugging Face cache at a pinned revision, file by file, each checked
   against the SHA256 its `files:` list pins. Downloads contact only an allow-list of Hugging
   Face hosts and resume after an interruption; a machine without internet imports an offline
