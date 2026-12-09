@@ -47,6 +47,7 @@ import { ThemeToggleComponent } from '../../components/theme-toggle.component';
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
 import { LanguageService } from '../../i18n/language.service';
+import { BrandingService } from '../../services/branding.service';
 import { IndexStatusService } from '../../services/index-status.service';
 import { CodeTextComponent } from '../admin/code-text.component';
 import { SetupApiError, SetupApiService } from './setup-api.service';
@@ -164,7 +165,7 @@ function restartedServices(job: SetupJob): string[] {
 
         @if (pollStopped() && status()) {
           <div class="banner error" role="alert" data-testid="poll-stopped">
-            <p>{{ 'setup.pollStopped' | transloco }}</p>
+            <p>{{ 'setup.pollStopped' | transloco: params() }}</p>
             <p>{{ statusError() | plText }}</p>
             <button class="pl-btn" type="button" data-testid="poll-retry" (click)="retryStatus()">
               {{ 'setup.retry' | transloco }}
@@ -174,26 +175,26 @@ function restartedServices(job: SetupJob): string[] {
 
         @if (status()?.problem; as problem) {
           <div class="banner warn" data-testid="status-problem">
-            {{ 'setup.statusProblem' | transloco }}
+            {{ 'setup.statusProblem' | transloco: params() }}
             <span class="server-text">{{ problem }}</span>
           </div>
         }
 
         <section class="step" [attr.data-step]="step()" aria-labelledby="setup-step-heading">
           <h1 id="setup-step-heading" tabindex="-1" #stepHeading>
-            {{ 'setup.steps.' + step() + '.title' | transloco }}
+            {{ 'setup.steps.' + step() + '.title' | transloco: params() }}
           </h1>
 
           @switch (step()) {
             @case ('loading') {
-              <p role="status">{{ 'setup.steps.loading.body' | transloco }}</p>
+              <p role="status">{{ 'setup.steps.loading.body' | transloco: params() }}</p>
             }
 
             @case ('unreachable') {
               <div class="banner error" role="alert" data-testid="status-error">
                 {{ statusError() | plText }}
               </div>
-              <p>{{ 'setup.steps.unreachable.body' | transloco }}</p>
+              <p>{{ 'setup.steps.unreachable.body' | transloco: params() }}</p>
             }
 
             @case ('sign-in') {
@@ -208,7 +209,9 @@ function restartedServices(job: SetupJob): string[] {
               </p>
               <ul>
                 <li>
-                  <pl-code-text [text]="'setup.steps.session-ended.launcher' | transloco" />
+                  <pl-code-text
+                    [text]="'setup.steps.session-ended.launcher' | transloco: params()"
+                  />
                 </li>
                 <li>
                   <pl-code-text [text]="'setup.steps.session-ended.checkout' | transloco" />
@@ -221,17 +224,19 @@ function restartedServices(job: SetupJob): string[] {
             }
 
             @case ('no-channel') {
-              <p data-testid="no-channel">{{ 'setup.steps.no-channel.body' | transloco }}</p>
+              <p data-testid="no-channel">
+                {{ 'setup.steps.no-channel.body' | transloco: params() }}
+              </p>
               <ul>
                 <li><pl-code-text [text]="'setup.steps.no-channel.windows' | transloco" /></li>
                 <li><pl-code-text [text]="'setup.steps.no-channel.macos' | transloco" /></li>
                 <li><pl-code-text [text]="'setup.steps.no-channel.checkout' | transloco" /></li>
               </ul>
-              <p>{{ 'setup.steps.no-channel.after' | transloco }}</p>
+              <p>{{ 'setup.steps.no-channel.after' | transloco: params() }}</p>
             }
 
             @case ('hardware') {
-              <p>{{ 'setup.steps.hardware.body' | transloco }}</p>
+              <p>{{ 'setup.steps.hardware.body' | transloco: params() }}</p>
               @let hw = hardwareJob();
               @if (hw && hw.state !== 'succeeded') {
                 <pl-setup-job [job]="hw" />
@@ -323,7 +328,7 @@ function restartedServices(job: SetupJob): string[] {
                 <div class="options">
                   <section class="option" aria-labelledby="download-title">
                     <h2 id="download-title">{{ 'setup.steps.models.download' | transloco }}</h2>
-                    <p>{{ 'setup.steps.models.downloadBody' | transloco }}</p>
+                    <p>{{ 'setup.steps.models.downloadBody' | transloco: params() }}</p>
                     @if (!confirmingDownload()) {
                       <button
                         class="pl-btn"
@@ -351,7 +356,7 @@ function restartedServices(job: SetupJob): string[] {
                             <pl-code-text [text]="'setup.steps.models.network.cdn' | transloco" />
                           </li>
                         </ul>
-                        <p>{{ 'setup.steps.models.network.nothingElse' | transloco }}</p>
+                        <p>{{ 'setup.steps.models.network.nothingElse' | transloco: params() }}</p>
                         <p class="muted" data-testid="size-note">
                           {{ 'setup.steps.models.network.sizes' | transloco }}
                         </p>
@@ -380,7 +385,7 @@ function restartedServices(job: SetupJob): string[] {
 
                   <section class="option" aria-labelledby="pack-title">
                     <h2 id="pack-title">{{ 'setup.steps.models.pack' | transloco }}</h2>
-                    <p>{{ 'setup.steps.models.packBody' | transloco }}</p>
+                    <p>{{ 'setup.steps.models.packBody' | transloco: params() }}</p>
                     @let ps = packSearch();
                     @if (ps.state !== 'idle' && ps.state !== 'unsupported') {
                       <div class="found" data-testid="pack-search" [attr.data-state]="ps.state">
@@ -489,7 +494,7 @@ function restartedServices(job: SetupJob): string[] {
             }
 
             @case ('folder') {
-              <p>{{ 'setup.steps.folder.body' | transloco }}</p>
+              <p>{{ 'setup.steps.folder.body' | transloco: params() }}</p>
               <ng-container [ngTemplateOutlet]="folderForm" />
               @if (status()?.folder?.state === 'set' && !jobRunning()) {
                 <div class="actions">
@@ -552,7 +557,7 @@ function restartedServices(job: SetupJob): string[] {
                 </button>
               } @else if (reload?.state === 'running') {
                 <p role="status" aria-live="polite" data-testid="reloading">
-                  {{ 'setup.steps.finish.reloading' | transloco }}
+                  {{ 'setup.steps.finish.reloading' | transloco: params() }}
                 </p>
               } @else {
                 @if (reload?.state === 'failed') {
@@ -563,7 +568,7 @@ function restartedServices(job: SetupJob): string[] {
                     }
                   </div>
                 }
-                <p>{{ 'setup.steps.finish.body' | transloco }}</p>
+                <p>{{ 'setup.steps.finish.body' | transloco: params() }}</p>
                 <dl class="summary">
                   <dt>{{ 'setup.steps.finish.profile' | transloco }}</dt>
                   <dd>
@@ -615,7 +620,7 @@ function restartedServices(job: SetupJob): string[] {
             }
 
             @case ('index') {
-              <p>{{ 'setup.steps.index.body' | transloco }}</p>
+              <p>{{ 'setup.steps.index.body' | transloco: params() }}</p>
               <div class="actions">
                 <button
                   type="button"
@@ -652,7 +657,7 @@ function restartedServices(job: SetupJob): string[] {
             }
 
             @case ('finished') {
-              <p data-testid="finished">{{ 'setup.steps.finished.body' | transloco }}</p>
+              <p data-testid="finished">{{ 'setup.steps.finished.body' | transloco: params() }}</p>
               <div class="actions">
                 <a routerLink="/" class="pl-btn pl-btn--primary" data-testid="to-chat">
                   {{ 'setup.toChat' | transloco }}
@@ -664,9 +669,11 @@ function restartedServices(job: SetupJob): string[] {
               <h2>{{ 'setup.steps.finished.changeTitle' | transloco }}</h2>
               <ul class="later" data-testid="change-later">
                 <li>{{ 'setup.steps.finished.changeBranding' | transloco }}</li>
-                <li>{{ 'setup.steps.finished.changeFolder' | transloco }}</li>
+                <li>{{ 'setup.steps.finished.changeFolder' | transloco: params() }}</li>
                 <li>
-                  <pl-code-text [text]="'setup.steps.finished.changeModels' | transloco" />
+                  <pl-code-text
+                    [text]="'setup.steps.finished.changeModels' | transloco: params()"
+                  />
                 </li>
               </ul>
 
@@ -674,11 +681,11 @@ function restartedServices(job: SetupJob): string[] {
               <ng-container [ngTemplateOutlet]="folderForm" />
               @if (agentRestarted()) {
                 <p class="banner" role="status" data-testid="applied-note">
-                  {{ 'setup.steps.finished.applied' | transloco }}
+                  {{ 'setup.steps.finished.applied' | transloco: params() }}
                 </p>
               } @else if (restartNeeded()) {
                 <p class="banner warn" role="status" data-testid="restart-note">
-                  <pl-code-text [text]="'setup.steps.finished.restart' | transloco" />
+                  <pl-code-text [text]="'setup.steps.finished.restart' | transloco: params()" />
                 </p>
               }
 
@@ -699,7 +706,7 @@ function restartedServices(job: SetupJob): string[] {
               </button>
               @if (restartNeeded()) {
                 <p class="muted" data-testid="restart-first">
-                  {{ 'setup.steps.finished.restartFirst' | transloco }}
+                  {{ 'setup.steps.finished.restartFirst' | transloco: params() }}
                 </p>
               }
               @if (indexAnswer(); as answer) {
@@ -724,7 +731,7 @@ function restartedServices(job: SetupJob): string[] {
               }
               @if (err.code === 'busy' && status()?.channel?.mode === 'running') {
                 <p data-testid="set-up-already">
-                  <pl-code-text [text]="'setup.setUpAlready' | transloco" />
+                  <pl-code-text [text]="'setup.setUpAlready' | transloco: params()" />
                 </p>
               }
             </div>
@@ -1001,9 +1008,17 @@ export class SetupPageComponent {
   private readonly indexStatus = inject(IndexStatusService);
   private readonly intervals = inject(SETUP_POLL_INTERVALS);
   private readonly language = inject(LanguageService);
+  private readonly branding = inject(BrandingService);
   private readonly abort = new AbortController();
 
   protected readonly flow = SETUP_FLOW;
+
+  /**
+   * The parameters of every text that names the running product (`{{ product }}`): the
+   * configured product name, else the default one until the branding step saves a name. Texts
+   * that name a file, a command or the folder (`Polder.cmd`) keep "Polder" in the catalog.
+   */
+  protected readonly params = computed(() => ({ product: this.branding.name() }));
 
   protected readonly status = signal<SetupStatus | null>(null);
   private readonly signIn = signal(false);
