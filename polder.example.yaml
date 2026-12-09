@@ -95,11 +95,15 @@ fusion:
   seed: null
   # Approximate token budget per snippet; longer snippet texts are truncated.
   tokenBudgetPerSource: 2000
-  # Approximate token budget of all snippets of one answer together. Many snippets share it
+  # Estimated token budget of the whole prompt of one answer. The system prompt, the snippet
+  # envelopes, the previous answer and the question count first; the snippets share the rest
   # equally (each at most tokenBudgetPerSource), so a question over many project documents stays
-  # within the model's context. 5000 fits ctx_size 8192 with maxTokens 1024; raise it (for
-  # example to 12000) for a profile with ctx_size 16384.
-  contextBudgetTokens: 5000
+  # within the model's context. Keep it below the model's ctx_size minus maxTokens, with a
+  # margin: the estimate errs on the high side for prose and tables, but emoji, rare CJK or
+  # base64 can take more tokens than estimated. 6000 fits ctx_size 8192 with maxTokens 1024;
+  # about 13000 fits ctx_size 16384. A prompt the inference server still refuses as too large is
+  # sent again with shorter snippets.
+  contextBudgetTokens: 6000
   # Seconds to wait between inference-server probes at startup ([] probes once).
   startupProbeDelaysS: [1, 2, 4, 8, 8, 8, 8]
   # Relevance gate: when the best rerank score of a question is below this, answer "no

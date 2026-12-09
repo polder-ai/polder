@@ -240,7 +240,7 @@ def test_synthesize_uses_the_configured_language(
 
     async def _capture(_client: Any, messages: list[dict[str, str]], **_k: Any) -> str:
         seen.append(messages)
-        return ""
+        return "According to [wiki-1] this holds."
 
     monkeypatch.setattr(fusion_app.llm_mod, "generate_chat", _capture)
     with make_client(stub_cls(), language=language) as client:

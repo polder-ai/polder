@@ -12,12 +12,19 @@
  *
  * `synthesize` throws FusionUnavailableError while fusion cannot answer at
  * all: it refuses the connection (not started yet, or restarting) or it
- * answers 503.
+ * answers 503. It throws FusionFailedError when fusion answers 502: its model
+ * gave no answer (#318), for the reason in `detail.code` (FusionErrorCode).
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Observable } from 'rxjs';
-import type { FusionRequest, FusionResponse, FusionStreamChunk } from '@polder-ai/shared-types';
+import {
+  FUSION_ERROR_CODES,
+  type FusionErrorCode,
+  type FusionRequest,
+  type FusionResponse,
+  type FusionStreamChunk,
+} from '@polder-ai/shared-types';
 
 import { withRequestId } from '../common/request-context';
 import { combineSignals } from '../common/abort-signals';
@@ -39,6 +46,40 @@ export class FusionUnavailableError extends Error {
       (this as Error & { cause?: unknown }).cause = cause;
     }
   }
+}
+
+/** English fallback for a `context_overflow` (the web app shows its own text for the code). */
+export const FUSION_CONTEXT_OVERFLOW_MESSAGE =
+  'This question needs more text than the answer model can read at once. An administrator can give the model a larger context.';
+
+/**
+ * Fusion's model gave no answer: the prompt did not fit its context
+ * (`context_overflow`), or it failed or timed out. `message` is for the
+ * gateway log and never carries an upstream body; callers answer with their
+ * own text.
+ */
+export class FusionFailedError extends Error {
+  constructor(
+    message: string,
+    readonly code: FusionErrorCode,
+  ) {
+    super(message);
+    this.name = 'FusionFailedError';
+  }
+}
+
+/** The FusionErrorCode of fusion's 502 body (`{"detail": {"code": ...}}`), else `inference_failed`. */
+async function failureCode(res: Response): Promise<FusionErrorCode> {
+  try {
+    const body = (await res.json()) as { detail?: { code?: unknown } } | null;
+    const code = body?.detail?.code;
+    if ((FUSION_ERROR_CODES as readonly unknown[]).includes(code)) {
+      return code as FusionErrorCode;
+    }
+  } catch {
+    /* not JSON: an unknown failure */
+  }
+  return 'inference_failed';
 }
 
 type CodedCause = { code?: unknown; errors?: unknown };
@@ -94,6 +135,11 @@ export class FusionClient {
       // Fusion logs its own reason; its body stays out of the gateway log.
       await res.body?.cancel().catch(() => undefined);
       throw new FusionUnavailableError('fusion /synthesize returned HTTP 503');
+    }
+    if (res.status === 502) {
+      // Fusion's body has fixed text only; the code is all the gateway needs.
+      const code = await failureCode(res);
+      throw new FusionFailedError(`fusion /synthesize returned HTTP 502 (${code})`, code);
     }
     if (!res.ok) {
       const detail = await this.readErrorDetail(res);

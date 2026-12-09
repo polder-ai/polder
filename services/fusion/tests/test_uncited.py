@@ -313,12 +313,17 @@ def test_an_answer_that_only_mentions_the_abstain_text_is_still_uncited(
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_an_empty_answer_is_not_marked(
+def test_an_empty_answer_is_an_error_not_an_uncited_answer(
     make_client: Callable[..., TestClient], stub_cls: type[Any], mode: str
 ) -> None:
-    assert _synthesize(make_client, stub_cls(text="  "), inference_mode=mode)["uncited"] is False
-    events = _stream(make_client, stub_cls(stream_tokens=[]), inference_mode=mode)
-    assert events == [{"type": "done", "citations": [], "uncited": False}]
+    """#318: a reply without text is a failed answer, never an empty one the gateway stores."""
+    with make_client(stub_cls(text="  "), inference_mode=mode) as client:
+        resp = client.post("/synthesize", json=_payload())
+    assert resp.status_code == 502
+    assert resp.json()["detail"]["code"] == "inference_failed"
+    for tokens in ([], ["  ", "\n"]):
+        events = _stream(make_client, stub_cls(stream_tokens=tokens), inference_mode=mode)
+        assert [(e["type"], e.get("code")) for e in events] == [("error", "inference_failed")]
 
 
 @pytest.mark.parametrize("mode", MODES)

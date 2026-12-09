@@ -8,6 +8,8 @@
     "thread_not_found": "This conversation no longer exists.",
     "access_policy_unavailable": "The access settings cannot be read right now. Try again in a moment.",
     "fusion_unavailable": "{{ product }} is still starting, or the answer model is not running. Try again in a moment.",
+    "fusion_context_overflow": "This question needs more text than the answer model can read at once. An administrator can give the model a larger context.",
+    "fusion_failed": "The answer model could not answer this question. Try again.",
     "document_tool_missing": "Choose an analysis for the document.",
     "document_file_missing": "The file is empty or missing. Choose another file.",
     "document_too_large": "The file is too large.",
@@ -92,6 +94,7 @@
     "no_sources_reached": "None of the sources could be reached.",
     "fusion_error": "The answer model reported an error.",
     "fusion_unavailable": "The local answer model is not available.",
+    "fusion_context_overflow": "This question needs more text than the answer model can read at once. An administrator can give the model a larger context.",
     "stream_failed": "Something went wrong while answering. Try again."
   },
   "answer": {

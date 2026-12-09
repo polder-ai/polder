@@ -8,6 +8,7 @@ import { Subject, of, throwError } from 'rxjs';
 import type { FusionStreamChunk, Snippet, StreamEvent } from '@polder-ai/shared-types';
 
 import { ChatStreamService } from './chat-stream.service';
+import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
 import type { FanOutEvent, GatewayService } from '../gateway/gateway.service';
 import type { FusionService } from '../fusion/fusion.service';
 import type { RerankService } from '../rerank/rerank.service';
@@ -476,6 +477,87 @@ describe('ChatStreamService.stream', () => {
       expect(err?.code).toBe('fusion_error');
       expect(err?.message).toMatch(/Fusion model not found/);
     });
+
+    it('reports a context overflow with its own code and the gateway text (#318)', async () => {
+      const { fusion$, events, completed } = setup();
+      await flushMicrotasks();
+
+      fusion$.next({ type: 'error', code: 'context_overflow', message: 'from fusion' });
+      fusion$.complete();
+      await completed;
+
+      const err = events.find(
+        (e): e is Extract<StreamEvent, { type: 'error' }> => e.type === 'error',
+      );
+      expect(err?.source).toBe('fusion');
+      expect(err?.code).toBe('fusion_context_overflow');
+      expect(err?.message).toBe(FUSION_CONTEXT_OVERFLOW_MESSAGE);
+      expect(events.some((e) => e.type === 'token')).toBe(false);
+    });
+
+    it.each([
+      [
+        'fusion_error',
+        (f: Subject<FusionStreamChunk>) => {
+          f.next({ type: 'error', code: 'inference_failed', message: 'no answer' });
+          f.complete();
+        },
+      ],
+      ['fusion_unavailable', (f: Subject<FusionStreamChunk>) => f.error(new Error('refused'))],
+    ])(
+      'ends a %s before any token without an empty answer, naming the thread',
+      async (code, fail) => {
+        const fusion$ = new Subject<FusionStreamChunk>();
+        const gateway = {
+          fanOutObservable: jest.fn().mockReturnValue(
+            of({
+              source: 'confluence',
+              phase: 'agent.confluence.done',
+              latencyMs: 5,
+              snippets: [snippet('conf-1')],
+            } as FanOutEvent),
+          ),
+        } as unknown as GatewayService;
+        const synthesizeStream = jest.fn().mockReturnValue(fusion$.asObservable());
+        const fusion = { synthesizeStream } as unknown as FusionService;
+        const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+        const threads = {
+          ...noopThreads,
+          create: jest.fn().mockResolvedValue({ id: 't-1' }),
+          persistMessage,
+        } as unknown as ThreadsService;
+        const svc = new ChatStreamService(
+          gateway,
+          fusion,
+          passthroughRerank,
+          threads,
+          passthroughRelevance,
+        );
+        const events: StreamEvent[] = [];
+        const completed = new Promise<void>((resolve, reject) => {
+          svc.stream({ question: 'q' }, 'req-5', { userId: 'u-1' }).subscribe({
+            next: (e) => events.push(e),
+            complete: resolve,
+            error: reject,
+          });
+        });
+        // Thread setup and the fan-out run first; wait until fusion is subscribed.
+        for (let i = 0; i < 20 && synthesizeStream.mock.calls.length === 0; i++) {
+          await flushMicrotasks();
+        }
+        expect(synthesizeStream).toHaveBeenCalledTimes(1);
+
+        fail(fusion$);
+        await completed;
+
+        // The question was stored in a new thread: the error names it, as `done` would have.
+        expect(events[events.length - 1]).toMatchObject({ type: 'error', code, threadId: 't-1' });
+        expect(events.some((e) => e.type === 'done')).toBe(false);
+        expect(persistMessage).not.toHaveBeenCalledWith(
+          expect.objectContaining({ role: 'assistant' }),
+        );
+      },
+    );
   });
 
   describe('uncited answers (issue #26)', () => {
