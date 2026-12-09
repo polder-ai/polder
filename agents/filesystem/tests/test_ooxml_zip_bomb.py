@@ -227,13 +227,13 @@ def test_the_configured_file_size_cap_replaces_the_fallback(tmp_path, no_ooxml_l
 
 
 def test_the_parse_worker_passes_sources_max_file_size_mb(tmp_path, no_ooxml_library):
-    from polder_agent_filesystem.pipeline.orchestrator import _parse_worker
+    from polder_agent_filesystem.pipeline.parse_worker import parse_worker
 
     raw = _zip({"word/document.xml": b"<w:document/>", "word/media/image1.png": b"\x89PNG"})
     raw = _declare_size(raw, "word/media/image1.png", 30 * _MB)
     path = _write(tmp_path / "pictures.docx", raw)
 
-    _hash, _text, tag, message, _media, _counters = _parse_worker(
+    _hash, _text, tag, message, _media, _counters = parse_worker(
         (path, "docx", "0" * 64), _parsers(), None, max_file_size_mb=1
     )
 

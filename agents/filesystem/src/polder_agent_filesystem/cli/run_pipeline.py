@@ -4,6 +4,7 @@ Usage:
     polder-filesystem-pipeline                     # scan + parse + classify + rebuild
     polder-filesystem-pipeline --dry-run           # partition report only, writes nothing
     polder-filesystem-pipeline --no-rebuild        # skip the FAISS rebuild subprocess
+    polder-filesystem-pipeline --retry-failed      # also parse unchanged failed files again
     polder-filesystem-pipeline --rebuild-only      # only the FAISS rebuild subprocess
     polder-filesystem-pipeline --rollback --extension pdf   # restore previous generation
     polder-filesystem-pipeline --rollback --domain FINANCE
@@ -42,6 +43,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument(
         "--rebuild-only", action="store_true", help="Only run the FAISS rebuild subprocess."
+    )
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="Also parse the files whose last parse failed (an error, no text, or over "
+        "parsers.file_timeout_s or parsers.file_memory_limit_mb) although they did not "
+        "change: for example after raising a limit or setting up OCR.",
     )
     parser.add_argument(
         "--rollback",
@@ -98,7 +106,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     orchestrator = PipelineOrchestrator(settings, db)
     try:
-        result = orchestrator.run(dry_run=args.dry_run, rebuild_follows=rebuild_follows)
+        result = orchestrator.run(
+            dry_run=args.dry_run, rebuild_follows=rebuild_follows, retry_failed=args.retry_failed
+        )
         logger.info(
             "[pipeline] %s | %s | failed: %d | domains: %s",
             result.status,
