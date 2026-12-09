@@ -37,7 +37,8 @@ import {
 import { environment } from '../../../environments/environment';
 import { TRANSLATIONS } from '../../../testing/i18n-testing';
 import { CapabilitiesService } from '../../services/capabilities.service';
-import { PROJECT_POLL_INTERVAL_MS, ProjectDetailPageComponent } from './project-detail.component';
+import { PROJECT_POLL_INTERVAL_MS } from '../../services/project-polling.service';
+import { ProjectDetailPageComponent } from './project-detail.component';
 
 const POLL_MS = 15;
 const PID = '3f2b1c4e-5d6a-4b7c-8d9e-0a1b2c3d4e5f';
@@ -404,6 +405,26 @@ describe('ProjectDetailPageComponent', () => {
       );
       await settle();
       expect(root.querySelectorAll('.docs > li').length).toBe(2);
+      fixture.destroy();
+    });
+
+    it('shows a successful answer without a body as a failure and still sends the next file', async () => {
+      await load(project(), []);
+      pick([fileOf('A.pdf', 10), fileOf('B.pdf', 10)]);
+      await settle();
+      http.expectOne(`${URL_}/documents`).flush(null, { status: 202, statusText: 'Accepted' });
+      await settle();
+      expect(q('[data-testid="upload-failed"]').textContent).toContain('A.pdf');
+      const second = http.expectOne(`${URL_}/documents`);
+      expect(((second.request.body as FormData).get(PROJECT_UPLOAD_FIELD) as File).name).toBe(
+        'B.pdf',
+      );
+      second.flush(
+        { document: doc(2, { name: 'B.pdf', status: 'queued' }), project: project() },
+        { status: 202, statusText: 'Accepted' },
+      );
+      await settle();
+      expect(root.querySelectorAll('.docs > li').length).toBe(1);
       fixture.destroy();
     });
 

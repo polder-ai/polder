@@ -7,7 +7,12 @@
  * body for the error text.
  */
 
-import { HttpErrorResponse, provideHttpClient, withInterceptors } from '@angular/common/http';
+import {
+  HttpErrorResponse,
+  HttpEventType,
+  provideHttpClient,
+  withInterceptors,
+} from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
@@ -158,6 +163,52 @@ describe('ProjectsService', () => {
     );
     expect((await result).document.status).toBe('queued');
     expect(service.projects()[0]?.documentCount).toBe(1);
+  });
+
+  it('reports the share of the bytes sent while uploading, then the answer', async () => {
+    const file = new File(['hello world'], 'Contract.pdf', { type: 'application/pdf' });
+    const events: unknown[] = [];
+    const done = new Promise<void>((resolve, reject) =>
+      service.uploadWithProgress(PID, file).subscribe({
+        next: (event) => events.push(event),
+        error: reject,
+        complete: resolve,
+      }),
+    );
+    const req = http.expectOne(`${BASE}/${PID}/documents`);
+    expect(req.request.reportProgress).toBe(true);
+    req.event({ type: HttpEventType.UploadProgress, loaded: 45, total: 100 });
+    req.event({ type: HttpEventType.UploadProgress, loaded: 7 });
+    req.flush(
+      { document: document_(), project: project({ documentCount: 1 }) },
+      { status: 202, statusText: 'Accepted' },
+    );
+    await done;
+    expect(events).toEqual([
+      { type: 'progress', percent: 45 },
+      { type: 'progress', percent: null },
+      {
+        type: 'done',
+        response: { document: document_(), project: project({ documentCount: 1 }) },
+      },
+    ]);
+    expect(service.projects()[0]?.documentCount).toBe(1);
+  });
+
+  it('errors when a successful answer has no body, instead of completing without one', async () => {
+    const file = new File(['hello world'], 'Contract.pdf', { type: 'application/pdf' });
+    const events: unknown[] = [];
+    const outcome = new Promise<unknown>((resolve) =>
+      service.uploadWithProgress(PID, file).subscribe({
+        next: (event) => events.push(event),
+        error: resolve,
+        complete: () => resolve('completed'),
+      }),
+    );
+    http.expectOne(`${BASE}/${PID}/documents`).flush(null, { status: 202, statusText: 'Accepted' });
+    expect(await outcome).toBeInstanceOf(Error);
+    expect(events).toEqual([]);
+    expect(service.projects()).toEqual([]);
   });
 
   it('sends the name-conflict choice as a query parameter only when there is one (#314)', async () => {

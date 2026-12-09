@@ -133,6 +133,86 @@ describe('ChatInputComponent controls', () => {
       expect(q<HTMLButtonElement>('composer-more')!.disabled).toBe(true);
     });
 
+    describe('add to project', () => {
+      function menuTexts(): string[] {
+        return Array.from(root().querySelectorAll('[role="menuitem"]')).map(
+          (el) => el.textContent?.trim() ?? '',
+        );
+      }
+
+      it('offers both entries, the project one naming the selected project', async () => {
+        await build({ projectUpload: true, projectName: 'Contracts' });
+        expect(menuTexts()).toEqual([
+          'Use in this chat only (not saved)',
+          'Add to project Contracts (only you)',
+        ]);
+        expect(q('composer-add-to-project')!.getAttribute('aria-disabled')).toBeNull();
+      });
+
+      it('shows the project entry unavailable, with the reason, when no project is selected', async () => {
+        await build({ projectUpload: true, projectName: null });
+        expect(menuTexts()[1]).toBe('Add to a project (first choose one under the box)');
+        expect(q('composer-add-to-project')!.getAttribute('aria-disabled')).toBe('true');
+        let opened = 0;
+        q<HTMLInputElement>('composer-project-file-input')!.click = () => {
+          opened++;
+        };
+        q<HTMLButtonElement>('composer-more')!.click();
+        await render();
+        q<HTMLButtonElement>('composer-add-to-project')!.click();
+        expect(opened).toBe(0);
+      });
+
+      it('is offered without the document tools too', async () => {
+        await build({ attachEnabled: false, projectUpload: true, projectName: 'HR' });
+        expect(menuTexts()).toEqual(['Add to project HR (only you)']);
+      });
+
+      it('is gone, with its file input, when projects are not available', async () => {
+        await build({ attachEnabled: false, projectUpload: false });
+        expect(q('composer-more')).toBeNull();
+        expect(q('composer-project-file-input')).toBeNull();
+      });
+
+      it('opens its own file input, limited to what a project takes, from the menu item', async () => {
+        await build({ projectUpload: true, projectName: 'Contracts', projectAccept: '.pdf,.txt' });
+        const input = q<HTMLInputElement>('composer-project-file-input')!;
+        expect(input.tabIndex).toBe(-1);
+        expect(input.getAttribute('accept')).toBe('.pdf,.txt');
+        expect(input.getAttribute('aria-label')).toBe('Choose a file to add to the project');
+        let opened = 0;
+        input.click = () => {
+          opened++;
+        };
+        q<HTMLButtonElement>('composer-more')!.click();
+        await render();
+        q<HTMLButtonElement>('composer-add-to-project')!.click();
+        expect(opened).toBe(1);
+      });
+
+      it('emits attachToProject, not attach, for the chosen file', async () => {
+        await build({ projectUpload: true, projectName: 'Contracts' });
+        const projectFiles: File[] = [];
+        fixture.componentInstance.attachToProject.subscribe((file) => projectFiles.push(file));
+        const file = new File(['x'], 'a.txt');
+        const input = q<HTMLInputElement>('composer-project-file-input')!;
+        Object.defineProperty(input, 'files', { value: [file] });
+        input.dispatchEvent(new Event('change'));
+        expect(projectFiles).toEqual([file]);
+        expect(attached).toEqual([]);
+      });
+
+      it('does not open the picker while the composer is disabled', async () => {
+        await build({ projectUpload: true, projectName: 'Contracts', disabled: true });
+        let opened = 0;
+        q<HTMLInputElement>('composer-project-file-input')!.click = () => {
+          opened++;
+        };
+        fixture.componentInstance.onMenuPick('add-to-project');
+        expect(opened).toBe(0);
+      });
+    });
+
     it('emits attach for a PDF dropped on the composer', async () => {
       await build();
       const file = new File(['%PDF'], 'a.pdf', { type: 'application/pdf' });

@@ -20,7 +20,8 @@
  * Documents: name, type, size and a status badge (a word, never colour
  * alone). While any document is `queued`, `parsing` or `indexing`
  * (PROJECT_DOCUMENT_PENDING_STATUSES) the page polls GET /api/projects/:pid
- * every PROJECT_POLL_INTERVAL_MS and stops when none is, or when the page
+ * every PROJECT_POLL_INTERVAL_MS (ProjectPollingService, shared with the chat
+ * composer) and stops when none is, or when the page
  * goes. A failed document says why in plain words (`projects.document.error.*`,
  * one text per PROJECT_DOCUMENT_ERROR_CODES value). A document that becomes
  * ready or failed is announced to screen readers. Delete asks first.
@@ -33,7 +34,6 @@ import {
   Component,
   DestroyRef,
   ElementRef,
-  InjectionToken,
   Injector,
   afterNextRender,
   computed,
@@ -43,7 +43,6 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { HttpErrorResponse } from '@angular/common/http';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
@@ -52,16 +51,22 @@ import {
   type ProjectDocument,
   type ProjectNameConflictChoice,
   type UploadProjectDocumentResponse,
-  isProjectDocumentNameConflictBody,
 } from '@polder-ai/shared-types';
 import { firstValueFrom, map } from 'rxjs';
 
 import { ConfirmDialogComponent } from '../../components/confirm-dialog.component';
-import { bodyCode } from '../../i18n/error-texts';
 import { type I18nText } from '../../i18n/i18n-text';
 import { I18nTextPipe, translateText } from '../../i18n/i18n-text.pipe';
 import { LanguageService } from '../../i18n/language.service';
 import { CapabilitiesService } from '../../services/capabilities.service';
+import {
+  ProjectPollingService,
+  type ProjectStatusPoller,
+} from '../../services/project-polling.service';
+import {
+  type ProjectUploadResult,
+  ProjectUploadService,
+} from '../../services/project-upload.service';
 import { ProjectsService } from '../../services/projects.service';
 import {
   acceptAttribute,
@@ -74,12 +79,6 @@ import {
   statusText,
   uploadLimits,
 } from '../../services/projects.util';
-
-/** How often the page asks for the documents' status while one is still being processed. */
-export const PROJECT_POLL_INTERVAL_MS = new InjectionToken<number>('PROJECT_POLL_INTERVAL_MS', {
-  providedIn: 'root',
-  factory: () => 2000,
-});
 
 /**
  * A file on its way, one that was refused, one that was already there, one
@@ -550,7 +549,8 @@ export class ProjectDetailPageComponent {
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);
   private readonly injector = inject(Injector);
-  private readonly pollMs = inject(PROJECT_POLL_INTERVAL_MS);
+  private readonly uploader = inject(ProjectUploadService);
+  private readonly poller: ProjectStatusPoller;
   private readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
   private readonly heading = viewChild<ElementRef<HTMLElement>>('heading');
 
@@ -586,10 +586,7 @@ export class ProjectDetailPageComponent {
       : '';
   });
 
-  private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
-  /** Bumped by every change the page makes itself; a poll started before it is stale. */
-  private version = 0;
   private uploadSeq = 0;
   /** Uploads run one after the other. */
   private uploadChain: Promise<void> = Promise.resolve();
@@ -597,9 +594,21 @@ export class ProjectDetailPageComponent {
   private seenStatus = new Map<string, ProjectDocument['status']>();
 
   constructor() {
+    this.poller = inject(ProjectPollingService).create({
+      projectId: () => this.id(),
+      shouldPoll: () => hasPendingDocuments(this.documents()),
+      onDetail: (detail) => this.apply(detail.project, detail.documents, true),
+      onGone: (err) => {
+        // The project is gone: nothing left to poll.
+        this.project.set(null);
+        this.documents.set([]);
+        this.loadError.set(projectErrorText(err));
+      },
+      onFailed: (failed) => this.pollFailed.set(failed),
+    });
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
-      this.stopPolling();
+      this.poller.destroy();
     });
     effect(() => {
       const id = this.id();
@@ -651,7 +660,7 @@ export class ProjectDetailPageComponent {
   // ------------------------------------------------------------- loading
 
   private async load(id: string): Promise<void> {
-    this.stopPolling();
+    this.poller.stop();
     this.project.set(null);
     this.documents.set([]);
     this.seenStatus = new Map();
@@ -666,7 +675,7 @@ export class ProjectDetailPageComponent {
         return;
       }
       this.apply(detail.project, detail.documents, false);
-      this.schedulePoll();
+      this.poller.schedule();
     } catch (err) {
       if (!this.destroyed && this.id() === id) {
         this.loadError.set(projectErrorText(err));
@@ -696,52 +705,6 @@ export class ProjectDetailPageComponent {
         status: translateText(this.i18n, statusText(d.status)),
       }),
     );
-  }
-
-  // ------------------------------------------------------------- polling
-
-  private schedulePoll(): void {
-    this.stopPolling();
-    if (this.destroyed || !hasPendingDocuments(this.documents())) {
-      return;
-    }
-    this.pollTimer = setTimeout(() => void this.poll(), this.pollMs);
-  }
-
-  private stopPolling(): void {
-    if (this.pollTimer !== null) {
-      clearTimeout(this.pollTimer);
-      this.pollTimer = null;
-    }
-  }
-
-  private async poll(): Promise<void> {
-    this.pollTimer = null;
-    const id = this.id();
-    const started = this.version;
-    try {
-      const detail = await firstValueFrom(this.projects.detail(id));
-      if (this.destroyed || this.id() !== id) {
-        return;
-      }
-      this.pollFailed.set(false);
-      if (this.version === started) {
-        this.apply(detail.project, detail.documents, true);
-      }
-    } catch (err) {
-      if (this.destroyed || this.id() !== id) {
-        return;
-      }
-      if (err instanceof HttpErrorResponse && bodyCode(err.error) === 'project_not_found') {
-        // The project is gone: nothing left to poll.
-        this.project.set(null);
-        this.documents.set([]);
-        this.loadError.set(projectErrorText(err));
-        return;
-      }
-      this.pollFailed.set(true);
-    }
-    this.schedulePoll();
   }
 
   // -------------------------------------------------------------- upload
@@ -852,16 +815,24 @@ export class ProjectDetailPageComponent {
     if (this.destroyed || this.id() !== id) {
       return;
     }
+    let result: ProjectUploadResult;
     try {
-      const res = await firstValueFrom(this.projects.upload(id, file, choice, replaceIds));
-      if (this.destroyed || this.id() !== id) {
-        return;
-      }
-      this.version++;
+      result = await this.uploader.sendAndWait(id, file, choice, replaceIds);
+    } catch (err) {
+      // Not expected (the upload service reports every outcome as a result), but a rejection
+      // must not poison `uploadChain`: the uploads after this one would never start.
+      result = { kind: 'failed', reason: projectErrorText(err) };
+    }
+    if (this.destroyed || (result.kind === 'done' && this.id() !== id)) {
+      return;
+    }
+    if (result.kind === 'done') {
+      const res = result.response;
+      this.poller.markChanged();
       this.project.set(res.project);
       this.takeUpload(res);
-      const notReplaced = res.notReplacedDocumentIds?.length ?? 0;
-      if (notReplaced > 0) {
+      if (result.notReplaced > 0) {
+        const notReplaced = result.notReplaced;
         this.uploads.update((all) =>
           all.map((u) =>
             u.key === key
@@ -878,32 +849,21 @@ export class ProjectDetailPageComponent {
       } else {
         this.uploads.update((all) => all.filter((u) => u.key !== key));
       }
-      this.schedulePoll();
-    } catch (err) {
-      if (this.destroyed) {
-        return;
-      }
-      const conflict =
-        err instanceof HttpErrorResponse &&
-        bodyCode(err.error) === 'project_document_name_conflict';
-      const conflictIds =
-        err instanceof HttpErrorResponse && isProjectDocumentNameConflictBody(err.error)
-          ? (err.error.conflictingDocumentIds ?? [])
-          : [];
-      this.uploads.update((all) =>
-        all.map((u) =>
-          u.key !== key
-            ? u
-            : conflict
-              ? { ...u, state: 'conflict', reason: null, file, conflictIds }
-              : { ...u, state: 'failed', reason: projectErrorText(err) },
-        ),
-      );
-      if (choice === 'replace' && this.id() === id) {
-        // Some old documents may be gone, or others came: show the list as it is now.
-        this.stopPolling();
-        void this.poll();
-      }
+      this.poller.schedule();
+      return;
+    }
+    this.uploads.update((all) =>
+      all.map((u) =>
+        u.key !== key
+          ? u
+          : result.kind === 'conflict'
+            ? { ...u, state: 'conflict', reason: null, file, conflictIds: result.conflictIds }
+            : { ...u, state: 'failed', reason: result.reason },
+      ),
+    );
+    if (choice === 'replace' && this.id() === id) {
+      // Some old documents may be gone, or others came: show the list as it is now.
+      void this.poller.poll();
     }
   }
 
@@ -948,11 +908,11 @@ export class ProjectDetailPageComponent {
       if (this.destroyed || this.id() !== id) {
         return;
       }
-      this.version++;
+      this.poller.markChanged();
       this.project.set(res.project);
       this.documents.update((all) => all.filter((d) => d.id !== target.id));
       this.seenStatus.delete(target.id);
-      this.schedulePoll();
+      this.poller.schedule();
       // The row is gone, and so is the control that had focus.
       afterNextRender(() => this.heading()?.nativeElement.focus(), { injector: this.injector });
     } catch (err) {
