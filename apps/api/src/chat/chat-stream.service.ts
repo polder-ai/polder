@@ -333,7 +333,6 @@ export class ChatStreamService {
           }
 
           // 5) Open fusion stream.
-          const fusionStart = Date.now();
           let fusionStreamingEmitted = false;
           let citations: Citation[] = [];
           let invalidCitations: string[] | undefined;
@@ -353,6 +352,8 @@ export class ChatStreamService {
           );
           // Set when fusion reports an error before any token: there is no answer to annotate.
           let fusionFailed = false;
+          if (cancelled) return;
+          const fusionStart = Date.now();
 
           const finishFusion = (): void => {
             const fusionLatencyMs = Date.now() - fusionStart;

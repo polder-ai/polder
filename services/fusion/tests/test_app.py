@@ -316,3 +316,26 @@ def test_many_snippets_share_the_context_budget_in_the_rendered_prompt(
     assert user.count("<snippet id=") == 13
     # Conservative bound: 3 characters per token, the question and the summary already taken.
     assert len(user) <= 5000 * 3 + 13 * 120
+
+
+def test_a_long_previous_answer_cannot_starve_the_snippets(
+    monkeypatch: pytest.MonkeyPatch,
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+) -> None:
+    seen: list[list[dict[str, str]]] = []
+
+    async def _capture(_client: Any, messages: list[dict[str, str]], **_k: Any) -> str:
+        seen.append(messages)
+        return "According to [wiki-1] this holds."
+
+    payload = _payload([f"wiki-{i}" for i in range(1, 6)])
+    for snippet in payload["snippets"]:
+        snippet["text"] = " ".join(["word"] * 3000)
+    payload["threadSummary"] = "A: " + "x" * 60_000  # far larger than the whole budget
+    monkeypatch.setattr(fusion_app.llm_mod, "generate_chat", _capture)
+    with make_client(stub_cls(), inference_mode="chat", context_budget_tokens="5000") as client:
+        assert client.post("/synthesize", json=payload).status_code == 200
+    user = seen[0][1]["content"]
+    # Half of 5000 tokens shared by 5 snippets: about 500 tokens (1500 characters) each, not 3.
+    assert user.count("word") >= 5 * 250

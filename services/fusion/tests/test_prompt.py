@@ -300,7 +300,7 @@ def test_a_snippet_is_also_cut_by_characters() -> None:
     assert "[...]" in body
 
 
-def test_an_ordinary_chunk_is_not_cut_at_the_default_budget() -> None:
+def test_a_chunk_is_not_cut_when_few_snippets_share_the_budget() -> None:
     chunk = ("Het tarief per kilo stijgt met 2,5 procent. " * 45)[:2000]
     prompt = build_prompt("Q?", [_snip("prj-0-1", chunk)], token_budget_per_source=2000)
     assert "[...]" not in prompt

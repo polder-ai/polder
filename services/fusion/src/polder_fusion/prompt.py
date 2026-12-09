@@ -30,7 +30,8 @@ from .schema import Snippet
 _WORDS_PER_TOKEN = 0.75
 # A conservative cap in characters per token. Dutch text and numeric tables (a model splits
 # digits) take far more tokens per word than the word heuristic assumes, so a snippet is also cut
-# by characters; an ordinary chunk (2000 characters) stays below the cap of the default budget.
+# by characters. A chunk of 2000 characters fits whole only when its share is 667 tokens or more
+# (at most 7 snippets at the default budget); with more snippets it is cut, which is the point.
 _CHARS_PER_TOKEN = 3
 
 
