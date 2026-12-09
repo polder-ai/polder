@@ -14,7 +14,13 @@
  *     cancelled before a new one starts. Its result is checked
  *     entry by entry (toFindPacksResult): an entry the import route would refuse is dropped.
  *     An older run-all does not know the kind and refuses it: 400 `invalid`.
- *   - downloadModels(), importPack(), setFolder(): start a job (202 `{id, kind, state}`).
+ *   - findLibreOffice(): the same for `find-libreoffice` (the installed LibreOffice programs and
+ *     the stored choice, read-only), stale after FIND_LIBREOFFICE_STALE_MS, also reused for
+ *     FIND_LIBREOFFICE_REUSE_MS after it succeeded (dropped by setLibreOffice()); its result is
+ *     checked field by field (toFindLibreOfficeResult).
+ *   - downloadModels(), importPack(), setFolder(), setLibreOffice(): start a job (202
+ *     `{id, kind, state}`). A `libreoffice` job's result is cut down to what the contract names
+ *     (toLibreOfficeResult).
  *   - job(), cancel(): poll and cancel any job by id. A cancel of a job that already finished
  *     (run-all's 409) answers the job as it is.
  *   - finish(): `POST /reload`, which run-all answers at once (202); its progress is in
@@ -32,6 +38,9 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type {
   FoundPack,
+  LibreOfficeChoice,
+  LibreOfficeInstallation,
+  SetupFindLibreOfficeResult,
   SetupFindPacksResult,
   SetupFinishResponse,
   SetupFolderRequest,
@@ -42,6 +51,8 @@ import type {
   SetupJobProgress,
   SetupJobRef,
   SetupJobResult,
+  SetupLibreOfficeRequest,
+  SetupLibreOfficeResult,
   SetupModelsDownloadRequest,
   SetupModelsImportRequest,
   SetupProgressState,
@@ -63,8 +74,10 @@ import {
   SETUP_JOB_ID_PATTERN,
   SETUP_JOB_KINDS,
   SETUP_JOB_STATES,
+  SETUP_MAX_FOUND_LIBREOFFICE,
   SETUP_MAX_FOUND_PACKS,
   SETUP_PROFILE_ID_PATTERN,
+  libreOfficeProgramProblem,
   pathProblem,
 } from './setup.dto';
 import { SetupException } from './setup.errors';
@@ -81,6 +94,19 @@ const NO_CHANNEL =
  * limit (`setup_jobs.find_packs.timeout_s`, 20 s by default).
  */
 export const FIND_PACKS_STALE_MS = 60_000;
+
+/**
+ * A search for LibreOffice that still runs this long after this gateway started it is
+ * cancelled, not reused: it would hold run-all's only job slot. run-all ends it itself after
+ * its step time limit (a version check per installation, about three minutes at most).
+ */
+export const FIND_LIBREOFFICE_STALE_MS = 240_000;
+
+/**
+ * A search that succeeded this long ago (by run-all's `ended_at`) is answered again, so opening
+ * the page twice does not run the version checks twice. A change of the setting drops it.
+ */
+export const FIND_LIBREOFFICE_REUSE_MS = 300_000;
 
 /** A refusal of these routes means "not yet" (`not_ready`), not "another job runs". */
 const READINESS_ROUTES: ReadonlySet<string> = new Set(['finish', 'index']);
@@ -132,6 +158,20 @@ export class SetupService {
     return this.startOrReuse('find-packs', 'models/find-packs', ['running'], FIND_PACKS_STALE_MS);
   }
 
+  /**
+   * Lists the installed LibreOffice programs and the stored choice; a running search, or one that
+   * succeeded within FIND_LIBREOFFICE_REUSE_MS and before the setting last changed, is reused.
+   */
+  async findLibreOffice(): Promise<SetupJob> {
+    return this.startOrReuse(
+      'find-libreoffice',
+      'libreoffice/find',
+      ['running'],
+      FIND_LIBREOFFICE_STALE_MS,
+      FIND_LIBREOFFICE_REUSE_MS,
+    );
+  }
+
   async downloadModels(request: SetupModelsDownloadRequest): Promise<SetupJobRef> {
     const channel = this.requireChannel();
     const ref = toRef(
@@ -163,6 +203,16 @@ export class SetupService {
       await this.guard('folder', () => channel.startJob('filesystem-root', { path: request.path })),
     );
     this.logger.log(`setup: folder change started (job ${ref.id})`);
+    return ref;
+  }
+
+  async setLibreOffice(request: SetupLibreOfficeRequest): Promise<SetupJobRef> {
+    const channel = this.requireChannel();
+    const args = request.enabled ? { enabled: true, path: request.path } : { enabled: false };
+    const ref = toRef(await this.guard('libreoffice', () => channel.startJob('libreoffice', args)));
+    // What a search found is out of date from now on.
+    this.reusableJobs.delete('find-libreoffice');
+    this.logger.log(`setup: LibreOffice ${request.enabled ? 'on' : 'off'} started (job ${ref.id})`);
     return ref;
   }
 
@@ -210,14 +260,16 @@ export class SetupService {
   /**
    * The last job of `kind` this gateway run started, while its state is one of `reuse`;
    * otherwise a new one (without arguments). A job that still runs `staleAfterMs` after it was
-   * started is cancelled first (a 409, already finished, is fine). Answers the job with its
-   * state.
+   * started is cancelled first (a 409, already finished, is fine). With `succeededMaxAgeMs`, a
+   * job that succeeded no longer ago than that (by its `ended_at`) is reused too. Answers the job
+   * with its state.
    */
   private async startOrReuse(
     kind: SetupJobKind,
     route: string,
     reuse: readonly SetupJob['state'][],
     staleAfterMs = Number.POSITIVE_INFINITY,
+    succeededMaxAgeMs = 0,
   ): Promise<SetupJob> {
     const channel = this.requireChannel();
     const last = this.reusableJobs.get(kind);
@@ -232,6 +284,7 @@ export class SetupService {
         const job = toJob(current);
         const stale = job.state === 'running' && Date.now() - last.startedAt >= staleAfterMs;
         if (!stale && reuse.includes(job.state)) return job;
+        if (job.state === 'succeeded' && endedWithin(job, succeededMaxAgeMs)) return job;
         if (stale) {
           this.logger.warn(`setup ${route}: job ${id} still runs; cancelling it`);
           await channel.cancelJob(id).catch((err: unknown) => {
@@ -285,6 +338,15 @@ export class SetupService {
     }
     return SetupException.channelError();
   }
+}
+
+/** True when `job` ended no more than `maxAgeMs` ago; false without a readable end time. */
+function endedWithin(job: SetupJob, maxAgeMs: number): boolean {
+  if (maxAgeMs <= 0 || job.endedAt === null) return false;
+  const ended = Date.parse(job.endedAt);
+  if (Number.isNaN(ended)) return false;
+  const age = Date.now() - ended;
+  return age >= 0 && age <= maxAgeMs;
 }
 
 function errorName(err: unknown): string {
@@ -408,8 +470,10 @@ function toJob(body: Record<string, unknown>): SetupJob {
   if (isRecord(result)) {
     // Passed on as run-all gives it (snake_case), typed by the contract; a list of paths the
     // wizard offers to import is checked entry by entry.
-    mapped =
-      ref.kind === 'find-packs' ? toFindPacksResult(result) : (result as unknown as SetupJobResult);
+    if (ref.kind === 'find-packs') mapped = toFindPacksResult(result);
+    else if (ref.kind === 'find-libreoffice') mapped = toFindLibreOfficeResult(result);
+    else if (ref.kind === 'libreoffice') mapped = toLibreOfficeResult(result);
+    else mapped = result as unknown as SetupJobResult;
   }
   return {
     ...ref,
@@ -457,5 +521,92 @@ function toFoundPack(entry: unknown): FoundPack | null {
     size,
     modified: date,
     profile: typeof profile === 'string' && SETUP_PROFILE_ID_PATTERN.test(profile) ? profile : null,
+  };
+}
+
+/** Longest `version` or `error` text taken from run-all for a LibreOffice program. */
+const MAX_LIBREOFFICE_TEXT = 300;
+
+/** A version string such as `24.8.2.1`: digits and dots only, so it is safe as plain text. */
+function versionText(value: unknown): string | null {
+  return typeof value === 'string' && /^\d+(?:\.\d+){1,3}$/.test(value) ? value : null;
+}
+
+/** A LibreOffice choice as the job stores it, else null. */
+function toChoice(value: unknown): LibreOfficeChoice | null {
+  if (!isRecord(value) || typeof value['enabled'] !== 'boolean') return null;
+  const enabled = value['enabled'];
+  const path = value['path'];
+  if (enabled) {
+    // A switched-on choice names a program the install route would take; anything else is no choice.
+    if (typeof path !== 'string' || libreOfficeProgramProblem(path) !== null) return null;
+    if (printable(path) !== path) return null;
+    return { enabled, path, version: versionText(value['version']) ?? '' };
+  }
+  return { enabled, path: '', version: '' };
+}
+
+/**
+ * The `find-libreoffice` result: at most SETUP_MAX_FOUND_LIBREOFFICE installations, in
+ * run-all's order (best first), each with a path the `libreoffice` route takes and a version
+ * that reads as one or a short error text; the stored choice; and `problem` when run-all
+ * could not read it (`currentUnreadable` when it is switched on but names no usable program). An entry that breaks the rules is dropped.
+ */
+export function toFindLibreOfficeResult(
+  result: Record<string, unknown>,
+): SetupFindLibreOfficeResult {
+  const installations: LibreOfficeInstallation[] = [];
+  const raw = result['installations'];
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (installations.length >= SETUP_MAX_FOUND_LIBREOFFICE) break;
+      if (!isRecord(entry)) continue;
+      const path = entry['path'];
+      // A path is not repaired: a changed path would name another program.
+      if (libreOfficeProgramProblem(path) !== null || printable(path as string) !== path) continue;
+      const version = versionText(entry['version']);
+      const error = capped(printable(String(entry['error'] ?? '')), MAX_LIBREOFFICE_TEXT).trim();
+      installations.push({
+        path: path as string,
+        version,
+        // A program without a version that gave no reason still cannot be used.
+        error: version !== null ? null : error || 'LibreOffice did not report a version',
+      });
+    }
+  }
+  const rawCurrent = result['current'];
+  const found: SetupFindLibreOfficeResult = {
+    installations,
+    current: toChoice(rawCurrent),
+  };
+  // A switched-on choice that fails the checks is not "off": say the setting cannot be read.
+  if (found.current === null && isRecord(rawCurrent) && rawCurrent['enabled'] === true) {
+    found.currentUnreadable = true;
+  }
+  const problem = result['problem'];
+  if (typeof problem === 'string' && problem.trim()) {
+    found.problem = capped(printable(problem), MAX_LIBREOFFICE_TEXT).trim();
+  }
+  return found;
+}
+
+/**
+ * The `libreoffice` result: the stored choice and the services run-all restarted; run-all's
+ * own `config` path and schema number are left out. A result that is no choice is dropped
+ * (null), never guessed.
+ */
+export function toLibreOfficeResult(
+  result: Record<string, unknown>,
+): SetupLibreOfficeResult | null {
+  const choice = toChoice(result);
+  if (choice === null) return null;
+  const restarted = result['restarted'];
+  if (!Array.isArray(restarted)) return choice;
+  return {
+    ...choice,
+    restarted: restarted
+      .filter((name): name is string => typeof name === 'string')
+      .slice(0, 16)
+      .map((name) => capped(printable(name), 64)),
   };
 }

@@ -4,5 +4,4 @@
   --version` once in a throwaway profile, accepts only an absolute path to an executable named
   `soffice`, checks the program again before every conversion (this also applies to
   `parsers.libreoffice_path`), and falls back to the built-in reader when a conversion fails. It
-  never installs or downloads LibreOffice, and uploads never use it. The Administration screen is
-  still to come (#239).
+  never installs or downloads LibreOffice, and uploads never use it.

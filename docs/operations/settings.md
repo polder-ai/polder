@@ -136,6 +136,48 @@ folder and document analysis of a PDF in the chat keep their own limits. See
 `PUT /api/settings` takes the value as a string of digits, like every other key, and answers 400
 `invalid` with `must be a whole number of megabytes from 1 to 100` for anything else.
 
+## Older Office files: an installed LibreOffice
+
+Polder reads `.doc` and `.xls` files with its own readers, which extract text and numbers. An
+installed LibreOffice reads more of them (images, some Word 6.0/95 files). **Administration >
+Settings > Older Office files** switches it on or off. Polder never ships or downloads
+LibreOffice, and the section never installs anything: you install LibreOffice yourself, and you
+keep it up to date. Project uploads never use it.
+
+- The section shows the current state: **Off** (the built-in readers), or **On** with the version
+  and the path of the program.
+- **Search for LibreOffice** looks in the standard places of your operating system (`Program
+  Files` on Windows, `/Applications` and `~/Applications` on macOS, `PATH`, `/usr/lib/libreoffice`,
+  and `/opt/libreoffice*` on Linux) and lists each program with its version, or with the reason it
+  cannot be used. **Turn on with this one** switches on a program from the list. The search runs
+  when the page opens, and **Search again** repeats it.
+- **Path of the LibreOffice program** takes the full path of `soffice`, `soffice.exe`, or
+  `soffice.bin`, for a LibreOffice that is not in a standard place. The browser and the gateway
+  check the file name and that the path is absolute; the setup job then checks what the path leads
+  to (a regular, executable file, not on a network share, not writable by other users on macOS and
+  Linux) and runs `soffice --version` once. A path that fails shows its reason, and nothing is
+  saved.
+- **Turn off** makes the built-in readers apply again.
+- The page then says whether Polder restarted its documents agent, which reads the setting when it
+  starts. If the restart failed, the setting is saved and you restart Polder to apply it.
+
+A change applies to files read from now on. Files that earlier index runs stored, or could not
+read, are not read again until they change (or, for failed files, until you index with
+`--retry-failed`); see the
+[filesystem agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#older-word-and-excel-files).
+When LibreOffice cannot read a file, the built-in reader tries it.
+
+The section runs setup jobs through the gateway: `POST /api/setup/libreoffice/find` (read-only; the
+installations found and the stored choice) and `POST /api/setup/libreoffice` with `{"enabled":
+true, "path": "..."}` or `{"enabled": false}`. Like every setup route, they exist in
+**single-user mode only**: with sign-in through an identity provider they answer 404, the section
+is not shown, and the operator uses `python -m polder_sdk.libreoffice` instead. They need the
+admin cookie, and they need Polder to have been started by `polder start` (otherwise 503). The
+path is validated again by the gateway and by the job. A search that succeeded in the last five
+minutes is answered again until the setting changes. See
+[ADR 0021](../adr/0021-installed-libreoffice-opt-in.md) for the checks and for how every
+conversion is hardened.
+
 ## Who is an admin
 
 **With sign-in on** (`identity.keycloak.enabled: true`), members of `identity.keycloak.adminGroup`

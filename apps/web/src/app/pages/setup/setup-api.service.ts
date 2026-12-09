@@ -21,6 +21,7 @@ import {
   type SetupIndexResponse,
   type SetupJob,
   type SetupJobRef,
+  type SetupLibreOfficeRequest,
   type SetupModelsDownloadRequest,
   type SetupStatus,
 } from '@polder-ai/shared-types';
@@ -97,6 +98,22 @@ export class SetupApiService {
 
   folder(path: string, signal?: AbortSignal): Promise<SetupJobRef> {
     return this.json<SetupJobRef>('POST', '/folder', { path }, signal);
+  }
+
+  /**
+   * Starts the search for an installed LibreOffice and the stored choice (read-only), or answers
+   * the one that runs. An older run-all does not know it: a SetupApiError with code `invalid`.
+   */
+  findLibreOffice(signal?: AbortSignal): Promise<SetupJob> {
+    return this.json<SetupJob>('POST', '/libreoffice/find', undefined, signal);
+  }
+
+  /**
+   * Switches the installed LibreOffice for `.doc` and `.xls` on (with the path of its program,
+   * which the job validates) or off (ADR 0021).
+   */
+  libreOffice(request: SetupLibreOfficeRequest, signal?: AbortSignal): Promise<SetupJobRef> {
+    return this.json<SetupJobRef>('POST', '/libreoffice', request, signal);
   }
 
   job(id: string, signal?: AbortSignal): Promise<SetupJob> {
