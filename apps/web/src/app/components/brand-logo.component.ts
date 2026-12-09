@@ -68,6 +68,8 @@ export type BrandLogoVariant = 'sidebar' | 'compact';
       }
       :host(.compact) .logo {
         width: 112px;
+        /* The header squeezes the logo instead of wrapping its controls. */
+        min-width: 0;
       }
       .logo.uploaded {
         width: auto;
@@ -78,6 +80,7 @@ export type BrandLogoVariant = 'sidebar' | 'compact';
         width: auto;
         max-width: 112px;
         max-height: 36px;
+        min-width: 0;
       }
       /* The mark at the size it has inside the full logo. */
       .logo.mark {
@@ -100,9 +103,13 @@ export type BrandLogoVariant = 'sidebar' | 'compact';
         line-height: 1.25;
         color: var(--pl-fg);
       }
+      /* One line with an ellipsis: a long name must not make the header taller. */
       :host(.compact) .wordmark {
+        display: block;
         max-width: 112px;
         font-size: 0.9rem;
+        white-space: nowrap;
+        text-overflow: ellipsis;
       }
     `,
   ],

@@ -562,14 +562,20 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         /* Compact header: menu, logo (in place of the title) and
            the icon-only admin/language/theme/auth controls in one row. */
         .header {
-          flex-wrap: wrap;
+          flex-wrap: nowrap;
           justify-content: flex-start;
-          gap: 8px 0;
+          gap: 0;
           padding: 8px;
         }
+        .hamburger-btn {
+          flex: none;
+        }
+        /* The logo gives way to the controls (a long name is cut with an
+           ellipsis) so the row never wraps and the header keeps its height. */
         .header-logo {
           display: flex;
-          flex-shrink: 0;
+          flex: 0 1 auto;
+          min-width: 76px;
           margin: 0 auto 0 4px;
         }
         .header-title {

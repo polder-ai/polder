@@ -4,7 +4,8 @@
  * stored (LanguageService) and `<html lang>` follows.
  *
  * Up to 800 px it drops its border and narrows, so it fits the compact
- * header; the select keeps its accessible name ("Language") either way.
+ * header (on a very narrow one the language name is cut with an ellipsis);
+ * the select keeps its accessible name ("Language") either way.
  */
 
 import { Component, inject } from '@angular/core';
@@ -106,7 +107,15 @@ import { LanguageService } from '../i18n/language.service';
       }
       /* Compact header: a 40 px target; the select still names its language. */
       @media (max-width: 800px) {
+        /* On a narrow header the select gives way (name cut with an
+           ellipsis) so the row does not wrap; 60 px keeps the select a
+           24 px target. */
+        :host {
+          min-width: 60px;
+        }
         .switch {
+          flex: 1 1 auto;
+          min-width: 0;
           height: 40px;
           border-color: transparent;
           color: var(--pl-fg-muted);
@@ -120,7 +129,10 @@ import { LanguageService } from '../i18n/language.service';
           height: 18px;
         }
         .select {
+          flex: 1 1 auto;
+          min-width: 0;
           max-width: 6.5em;
+          text-overflow: ellipsis;
         }
       }
     `,
