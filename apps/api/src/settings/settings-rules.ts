@@ -6,7 +6,12 @@
  * the file accepts too.
  */
 
-import { APP_SETTING_KEYS, type AppSettingKey, type AppSettings } from '@polder-ai/shared-types';
+import {
+  APP_SETTING_KEYS,
+  type AppSettingKey,
+  type AppSettings,
+  PROJECT_MAX_FILE_SIZE_MB_CEILING,
+} from '@polder-ai/shared-types';
 
 import { isLanguage, LANGUAGES } from '../common/answer-texts';
 import { ASSISTANT_GENDERS, isAssistantGender, normalizeAssistantName } from '../common/assistant';
@@ -16,6 +21,22 @@ import { PALETTE_THEMES, type PaletteTheme } from '../common/palette';
 export type SettingRule = (raw: unknown) => string;
 
 const color: SettingRule = normalizeHexColor;
+
+/**
+ * `projects.maxFileSizeMb`: whole MiB from 1 to PROJECT_MAX_FILE_SIZE_MB_CEILING, as a decimal
+ * string (`"40"`, also with surrounding white space) or a JSON integer; normalized to the plain
+ * decimal string. The web app sends a string, as for every key.
+ */
+export const normalizeMaxFileSizeMb: SettingRule = (raw) => {
+  const text = typeof raw === 'string' ? raw.trim() : typeof raw === 'number' ? String(raw) : '';
+  const value = /^[0-9]{1,4}$/.test(text) ? Number(text) : Number.NaN;
+  if (!Number.isInteger(value) || value < 1 || value > PROJECT_MAX_FILE_SIZE_MB_CEILING) {
+    throw new Error(
+      `must be a whole number of megabytes from 1 to ${PROJECT_MAX_FILE_SIZE_MB_CEILING}`,
+    );
+  }
+  return String(value);
+};
 
 export const SETTING_RULES: Readonly<Record<AppSettingKey, SettingRule>> = {
   'branding.productName': normalizeProductName,
@@ -36,6 +57,7 @@ export const SETTING_RULES: Readonly<Record<AppSettingKey, SettingRule>> = {
     }
     return raw;
   },
+  'projects.maxFileSizeMb': normalizeMaxFileSizeMb,
 };
 
 /** The themes with a brand color among `keys`: the ones the contrast gate checks. */
@@ -69,6 +91,8 @@ export function settingValue(settings: AppSettings, key: AppSettingKey): string 
       return assistant.gender;
     case 'language':
       return settings.language;
+    case 'projects.maxFileSizeMb':
+      return String(settings.projects.maxFileSizeMb);
   }
 }
 
@@ -102,6 +126,9 @@ export function withSetting(settings: AppSettings, key: AppSettingKey, value: st
       break;
     case 'language':
       next.language = value as AppSettings['language'];
+      break;
+    case 'projects.maxFileSizeMb':
+      next.projects.maxFileSizeMb = Number(value);
       break;
   }
   return next;

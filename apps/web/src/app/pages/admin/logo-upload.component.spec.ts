@@ -35,6 +35,7 @@ function settingsResponse(logoId?: string): AppSettingsResponse {
       branding: { productName: 'Polder AI', colors: structuredClone(DEFAULT_PALETTE) },
       assistant: { name: 'Berta', gender: 'female' },
       language: 'en',
+      projects: { maxFileSizeMb: 25 },
     },
     overridden: [],
     locked: false,

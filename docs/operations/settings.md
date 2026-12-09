@@ -1,9 +1,9 @@
 # Settings and the admin token
 
 Some settings can be changed in the web app, under **Administration > Settings**, without a
-restart: the product name, the logo, the four brand colors, the assistant's name and gender, and
-the language of the answers the gateway writes itself and of the instructions for the answer
-model. This page explains who may change them, where the admin token of a single-user
+restart: the product name, the logo, the four brand colors, the assistant's name and gender, the
+language of the answers the gateway writes itself and of the instructions for the answer model,
+and the largest file people can add to a project. This page explains who may change them, where the admin token of a single-user
 installation lives, and how to lock the settings.
 
 ## Where a value comes from
@@ -11,7 +11,8 @@ installation lives, and how to lock the settings.
 Each setting has three sources. The first one that has a value wins:
 
 1. a value saved in the web app (stored in the gateway's database, `data/threads.db` by default);
-2. `polder.yaml`: the `branding` section, the `assistant` section, and the top-level `language`;
+2. `polder.yaml`: the `branding` section, the `assistant` section, the top-level `language`, and
+   `projects.maxFileSizeMb`;
 3. the built-in default (product name "Polder AI", assistant "Berta").
 
 Saving a field in the web app overrides the file for that field only. The gateway uses a saved
@@ -122,6 +123,18 @@ browser's local storage (`polder.branding`; the logo as its id, never as an addr
 visit it applies them before anything is painted, so a rebranded app never shows the default
 name, colors, favicon, or start-up image first. Without local storage (blocked or in a private
 window) the defaults show until the gateway answers.
+
+## Files: the largest upload
+
+**Largest file (MB)** is the largest file people can add to a project: a whole number from 1 to
+100, 25 by default (`projects.maxFileSizeMb` in `polder.yaml`). The gateway checks uploads against
+it and sends it to the filesystem agent with each file, so the agent's own `config.yaml` value no
+longer has to match. A larger file needs much more memory to read than its size. The documents
+folder and document analysis of a PDF in the chat keep their own limits. See
+[The largest file](../projects.md#the-largest-file) for the details.
+
+`PUT /api/settings` takes the value as a string of digits, like every other key, and answers 400
+`invalid` with `must be a whole number of megabytes from 1 to 100` for anything else.
 
 ## Who is an admin
 

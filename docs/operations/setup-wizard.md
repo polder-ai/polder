@@ -29,7 +29,7 @@ routes do not exist, and the page says that the operators set up such an install
 |---|---|---|
 | Hardware | Detects the processor, memory, and graphics hardware and recommends a hardware profile ([Hardware detection](hardware-detection.md)). You can confirm it or pick another profile that fits. Besides the recommended profile, the wizard lists the smaller serving profiles that also run on this computer, marked "not recommended for this computer"; the recommended one stays preselected. | none |
 | Models | Installs the profile's models: download them, or import a model pack. See below. | only the download |
-| Branding | Optional: product name, assistant name, logo, and the four brand colors, through the same contrast check as **Administration > Settings** ([Settings](settings.md)). | none |
+| Branding | Optional: product name, assistant name, logo, and the four brand colors, through the same contrast check as **Administration > Settings** ([Settings](settings.md)), and the largest file people can add to a project (25 MB by default, at most 100). | none |
 | Documents | Points the documents agent at a folder on this computer, or keeps the sample documents for now. When `POLDER_FILESYSTEM_ROOT` is set, the step shows that folder, labeled as set by the variable. | none |
 | Start | Finishes setup: the supervisor starts every service for the chosen profile. The wizard waits until the documents agent, the language model, and the embeddings answer. | none |
 | Indexing | Starts indexing the documents folder and shows how far it is. You can ask questions while it runs. | none |

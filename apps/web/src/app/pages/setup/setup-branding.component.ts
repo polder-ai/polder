@@ -1,9 +1,10 @@
 /**
  * SetupBrandingComponent: the wizard's optional branding step (issue #48), a compact form of
  * Administration → Settings (ADR 0011, 0012): the product name, the assistant's name, the logo
- * (the standalone LogoUploadComponent, which uploads on its own button) and the four brand
+ * (the standalone LogoUploadComponent, which uploads on its own button), the four brand
  * colors through the same contrast gate as the settings page (palette.util.ts, with the
- * nearest passing tone in one click and a live preview per theme).
+ * nearest passing tone in one click and a live preview per theme), and the largest file a
+ * user may upload (`projects.maxFileSizeMb`, #307), shown with the value that applies.
  *
  * "Save and continue" sends only what changed (PUT /api/settings, a partial update) and
  * applies the new branding at once; it refuses, and says why, while a theme whose colors
@@ -13,7 +14,11 @@
 
 import { Component, computed, inject, output, signal } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import type { AppSettingKey, AppSettingsResponse } from '@polder-ai/shared-types';
+import {
+  type AppSettingKey,
+  type AppSettingsResponse,
+  PROJECT_MAX_FILE_SIZE_MB_CEILING,
+} from '@polder-ai/shared-types';
 
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
@@ -35,6 +40,7 @@ import {
 import { LogoUploadComponent } from '../admin/logo-upload.component';
 import { PalettePreviewComponent } from '../admin/palette-preview.component';
 import {
+  type ResettableKey,
   type ToneFix,
   changedSettings,
   changedThemes,
@@ -163,6 +169,33 @@ type Values = Record<AppSettingKey, string>;
           }
         </fieldset>
 
+        <fieldset [disabled]="locked() || saving()">
+          <legend>{{ 'admin.settings.files' | transloco }}</legend>
+          <label class="field">
+            <span>{{ 'admin.settings.maxFileSizeMb' | transloco }}</span>
+            <input
+              type="number"
+              class="pl-input"
+              name="maxFileSizeMb"
+              inputmode="numeric"
+              min="1"
+              [attr.max]="maxFileSizeCeiling"
+              step="1"
+              data-testid="branding-maxFileSizeMb"
+              aria-describedby="setup-max-file-size-hint"
+              [value]="v['projects.maxFileSizeMb']"
+              (input)="set('projects.maxFileSizeMb', $event)"
+              (blur)="restoreName('projects.maxFileSizeMb')"
+            />
+            <small class="hint" id="setup-max-file-size-hint">
+              {{ 'admin.settings.maxFileSizeHint' | transloco: { max: maxFileSizeCeiling } }}
+            </small>
+            @if (fieldError('projects.maxFileSizeMb'); as e) {
+              <small class="field-error">{{ e | plText }}</small>
+            }
+          </label>
+        </fieldset>
+
         @if (saveError(); as err) {
           <div class="banner error" role="alert" data-testid="branding-save-error">
             {{ err | plText }}
@@ -215,6 +248,9 @@ type Values = Record<AppSettingKey, string>;
       }
       .field input[type='text'] {
         max-width: 360px;
+      }
+      .field input[type='number'] {
+        max-width: 120px;
       }
       .theme {
         display: grid;
@@ -271,6 +307,7 @@ export class SetupBrandingComponent {
 
   protected readonly themes = PALETTE_THEMES;
   protected readonly roles = PALETTE_ROLES;
+  protected readonly maxFileSizeCeiling = PROJECT_MAX_FILE_SIZE_MB_CEILING;
 
   private readonly stored = signal<Values | null>(null);
   private readonly overridden = signal<readonly AppSettingKey[]>([]);
@@ -337,8 +374,8 @@ export class SetupBrandingComponent {
     this.values.update((v) => (v ? { ...v, [key]: value } : v));
   }
 
-  /** A name left blank without a stored override shows the name that applies again on blur. */
-  protected restoreName(key: 'branding.productName' | 'assistant.name'): void {
+  /** A field left blank without a stored override shows the value that applies again on blur. */
+  protected restoreName(key: ResettableKey): void {
     const saved = this.stored();
     const values = this.values();
     if (!saved || !values || values[key].trim() !== '' || this.overridden().includes(key)) return;

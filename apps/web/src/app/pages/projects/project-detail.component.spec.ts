@@ -443,7 +443,8 @@ describe('ProjectDetailPageComponent', () => {
       expect(messages).toEqual([
         'Sheet.xlsx: This file type is not allowed. Allowed types: pdf, txt.',
         'Empty.pdf: The file is empty.',
-        'Huge.pdf: The file is too large (at most 1 MB).',
+        'Huge.pdf: The file is too large (at most 1 MB). An administrator can change this ' +
+          'limit under Administration → Settings.',
       ]);
     });
 
@@ -484,7 +485,8 @@ describe('ProjectDetailPageComponent', () => {
         );
       await settle();
       expect(q('[data-testid="upload-failed"]').textContent).toContain(
-        'The file is too large for a project.',
+        'The file is too large for a project. An administrator can change the limit under ' +
+          'Administration → Settings.',
       );
     });
   });

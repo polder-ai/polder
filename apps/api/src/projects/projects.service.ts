@@ -6,6 +6,9 @@
  * (ProjectsAgentClient). Rules:
  *   - Ownership: every method takes the caller's userId and answers 404 `project_not_found`
  *     for an unknown id, a malformed one, and a project of another user alike.
+ *   - The size cap is the runtime setting `projects.maxFileSizeMb` (PROJECT_MAX_FILE_SIZE_MB,
+ *     read per upload; polder.yaml is its default): multer's cap, the check below, the
+ *     capability and the cap sent to the agent with the bytes all read it, so they agree.
  *   - Upload order (after the route's auth, feature and ownership guards and multer's size
  *     cap): size → extension allow-list → content sniff → name-conflict choice and replace
  *     ids → (one user at a time:) same content already in the project → same name →
@@ -57,6 +60,7 @@ import {
 } from '@polder-ai/shared-types';
 import { In, Repository } from 'typeorm';
 
+import { readSetting, type SettingSource } from '../common/setting-source';
 import { AGENT_TOP_K_MAX, type ProjectsConfig } from '../config/configuration';
 import { applyScoreFloor } from '../gateway/score-floor';
 import { contentMatchesExtension } from '../documents/magic-bytes';
@@ -88,7 +92,7 @@ import {
   projectsDisabled,
   projectTypeNotAllowed,
 } from './projects.errors';
-import { PROJECTS_CONFIG } from './projects.tokens';
+import { PROJECT_MAX_FILE_SIZE_MB, PROJECTS_CONFIG } from './projects.tokens';
 
 /** An uploaded file as the controller hands it over (multer's memory storage). */
 export interface ProjectUpload {
@@ -211,7 +215,18 @@ export class ProjectsService implements OnApplicationBootstrap {
     private readonly documents: Repository<ProjectDocumentEntity>,
     private readonly agent: ProjectsAgentClient,
     private readonly threads: ThreadsService,
+    @Inject(PROJECT_MAX_FILE_SIZE_MB) private readonly maxFileSize: SettingSource<number>,
   ) {}
+
+  /** The largest upload in MiB that applies now: the `projects.maxFileSizeMb` setting. */
+  maxFileSizeMb(): number {
+    return readSetting(this.maxFileSize);
+  }
+
+  /** maxFileSizeMb() in bytes: the cap of multer, of the check in `upload`, and of the agent. */
+  maxFileSizeBytes(): number {
+    return Math.floor(this.maxFileSizeMb() * MIB);
+  }
 
   /** `projects.enabled` in polder.yaml. */
   get enabled(): boolean {
@@ -377,9 +392,9 @@ export class ProjectsService implements OnApplicationBootstrap {
       throw projectError(400, 'project_file_missing', 'No file received.', 'file');
     }
     const size = file.buffer.length;
-    if (size > this.cfg.maxFileSizeMb * MIB) {
-      throw projectFileTooLarge(this.cfg.maxFileSizeMb);
-    }
+    const maxMb = this.maxFileSizeMb();
+    const maxBytes = Math.floor(maxMb * MIB);
+    if (size > maxBytes) throw projectFileTooLarge(maxMb);
     const extension = projectDocumentExtension(file.originalName);
     if (extension === null || !this.cfg.allowedExtensions.includes(extension)) {
       throw projectTypeNotAllowed();
@@ -450,7 +465,14 @@ export class ProjectsService implements OnApplicationBootstrap {
       const startedAt = Date.now();
       let stored;
       try {
-        stored = await this.agent.putDocument(projectId, row.id, extension, file.buffer, options);
+        stored = await this.agent.putDocument(
+          projectId,
+          row.id,
+          extension,
+          file.buffer,
+          maxBytes,
+          options,
+        );
       } catch (err) {
         await this.documents.delete({ id: row.id });
         this.forgetOnAgent(projectId, row.id, err);
@@ -780,7 +802,7 @@ export class ProjectsService implements OnApplicationBootstrap {
   async capability(documentsGranted: boolean): Promise<ProjectsCapability | undefined> {
     if (!this.cfg.enabled) return undefined;
     const limits = {
-      maxFileSizeMb: this.cfg.maxFileSizeMb,
+      maxFileSizeMb: this.maxFileSizeMb(),
       allowedExtensions: [...this.cfg.allowedExtensions],
     };
     const available = documentsGranted && this.agent.configured && (await this.agentReady());
