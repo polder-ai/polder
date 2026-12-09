@@ -160,6 +160,32 @@ describe('ProjectsService', () => {
     expect(service.projects()[0]?.documentCount).toBe(1);
   });
 
+  it('sends the name-conflict choice as a query parameter only when there is one (#314)', async () => {
+    const file = new File(['hello world'], 'Contract.pdf', { type: 'application/pdf' });
+    for (const choice of ['replace', 'keep'] as const) {
+      const result = firstValueFrom(service.upload(PID, file, choice));
+      const req = http.expectOne(`${BASE}/${PID}/documents?onNameConflict=${choice}`);
+      expect(req.request.method).toBe('POST');
+      req.flush(
+        {
+          document: document_(),
+          project: project({ documentCount: 1 }),
+          outcome: choice === 'replace' ? 'replaced' : 'added',
+        },
+        { status: 202, statusText: 'Accepted' },
+      );
+      await result;
+    }
+    const plain = firstValueFrom(service.upload(PID, file));
+    const req = http.expectOne(`${BASE}/${PID}/documents`);
+    expect(req.request.params.keys()).toEqual([]);
+    req.flush(
+      { document: document_(), project: project({ documentCount: 1 }), outcome: 'duplicate' },
+      { status: 200, statusText: 'OK' },
+    );
+    expect((await plain).outcome).toBe('duplicate');
+  });
+
   it('deletes a document and refreshes the project counts', async () => {
     const result = firstValueFrom(service.removeDocument(PID, DID));
     const req = http.expectOne(`${BASE}/${PID}/documents/${DID}`);

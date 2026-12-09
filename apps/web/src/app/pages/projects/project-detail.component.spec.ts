@@ -10,6 +10,8 @@
  *     multipart field, several files one after the other, the client-side
  *     refusals (type, empty, size) without a request, and the gateway's
  *     refusals by code;
+ *   - duplicates (#314): content already there (with its date), and the
+ *     replace-or-keep-both question for a name with other content;
  *   - delete after a confirmation.
  * Texts in English.
  */
@@ -460,6 +462,147 @@ describe('ProjectDetailPageComponent', () => {
       expect(q('[data-testid="upload-failed"]').textContent).toContain(
         'The file is too large for a project.',
       );
+    });
+  });
+
+  describe('duplicates (#314)', () => {
+    const ADDED = Date.UTC(2026, 10, 2, 9, 30);
+    const addedText = new Intl.DateTimeFormat('en', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(ADDED);
+
+    async function upload(name: string): Promise<void> {
+      pick([fileOf(name, 100)]);
+      await settle();
+    }
+
+    it('says a file is already there, with the date it was added, and adds nothing', async () => {
+      const existing = doc(1, { name: 'Plan.pdf', createdAt: ADDED, status: 'indexing' });
+      await load(project({ documentCount: 1 }), [existing]);
+      await upload('Plan.pdf');
+      http.expectOne(`${URL_}/documents`).flush(
+        {
+          document: { ...existing, status: 'ready' },
+          project: project({ documentCount: 1 }),
+          outcome: 'duplicate',
+        },
+        { status: 200, statusText: 'OK' },
+      );
+      await settle();
+
+      const note = q('[data-testid="upload-duplicate"]');
+      expect(note.getAttribute('role')).toBe('status');
+      expect(note.textContent?.trim()).toBe(
+        `Plan.pdf is already in this project (added ${addedText}). It was not added again.`,
+      );
+      expect(root.querySelectorAll('.docs > li').length).toBe(1);
+      expect(statusOf('d-1')).toBe('Ready');
+      expect(root.textContent).toContain('Documents: 1');
+
+      q<HTMLButtonElement>('[data-testid="project-uploads"] button').click();
+      await settle();
+      expect(root.querySelector('[data-testid="project-uploads"]')).toBeNull();
+    });
+
+    it('names the earlier copy when it has another name', async () => {
+      const existing = doc(1, { name: 'Plan v1.pdf', createdAt: ADDED });
+      await load(project({ documentCount: 1 }), [existing]);
+      await upload('Copy of plan.pdf');
+      http
+        .expectOne(`${URL_}/documents`)
+        .flush(
+          { document: existing, project: project({ documentCount: 1 }), outcome: 'duplicate' },
+          { status: 200, statusText: 'OK' },
+        );
+      await settle();
+      expect(q('[data-testid="upload-duplicate"]').textContent?.trim()).toBe(
+        `Copy of plan.pdf is already in this project as Plan v1.pdf (added ${addedText}). It was not added again.`,
+      );
+    });
+
+    async function conflictOn(name: string): Promise<File> {
+      const file = fileOf(name, 100);
+      pick([file]);
+      await settle();
+      http
+        .expectOne(`${URL_}/documents`)
+        .flush(
+          { statusCode: 409, code: 'project_document_name_conflict', message: 'x' },
+          { status: 409, statusText: 'Conflict' },
+        );
+      await settle();
+      return file;
+    }
+
+    it('asks replace (suggested) or keep both for a name with other content; replace drops the old one', async () => {
+      await load(project({ documentCount: 2 }), [
+        doc(1, { name: 'Plan.pdf' }),
+        doc(2, { name: 'Other.pdf' }),
+      ]);
+      const file = await conflictOn('Plan.pdf');
+
+      const question = q('[data-testid="upload-conflict"]');
+      expect(question.textContent?.trim()).toBe(
+        'This project already has a document named Plan.pdf, with different content. Replace the old document with this file (suggested), or keep both?',
+      );
+      const replace = q<HTMLButtonElement>('[data-testid="upload-replace"]');
+      expect(replace.textContent?.trim()).toBe('Replace');
+      expect(replace.classList).toContain('pl-btn--primary');
+      expect(q('[data-testid="upload-keep-both"]').textContent?.trim()).toBe('Keep both');
+      expect(root.querySelector('[data-testid="upload-failed"]')).toBeNull();
+
+      replace.click();
+      await settle();
+      expect(q('[data-testid="project-uploads"]').textContent).toContain('Uploading Plan.pdf');
+      const req = http.expectOne(`${URL_}/documents?onNameConflict=replace`);
+      const sent = (req.request.body as FormData).get(PROJECT_UPLOAD_FIELD) as File;
+      expect([sent.name, sent.size]).toEqual([file.name, file.size]);
+      req.flush(
+        {
+          document: doc(3, { name: 'Plan.pdf', status: 'queued' }),
+          project: project({ documentCount: 2 }),
+          outcome: 'replaced',
+          replacedDocumentIds: ['d-1'],
+        },
+        { status: 202, statusText: 'Accepted' },
+      );
+      await settle();
+      expect(root.querySelector('[data-testid="project-uploads"]')).toBeNull();
+      expect(root.querySelector('[data-testid="document-d-1"]')).toBeNull();
+      expect(statusOf('d-3')).toBe('Waiting');
+      expect(root.querySelectorAll('.docs > li').length).toBe(2);
+      fixture.destroy();
+    });
+
+    it('keep both sends the file again and lists both', async () => {
+      await load(project({ documentCount: 1 }), [doc(1, { name: 'Plan.pdf' })]);
+      await conflictOn('Plan.pdf');
+      q<HTMLButtonElement>('[data-testid="upload-keep-both"]').click();
+      await settle();
+      http.expectOne(`${URL_}/documents?onNameConflict=keep`).flush(
+        {
+          document: doc(2, { name: 'Plan.pdf' }),
+          project: project({ documentCount: 2 }),
+          outcome: 'added',
+        },
+        { status: 202, statusText: 'Accepted' },
+      );
+      await settle();
+      expect(root.querySelectorAll('.docs > li').length).toBe(2);
+    });
+
+    it('cancel drops the file without a request', async () => {
+      await load(project({ documentCount: 1 }), [doc(1, { name: 'Plan.pdf' })]);
+      await conflictOn('Plan.pdf');
+      const cancel = q<HTMLButtonElement>('[data-testid="upload-cancel"]');
+      expect(cancel.getAttribute('aria-label')).toBe('Do not add Plan.pdf');
+      cancel.click();
+      await settle();
+      http.expectNone(`${URL_}/documents?onNameConflict=replace`);
+      http.expectNone(`${URL_}/documents?onNameConflict=keep`);
+      expect(root.querySelector('[data-testid="project-uploads"]')).toBeNull();
+      expect(root.querySelectorAll('.docs > li').length).toBe(1);
     });
   });
 

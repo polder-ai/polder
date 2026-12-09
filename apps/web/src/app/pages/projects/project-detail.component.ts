@@ -7,6 +7,12 @@
  * size); the gateway checks again, and every refusal shows the text for its
  * code (`errors.api.project_*`) next to the file's name until dismissed.
  *
+ * Duplicates (#314): a file whose content the project already holds is not
+ * added again; the page says so, with the date the earlier copy was added. A
+ * file with the name of a document but other content (409
+ * `project_document_name_conflict`) asks: replace the old one (suggested) or
+ * keep both, and sends the file again with that choice.
+ *
  * Documents: name, type, size and a status badge (a word, never colour
  * alone). While any document is `queued`, `parsing` or `indexing`
  * (PROJECT_DOCUMENT_PENDING_STATUSES) the page polls GET /api/projects/:pid
@@ -37,7 +43,12 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import type { Project, ProjectDocument } from '@polder-ai/shared-types';
+import type {
+  Project,
+  ProjectDocument,
+  ProjectNameConflictChoice,
+  UploadProjectDocumentResponse,
+} from '@polder-ai/shared-types';
 import { firstValueFrom, map } from 'rxjs';
 
 import { ConfirmDialogComponent } from '../../components/confirm-dialog.component';
@@ -65,12 +76,20 @@ export const PROJECT_POLL_INTERVAL_MS = new InjectionToken<number>('PROJECT_POLL
   factory: () => 2000,
 });
 
-/** A file on its way, or one that was refused; shown until it is done or dismissed. */
+/**
+ * A file on its way, one that was refused, one that was already there, or one
+ * whose name is taken and that waits for the user's choice; shown until it is
+ * done or dismissed.
+ */
 interface UploadItem {
   key: number;
   name: string;
-  state: 'uploading' | 'failed';
+  state: 'uploading' | 'failed' | 'duplicate' | 'conflict';
   reason: I18nText | null;
+  /** `duplicate`: the document that already holds this content. */
+  existing?: ProjectDocument;
+  /** `conflict`: the file, kept until the user chooses. */
+  file?: File;
 }
 
 @Component({
@@ -154,6 +173,58 @@ interface UploadItem {
                   <span role="status">{{
                     'projects.detail.upload.uploading' | transloco: { name: u.name }
                   }}</span>
+                } @else if (u.state === 'duplicate') {
+                  <span role="status" data-testid="upload-duplicate">{{ duplicateText(u) }}</span>
+                  <button
+                    type="button"
+                    class="pl-btn pl-btn--sm"
+                    [attr.aria-label]="
+                      'projects.detail.upload.dismissLabel' | transloco: { name: u.name }
+                    "
+                    (click)="dismissUpload(u.key)"
+                  >
+                    {{ 'projects.detail.upload.dismiss' | transloco }}
+                  </button>
+                } @else if (u.state === 'conflict') {
+                  <span
+                    role="alert"
+                    data-testid="upload-conflict"
+                    [id]="'upload-conflict-' + u.key"
+                    >{{ 'projects.detail.upload.conflict' | transloco: { name: u.name } }}</span
+                  >
+                  <span
+                    class="choices"
+                    role="group"
+                    [attr.aria-labelledby]="'upload-conflict-' + u.key"
+                  >
+                    <button
+                      type="button"
+                      class="pl-btn pl-btn--sm pl-btn--primary"
+                      data-testid="upload-replace"
+                      (click)="resolveConflict(u.key, 'replace')"
+                    >
+                      {{ 'projects.detail.upload.replace' | transloco }}
+                    </button>
+                    <button
+                      type="button"
+                      class="pl-btn pl-btn--sm"
+                      data-testid="upload-keep-both"
+                      (click)="resolveConflict(u.key, 'keep')"
+                    >
+                      {{ 'projects.detail.upload.keepBoth' | transloco }}
+                    </button>
+                    <button
+                      type="button"
+                      class="pl-btn pl-btn--sm"
+                      data-testid="upload-cancel"
+                      [attr.aria-label]="
+                        'projects.detail.upload.cancelLabel' | transloco: { name: u.name }
+                      "
+                      (click)="dismissUpload(u.key)"
+                    >
+                      {{ 'projects.detail.upload.cancel' | transloco }}
+                    </button>
+                  </span>
                 } @else {
                   <span role="alert" data-testid="upload-failed">{{
                     'projects.detail.upload.failed'
@@ -317,6 +388,11 @@ interface UploadItem {
         border: 1px solid var(--pl-border);
         border-radius: 6px;
         overflow-wrap: anywhere;
+      }
+      .choices {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 6px;
       }
       .upload-failed {
         color: var(--pl-danger);
@@ -511,6 +587,25 @@ export class ProjectDetailPageComponent {
     return item.reason ? translateText(this.i18n, item.reason) : '';
   }
 
+  /** "<name> is already in this project (added <date>)", naming the earlier copy when its name differs. */
+  protected duplicateText(item: UploadItem): string {
+    const lang = this.language.lang();
+    const existing = item.existing;
+    if (!existing) {
+      return '';
+    }
+    const date = new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'short' }).format(
+      existing.createdAt,
+    );
+    return existing.name === item.name
+      ? this.i18n.translate('projects.detail.upload.duplicate', { name: item.name, date })
+      : this.i18n.translate('projects.detail.upload.duplicateAs', {
+          name: item.name,
+          existing: existing.name,
+          date,
+        });
+  }
+
   // ------------------------------------------------------------- loading
 
   private async load(id: string): Promise<void> {
@@ -666,6 +761,20 @@ export class ProjectDetailPageComponent {
     this.uploads.update((all) => all.filter((u) => u.key !== key));
   }
 
+  /** Sends a file whose name is taken again, with the user's choice. */
+  protected resolveConflict(key: number, choice: ProjectNameConflictChoice): void {
+    const item = this.uploads().find((u) => u.key === key);
+    if (!item || item.state !== 'conflict' || !item.file) {
+      return;
+    }
+    const file = item.file;
+    const id = this.id();
+    this.uploads.update((all) =>
+      all.map((u) => (u.key === key ? { key, name: u.name, state: 'uploading', reason: null } : u)),
+    );
+    this.uploadChain = this.uploadChain.then(() => this.uploadOne(id, key, file, choice));
+  }
+
   /** Checks each file, then sends the ones that pass, one after the other. */
   private addFiles(files: File[]): void {
     const id = this.id();
@@ -688,34 +797,66 @@ export class ProjectDetailPageComponent {
     }
   }
 
-  private async uploadOne(id: string, key: number, file: File): Promise<void> {
+  private async uploadOne(
+    id: string,
+    key: number,
+    file: File,
+    choice?: ProjectNameConflictChoice,
+  ): Promise<void> {
     if (this.destroyed || this.id() !== id) {
       return;
     }
     try {
-      const res = await firstValueFrom(this.projects.upload(id, file));
+      const res = await firstValueFrom(this.projects.upload(id, file, choice));
       if (this.destroyed || this.id() !== id) {
         return;
       }
       this.version++;
       this.project.set(res.project);
-      this.documents.update((all) => [
-        ...all.filter((d) => d.id !== res.document.id),
-        res.document,
-      ]);
-      this.seenStatus.set(res.document.id, res.document.status);
-      this.uploads.update((all) => all.filter((u) => u.key !== key));
+      this.takeUpload(res);
+      if (res.outcome === 'duplicate') {
+        this.uploads.update((all) =>
+          all.map((u) =>
+            u.key === key ? { ...u, state: 'duplicate', reason: null, existing: res.document } : u,
+          ),
+        );
+      } else {
+        this.uploads.update((all) => all.filter((u) => u.key !== key));
+      }
       this.schedulePoll();
     } catch (err) {
       if (this.destroyed) {
         return;
       }
+      const conflict =
+        err instanceof HttpErrorResponse &&
+        bodyCode(err.error) === 'project_document_name_conflict';
       this.uploads.update((all) =>
         all.map((u) =>
-          u.key === key ? { ...u, state: 'failed', reason: projectErrorText(err) } : u,
+          u.key !== key
+            ? u
+            : conflict
+              ? { ...u, state: 'conflict', reason: null, file }
+              : { ...u, state: 'failed', reason: projectErrorText(err) },
         ),
       );
     }
+  }
+
+  /** Takes an upload's answer into the list: the replaced documents go, a duplicate stays in place. */
+  private takeUpload(res: UploadProjectDocumentResponse): void {
+    const gone = new Set(res.replacedDocumentIds ?? []);
+    for (const id of gone) {
+      this.seenStatus.delete(id);
+    }
+    this.documents.update((all) => {
+      const kept = all.filter((d) => !gone.has(d.id));
+      if (res.outcome === 'duplicate' && kept.some((d) => d.id === res.document.id)) {
+        return kept.map((d) => (d.id === res.document.id ? res.document : d));
+      }
+      return [...kept.filter((d) => d.id !== res.document.id), res.document];
+    });
+    this.seenStatus.set(res.document.id, res.document.status);
   }
 
   private hasFiles(event: DragEvent): boolean {

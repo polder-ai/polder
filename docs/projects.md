@@ -69,6 +69,26 @@ the content, so a renamed file does not get through. A refused file shows one of
 | Your projects have reached the storage limit | See [Limits](#limits) |
 | The document service for projects cannot be reached | The filesystem agent is down. Nothing was changed. Try again later. |
 
+### A file that is already in the project
+
+Polder compares each upload with the documents of the same project, never with other projects
+or with other users' documents. It compares the content (a SHA-256 hash), not the file's date,
+which copying a file can keep or change.
+
+| The upload has | Polder does |
+|---|---|
+| The same content as a document in the project, under any name | Adds nothing, and says that the file is already there and when it was added |
+| The name of a document in the project (upper and lower case count as the same), with different content | Asks whether to replace the old document (suggested) or keep both |
+| Anything else | Adds it |
+
+**Replace** stores the new file first, then deletes every document of that name, as
+[Delete a document](#delete-documents-and-projects) does. From then on answers come from the new
+version only. If the filesystem agent cannot delete an old document, it stays in the list and you
+can delete it yourself. **Keep both** adds the file next to the old document. **Cancel** adds
+nothing.
+
+Documents that were added twice before this check existed stay until you delete one of them.
+
 ### Status of a document
 
 A stored file is read and indexed in the background. The page shows the

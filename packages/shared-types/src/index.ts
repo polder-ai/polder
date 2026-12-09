@@ -734,7 +734,9 @@ export interface DocumentJobStatus {
  *   PATCH  /api/projects/:pid       RenameProjectRequest → RenameProjectResponse
  *   DELETE /api/projects/:pid                     → DeleteProjectResponse
  *   POST   /api/projects/:pid/documents  (multipart, one file in field
- *          PROJECT_UPLOAD_FIELD)                  → 202 UploadProjectDocumentResponse
+ *          PROJECT_UPLOAD_FIELD; optional query PROJECT_NAME_CONFLICT_PARAM)
+ *                                                 → 202 UploadProjectDocumentResponse
+ *                                                   (200 for a `duplicate`)
  *   DELETE /api/projects/:pid/documents/:did      → DeleteProjectDocumentResponse
  *
  * The web app polls GET /api/projects/:pid until no document is in a
@@ -791,6 +793,40 @@ export const PROJECT_DEFAULT_MAX_FILE_SIZE_MB = 25;
 
 /** Name of the multipart field that carries the file on POST /api/projects/:pid/documents. */
 export const PROJECT_UPLOAD_FIELD = 'file';
+
+/**
+ * Query parameter of POST /api/projects/:pid/documents: what to do when the
+ * project already holds a document with the same name (compared without
+ * regard to case) but different content. One of PROJECT_NAME_CONFLICT_CHOICES:
+ *   - `ask` (also when absent): store nothing and answer 409
+ *     `project_document_name_conflict`, so the client can ask the user;
+ *   - `replace`: store the upload, then delete every document of that name
+ *     (as DELETE /api/projects/:pid/documents/:did does), so answers come
+ *     from the new version only;
+ *   - `keep`: store the upload next to the older one(s).
+ * An upload whose content (SHA-256) is already in the project is a
+ * `duplicate` whatever this parameter says.
+ */
+export const PROJECT_NAME_CONFLICT_PARAM = 'onNameConflict';
+
+export const PROJECT_NAME_CONFLICT_CHOICES = ['ask', 'replace', 'keep'] as const;
+export type ProjectNameConflictChoice = (typeof PROJECT_NAME_CONFLICT_CHOICES)[number];
+
+export function isProjectNameConflictChoice(value: unknown): value is ProjectNameConflictChoice {
+  return (PROJECT_NAME_CONFLICT_CHOICES as readonly unknown[]).includes(value);
+}
+
+/**
+ * What an upload did (UploadProjectDocumentResponse.outcome):
+ *   - `added`: stored as a new document;
+ *   - `replaced`: stored, and the same-named documents listed in
+ *     `replacedDocumentIds` were deleted;
+ *   - `duplicate`: the project already holds a document with exactly this
+ *     content (SHA-256), so nothing was stored or indexed again; `document`
+ *     is that earlier document (the oldest one, when there are several).
+ */
+export const PROJECT_UPLOAD_OUTCOMES = ['added', 'replaced', 'duplicate'] as const;
+export type ProjectUploadOutcome = (typeof PROJECT_UPLOAD_OUTCOMES)[number];
 
 /**
  * Where a document is on its way to being searchable:
@@ -919,10 +955,21 @@ export interface ProjectDetailResponse {
  * Answer (202) of POST /api/projects/:pid/documents: the stored document,
  * normally `queued`, and the project with its new counts. Parsing and
  * indexing run in the background; poll GET /api/projects/:pid.
+ *
+ * For a `duplicate` (status 200) nothing was stored: `document` is the
+ * project's earlier document with the same content, with its live status, and
+ * its `createdAt` says when it was added.
  */
 export interface UploadProjectDocumentResponse {
   document: ProjectDocument;
   project: Project;
+  /** What the upload did. Older gateways leave it out: read that as `added`. */
+  outcome?: ProjectUploadOutcome;
+  /**
+   * With `replaced`: the ids of the documents the upload replaced and that are
+   * now deleted. A document the agent could not delete stays, and is missing here.
+   */
+  replacedDocumentIds?: string[];
 }
 
 /**
@@ -1456,7 +1503,8 @@ export interface AccessAdminErrorBody {
 /**
  * Codes of `ApiErrorBody`:
  *   - `invalid_request` (400): a request field is missing or malformed;
- *     `field` names it (POST /api/ask, POST /api/chat/stream, /api/threads);
+ *     `field` names it (POST /api/ask, POST /api/chat/stream, /api/threads,
+ *     and PROJECT_NAME_CONFLICT_PARAM on POST /api/projects/:pid/documents);
  *   - `thread_not_found` (404): unknown thread id, or a thread of another user;
  *   - `access_policy_unavailable` (503): the role policy cannot be read;
  *   - `fusion_unavailable` (503): POST /api/ask while the fusion service cannot
@@ -1492,6 +1540,9 @@ export interface AccessAdminErrorBody {
  *     `projects.maxDocumentsPerProject` documents;
  *   - `project_storage_limit_reached` (409): the upload would take the user's
  *     documents above `projects.maxBytesPerUser`;
+ *   - `project_document_name_conflict` (409): the project already holds a
+ *     document with the upload's name and different content, and the upload
+ *     did not say what to do (PROJECT_NAME_CONFLICT_PARAM); nothing was stored;
  *   - `project_file_missing` (400): no file, or an empty one;
  *   - `project_file_too_large` (413): above `projects.maxFileSizeMb`;
  *   - `project_type_not_allowed` (415): the file name's extension is not in
@@ -1533,6 +1584,7 @@ export const API_ERROR_CODES = [
   'project_limit_reached',
   'project_document_limit_reached',
   'project_storage_limit_reached',
+  'project_document_name_conflict',
   'project_file_missing',
   'project_file_too_large',
   'project_type_not_allowed',

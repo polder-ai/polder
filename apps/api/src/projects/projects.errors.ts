@@ -39,6 +39,14 @@ export const projectNotFound = (): HttpException =>
 export const projectDocumentNotFound = (): HttpException =>
   projectError(404, 'project_document_not_found', 'Document not found.');
 
+export const projectDocumentNameConflict = (): HttpException =>
+  projectError(
+    409,
+    'project_document_name_conflict',
+    'The project already holds a document with this name and different content. Upload again with onNameConflict=replace or onNameConflict=keep.',
+    'onNameConflict',
+  );
+
 export const projectAgentUnavailable = (): HttpException =>
   projectError(
     503,

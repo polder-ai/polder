@@ -46,7 +46,14 @@
       "dismissLabel": "Het bericht over {{ name }} sluiten",
       "typeNotAllowed": "Dit bestandstype is niet toegestaan. Toegestane typen: {{ types }}.",
       "tooLarge": "Het bestand is te groot (maximaal {{ maxMb }} MB).",
-      "empty": "Het bestand is leeg."
+      "empty": "Het bestand is leeg.",
+      "duplicate": "{{ name }} staat al in dit project (toegevoegd op {{ date }}). Het is niet opnieuw toegevoegd.",
+      "duplicateAs": "{{ name }} staat al in dit project als {{ existing }} (toegevoegd op {{ date }}). Het is niet opnieuw toegevoegd.",
+      "conflict": "Dit project heeft al een document met de naam {{ name }}, met een andere inhoud. Het oude document vervangen door dit bestand (aanbevolen), of beide houden?",
+      "replace": "Vervangen",
+      "keepBoth": "Beide houden",
+      "cancel": "Annuleren",
+      "cancelLabel": "{{ name }} niet toevoegen"
     },
     "documents": {
       "heading": "Documenten",

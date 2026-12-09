@@ -12,12 +12,16 @@ import {
   PROJECT_DOCUMENT_PENDING_STATUSES,
   PROJECT_DOCUMENT_STATUSES,
   PROJECT_ID_PATTERN,
+  PROJECT_NAME_CONFLICT_CHOICES,
+  PROJECT_NAME_CONFLICT_PARAM,
   PROJECT_NAME_MAX_LENGTH,
   PROJECT_NAME_PATTERN,
+  PROJECT_UPLOAD_OUTCOMES,
   isDocumentToolFieldKind,
   isProjectDocumentErrorCode,
   isProjectDocumentExtension,
   isProjectDocumentStatus,
+  isProjectNameConflictChoice,
   isSearchHit,
   isSnippetId,
   type AskMeta,
@@ -281,6 +285,18 @@ describe('projects', () => {
     expect([...PROJECT_DOCUMENT_PENDING_STATUSES]).toEqual(['queued', 'parsing', 'indexing']);
   });
 
+  it('knows the name-conflict choices and the upload outcomes', () => {
+    expect(PROJECT_NAME_CONFLICT_PARAM).toBe('onNameConflict');
+    expect([...PROJECT_NAME_CONFLICT_CHOICES]).toEqual(['ask', 'replace', 'keep']);
+    for (const choice of PROJECT_NAME_CONFLICT_CHOICES) {
+      expect(isProjectNameConflictChoice(choice)).toBe(true);
+    }
+    for (const value of ['Replace', 'both', '', null, undefined]) {
+      expect(isProjectNameConflictChoice(value)).toBe(false);
+    }
+    expect([...PROJECT_UPLOAD_OUTCOMES]).toEqual(['added', 'replaced', 'duplicate']);
+  });
+
   it('knows every document error code and nothing else', () => {
     for (const code of PROJECT_DOCUMENT_ERROR_CODES) {
       expect(isProjectDocumentErrorCode(code)).toBe(true);
@@ -302,6 +318,7 @@ describe('projects', () => {
       'project_limit_reached',
       'project_document_limit_reached',
       'project_storage_limit_reached',
+      'project_document_name_conflict',
       'project_file_missing',
       'project_file_too_large',
       'project_type_not_allowed',

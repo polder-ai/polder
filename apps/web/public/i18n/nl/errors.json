@@ -29,6 +29,7 @@
     "project_limit_reached": "Je hebt het maximale aantal projecten bereikt. Verwijder een project om een nieuw te maken.",
     "project_document_limit_reached": "Dit project bevat het maximale aantal documenten. Verwijder een document om er een toe te voegen.",
     "project_storage_limit_reached": "Je projecten hebben de opslaglimiet bereikt. Verwijder documenten om ruimte vrij te maken.",
+    "project_document_name_conflict": "Er staat al een document met deze naam, maar met een andere inhoud, in dit project.",
     "project_file_missing": "Het bestand is leeg of ontbreekt. Kies een ander bestand.",
     "project_file_too_large": "Het bestand is te groot voor een project.",
     "project_type_not_allowed": "Dit bestandstype is niet toegestaan in een project.",

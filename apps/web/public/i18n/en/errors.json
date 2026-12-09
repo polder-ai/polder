@@ -29,6 +29,7 @@
     "project_limit_reached": "You have reached the maximum number of projects. Delete a project to create a new one.",
     "project_document_limit_reached": "This project holds the maximum number of documents. Delete a document to add another.",
     "project_storage_limit_reached": "Your projects have reached the storage limit. Delete documents to free up space.",
+    "project_document_name_conflict": "A document with this name, but different content, is already in this project.",
     "project_file_missing": "The file is empty or missing. Choose another file.",
     "project_file_too_large": "The file is too large for a project.",
     "project_type_not_allowed": "This file type is not allowed in a project.",

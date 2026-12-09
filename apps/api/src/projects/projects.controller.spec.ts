@@ -198,6 +198,50 @@ describe('/api/projects over HTTP', () => {
       expect((await http().get(`/api/projects/${pid}`)).body.code).toBe('project_not_found');
     });
 
+    it('duplicates (#314): 200 for content already there, 409 for a name conflict, then the choice', async () => {
+      const pid = await createProject();
+      const url = `/api/projects/${pid}/documents`;
+      const first = await http().post(url).attach('file', syntheticFile('pdf', 1), 'a.pdf');
+      expect(first.status).toBe(202);
+      expect(first.body.outcome).toBe('added');
+      const did = first.body.document.id as string;
+      agent.listDocuments.mockResolvedValue([{ id: did, status: 'ready', errorCode: null }]);
+
+      const same = await http().post(url).attach('file', syntheticFile('pdf', 1), 'copy.pdf');
+      expect(same.status).toBe(200);
+      expect(same.body).toMatchObject({
+        outcome: 'duplicate',
+        document: { id: did, name: 'a.pdf', createdAt: first.body.document.createdAt },
+      });
+
+      const conflict = await http().post(url).attach('file', syntheticFile('pdf', 2), 'a.pdf');
+      expect(conflict.status).toBe(409);
+      expect(conflict.body).toMatchObject({
+        statusCode: 409,
+        code: 'project_document_name_conflict',
+        field: 'onNameConflict',
+      });
+
+      const bad = await http()
+        .post(`${url}?onNameConflict=overwrite`)
+        .attach('file', syntheticFile('pdf', 2), 'a.pdf');
+      expect(bad.status).toBe(400);
+      expect(bad.body).toMatchObject({ code: 'invalid_request', field: 'onNameConflict' });
+
+      const replaced = await http()
+        .post(`${url}?onNameConflict=replace`)
+        .attach('file', syntheticFile('pdf', 2), 'a.pdf');
+      expect(replaced.status).toBe(202);
+      expect(replaced.body).toMatchObject({ outcome: 'replaced', replacedDocumentIds: [did] });
+      expect(agent.deleteDocument).toHaveBeenCalledWith(pid, did, expect.anything());
+
+      const kept = await http()
+        .post(`${url}?onNameConflict=keep`)
+        .attach('file', syntheticFile('pdf', 3), 'a.pdf');
+      expect(kept.status).toBe(202);
+      expect(kept.body).toMatchObject({ outcome: 'added', project: { documentCount: 2 } });
+    });
+
     it('400 project_name_invalid for a missing or bad name', async () => {
       for (const body of [{}, { name: 42 }, { name: '' }, 'text']) {
         const res = await http().post('/api/projects').send(body);
