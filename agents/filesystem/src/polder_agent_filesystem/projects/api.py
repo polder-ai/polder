@@ -7,7 +7,8 @@ route answers ``503 {"detail": "projects_unavailable"}``).
 
     GET    /projects/status                        available, limits
     GET    /projects                               project ids with a directory
-    PUT    /projects/{pid}/documents/{did}?ext=    raw file body -> 202 queued
+    PUT    /projects/{pid}/documents/{did}?ext=&max_bytes=
+                                                   raw file body -> 202 queued
     GET    /projects/{pid}/documents               status and error code per document
     DELETE /projects/{pid}/documents/{did}         out of search at once, compaction queued
     DELETE /projects/{pid}                         jobs cancelled, directory removed
@@ -15,9 +16,12 @@ route answers ``503 {"detail": "projects_unavailable"}``).
 
 Every id must be a lowercase UUIDv4; anything else is a 404 before the disk is touched. An
 upload streams to ``files/<did>.<ext>.part`` under the size cap, must pass the parsers' own
-content sniff for its extension, and only then becomes ``files/<did>.<ext>``. Mutations of one
-project (upload, document deletion, project deletion) run one at a time; reads open short-lived
-connections that never create a project.
+content sniff for its extension, and only then becomes ``files/<did>.<ext>``. The size cap is
+``max_bytes`` when the gateway sends it (its ``projects.maxFileSizeMb`` setting, at most
+PROJECT_MAX_FILE_SIZE_MB_CEILING; above that, 422), else ``projects.max_file_size_mb``: one
+setting in Administration drives both, whatever config.yaml still holds from first setup.
+Mutations of one project (upload, document deletion, project deletion) run one at a time; reads
+open short-lived connections that never create a project.
 
 After every ingest job the service counts a failed one against the documents it was working on
 (``projects.max_attempts``, then ``failed``), runs the project again when documents are left,
@@ -43,7 +47,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
 
-from polder_agent_filesystem.config import Settings
+from polder_agent_filesystem.config import PROJECT_MAX_FILE_SIZE_MB_CEILING, Settings
 from polder_agent_filesystem.processor.parser_registry import sniff_matches_extension
 from polder_agent_filesystem.projects import (
     ENV_TOKEN,
@@ -70,6 +74,8 @@ logger = logging.getLogger("filesystem.projects.api")
 UNAVAILABLE_DETAIL = "projects_unavailable"
 #: Path prefix the bearer token protects.
 PATH_PREFIX = "/projects"
+#: The highest ``max_bytes`` an upload may name.
+MAX_BYTES_CEILING = PROJECT_MAX_FILE_SIZE_MB_CEILING * 1024 * 1024
 
 
 class _UploadRefused(Exception):
@@ -391,7 +397,11 @@ def build_router(service: ProjectsService) -> APIRouter:
 
     @router.put("/{project_id}/documents/{document_id}", status_code=202)
     async def put_document(
-        project_id: str, document_id: str, request: Request, ext: str = Query(default="")
+        project_id: str,
+        document_id: str,
+        request: Request,
+        ext: str = Query(default=""),
+        max_bytes: int | None = Query(default=None, ge=1, le=MAX_BYTES_CEILING),
     ) -> JSONResponse:
         paths = service.paths_or_404(project_id)
         _document_id_or_404(document_id)
@@ -400,7 +410,7 @@ def build_router(service: ProjectsService) -> APIRouter:
         length = request.headers.get("content-length", "")
         if not length.isdigit():
             raise HTTPException(status_code=411, detail="length_required")
-        cap = config.max_file_size_mb * 1024 * 1024
+        cap = max_bytes if max_bytes is not None else config.max_file_size_mb * 1024 * 1024
         if int(length) > cap:
             raise HTTPException(status_code=413, detail="too_large")
         async with service.lock(project_id):

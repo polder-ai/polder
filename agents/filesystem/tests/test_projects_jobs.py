@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 import sys
 import textwrap
 from pathlib import Path
@@ -10,7 +12,11 @@ from pathlib import Path
 import pytest
 
 from polder_agent_filesystem.cli import project_ingest
-from polder_agent_filesystem.config import PROJECT_EXTENSIONS, load_config
+from polder_agent_filesystem.config import (
+    PROJECT_EXTENSIONS,
+    PROJECT_MAX_FILE_SIZE_MB_CEILING,
+    load_config,
+)
 from polder_agent_filesystem.projects import ENV_TOKEN
 from polder_agent_filesystem.projects.jobs import (
     INGEST_MODULE,
@@ -387,6 +393,25 @@ def test_projects_settings_are_read_and_normalized(tmp_path):
     assert settings.projects.job_timeout_s == 120
     assert settings.projects.max_attempts == 5
     assert settings.projects.shard_cache_size == 3
+
+
+def test_a_max_file_size_above_the_ceiling_is_lowered_to_it(tmp_path, caplog):
+    """An install whose config.yaml holds more still loads, with the most a file can have."""
+    with caplog.at_level(logging.WARNING):
+        settings = load_config(_config(tmp_path, "projects:\n  max_file_size_mb: 500\n"))
+    assert settings.projects.max_file_size_mb == PROJECT_MAX_FILE_SIZE_MB_CEILING
+    assert "projects.max_file_size_mb is above" in caplog.text
+
+
+def test_the_ceiling_is_the_one_of_shared_types():
+    """The gateway's setting and the agent stop at the same number of megabytes (#307)."""
+    index = Path(__file__).resolve().parents[3] / "packages" / "shared-types" / "src" / "index.ts"
+    match = re.search(
+        r"export const PROJECT_MAX_FILE_SIZE_MB_CEILING = (\d+);",
+        index.read_text(encoding="utf-8"),
+    )
+    assert match is not None
+    assert int(match.group(1)) == PROJECT_MAX_FILE_SIZE_MB_CEILING
 
 
 @pytest.mark.parametrize(

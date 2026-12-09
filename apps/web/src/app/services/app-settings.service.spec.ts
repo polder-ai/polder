@@ -127,6 +127,11 @@ describe('settingFieldError', () => {
       'errors.settings.field.contrast',
       undefined,
     ],
+    [
+      'must be a whole number of megabytes from 1 to 100',
+      'errors.settings.field.fileSize',
+      { max: '100' },
+    ],
     ['must be one of en, nl', 'errors.settings.field.invalid', undefined],
     ['is not a known setting', 'errors.settings.field.invalid', undefined],
   ])('maps "%s" to %s', (reason, key, params) => {

@@ -44,6 +44,7 @@ describe('SettingsService', () => {
         },
         assistant: { name: 'Berta', gender: 'female' },
         language: 'en',
+        projects: { maxFileSizeMb: 25 },
       });
       expect(h.service.snapshot().overridden).toEqual([]);
     });
@@ -107,6 +108,66 @@ describe('SettingsService', () => {
       expect(logged).toContain('assistant.name');
       expect(logged).toContain('theme.font');
       expect(logged).not.toContain('<script>');
+    });
+  });
+
+  describe('projects.maxFileSizeMb (#307)', () => {
+    it('defaults to polder.yaml, an override wins, survives a restart, null resets it', async () => {
+      h = await settingsHarness({ projects: { maxFileSizeMb: 30 } });
+      expect(h.service.effective().projects.maxFileSizeMb).toBe(30);
+
+      const saved = await h.service.update({ 'projects.maxFileSizeMb': ' 60 ' }, TEST_ACTOR);
+      expect(saved.settings.projects.maxFileSizeMb).toBe(60);
+      expect(saved.overridden).toEqual(['projects.maxFileSizeMb']);
+      const rows = await h.ds.getRepository(AppSettingEntity).find();
+      expect(rows.map((r) => [r.key, r.value])).toEqual([['projects.maxFileSizeMb', '"60"']]);
+      const audit = await h.ds.getRepository(AccessAuditEntity).find();
+      expect(audit.map((a) => [a.beforeJson, a.afterJson])).toEqual([
+        ['{"projects.maxFileSizeMb":"30"}', '{"projects.maxFileSizeMb":"60"}'],
+      ]);
+
+      await h.service.reload();
+      expect(h.service.effective().projects.maxFileSizeMb).toBe(60);
+
+      const reset = await h.service.update({ 'projects.maxFileSizeMb': null }, TEST_ACTOR);
+      expect(reset.settings.projects.maxFileSizeMb).toBe(30);
+    });
+
+    it('takes whole megabytes from 1 to 100, as a string or a JSON integer', async () => {
+      h = await settingsHarness();
+      for (const [raw, expected] of [
+        ['1', 1],
+        [100, 100],
+        ['007', 7],
+      ] as const) {
+        const res = await h.service.update({ 'projects.maxFileSizeMb': raw }, TEST_ACTOR);
+        expect(res.settings.projects.maxFileSizeMb).toBe(expected);
+      }
+    });
+
+    it.each([['0'], ['101'], ['25.5'], ['-5'], ['1e2'], [''], ['25 MB'], [true], [101], [2.5]])(
+      'refuses %j with a reason that names the range, and writes nothing',
+      async (raw) => {
+        h = await settingsHarness();
+        const err = await rejection(
+          h.service.update({ 'projects.maxFileSizeMb': raw }, TEST_ACTOR),
+        );
+        expect(err.getStatus()).toBe(400);
+        expect(err.body.fieldErrors).toEqual({
+          'projects.maxFileSizeMb': 'must be a whole number of megabytes from 1 to 100',
+        });
+        expect(await h.ds.getRepository(AppSettingEntity).count()).toBe(0);
+      },
+    );
+
+    it('skips a stored value above the ceiling: polder.yaml applies again', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      h = await settingsHarness();
+      await h.ds
+        .getRepository(AppSettingEntity)
+        .insert([{ key: 'projects.maxFileSizeMb', value: '"500"', updatedAt: 1, updatedBy: 'x' }]);
+      await h.service.reload();
+      expect(h.service.effective().projects.maxFileSizeMb).toBe(25);
     });
   });
 

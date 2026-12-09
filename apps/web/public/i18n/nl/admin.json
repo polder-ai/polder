@@ -297,6 +297,9 @@
       "en": "Engels",
       "nl": "Nederlands"
     },
+    "files": "Bestanden",
+    "maxFileSizeMb": "Grootste bestand (MB)",
+    "maxFileSizeHint": "Het grootste bestand, in MB, dat mensen aan een project kunnen toevoegen: 1 tot en met {{ max }}. Een bestand lezen kost veel meer geheugen dan het groot is, dus een hoge limiet vraagt een computer met veel geheugen. De documentenmap en de documentanalyse van een pdf in de chat houden hun eigen limiet. Maak het veld leeg en sla op om terug te gaan naar de waarde uit de serverconfiguratie.",
     "save": "Opslaan",
     "saved": "Opgeslagen.",
     "signOut": "Afmelden bij beheer",

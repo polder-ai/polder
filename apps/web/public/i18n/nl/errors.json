@@ -31,7 +31,7 @@
     "project_storage_limit_reached": "Je projecten hebben de opslaglimiet bereikt. Verwijder documenten om ruimte vrij te maken.",
     "project_document_name_conflict": "Er staat al een document met deze naam, maar met een andere inhoud, in dit project.",
     "project_file_missing": "Het bestand is leeg of ontbreekt. Kies een ander bestand.",
-    "project_file_too_large": "Het bestand is te groot voor een project.",
+    "project_file_too_large": "Het bestand is te groot voor een project. Een beheerder kan de limiet veranderen onder Beheer → Instellingen.",
     "project_type_not_allowed": "Dit bestandstype is niet toegestaan in een project.",
     "project_content_mismatch": "De inhoud van het bestand komt niet overeen met het bestandstype.",
     "project_agent_unavailable": "De documentenservice voor projecten is niet bereikbaar. Er is niets gewijzigd. Probeer het later opnieuw.",
@@ -116,6 +116,7 @@
       "braces": "Gebruik { of } niet twee keer achter elkaar.",
       "color": "Gebruik een kleur in de vorm #rrggbb.",
       "contrast": "Te weinig contrast met de achtergrond. Kies een donkerdere of lichtere kleur.",
+      "fileSize": "Gebruik een heel getal van 1 tot en met {{ max }}.",
       "invalid": "Deze waarde is niet geldig."
     }
   },

@@ -1,7 +1,9 @@
 /**
  * SettingsPageComponent — Administration → Settings (ADR 0011): product name,
  * the logo, the four brand colours (native colour inputs), the assistant's
- * name and gender, and the language of the gateway's own answers.
+ * name and gender, the language of the gateway's own answers, and the largest
+ * file a user may upload (`projects.maxFileSizeMb`, #307; the gateway and the
+ * filesystem agent both apply it).
  *
  * The logo (ADR 0012) is LogoUploadComponent: it uploads or resets on its
  * own button, apart from Save; the new `logoId` applies at once (favicon,
@@ -19,9 +21,9 @@
  * a partial update), then applies the new branding at once and reloads the
  * capabilities, so the assistant's name in the chat follows. A 400 shows the
  * API's reason under each rejected field, in the page's language. An emptied
- * product name or assistant name is sent as null when it has a stored override: the gateway then
- * returns the default. Without an override a blank name is no change, and the name that applies
- * shows again when the field loses focus. With `settings.locked` in
+ * product name, assistant name or file size is sent as null when it has a stored override: the
+ * gateway then returns polder.yaml's value or the default. Without an override a blank field is
+ * no change, and the value that applies shows again when the field loses focus. With `settings.locked` in
  * polder.yaml every field is read-only and a note says why.
  *
  * In single-user mode (the capabilities say `admin`) the page offers "Sign out": POST
@@ -37,6 +39,7 @@ import { TranslocoPipe } from '@jsverse/transloco';
 import {
   APP_LANGUAGES,
   ASSISTANT_GENDERS,
+  PROJECT_MAX_FILE_SIZE_MB_CEILING,
   type AppSettingKey,
   type AppSettings,
   type AppSettingsResponse,
@@ -149,17 +152,28 @@ export function flatSettings(s: AppSettings): Values {
     'assistant.name': s.assistant.name,
     'assistant.gender': s.assistant.gender,
     language: s.language,
+    'projects.maxFileSizeMb': String(s.projects.maxFileSizeMb),
   };
 }
 
 /** The keys that reset to their default when emptied. */
-const RESETTABLE_KEYS: readonly AppSettingKey[] = ['branding.productName', 'assistant.name'];
+export const RESETTABLE_KEYS = [
+  'branding.productName',
+  'assistant.name',
+  'projects.maxFileSizeMb',
+] as const satisfies readonly AppSettingKey[];
+export type ResettableKey = (typeof RESETTABLE_KEYS)[number];
+
+function isResettable(key: AppSettingKey): key is ResettableKey {
+  return (RESETTABLE_KEYS as readonly AppSettingKey[]).includes(key);
+}
 
 /**
- * The keys whose value differs from `saved`, as a PUT body. An emptied name (blank counts) is
- * null when the key has a stored override (`overridden`): the gateway removes it and returns the
- * default. Without an override there is nothing to reset, and the gateway refuses a null as "the
- * body changes nothing", so a blank name is no change: the key is left out.
+ * The keys whose value differs from `saved`, as a PUT body. An emptied name or file size (blank
+ * counts) is null when the key has a stored override (`overridden`): the gateway removes it and
+ * returns the default. Without an override there is nothing to reset, and the gateway refuses a
+ * null as "the body changes nothing", so a blank field is no change: the key is left out. The
+ * file size is sent trimmed; the gateway checks the range.
  */
 export function changedSettings(
   saved: Values,
@@ -169,11 +183,11 @@ export function changedSettings(
   const body: AppSettingsUpdate = {};
   for (const key of Object.keys(edited) as AppSettingKey[]) {
     if (edited[key] === saved[key]) continue;
-    if (RESETTABLE_KEYS.includes(key) && edited[key].trim() === '') {
+    if (isResettable(key) && edited[key].trim() === '') {
       if (overridden.includes(key)) body[key] = null;
       continue;
     }
-    body[key] = edited[key];
+    body[key] = key === 'projects.maxFileSizeMb' ? edited[key].trim() : edited[key];
   }
   return body;
 }
@@ -374,6 +388,33 @@ export function changedSettings(
             </label>
           </fieldset>
 
+          <fieldset [disabled]="locked() || saving()">
+            <legend>{{ 'admin.settings.files' | transloco }}</legend>
+            <label class="field">
+              <span>{{ 'admin.settings.maxFileSizeMb' | transloco }}</span>
+              <input
+                type="number"
+                class="pl-input"
+                name="maxFileSizeMb"
+                inputmode="numeric"
+                min="1"
+                [attr.max]="maxFileSizeCeiling"
+                step="1"
+                data-testid="maxFileSizeMb"
+                aria-describedby="max-file-size-hint"
+                [value]="v['projects.maxFileSizeMb']"
+                (input)="set('projects.maxFileSizeMb', $event)"
+                (blur)="restoreName('projects.maxFileSizeMb')"
+              />
+              <small class="hint" id="max-file-size-hint">
+                {{ 'admin.settings.maxFileSizeHint' | transloco: { max: maxFileSizeCeiling } }}
+              </small>
+              @if (fieldError('projects.maxFileSizeMb'); as e) {
+                <small class="field-error">{{ e | plText }}</small>
+              }
+            </label>
+          </fieldset>
+
           @if (!locked()) {
             <div class="actions">
               <button
@@ -441,6 +482,9 @@ export function changedSettings(
       .field input[type='text'],
       .field select {
         max-width: 360px;
+      }
+      .field input[type='number'] {
+        max-width: 120px;
       }
       .field > span,
       .field > label {
@@ -540,6 +584,7 @@ export class SettingsPageComponent {
   protected readonly colorLabel = colorLabel;
   protected readonly genders = ASSISTANT_GENDERS;
   protected readonly languages = APP_LANGUAGES;
+  protected readonly maxFileSizeCeiling = PROJECT_MAX_FILE_SIZE_MB_CEILING;
 
   /** What the gateway last said. */
   private readonly stored = signal<Values | null>(null);
@@ -659,10 +704,11 @@ export class SettingsPageComponent {
   }
 
   /**
-   * A name left blank without a stored override has nothing to reset: show the name that applies
-   * again when the field loses focus. A name with an override stays blank until Save resets it.
+   * A name or file size left blank without a stored override has nothing to reset: show the value
+   * that applies again when the field loses focus. One with an override stays blank until Save
+   * resets it.
    */
-  protected restoreName(key: 'branding.productName' | 'assistant.name'): void {
+  protected restoreName(key: ResettableKey): void {
     const saved = this.stored();
     const values = this.values();
     if (!saved || !values || values[key].trim() !== '' || this.overridden().includes(key)) return;

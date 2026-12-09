@@ -7,7 +7,8 @@
  * the nearest passing tone, and Save refuses (with the reason) while a theme
  * whose colours changed fails. The logo upload is embedded: an upload applies
  * the new logo at once without touching unsaved edits, and its palette
- * proposal fills the colour fields for Save. Texts are asserted in English
+ * proposal fills the colour fields for Save. The largest file size (#307) is
+ * sent as a string and resets like a name. Texts are asserted in English
  * unless a test switches to Dutch; the API is a plain stub (and `fetch` for
  * the logo route); runs zoneless.
  */
@@ -48,6 +49,7 @@ const SETTINGS: AppSettings = {
   },
   assistant: { name: 'Berta', gender: 'female' },
   language: 'en',
+  projects: { maxFileSizeMb: 25 },
 };
 
 const LOGO_ID = 'abcdef0123456789abcdef0123456789';
@@ -190,6 +192,20 @@ describe('changedSettings / flatSettings', () => {
     expect(
       changedSettings(saved, { ...saved, 'branding.colors.dark.accent': '' }, overridden),
     ).toEqual({ 'branding.colors.dark.accent': '' });
+  });
+
+  it('sends the file size trimmed, null when emptied with an override, nothing without one', () => {
+    const saved = flatSettings(SETTINGS);
+    expect(saved['projects.maxFileSizeMb']).toBe('25');
+    expect(changedSettings(saved, { ...saved, 'projects.maxFileSizeMb': ' 40 ' }, [])).toEqual({
+      'projects.maxFileSizeMb': '40',
+    });
+    expect(
+      changedSettings(saved, { ...saved, 'projects.maxFileSizeMb': '' }, [
+        'projects.maxFileSizeMb',
+      ]),
+    ).toEqual({ 'projects.maxFileSizeMb': null });
+    expect(changedSettings(saved, { ...saved, 'projects.maxFileSizeMb': '' }, [])).toEqual({});
   });
 
   it('leaves an emptied name without a stored override out: nothing to reset', () => {
@@ -338,6 +354,58 @@ describe('SettingsPageComponent', () => {
       'Gebruik { of } niet twee keer achter elkaar.',
       '1 tot en met 24 tekens',
     ]);
+  });
+
+  describe('the largest file size (#307)', () => {
+    it('shows the value that applies with the bound and the memory note, and saves a new one', async () => {
+      const saved = response({ overridden: ['projects.maxFileSizeMb'] });
+      saved.settings.projects.maxFileSizeMb = 40;
+      const { fixture, el, sent, reloads } = await setup(undefined, async () => saved);
+      const input = q<HTMLInputElement>(el, 'maxFileSizeMb');
+      expect(input.value).toBe('25');
+      expect(input.type).toBe('number');
+      expect(input.getAttribute('max')).toBe('100');
+      const hint = el.querySelector(`#${input.getAttribute('aria-describedby')}`)?.textContent;
+      expect(hint).toContain('1 to 100');
+      expect(hint).toContain('memory');
+
+      type(input, '40');
+      fixture.detectChanges();
+      q<HTMLButtonElement>(el, 'settings-save').click();
+      await settle(fixture);
+      expect(sent).toEqual([{ 'projects.maxFileSizeMb': '40' }]);
+      expect(input.value).toBe('40');
+      // The projects page reads the limit from the capabilities.
+      expect(reloads()).toBe(1);
+    });
+
+    it('shows the gateway’s reason for a value out of range, in both languages', async () => {
+      const { fixture, el } = await setup(undefined, async () => {
+        throw new AppSettingsError(400, i18nText('errors.settings.invalid'), 'invalid', {
+          'projects.maxFileSizeMb': 'must be a whole number of megabytes from 1 to 100',
+        });
+      });
+      type(q<HTMLInputElement>(el, 'maxFileSizeMb'), '500');
+      fixture.detectChanges();
+      q<HTMLButtonElement>(el, 'settings-save').click();
+      await settle(fixture);
+      const error = () => el.querySelector('.field-error')?.textContent?.trim();
+      expect(error()).toBe('Use a whole number from 1 to 100.');
+      TestBed.inject(TranslocoService).setActiveLang('nl');
+      await settle(fixture);
+      expect(error()).toBe('Gebruik een heel getal van 1 tot en met 100.');
+    });
+
+    it('shows the value that applies again when emptied without an override', async () => {
+      const { fixture, el } = await setup();
+      const input = q<HTMLInputElement>(el, 'maxFileSizeMb');
+      type(input, '');
+      fixture.detectChanges();
+      expect(q<HTMLButtonElement>(el, 'settings-save').disabled).toBe(true);
+      input.dispatchEvent(new Event('blur'));
+      fixture.detectChanges();
+      expect(input.value).toBe('25');
+    });
   });
 
   it('falls back to a generic text for a reason it does not know', async () => {

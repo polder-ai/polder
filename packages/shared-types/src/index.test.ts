@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  APP_SETTING_KEYS,
   AGENT_ID_PATTERN,
   AGENT_SOURCES,
   API_ERROR_CODES,
@@ -12,6 +13,7 @@ import {
   PROJECT_DOCUMENT_PENDING_STATUSES,
   PROJECT_DOCUMENT_STATUSES,
   PROJECT_ID_PATTERN,
+  PROJECT_MAX_FILE_SIZE_MB_CEILING,
   PROJECT_NAME_CONFLICT_CHOICES,
   PROJECT_NAME_CONFLICT_PARAM,
   PROJECT_NAME_MAX_LENGTH,
@@ -280,6 +282,13 @@ describe('projects', () => {
       expect(isProjectDocumentExtension(value)).toBe(false);
     }
     expect(PROJECT_DEFAULT_MAX_FILE_SIZE_MB).toBe(25);
+  });
+
+  it('makes the file size limit a runtime setting with an upper bound above the default (#307)', () => {
+    expect(APP_SETTING_KEYS).toContain('projects.maxFileSizeMb');
+    // The filesystem agent pins the same bound (PROJECT_MAX_FILE_SIZE_MB_CEILING in its config.py).
+    expect(PROJECT_MAX_FILE_SIZE_MB_CEILING).toBe(100);
+    expect(PROJECT_MAX_FILE_SIZE_MB_CEILING).toBeGreaterThan(PROJECT_DEFAULT_MAX_FILE_SIZE_MB);
   });
 
   it('knows every document status and which ones are still pending', () => {

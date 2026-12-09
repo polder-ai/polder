@@ -31,7 +31,7 @@
     "project_storage_limit_reached": "Your projects have reached the storage limit. Delete documents to free up space.",
     "project_document_name_conflict": "A document with this name, but different content, is already in this project.",
     "project_file_missing": "The file is empty or missing. Choose another file.",
-    "project_file_too_large": "The file is too large for a project.",
+    "project_file_too_large": "The file is too large for a project. An administrator can change the limit under Administration → Settings.",
     "project_type_not_allowed": "This file type is not allowed in a project.",
     "project_content_mismatch": "The content of the file does not match its file type.",
     "project_agent_unavailable": "The document service for projects cannot be reached. Nothing was changed. Try again later.",
@@ -116,6 +116,7 @@
       "braces": "Do not use { or } twice in a row.",
       "color": "Use a color in the form #rrggbb.",
       "contrast": "Not enough contrast with the background. Choose a darker or lighter color.",
+      "fileSize": "Use a whole number from 1 to {{ max }}.",
       "invalid": "This value is not valid."
     }
   },

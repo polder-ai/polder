@@ -45,7 +45,7 @@
       "dismiss": "Sluiten",
       "dismissLabel": "Het bericht over {{ name }} sluiten",
       "typeNotAllowed": "Dit bestandstype is niet toegestaan. Toegestane typen: {{ types }}.",
-      "tooLarge": "Het bestand is te groot (maximaal {{ maxMb }} MB).",
+      "tooLarge": "Het bestand is te groot (maximaal {{ maxMb }} MB). Een beheerder kan deze limiet veranderen onder Beheer → Instellingen.",
       "empty": "Het bestand is leeg.",
       "duplicate": "{{ name }} staat al in dit project (toegevoegd op {{ date }}). Het is niet opnieuw toegevoegd.",
       "duplicateAs": "{{ name }} staat al in dit project als {{ existing }} (toegevoegd op {{ date }}). Het is niet opnieuw toegevoegd.",

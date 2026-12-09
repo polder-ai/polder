@@ -711,6 +711,7 @@ function brandingProviders(): (Provider | EnvironmentProviders)[] {
       },
       assistant: { name: 'Berta', gender: 'female' },
       language: 'en',
+      projects: { maxFileSizeMb: 25 },
     },
     overridden: [],
     locked: false,

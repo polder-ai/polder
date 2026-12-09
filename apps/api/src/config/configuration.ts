@@ -330,7 +330,10 @@ export const PROJECT_EXTENSIONS = [
 export interface ProjectsConfig {
   /** false: every /api/projects route answers 404 `projects_disabled`, no capability. */
   enabled: boolean;
-  /** Largest upload in MiB. */
+  /**
+   * Largest upload in MiB, at most PROJECT_MAX_FILE_SIZE_MB_CEILING: the default of the runtime
+   * setting `projects.maxFileSizeMb` (settings/settings.service.ts), which is what applies.
+   */
   maxFileSizeMb: number;
   /** File types that may be uploaded: a subset of PROJECT_EXTENSIONS. */
   allowedExtensions: ProjectDocumentExtension[];
@@ -1374,6 +1377,13 @@ export function validate(
   };
 }
 
+/**
+ * The highest projects.maxFileSizeMb, in MiB. Local rather than a runtime import from
+ * shared-types (see ACCESS_ADMISSIONS); a spec pins that it equals
+ * PROJECT_MAX_FILE_SIZE_MB_CEILING there.
+ */
+export const PROJECT_MAX_FILE_SIZE_MB_CEILING = 100;
+
 /** Default of projects.maxBytesPerUser: 1 GiB. */
 export const DEFAULT_PROJECT_MAX_BYTES_PER_USER = 1024 * 1024 * 1024;
 
@@ -1393,6 +1403,25 @@ const SHIPPED_PROJECT_EXTENSIONS_BETA_2: readonly string[] = [
 
 /** Set once the shipped-list notice is logged: loadConfig runs several times per boot. */
 let shippedExtensionsNoticeLogged = false;
+/** The same for the notice that projects.maxFileSizeMb was lowered to the ceiling. */
+let fileSizeCeilingNoticeLogged = false;
+
+/**
+ * projects.maxFileSizeMb: a positive number, lowered to PROJECT_MAX_FILE_SIZE_MB_CEILING with a
+ * notice rather than refused, so an install whose file holds a larger value still starts.
+ */
+function projectMaxFileSizeMb(p: Section): number {
+  const value = p.num('maxFileSizeMb', 25, POSITIVE);
+  if (value <= PROJECT_MAX_FILE_SIZE_MB_CEILING) return value;
+  if (!fileSizeCeilingNoticeLogged) {
+    fileSizeCeilingNoticeLogged = true;
+    logger.warn(
+      `projects.maxFileSizeMb is above ${PROJECT_MAX_FILE_SIZE_MB_CEILING}: using ` +
+        `${PROJECT_MAX_FILE_SIZE_MB_CEILING} MB, the most a file can have.`,
+    );
+  }
+  return PROJECT_MAX_FILE_SIZE_MB_CEILING;
+}
 
 /** The `projects` section: every key has a default; an unknown file type stops the boot. */
 function validateProjects(p: Section): ProjectsConfig {
@@ -1421,7 +1450,7 @@ function validateProjects(p: Section): ProjectsConfig {
   }
   return {
     enabled: p.bool('enabled', true),
-    maxFileSizeMb: p.num('maxFileSizeMb', 25, POSITIVE),
+    maxFileSizeMb: projectMaxFileSizeMb(p),
     allowedExtensions: [...new Set(extensions)] as ProjectDocumentExtension[],
     maxDocumentsPerProject: p.num('maxDocumentsPerProject', 200, POSITIVE_INT),
     maxProjectsPerUser: p.num('maxProjectsPerUser', 50, POSITIVE_INT),
