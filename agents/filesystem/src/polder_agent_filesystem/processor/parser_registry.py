@@ -1551,13 +1551,24 @@ def _libreoffice_profile_uri() -> str:
     whole lifetime: building a fresh one costs ~2.4s per conversion versus
     ~0.9s when reused. Conversions within a worker are sequential, so a
     single profile per process is collision-free.
+
+    Before every conversion the profile gets the hardening settings of
+    :func:`polder_sdk.libreoffice.write_profile_settings` (macros off, links
+    never updated, formulas never recalculated on load; ADR 0021). A profile
+    that cannot be hardened is not used: the error is a ParseError, so the
+    built-in reader takes over.
     """
     global _LO_PROFILE_DIR
     if _LO_PROFILE_DIR is None:
-        _LO_PROFILE_DIR = tempfile.mkdtemp(prefix=f"fsagent-lo-profile-{os.getpid()}-")
+        directory = tempfile.mkdtemp(prefix=f"fsagent-lo-profile-{os.getpid()}-")
         # Best-effort: pool workers exiting cleanly run atexit; a killed
         # worker leaves the dir for the OS temp sweeper.
-        atexit.register(shutil.rmtree, _LO_PROFILE_DIR, ignore_errors=True)
+        atexit.register(shutil.rmtree, directory, ignore_errors=True)
+        _LO_PROFILE_DIR = directory
+    try:
+        libreoffice.write_profile_settings(Path(_LO_PROFILE_DIR))
+    except OSError as e:
+        raise ParseError(f"LibreOffice profile could not be hardened: {e}") from e
     return "file:///" + _LO_PROFILE_DIR.replace("\\", "/")
 
 
@@ -1843,11 +1854,14 @@ def parse_legacy_office(
     :func:`extract_document`). Converts to the OOXML equivalent in a temp dir, then
     delegates to the native parser. Requires parsers.libreoffice_path in config.
 
-    soffice runs with PYTHONHOME/PYTHONPATH stripped from its environment.
-    Inheriting them from the agent's venv makes LibreOffice's bundled Python
-    resolve against the wrong prefix and print "Could not find platform
-    independent libraries <prefix>". Note that damaged files can ALSO report
-    "source file could not be loaded", which is a different complaint:
+    soffice runs with an allowlisted environment (no PYTHONHOME/PYTHONPATH, no
+    proxy variables, no tokens), with macros, link updates and formula
+    recalculation off in its profile, and in its own process group that is
+    ended on a timeout. Inheriting PYTHONHOME/PYTHONPATH from the agent's venv
+    makes LibreOffice's bundled Python resolve against the wrong prefix and
+    print "Could not find platform independent libraries <prefix>". Note that
+    damaged files can ALSO report "source file could not be loaded", which is
+    a different complaint:
     removing the env leak removes one cause, it does not make a broken file
     convert.
 
@@ -1865,19 +1879,23 @@ def parse_legacy_office(
             binary,
             f"-env:UserInstallation={_libreoffice_profile_uri()}",
             "--headless",
+            *libreoffice.CONVERT_FLAGS,
             "--convert-to",
             target_ext,
             "--outdir",
             tmp,
             str(path),
         ]
-        # Copy-and-strip rather than a bare env={}: soffice still needs PATH,
-        # TEMP and the user profile variables to start at all.
-        env = os.environ.copy()
-        env.pop("PYTHONHOME", None)
-        env.pop("PYTHONPATH", None)
+        # An allowlist (PATH, HOME, TEMP, locale, ...): no proxy variables, no
+        # tokens, no PYTHONHOME/PYTHONPATH. The process runs in its own group and
+        # its whole tree is ended on a timeout.
         try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=120, env=env)
+            proc = libreoffice.run_tree(
+                cmd,
+                cwd=tmp,
+                env=libreoffice.conversion_env(),
+                timeout_s=libreoffice.CONVERT_TIMEOUT_S,
+            )
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ParseError(f"LibreOffice conversion failed: {e}") from e
         if proc.returncode != 0:

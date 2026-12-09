@@ -13,10 +13,16 @@ filesystem agent reads it. Standard library plus :mod:`polder_sdk.paths` and
   but an absolute path to an existing, executable regular file named ``soffice``,
   ``soffice.exe`` or ``soffice.bin``, not on a network share, and (POSIX) not writable by other
   users. :func:`validate` then runs ``soffice --version`` once, in a private temporary profile, as
-  an argument list (no shell), without ``PYTHONHOME``/``PYTHONPATH``, with a time limit, and ends
-  the whole process tree when it is exceeded. The answer must read ``LibreOffice <version>``.
+  an argument list (no shell), with an allowlisted environment (:func:`conversion_env`), with a
+  time limit, and ends the whole process tree when it is exceeded (:func:`end_process_tree`). The
+  answer must read ``LibreOffice <version>``.
   The static check alone (:func:`check_binary`) is what the agent runs before every conversion; it
   never starts the program.
+* **Hardening** (:func:`write_profile_settings`, :func:`conversion_env`, :func:`run_tree`, ADR
+  0021): every profile LibreOffice runs with gets a ``registrymodifications.xcu`` that turns
+  macros, link updates and formula recalculation off; the program gets an allowlisted
+  environment (no proxy variables, no tokens); a conversion runs in its own process group and its
+  whole tree is ended on a timeout.
 * **The choice** (:class:`Choice`, :func:`read_choice`, :func:`write_choice`) is a small JSON file
   next to the filesystem agent's ``config.yaml`` (:func:`choice_file`). It is not part of
   ``config.yaml`` on purpose: setup recognizes an untouched config by its bytes (``tools/
@@ -75,6 +81,32 @@ MAX_CHOICE_BYTES = 4096
 _VERSION_LINE = re.compile(r"^LibreOffice[ \t]+(\d+(?:\.\d+){1,3})(?![\w.])", re.MULTILINE)
 _OUTPUT_CAP = 4096
 _KILL_WAIT_S = 5.0
+#: Seconds one conversion may take before its process tree is ended.
+CONVERT_TIMEOUT_S = 120.0
+#: Flags every conversion adds: no crash-recovery dialog, no profile lock check, no start
+#: document, no splash screen.
+CONVERT_FLAGS: tuple[str, ...] = ("--norestore", "--nolockcheck", "--nodefault", "--nologo")
+#: Environment variables the program may inherit (compared upper-case). Everything else,
+#: notably ``*_PROXY`` and anything that looks like a token, is dropped.
+ENV_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "LANG",
+        "LANGUAGE",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "PATHEXT",
+    }
+)
+ENV_ALLOWLIST_PREFIXES: tuple[str, ...] = ("LC_",)
 
 
 class LibreOfficeError(ValueError):
@@ -242,6 +274,12 @@ def check_binary(raw: str, *, allow_bare: bool = False) -> Path:
         raise LibreOfficeError("no LibreOffice program at that path") from None
     if _on_network(real):
         raise LibreOfficeError("LibreOffice on a network share is not used")
+    if not _name_ok(real.name):
+        raise LibreOfficeError(
+            "the program must be named "
+            + ", ".join(BINARY_NAMES)
+            + f" after its links are followed, not {real.name!r}"
+        )
     if not stat.S_ISREG(info.st_mode):
         raise LibreOfficeError("that path is not a file")
     if not os.access(real, os.X_OK):
@@ -268,20 +306,76 @@ def version_tuple(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split(".") if part.isdigit())
 
 
-def clean_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """A copy of the environment without ``PYTHONHOME`` and ``PYTHONPATH``.
+def conversion_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment LibreOffice runs with: only the names in :data:`ENV_ALLOWLIST` and ``LC_*``.
 
-    Inherited from the agent's virtual environment they make LibreOffice's own Python resolve
-    against the wrong prefix.
+    An allowlist rather than a copy with a few names removed: no ``HTTP_PROXY``, ``ALL_PROXY``
+    or ``NO_PROXY`` (a document must not make the program reach a proxy), no tokens, and no
+    ``PYTHONHOME``/``PYTHONPATH`` (inherited from the agent's virtual environment they make
+    LibreOffice's own Python resolve against the wrong prefix).
     """
-    env = dict(os.environ if base is None else base)
-    for name in ("PYTHONHOME", "PYTHONPATH"):
-        env.pop(name, None)
-    return env
+    source = os.environ if base is None else base
+    return {
+        name: value
+        for name, value in source.items()
+        if name.upper() in ENV_ALLOWLIST or name.upper().startswith(ENV_ALLOWLIST_PREFIXES)
+    }
 
 
-def _end_tree(process: subprocess.Popen[bytes]) -> None:
-    """End ``process`` and everything it started."""
+def _xcu_item(path: str, name: str, value: str) -> str:
+    return (
+        f'<item oor:path="/org.openoffice.{path}">'
+        f'<prop oor:name="{name}" oor:op="fuse"><value>{value}</value></prop></item>'
+    )
+
+
+#: (registry path, property, value) written into every profile. Key names come from the
+#: documented LibreOffice configuration schema and were NOT verified against a live LibreOffice
+#: run (none is available to the tests); the manual check in ADR 0021 still has to confirm them.
+#: Link modes: 0 always, 1 on request, 2 never. Recalculation modes: 0 always, 1 never, 2 prompt.
+PROFILE_SETTINGS: tuple[tuple[str, str, str], ...] = (
+    ("Office.Common/Security/Scripting", "MacroSecurityLevel", "3"),  # very high
+    ("Office.Common/Security/Scripting", "DisableMacrosExecution", "true"),
+    ("Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"),
+    ("Office.Writer/Content/Update", "Link", "2"),  # never update links
+    ("Office.Calc/Content/Update", "Link", "2"),  # never update links
+    ("Office.Calc/Formula/Load", "OOXMLRecalcMode", "1"),  # never recalculate on load
+    ("Office.Calc/Formula/Load", "ODFRecalcMode", "1"),
+)
+
+
+def profile_settings_xml() -> str:
+    """The ``registrymodifications.xcu`` text for :data:`PROFILE_SETTINGS`."""
+    items = "\n".join(_xcu_item(path, name, value) for path, name, value in PROFILE_SETTINGS)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<oor:items xmlns:oor="http://openoffice.org/2001/registry"'
+        ' xmlns:xs="http://www.w3.org/2001/XMLSchema"'
+        ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+        f"{items}\n</oor:items>\n"
+    )
+
+
+def write_profile_settings(profile: Path) -> Path:
+    """Write the hardening settings into ``<profile>/user/registrymodifications.xcu``.
+
+    Call it before LibreOffice first uses ``profile``: it turns macros off, never updates links
+    and never recalculates formulas on load, whatever a document asks for. Returns the file.
+    """
+    folder = profile / "user"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "registrymodifications.xcu"
+    target.write_text(profile_settings_xml(), encoding="utf-8")
+    return target
+
+
+def end_process_tree(process: subprocess.Popen[bytes]) -> None:
+    """End ``process`` and everything it started.
+
+    ``process`` must have been started in its own session (POSIX, ``start_new_session=True``) or
+    process group (Windows, ``CREATE_NEW_PROCESS_GROUP``): :func:`spawn_options` gives the
+    arguments. POSIX kills the group; Windows runs ``taskkill /T /F``.
+    """
     if sys.platform == "win32":
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             subprocess.run(
@@ -297,38 +391,89 @@ def _end_tree(process: subprocess.Popen[bytes]) -> None:
         process.kill()
 
 
+def spawn_options() -> dict[str, Any]:
+    """``Popen`` arguments that put the child in its own session or process group."""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {"start_new_session": True}
+
+
+@dataclass(frozen=True)
+class ProcessResult:
+    """What a finished :func:`run_tree` produced."""
+
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+
+
+def run_tree(
+    argv: Sequence[str],
+    *,
+    cwd: str | Path | None,
+    env: Mapping[str, str],
+    timeout_s: float = CONVERT_TIMEOUT_S,
+) -> ProcessResult:
+    """Run ``argv`` (no shell) in its own process group and capture its output.
+
+    After ``timeout_s`` the whole process tree is ended and :class:`subprocess.TimeoutExpired`
+    is raised; an :class:`OSError` means the program could not be started. A process that is
+    still alive when this returns or raises is ended too.
+    """
+    process = subprocess.Popen(
+        list(argv),
+        cwd=cwd,
+        env=dict(env),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **spawn_options(),
+    )
+    try:
+        out, err = process.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        end_process_tree(process)
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            process.communicate(timeout=_KILL_WAIT_S)
+        raise
+    finally:
+        if process.poll() is None:
+            end_process_tree(process)
+    return ProcessResult(process.returncode, out, err)
+
+
 def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
     """Run ``<binary> --version`` and return the version; raises :class:`LibreOfficeError`.
 
     Call :func:`check_binary` first. The program runs from an empty temporary folder with a
-    private, throwaway profile (``-env:UserInstallation``), as an argument list, with its output
-    captured and capped. After ``timeout_s`` the whole process tree is ended (a new session on
-    POSIX, ``taskkill /T`` on Windows).
+    private, throwaway profile (``-env:UserInstallation``) that carries the hardening settings,
+    as an argument list, with an allowlisted environment and its output captured and capped.
+    After ``timeout_s`` the whole process tree is ended (a new session on POSIX,
+    ``taskkill /T`` on Windows).
     """
-    with tempfile.TemporaryDirectory(prefix="polder-lo-check-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="polder-lo-check-", ignore_cleanup_errors=True) as tmp:
         profile = Path(tmp) / "profile"
         work = Path(tmp) / "work"
         work.mkdir()
+        try:
+            write_profile_settings(profile)
+        except OSError as exc:
+            raise LibreOfficeError(f"the check profile could not be written: {exc}") from None
         argv = [
             str(binary),
             f"-env:UserInstallation={profile.as_uri()}",
             "--headless",
             "--version",
         ]
-        options: dict[str, Any] = {}
-        if sys.platform == "win32":
-            options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        else:
-            options["start_new_session"] = True
         try:
             process = subprocess.Popen(
                 argv,
                 cwd=work,
-                env=clean_env(),
+                env=conversion_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                **options,
+                **spawn_options(),
             )
         except OSError as exc:
             raise LibreOfficeError(
@@ -337,7 +482,7 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
         try:
             out, _ = process.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            _end_tree(process)
+            end_process_tree(process)
             with contextlib.suppress(subprocess.SubprocessError, OSError):
                 process.communicate(timeout=_KILL_WAIT_S)
             raise LibreOfficeError(
@@ -345,7 +490,7 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
             ) from None
         finally:
             if process.poll() is None:
-                _end_tree(process)
+                end_process_tree(process)
         if process.returncode != 0:
             raise LibreOfficeError(f"LibreOffice exited with status {process.returncode}")
     return parse_version(out[:_OUTPUT_CAP].decode("utf-8", errors="replace"))
@@ -438,16 +583,26 @@ def read_choice(file: Path) -> Choice | None:
 
 
 def write_choice(file: Path, choice: Choice) -> None:
-    """Store ``choice`` atomically, readable by this user only."""
+    """Store ``choice`` atomically (temporary file in the same folder, ``fsync``, rename).
+
+    The file is readable by this user only (mode 0o600).
+    """
     if not file.parent.exists():
         paths.ensure_private_dir(file.parent)
-    temporary = file.with_name(f".{file.name}.tmp")
     data = (json.dumps(choice.to_dict(), indent=2) + "\n").encode("utf-8")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    descriptor = os.open(temporary, flags, 0o600)
-    with os.fdopen(descriptor, "wb") as handle:
-        handle.write(data)
-    os.replace(temporary, file)
+    descriptor, name = tempfile.mkstemp(dir=file.parent, prefix=f".{file.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), 0o600)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, file)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+        raise
 
 
 def enable(file: Path, raw: str, *, timeout_s: float = VERSION_TIMEOUT_S) -> Choice:

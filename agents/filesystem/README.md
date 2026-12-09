@@ -240,6 +240,13 @@ share, and on macOS and Linux owned by root or you and not writable by others. A
 the check is not run: the built-in reader runs after one warning. A conversion that fails also
 falls back to the built-in reader. Uploads to a project never use LibreOffice.
 
+Every LibreOffice run is hardened: its profile turns macros off, never updates links, and never
+recalculates formulas on load; it gets only an allowlisted environment (no proxy variables, no
+tokens); conversions pass `--headless --norestore --nolockcheck --nodefault --nologo`, stop after
+120 s, and the whole process tree is ended on a timeout. The profile key names have not been
+checked against a live LibreOffice and no network monitor has watched a conversion yet: that
+manual test is still to do (see ADR 0021).
+
 **Switching it on without editing `config.yaml`.** An installed LibreOffice can be found, checked,
 and switched on with a command; Polder never installs it:
 

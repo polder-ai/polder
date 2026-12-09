@@ -413,7 +413,7 @@ def test_the_native_doc_reader_is_the_default_and_harvests_no_images(tmp_path, m
     def _no_soffice(*_a, **_k):
         raise AssertionError("LibreOffice must not run for method native")
 
-    monkeypatch.setattr(parser_registry.subprocess, "run", _no_soffice)
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _no_soffice)
     parsers = _parsers()
     parsers.libreoffice_path = str(Path(sys.executable))  # configured, but not asked for
     parsed = extract_document(str(_doc(tmp_path, "Gateway notes\r")), "doc", parsers)
@@ -487,7 +487,7 @@ def test_libreoffice_without_a_usable_path_warns_once_and_uses_the_built_in_read
     def _no_soffice(*_a, **_k):
         raise AssertionError("no soffice to run")
 
-    monkeypatch.setattr(parser_registry.subprocess, "run", _no_soffice)
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _no_soffice)
     parsers = _parsers(doc="libreoffice", xls="libreoffice")
     parsers.libreoffice_path = path_value
     doc = _doc(tmp_path, "Built-in text")
@@ -518,7 +518,7 @@ def test_libreoffice_with_a_usable_path_is_asked_first_and_a_failed_conversion_f
         called.append(cmd)
         return _Proc()
 
-    monkeypatch.setattr(parser_registry.subprocess, "run", _run)
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _run)
     fake = tmp_path / "soffice"
     fake.write_bytes(b"")
     fake.chmod(0o755)

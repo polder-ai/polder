@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
 import time
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -227,11 +230,20 @@ def test_a_program_that_belongs_to_another_user_is_refused(tmp_path, monkeypatch
 
 
 @posix_only
-def test_a_link_to_a_file_with_another_name_is_judged_by_its_own_name(tmp_path):
+def test_a_link_to_a_file_with_another_name_is_refused(tmp_path):
     other = _good(tmp_path / "real", "bash")
     link = tmp_path / "soffice"
     link.symlink_to(other)
-    assert libreoffice.check_binary(str(link)) == Path(os.path.realpath(other))
+    with pytest.raises(LibreOfficeError, match="after its links are followed"):
+        libreoffice.check_binary(str(link))
+
+
+@posix_only
+def test_a_link_to_soffice_bin_is_accepted_as_the_real_file(tmp_path):
+    real = _good(tmp_path / "real", "soffice.bin")
+    link = tmp_path / "soffice"
+    link.symlink_to(real)
+    assert libreoffice.check_binary(str(link)) == Path(os.path.realpath(real))
 
 
 @posix_only
@@ -314,6 +326,97 @@ def test_read_version_runs_the_program_with_a_private_profile_and_a_clean_enviro
 
 
 @posix_only
+def test_read_version_writes_the_hardening_settings_and_passes_only_allowed_variables(
+    tmp_path, monkeypatch
+):
+    record = tmp_path / "record"
+    program = _script(
+        tmp_path / "program",
+        'profile="${1#-env:UserInstallation=file://}"\n'
+        f'cp "$profile/user/registrymodifications.xcu" {tmp_path / "xcu"}\n'
+        f"env > {record}\n"
+        f'echo "{ANSWER}"\n',
+    )
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.test:3128")
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.setenv("POLDER_ADMIN_TOKEN", "not-a-real-token")  # hygiene: allow
+    assert libreoffice.read_version(program) == "24.8.2.1"
+    names = {line.split("=", 1)[0] for line in record.read_text(encoding="utf-8").splitlines()}
+    assert not [n for n in names if "PROXY" in n.upper() or "TOKEN" in n.upper()]
+    assert "MacroSecurityLevel" in (tmp_path / "xcu").read_text(encoding="utf-8")
+
+
+def test_the_profile_settings_turn_macros_links_and_recalculation_off(tmp_path):
+    target = libreoffice.write_profile_settings(tmp_path / "profile")
+    assert target == tmp_path / "profile" / "user" / "registrymodifications.xcu"
+    xml = target.read_text(encoding="utf-8")
+    ElementTree.fromstring(xml)  # well-formed
+    settings = set(
+        re.findall(
+            r'oor:path="/org\.openoffice\.([^"]+)"><prop oor:name="(\w+)"[^>]*>'
+            r"<value>(\w+)</value>",
+            xml,
+        )
+    )
+    assert settings == {
+        ("Office.Common/Security/Scripting", "MacroSecurityLevel", "3"),
+        ("Office.Common/Security/Scripting", "DisableMacrosExecution", "true"),
+        ("Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"),
+        ("Office.Writer/Content/Update", "Link", "2"),
+        ("Office.Calc/Content/Update", "Link", "2"),
+        ("Office.Calc/Formula/Load", "OOXMLRecalcMode", "1"),
+        ("Office.Calc/Formula/Load", "ODFRecalcMode", "1"),
+    }
+
+
+def test_the_conversion_environment_is_an_allowlist():
+    base = {
+        "PATH": "/usr/bin",
+        "HOME": "/home/jan.example",
+        "TMPDIR": "/tmp",  # hygiene: allow
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C",
+        "SystemRoot": "C:\\Windows",  # hygiene: allow
+        "HTTP_PROXY": "http://proxy.example.test",
+        "https_proxy": "http://proxy.example.test",
+        "ALL_PROXY": "x",
+        "NO_PROXY": "x",
+        "PYTHONHOME": "/venv",
+        "PYTHONPATH": "/venv/lib",
+        "GITHUB_TOKEN": "not-a-real-token",  # hygiene: allow
+    }
+    assert libreoffice.conversion_env(base) == {
+        k: base[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SystemRoot")
+    }
+
+
+@posix_only
+def test_run_tree_captures_output_and_ends_the_whole_tree_on_a_timeout(tmp_path):
+    result = libreoffice.run_tree(
+        ["/bin/sh", "-c", "echo out; echo err >&2; exit 3"], cwd=tmp_path, env={}, timeout_s=10
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (3, b"out\n", b"err\n")
+    pid_file = tmp_path / "child.pid"
+    with pytest.raises(subprocess.TimeoutExpired):
+        libreoffice.run_tree(
+            ["/bin/sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"],
+            cwd=tmp_path,
+            env={},
+            timeout_s=0.5,
+        )
+    child = int(pid_file.read_text(encoding="utf-8").strip())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(child, 9)
+        pytest.fail("the process the conversion started was left running")
+
+
+@posix_only
 def test_a_program_that_fails_or_answers_otherwise_is_refused(tmp_path):
     failing = _script(tmp_path / "a", f'echo "{ANSWER}"\nexit 3\n')
     with pytest.raises(LibreOfficeError, match="status 3"):
@@ -377,6 +480,21 @@ def test_where_the_agent_config_is(tmp_path):
     named = tmp_path / "mine" / "c.yaml"
     env = {"POLDER_DATA_DIR": str(data), "POLDER_FILESYSTEM_CONFIG": str(named)}
     assert libreoffice.agent_config_path(env, root) == named
+
+
+def test_a_failed_write_keeps_the_old_choice_and_leaves_no_temporary_file(tmp_path, monkeypatch):
+    file = tmp_path / "libreoffice.json"
+    libreoffice.write_choice(file, Choice(enabled=False))
+
+    def broken(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(libreoffice.os, "fsync", broken)
+    with pytest.raises(OSError, match="disk full"):
+        libreoffice.write_choice(file, Choice(enabled=True, path="/x/soffice", version="1.2"))
+    monkeypatch.undo()
+    assert libreoffice.read_choice(file) == Choice(enabled=False)
+    assert [p.name for p in tmp_path.iterdir()] == ["libreoffice.json"]
 
 
 def test_a_choice_survives_a_round_trip_and_is_private(tmp_path):

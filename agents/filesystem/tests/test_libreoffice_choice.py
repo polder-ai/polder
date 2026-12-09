@@ -1,6 +1,6 @@
 """The administrator's LibreOffice switch reaches the parsers (issue #239).
 
-Offline: ``soffice`` is a file the test makes (never run: ``subprocess.run`` is replaced), and
+Offline: ``soffice`` is a file the test makes (never run: ``libreoffice.run_tree`` is replaced), and
 the configuration is a temporary directory.
 
     uv run pytest agents/filesystem/tests/test_libreoffice_choice.py -q
@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -116,7 +117,7 @@ def _must_not_run(monkeypatch):
     def run(*_a, **_k):
         raise AssertionError("soffice must not run")
 
-    monkeypatch.setattr(parser_registry.subprocess, "run", run)
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", run)
 
 
 @pytest.mark.parametrize("name", ["not-soffice", "libreoffice", "soffice.sh"])
@@ -165,7 +166,7 @@ def test_a_conversion_runs_the_checked_real_path(tmp_path, monkeypatch):
         stderr = b"refused"
 
     monkeypatch.setattr(
-        parser_registry.subprocess, "run", lambda cmd, **_k: seen.append(cmd) or _Proc()
+        parser_registry.libreoffice, "run_tree", lambda cmd, **_k: seen.append(cmd) or _Proc()
     )
     doc = b.build_doc(tmp_path / "a.doc", "Text")
     extract_document(str(doc), "doc", _parsers(str(link)))
@@ -184,3 +185,61 @@ def test_uploads_never_use_libreoffice_even_when_it_is_switched_on(tmp_path):
     project = project_parsers(settings)
     assert project.extensions["doc"].method == "native"
     assert project.extensions["xls"].method == "native"
+
+
+class _Failed:
+    returncode = 1
+    stdout = b""
+    stderr = b"refused"
+
+
+def test_a_conversion_hardens_its_profile_environment_and_command_line(tmp_path, monkeypatch):
+    program = _soffice(tmp_path / "lo")
+    seen: dict = {}
+
+    def run(cmd, **kw):
+        profile_uri = next(a for a in cmd if a.startswith("-env:UserInstallation="))
+        profile = Path(profile_uri.split("file:///", 1)[1])
+        seen["xcu"] = (profile / "user" / "registrymodifications.xcu").read_text(encoding="utf-8")
+        seen["cmd"] = cmd
+        seen.update(kw)
+        return _Failed()
+
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", run)
+    monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, "http://proxy.example.test:3128")
+    monkeypatch.setenv("POLDER_ADMIN_TOKEN", "not-a-real-token")  # hygiene: allow
+    doc = b.build_doc(tmp_path / "a.doc", "Text")
+    extract_document(str(doc), "doc", _parsers(str(program)))
+
+    for flag in ("--headless", "--norestore", "--nolockcheck", "--nodefault", "--nologo"):
+        assert flag in seen["cmd"]
+    assert "MacroSecurityLevel" in seen["xcu"]
+    leaked = {n for n in seen["env"] if "PROXY" in n.upper() or "TOKEN" in n.upper()}
+    assert not leaked
+    assert seen["timeout_s"] == parser_registry.libreoffice.CONVERT_TIMEOUT_S
+
+
+def test_a_profile_that_cannot_be_hardened_is_not_used(tmp_path, monkeypatch):
+    program = _soffice(tmp_path / "lo")
+
+    def refuse(_profile):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(parser_registry.libreoffice, "write_profile_settings", refuse)
+    monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
+    _must_not_run(monkeypatch)
+    doc = b.build_doc(tmp_path / "a.doc", "Built-in text")
+    assert extract_document(str(doc), "doc", _parsers(str(program))).text == "Built-in text"
+
+
+def test_a_conversion_that_times_out_falls_back_to_the_built_in_reader(tmp_path, monkeypatch):
+    program = _soffice(tmp_path / "lo")
+
+    def run(cmd, **_kw):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", run)
+    doc = b.build_doc(tmp_path / "a.doc", "Built-in text")
+    assert extract_document(str(doc), "doc", _parsers(str(program))).text == "Built-in text"

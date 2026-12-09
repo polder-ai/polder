@@ -26,9 +26,26 @@ per-process profile.**
   resolved, to an executable regular file named `soffice`, `soffice.exe` or `soffice.bin`, not on a
   network share. On macOS and Linux the file and its folder must belong to root or the user, the
   file must not be writable by its group or others, and the folder not by others. Then Polder runs
-  `soffice --version` once: an argument list, no shell, a private throwaway profile, no
-  `PYTHONHOME` or `PYTHONPATH`, a time limit, and the whole process tree ended on timeout. The
-  answer must read `LibreOffice <version>`. Only a program that passes is stored.
+  `soffice --version` once: an argument list, no shell, a private throwaway profile with the
+  hardening settings below, an allowlisted environment, a time limit, and the whole process tree
+  ended on timeout. The answer must read `LibreOffice <version>`. Only a program that passes is
+  stored. The name check applies to the real file as well as to the path that was typed, so a link
+  called `soffice` to another program is refused.
+- **Hardening of every run** (the version check and each conversion):
+  - The profile gets `user/registrymodifications.xcu` before first use (one helper,
+    `write_profile_settings`): macro security level 3 (very high), macro execution disabled,
+    untrusted referer links blocked, link updates in Writer and Calc set to "never", and formula
+    recalculation on load set to "never" for OOXML and ODF files. The conversion rewrites the file
+    before every use.
+  - The program gets an allowlisted environment: `PATH`, `HOME`/`USERPROFILE`, `APPDATA`,
+    `LOCALAPPDATA`, `TMP`/`TEMP`/`TMPDIR`, `LANG`, `LANGUAGE`, `LC_*`, `SystemRoot`,
+    `SystemDrive`, `WINDIR`, `PATHEXT`. No `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or
+    `NO_PROXY`, no tokens, no `PYTHONHOME` or `PYTHONPATH`.
+  - Conversions pass `--headless --norestore --nolockcheck --nodefault --nologo`, run from the
+    private temporary folder, and have a 120 s limit (`CONVERT_TIMEOUT_S`).
+  - The program starts in its own session (POSIX) or process group (Windows). On a timeout the
+    whole tree is ended (`end_process_tree`: the process group on POSIX, `taskkill /T /F` on
+    Windows), so a `soffice.bin` child cannot outlive the conversion.
 - **The choice is stored next to the agent's `config.yaml`,** in `libreoffice.json`, not in
   `config.yaml`. Setup recognizes an untouched agent config by its bytes
   (`tools/setup_jobs.py`), so an edit would make the documents-folder step refuse the file, and
@@ -57,9 +74,15 @@ per-process profile.**
   the check does not read access control lists.
 - Not done yet: a minimum version, reading the version without starting the program (the doctor
   check), re-parsing the `.doc` and `.xls` files that earlier runs stored (the parser version does
-  not depend on the reader), seeding the profile with macro security "very high" and link updates
-  "never", the Administration and setup wizard screens, and the `--norestore --nolockcheck
-  --nodefault` flags on conversions.
+  not depend on the reader), the Administration and setup wizard screens, and sweeping stale
+  `fsagent-lo-profile-*` folders that a killed worker leaves in the temporary folder (the agent
+  has no start-up hook that knows no other worker is still using one).
+- The registry key names in the profile settings come from the documented LibreOffice
+  configuration schema and were not verified against a live LibreOffice run, and no network
+  monitor has watched a conversion of a document that links to a remote resource. **Still to do by
+  hand before the opt-in is called safe:** convert a `.doc` with a macro, a `.xls` with an external
+  link and a remote image, with a network monitor on the machine, and confirm that no connection
+  is opened and no macro runs.
 
 ## Alternatives considered
 
