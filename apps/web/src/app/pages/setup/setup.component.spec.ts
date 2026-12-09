@@ -377,7 +377,7 @@ describe('SetupPageComponent', () => {
     expect(el().querySelector('h1')!.textContent).toContain('KnolGPT does not answer');
     expect(el().textContent).toContain('check that KnolGPT still runs');
     expect(q('status-error')!.textContent).toContain(
-      "KnolGPT's supervisor does not answer. Start KnolGPT with the launcher.",
+      'The supervisor of KnolGPT does not answer. Start KnolGPT with the launcher.',
     );
     expect(el().textContent).not.toContain('Polder AI');
 

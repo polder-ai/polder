@@ -45,7 +45,7 @@
     },
     "no-channel": {
       "title": "Start {{ product }} with the launcher",
-      "body": "The setup wizard needs {{ product }}'s supervisor, which runs when {{ product }} is started with the launcher. This page was opened from a gateway that was started another way.",
+      "body": "The setup wizard needs the supervisor of {{ product }}, which runs when {{ product }} is started with the launcher. This page was opened from a gateway that was started another way.",
       "windows": "Windows: double-click `Polder.cmd` in the Polder folder.",
       "macos": "macOS: double-click `Polder.command` in the Polder folder.",
       "checkout": "From a terminal in a developer checkout: `uv run polder start`.",
@@ -58,7 +58,7 @@
       "recommendedTag": "(recommended)",
       "choose": "Profile to use",
       "confirm": "Use this profile",
-      "none": "No hardware profile fits this computer. Try again, or look at the documentation for the profiles Polder ships."
+      "none": "No hardware profile fits this computer. Try again, or see the documentation for the hardware profiles."
     },
     "models": {
       "title": "Install the models",
@@ -181,7 +181,7 @@
     "busy": "{{ product }} is busy with another setup step, or is set up already.",
     "not_ready": "{{ product }} cannot do this yet.",
     "channel_error": "{{ product }} gave an unexpected answer. Its log says more.",
-    "unavailable": "{{ product }}'s supervisor does not answer. Start {{ product }} with the launcher.",
-    "timeout": "{{ product }}'s supervisor did not answer in time. Try again."
+    "unavailable": "The supervisor of {{ product }} does not answer. Start {{ product }} with the launcher.",
+    "timeout": "The supervisor of {{ product }} did not answer in time. Try again."
   }
 }
