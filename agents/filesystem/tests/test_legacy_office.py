@@ -1647,7 +1647,10 @@ def _lines_run(call, budget: int | None = None) -> _Lines:
     a reader that lost its bound ends the test at once instead of hanging it.
     """
     mon = sys.monitoring
-    tool = next(i for i in range(6) if mon.get_tool(i) is None)
+    # Ids 0 (debugger), 1 (coverage) and 2 (profiler) are reserved; use them only as a last resort.
+    free = [i for i in (3, 4, 5, 2, 1, 0) if mon.get_tool(i) is None]
+    assert free, "no free sys.monitoring tool id"
+    tool = free[0]
     source = legacy_office.__file__
     counts = [0, 0]
 
