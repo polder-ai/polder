@@ -12,7 +12,8 @@
     "confluence": "Confluence",
     "jira": "Jira",
     "filesystem": "Bestanden",
-    "project": "Project"
+    "project": "Project",
+    "incognito": "Incognitobestanden"
   },
   "features": {
     "localChat": "vragen stellen",
