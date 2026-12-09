@@ -54,6 +54,8 @@ def test_the_subfolder_is_read_and_backslashes_become_slashes(tmp_path):
         "trailing /b",
         "CON",
         "uploads/com1",
+        "COM0",
+        "uploads/lpt0",
         "LPT\u00b9",
     ],
 )
@@ -65,6 +67,28 @@ def test_a_subfolder_that_could_leave_the_root_stops_the_process(tmp_path, value
 def test_the_uploads_directory_must_not_lie_in_the_projects_directory(tmp_path):
     with pytest.raises(ValueError, match=r"uploads\.dir"):
         _load(tmp_path, 'uploads:\n  dir: "data/projects/uploads"\n')
+
+
+@pytest.mark.parametrize("where", ["inside", "contains", "same"])
+def test_the_uploads_directory_must_not_overlap_an_enabled_source_root(tmp_path, where):
+    root = {"inside": "shared", "contains": "shared/uploads/docs", "same": "shared/uploads"}[where]
+    folder = tmp_path / root
+    folder.mkdir(parents=True)
+    sources = f'sources:\n  roots:\n    - key: "docs"\n      path: "{folder.as_posix()}"\n'
+    uploads = f'uploads:\n  dir: "{(tmp_path / "shared" / "uploads").as_posix()}"\n'
+    with pytest.raises(ValueError, match=r"uploads\.dir .*source root docs"):
+        _load(tmp_path, sources + uploads)
+
+
+def test_a_disabled_source_root_may_hold_the_uploads_directory(tmp_path):
+    (tmp_path / "shared").mkdir()
+    sources = (
+        f'sources:\n  roots:\n    - key: "docs"\n      path: "{(tmp_path / "shared").as_posix()}"\n'
+        "      enabled: false\n"
+    )
+    uploads = f'uploads:\n  dir: "{(tmp_path / "shared" / "uploads").as_posix()}"\n'
+    settings = _load(tmp_path, sources + uploads)
+    assert Path(settings.uploads.dir) == tmp_path / "shared" / "uploads"
 
 
 def test_a_run_requested_during_a_run_follows_it(tmp_path, monkeypatch):

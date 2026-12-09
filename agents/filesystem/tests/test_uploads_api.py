@@ -7,6 +7,7 @@ way a run would.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import logging
 import os
@@ -21,6 +22,8 @@ from polder_agent_filesystem.config import ParserExtensionConfig, SourceRootConf
 from polder_agent_filesystem.server.app import create_app
 from polder_agent_filesystem.storage.database import Database
 from polder_agent_filesystem.storage.models import ScannedFile
+from polder_agent_filesystem.uploads import api as uploads_api
+from polder_agent_filesystem.uploads import store as uploads_store
 from polder_agent_filesystem.uploads.api import NAME_HEADER
 from polder_agent_filesystem.uploads.store import RECORDS_FILE, STAGING_DIR
 
@@ -226,6 +229,130 @@ def test_a_linked_subfolder_is_refused(client, settings, tmp_path, target):
     assert response.status_code == 409
     assert response.json() == {"detail": "target_unavailable"}
     assert not any(elsewhere.iterdir())
+
+
+# --- a folder swapped for a link during the write or the delete -----------------------------------
+
+
+@pytest.fixture(params=["dir_fd", "by_path"])
+def write_mode(request, monkeypatch):
+    """Both ways of the store: directory descriptors (Linux, macOS) and real paths (Windows)."""
+    if request.param == "dir_fd" and not uploads_store._USE_DIR_FD:
+        pytest.skip("no dir_fd on this platform")
+    monkeypatch.setattr(uploads_store, "_USE_DIR_FD", request.param == "dir_fd")
+    return request.param
+
+
+def _symlinks_or_skip(tmp_path: Path) -> None:
+    probe = tmp_path / "probe-link"
+    try:
+        os.symlink(tmp_path, probe, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not available here")
+    probe.unlink()
+
+
+def _swap_for_link(folder: Path, outside: Path) -> Path:
+    """Move ``folder`` aside and put a link to ``outside`` in its place; returns the moved one."""
+    moved = folder.with_name(f"{folder.name} (moved)")
+    folder.rename(moved)
+    os.symlink(outside, folder, target_is_directory=True)
+    return moved
+
+
+def test_a_folder_swapped_for_a_link_after_the_check_is_refused(
+    client, settings, tmp_path, monkeypatch, write_mode
+):
+    _symlinks_or_skip(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _folder(settings).mkdir()
+    real_stem = uploads_api.stored_stem
+
+    def swap_then_name(name: str, extension: str) -> str:
+        # Runs after resolve_target checked the folder and before the file is created.
+        _swap_for_link(_folder(settings), outside)
+        return real_stem(name, extension)
+
+    monkeypatch.setattr(uploads_api, "stored_stem", swap_then_name)
+    response = _put(client)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "target_unavailable"}
+    assert not any(outside.iterdir())
+
+
+def test_a_folder_swapped_for_a_link_while_the_file_is_created_is_refused(
+    client, settings, tmp_path, monkeypatch, write_mode
+):
+    _symlinks_or_skip(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    real_names = uploads_store.candidate_names
+    moved: list[Path] = []
+
+    def swap_then_names(stem: str, extension: str):
+        # Runs once the folder is open (dir_fd) or just before the file is created by path.
+        moved.append(_swap_for_link(_folder(settings), outside))
+        return real_names(stem, extension)
+
+    monkeypatch.setattr(uploads_store, "candidate_names", swap_then_names)
+    response = _put(client)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "target_unavailable"}
+    assert not any(outside.iterdir())
+    assert not any(moved[0].iterdir())  # the file created before the check is gone again
+
+
+def test_delete_through_a_folder_swapped_for_a_link_is_refused(
+    client, settings, tmp_path, monkeypatch, write_mode
+):
+    _symlinks_or_skip(tmp_path)
+    assert _put(client).status_code == 202
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "Kiwi report.txt"
+    victim.write_bytes(TEXT)  # same name and content, but not the file the agent wrote
+    real_hash = uploads_store._sha256_of
+    moved: list[Path] = []
+
+    def hash_then_swap(handle):
+        digest = real_hash(handle)
+        # After the content check, before the unlink.
+        moved.append(_swap_for_link(_folder(settings), outside))
+        return digest
+
+    monkeypatch.setattr(uploads_store, "_sha256_of", hash_then_swap)
+    response = client.delete(f"/uploads/{UID}", headers=AUTH)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "changed"}
+    assert victim.read_bytes() == TEXT
+    assert (moved[0] / "Kiwi report.txt").read_bytes() == TEXT
+    assert _status(client)["storedName"] == "Kiwi report.txt"  # the record stays
+
+
+@pytest.mark.parametrize(
+    ("code", "status"), [(errno.ENOSPC, 507), (errno.EACCES, 409), (errno.ENAMETOOLONG, 409)]
+)
+def test_a_failed_write_is_refused_without_the_path_in_the_log(
+    client, settings, monkeypatch, caplog, write_mode, code, status
+):
+    secret = "/srv/secret-share/Polder uploads/Kiwi report.txt"
+
+    def fail(source, handle):
+        handle.write(b"partial")
+        raise OSError(code, os.strerror(code), secret)
+
+    monkeypatch.setattr(uploads_store, "_copy", fail)
+    caplog.set_level(logging.DEBUG)
+    response = _put(client)
+    assert response.status_code == status
+    assert response.json() == {"detail": "write_failed"}
+    assert not any(_folder(settings).iterdir())  # the partial file is removed
+    assert not any(_staging(settings).iterdir())
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(errno.errorcode[code] in message for message in messages)
+    assert not any("secret-share" in message for message in messages)
+    assert not any(record.exc_info for record in caplog.records)
 
 
 def test_a_missing_first_root_is_refused(client, settings):

@@ -14,6 +14,10 @@ false``, every route answers ``503 {"detail": "projects_unavailable"}`` (ADR 002
     DELETE /uploads/{id}                   -> {id, deleted: true, fileRemoved}; 409 ``changed``
                                               when the file no longer has the uploaded content
 
+A write that fails on the disk (no space, no permission, a path too long) answers
+``write_failed``: 507 when the disk or the quota is full (ENOSPC, EDQUOT), else 409. Only the
+errno name is logged, never the path.
+
 The id is a lowercase UUIDv4 the gateway generated; anything else is a 404 before the disk is
 touched. The name travels in a header, not in the query, so the server's access log never shows
 it. An upload streams to ``<uploads.dir>/staging/<id>.part`` under the size cap (``max_bytes``,
@@ -42,6 +46,8 @@ Logs carry upload ids, sizes and sha256 digests; the stored name only at DEBUG l
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
 import hashlib
 import logging
 import os
@@ -71,13 +77,13 @@ from polder_agent_filesystem.projects import (
 from polder_agent_filesystem.storage.database import Database
 from polder_agent_filesystem.uploads.names import stored_stem
 from polder_agent_filesystem.uploads.store import (
+    FileChanged,
     NoFreeName,
     TargetUnavailable,
     UploadRecords,
     abspath_of,
-    file_sha256,
-    is_link,
     now_iso,
+    remove_unchanged,
     resolve_target,
     writable_folder,
     write_exclusive,
@@ -94,6 +100,9 @@ NAME_HEADER = "x-polder-upload-name"
 MAX_BYTES_CEILING = PROJECT_MAX_FILE_SIZE_MB_CEILING * 1024 * 1024
 #: Status of an upload no run has picked up yet (shared-types UPLOAD_STATUSES).
 STATUS_WAITING = "waiting"
+
+#: errno values of a full disk or quota: ``write_failed`` answers 507 Insufficient Storage.
+_DISK_FULL_ERRNOS = frozenset({errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)})
 
 #: ``files.status`` of a failed row -> the upload's error code.
 _FAILED_ROW_CODES = {
@@ -205,9 +214,19 @@ class UploadsService:
             raise _Refused(409, "target_unavailable") from None
         stem = stored_stem(name, extension)
         try:
-            path = write_exclusive(part, target.folder, stem, extension)
+            path = write_exclusive(part, target, stem, extension)
         except NoFreeName:
             raise _Refused(409, "name_taken") from None
+        except TargetUnavailable as exc:
+            logger.warning("Upload %s refused: documents folder unavailable (%s)", upload_id, exc)
+            raise _Refused(409, "target_unavailable") from None
+        except OSError as exc:
+            # No traceback: it would name the path. The errno name says enough.
+            code = errno.errorcode.get(exc.errno or 0, "unknown")
+            logger.warning("Upload %s: the write into the folder failed (%s)", upload_id, code)
+            status = 507 if exc.errno in _DISK_FULL_ERRNOS else 409
+            raise _Refused(status, "write_failed") from None
+        relpath = str(path.relative_to(target.root_path))
         try:
             last = self.db.get_last_run()
             self.records.add(
@@ -215,7 +234,7 @@ class UploadsService:
                     "id": upload_id,
                     "root_key": target.root_key,
                     "root_path": str(target.root_path),
-                    "relpath": str(path.relative_to(target.root_path)),
+                    "relpath": relpath,
                     "sha256": sha256,
                     "size_bytes": size,
                     "created_at": now_iso(),
@@ -224,7 +243,9 @@ class UploadsService:
                 }
             )
         except BaseException:
-            path.unlink(missing_ok=True)
+            # Without a record nobody could delete it: take the file out again, the safe way.
+            with contextlib.suppress(Exception):
+                remove_unchanged(target.root_path, relpath, sha256)
             raise
         logger.debug("Upload %s stored as %r", upload_id, path.name)
         return path.name
@@ -284,25 +305,15 @@ class UploadsService:
         ``changed`` when the path is now a link, not a regular file, outside its root, or has
         other content; the file then stays. The caller holds ``lock``.
         """
-        path = Path(abspath_of(record))
-        if not os.path.lexists(path):
-            self.records.remove(record["id"])
-            return False
         try:
-            if is_link(path) or not path.is_file():
-                raise _Refused(409, "changed")
-            real_root = Path(record["root_path"]).resolve(strict=True)
-            real = path.resolve(strict=True)
-            if real_root not in real.parents:
-                raise _Refused(409, "changed")
-            if file_sha256(path) != record["sha256"]:
-                raise _Refused(409, "changed")
-            path.unlink()
+            removed = remove_unchanged(record["root_path"], record["relpath"], record["sha256"])
+        except FileChanged:
+            raise _Refused(409, "changed") from None
         except OSError:
             logger.warning("Upload %s: file not removed (in use or not accessible)", record["id"])
             raise _Refused(409, "busy") from None
         self.records.remove(record["id"])
-        return True
+        return removed
 
 
 def build_router(service: UploadsService) -> APIRouter:

@@ -5,19 +5,24 @@
  * the next index run" and "indexing" with the run's counters to "ready"
  * (status polled with fake timers); a failed file, a refused upload that
  * cannot be retried and a network failure that can; the one-time
- * confirmation remembered in local storage; the folder read from the index
- * status; and polling that stops with the page.
+ * confirmation remembered in local storage per user and folder; the folder
+ * read from the index status; and polling that stops with the page.
  */
 
 import { HttpEventType, provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { type WritableSignal, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type { CapabilitiesResponse, Upload } from '@polder-ai/shared-types';
 
 import { environment } from '../../environments/environment';
 import { CapabilitiesService } from './capabilities.service';
-import { ChatSharedUploads, SHARED_UPLOAD_CONFIRMED_KEY } from './chat-shared-uploads.service';
+import {
+  ChatSharedUploads,
+  SHARED_UPLOAD_CONFIRMED_KEY_PREFIX,
+  sharedUploadConfirmedKey,
+} from './chat-shared-uploads.service';
+import { CURRENT_USER_ID } from './identity.service';
 import { IndexStatusService } from './index-status.service';
 import { PROJECT_POLL_INTERVAL_MS } from './project-polling.service';
 
@@ -26,6 +31,17 @@ const ID = '3f2b1c4e-5d6a-4b7c-8d9e-0a1b2c3d4e5f';
 const INTERVAL = 500;
 const FILE = new File(['hello world'], 'Contract.pdf');
 const ACCEPTED = { status: 202, statusText: 'Accepted' };
+const FOLDER = '/srv/docs/Polder uploads';
+const USER = 'uid-admin-a';
+
+function clearConfirmations(): void {
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(SHARED_UPLOAD_CONFIRMED_KEY_PREFIX)) {
+      localStorage.removeItem(key);
+    }
+  }
+}
 
 const ADMIN_CAPS: CapabilitiesResponse = {
   projects: { available: true, maxFileSizeMb: 1, allowedExtensions: ['pdf', 'txt'] },
@@ -51,15 +67,17 @@ describe('ChatSharedUploads', () => {
   let store: ChatSharedUploads;
   let http: HttpTestingController;
   let indexStatus: { status: ReturnType<typeof vi.fn> };
+  let userId: WritableSignal<string | null>;
 
   async function setup(caps: CapabilitiesResponse = ADMIN_CAPS): Promise<void> {
     vi.useFakeTimers();
     indexStatus = {
       status: vi.fn().mockResolvedValue({
         agent: 'ok',
-        status: { uploadsFolder: '/srv/docs/Polder uploads' },
+        status: { uploadsFolder: FOLDER },
       }),
     };
+    userId = signal<string | null>(USER);
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -69,10 +87,14 @@ describe('ChatSharedUploads', () => {
         { provide: PROJECT_POLL_INTERVAL_MS, useValue: INTERVAL },
         { provide: IndexStatusService, useValue: indexStatus },
         { provide: CapabilitiesService, useValue: { capabilities: signal(caps).asReadonly() } },
+        { provide: CURRENT_USER_ID, useValue: userId },
       ],
     });
     http = TestBed.inject(HttpTestingController);
     store = TestBed.inject(ChatSharedUploads);
+    // The folder is read as soon as the upload is offered.
+    TestBed.tick();
+    await vi.advanceTimersByTimeAsync(0);
   }
 
   async function nextPoll(answer: Upload, index: unknown = null): Promise<void> {
@@ -89,12 +111,12 @@ describe('ChatSharedUploads', () => {
     return first;
   }
 
-  beforeEach(() => localStorage.removeItem(SHARED_UPLOAD_CONFIRMED_KEY));
+  beforeEach(() => clearConfirmations());
 
   afterEach(() => {
     http.verify();
     vi.useRealTimers();
-    localStorage.removeItem(SHARED_UPLOAD_CONFIRMED_KEY);
+    clearConfirmations();
   });
 
   it('is offered only for the documents-folder target', async () => {
@@ -187,17 +209,64 @@ describe('ChatSharedUploads', () => {
     expect(chip()).toMatchObject({ phase: 'failed', retryable: false });
   });
 
-  it('remembers the one-time confirmation in this browser', async () => {
+  it('remembers the one-time confirmation in this browser, for this user and folder', async () => {
     await setup();
+    expect(indexStatus.status).toHaveBeenCalledTimes(1); // read before any click
     expect(store.confirmed()).toBe(false);
     store.confirm();
     expect(store.confirmed()).toBe(true);
-    expect(localStorage.getItem(SHARED_UPLOAD_CONFIRMED_KEY)).toBe('1');
+    expect(localStorage.getItem(sharedUploadConfirmedKey(USER, FOLDER))).toBe('1');
+
+    // A new page in this browser knows it as soon as the folder is read.
+    TestBed.resetTestingModule();
+    await setup();
+    expect(store.confirmed()).toBe(true);
+  });
+
+  it('asks another administrator in this browser again', async () => {
+    await setup();
+    store.confirm();
+    userId.set('uid-admin-b');
+    expect(store.confirmed()).toBe(false);
+    userId.set(USER);
+    expect(store.confirmed()).toBe(true);
+  });
+
+  it('asks again when the folder changed', async () => {
+    await setup();
+    store.confirm();
+    indexStatus.status.mockResolvedValueOnce({
+      agent: 'ok',
+      status: { uploadsFolder: '/srv/other/Polder uploads' },
+    });
+    expect(await store.folder()).toEqual({ path: '/srv/other/Polder uploads' });
+    expect(store.confirmed()).toBe(false);
+    store.confirm();
+    expect(store.confirmed()).toBe(true);
+    expect(localStorage.getItem(sharedUploadConfirmedKey(USER, FOLDER))).toBe('1');
+    expect(localStorage.getItem(sharedUploadConfirmedKey(USER, '/srv/other/Polder uploads'))).toBe(
+      '1',
+    );
+  });
+
+  it('remembers nothing while the folder or the user is unknown', async () => {
+    await setup();
+    indexStatus.status.mockRejectedValueOnce(new Error('403'));
+    expect(await store.folder()).toBeNull();
+    store.confirm();
+    expect(store.confirmed()).toBe(false);
+
+    expect(await store.folder()).toEqual({ path: FOLDER });
+    userId.set(null);
+    store.confirm();
+    expect(store.confirmed()).toBe(false);
+    const stored = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
+    expect(stored.filter((key) => key?.startsWith(SHARED_UPLOAD_CONFIRMED_KEY_PREFIX))).toEqual([]);
   });
 
   it('reads the folder for the confirmation from the index status', async () => {
     await setup();
-    expect(await store.folder()).toEqual({ path: '/srv/docs/Polder uploads' });
+    expect(await store.folder()).toEqual({ path: FOLDER });
     indexStatus.status.mockRejectedValueOnce(new Error('403'));
     expect(await store.folder()).toBeNull();
     indexStatus.status.mockResolvedValueOnce({ agent: 'unavailable', status: null });

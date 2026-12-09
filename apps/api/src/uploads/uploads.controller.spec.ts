@@ -339,6 +339,25 @@ describe('/api/uploads over HTTP', () => {
       expect(down.body.code).toBe('project_agent_unavailable');
     });
 
+    it.each([
+      [507, 'write_failed'],
+      [409, 'write_failed'],
+    ])(
+      'answers upload_target_unavailable when the agent could not write the file (%i %s)',
+      async (status, detail) => {
+        await start();
+        agent.putUpload.mockRejectedValue(new ProjectsAgentHttpError(status, detail));
+        const res = await admin('post', '/api/uploads').attach(
+          'file',
+          syntheticFile('pdf'),
+          'a.pdf',
+        );
+        expect(res.status).toBe(503);
+        expect(res.body.code).toBe('upload_target_unavailable');
+        expect(await ds!.getRepository(UploadEntity).count()).toBe(0);
+      },
+    );
+
     it('keeps a file someone changed: 409 upload_changed, the row stays', async () => {
       await start();
       const up = await admin('post', '/api/uploads').attach('file', syntheticFile('pdf'), 'a.pdf');

@@ -282,12 +282,20 @@ export class UploadsService {
   }
 }
 
-/** The HTTP error of a failed write: the agent's own refusals first, then the project mapping. */
+/**
+ * The HTTP error of a failed write: the agent's own refusals first, then the project mapping.
+ * The folder cannot take the file (`target_unavailable`, `name_taken`) or the disk write failed
+ * (`write_failed`: 507 when the disk or quota is full, 409 otherwise, e.g. no permission): all
+ * are 503 `upload_target_unavailable`, since retrying later or fixing the folder is the remedy.
+ */
 function mapUploadAgentError(err: unknown): HttpException {
   if (
     err instanceof ProjectsAgentHttpError &&
-    err.status === 409 &&
-    (err.detail === 'target_unavailable' || err.detail === 'name_taken')
+    ((err.status === 409 &&
+      (err.detail === 'target_unavailable' ||
+        err.detail === 'name_taken' ||
+        err.detail === 'write_failed')) ||
+      (err.status === 507 && err.detail === 'write_failed'))
   ) {
     return uploadTargetUnavailable();
   }

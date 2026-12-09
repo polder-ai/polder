@@ -1891,7 +1891,8 @@ export interface AccessAdminErrorBody {
  *     administrator (ADR 0020);
  *   - `upload_target_unavailable` (503): the filesystem agent has no
  *     documents folder it can write to (no reachable first root, or its
- *     `uploads.subfolder` is a link, outside the root, or read-only);
+ *     `uploads.subfolder` is a link, outside the root, or read-only), or
+ *     writing the file there failed (disk full, no permission);
  *   - `upload_changed` (409): DELETE /api/uploads/:id while the file in the
  *     documents folder no longer has the uploaded content; it is not deleted.
  *     The file checks of POST /api/uploads answer with the `project_file_*`,

@@ -12,7 +12,10 @@
  *
  * Before the first file the page asks for a one-time confirmation that names
  * the folder (`IndexStatus.uploadsFolder`, read with the admin-only index
- * status); `confirmed` remembers the answer in this browser.
+ * status); `confirmed` remembers the answer in this browser, per user and per
+ * folder (sharedUploadConfirmedKey), so another administrator, or a changed
+ * `uploads.subfolder` or first root, asks again. The folder is read once the
+ * upload is offered, so the answer is known before the click that needs it.
  *
  * A chip walks through `uploading` (with the real share of bytes sent) ->
  * `waiting` ("Waiting for the next index run") -> `reading` / `indexing` (with
@@ -27,7 +30,16 @@
  */
 
 import { HttpClient, HttpErrorResponse, HttpEventType } from '@angular/common/http';
-import { DOCUMENT, DestroyRef, Service, computed, inject, signal } from '@angular/core';
+import {
+  DOCUMENT,
+  DestroyRef,
+  Service,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
 import {
   type CreateUploadResponse,
@@ -43,12 +55,21 @@ import { bodyCode, errorText } from '../i18n/error-texts';
 import { type I18nText, i18nText } from '../i18n/i18n-text';
 import { CapabilitiesService } from './capabilities.service';
 import type { ChatUpload } from './chat-project-uploads.service';
+import { CURRENT_USER_ID } from './identity.service';
 import { IndexStatusService } from './index-status.service';
 import { PROJECT_POLL_INTERVAL_MS } from './project-polling.service';
 import { acceptAttribute, checkProjectFile, projectErrorText, uploadLimits } from './projects.util';
 
-/** localStorage key: the administrator confirmed adding files to the shared folder once. */
-export const SHARED_UPLOAD_CONFIRMED_KEY = 'polder.sharedUploadConfirmed';
+/** Prefix of the localStorage keys of the one-time confirmation (sharedUploadConfirmedKey). */
+export const SHARED_UPLOAD_CONFIRMED_KEY_PREFIX = 'polder.sharedUploadConfirmed';
+
+/**
+ * localStorage key: `userId` confirmed adding files to the shared folder at `folderPath`.
+ * Both parts are percent-encoded, so neither can run into the other.
+ */
+export function sharedUploadConfirmedKey(userId: string, folderPath: string): string {
+  return `${SHARED_UPLOAD_CONFIRMED_KEY_PREFIX}:${encodeURIComponent(userId)}:${encodeURIComponent(folderPath)}`;
+}
 
 /** The folder for the confirmation: its path, or null when it could not be read. */
 export type SharedFolder = { path: string } | null;
@@ -61,12 +82,22 @@ export class ChatSharedUploads {
   private readonly i18n = inject(TranslocoService);
   private readonly interval = inject(PROJECT_POLL_INTERVAL_MS);
   private readonly storage = inject(DOCUMENT).defaultView?.localStorage ?? null;
+  private readonly userId = inject(CURRENT_USER_ID);
   private readonly baseUrl = `${environment.apiBaseUrl}/api/uploads`;
 
   private readonly _uploads = signal<ChatUpload[]>([]);
   private readonly _announcement = signal<string>('');
   private readonly _refreshFailed = signal<boolean>(false);
-  private readonly _confirmed = signal<boolean>(this.readConfirmed());
+  /** The folder as last read from the index status; null while unknown. */
+  private readonly _folderPath = signal<string | null>(null);
+  /** Keys confirmed on this page: they hold when storage is blocked. */
+  private readonly _confirmedHere = signal<ReadonlySet<string>>(new Set());
+  /** The confirmation's key for this user and folder; null while either is unknown. */
+  private readonly confirmKey = computed<string | null>(() => {
+    const user = this.userId();
+    const path = this._folderPath();
+    return user && path ? sharedUploadConfirmedKey(user, path) : null;
+  });
 
   private seq = 0;
   /** The call of each upload in flight, by chip key. */
@@ -82,8 +113,14 @@ export class ChatSharedUploads {
   readonly announcement = this._announcement.asReadonly();
   /** A status refresh failed; polling goes on. */
   readonly refreshFailed = this._refreshFailed.asReadonly();
-  /** The one-time confirmation was given in this browser. */
-  readonly confirmed = this._confirmed.asReadonly();
+  /**
+   * The one-time confirmation was given in this browser by this user for this folder. False
+   * while the user or the folder is unknown, so the page asks (and names what it knows).
+   */
+  readonly confirmed = computed<boolean>(() => {
+    const key = this.confirmKey();
+    return key !== null && (this._confirmedHere().has(key) || this.readConfirmed(key));
+  });
 
   /** The menu offers "Add to shared documents" (an administrator with a writable folder). */
   readonly offered = computed<boolean>(
@@ -95,6 +132,14 @@ export class ChatSharedUploads {
   private readonly limits = computed(() => uploadLimits(this.capabilities.capabilities().projects));
 
   constructor() {
+    // Read the folder once the upload is offered: `confirmed` needs it before the click.
+    let folderRead = false;
+    effect(() => {
+      if (this.offered() && !folderRead) {
+        folderRead = true;
+        untracked(() => void this.folder());
+      }
+    });
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
       for (const call of this.calls.values()) {
@@ -108,22 +153,38 @@ export class ChatSharedUploads {
     });
   }
 
-  /** The folder files go to, for the confirmation; null when the index status cannot be read. */
+  /**
+   * The folder files go to, for the confirmation; null when the index status cannot be read.
+   * Also the folder `confirmed` and `confirm` go by from now on.
+   */
   async folder(): Promise<SharedFolder> {
+    let path: string | null = null;
     try {
       const res = await this.indexStatus.status();
-      const path = res.status?.uploadsFolder;
-      return typeof path === 'string' && path.length > 0 ? { path } : null;
+      const value = res.status?.uploadsFolder;
+      path = typeof value === 'string' && value.length > 0 ? value : null;
     } catch {
-      return null;
+      path = null;
     }
+    if (!this.destroyed) {
+      this._folderPath.set(path);
+    }
+    return path === null ? null : { path };
   }
 
-  /** Remembers the confirmation in this browser (and for this page when storage is blocked). */
+  /**
+   * Remembers the confirmation for this user and folder in this browser (and for this page when
+   * storage is blocked). With the user or the folder unknown nothing is remembered: the page
+   * asks again next time.
+   */
   confirm(): void {
-    this._confirmed.set(true);
+    const key = this.confirmKey();
+    if (key === null) {
+      return;
+    }
+    this._confirmedHere.update((keys) => new Set(keys).add(key));
     try {
-      this.storage?.setItem(SHARED_UPLOAD_CONFIRMED_KEY, '1');
+      this.storage?.setItem(key, '1');
     } catch {
       // Storage blocked: the confirmation holds for this page only.
     }
@@ -335,9 +396,9 @@ export class ChatSharedUploads {
     this._uploads.update((all) => all.map((u) => (u.key === key ? { ...u, ...change } : u)));
   }
 
-  private readConfirmed(): boolean {
+  private readConfirmed(key: string): boolean {
     try {
-      return this.storage?.getItem(SHARED_UPLOAD_CONFIRMED_KEY) === '1';
+      return this.storage?.getItem(key) === '1';
     } catch {
       return false;
     }

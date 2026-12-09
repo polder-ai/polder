@@ -577,12 +577,19 @@ class UploadsConfig:
 _WINDOWS_FORBIDDEN = frozenset('<>:"|?*')
 
 
-def _build_uploads(data: Any, state: Callable[[str], str], projects_dir: str) -> UploadsConfig:
+def _build_uploads(
+    data: Any,
+    state: Callable[[str], str],
+    projects_dir: str,
+    roots: list[SourceRootConfig],
+) -> UploadsConfig:
     """Validate the ``uploads:`` section; ``subfolder`` must stay below the first root.
 
     ``subfolder`` is one or more folder names separated by ``/`` (or ``\\``): no absolute path,
     no drive, no ``.`` or ``..``, no character Windows forbids, no control character, and no
-    name that ends in a dot or a space. ``dir`` must not be the projects directory or lie in it.
+    name that ends in a dot or a space. ``dir`` must not be the projects directory or lie in it,
+    and must neither lie in nor contain an enabled source root: the scan would otherwise index
+    the records and the staging files.
     """
     uploads = _build_dataclass(UploadsConfig, data if isinstance(data, dict) else None)
     raw = str(uploads.subfolder if uploads.subfolder is not None else "").strip()
@@ -611,6 +618,15 @@ def _build_uploads(data: Any, state: Callable[[str], str], projects_dir: str) ->
     own = Path(uploads.dir).resolve()
     if _inside(own, Path(projects_dir).resolve()):
         raise ValueError("uploads.dir must not be the projects directory or lie inside it")
+    for position, root in enumerate(roots, start=1):
+        if not (root.enabled and root.path):
+            continue
+        root_path = Path(root.path).resolve()
+        if _inside(own, root_path) or _inside(root_path, own):
+            raise ValueError(
+                f"uploads.dir must not lie inside, or contain, the source root "
+                f"{root.key or f'root-{position}'}: move it out of the indexed folders"
+            )
     return uploads
 
 
@@ -1006,7 +1022,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     server.host = require_loopback(str(server.host), SERVICE_NAME)
 
     projects = _build_projects(raw.get("projects"), state, media.dir, embeddings.index_dir)
-    uploads = _build_uploads(raw.get("uploads"), state, projects.dir)
+    uploads = _build_uploads(raw.get("uploads"), state, projects.dir, sources.roots)
 
     pipeline = _build_dataclass(PipelineConfig, raw.get("pipeline"))
     pipeline.progress_interval_s = float(pipeline.progress_interval_s)
