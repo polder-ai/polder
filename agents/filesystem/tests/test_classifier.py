@@ -5,6 +5,7 @@ import json
 import threading
 from pathlib import Path
 
+import httpx
 import pytest
 
 from polder_agent_filesystem.classifier.domain_classifier import DomainClassifier
@@ -154,6 +155,65 @@ def test_backend_error_falls_back(settings, db):
     result = clf.classify_file(fid, "docs\\x.docx", "x.docx", "text")
     assert result.domain == "GENERAL"
     assert result.method == "fallback"
+    # Not a classification: nothing for the cache, and the server did answer.
+    assert result.input_hash is None
+    assert result.unreachable is False
+
+
+class _UnreachableBackend:
+    def __init__(self, error: Exception):
+        self.error = error
+
+    def classify(self, system_prompt: str, user_message: str) -> dict:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionError("Failed to connect to Ollama"),  # what the ollama client raises
+        httpx.ConnectError("connection refused"),  # what the inference-server client raises
+        httpx.ConnectTimeout("timed out"),
+    ],
+    ids=["ollama", "connect-error", "connect-timeout"],
+)
+def test_an_unreachable_server_is_reported_as_such(settings, db, error):
+    clf = DomainClassifier(settings, db, backend=_UnreachableBackend(error))
+    result = clf.classify_file(_file(db), "docs\\x.docx", "x.docx", "text")
+    assert result.method == "fallback"
+    assert result.unreachable is True
+    assert result.input_hash is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionResetError("connection reset by peer"),
+        BrokenPipeError("broken pipe"),
+        httpx.ReadError("connection reset by peer"),
+        httpx.RemoteProtocolError("server disconnected"),
+    ],
+    ids=["reset", "broken-pipe", "httpx-read-error", "httpx-disconnected"],
+)
+def test_a_connection_dropped_mid_request_is_a_failure_on_the_file(settings, db, error):
+    """The server may have dropped only this request: the next file shows whether it is down."""
+    clf = DomainClassifier(settings, db, backend=_UnreachableBackend(error))
+    result = clf.classify_file(_file(db), "docs\\x.docx", "x.docx", "text")
+    assert result.method == "fallback"
+    assert result.unreachable is False
+
+
+def test_classify_without_backend_uses_keywords_only(settings, db):
+    backend = FakeBackend([{"domain": "LEGAL", "confidence": 0.9}])
+    clf = DomainClassifier(settings, db, backend=backend)
+    hit = clf.classify_without_backend(
+        _file(db, "a.docx"), "finance\\q1.docx", "q1.docx", "Quarterly invoice summary"
+    )
+    miss = clf.classify_without_backend(_file(db, "b.docx"), "docs\\x.docx", "x.docx", "text")
+    assert hit is not None
+    assert (hit.domain, hit.method) == ("FINANCE", "keyword")
+    assert miss is None
+    assert backend.calls == 0
 
 
 def test_unknown_domain_key_logged_as_potential(settings, db):

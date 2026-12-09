@@ -8,7 +8,12 @@
 import { TestBed } from '@angular/core/testing';
 
 import { environment } from '../../environments/environment';
-import { AppSettingsError, AppSettingsService } from './app-settings.service';
+import {
+  AppSettingsError,
+  AppSettingsService,
+  settingFieldError,
+  settingFieldErrors,
+} from './app-settings.service';
 
 const URL = `${environment.apiBaseUrl}/api/settings`;
 
@@ -98,5 +103,39 @@ describe('AppSettingsService', () => {
     expect(calls[0]!.url).toBe(`${environment.apiBaseUrl}/admin/logout`);
     expect(calls[0]!.init.method).toBe('POST');
     expect(calls[0]!.init.credentials).toBe('include');
+  });
+});
+
+describe('settingFieldError', () => {
+  it.each([
+    ['must be 1 to 24 characters, got 0: ""', 'errors.settings.field.length', { max: '24' }],
+    ['must be 1 to 60 characters, got 61', 'errors.settings.field.length', { max: '60' }],
+    [
+      'must start with a letter or digit and contain only letters, digits, spaces and . \' -, got "-"',
+      'errors.settings.field.namePattern',
+      undefined,
+    ],
+    [
+      'must not contain control, invisible or line-break characters, or < >',
+      'errors.settings.field.invisible',
+      undefined,
+    ],
+    ['must not contain {{ or }}', 'errors.settings.field.braces', undefined],
+    ['must be a color in the form #rrggbb, got "red"', 'errors.settings.field.color', undefined],
+    [
+      'fails the WCAG 2.2 AA contrast in the light theme: 2.1:1 text on background (needs 4.5:1)',
+      'errors.settings.field.contrast',
+      undefined,
+    ],
+    ['must be one of en, nl', 'errors.settings.field.invalid', undefined],
+    ['is not a known setting', 'errors.settings.field.invalid', undefined],
+  ])('maps "%s" to %s', (reason, key, params) => {
+    expect(settingFieldError(reason)).toEqual(params ? { key, params } : { key });
+  });
+
+  it('maps every key of the field errors', () => {
+    expect(settingFieldErrors({ language: 'must be one of en, nl' })).toEqual({
+      language: { key: 'errors.settings.field.invalid' },
+    });
   });
 });

@@ -17,7 +17,11 @@ import type { AppSettingKey, AppSettingsResponse } from '@polder-ai/shared-types
 
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
-import { AppSettingsError, AppSettingsService } from '../../services/app-settings.service';
+import {
+  AppSettingsError,
+  AppSettingsService,
+  settingFieldErrors,
+} from '../../services/app-settings.service';
 import { BrandingService } from '../../services/branding.service';
 import { CapabilitiesService } from '../../services/capabilities.service';
 import {
@@ -75,9 +79,11 @@ type Values = Record<AppSettingKey, string>;
               data-testid="branding-productName"
               [value]="v['branding.productName']"
               (input)="set('branding.productName', $event)"
+              (blur)="restoreName('branding.productName')"
             />
+            <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
             @if (fieldError('branding.productName'); as e) {
-              <small class="field-error">{{ e }}</small>
+              <small class="field-error">{{ e | plText }}</small>
             }
           </label>
           <label class="field">
@@ -90,9 +96,11 @@ type Values = Record<AppSettingKey, string>;
               data-testid="branding-assistantName"
               [value]="v['assistant.name']"
               (input)="set('assistant.name', $event)"
+              (blur)="restoreName('assistant.name')"
             />
+            <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
             @if (fieldError('assistant.name'); as e) {
-              <small class="field-error">{{ e }}</small>
+              <small class="field-error">{{ e | plText }}</small>
             }
           </label>
         </fieldset>
@@ -265,19 +273,20 @@ export class SetupBrandingComponent {
   protected readonly roles = PALETTE_ROLES;
 
   private readonly stored = signal<Values | null>(null);
+  private readonly overridden = signal<readonly AppSettingKey[]>([]);
   protected readonly values = signal<Values | null>(null);
   protected readonly locked = signal(false);
   protected readonly saving = signal(false);
   protected readonly logoId = signal<string | null>(null);
   protected readonly loadError = signal<I18nText | null>(null);
   protected readonly saveError = signal<I18nText | null>(null);
-  private readonly fieldErrors = signal<Readonly<Record<string, string>>>({});
+  private readonly fieldErrors = signal<Readonly<Record<string, I18nText>>>({});
 
   protected readonly dirty = computed(() => {
     const saved = this.stored();
     const values = this.values();
     return (
-      saved !== null && values !== null && Object.keys(changedSettings(saved, values)).length > 0
+      saved !== null && values !== null && Object.keys(changedSettings(saved, values, this.overridden())).length > 0
     );
   });
 
@@ -319,13 +328,21 @@ export class SetupBrandingComponent {
     return `${theme}${role === 'accent' ? 'Accent' : 'Secondary'}`;
   }
 
-  protected fieldError(key: AppSettingKey): string | null {
+  protected fieldError(key: AppSettingKey): I18nText | null {
     return this.fieldErrors()[key] ?? null;
   }
 
   protected set(key: AppSettingKey, event: Event): void {
     const value = (event.target as HTMLInputElement).value;
     this.values.update((v) => (v ? { ...v, [key]: value } : v));
+  }
+
+  /** A name left blank without a stored override shows the name that applies again on blur. */
+  protected restoreName(key: 'branding.productName' | 'assistant.name'): void {
+    const saved = this.stored();
+    const values = this.values();
+    if (!saved || !values || values[key].trim() !== '' || this.overridden().includes(key)) return;
+    this.values.set({ ...values, [key]: saved[key] });
   }
 
   protected applyFix(key: AppSettingKey, hex: string): void {
@@ -372,7 +389,7 @@ export class SetupBrandingComponent {
     this.saveError.set(null);
     this.fieldErrors.set({});
     try {
-      const res = await this.api.update(changedSettings(saved, values));
+      const res = await this.api.update(changedSettings(saved, values, this.overridden()));
       this.show(res);
       this.branding.apply({ ...res.settings.branding, logoId: res.logoId });
       this.capabilities.reload();
@@ -380,7 +397,7 @@ export class SetupBrandingComponent {
     } catch (err) {
       if (err instanceof AppSettingsError) {
         this.saveError.set(err.text);
-        this.fieldErrors.set(err.fieldErrors);
+        this.fieldErrors.set(settingFieldErrors(err.fieldErrors));
         if (err.code === 'locked') this.locked.set(true);
       } else {
         this.saveError.set(i18nText('errors.unknown'));
@@ -393,6 +410,7 @@ export class SetupBrandingComponent {
   private show(res: AppSettingsResponse): void {
     const flat = flatSettings(res.settings);
     this.stored.set(flat);
+    this.overridden.set(res.overridden);
     this.values.set(flat);
     this.locked.set(res.locked);
     this.logoId.set(res.logoId ?? null);

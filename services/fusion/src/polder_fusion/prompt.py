@@ -67,6 +67,15 @@ def abstain_phrase(language: str = DEFAULT_LANGUAGE) -> str:
     return message_catalog(language).get("fusion.answers.abstain").strip()
 
 
+def fold_answer(text: str) -> str:
+    """``text`` for comparison: whitespace collapsed, emphasis, quotes, and periods trimmed.
+
+    Case-folded. The abstain check of the service, the identity check, and the eval runner's
+    decline detection all compare answers in this form.
+    """
+    return " ".join(text.split()).strip(" *_\"'.").casefold()
+
+
 def _xml_escape(s: str) -> str:
     """Escape XML special characters.
 
