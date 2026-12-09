@@ -44,7 +44,8 @@ Compared with the pipeline, the eval differs on purpose in four ways:
 ## Run it on the quickstart
 
 You need llama-server on `127.0.0.1:8005`: the `inference` entry of `tools/run-all.yaml`, started
-with `--jinja` so it honors `enable_thinking: false`. Ollama is optional. To compare against it you
+with `--jinja --reasoning off`, and the classifier also sends `enable_thinking: false` with every
+request. Ollama is optional. To compare against it you
 also need Ollama on `127.0.0.1:11434` with the model that backend uses (`classifier.model`, or `model=` in its `--backend` option). To run the `openai` backend alone, pass only that `--backend` and skip Ollama and the
 extra below. The Ollama backend needs the `classifier` extra:
 

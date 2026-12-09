@@ -387,6 +387,10 @@ class ClassifierConfig:
     max_tokens: int = 256
     confidence_threshold: float = 0.6
     max_concurrent_classify: int = 3
+    # Runs in a row in which the classifier may fail on one file (a server that answers with an
+    # error; an unreachable server does not count) before that file is stored in the fallback
+    # domain as final, until its content changes. Until then each run tries it again.
+    max_failed_classifications: int = 3
     excerpt_chars: int = 3000
     keyword_pre_pass: bool = True
     # Explicit context window per call. Without it Ollama allocates the model's

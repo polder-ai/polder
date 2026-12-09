@@ -300,20 +300,16 @@ def _gated_answer(
     return prompt_mod.abstain_phrase(language)
 
 
-def _fold(text: str) -> str:
-    """``text`` for comparison: whitespace collapsed, emphasis, quotes, and periods trimmed."""
-    return " ".join(text.split()).strip(" *_\"'.").casefold()
-
-
 def _is_abstain(answer: str, language: str) -> bool:
     """Whether ``answer`` is the catalog's abstain answer (this request's language, or English).
 
     The model is not asked for it, but may still write it; it has nothing to cite, so it is
     never reported as uncited.
     """
-    folded = _fold(answer)
+    folded = prompt_mod.fold_answer(answer)
     return any(
-        folded == _fold(prompt_mod.abstain_phrase(lang)) for lang in (language, DEFAULT_LANGUAGE)
+        folded == prompt_mod.fold_answer(prompt_mod.abstain_phrase(lang))
+        for lang in (language, DEFAULT_LANGUAGE)
     )
 
 
@@ -336,8 +332,8 @@ def _is_identity_answer(answer: str, assistant_name: str) -> bool:
     text = answer.strip()
     if not text or len(text) > _IDENTITY_ANSWER_MAX_CHARS or "\n" in text:
         return False
-    folded = _fold(text)
-    name = _fold(assistant_name)
+    folded = prompt_mod.fold_answer(text)
+    name = prompt_mod.fold_answer(assistant_name)
     if not name:
         return False
     name_pattern = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
