@@ -37,7 +37,8 @@ import {
 import { environment } from '../../../environments/environment';
 import { TRANSLATIONS } from '../../../testing/i18n-testing';
 import { CapabilitiesService } from '../../services/capabilities.service';
-import { PROJECT_POLL_INTERVAL_MS, ProjectDetailPageComponent } from './project-detail.component';
+import { PROJECT_POLL_INTERVAL_MS } from '../../services/project-polling.service';
+import { ProjectDetailPageComponent } from './project-detail.component';
 
 const POLL_MS = 15;
 const PID = '3f2b1c4e-5d6a-4b7c-8d9e-0a1b2c3d4e5f';

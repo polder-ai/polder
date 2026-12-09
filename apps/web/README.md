@@ -360,9 +360,9 @@ honoring `Retry-After`.
 
 With roles and permissions on, `CapabilitiesService` publishes the user's effective access
 (`CURRENT_ACCESS`). Without local chat the composer is disabled with the reason; without
-`documents` the "+" menu has no "Analyze a PDF" item; a policy 403 (`AccessDeniedBody`) shows an
-inline notice and puts the question back in the composer; `basis: 'none'` shows the blocking
-overlay.
+`documents` the "+" menu has no "Use in this chat only (not saved)" item; a policy 403
+(`AccessDeniedBody`) shows an inline notice and puts the question back in the composer;
+`basis: 'none'` shows the blocking overlay.
 
 Chat errors render per kind (`ChatErrorState`): a skipped source, all sources failed, the fusion
 model unavailable, or a fatal error whose text comes from the stream error code or the HTTP

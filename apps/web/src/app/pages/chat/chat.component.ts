@@ -62,6 +62,7 @@ import { LanguageSwitchComponent } from '../../components/language-switch.compon
 import { MessageListComponent } from '../../components/message-list.component';
 import type { CitationRef } from '../../components/message.component';
 import { ProjectPickerComponent } from '../../components/project-picker/project-picker.component';
+import { ProjectUploadChipsComponent } from '../../components/project-upload-chips/project-upload-chips.component';
 import { ProjectsEntryButtonComponent } from '../../components/projects-entry-button.component';
 import { ThemeToggleComponent } from '../../components/theme-toggle.component';
 import { ThinkingIndicatorComponent } from '../../components/thinking-indicator.component';
@@ -78,6 +79,7 @@ import {
   documentsOffered,
 } from '../../services/access.util';
 import { BrandingService } from '../../services/branding.service';
+import { ChatProjectUploads } from '../../services/chat-project-uploads.service';
 import { ChatService, type ComposerText, nextComposerTick } from '../../services/chat.service';
 import { ConnectivityService } from '../../services/connectivity.service';
 import { DocumentToolsError, DocumentToolsService } from '../../services/document-tools.service';
@@ -133,6 +135,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
 @Component({
   selector: 'pl-chat-page',
   host: { '(document:keydown)': 'onDocumentKeydown($event)' },
+  providers: [ChatProjectUploads],
   imports: [
     AccessBlockedOverlayComponent,
     AdminEntryButtonComponent,
@@ -142,6 +145,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
     MessageListComponent,
     ChatInputComponent,
     ProjectPickerComponent,
+    ProjectUploadChipsComponent,
     ProjectsEntryButtonComponent,
     CitationPanelComponent,
     ErrorBannerComponent,
@@ -268,6 +272,22 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           @if (attachedFile() && documentsAllowed()) {
             <pl-file-attach-pill [file]="attachedFile()" (remove)="clearAttachedFile()" />
           }
+          <pl-project-upload-chips
+            [uploads]="projectUploads.uploads()"
+            [refreshFailed]="projectUploads.refreshFailed()"
+            (retry)="projectUploads.retry($event)"
+            (remove)="onRemoveProjectUpload($event)"
+            (resolve)="projectUploads.resolveConflict($event.key, $event.choice)"
+          />
+          <!-- The one polite live region of the project uploads: started, ready, switched. -->
+          <p
+            class="visually-hidden"
+            role="status"
+            aria-live="polite"
+            data-testid="project-upload-announcer"
+          >
+            {{ projectUploads.announcement() }}
+          </p>
           @if (chat.askBlocked(); as reason) {
             <p class="composer-note" role="note" data-testid="ask-blocked">{{ reason | plText }}</p>
           }
@@ -276,9 +296,13 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             [disabled]="docToolRunning() || chat.askBlocked() !== null"
             [streaming]="chat.streaming()"
             [attachEnabled]="documentsAllowed()"
+            [projectUpload]="projectUploads.offered()"
+            [projectName]="projectUploads.target()?.name ?? null"
+            [projectAccept]="projectUploads.accept()"
             (submitQuestion)="onSubmitQuestion($event)"
             (stopAnswer)="chat.cancel()"
             (attach)="onAttachFile($event)"
+            (attachToProject)="projectUploads.add($event)"
           />
           <pl-project-picker />
           @if (documentsAllowed()) {
@@ -540,6 +564,17 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         background: var(--pl-hover);
         color: var(--pl-fg);
       }
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
       /* A standing explanation (nothing to ask for this role): muted, but
          readable at full size. */
       .composer-note {
@@ -664,6 +699,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
 })
 export class ChatPageComponent implements OnDestroy {
   readonly chat = inject(ChatService);
+  protected readonly projectUploads = inject(ChatProjectUploads);
   protected readonly branding = inject(BrandingService);
   private readonly documentTools = inject(DocumentToolsService);
   private readonly i18n = inject(TranslocoService);
@@ -947,6 +983,12 @@ export class ChatPageComponent implements OnDestroy {
     this._docToolError.set(null);
     this._attachedFile.set(file);
     void this.ensureToolsLoaded();
+  }
+
+  /** Takes a project upload's chip away and hands focus to the composer, so it is not lost. */
+  onRemoveProjectUpload(key: number): void {
+    this.projectUploads.remove(key);
+    this.host.nativeElement.querySelector<HTMLTextAreaElement>('textarea')?.focus();
   }
 
   clearAttachedFile(): void {

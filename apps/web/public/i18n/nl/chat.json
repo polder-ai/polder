@@ -6,7 +6,10 @@
     "placeholderNamed": "Stel {{ assistant }} een vraag…",
     "sendLabel": "Vraag versturen",
     "more": "Meer acties",
-    "analyzePdf": "PDF analyseren",
+    "chatOnly": "Alleen in dit gesprek (niet bewaard)",
+    "addToProject": "Toevoegen aan project {{ name }} (alleen jij)",
+    "addToProjectNone": "Toevoegen aan een project (kies er eerst een onder het vak)",
+    "projectFileInput": "Kies een bestand om aan het project toe te voegen",
     "stop": "Antwoord stoppen",
     "dropOverlay": "Sleep een PDF om te uploaden"
   },
@@ -14,6 +17,25 @@
     "group": "Bijgevoegd bestand",
     "remove": "Bestand verwijderen",
     "privacy": "Document wordt lokaal verwerkt en na de extractie verwijderd."
+  },
+  "upload": {
+    "uploading": "Uploaden {{ percent }}%",
+    "uploadingUnknown": "Uploaden…",
+    "reading": "Lezen…",
+    "indexing": "Indexeren…",
+    "ready": "Klaar om te vragen",
+    "duplicate": "Staat al in dit project",
+    "failed": "Mislukt: {{ reason }}",
+    "gone": "Het document staat niet meer in het project.",
+    "retry": "Opnieuw proberen",
+    "retryLabel": "Opnieuw proberen om {{ name }} toe te voegen",
+    "removeLabel": "{{ name }} uit deze lijst halen",
+    "announce": {
+      "started": "{{ name }} wordt geüpload naar project {{ project }}.",
+      "ready": "{{ name }} is klaar om over te vragen.",
+      "duplicate": "{{ name }} staat al in project {{ project }}.",
+      "readySwitched": "{{ name }} is klaar om over te vragen. Antwoorden komen nu alleen uit project {{ project }}."
+    }
   },
   "loading": {
     "label": "Bezig met antwoord opstellen..."

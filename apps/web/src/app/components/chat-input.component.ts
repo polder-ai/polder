@@ -14,12 +14,19 @@
  * `stopAnswer`; Enter while streaming does nothing and the text stays. When
  * the answer ends and the button had focus, focus moves to the textarea.
  *
- * With `attachEnabled` the menu offers "Analyze a PDF", which opens the
- * hidden file input; selecting (or dropping onto the composer) a PDF emits an
- * `attach` event with the `File`. The parent owns the attached-file state
- * (it also renders the file-pill above the composer and runs the tool-
- * picker on submit). With `attachEnabled` false (the user's role grants no
- * document analysis) the menu, the file input and the drop-zone are gone.
+ * With `attachEnabled` the menu offers "Use in this chat only (not saved)",
+ * which opens the hidden file input; selecting (or dropping onto the
+ * composer) a PDF emits an `attach` event with the `File`. The parent owns the
+ * attached-file state (it also renders the file-pill above the composer and
+ * runs the tool-picker on submit). With `attachEnabled` false (the user's role
+ * grants no document analysis) that item, its file input and the drop-zone are
+ * gone.
+ *
+ * With `projectUpload` the menu also offers "Add to project <name> (only
+ * you)", which opens a second hidden file input (limited to `projectAccept`)
+ * and emits `attachToProject` with the `File`. Without a selected project
+ * (`projectName` null) the item is shown unavailable, saying to choose one
+ * under the box first. The parent owns the upload and its chips.
  *
  * Autosize grows the textarea between MIN_ROWS and MAX_ROWS (8) by toggling
  * `height: auto` then snapping to `scrollHeight`, after every render that
@@ -61,10 +68,12 @@ const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
 
 const ANALYZE_PDF: ChatInputMenuItem = {
   id: 'analyze-pdf',
-  labelKey: 'chat.input.analyzePdf',
+  labelKey: 'chat.input.chatOnly',
   icon: 'document',
   testId: 'composer-attach',
 };
+
+const ADD_TO_PROJECT_ID = 'add-to-project';
 
 @Component({
   selector: 'pl-chat-input',
@@ -116,6 +125,18 @@ const ANALYZE_PDF: ChatInputMenuItem = {
             [attr.aria-label]="'chat.input.fileInput' | transloco"
             accept="application/pdf"
             (change)="onFileChange($event)"
+          />
+        }
+        @if (projectUpload()) {
+          <input
+            #projectFileInput
+            type="file"
+            class="visually-hidden"
+            tabindex="-1"
+            data-testid="composer-project-file-input"
+            [attr.aria-label]="'chat.input.projectFileInput' | transloco"
+            [attr.accept]="projectAccept()"
+            (change)="onProjectFileChange($event)"
           />
         }
         <button
@@ -301,16 +322,48 @@ export class ChatInputComponent {
    * tick 0 is the parent's initial "no preset yet" state.
    */
   readonly preset = input<ComposerPreset | null>(null);
+  /** The menu offers "Add to project" (projects are available for this user). */
+  readonly projectUpload = input<boolean>(false);
+  /** Name of the project the files would go to (the one "Answer from" shows), or null. */
+  readonly projectName = input<string | null>(null);
+  /** `accept` of the project file input: the extensions a project takes; null accepts any. */
+  readonly projectAccept = input<string | null>(null);
   readonly submitQuestion = output<string>();
   /** Fires when the user picks (or drops) a file in the composer. */
   readonly attach = output<File>();
+  /** Fires when the user picks a file to add to the selected project. */
+  readonly attachToProject = output<File>();
   /** Fires when the user presses Stop while an answer streams. */
   readonly stopAnswer = output<void>();
 
   /** Entries of the "+" menu; the menu is gone when there are none. */
-  readonly menuItems = computed<readonly ChatInputMenuItem[]>(() =>
-    this.attachEnabled() ? [ANALYZE_PDF] : [],
-  );
+  readonly menuItems = computed<readonly ChatInputMenuItem[]>(() => {
+    const items: ChatInputMenuItem[] = [];
+    if (this.attachEnabled()) {
+      items.push(ANALYZE_PDF);
+    }
+    if (this.projectUpload()) {
+      const name = this.projectName();
+      items.push(
+        name === null
+          ? {
+              id: ADD_TO_PROJECT_ID,
+              labelKey: 'chat.input.addToProjectNone',
+              icon: 'project',
+              disabled: true,
+              testId: 'composer-add-to-project',
+            }
+          : {
+              id: ADD_TO_PROJECT_ID,
+              labelKey: 'chat.input.addToProject',
+              labelParams: { name },
+              icon: 'project',
+              testId: 'composer-add-to-project',
+            },
+      );
+    }
+    return items;
+  });
 
   /**
    * Composer text: typing writes it locally, and every new `preset` resets
@@ -324,6 +377,7 @@ export class ChatInputComponent {
   readonly dragOver = signal<boolean>(false);
   readonly textarea = viewChild<ElementRef<HTMLTextAreaElement>>('textarea');
   readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
+  readonly projectFileInput = viewChild<ElementRef<HTMLInputElement>>('projectFileInput');
   private readonly action = viewChild<ElementRef<HTMLButtonElement>>('action');
 
   private wasStreaming = false;
@@ -428,6 +482,9 @@ export class ChatInputComponent {
       case ANALYZE_PDF.id:
         this.onAttachClick();
         break;
+      case ADD_TO_PROJECT_ID:
+        this.onProjectAttachClick();
+        break;
     }
   }
 
@@ -444,6 +501,26 @@ export class ChatInputComponent {
     // Reset so picking the same file again still fires `change`.
     input.value = '';
     input.click();
+  }
+
+  onProjectAttachClick(): void {
+    if (this.disabled() || !this.projectUpload() || this.projectName() === null) {
+      return;
+    }
+    const input = this.projectFileInput()?.nativeElement;
+    if (!input) {
+      return;
+    }
+    input.value = '';
+    input.click();
+  }
+
+  onProjectFileChange(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (file) {
+      this.attachToProject.emit(file);
+    }
   }
 
   onFileChange(event: Event): void {

@@ -6,7 +6,10 @@
     "placeholderNamed": "Ask {{ assistant }} a question…",
     "sendLabel": "Send question",
     "more": "More actions",
-    "analyzePdf": "Analyze a PDF",
+    "chatOnly": "Use in this chat only (not saved)",
+    "addToProject": "Add to project {{ name }} (only you)",
+    "addToProjectNone": "Add to a project (first choose one under the box)",
+    "projectFileInput": "Choose a file to add to the project",
     "stop": "Stop answer",
     "dropOverlay": "Drop a PDF to upload"
   },
@@ -14,6 +17,25 @@
     "group": "Attached file",
     "remove": "Remove file",
     "privacy": "The document is processed locally and deleted after extraction."
+  },
+  "upload": {
+    "uploading": "Uploading {{ percent }}%",
+    "uploadingUnknown": "Uploading…",
+    "reading": "Reading…",
+    "indexing": "Indexing…",
+    "ready": "Ready to ask",
+    "duplicate": "Already in this project",
+    "failed": "Failed: {{ reason }}",
+    "gone": "The document is no longer in the project.",
+    "retry": "Try again",
+    "retryLabel": "Try again to add {{ name }}",
+    "removeLabel": "Remove {{ name }} from this list",
+    "announce": {
+      "started": "Uploading {{ name }} to project {{ project }}.",
+      "ready": "{{ name }} is ready to ask about.",
+      "duplicate": "{{ name }} is already in project {{ project }}.",
+      "readySwitched": "{{ name }} is ready to ask about. Answers now come from project {{ project }} only."
+    }
   },
   "loading": {
     "label": "Composing the answer..."

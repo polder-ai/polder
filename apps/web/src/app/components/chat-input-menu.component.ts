@@ -2,7 +2,8 @@
  * Menu button of the chat composer: a "+" that opens a short menu of actions.
  *
  * Generic on purpose: the composer hands it a list of items and gets the id
- * of the picked one back, so a later feature only adds an item.
+ * of the picked one back, so a later feature only adds an item. An item can be
+ * `disabled`: it is announced as unavailable and picking it does nothing.
  *
  * Hand-built WAI-ARIA menu button:
  *   - The trigger (`aria-haspopup="menu"`, `aria-expanded`, `aria-controls`)
@@ -39,7 +40,14 @@ export interface ChatInputMenuItem {
   id: string;
   /** Transloco key of the visible label. */
   labelKey: string;
-  icon: 'document';
+  /** Parameters of the label. */
+  labelParams?: Readonly<Record<string, string>>;
+  icon: 'document' | 'project';
+  /**
+   * Shown but not usable (`aria-disabled`, so it stays reachable and readable):
+   * picking it does nothing, and the label says what is missing.
+   */
+  disabled?: boolean;
   testId?: string;
 }
 
@@ -102,6 +110,8 @@ let nextInstance = 0;
           tabindex="-1"
           class="menu-item"
           [attr.data-testid]="item.testId ?? null"
+          [attr.aria-disabled]="item.disabled ? 'true' : null"
+          [class.menu-item-disabled]="item.disabled"
           (click)="onItemClick(item)"
         >
           @switch (item.icon) {
@@ -122,8 +132,27 @@ let nextInstance = 0;
                 <path d="M14 3v5h5M9 13h6M9 17h6" />
               </svg>
             }
+            @case ('project') {
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                width="18"
+                height="18"
+                aria-hidden="true"
+              >
+                <path
+                  d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
+                />
+                <path d="M12 11v5M9.5 13.5h5" />
+              </svg>
+            }
           }
-          <span>{{ item.labelKey | transloco }}</span>
+          <span>{{ item.labelKey | transloco: item.labelParams ?? {} }}</span>
         </button>
       }
     </div>
@@ -165,6 +194,8 @@ let nextInstance = 0;
         display: flex;
         flex-direction: column;
         min-width: 200px;
+        width: max-content;
+        max-width: min(340px, calc(100vw - 32px));
         padding: 4px;
         background: var(--pl-bg);
         border: 1px solid var(--pl-border);
@@ -192,6 +223,10 @@ let nextInstance = 0;
       .menu-item:hover,
       .menu-item:focus-visible {
         background: var(--pl-hover);
+      }
+      .menu-item-disabled {
+        color: var(--pl-fg-muted);
+        cursor: default;
       }
       @media (pointer: coarse) {
         .menu-trigger {
@@ -302,6 +337,10 @@ export class ChatInputMenuComponent {
   }
 
   protected onItemClick(item: ChatInputMenuItem): void {
+    if (item.disabled) {
+      // Stays open: the label says what is missing, and nothing was picked.
+      return;
+    }
     this.closeToTrigger();
     // Synchronously, inside the click: see the file comment.
     this.itemPick.emit(item.id);
