@@ -211,7 +211,8 @@ Tick these off on every machine that runs the tiers.
 - [ ] `--ctx-size` and `--n-predict` are set (8192 and 2048 by default), so no request can
       expand the context or generate without bound.
 - [ ] Consumers bound their prompts: `top_k` and `chunk_char_limit` in the agents,
-      `tokenBudgetPerSource` and `maxTokens` in fusion.
+      `tokenBudgetPerSource`, `contextBudgetTokens` and `maxTokens` in fusion, and `projects.topK` and
+      `projects.maxSources` in the gateway.
 
 **Logging hygiene**
 

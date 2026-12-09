@@ -59,6 +59,7 @@ import { projectCoverageNote, projectSearch, rerankTopK } from '../ask/project-r
 import {
   answerText,
   DEFAULT_LANGUAGE,
+  isAnswerText,
   GATEWAY_LANGUAGE,
   type Language,
 } from '../common/answer-texts';
@@ -341,30 +342,32 @@ export class ChatStreamService {
           // Fusion's `uncited` from its done chunk (strictly true).
           let uncited = false;
 
+          // Which documents the answer drew on is known before fusion starts, so the note is
+          // ready when the stream ends and nothing awaits at the end (a client that leaves in
+          // that window would otherwise have a finished answer saved as interrupted).
+          const coverageNote = await projectCoverageNote(
+            this.projects,
+            req.projectId,
+            snippets,
+            readSetting(this.language),
+          );
+          // Set when fusion reports an error before any token: there is no answer to annotate.
+          let fusionFailed = false;
+
           const finishFusion = (): void => {
             const fusionLatencyMs = Date.now() - fusionStart;
-            void (
-              interrupted
-                ? Promise.resolve(undefined)
-                : projectCoverageNote(
-                    this.projects,
-                    req.projectId,
-                    snippets,
-                    readSetting(this.language),
-                  )
-            ).then((note) => {
-              if (cancelled) return;
-              // A project answer that used fewer documents than the project holds says so,
-              // after the model's text, so every citation position stays valid (#318).
-              if (note !== undefined) {
-                assistantBuf.push(note);
-                subscriber.next({ type: 'token', text: note });
-              }
-              persistAndFinish(fusionLatencyMs);
-            });
-          };
-
-          const persistAndFinish = (fusionLatencyMs: number): void => {
+            // A project answer that used fewer documents than the project holds says so, after
+            // the model's text so every citation position stays valid (#318). Not on an
+            // interrupted, failed or empty answer.
+            if (
+              coverageNote !== undefined &&
+              !interrupted &&
+              !fusionFailed &&
+              isAnswerText(assistantBuf.join(''), readSetting(this.language))
+            ) {
+              assistantBuf.push(coverageNote);
+              subscriber.next({ type: 'token', text: coverageNote });
+            }
             const accumulated = assistantBuf.join('');
             // A partial answer has no citations by construction; it is
             // marked interrupted, not uncited.
@@ -434,6 +437,7 @@ export class ChatStreamService {
                     this.logger.warn(`fusion stream interrupted mid-answer: ${message}`);
                     interrupted = true;
                   } else {
+                    fusionFailed = true;
                     subscriber.next({
                       type: 'error',
                       source: 'fusion',

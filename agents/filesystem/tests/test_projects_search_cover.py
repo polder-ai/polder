@@ -41,3 +41,40 @@ def test_thirteen_period_lists_all_reach_the_answer():
 def test_no_hits_and_a_short_list():
     assert cover_documents([], 5) == []
     assert _docs(cover_documents([_hit("a", 0.2)], 5)) == ["a"]
+
+
+# --- end to end: the widening loop over a real shard ------------------------------------------
+
+from polder_agent_filesystem.projects.ingest import ingest_project  # noqa: E402
+from polder_agent_filesystem.projects.search import search_project  # noqa: E402
+from polder_agent_filesystem.projects.store import ProjectStore, open_project_db  # noqa: E402
+from polder_agent_filesystem.rag import search as search_mod  # noqa: E402
+
+PID = "0b6f3f5e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
+
+
+def test_a_question_over_a_project_returns_a_hit_of_every_document(projects_settings, bow_embedder):
+    """One document is far more similar to the question and has many chunks; 13 documents in all.
+
+    The first widening step holds chunks of the dominant document only. The search must widen
+    until every document is represented, and rank the best document's chunks no higher than one
+    each before the others (#318).
+    """
+    search_mod.invalidate_shard_cache()
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.files_dir.mkdir(parents=True)
+    ids = [f"2d8b5c70-3e4f-4061-8cbd-2e3f4a5b6c{i:02x}" for i in range(13)]
+    with open_project_db(paths.db_path, create=True) as db:
+        for i, did in enumerate(ids):
+            if i == 0:
+                text = "\n\n".join(["tariff grain price period one tariff grain price"] * 12)
+            else:
+                text = f"price list period {i + 1}: grain A costs {i + 1} per kilo"
+            paths.file_path(did, "txt").write_text(text, encoding="utf-8")
+            db.add_document(did, "txt", len(text), "0" * 64)
+    ingest_project(projects_settings, PID, embedder=bow_embedder)
+
+    hits = search_project(projects_settings, PID, "tariff grain price", 13)
+    assert {h["documentId"] for h in hits} == set(ids)
+    assert len(hits) == 13
+    search_mod.invalidate_shard_cache()
