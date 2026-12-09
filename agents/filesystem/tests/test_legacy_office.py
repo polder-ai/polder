@@ -8,6 +8,7 @@ import contextlib
 import datetime as dt
 import importlib.util
 import logging
+import os
 import pickle
 import random
 import struct
@@ -15,7 +16,9 @@ import sys
 import time
 import tracemalloc
 from pathlib import Path
+from typing import NamedTuple
 
+import olefile
 import pytest
 
 from polder_agent_filesystem.config import (
@@ -309,12 +312,17 @@ def test_formatting_pages_above_the_limit_are_not_read(tmp_path, monkeypatch):
     assert read_doc(_doc(tmp_path, story, formatting=formatting, page_runs=2)) == story.strip()
 
 
-def test_a_huge_deleted_unicode_run_ends_in_bounded_time(tmp_path):
+def test_a_huge_deleted_unicode_run_costs_work_linear_in_its_length(tmp_path):
     story = "✓" * 300_000
     path = _doc(tmp_path, story, formatting=[(0, len(story), b.SPRM_DELETED)])
     started = time.perf_counter()
+    # 4 lines per character today. A walk that starts over for every deleted run or
+    # character, or a check for each, runs a multiple of that and is cut off at the budget.
+    lines = _lines_run(lambda: read_doc(path), budget=6 * len(story) + 50_000)
+    assert lines.reader > len(story)  # every character was visited: the count is not vacuous
     assert read_doc(path) == ""
-    assert time.perf_counter() - started < 2
+    # Only a backstop, for a cost no line count shows (a copy of the whole text per character).
+    assert time.perf_counter() - started < 30
 
 
 @pytest.mark.parametrize("flags", [0x0000, 0x0200])
@@ -1192,14 +1200,30 @@ def test_date_formats(tmp_path):
     )
 
 
-def test_the_date_format_check_is_linear():
+def test_the_date_format_check_is_linear(monkeypatch):
     """The cap on a format's length is not what keeps the check fast: the regular expression
     that drops bracketed sections elsewhere takes 2.7 s for 100,000 unclosed brackets."""
-    started = time.perf_counter()
-    assert not legacy_office._is_date_format("[" * 100_000)
-    assert legacy_office._is_date_format("[" + "d" * 100_000)
-    assert not legacy_office._is_date_format("[]" * 50_000)
-    assert time.perf_counter() - started < 0.5
+
+    class NoRegex:
+        def __getattr__(self, name):
+            raise AssertionError(f"the date check must not use re.{name}")
+
+    monkeypatch.setattr(legacy_office, "re", NoRegex())
+    unclosed, one_section, many = "[" * 100_000, "[" + "d" * 100_000, "[]" * 50_000
+    for text, is_date in [(unclosed, False), (one_section, True), (many, False)]:
+        answers: list[bool] = []
+        # 7 to 10 lines per character today; a rescan per "[" or per "]" costs far more.
+        _lines_run(
+            lambda text=text, answers=answers: answers.append(legacy_office._is_date_format(text)),
+            12 * len(text),
+        )
+        assert answers == [is_date]
+    # The loop that drops [...] sections, alone: the search for a "]" that is not there
+    # runs once whatever the number of "[", and the loop takes one step per section.
+    assert _lines_run(lambda: legacy_office._drop_bracketed(unclosed), 60).reader > 0
+    assert _lines_run(lambda: legacy_office._drop_bracketed(one_section), 60).reader > 0
+    sections = _lines_run(lambda: legacy_office._drop_bracketed(many), 8 * 50_000)
+    assert sections.reader > 50_000  # a step per section: the count is not vacuous
 
 
 def _boundsheet(offset: int, kind: int, name: str) -> bytes:
@@ -1382,17 +1406,22 @@ def test_a_stream_declaring_more_bytes_than_the_file_holds_is_refused(tmp_path):
         read_doc(path)
 
 
-def test_a_mini_stream_size_beyond_the_fat_is_refused_quickly(tmp_path):
+def test_a_mini_stream_size_beyond_the_fat_is_refused_without_walking_it(tmp_path):
     """olefile only flags this at DEFECT_INCORRECT; at its default level it opens the file."""
     data, layout = b.cfb_layout(b.doc_streams("tiny"))
     mutated = bytearray(data)
     struct.pack_into("<Q", mutated, layout.dir_offset + 120, 0xFFFFFFF0)  # root entry size
     path = tmp_path / "a.doc"
     path.write_bytes(bytes(mutated))
-    started = time.perf_counter()
-    with pytest.raises(LegacyCorrupt):
-        read_doc(path)
-    assert time.perf_counter() - started < 2
+    healthy = _lines_run(lambda: read_doc(_doc(tmp_path, "tiny", name="ok.doc")))
+
+    def refused():
+        with pytest.raises(LegacyCorrupt):
+            read_doc(path)
+
+    # olefile refuses the size when it opens the file; read to the end of such a size it
+    # would walk 67 million mini sectors.
+    assert _lines_run(refused, budget=2 * healthy.total).total > 0
 
 
 def test_a_fat_entry_pointing_outside_the_file_is_refused(tmp_path):
@@ -1406,17 +1435,22 @@ def test_a_fat_entry_pointing_outside_the_file_is_refused(tmp_path):
         read_doc(path)
 
 
-def test_a_looping_fat_chain_ends_in_bounded_time(tmp_path):
+def test_a_looping_fat_chain_costs_the_declared_sectors_only(tmp_path):
     data, layout = b.cfb_layout(b.doc_streams("x" * 5000))
     mutated = bytearray(data)
     first = layout.first_sector["WordDocument"]
     struct.pack_into("<I", mutated, layout.fat_offset + 4 * first, first)  # sector -> itself
     path = tmp_path / "a.doc"
     path.write_bytes(bytes(mutated))
-    started = time.perf_counter()
-    with contextlib.suppress(LegacyCorrupt):
-        read_doc(path)
-    assert time.perf_counter() - started < 2
+    healthy = _lines_run(lambda: read_doc(_doc(tmp_path, "x" * 5000, name="ok.doc")))
+
+    def read() -> None:
+        with contextlib.suppress(LegacyCorrupt):
+            read_doc(path)
+
+    # A chain that follows itself costs the sectors the stream declares, not more: 1.3 times
+    # what the intact file costs. One followed until it ends would never end.
+    assert _lines_run(read, budget=3 * healthy.total).total > 0
 
 
 def test_header_counts_beyond_the_file_are_refused_before_olefile_loops(tmp_path):
@@ -1429,10 +1463,15 @@ def test_header_counts_beyond_the_file_are_refused_before_olefile_loops(tmp_path
     struct.pack_into("<II", data, 68, difat_sector, count)  # first DIFAT sector, DIFAT sectors
     path = tmp_path / "a.doc"
     path.write_bytes(bytes(data))
-    started = time.perf_counter()
-    with pytest.raises(LegacyCorrupt, match="header counts"):
-        read_doc(path)
-    assert time.perf_counter() - started < 2
+
+    def refused():
+        with pytest.raises(LegacyCorrupt, match="header counts"):
+            read_doc(path)
+
+    # Refused by the reader's own check: 28 lines, and not one of olefile, which would
+    # follow the DIFAT. Past the budget the test fails at once instead of hanging.
+    lines = _lines_run(refused, budget=1000)
+    assert lines.olefile == 0
 
 
 def test_a_truncated_compound_file_is_corrupt_not_a_crash(tmp_path):
@@ -1450,7 +1489,7 @@ def test_the_deadline_stops_a_slow_file(tmp_path, monkeypatch):
         read_doc(_doc(tmp_path, _story()))
 
 
-def test_a_looping_mini_stream_chain_cannot_hang_the_xls_reader(tmp_path):
+def test_a_looping_mini_stream_chain_costs_no_more_than_the_intact_stream(tmp_path):
     """The last mini sector of the workbook points back at its first. olefile reads exactly
     the declared number of sectors, so the stream is whole; a container parser that followed
     the chain until it ends would loop and grow memory without end."""
@@ -1462,9 +1501,14 @@ def test_a_looping_mini_stream_chain_cannot_hang_the_xls_reader(tmp_path):
     struct.pack_into("<I", data, minifat + 4 * last, 0)
     path = tmp_path / "a.xls"
     path.write_bytes(bytes(data))
-    started = time.perf_counter()
-    assert read_xls(path) == "[sheet: S]\nlooped"
-    assert time.perf_counter() - started < 2
+    good = tmp_path / "good.xls"
+    good.write_bytes(b.cfb_bytes({"Workbook": stream}))
+    healthy = _lines_run(lambda: read_xls(good))
+    texts: list[str] = []
+    # The same work as the intact file; a parser that follows the chain until it ends
+    # never ends, and is cut off at twice the lines.
+    _lines_run(lambda: texts.append(read_xls(path)), budget=2 * healthy.total)
+    assert texts == ["[sheet: S]\nlooped"]
 
 
 def test_a_workbook_with_a_wrong_sheet_offset_is_corrupt(tmp_path):
@@ -1577,32 +1621,69 @@ def test_one_cell_at_the_last_column_of_every_row_costs_no_padding(tmp_path, max
     assert peak < 6_000_000
 
 
-def _reader_lines(call) -> int:
-    """How many lines of legacy_office.py ``call()`` runs: the work done, the same on a
-    slow runner as on a fast one. A tool id of its own, so a coverage tracer may run too."""
+class _OverBudget(BaseException):
+    """Raised inside a counted call once it runs more lines than its budget. Not an
+    ``Exception``, so no ``except Exception`` of a reader turns it into a refusal."""
+
+
+class _Lines(NamedTuple):
+    reader: int  # lines run in legacy_office.py
+    olefile: int  # lines run in olefile, the container library under it
+
+    @property
+    def total(self) -> int:
+        return self.reader + self.olefile
+
+
+_OLEFILE_DIR = str(Path(olefile.__file__).parent) + os.sep
+
+
+def _lines_run(call, budget: int | None = None) -> _Lines:
+    """How many lines of legacy_office.py and of olefile ``call()`` runs: the work done, the
+    same on a slow runner as on a fast one. A tool id of its own, so a coverage tracer may
+    run too.
+
+    With a ``budget``, the call is cut off at the first line past it and the test fails:
+    a reader that lost its bound ends the test at once instead of hanging it.
+    """
     mon = sys.monitoring
     tool = next(i for i in range(6) if mon.get_tool(i) is None)
     source = legacy_office.__file__
-    count = 0
+    counts = [0, 0]
 
     def on_line(code, _line):
-        nonlocal count
-        if code.co_filename != source:
+        name = code.co_filename
+        if name == source:
+            counts[0] += 1
+        elif name.startswith(_OLEFILE_DIR):
+            counts[1] += 1
+        else:
             return mon.DISABLE
-        count += 1
+        if budget is not None and counts[0] + counts[1] > budget:
+            raise _OverBudget
         return None
 
+    over = False
     mon.use_tool_id(tool, "polder-test-line-count")
     mon.register_callback(tool, mon.events.LINE, on_line)
     mon.set_events(tool, mon.events.LINE)
     try:
         call()
+    except _OverBudget:
+        over = True
     finally:
         mon.set_events(tool, 0)
         mon.register_callback(tool, mon.events.LINE, None)
         mon.free_tool_id(tool)
         mon.restart_events()  # the lines DISABLE turned off report to other tools again
-    return count
+    if over:
+        pytest.fail(f"the call ran more than {budget} lines: its work is no longer bounded")
+    return _Lines(*counts)
+
+
+def _reader_lines(call) -> int:
+    """How many lines of legacy_office.py ``call()`` runs."""
+    return _lines_run(call).reader
 
 
 def test_a_cell_at_the_last_column_costs_no_more_work_than_one_at_the_second(tmp_path):
@@ -1707,9 +1788,14 @@ def test_many_sheets_with_one_cell_in_a_far_row_cost_no_more_than_their_cells(tm
     sheets = {f"S{i}": [] for i in range(150)}
     stream = b.xls_stream(sheets, sheet_extras=dict.fromkeys(sheets, _rk(65534, 0)))
     path = _xls_stream_path(tmp_path, stream)
-    started = time.perf_counter()
-    text = read_xls(path, 65535)
-    assert time.perf_counter() - started < 1
+    near_stream = b.xls_stream(sheets, sheet_extras=dict.fromkeys(sheets, _rk(0, 0)))
+    near = _xls_stream_path(tmp_path, near_stream, name="near.xls")
+    baseline = _lines_run(lambda: read_xls(near, 65535)).total  # the same cells in row 0
+    texts: list[str] = []
+    # Walking every row up to the last cell's is 65,535 steps per sheet, 150 sheets.
+    far = _lines_run(lambda: texts.append(read_xls(path, 65535)), budget=2 * baseline)
+    assert far.total < 1.1 * baseline
+    text = texts[0]
     assert text == "\n\n".join(f"[sheet: S{i}]\n1" for i in range(150))
 
 
@@ -1838,10 +1924,17 @@ def test_a_formula_whose_text_result_is_missing_is_refused(tmp_path):
 def test_a_shared_string_count_beyond_its_bytes_is_refused(tmp_path, count):
     """A loop over the declared count takes 1.3 s for a million strings from 4 bytes."""
     stream = b.xls_stream({"S": [[1]]}, sst=_sst(count, b"\x01\x00\x00a"))
-    started = time.perf_counter()
-    with pytest.raises(LegacyCorrupt, match="counts more strings than it holds"):
-        read_xls(_xls_stream_path(tmp_path, stream))
-    assert time.perf_counter() - started < 1
+    path = _xls_stream_path(tmp_path, stream)
+    intact = b.xls_stream({"S": [[1]]}, sst=_sst(1, b"\x01\x00\x00a"))
+    healthy = _lines_run(lambda: read_xls(_xls_stream_path(tmp_path, intact, "ok.xls")))
+
+    def refused():
+        with pytest.raises(LegacyCorrupt, match="counts more strings than it holds"):
+            read_xls(path)
+
+    # Refused from the count and the bytes: less than an intact table of one string costs.
+    # A loop over the declared million would run millions of lines.
+    assert _lines_run(refused, budget=2 * healthy.total).total < healthy.total
 
 
 def test_a_negative_phonetic_size_cannot_send_the_reader_back_over_the_strings(tmp_path):
@@ -1927,25 +2020,38 @@ def test_a_directory_of_forty_thousand_entries_is_refused_before_olefile_opens_i
     """olefile needed 3.8 s for this file inside OleFileIO(), ahead of any deadline."""
     path = tmp_path / "a.doc"
     path.write_bytes(b.cfb_bytes(b.doc_streams("x"), filler_entries=40_000))
-    started = time.perf_counter()
-    assert legacy_office.ole_streams(path, ("WordDocument",)) == frozenset()
-    assert not sniff_matches_extension(path, "doc")
-    with pytest.raises(LegacyCorrupt, match="directory holds more than"):
-        read_doc(path)
-    with pytest.raises(ParseError):
-        parser_registry.parse_doc(path, ParserExtensionConfig(), None)
-    assert time.perf_counter() - started < 1.5
+
+    def refused() -> None:
+        assert legacy_office.ole_streams(path, ("WordDocument",)) == frozenset()
+        assert not sniff_matches_extension(path, "doc")
+        with pytest.raises(LegacyCorrupt, match="directory holds more than"):
+            read_doc(path)
+        with pytest.raises(ParseError):
+            parser_registry.parse_doc(path, ParserExtensionConfig(), None)
+
+    # Four walks of the directory chain, each cut off at the cap (11 lines a sector).
+    # olefile never opens the file; its cross-check of the entries is what takes seconds.
+    sectors = legacy_office.CFB_MAX_DIR_ENTRIES // 4 + 1  # 128-byte entries, 512-byte sectors
+    lines = _lines_run(refused, budget=4 * 16 * sectors)
+    assert lines.olefile == 0
+    assert lines.reader > 4 * sectors  # the chain was walked: the count is not vacuous
 
 
 def test_an_encrypted_package_behind_a_huge_directory_is_not_looked_for(tmp_path):
     path = tmp_path / "a.docx"
     streams = {"EncryptedPackage": b"\0" * 16}
     path.write_bytes(b.cfb_bytes(streams, filler_entries=40_000))
-    started = time.perf_counter()
-    with pytest.raises(ParseError) as excinfo:
-        parser_registry.parse_docx(path, ParserExtensionConfig(), None, None, None)
-    assert not isinstance(excinfo.value, UnsupportedFormatError)
-    assert time.perf_counter() - started < 1.5
+
+    def refused() -> None:
+        with pytest.raises(ParseError) as excinfo:
+            parser_registry.parse_docx(path, ParserExtensionConfig(), None, None, None)
+        assert not isinstance(excinfo.value, UnsupportedFormatError)
+
+    # One walk of the directory chain, cut off at the cap, and no olefile.
+    sectors = legacy_office.CFB_MAX_DIR_ENTRIES // 4 + 1
+    lines = _lines_run(refused, budget=16 * sectors)
+    assert lines.olefile == 0
+    assert lines.reader > sectors  # the chain was walked: the count is not vacuous
 
 
 def test_the_directory_cap_is_counted_in_entries(tmp_path, monkeypatch):
@@ -2069,18 +2175,17 @@ def _mutate(rng: random.Random, data: bytes) -> bytes:
 
 
 def _fuzz(tmp_path: Path, streams: dict[str, bytes], reader, parse) -> None:
-    """300 seeded mutations, half of the container and half of the streams inside it."""
+    """300 seeded mutations, half of the container and half of the streams inside it.
+
+    The bound is work, counted in lines run (``_lines_run``), not seconds: each file gets
+    four times the lines the intact file takes and is cut off, and the test fails, at the
+    first line past that.
+    """
     rng = random.Random(237)
     whole = b.cfb_bytes(streams)
     path = tmp_path / "fuzz.bin"
-    started = time.perf_counter()
-    for i in range(300):
-        if i % 2:
-            data = _mutate(rng, whole)
-        else:
-            name = rng.choice(sorted(streams))
-            data = b.cfb_bytes({**streams, name: _mutate(rng, streams[name])})
-        path.write_bytes(data)
+
+    def read_and_parse() -> None:
         try:
             result = reader(path)
         except (LegacyCorrupt, LegacyUnsupported):
@@ -2089,7 +2194,19 @@ def _fuzz(tmp_path: Path, streams: dict[str, bytes], reader, parse) -> None:
             assert isinstance(result, str)
         with contextlib.suppress(ParseError):
             parse(path)
-    assert time.perf_counter() - started < 8, "300 mutations must stay fast"
+
+    path.write_bytes(whole)
+    baseline = _lines_run(read_and_parse).total  # the unmutated file: reader and parse
+    for i in range(300):
+        if i % 2:
+            data = _mutate(rng, whole)
+        else:
+            name = rng.choice(sorted(streams))
+            data = b.cfb_bytes({**streams, name: _mutate(rng, streams[name])})
+        path.write_bytes(data)
+        # A mutation changes a count or an offset; it must not make the work grow past a
+        # small multiple of what the intact file costs (the worst of the 300 costs 1.1 times).
+        _lines_run(read_and_parse, budget=4 * baseline)
 
 
 def test_mutated_doc_files_only_ever_raise_the_modules_own_errors(tmp_path):
