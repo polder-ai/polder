@@ -12,7 +12,9 @@ zip/docx is rejected rather than mis-parsed).
 Legacy .doc (Word 97+) and .xls are read by the built-in readers in
 processor/legacy_office.py: no LibreOffice, text and numbers only, no images.
 LibreOffice pre-conversion (which does harvest images) runs only when
-``parsers.<ext>.method`` is ``"libreoffice"`` and ``parsers.libreoffice_path`` resolves.
+``parsers.<ext>.method`` is ``"libreoffice"`` and ``parsers.libreoffice_path`` passes the checks
+of :func:`polder_sdk.libreoffice.check_binary`; a failed conversion falls back to the built-in
+reader.
 
 PyMuPDF (``fitz``) is an OPTIONAL dependency: it is AGPL-licensed and only
 installed through the ``pdf-fallback-agpl`` extra. It is imported lazily, and
@@ -77,6 +79,7 @@ from polder_agent_filesystem.processor.ocr import (
 )
 from polder_agent_filesystem.processor.redaction import redact_text
 from polder_agent_filesystem.storage.models import MediaCounters
+from polder_sdk import libreoffice
 from polder_sdk.imageguard import probe_pixels
 from polder_sdk.mediastore import MediaStore, mime_for_extension
 
@@ -1548,13 +1551,24 @@ def _libreoffice_profile_uri() -> str:
     whole lifetime: building a fresh one costs ~2.4s per conversion versus
     ~0.9s when reused. Conversions within a worker are sequential, so a
     single profile per process is collision-free.
+
+    Before every conversion the profile gets the hardening settings of
+    :func:`polder_sdk.libreoffice.write_profile_settings` (macros off, links
+    never updated, formulas never recalculated on load; ADR 0021). A profile
+    that cannot be hardened is not used: the error is a ParseError, so the
+    built-in reader takes over.
     """
     global _LO_PROFILE_DIR
     if _LO_PROFILE_DIR is None:
-        _LO_PROFILE_DIR = tempfile.mkdtemp(prefix=f"fsagent-lo-profile-{os.getpid()}-")
+        directory = tempfile.mkdtemp(prefix=f"fsagent-lo-profile-{os.getpid()}-")
         # Best-effort: pool workers exiting cleanly run atexit; a killed
         # worker leaves the dir for the OS temp sweeper.
-        atexit.register(shutil.rmtree, _LO_PROFILE_DIR, ignore_errors=True)
+        atexit.register(shutil.rmtree, directory, ignore_errors=True)
+        _LO_PROFILE_DIR = directory
+    try:
+        libreoffice.write_profile_settings(Path(_LO_PROFILE_DIR))
+    except OSError as e:
+        raise ParseError(f"LibreOffice profile could not be hardened: {e}") from e
     return "file:///" + _LO_PROFILE_DIR.replace("\\", "/")
 
 
@@ -1711,25 +1725,43 @@ def parse_text(path: Path, cfg: ParserExtensionConfig) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _libreoffice_binary(parsers: ParsersConfig) -> tuple[str | None, str]:
+    """The checked real path of ``parsers.libreoffice_path``, or (None, why it cannot be used).
+
+    The path must pass :func:`polder_sdk.libreoffice.check_binary` (an executable regular file
+    named soffice, soffice.exe or soffice.bin, not on a network share, not writable by other
+    users); a bare ``soffice`` is looked up on ``PATH``, as the setting always allowed. Nothing
+    is started. This runs before every conversion, so a program that was swapped after the
+    administrator chose it is refused.
+    """
+    configured = parsers.libreoffice_path
+    if not configured:
+        return None, "empty"
+    try:
+        return str(libreoffice.check_binary(configured, allow_bare=True)), ""
+    except libreoffice.LibreOfficeError as exc:
+        return None, str(exc)
+
+
 def _libreoffice_available(parsers: ParsersConfig, ext: str) -> bool:
-    """True when ``parsers.libreoffice_path`` points at something that can run.
+    """True when ``parsers.libreoffice_path`` names a program that passes the checks.
 
     Called only for an extension whose ``method`` is ``"libreoffice"``. When the path is
-    empty or does not resolve (not on PATH, not a file), the built-in reader takes over
-    and ONE warning per process says so: a parse worker is a separate process, so each
-    worker reports once rather than once per file.
+    empty or refused (not found, not named soffice, writable by others, ...), the built-in
+    reader takes over and ONE warning per process says why: a parse worker is a separate
+    process, so each worker reports once rather than once per file.
     """
     global _LO_MISSING_LOGGED
-    configured = parsers.libreoffice_path
-    if configured and (shutil.which(configured) or Path(configured).is_file()):
+    binary, problem = _libreoffice_binary(parsers)
+    if binary is not None:
         return True
     if not _LO_MISSING_LOGGED:
         _LO_MISSING_LOGGED = True
         logger.warning(
-            "parsers.extensions.%s.method is 'libreoffice' but parsers.libreoffice_path is "
-            "%s: using the built-in reader (text and numbers, no images)",
+            "parsers.extensions.%s.method is 'libreoffice' but LibreOffice cannot be used (%s): "
+            "using the built-in reader (text and numbers, no images)",
             ext,
-            "not found" if configured else "empty",
+            problem,
         )
     return False
 
@@ -1822,11 +1854,14 @@ def parse_legacy_office(
     :func:`extract_document`). Converts to the OOXML equivalent in a temp dir, then
     delegates to the native parser. Requires parsers.libreoffice_path in config.
 
-    soffice runs with PYTHONHOME/PYTHONPATH stripped from its environment.
-    Inheriting them from the agent's venv makes LibreOffice's bundled Python
-    resolve against the wrong prefix and print "Could not find platform
-    independent libraries <prefix>". Note that damaged files can ALSO report
-    "source file could not be loaded", which is a different complaint:
+    soffice runs with an allowlisted environment (no PYTHONHOME/PYTHONPATH, no
+    proxy variables, no tokens), with macros, link updates and formula
+    recalculation off in its profile, and in its own process group that is
+    ended on a timeout. Inheriting PYTHONHOME/PYTHONPATH from the agent's venv
+    makes LibreOffice's bundled Python resolve against the wrong prefix and
+    print "Could not find platform independent libraries <prefix>". Note that
+    damaged files can ALSO report "source file could not be loaded", which is
+    a different complaint:
     removing the env leak removes one cause, it does not make a broken file
     convert.
 
@@ -1835,27 +1870,32 @@ def parse_legacy_office(
     config through is all it takes; the bytes reach the store before the temp
     directory disappears.
     """
-    if not parsers.libreoffice_path:
-        raise ParseError("legacy office parsing requires parsers.libreoffice_path in config.yaml")
+    binary, problem = _libreoffice_binary(parsers)
+    if binary is None:
+        raise ParseError(f"LibreOffice cannot be used: {problem}")
     target_ext = "docx" if path.suffix.lower() == ".doc" else "xlsx"
     with tempfile.TemporaryDirectory(prefix="fsagent-lo-") as tmp:
         cmd = [
-            parsers.libreoffice_path,
+            binary,
             f"-env:UserInstallation={_libreoffice_profile_uri()}",
             "--headless",
+            *libreoffice.CONVERT_FLAGS,
             "--convert-to",
             target_ext,
             "--outdir",
             tmp,
             str(path),
         ]
-        # Copy-and-strip rather than a bare env={}: soffice still needs PATH,
-        # TEMP and the user profile variables to start at all.
-        env = os.environ.copy()
-        env.pop("PYTHONHOME", None)
-        env.pop("PYTHONPATH", None)
+        # An allowlist (PATH, HOME, TEMP, locale, ...): no proxy variables, no
+        # tokens, no PYTHONHOME/PYTHONPATH. The process runs in its own group and
+        # its whole tree is ended on a timeout.
         try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=120, env=env)
+            proc = libreoffice.run_tree(
+                cmd,
+                cwd=tmp,
+                env=libreoffice.conversion_env(),
+                timeout_s=libreoffice.CONVERT_TIMEOUT_S,
+            )
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ParseError(f"LibreOffice conversion failed: {e}") from e
         if proc.returncode != 0:
@@ -1916,10 +1956,21 @@ def extract_document(
         elif ext == "xlsx":
             text, media = parse_xlsx(path, cfg, parsers.ocr, media_cfg, counters, max_file_size_mb)
         elif ext in ("doc", "xls"):
+            converted: tuple[str, list[dict]] | None = None
             if cfg.method == "libreoffice" and _libreoffice_available(parsers, ext):
-                text, media = parse_legacy_office(
-                    path, cfg, parsers, media_cfg, counters, max_file_size_mb
-                )
+                try:
+                    converted = parse_legacy_office(
+                        path, cfg, parsers, media_cfg, counters, max_file_size_mb
+                    )
+                except ParseError as e:
+                    # A conversion that failed (damaged, encrypted, too slow) is not the end:
+                    # the built-in reader may still read the file, or name why it cannot.
+                    logger.info(
+                        "LibreOffice could not convert a .%s file: using the built-in reader", ext
+                    )
+                    logger.debug("LibreOffice conversion failed: %s", e)
+            if converted is not None:
+                text, media = converted
             elif ext == "doc":
                 text, media = parse_doc(
                     path, cfg, parsers.ocr, media_cfg, counters, max_file_size_mb

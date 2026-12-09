@@ -291,6 +291,8 @@ export function pathProblem(value: string): string | null {
 export const SETUP_STEP_IDS: readonly string[] = [
   'hardware',
   'find-packs',
+  'find-libreoffice',
+  'libreoffice',
   'download',
   'check',
   'import',

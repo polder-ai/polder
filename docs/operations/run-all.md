@@ -517,10 +517,12 @@ invalid arguments get 400.
 | `import-pack` | `profile`, `path` (an absolute path to a `.zip` on this computer, not on a network share) | checks the pack, `tools/model-pack.py import`, then `download-models.py verify --profile <id>`; then the configs and the record |
 | `find-packs` | none | lists the model packs on this computer (`{"packs": [...]}`, each with `path`, `size`, `modified`, `profile`); read-only, opens no pack; see [Setup jobs configuration](#setup-jobs-configuration) |
 | `filesystem-root` | `path` (an existing folder; a network share works, with a warning in the result) | points the filesystem agent at the folder; in running mode it then restarts the agent (step `restart`) |
+| `find-libreoffice` | none | lists the installed LibreOffice programs in the standard places of the operating system, each checked with `soffice --version` (`{"installations": [{"path", "version", "error"}], "current": ...}`), and the stored choice; read-only |
+| `libreoffice` | `enabled` (true or false), and with `true` the `path` (absolute, a file named `soffice`, `soffice.exe`, or `soffice.bin`, not on a network share) | checks the program, runs `soffice --version` once, and stores the choice next to the filesystem agent's `config.yaml` (`libreoffice.json`); it then restarts the agent. See [ADR 0021](../adr/0021-installed-libreoffice-opt-in.md) |
 
 `download-models` and `import-pack` change the installation, so run-all accepts them only in
 setup mode (409 otherwise; to change the profile or the models later, run `tools/setup.py`).
-`hardware`, `filesystem-root`, and `find-packs` work in both modes. The profile must be a file in
+`hardware`, `filesystem-root`, `find-packs`, `find-libreoffice`, and `libreoffice` work in both modes. The profile must be a file in
 `profiles/` whose `role` is `serving`; an ingest profile gets 400 ("this profile only indexes; set it up with
 tools/setup.py").
 
