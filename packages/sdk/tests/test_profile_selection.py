@@ -39,6 +39,7 @@ from polder_sdk.profile import (
     read_profile_state,
     record_profile_state,
     select_profile,
+    smaller_alternatives,
     state_file,
 )
 
@@ -1175,3 +1176,55 @@ def test_cpu_16gb_does_not_claim_a_mac_runs_the_model_on_the_processor_only():
     selection = select_profile(FIXTURES["m-series-8gb"], shipped())
     assert selection.profile_id == "cpu-16gb"
     assert "(on a Mac, on its graphics processor through Metal)" in selection.reason
+
+
+# ---------------------------------------------------------------------------
+# Smaller serving profiles that can run here (#279)
+# ---------------------------------------------------------------------------
+
+
+def _alternatives(report: HardwareReport, role: str | None = "serving") -> list[str]:
+    selection = select_profile(report, shipped(), role=role)
+    exclude = [c.profile_id for c in selection.candidates]
+    return [
+        c.profile_id for c in smaller_alternatives(report, shipped(), role=role, exclude=exclude)
+    ]
+
+
+def test_a_32_gb_mac_is_also_offered_the_16_gb_profile_but_no_ingest_profile():
+    report = FIXTURES["m-series-32gb"]
+    selection = select_profile(report, shipped())
+
+    assert selection.profile_id == "apple-silicon-32gb"
+    assert _alternatives(report) == ["apple-silicon-16gb"]  # not apple-silicon-36gb (ingest)
+
+
+def test_the_alternatives_are_the_largest_first_and_never_a_candidate():
+    report = mac("Apple M2 Ultra", 64)
+    selection = select_profile(report, shipped())
+
+    assert selection.profile_id == "apple-silicon-64gb"
+    assert [c.profile_id for c in selection.candidates] == ["apple-silicon-64gb", "cpu-16gb"]
+    assert _alternatives(report) == [
+        "apple-silicon-48gb",
+        "apple-silicon-32gb",
+        "apple-silicon-16gb",
+    ]
+
+
+def test_a_profile_the_machine_is_too_small_for_is_not_an_alternative():
+    assert _alternatives(FIXTURES["m-series-16gb"]) == []
+    assert "apple-silicon-32gb" not in _alternatives(FIXTURES["m-series-24gb"])
+
+
+def test_a_profile_for_another_platform_or_gpu_is_not_an_alternative():
+    assert not [p for p in _alternatives(mac("Apple M2 Ultra", 192)) if p.startswith("amd")]
+    assert not [
+        p
+        for p in _alternatives(ryzen_ai_max_windows(carve_out_gb=32, installed_gb=128))
+        if p.startswith("apple")
+    ]
+
+
+def test_the_role_decides_which_profiles_are_alternatives():
+    assert _alternatives(FIXTURES["m-series-32gb"], role="ingest") == []

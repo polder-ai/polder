@@ -1146,6 +1146,35 @@ def _range_text(memory: Mapping[str, Any]) -> str:
     return f"at least {low} GB" if low is not None else f"at most {high} GB"
 
 
+def smaller_alternatives(
+    report: HardwareReport,
+    profiles: Iterable[Profile],
+    *,
+    role: str | None = "serving",
+    exclude: Iterable[str] = (),
+) -> list[Candidate]:
+    """Profiles of ``role`` that can run here although their ``memory_gb.max`` is below it.
+
+    These are the smaller profiles for the same platform and GPU: every match rule holds
+    except the memory maximum, so the profile fits this computer with room to spare but is
+    not recommended for it (selection prefers the larger one). A profile that misses any
+    other rule, the memory minimum included, cannot run here and is left out, as is every id
+    in ``exclude`` (the candidates). The largest come first, then by id.
+    """
+    facts = machine_facts(report)
+    skip = set(exclude)
+    found: list[tuple[float, Candidate]] = []
+    for profile in profiles:
+        if (role is not None and profile.role != role) or profile.id in skip:
+            continue
+        matched, failed = evaluate_match(profile.match, facts)
+        if failed == ["memory_gb.max"]:
+            ceiling = float((profile.match.get("memory_gb") or {}).get("max", 0))
+            found.append((ceiling, Candidate(profile.id, len(matched), matched)))
+    found.sort(key=lambda item: (-item[0], item[1].profile_id))
+    return [candidate for _, candidate in found]
+
+
 def select_profile(
     report: HardwareReport,
     profiles: Iterable[Profile],
