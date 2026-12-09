@@ -71,7 +71,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
@@ -1450,7 +1450,12 @@ def _emit(key: str, value: Any) -> None:
 
 def _step_hardware(with_llama: Path | None) -> int:
     from polder_sdk.hardware import detect_hardware
-    from polder_sdk.profile import load_all_profiles, profiles_dir, select_profile
+    from polder_sdk.profile import (
+        load_all_profiles,
+        profiles_dir,
+        select_profile,
+        smaller_alternatives,
+    )
 
     path = state_file()
     profiles = load_all_profiles()
@@ -1459,7 +1464,25 @@ def _step_hardware(with_llama: Path | None) -> int:
         return 1
     report = detect_hardware(llama_server=with_llama)
     selection = select_profile(report, profiles, state=read_profile_state(path), role="serving")
-    _emit("result", {**selection.to_dict(), "state_file": str(path), "hardware": report.to_dict()})
+    result = selection.to_dict()
+    # The smaller serving profiles that can run here too, marked `recommended: false`; the
+    # wizard offers them next to the recommendation (#279). They come after the candidates:
+    # those match every rule, the alternatives only fit with room to spare. The order is not
+    # the wizard's order (it lists the recommendation first, see `profileChoices`), and an
+    # alternative's `score` is not comparable with a candidate's.
+    result["candidates"] = [
+        *result["candidates"],
+        *(
+            {**asdict(candidate), "recommended": False}
+            for candidate in smaller_alternatives(
+                report,
+                profiles,
+                role="serving",
+                exclude=(c.profile_id for c in selection.candidates),
+            )
+        ),
+    ]
+    _emit("result", {**result, "state_file": str(path), "hardware": report.to_dict()})
     return 0
 
 

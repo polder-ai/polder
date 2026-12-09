@@ -71,6 +71,7 @@ import {
   hardwareResult,
   initialMemory,
   modelProfile,
+  notRecommended,
   packSearchFailure,
   pastedPath,
   pathProblem,
@@ -281,6 +282,11 @@ function restartedServices(job: SetupJob): string[] {
                         @if (id === result.profile_id) {
                           <span class="muted">{{
                             'setup.steps.hardware.recommendedTag' | transloco
+                          }}</span>
+                        }
+                        @if (isNotRecommended(id)) {
+                          <span class="muted" data-testid="not-recommended-tag">{{
+                            'setup.steps.hardware.notRecommendedTag' | transloco
                           }}</span>
                         }
                       </label>
@@ -1060,6 +1066,11 @@ export class SetupPageComponent {
     return result ? profileChoices(result) : [];
   });
   protected readonly choice = signal<string | null>(null);
+  /** Whether a choice can run here but is not recommended for this computer. */
+  protected isNotRecommended(id: string): boolean {
+    const result = this.hardware();
+    return result !== null && notRecommended(result, id);
+  }
   protected readonly hardwareSummary = computed(() => {
     const hw = this.hardware()?.hardware;
     if (!hw) return null;
