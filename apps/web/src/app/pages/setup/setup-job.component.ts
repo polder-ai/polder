@@ -5,8 +5,10 @@
  * and why it failed.
  *
  * Every text from the server (the step, the file, the error) is rendered with interpolation,
- * as plain text. The step line is a polite live region, so a screen reader hears each new
- * step without hearing every byte count; the bar carries its value itself.
+ * as plain text. A step id the page knows (`setup.job.steps.<id>`) shows its translated name;
+ * an unknown one (a newer server) shows as it is. The step line is a polite live region, so a
+ * screen reader hears each new step without hearing every byte count; the bar carries its value
+ * itself.
  */
 
 import { Component, computed, inject, input, output } from '@angular/core';
@@ -14,7 +16,7 @@ import { TranslocoPipe } from '@jsverse/transloco';
 import type { SetupJob } from '@polder-ai/shared-types';
 
 import { LanguageService } from '../../i18n/language.service';
-import { formatBytes, formatDuration, percentDone } from './setup.state';
+import { formatBytes, formatDuration, percentDone, stepNameKey } from './setup.state';
 
 @Component({
   selector: 'pl-setup-job',
@@ -26,7 +28,9 @@ import { formatBytes, formatDuration, percentDone } from './setup.state';
       <p class="step" role="status" aria-live="polite" data-testid="job-step">
         @if (p) {
           {{ 'setup.job.step' | transloco: { index: p.step_index, steps: p.steps } }}
-          <span class="server-text" data-testid="job-step-text">{{ p.step }}</span>
+          <span class="server-text" data-testid="job-step-text">{{
+            stepKey() ? (stepKey()! | transloco) : p.step
+          }}</span>
         } @else if (j.state === 'running') {
           {{ 'setup.job.starting' | transloco }}
         }
@@ -136,6 +140,12 @@ export class SetupJobComponent {
   /** Offer "Cancel" while it runs. */
   readonly cancellable = input(false);
   readonly cancel = output<void>();
+
+  /** The translation key of the step's name; null for a step id this page does not know. */
+  protected readonly stepKey = computed(() => {
+    const step = this.job().progress?.step;
+    return step === undefined ? null : stepNameKey(step);
+  });
 
   protected readonly percent = computed(() => {
     const p = this.job().progress;
