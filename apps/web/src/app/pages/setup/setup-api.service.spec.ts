@@ -155,6 +155,22 @@ describe('SetupApiService', () => {
     expect(err.serverMessage).toBe('no agent indexes documents');
   });
 
+  it('starts the LibreOffice search without a body, and switches it on or off with the exact body', async () => {
+    const api = service();
+    answer(202, { id: 'job-2', kind: 'find-libreoffice', state: 'running' });
+    await api.findLibreOffice();
+    answer(202, { id: 'job-3', kind: 'libreoffice', state: 'running' });
+    await api.libreOffice({ enabled: true, path: '/opt/lo/program/soffice' });
+    answer(202, { id: 'job-4', kind: 'libreoffice', state: 'running' });
+    await api.libreOffice({ enabled: false });
+
+    expect(calls.map((c) => [c.method, new URL(c.url).pathname, c.body])).toEqual([
+      ['POST', '/api/setup/libreoffice/find', undefined],
+      ['POST', '/api/setup/libreoffice', { enabled: true, path: '/opt/lo/program/soffice' }],
+      ['POST', '/api/setup/libreoffice', { enabled: false }],
+    ]);
+  });
+
   it('keeps the field reasons of an invalid request, strings only', async () => {
     answer(400, {
       statusCode: 400,

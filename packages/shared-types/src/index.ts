@@ -369,7 +369,11 @@ export type AuthCallbackError = (typeof AUTH_CALLBACK_ERRORS)[number];
  *     permissions switched on, or access.sessionsNotBefore); with autoLogin
  *     the web app may sign in again by itself.
  */
-export const SESSION_ERROR_CODES = ['session_missing', 'session_invalid', 'session_outdated'] as const;
+export const SESSION_ERROR_CODES = [
+  'session_missing',
+  'session_invalid',
+  'session_outdated',
+] as const;
 export type SessionErrorCode = (typeof SESSION_ERROR_CODES)[number];
 
 /**
@@ -2174,6 +2178,8 @@ export const SETUP_JOB_KINDS: readonly SetupJobKind[] = [
   'import-pack',
   'filesystem-root',
   'find-packs',
+  'find-libreoffice',
+  'libreoffice',
 ];
 export const SETUP_JOB_STATES: readonly SetupJobState[] = [
   'running',
@@ -2184,6 +2190,19 @@ export const SETUP_JOB_STATES: readonly SetupJobState[] = [
 
 /** At most this many entries in a `find-packs` result (SetupFindPacksResult). */
 export const SETUP_MAX_FOUND_PACKS = 20;
+
+/** At most this many installations in a `find-libreoffice` result (SetupFindLibreOfficeResult). */
+export const SETUP_MAX_FOUND_LIBREOFFICE = 8;
+
+/**
+ * The file names accepted for LibreOffice's program (compared in lower case), as
+ * `polder_sdk.libreoffice.BINARY_NAMES`; the gateway checks them again before it asks run-all.
+ */
+export const SETUP_LIBREOFFICE_BINARY_NAMES: readonly string[] = [
+  'soffice',
+  'soffice.exe',
+  'soffice.bin',
+];
 
 /** Every SetupErrorCode, so a client can tell the setup API's own errors from others. */
 export const SETUP_ERROR_CODES: readonly SetupErrorCode[] = [

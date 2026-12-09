@@ -334,5 +334,44 @@
     "failedFiles": "Bestanden die niet verwerkt konden worden: {{ count }}",
     "folders": "Mappen in de index",
     "noFolders": "Er is geen map ingesteld."
+  },
+  "libreoffice": {
+    "title": "Oudere Office-bestanden",
+    "intro": "Polder leest oudere Word- en Excel-bestanden (.doc en .xls) met eigen lezers, die tekst en getallen lezen. LibreOffice leest er meer van, zoals bestanden met afbeeldingen of uit Word 6 en 95. Polder levert LibreOffice nooit mee en downloadt het nooit. Je kunt een kopie aanzetten die al op deze computer is geïnstalleerd; Polder controleert die eerst en gebruikt hem in een eigen, beveiligd profiel. Je houdt die kopie zelf up-to-date.",
+    "notHere": "Deze instelling is alleen beschikbaar bij installaties voor één gebruiker. Een installatie met inloggen wordt door de beheerders ingesteld.",
+    "stateUnknown": "De huidige instelling wordt opgezocht…",
+    "stateOff": "Uit. Polder leest .doc- en .xls-bestanden met eigen lezers.",
+    "stateOn": "Aan. Polder leest .doc- en .xls-bestanden met LibreOffice {{ version }}, programma:",
+    "problem": "De opgeslagen instelling kon niet worden gelezen:",
+    "search": "Zoek naar LibreOffice",
+    "searchAgain": "Opnieuw zoeken",
+    "searching": "Bezig met zoeken…",
+    "cancelled": "Het zoeken is geannuleerd. Zoek opnieuw.",
+    "found": "Gevonden op deze computer:",
+    "foundNone": "Geen LibreOffice gevonden op de gebruikelijke plaatsen. Installeer het zelf en zoek opnieuw, of typ hieronder het pad van het programma.",
+    "foundVersion": "Versie {{ version }}",
+    "foundUnusable": "Niet bruikbaar:",
+    "useThis": "Aanzetten met deze",
+    "pathLabel": "Pad van het LibreOffice-programma",
+    "pathHint": "Het volledige pad van soffice, soffice.exe of soffice.bin. Polder controleert het en start het één keer om de versie te lezen, voordat er iets wordt opgeslagen.",
+    "pathName": "Het programma moet soffice, soffice.exe of soffice.bin heten.",
+    "turnOn": "Aanzetten",
+    "turnOff": "Uitzetten",
+    "outcome": {
+      "onRestarted": "LibreOffice staat aan. De documentenagent is opnieuw gestart en gebruikt het vanaf nu.",
+      "onLater": "LibreOffice staat aan. De documentenagent leest de instelling bij zijn volgende start; start Polder opnieuw om hem nu toe te passen.",
+      "offRestarted": "LibreOffice staat uit. De documentenagent is opnieuw gestart en gebruikt weer zijn eigen lezers.",
+      "offLater": "LibreOffice staat uit. De documentenagent leest de instelling bij zijn volgende start; start Polder opnieuw om hem nu toe te passen.",
+      "restartFailed": "De instelling is opgeslagen, maar de documentenagent is niet opnieuw gestart. Start Polder opnieuw om hem toe te passen."
+    },
+    "after": "Een wijziging geldt voor bestanden die vanaf nu worden gelezen. Bestanden die eerder zijn gelezen, of niet gelezen konden worden, worden pas opnieuw gelezen als ze veranderen. Kan LibreOffice een bestand niet lezen, dan probeert de ingebouwde lezer het.",
+    "why": {
+      "title": "Waarom zou ik LibreOffice gebruiken?",
+      "body": "De eigen lezers van Polder zijn snel en hebben niets extra nodig. Ze lezen de hoofdtekst van .doc-bestanden en de cellen van .xls-bestanden. Een geïnstalleerde LibreOffice leest meer:",
+      "parts": "Kop- en voetteksten, voetnoten, opmerkingen en tekstvakken in .doc-bestanden.",
+      "images": "Afbeeldingen in .doc- en .xls-bestanden, zodat OCR de tekst erin kan lezen.",
+      "old": "Bestanden uit Word 6.0/95 en Excel 5.0/95, die de eigen lezers als niet ondersteund markeren.",
+      "notNeeded": "Zijn je oudere bestanden vooral platte tekst en tabellen, dan heb je het niet nodig."
+    }
   }
 }

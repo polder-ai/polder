@@ -334,5 +334,44 @@
     "failedFiles": "Files that could not be processed: {{ count }}",
     "folders": "Folders in the index",
     "noFolders": "No folder is set up."
+  },
+  "libreoffice": {
+    "title": "Older Office files",
+    "intro": "Polder reads older Word and Excel files (.doc and .xls) with its own readers, which read text and numbers. LibreOffice reads more of them, such as files with images or from Word 6 and 95. Polder never ships or downloads LibreOffice. You can switch on a copy that is already installed on this computer; Polder checks it first and keeps it in its own protected profile. You keep that copy up to date yourself.",
+    "notHere": "This setting is available in single-user installations only. An installation with sign-in is set up by its operators.",
+    "stateUnknown": "Looking for the current setting…",
+    "stateOff": "Off. Polder reads .doc and .xls files with its own readers.",
+    "stateOn": "On. Polder reads .doc and .xls files with LibreOffice {{ version }}, program:",
+    "problem": "The saved setting could not be read:",
+    "search": "Search for LibreOffice",
+    "searchAgain": "Search again",
+    "searching": "Searching…",
+    "cancelled": "The search was cancelled. Search again.",
+    "found": "Found on this computer:",
+    "foundNone": "No LibreOffice found in the usual places. Install it yourself and search again, or type the path of its program below.",
+    "foundVersion": "Version {{ version }}",
+    "foundUnusable": "Cannot be used:",
+    "useThis": "Turn on with this one",
+    "pathLabel": "Path of the LibreOffice program",
+    "pathHint": "The full path of soffice, soffice.exe or soffice.bin. Polder checks it, and starts it once to read its version, before it saves anything.",
+    "pathName": "The program must be named soffice, soffice.exe or soffice.bin.",
+    "turnOn": "Turn on",
+    "turnOff": "Turn off",
+    "outcome": {
+      "onRestarted": "LibreOffice is on. The documents agent restarted and uses it from now on.",
+      "onLater": "LibreOffice is on. The documents agent reads the setting when it next starts; restart Polder to apply it now.",
+      "offRestarted": "LibreOffice is off. The documents agent restarted and uses its own readers again.",
+      "offLater": "LibreOffice is off. The documents agent reads the setting when it next starts; restart Polder to apply it now.",
+      "restartFailed": "The setting is saved, but the documents agent did not restart. Restart Polder to apply it."
+    },
+    "after": "A change applies to files read from now on. Files that were read before, or could not be read, are not read again until they change. When LibreOffice cannot read a file, the built-in reader tries it.",
+    "why": {
+      "title": "Why would I use LibreOffice?",
+      "body": "Polder's own readers are fast and need nothing extra. They read the main text of .doc files and the cells of .xls files. An installed LibreOffice reads more:",
+      "parts": "Headers, footers, footnotes, comments and text boxes in .doc files.",
+      "images": "Pictures in .doc and .xls files, so OCR can read the text in them.",
+      "old": "Files from Word 6.0/95 and Excel 5.0/95, which the own readers mark as unsupported.",
+      "notNeeded": "If your older files are mostly plain text and tables, you do not need it."
+    }
   }
 }

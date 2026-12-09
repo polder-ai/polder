@@ -64,6 +64,16 @@ per-process profile.**
 - **The setup jobs** `find-libreoffice` (read-only) and `libreoffice` (`enabled`, `path`) run
   through run-all and restart the documents agent; `python -m polder_sdk.libreoffice` does the same
   from a command line.
+- **The gateway and the Administration screen** reach those jobs through
+  `POST /api/setup/libreoffice/find` and `POST /api/setup/libreoffice`, with the same guards as
+  every setup route: single-user mode only (404 under sign-in), loopback Host and trusted Origin,
+  the admin cookie, JSON only. The gateway parses the body strictly (`enabled` is a boolean; a
+  `path` only with `true`, absolute, at most 1024 characters, named `soffice`, `soffice.exe` or
+  `soffice.bin`) and cuts the job results down to the contract in `packages/shared-types`, so a
+  path or a version that breaks the rules never reaches the page. The job validates the program
+  again. **Administration > Settings > Older Office files** lists what the search found, turns
+  the choice on or off, and says whether the agent restarted; a failed restart fails the job
+  (`progress.step: restart`) while the choice is saved. Under sign-in the section is not shown.
 
 ## Consequences
 
@@ -74,7 +84,8 @@ per-process profile.**
   the check does not read access control lists.
 - Not done yet: a minimum version, reading the version without starting the program (the doctor
   check), re-parsing the `.doc` and `.xls` files that earlier runs stored (the parser version does
-  not depend on the reader), the Administration and setup wizard screens, and sweeping stale
+  not depend on the reader), the optional line in the setup wizard's documents step (the
+  Administration screen exists), and sweeping stale
   `fsagent-lo-profile-*` folders that a killed worker leaves in the temporary folder (the agent
   has no start-up hook that knows no other worker is still using one).
 - The registry key names in the profile settings come from the documented LibreOffice

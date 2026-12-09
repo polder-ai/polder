@@ -262,8 +262,9 @@ uv run python -m polder_sdk.libreoffice disable                     # the built-
 version in `libreoffice.json` next to the agent's `config.yaml`. Restart Polder afterwards. While
 the switch is on, `doc` and `xls` use LibreOffice whatever `config.yaml` says; `disable` makes
 them use the built-in readers; without the file, `config.yaml` decides. The setup jobs
-`find-libreoffice` and `libreoffice` do the same for run-all; the Administration screen is
-[#239](https://github.com/polder-ai/polder/issues/239). See
+`find-libreoffice` and `libreoffice` do the same for run-all, and **Administration > Settings >
+Older Office files** uses them in single-user mode
+([Settings](../../docs/operations/settings.md#older-office-files-an-installed-libreoffice)). See
 [ADR 0021](../../docs/adr/0021-installed-libreoffice-opt-in.md).
 
 Switching does not parse again the `.doc` and `.xls` files that earlier runs stored: a file is

@@ -26,7 +26,9 @@
  * no change, and the value that applies shows again when the field loses focus. With `settings.locked` in
  * polder.yaml every field is read-only and a note says why.
  *
- * In single-user mode (the capabilities say `admin`) the page offers "Sign out": POST
+ * In single-user mode (the capabilities say `admin`) the page also shows "Older Office files"
+ * (OfficeFilesComponent, #239: an installed LibreOffice for .doc and .xls, switched on or off by
+ * setup jobs, apart from Save; the setup routes exist only in that mode) and offers "Sign out": POST
  * /admin/logout ends every admin session on the gateway and clears this browser's cookie;
  * then the app returns to the chat.
  *
@@ -72,6 +74,7 @@ import {
   nearestPassingTone,
 } from '../../services/palette.util';
 import { LogoUploadComponent } from './logo-upload.component';
+import { OfficeFilesComponent } from './office-files.component';
 import { PalettePreviewComponent } from './palette-preview.component';
 
 type Values = Record<AppSettingKey, string>;
@@ -194,7 +197,13 @@ export function changedSettings(
 
 @Component({
   selector: 'pl-settings',
-  imports: [TranslocoPipe, I18nTextPipe, LogoUploadComponent, PalettePreviewComponent],
+  imports: [
+    TranslocoPipe,
+    I18nTextPipe,
+    LogoUploadComponent,
+    OfficeFilesComponent,
+    PalettePreviewComponent,
+  ],
   template: `
     <div class="page">
       <h1>{{ 'admin.settings.title' | transloco }}</h1>
@@ -441,6 +450,7 @@ export function changedSettings(
       }
 
       @if (localAdmin()) {
+        <pl-office-files />
         <div class="sign-out">
           <button type="button" class="pl-btn" data-testid="settings-sign-out" (click)="signOut()">
             {{ 'admin.settings.signOut' | transloco }}
@@ -606,7 +616,9 @@ export class SettingsPageComponent {
     const saved = this.stored();
     const values = this.values();
     return (
-      saved !== null && values !== null && Object.keys(changedSettings(saved, values, this.overridden())).length > 0
+      saved !== null &&
+      values !== null &&
+      Object.keys(changedSettings(saved, values, this.overridden())).length > 0
     );
   });
 

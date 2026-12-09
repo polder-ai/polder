@@ -9,18 +9,21 @@
  * request); without it the answer is 400 `network_not_confirmed`, before anything else.
  */
 
-import { isAbsolute } from 'node:path';
+import { basename, isAbsolute } from 'node:path';
 
 import {
   SETUP_JOB_ID_PATTERN,
   SETUP_JOB_KINDS,
   SETUP_JOB_STATES,
+  SETUP_LIBREOFFICE_BINARY_NAMES,
   SETUP_LICENSE_TOKEN_PATTERN,
+  SETUP_MAX_FOUND_LIBREOFFICE,
   SETUP_MAX_FOUND_PACKS,
   SETUP_MAX_LICENSES,
   SETUP_MAX_PATH_LENGTH,
   SETUP_PROFILE_ID_PATTERN,
   type SetupFolderRequest,
+  type SetupLibreOfficeRequest,
   type SetupModelsDownloadRequest,
   type SetupModelsImportRequest,
 } from '@polder-ai/shared-types';
@@ -33,7 +36,9 @@ export {
   SETUP_JOB_ID_PATTERN,
   SETUP_JOB_KINDS,
   SETUP_JOB_STATES,
+  SETUP_LIBREOFFICE_BINARY_NAMES,
   SETUP_LICENSE_TOKEN_PATTERN,
+  SETUP_MAX_FOUND_LIBREOFFICE,
   SETUP_MAX_FOUND_PACKS,
   SETUP_MAX_LICENSES,
   SETUP_MAX_PATH_LENGTH,
@@ -117,6 +122,41 @@ export function parseFolderRequest(body: unknown): SetupFolderRequest {
   checkPath(record['path'], errors);
   if (Object.keys(errors).length > 0) throw SetupException.invalid(errors);
   return { path: record['path'] as string };
+}
+
+/**
+ * Why `value` is not the path of LibreOffice's program, or null when it is: an acceptable
+ * absolute path whose file name is `soffice`, `soffice.exe` or `soffice.bin` (any case). The job
+ * checks the name again, and what the path leads to (ADR 0021).
+ */
+export function libreOfficeProgramProblem(value: unknown): string | null {
+  const problem = pathProblem(value);
+  if (problem !== null) return problem;
+  const name = basename(value as string).toLowerCase();
+  if (!SETUP_LIBREOFFICE_BINARY_NAMES.includes(name)) {
+    return `must be named ${SETUP_LIBREOFFICE_BINARY_NAMES.join(', ')}`;
+  }
+  return null;
+}
+
+/**
+ * Body of POST /api/setup/libreoffice: `{enabled: true, path}` or `{enabled: false}`. A `path`
+ * belongs to `enabled: true` only.
+ */
+export function parseLibreOfficeRequest(body: unknown): SetupLibreOfficeRequest {
+  const record = objectBody(body, ['enabled', 'path']);
+  const errors: FieldErrors = {};
+  const enabled = record['enabled'];
+  if (typeof enabled !== 'boolean') {
+    errors['enabled'] = 'must be true or false';
+  } else if (enabled) {
+    const problem = libreOfficeProgramProblem(record['path']);
+    if (problem !== null) errors['path'] = problem;
+  } else if (record['path'] !== undefined) {
+    errors['path'] = 'goes with enabled: true only';
+  }
+  if (Object.keys(errors).length > 0) throw SetupException.invalid(errors);
+  return enabled === true ? { enabled: true, path: record['path'] as string } : { enabled: false };
 }
 
 export function parseJobId(value: unknown): string {
