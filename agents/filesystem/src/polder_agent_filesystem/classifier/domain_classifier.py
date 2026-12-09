@@ -51,13 +51,26 @@ from polder_sdk.locale import Catalog
 logger = logging.getLogger("filesystem.classifier")
 
 #: Errors that mean the classifier server could not be reached at all, as opposed to a server
-#: that answered badly. The Ollama client turns httpx.ConnectError into the built-in
-#: ConnectionError; the inference-server client lets httpx's own errors through.
+#: that answered badly. The inference-server client lets httpx's own errors through. The
+#: Ollama client turns httpx.ConnectError into a bare built-in ConnectionError (exactly that
+#: class; see is_unreachable).
 UNREACHABLE_ERRORS: tuple[type[BaseException], ...] = (
-    ConnectionError,
+    ConnectionRefusedError,
     httpx.ConnectError,
     httpx.ConnectTimeout,
 )
+
+
+def is_unreachable(error: BaseException) -> bool:
+    """True when ``error`` says the server could not be reached, so later calls would fail too.
+
+    Deliberately narrow: a connection reset or broken pipe in the middle of a request
+    (ConnectionResetError, httpx.ReadError, ...) is a failure on this file, as the server may
+    have dropped just this request. The next file shows whether the server is down. Only the
+    bare ConnectionError counts of that family, because the Ollama client raises exactly that
+    for a refused connection; its subclasses (reset, aborted, broken pipe) do not.
+    """
+    return isinstance(error, UNREACHABLE_ERRORS) or type(error) is ConnectionError
 
 
 def create_backend(settings: Settings, catalog: Catalog | None = None) -> Any:
@@ -447,7 +460,7 @@ class DomainClassifier:
                 method="fallback",
                 rationale=f"error: {type(e).__name__}",
                 input_hash=None,
-                unreachable=isinstance(e, UNREACHABLE_ERRORS),
+                unreachable=is_unreachable(e),
             )
         return result
 

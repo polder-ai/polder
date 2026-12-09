@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import logging
 import re
-import time
+import sqlite3
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -46,12 +48,19 @@ class FakeServer:
     def __init__(self) -> None:
         self.down = False
         self.questions: list[str] = []
+        # Called with each question before it is answered, on the requesting thread.
+        self.before: Callable[[str], None] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         question = json.loads(request.content)["messages"][1]["content"]
         self.questions.append(question)
+        if self.before is not None:
+            self.before(question)
         if self.down:
             raise httpx.ConnectError("connection refused", request=request)
+        if "reset" in question:
+            # The server dropped this one request: a failure on the file, not an outage.
+            raise httpx.ReadError("connection reset by peer", request=request)
         if "broken" in question:
             return httpx.Response(500, text="model crashed")
         if "invoice" in question:
@@ -226,7 +235,7 @@ def test_while_down_keywords_still_classify_and_a_changed_file_keeps_its_domain(
 
     server.down = True
     server.questions.clear()
-    time.sleep(0.02)  # a different mtime on coarse filesystems
+    # Longer than before: the size alone marks it changed, whatever the mtime resolution.
     (root / "terms.txt").write_text("General terms of the agreement, second edition.", "utf-8")
     (root / "finance").mkdir()
     (root / "finance" / "budget.txt").write_text("Budget for next year.", encoding="utf-8")
@@ -289,6 +298,24 @@ def _scanned(name: str) -> ScannedFile:
     )
 
 
+def _as_written_by_older_code(path: Path) -> None:
+    """Reset the data-migration marker, as in a database older code created."""
+    con = sqlite3.connect(path)
+    try:
+        con.execute("PRAGMA user_version = 0")
+        con.commit()
+    finally:
+        con.close()
+
+
+def _user_version(path: Path) -> int:
+    con = sqlite3.connect(path)
+    try:
+        return int(con.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        con.close()
+
+
 def test_opening_an_index_from_older_code_reopens_its_failed_classifications(
     tmp_path: Path,
 ) -> None:
@@ -298,18 +325,24 @@ def test_opening_an_index_from_older_code_reopens_its_failed_classifications(
     db.initialize()
     failed = db.insert_file(_scanned("failed.txt"), "h1")
     fine = db.insert_file(_scanned("fine.txt"), "h2")
-    db.update_after_parse(failed, "text", 2, 1, 1.0, "h1")
-    db.update_after_parse(fine, "text", 2, 1, 1.0, "h2")
+    newer = db.insert_file(_scanned("newer.txt"), "h3")
+    for fid, h in ((failed, "h1"), (fine, "h2"), (newer, "h3")):
+        db.update_after_parse(fid, "text", 2, 1, 1.0, h)
     old_error = ClassificationResult(
         domain="GENERAL", confidence=0.0, method="fallback", input_hash="cached-error"
     )
     db.update_after_classify(failed, old_error, CLASSIFICATION_VERSION)
+    # The error result also went into the rollback history, under an older version.
+    db.archive_generation(failed, keep=1)
     db.update_after_classify(
         fine,
         ClassificationResult(domain="LEGAL", confidence=0.9, input_hash="real"),
         CLASSIFICATION_VERSION,
     )
+    # Written by NEWER code (a downgrade): not this code's to judge.
+    db.update_after_classify(newer, old_error, CLASSIFICATION_VERSION + 1)
     db.close()
+    _as_written_by_older_code(path)
 
     reopened = Database(path)
     reopened.initialize()
@@ -320,5 +353,180 @@ def test_opening_an_index_from_older_code_reopens_its_failed_classifications(
         assert rows["failed.txt"]["domain"] == "GENERAL"  # stays searchable until then
         assert rows["fine.txt"]["classification_version"] == CLASSIFICATION_VERSION
         assert rows["fine.txt"]["classification_input_hash"] == "real"
+        assert rows["newer.txt"]["classification_version"] == CLASSIFICATION_VERSION + 1
+        assert rows["newer.txt"]["classification_input_hash"] == "cached-error"
+        archived = reopened._query(
+            "SELECT classification_version FROM file_versions WHERE file_id = ?", (failed,)
+        )
+        assert [r["classification_version"] for r in archived] == [None]
+        # A rollback restores it as still to be classified, not as a final fallback.
+        assert reopened.rollback_file(failed) is True
+        restored = _rows(reopened)["failed.txt"]
+        assert restored["classification_version"] is None
+        assert restored["classification_input_hash"] is None
     finally:
         reopened.close()
+
+
+def test_the_migration_runs_once_per_database(tmp_path: Path) -> None:
+    """Its scan reads every row, full text included: not on every open."""
+    path = tmp_path / "filesystem.db"
+    db = Database(path)
+    db.initialize()
+    db.close()
+    assert _user_version(path) >= 1
+
+    db = Database(path)
+    db.initialize()
+    fid = db.insert_file(_scanned("given-up.txt"), "h1")
+    db.update_after_parse(fid, "text", 2, 1, 1.0, "h1")
+    # What this code stores on purpose for a file the classifier keeps failing on.
+    db.update_after_classify(
+        fid,
+        ClassificationResult(domain="GENERAL", confidence=0.0, method="fallback"),
+        CLASSIFICATION_VERSION,
+    )
+    db.close()
+
+    reopened = Database(path)
+    reopened.initialize()
+    try:
+        assert _rows(reopened)["given-up.txt"]["classification_version"] == (CLASSIFICATION_VERSION)
+    finally:
+        reopened.close()
+
+
+def test_an_outage_during_a_content_change_keeps_the_rollback_history(
+    env, server: FakeServer
+) -> None:
+    settings, db, root = env
+    assert settings.storage.keep_previous_generations == 1
+    (root / "terms.txt").write_text("Terms, first edition.", encoding="utf-8")
+    _run(settings, db)
+
+    server.down = True
+    (root / "terms.txt").write_text("Terms, second edition, rewritten.", encoding="utf-8")
+    _run(settings, db)
+
+    server.down = False
+    back = _run(settings, db)
+    assert back.files_resumed == 1
+
+    archived = db._query("SELECT full_text, classification_version FROM file_versions")
+    assert [(r["full_text"], r["classification_version"]) for r in archived] == [
+        ("Terms, first edition.", CLASSIFICATION_VERSION)
+    ]
+    fid = db._query("SELECT id FROM files")[0]["id"]
+    assert db.rollback_file(fid) is True
+    assert db.get_full_text(fid) == "Terms, first edition."
+    restored = _rows(db)["terms.txt"]
+    assert restored["classification_version"] == CLASSIFICATION_VERSION
+    # The cache key belonged to the second edition; it must not vouch for the first.
+    assert restored["classification_input_hash"] is None
+
+
+def test_a_file_the_server_keeps_failing_on_is_given_up_after_the_configured_runs(
+    env, server: FakeServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings, db, root = env
+    settings.classifier.max_failed_classifications = 3
+    (root / "a.txt").write_text("A broken document.", encoding="utf-8")
+
+    def run_pending() -> None:
+        assert _run(settings, db).files_unclassified == 1
+        assert _rows(db)["a.txt"]["classification_version"] is None
+
+    run_pending()
+    run_pending()
+    # New content, new attempts: the two failures above no longer count.
+    (root / "a.txt").write_text("A broken document, now a bit longer.", encoding="utf-8")
+    run_pending()
+    # An unreachable server says nothing about the file: it does not count either.
+    server.down = True
+    run_pending()
+    server.down = False
+    run_pending()
+
+    with caplog.at_level(logging.WARNING):
+        given_up_run = _run(settings, db)
+
+    assert given_up_run.files_unclassified == 0
+    row = _rows(db)["a.txt"]
+    assert row["domain"] == "GENERAL"
+    assert row["classification_version"] == CLASSIFICATION_VERSION
+    assert row["classification_input_hash"] is None  # never a cache entry
+    given_up = [r for r in caplog.records if "given up" in r.getMessage()]
+    assert len(given_up) == 1
+    assert "a.txt" not in given_up[0].getMessage()
+
+    server.questions.clear()
+    assert _run(settings, db).files_skipped == 1
+    assert server.questions == []
+
+
+def test_a_connection_reset_fails_one_file_and_the_run_goes_on(env, server: FakeServer) -> None:
+    settings, db, root = env
+    (root / "a.txt").write_text("A reset document.", encoding="utf-8")
+    (root / "b.txt").write_text("An invoice.", encoding="utf-8")
+    (root / "c.txt").write_text("The agreement.", encoding="utf-8")
+
+    result = _run(settings, db)
+
+    assert result.files_unclassified == 1
+    assert len(server.files_asked()) == 3  # the reset did not stop the run
+    rows = _rows(db)
+    assert rows["a.txt"]["classification_version"] is None
+    assert rows["b.txt"]["domain"] == "FINANCE"
+    assert rows["c.txt"]["domain"] == "LEGAL"
+
+
+def test_an_outage_with_several_files_in_flight_counts_every_file_once(
+    env, server: FakeServer
+) -> None:
+    """Three requests are in flight together when the server goes down."""
+    settings, db, root = env
+    settings.classifier.max_concurrent_classify = 3
+    settings.classifier.keyword_pre_pass = True
+    for n in range(6):
+        (root / f"doc{n}.txt").write_text(f"Agreement number {n}.", encoding="utf-8")
+    (root / "finance").mkdir()
+    for n in range(2):
+        (root / "finance" / f"budget{n}.txt").write_text(f"Budget {n}.", encoding="utf-8")
+
+    # The server holds the first three requests until all three have arrived, then goes down
+    # under them; the backend's own retries of those requests find it down too.
+    in_flight = threading.Barrier(3, timeout=10)
+    first_seen: set[str] = set()
+    lock = threading.Lock()
+
+    def going_down(question: str) -> None:
+        with lock:
+            arriving = question not in first_seen
+            first_seen.add(question)
+        if arriving:
+            # A fourth file would wait here until the timeout and fail the test.
+            in_flight.wait()
+        server.down = True
+
+    server.before = going_down
+
+    down = _run(settings, db)
+
+    assert down.status == "done"
+    assert down.files_failed == 0
+    assert len(server.files_asked()) == 3  # only the three in flight reached the server
+    assert down.files_unclassified == 6
+    rows = _rows(db)
+    budgets = [r for name, r in rows.items() if name.startswith("budget")]
+    assert [r["domain"] for r in budgets] == ["FINANCE", "FINANCE"]
+    pending = [r for r in rows.values() if r["classification_version"] is None]
+    assert len(pending) == 6
+
+    server.before = None
+    server.down = False
+    server.questions.clear()
+    back = _run(settings, db)
+    assert back.files_resumed == 6
+    assert back.files_unclassified == 0
+    assert len(server.files_asked()) == 6
+    assert all(r["classification_version"] == CLASSIFICATION_VERSION for r in _rows(db).values())

@@ -185,6 +185,24 @@ def test_an_unreachable_server_is_reported_as_such(settings, db, error):
     assert result.input_hash is None
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionResetError("connection reset by peer"),
+        BrokenPipeError("broken pipe"),
+        httpx.ReadError("connection reset by peer"),
+        httpx.RemoteProtocolError("server disconnected"),
+    ],
+    ids=["reset", "broken-pipe", "httpx-read-error", "httpx-disconnected"],
+)
+def test_a_connection_dropped_mid_request_is_a_failure_on_the_file(settings, db, error):
+    """The server may have dropped only this request: the next file shows whether it is down."""
+    clf = DomainClassifier(settings, db, backend=_UnreachableBackend(error))
+    result = clf.classify_file(_file(db), "docs\\x.docx", "x.docx", "text")
+    assert result.method == "fallback"
+    assert result.unreachable is False
+
+
 def test_classify_without_backend_uses_keywords_only(settings, db):
     backend = FakeBackend([{"domain": "LEGAL", "confidence": 0.9}])
     clf = DomainClassifier(settings, db, backend=backend)

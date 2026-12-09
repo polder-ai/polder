@@ -30,9 +30,13 @@ that file, gets no final domain. It keeps the domain it had, or the fallback dom
 so it stays searchable. The next run classifies it again from its stored text, without parsing it
 again. After the first refused connection a run stops calling the classifier and classifies the
 remaining files by the keyword pre-pass only. The run ends as finished and logs one warning with the
-number of files it could not classify (`N unclassified` in the partition line). A model answer that
-lands on the fallback domain on purpose, such as one below `classifier.confidence_threshold`, is
-final.
+number of files it could not classify (`N unclassified` in the partition line). A connection that
+drops in the middle of a request counts as a failure on that file, not as a server that is down. A
+file the server answers with an error in `classifier.max_failed_classifications` runs in a row
+(default 3; runs while the server is unreachable do not count) is stored in the fallback domain as
+final, until its content changes. A model answer that lands on the fallback domain on purpose, such
+as one below `classifier.confidence_threshold`, is final. A file waiting to be classified again is
+never archived as a generation, so `--rollback` still restores the last classified one.
 
 ## Install
 

@@ -13,7 +13,10 @@ A file the classifier could not classify (server unreachable, or an error) is no
 classified: it keeps its domain (a new file gets the fallback domain) with a NULL classification
 version, so the next run classifies it again from its stored text (``resume_classify``). After
 the first connection error the rest of the run uses only what needs no server (the keyword
-pre-pass and the cache); the run reports the count in ``files_unclassified``.
+pre-pass and the cache); the run reports the count in ``files_unclassified``. A file the server
+answered with an error for ``classifier.max_failed_classifications`` runs in a row is stored in the
+fallback domain as final, until its content changes. A pending file is never archived as a
+generation, so a rollback still finds the last classified one.
 
 Embedding never runs here: the index rebuild (``cli/rebuild_index.py``) is
 spawned as a subprocess by the caller (the pipeline command, the scheduler, or
@@ -592,6 +595,8 @@ class PipelineOrchestrator:
             logger.info("Classify phase: %d files (concurrency %d)", total_cls, max_workers)
             method_counts: dict[str, int] = {}
             fallback_domain = self.settings.domains.fallback_domain
+            max_failures = max(1, self.settings.classifier.max_failed_classifications)
+            given_up = 0
             # Set by the first file whose classifier call could not reach the server. From then
             # on the rest of the run asks no server (each call would wait through the backend's
             # retries first) and those files wait for the next run.
@@ -621,7 +626,19 @@ class PipelineOrchestrator:
                             "Classifier not reachable: the remaining files of this run are "
                             "classified by keywords only, the others again on the next run"
                         )
-                    if cls_result is None or cls_result.method == "fallback":
+                    pending = cls_result is None or cls_result.method == "fallback"
+                    if (
+                        cls_result is not None
+                        and pending
+                        and not cls_result.unreachable
+                        and self.db.record_classification_failure(file_id) >= max_failures
+                    ):
+                        # The server answered, with an error, for this file in run after run:
+                        # store the fallback as final rather than ask it again on every run.
+                        # A new parse (the file changed) gives it new attempts.
+                        pending = False
+                        given_up += 1
+                    if pending:
                         # Not classified: an error, or skipped while the server was down. Never
                         # stored as a classification, so the next run tries again.
                         domain = self.db.mark_classification_pending(file_id, fallback_domain)
@@ -640,7 +657,10 @@ class PipelineOrchestrator:
                             domain,
                         )
                     else:
+                        assert cls_result is not None  # pending otherwise
                         if item.reason == "resume_classify":
+                            # Skips a pending row (no classification version): the last real
+                            # generation stays the one to roll back to.
                             self.db.archive_generation(file_id, keep=keep)
                         self.db.update_after_classify(file_id, cls_result, CLASSIFICATION_VERSION)
                         if cls_result.domain not in result.domains_touched:
@@ -675,6 +695,16 @@ class PipelineOrchestrator:
             degraded = result.unclassified_summary_line()
             if degraded:
                 logger.warning(degraded)
+            if given_up:
+                # A count only: the per-file lines above name the files.
+                logger.warning(
+                    "Classification given up: the classifier failed on %d %s in %d runs in a "
+                    "row; stored in the fallback domain until the content changes "
+                    "(classifier.max_failed_classifications)",
+                    given_up,
+                    "file" if given_up == 1 else "files",
+                    max_failures,
+                )
 
         result.status = "done"
         self.db.finish_run(result.run_id, result, rebuild_follows=rebuild_follows)

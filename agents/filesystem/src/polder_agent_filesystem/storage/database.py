@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from polder_agent_filesystem.pipeline.versioning import CLASSIFICATION_VERSION
 from polder_sdk.runfile import pid_alive as _pid_alive
 
 logger = logging.getLogger("filesystem.storage")
@@ -79,6 +80,9 @@ CREATE TABLE IF NOT EXISTS files (
     classification_version INTEGER,
     classification_input_hash TEXT,
     classified_at TEXT,
+    -- Runs in a row in which the classifier failed on this file (an unreachable server does
+    -- not count); NULL after a classification or a new parse.
+    classification_attempts INTEGER,
     embedding_version INTEGER,
     embedded_text_hash TEXT,
     status TEXT NOT NULL DEFAULT 'active',
@@ -148,6 +152,10 @@ _PIPELINE_RUN_COLUMNS = (
     ("pid", "INTEGER"),
     ("rebuild_status", "TEXT"),
 )
+
+#: ``PRAGMA user_version`` once the data migrations below have run. A database opened at a lower
+#: version runs the missing ones once, in the transaction that records the new version.
+_DATA_VERSION = 1
 
 #: Longest error_message a pipeline_runs row keeps: a short reason, never a traceback.
 RUN_ERROR_MAX_CHARS = 500
@@ -266,6 +274,15 @@ class Database:
         if "file_created" not in cols:
             conn.execute("ALTER TABLE files ADD COLUMN file_created REAL")
             logger.info("Migration: added files.file_created")
+        if "classification_attempts" not in cols:
+            try:
+                conn.execute("ALTER TABLE files ADD COLUMN classification_attempts INTEGER")
+            except sqlite3.OperationalError as e:
+                # Another process opening the same old database won the race (see below).
+                if "duplicate column" not in str(e).lower():
+                    raise
+            else:
+                logger.info("Migration: added files.classification_attempts")
         run_cols = {r["name"] for r in conn.execute("PRAGMA table_info(pipeline_runs)")}
         for name, sql_type in _PIPELINE_RUN_COLUMNS:
             if name in run_cols:
@@ -279,7 +296,15 @@ class Database:
                     raise
             else:
                 logger.info("Migration: added pipeline_runs.%s", name)
-        self._migrate_failed_classifications(conn)
+        # Data migrations scan whole tables, so they run once per database, not on every open:
+        # reading the version is a header read. Two processes opening an old database at the
+        # same moment may both run them; they are idempotent. initialize() commits the UPDATEs
+        # and the new version together (the UPDATE opened the transaction).
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < 1:
+            self._migrate_failed_classifications(conn)
+        if version < _DATA_VERSION:
+            conn.execute(f"PRAGMA user_version = {_DATA_VERSION:d}")
 
     @staticmethod
     def _migrate_failed_classifications(conn: sqlite3.Connection) -> None:
@@ -288,29 +313,37 @@ class Database:
         Older code stored a classifier error (an unreachable server, for one) as a final result:
         the fallback domain, confidence 0.0, the current classification version, and an input
         hash that later answered every lookup from the cache. Such a file was never classified
-        again until its content changed. Confidence 0.0 marks exactly those rows: since
-        classification version 11 no successful classification stores it (the keyword pre-pass
-        stores 0.9, and a model's confidence is None or in (0, 1]). NULLing the version and the
-        input hash makes the next run classify them again, without parsing them again.
+        again until its content changed. In a database older code wrote, confidence 0.0 marks
+        exactly those rows: since classification version 11 no successful classification stores
+        it (the keyword pre-pass stores 0.9, and a model's confidence is None or in (0, 1]).
+        NULLing the version and the input hash makes the next run classify them again, without
+        parsing them again. The archived generations get the same treatment, so ``--rollback``
+        cannot restore such a result as final.
 
-        Read first and written only when such a row exists, so opening a database normally
-        takes no write lock here; once the rows are fixed the check finds nothing.
+        Runs once per database (``PRAGMA user_version``): from this code on, a file the
+        classifier keeps failing on is stored with confidence 0.0 on purpose
+        (``classifier.max_failed_classifications``). Rows with a classification version newer
+        than this code's are left alone, as everywhere else.
         """
-        stale = conn.execute(
-            "SELECT 1 FROM files WHERE domain_confidence = 0 "
-            "AND classification_version IS NOT NULL LIMIT 1"
-        ).fetchone()
-        if stale is None:
-            return
         cur = conn.execute(
             "UPDATE files SET classification_version = NULL, classification_input_hash = NULL "
-            "WHERE domain_confidence = 0 AND classification_version IS NOT NULL"
+            "WHERE domain_confidence = 0 AND classification_version IS NOT NULL "
+            "AND classification_version <= ?",
+            (CLASSIFICATION_VERSION,),
         )
-        logger.info(
-            "Migration: %d documents whose classification failed are classified again on the "
-            "next run",
-            cur.rowcount,
+        archived = conn.execute(
+            "UPDATE file_versions SET classification_version = NULL "
+            "WHERE domain_confidence = 0 AND classification_version IS NOT NULL "
+            "AND classification_version <= ?",
+            (CLASSIFICATION_VERSION,),
         )
+        if cur.rowcount or archived.rowcount:
+            logger.info(
+                "Migration: %d documents (and %d archived generations) whose classification "
+                "failed are classified again on the next run",
+                cur.rowcount,
+                archived.rowcount,
+            )
 
     def close(self) -> None:
         if self._conn is not None:
@@ -533,6 +566,11 @@ class Database:
 
         Keeps at most ``keep`` previous generations per file (older rows are
         pruned). Called BEFORE overwriting a file's text or classification.
+
+        A file that was never classified, or whose classification is pending (the classifier
+        could not be reached or failed, see mark_classification_pending), is not a generation to
+        roll back to: archiving it would prune the last real generation instead. Nothing is
+        archived then.
         """
         row = self._query(
             "SELECT full_text, text_hash, domain, domain_confidence, parser_version, "
@@ -541,6 +579,8 @@ class Database:
         )
         if not row or row[0]["full_text"] is None:
             return  # nothing processed yet — nothing to archive
+        if row[0]["classification_version"] is None:
+            return  # parsed but not classified: not a complete generation
         r = row[0]
         self._execute(
             "INSERT INTO file_versions (file_id, full_text, text_hash, domain, "
@@ -573,11 +613,15 @@ class Database:
         mtime: float,
         content_hash: str,
     ) -> None:
-        """Store parse output; nulls the embed sentinel so re-embed triggers."""
+        """Store parse output; nulls the embed sentinel so re-embed triggers.
+
+        New text starts with no failed classification attempts.
+        """
         self._execute(
             "UPDATE files SET full_text = ?, text_hash = ?, parser_version = ?, "
             "parsed_at = ?, size_bytes = ?, mtime = ?, content_hash = ?, "
             "embedded_text_hash = NULL, status = 'active', error_message = NULL, "
+            "classification_attempts = NULL, "
             "last_seen_at = ? WHERE id = ?",
             (
                 full_text,
@@ -608,7 +652,7 @@ class Database:
         self._execute(
             "UPDATE files SET domain = ?, prev_domain = COALESCE(?, prev_domain), "
             "domain_confidence = ?, classification_version = ?, "
-            "classification_input_hash = ?, classified_at = ?, "
+            "classification_input_hash = ?, classified_at = ?, classification_attempts = NULL, "
             "embedded_text_hash = CASE WHEN ? THEN NULL ELSE embedded_text_hash END "
             "WHERE id = ?",
             (
@@ -639,6 +683,20 @@ class Database:
         )
         rows = self._query("SELECT domain FROM files WHERE id = ?", (file_id,))
         return str(rows[0]["domain"]) if rows and rows[0]["domain"] else fallback_domain
+
+    def record_classification_failure(self, file_id: int) -> int:
+        """Count a run in which the classifier failed on this file; return the count so far.
+
+        Only for a server that answered with an error: an unreachable server says nothing about
+        the file. Reset by update_after_classify and update_after_parse.
+        """
+        self._execute(
+            "UPDATE files SET classification_attempts = COALESCE(classification_attempts, 0) + 1 "
+            "WHERE id = ?",
+            (file_id,),
+        )
+        rows = self._query("SELECT classification_attempts FROM files WHERE id = ?", (file_id,))
+        return int(rows[0]["classification_attempts"] or 0) if rows else 0
 
     def mark_error(self, file_id: int, message: str) -> None:
         self._execute(
@@ -899,6 +957,9 @@ class Database:
         Returns True when a generation was restored. The restored row gets a
         NULL embed sentinel so the shard rebuild picks it up; when the domain
         differs, prev_domain is set so the now-stale shard is rebuilt too.
+        The classification cache key is cleared: it belongs to the generation
+        being replaced, and a later lookup must not pair it with the restored
+        domain.
         """
         gens = self._query(
             "SELECT * FROM file_versions WHERE file_id = ? "
@@ -915,7 +976,7 @@ class Database:
             "UPDATE files SET full_text = ?, text_hash = ?, domain = ?, "
             "prev_domain = COALESCE(?, prev_domain), domain_confidence = ?, "
             "parser_version = ?, classification_version = ?, "
-            "embedded_text_hash = NULL WHERE id = ?",
+            "classification_input_hash = NULL, embedded_text_hash = NULL WHERE id = ?",
             (
                 g["full_text"],
                 g["text_hash"],
