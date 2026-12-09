@@ -32,6 +32,7 @@ import type { AnswerCode, AskRequest, AskResponse, Snippet } from '@polder-ai/sh
 import {
   answerText,
   DEFAULT_LANGUAGE,
+  isAnswerText,
   GATEWAY_LANGUAGE,
   type Language,
 } from '../common/answer-texts';
@@ -168,12 +169,10 @@ export class AskService {
     // Strictly `true`: a fusion service that predates the flag omits it.
     const uncited = fusionRes.uncited === true;
     // A project answer that used fewer documents than the project holds says so (#318).
-    const note = await projectCoverageNote(
-      this.projects,
-      req.projectId,
-      fusionInputSnippets,
-      readSetting(this.language),
-    );
+    const language = readSetting(this.language);
+    const note = isAnswerText(fusionRes.answer, language)
+      ? await projectCoverageNote(this.projects, req.projectId, fusionInputSnippets, language)
+      : undefined;
     if (note !== undefined) fusionRes.answer += note;
 
     if (threadId) {

@@ -208,7 +208,7 @@ with its default:
 | `temperature` | `POLDER_FUSION_TEMPERATURE` | `0.1` | Sampling temperature, 0.0 to 2.0; low keeps grounded answers stable and cited |
 | `seed` | `POLDER_FUSION_SEED` | none | Sampling seed for reproducible runs; not sent when unset |
 | `tokenBudgetPerSource` | `POLDER_FUSION_TOKEN_BUDGET_PER_SOURCE` | `2000` | Approximate token budget per snippet |
-| `contextBudgetTokens` | `POLDER_FUSION_CONTEXT_BUDGET_TOKENS` | `5000` | Approximate token budget of all snippets together; many snippets share it equally |
+| `contextBudgetTokens` | `POLDER_FUSION_CONTEXT_BUDGET_TOKENS` | `5000` | Approximate token budget of all snippets together, after the question and the previous answer; many snippets share it equally (also in global search: 5 snippets get at most 1000 tokens each). A snippet is also cut at 3 characters per token, because numbers and Dutch text take more tokens per word than the word estimate |
 | `startupProbeDelaysS` | `POLDER_FUSION_STARTUP_PROBE_DELAYS_S` | `[1, 2, 4, 8, 8, 8, 8]` | Delays between startup probes (s) |
 | `minRerankScore` | `POLDER_FUSION_MIN_RERANK_SCORE` | none (off); `-5.0` in `polder.example.yaml` | Relevance gate: abstain below this best rerank score (see below) |
 

@@ -9,6 +9,7 @@ from polder_fusion.prompt import (
     abstain_phrase,
     build_messages,
     build_prompt,
+    estimate_tokens,
     per_source_budget,
     system_prompt,
 )
@@ -287,3 +288,25 @@ def test_previous_answer_cannot_close_its_envelope() -> None:
     prompt = build_prompt("Follow-up?", [], thread_summary=hostile)
     assert prompt.count("</previous_answer>") == 1
     assert "&lt;/previous_answer&gt;" in prompt
+
+
+def test_a_snippet_is_also_cut_by_characters() -> None:
+    # Numeric tables and Dutch text take more tokens per word than the word heuristic assumes.
+    dense = " ".join(["1234567890123456"] * 400)  # 400 words of 16 characters
+    prompt = build_prompt("Q?", [_snip("wiki-1", dense)], token_budget_per_source=500)
+    body_start = prompt.find('<snippet id="wiki-1"')
+    body = prompt[body_start : prompt.find("</snippet>", body_start)]
+    assert len(body) < 500 * 3 + 200
+    assert "[...]" in body
+
+
+def test_a_chunk_is_not_cut_when_few_snippets_share_the_budget() -> None:
+    chunk = ("Het tarief per kilo stijgt met 2,5 procent. " * 45)[:2000]
+    prompt = build_prompt("Q?", [_snip("prj-0-1", chunk)], token_budget_per_source=2000)
+    assert "[...]" not in prompt
+
+
+def test_estimate_tokens_is_conservative_and_handles_none() -> None:
+    assert estimate_tokens(None) == 0
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("abcd") == 2

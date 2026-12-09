@@ -234,7 +234,14 @@ def _render(request: FusionRequest, settings: FusionSettings) -> str | list[dict
         "token_budget_per_source": prompt_mod.per_source_budget(
             len(request.snippets),
             settings.token_budget_per_source,
-            settings.context_budget_tokens,
+            # The snippets share what the question and the previous answer leave of the budget,
+            # but never less than half of it: a long summary must not starve the evidence.
+            max(
+                settings.context_budget_tokens // 2,
+                settings.context_budget_tokens
+                - prompt_mod.estimate_tokens(request.question)
+                - prompt_mod.estimate_tokens(request.threadSummary),
+            ),
         ),
         "language": _language(request, settings),
         "assistant_name": _assistant_name(request),
