@@ -20,6 +20,13 @@ AgentId = Annotated[str, StringConstraints(pattern=AGENT_ID_PATTERN)]
 #: Languages a request may ask for: the catalogs in ``locales/`` (a test keeps them equal).
 RequestLanguage = Literal["en", "nl"]
 
+#: Why the model gave no answer (#318), on a stream ``error`` event and in the ``detail`` of a
+#: 502 from ``/synthesize``: ``context_overflow`` (the prompt does not fit the model's context,
+#: even after fusion cut the snippets), ``inference_failed`` (the model answered with an error,
+#: or took longer than ``inference_timeout_s``), ``inference_unavailable`` (the inference server
+#: went away). Mirrors ``FusionErrorCode`` in ``@polder-ai/shared-types``.
+FusionErrorCode = Literal["context_overflow", "inference_failed", "inference_unavailable"]
+
 
 class SnippetImage(BaseModel):
     """Image that belongs to a snippet's source location.
@@ -102,7 +109,9 @@ class FusionStreamChunk(BaseModel):
 
     ``invalid_citations`` is serialized as ``invalidCitations`` (camelCase) on the wire through
     the field alias. ``uncited`` is set on ``done`` only (see ``FusionResponse.uncited``); it is
-    None, and so left out of the frame, on the other event types.
+    None, and so left out of the frame, on the other event types. ``code`` is set on an ``error``
+    event that the model caused (see ``FusionErrorCode``); ``message`` is then fixed text, never
+    the inference server's reply.
     """
 
     type: Literal["token", "done", "error"]
@@ -111,5 +120,6 @@ class FusionStreamChunk(BaseModel):
     invalid_citations: list[str] | None = Field(default=None, alias="invalidCitations")
     uncited: bool | None = None
     message: str | None = None
+    code: FusionErrorCode | None = None
 
     model_config = ConfigDict(populate_by_name=True)

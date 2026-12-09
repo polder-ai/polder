@@ -4,6 +4,13 @@ Exposes ``POST /synthesize`` and its streaming variant ``POST /synthesize/stream
 the snippets retrieved by the agents into one answer with validated ``[id]`` citations, using
 an OpenAI-compatible inference server. The service binds to loopback only (see
 :mod:`polder_fusion.config`); run it with the ``polder-fusion`` command.
+
+The prompt is kept within ``context_budget_tokens`` by an estimate (see
+:mod:`polder_fusion.prompt`). When the inference server still refuses it as larger than its
+context, the snippets are cut further and the request is sent again, at most
+``_CONTEXT_RETRIES`` times (#318). A model that gives no answer is an error, never an empty
+answer: ``/synthesize`` answers 502 with a ``FusionErrorCode`` and fixed text,
+``/synthesize/stream`` an ``error`` event with the same.
 """
 
 from __future__ import annotations
@@ -15,8 +22,9 @@ import math
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -37,12 +45,13 @@ from polder_fusion.config import (
 )
 from polder_fusion.schema import (
     Citation,
+    FusionErrorCode,
     FusionRequest,
     FusionResponse,
     FusionStreamChunk,
     Snippet,
 )
-from polder_sdk.inference_client import AsyncInferenceClient
+from polder_sdk.inference_client import AsyncInferenceClient, InferenceError
 from polder_sdk.locale import DEFAULT_LANGUAGE
 
 logger = logging.getLogger(__name__)
@@ -219,36 +228,213 @@ def _language(request: FusionRequest, settings: FusionSettings) -> str:
     return request.language or settings.language
 
 
-def _render(request: FusionRequest, settings: FusionSettings) -> str | list[dict[str, str]]:
+#: Retries after the inference server refused a prompt as larger than its context.
+_CONTEXT_RETRIES = 2
+#: Share of the context a retry aims for: the server's count is exact, the snippet cut is not.
+_CONTEXT_FILL = 0.9
+
+#: The text a user may see for each FusionErrorCode; never the inference server's reply.
+_FAILURE_MESSAGES: dict[FusionErrorCode, str] = {
+    "context_overflow": "The question draws on more text than the answer model can read at once.",
+    "inference_failed": "The answer model could not answer this question.",
+    "inference_unavailable": "The answer model is not reachable.",
+}
+_UNEXPECTED_FAILURE_MESSAGE = "The fusion service could not answer this question."
+#: The code of a reply that holds no answer text (empty, whitespace, or only invalid citations).
+_EMPTY_REASON: FusionErrorCode = "inference_failed"
+
+
+@dataclass(frozen=True)
+class _Rendered:
+    """A rendered request with the token estimates a retry after an overflow needs."""
+
+    content: str | list[dict[str, str]]
+    #: Estimate of everything except the snippet texts (system prompt, envelopes, question, ...).
+    fixed_tokens: int
+    #: Estimate of the snippet texts as they were cut.
+    snippet_tokens: int
+
+
+def _render(
+    request: FusionRequest, settings: FusionSettings, snippet_tokens: int | None = None
+) -> _Rendered:
     """Render the request for ``settings.inference_mode``.
 
     ``chat`` yields system and user messages, ``completion`` the single raw prompt; both carry
     the same content (see ``prompt._context_parts``). The prompt introduces the assistant by the
     request's persona, else by the configured ``assistant.name``, in the request's language, else
     the configured one.
+
+    The snippets share ``snippet_tokens``, by default what ``context_budget_tokens`` leaves after
+    everything else the model reads: the system prompt, the snippet envelopes, the previous
+    answer, and the question (#318). They keep at least half of the budget, so a long previous
+    answer cannot starve the evidence.
     """
+
+    language = _language(request, settings)
+    assistant_name = _assistant_name(request)
+    fixed = prompt_mod.fixed_prompt_tokens(
+        request.question, request.snippets, request.threadSummary, language, assistant_name
+    )
+    if snippet_tokens is None:
+        budget = settings.context_budget_tokens
+        markers = len(request.snippets) * prompt_mod.cut_marker_tokens()
+        snippet_tokens = max(budget // 2, budget - fixed - markers)
     kwargs: dict[str, Any] = {
         "question": request.question,
         "snippets": request.snippets,
         "thread_summary": request.threadSummary,
         "token_budget_per_source": prompt_mod.per_source_budget(
-            len(request.snippets),
-            settings.token_budget_per_source,
-            # The snippets share what the question and the previous answer leave of the budget,
-            # but never less than half of it: a long summary must not starve the evidence.
-            max(
-                settings.context_budget_tokens // 2,
-                settings.context_budget_tokens
-                - prompt_mod.estimate_tokens(request.question)
-                - prompt_mod.estimate_tokens(request.threadSummary),
-            ),
+            len(request.snippets), settings.token_budget_per_source, snippet_tokens
         ),
-        "language": _language(request, settings),
-        "assistant_name": _assistant_name(request),
+        "language": language,
+        "assistant_name": assistant_name,
     }
+    content: str | list[dict[str, str]]
     if settings.inference_mode == "chat":
-        return prompt_mod.build_messages(**kwargs)
-    return prompt_mod.build_prompt(**kwargs)
+        content = prompt_mod.build_messages(**kwargs)
+    else:
+        content = prompt_mod.build_prompt(**kwargs)
+    used = max(0, prompt_mod.estimate_prompt_tokens(content) - fixed)
+    return _Rendered(content=content, fixed_tokens=fixed, snippet_tokens=used)
+
+
+def _smaller_snippet_tokens(
+    rendered: _Rendered, overflow: llm_mod.ContextOverflow, max_tokens: int
+) -> int | None:
+    """The snippet allowance for a retry after ``overflow``, or None when cutting cannot help.
+
+    With the server's counts the snippets are scaled to fit ``_CONTEXT_FILL`` of the context
+    minus room for the answer (``max_tokens``, at most half the context); when the rest of the
+    prompt alone does not fit that room, cutting snippets cannot help. Without counts, or with
+    counts that give no usable size, the snippets are halved. Each retry cuts at least a quarter.
+    """
+    current = rendered.snippet_tokens
+    if current <= 1:
+        return None
+    smaller = 0
+    prompt, context = overflow.prompt_tokens, overflow.context_tokens
+    if prompt and context:
+        room = int(max(context - max_tokens, context // 2) * _CONTEXT_FILL)
+        target = room - rendered.fixed_tokens
+        if target <= 0:
+            return None
+        actual = prompt - rendered.fixed_tokens
+        if actual > 0:
+            smaller = target * current // actual
+    if smaller < 1:
+        smaller = current // 2
+    return min(smaller, current * 3 // 4)
+
+
+def _retry_render(
+    exc: InferenceError,
+    rendered: _Rendered,
+    request: FusionRequest,
+    settings: FusionSettings,
+    request_id: str,
+    attempt: int,
+) -> _Rendered | None:
+    """The request rendered with less snippet text after a context overflow, else None.
+
+    None when ``exc`` is not an overflow, the retries are used up, or the snippets cannot shrink.
+    """
+    overflow = llm_mod.context_overflow(exc)
+    if overflow is None or attempt >= _CONTEXT_RETRIES:
+        return None
+    snippet_tokens = _smaller_snippet_tokens(rendered, overflow, settings.max_tokens)
+    if snippet_tokens is None:
+        return None
+    logger.warning(
+        "synthesize_context_overflow_retry",
+        extra={
+            "request_id": request_id,
+            "attempt": attempt + 1,
+            "prompt_tokens": overflow.prompt_tokens,
+            "context_tokens": overflow.context_tokens,
+            "snippet_tokens": snippet_tokens,
+        },
+    )
+    return _render(request, settings, snippet_tokens)
+
+
+def _failure(exc: Exception, request_id: str, event: str) -> tuple[FusionErrorCode | None, str]:
+    """The error code and fixed text for ``exc``; logs it without the server's reply.
+
+    The code is None for an error that is not the model's (a bug); that one is logged with its
+    traceback.
+    """
+    code: FusionErrorCode
+    if isinstance(exc, InferenceError):
+        code = "context_overflow" if llm_mod.context_overflow(exc) else "inference_failed"
+    elif isinstance(exc, httpx.ReadTimeout):
+        code = "inference_failed"
+    elif isinstance(exc, httpx.TransportError):
+        code = "inference_unavailable"
+    else:
+        logger.exception(event, extra={"request_id": request_id})
+        return None, _UNEXPECTED_FAILURE_MESSAGE
+    logger.error(
+        event,
+        extra={
+            "request_id": request_id,
+            "reason": code,
+            "error_type": type(exc).__name__,
+            "status": getattr(exc, "status", None),
+        },
+    )
+    return code, _FAILURE_MESSAGES[code]
+
+
+async def _complete(
+    client: AsyncInferenceClient, content: str | list[dict[str, str]], settings: FusionSettings
+) -> str:
+    """One non-streaming completion over the transport ``content`` was rendered for."""
+    if isinstance(content, list):
+        return await llm_mod.generate_chat(
+            client,
+            content,
+            max_tokens=settings.max_tokens,
+            stop=_STOP,
+            temperature=settings.temperature,
+            seed=settings.seed,
+        )
+    return await llm_mod.generate(
+        client,
+        content,
+        max_tokens=settings.max_tokens,
+        stop=_STOP,
+        temperature=settings.temperature,
+        seed=settings.seed,
+    )
+
+
+def _open_stream(
+    client: AsyncInferenceClient,
+    content: str | list[dict[str, str]],
+    settings: FusionSettings,
+    cancel_event: asyncio.Event,
+) -> AsyncGenerator[str, None]:
+    """One streaming completion over the transport ``content`` was rendered for."""
+    if isinstance(content, list):
+        return llm_mod.generate_chat_stream(
+            client,
+            content,
+            max_tokens=settings.max_tokens,
+            stop=_STOP,
+            temperature=settings.temperature,
+            seed=settings.seed,
+            cancel_event=cancel_event,
+        )
+    return llm_mod.generate_stream(
+        client,
+        content,
+        max_tokens=settings.max_tokens,
+        stop=_STOP,
+        temperature=settings.temperature,
+        seed=settings.seed,
+        cancel_event=cancel_event,
+    )
 
 
 def _preview(rendered: str | list[dict[str, str]]) -> str:
@@ -408,7 +594,8 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "inference_mode": settings.inference_mode,
             "language": language,
             "best_rerank_score": best_score,
-            "prompt_preview": _preview(rendered),
+            "estimated_prompt_tokens": rendered.fixed_tokens + rendered.snippet_tokens,
+            "prompt_preview": _preview(rendered.content),
         },
     )
 
@@ -416,34 +603,34 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     async with lock:
         # The inference server owns the KV cache; the lock is backpressure that keeps one
         # completion in flight per fusion process.
-        try:
-            if isinstance(rendered, list):
-                raw_answer = await llm_mod.generate_chat(
-                    client,
-                    rendered,
-                    max_tokens=settings.max_tokens,
-                    stop=_STOP,
-                    temperature=settings.temperature,
-                    seed=settings.seed,
+        attempt = 0
+        while True:
+            try:
+                raw_answer = await _complete(client, rendered.content, settings)
+                break
+            except InferenceError as exc:
+                smaller = _retry_render(exc, rendered, request, settings, request_id, attempt)
+                if smaller is None:
+                    code, message = _failure(exc, request_id, "synthesize_inference_failed")
+                    # Not an empty 200 either: the gateway would store that as the answer.
+                    raise HTTPException(
+                        status_code=502, detail={"code": code, "message": message}
+                    ) from exc
+                rendered, attempt = smaller, attempt + 1
+            except httpx.ReadTimeout as exc:
+                code, message = _failure(exc, request_id, "synthesize_inference_failed")
+                raise HTTPException(
+                    status_code=502, detail={"code": code, "message": message}
+                ) from exc
+            except httpx.TransportError as exc:
+                # The inference server went away after startup. Answer as for a server that was
+                # never reachable: a 503 the gateway reports, not an empty 200 it would store as
+                # the assistant's answer.
+                logger.error(
+                    "synthesize_inference_unreachable",
+                    extra={"request_id": request_id, "error_type": type(exc).__name__},
                 )
-            else:
-                raw_answer = await llm_mod.generate(
-                    client,
-                    rendered,
-                    max_tokens=settings.max_tokens,
-                    stop=_STOP,
-                    temperature=settings.temperature,
-                    seed=settings.seed,
-                )
-        except httpx.TransportError as exc:
-            # The inference server went away after startup. Answer as for a server that was
-            # never reachable: a 503 the gateway reports, not an empty 200 it would store as
-            # the assistant's answer.
-            logger.error(
-                "synthesize_inference_unreachable",
-                extra={"request_id": request_id, "error_type": type(exc).__name__},
-            )
-            raise HTTPException(status_code=503, detail=_unreachable_message(settings)) from exc
+                raise HTTPException(status_code=503, detail=_unreachable_message(settings)) from exc
 
     valid_ids = [s.id for s in request.snippets]
     repaired = citations_mod.repair_answer(raw_answer, request.snippets)
@@ -451,6 +638,15 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     parsed = citations_mod.parse_citations(answer)
     valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
     cleaned = citations_mod.strip_invalid(answer, invalid_ids).strip()
+    if not cleaned:
+        # The model replied, but with nothing to show: as much a failure as an error (#318).
+        logger.error(
+            "synthesize_empty_answer", extra={"request_id": request_id, "reason": _EMPTY_REASON}
+        )
+        raise HTTPException(
+            status_code=502,
+            detail={"code": _EMPTY_REASON, "message": _FAILURE_MESSAGES[_EMPTY_REASON]},
+        )
     # A removed title slug is reported like a hallucinated id: both named no retrieved snippet.
     reported = invalid_ids + repaired.stripped
     uncited = _is_uncited(cleaned, valid, language, _assistant_name(request))
@@ -556,54 +752,71 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
         lock = queue_mod.get_synthesis_lock()
         accumulated: list[str] = []
         last_disconnect_check = 0.0
+        current = rendered
+        attempt = 0
         try:
             async with lock:
-                if isinstance(rendered, list):
-                    token_iter = llm_mod.generate_chat_stream(
-                        client,
-                        rendered,
-                        max_tokens=settings.max_tokens,
-                        stop=_STOP,
-                        temperature=settings.temperature,
-                        seed=settings.seed,
-                        cancel_event=cancel_event,
-                    )
-                else:
-                    token_iter = llm_mod.generate_stream(
-                        client,
-                        rendered,
-                        max_tokens=settings.max_tokens,
-                        stop=_STOP,
-                        temperature=settings.temperature,
-                        seed=settings.seed,
-                        cancel_event=cancel_event,
-                    )
-                try:
-                    async for token in token_iter:
-                        now = time.monotonic()
-                        if now - last_disconnect_check >= _DISCONNECT_POLL_INTERVAL_S:
-                            last_disconnect_check = now
-                            if await http_request.is_disconnected():
-                                cancel_event.set()
-                                logger.info(
-                                    "synthesize_stream_client_disconnected",
-                                    extra={"request_id": request_id},
-                                )
-                                return
-                        text = answer_filter.feed(token)
-                        if text:
-                            accumulated.append(text)
-                            yield _sse_pack(FusionStreamChunk(type="token", text=text))
-                finally:
-                    # Close the upstream stream before the lock is released: left to the
-                    # garbage collector, the next queued request could reach the inference
-                    # server while it still generates for a client that left.
-                    await token_iter.aclose()
+                while True:
+                    token_iter = _open_stream(client, current.content, settings, cancel_event)
+                    received = False
+                    try:
+                        async for token in token_iter:
+                            received = True
+                            now = time.monotonic()
+                            if now - last_disconnect_check >= _DISCONNECT_POLL_INTERVAL_S:
+                                last_disconnect_check = now
+                                if await http_request.is_disconnected():
+                                    cancel_event.set()
+                                    logger.info(
+                                        "synthesize_stream_client_disconnected",
+                                        extra={"request_id": request_id},
+                                    )
+                                    return
+                            text = answer_filter.feed(token)
+                            if not accumulated:
+                                # Nothing before the first visible character: a reply of only
+                                # whitespace must not reach the gateway as a started answer.
+                                text = text.lstrip()
+                            if text:
+                                accumulated.append(text)
+                                yield _sse_pack(FusionStreamChunk(type="token", text=text))
+                    except InferenceError as exc:
+                        # The server refuses an oversized prompt before the first token, so
+                        # nothing was sent yet and the smaller prompt starts the answer afresh.
+                        smaller = (
+                            None
+                            if received
+                            else _retry_render(exc, current, request, settings, request_id, attempt)
+                        )
+                        if smaller is None:
+                            raise
+                        current, attempt = smaller, attempt + 1
+                        continue
+                    finally:
+                        # Close the upstream stream before the lock is released: left to the
+                        # garbage collector, the next queued request could reach the inference
+                        # server while it still generates for a client that left.
+                        await token_iter.aclose()
+                    break
 
             if cancel_event.is_set():
                 return
 
             tail = answer_filter.flush()
+            if not accumulated:
+                tail = tail.lstrip()
+            if not tail and not accumulated:
+                # The model replied, but with nothing to show: an error, not an empty answer.
+                logger.error(
+                    "synthesize_stream_empty_answer",
+                    extra={"request_id": request_id, "reason": _EMPTY_REASON},
+                )
+                yield _sse_pack(
+                    FusionStreamChunk(
+                        type="error", code=_EMPTY_REASON, message=_FAILURE_MESSAGES[_EMPTY_REASON]
+                    )
+                )
+                return
             if tail:
                 accumulated.append(tail)
                 yield _sse_pack(FusionStreamChunk(type="token", text=tail))
@@ -637,7 +850,8 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                 )
             )
         except Exception as exc:  # surface as a terminal SSE error event
-            logger.exception("synthesize_stream_failed", extra={"request_id": request_id})
-            yield _sse_pack(FusionStreamChunk(type="error", message=str(exc)))
+            # Fixed text only: the exception may carry the inference server's reply.
+            code, message = _failure(exc, request_id, "synthesize_stream_failed")
+            yield _sse_pack(FusionStreamChunk(type="error", code=code, message=message))
 
     return StreamingResponse(_event_stream(), media_type="text/event-stream")

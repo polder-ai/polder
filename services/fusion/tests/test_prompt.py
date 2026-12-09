@@ -9,7 +9,9 @@ from polder_fusion.prompt import (
     abstain_phrase,
     build_messages,
     build_prompt,
+    estimate_prompt_tokens,
     estimate_tokens,
+    fixed_prompt_tokens,
     per_source_budget,
     system_prompt,
 )
@@ -46,7 +48,7 @@ def test_snippet_wrapping_includes_id_source_url() -> None:
 def test_truncation_respects_token_budget() -> None:
     long_text = " ".join(["word"] * 5000)
     prompt = build_prompt("Q?", [_snip("wiki-1", long_text)], token_budget_per_source=100)
-    # Heuristic 1 token ~= 0.75 words, so ~75 words plus the "[...]" marker.
+    # Every word costs at least one token, so at most 100 words plus the "[...]" marker.
     body_start = prompt.find('<snippet id="wiki-1"')
     body_end = prompt.find("</snippet>", body_start)
     body = prompt[body_start:body_end]
@@ -310,3 +312,73 @@ def test_estimate_tokens_is_conservative_and_handles_none() -> None:
     assert estimate_tokens(None) == 0
     assert estimate_tokens("") == 0
     assert estimate_tokens("abcd") == 2
+
+
+# --- the token estimate (#318) ---------------------------------------------------------------
+
+
+def test_digits_and_symbols_weigh_more_than_prose() -> None:
+    # A digit table: every digit, separator and newline a token (llama-server: 1.2 characters).
+    table = "12.50\t3.45\n" * 50
+    assert estimate_tokens(table) == len(table)
+    # Prose: about 3 characters per token, the ratio the cut used for everything before.
+    prose = "The leave policy states that employees request leave through the portal. " * 20
+    assert 2.7 <= len(prose) / estimate_tokens(prose) <= 3.3
+
+
+def test_the_estimate_counts_the_escaped_form() -> None:
+    # "&" becomes "&amp;" in the prompt: three tokens, not one.
+    assert estimate_tokens("a & b") == estimate_tokens("a + b") + 2
+    assert estimate_prompt_tokens("a &amp; b") - estimate_prompt_tokens("a + b") == 2
+
+
+def _body(prompt: str, snip_id: str) -> str:
+    start = prompt.find(f'<snippet id="{snip_id}"')
+    return prompt[prompt.find("\n", start) + 1 : prompt.find("\n</snippet>", start)]
+
+
+def test_a_long_word_is_cut_inside_instead_of_dropped() -> None:
+    blob = "x" * 3000  # one run of letters, as in an encoded attachment
+    prompt = build_prompt("Q?", [_snip("wiki-1", blob)], token_budget_per_source=100)
+    assert _body(prompt, "wiki-1") == "x" * 300 + " [...]"
+
+
+def test_a_digit_table_is_cut_to_its_token_budget() -> None:
+    table = "\n".join("\t".join(["12345.67"] * 6) for _ in range(100))
+    prompt = build_prompt("Q?", [_snip("wiki-1", table)], token_budget_per_source=500)
+    body = _body(prompt, "wiki-1")
+    # The budget, plus the marker the cut adds.
+    assert estimate_tokens(body) <= 500 + estimate_tokens(" [...]")
+    assert len(body) <= 510
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_fixed_part_counts_the_system_prompt_and_every_envelope(language: str) -> None:
+    def fixed(count: int) -> int:
+        snippets = [_snip(f"prj-{i:02d}-0", "word " * 500) for i in range(count)]
+        return fixed_prompt_tokens("Q?", snippets, language=language)
+
+    assert fixed(1) >= estimate_prompt_tokens(system_prompt(language))
+    # Each envelope costs the same; the snippet text is not part of it.
+    assert fixed(16) - fixed(15) == fixed(2) - fixed(1) > 0
+    assert fixed(16) - fixed(1) < 15 * 60
+
+
+def test_a_repeated_symbol_costs_a_token_per_four() -> None:
+    # Dot leaders, form fields and box-drawing lines, as in PDF text.
+    assert estimate_tokens("." * 40) == 10
+    assert estimate_tokens("_" * 8) == 2
+    assert estimate_tokens("─" * 12) == 3
+    # Mixed symbols do not merge, and escaped ones never do.
+    assert estimate_tokens(".,.,") == 4
+    assert estimate_tokens(">" * 4) == 12
+
+
+def test_a_cut_inside_a_repeated_symbol_counts_like_the_estimate() -> None:
+    lines = "Chapter 1 " + "." * 400 + " 4"
+    prompt = build_prompt("Q?", [_snip("wiki-1", lines)], token_budget_per_source=20)
+    body = _body(prompt, "wiki-1")
+    assert body.endswith(" [...]")
+    assert estimate_tokens(body.removesuffix(" [...]")) <= 20
+    # 4 tokens for "Chapter 1 ", the rest dots at 4 per token.
+    assert body.count(".") >= 4 * 15
