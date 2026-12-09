@@ -553,8 +553,9 @@ export class ChatService {
   }
 
   /**
-   * The fusion model is unavailable: replace the placeholder with a
-   * dedicated inline error block (retry, a hint for administrators).
+   * The fusion model is unavailable: drop the placeholder and show only the
+   * dedicated inline error block (retry, a hint for administrators). An
+   * error bubble in its place would repeat the same title and retry (#272).
    *
    * When tokens already arrived the model was demonstrably available, so
    * that block would be wrong: keep the partial answer marked as
@@ -576,7 +577,7 @@ export class ChatService {
       detail: message,
     });
     if (id) {
-      this.replaceWithError(id, 'errors.stream.fusion_unavailable', message);
+      this._messages.update((msgs) => msgs.filter((m) => m.id !== id));
     }
     this.abortInternal({ markCancelled: false });
     this.finalizeStream();
