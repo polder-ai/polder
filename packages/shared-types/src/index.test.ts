@@ -18,6 +18,9 @@ import {
   PROJECT_NAME_PATTERN,
   PROJECT_REPLACE_IDS_PARAM,
   PROJECT_UPLOAD_OUTCOMES,
+  UPLOAD_PENDING_STATUSES,
+  UPLOAD_STATUSES,
+  UPLOAD_TARGET_KINDS,
   isDocumentToolFieldKind,
   isProjectDocumentErrorCode,
   isProjectDocumentExtension,
@@ -26,7 +29,17 @@ import {
   isProjectNameConflictChoice,
   isSearchHit,
   isSnippetId,
+  isUploadStatus,
+  isUploadTargetKind,
   type AskMeta,
+  type AskRequest,
+  type CapabilitiesResponse,
+  type CreateUploadResponse,
+  type GetUploadResponse,
+  type IncognitoSessionResponse,
+  type IndexStatus,
+  type Project,
+  type UploadTarget,
   type DocumentTool,
   type DocumentToolResult,
   type RetrievalSource,
@@ -349,5 +362,121 @@ describe('projects', () => {
       expect(codes).toContain(code);
     }
     expect(new Set(API_ERROR_CODES).size).toBe(API_ERROR_CODES.length);
+  });
+});
+
+describe('upload targets and incognito sessions (ADR 0020)', () => {
+  const id = '3f2b8c1e-4a5d-4e6f-8a7b-9c0d1e2f3a4b';
+  const upload = {
+    id,
+    target: 'documents-folder' as const,
+    name: 'Quarterly report.pdf',
+    extension: 'pdf' as const,
+    sizeBytes: 2048,
+    createdAt: 1,
+    status: 'waiting' as const,
+    errorCode: null,
+    storedName: 'Quarterly report (2).pdf',
+  };
+
+  it('knows the four upload targets and nothing else', () => {
+    expect([...UPLOAD_TARGET_KINDS]).toEqual([
+      'project',
+      'personal',
+      'documents-folder',
+      'incognito',
+    ]);
+    for (const kind of UPLOAD_TARGET_KINDS) {
+      expect(isUploadTargetKind(kind)).toBe(true);
+    }
+    for (const value of ['documents', 'Personal', 'shared', '', null, undefined]) {
+      expect(isUploadTargetKind(value)).toBe(false);
+    }
+  });
+
+  it('knows the upload statuses: the project ones plus waiting for an index run', () => {
+    expect([...UPLOAD_STATUSES]).toEqual([
+      'waiting',
+      'queued',
+      'parsing',
+      'indexing',
+      'ready',
+      'failed',
+    ]);
+    for (const status of [...UPLOAD_STATUSES, ...PROJECT_DOCUMENT_STATUSES]) {
+      expect(isUploadStatus(status)).toBe(true);
+    }
+    for (const value of ['done', 'Waiting', 'stored', '', null]) {
+      expect(isUploadStatus(value)).toBe(false);
+    }
+    expect([...UPLOAD_PENDING_STATUSES]).toEqual(['waiting', 'queued', 'parsing', 'indexing']);
+  });
+
+  it('types the targets, the routes, and the capabilities', () => {
+    const targets: UploadTarget[] = [
+      { kind: 'project', projectId: id },
+      { kind: 'personal' },
+      { kind: 'documents-folder' },
+      { kind: 'incognito', incognitoSessionId: id },
+    ];
+    expect(targets.map((t) => t.kind)).toEqual([...UPLOAD_TARGET_KINDS]);
+
+    const created: CreateUploadResponse = { target: 'documents-folder', upload };
+    const inbox: Project = {
+      id,
+      name: 'Inbox',
+      createdAt: 1,
+      updatedAt: 1,
+      documentCount: 1,
+      totalBytes: 2048,
+      inbox: true,
+    };
+    const personal: CreateUploadResponse = {
+      target: 'personal',
+      project: inbox,
+      document: { ...upload, projectId: id, status: 'queued' },
+      outcome: 'added',
+    };
+    expect([created.target, personal.target]).toEqual(['documents-folder', 'personal']);
+
+    const index: IndexStatus = {
+      phase: 'parse',
+      filesDone: 3,
+      filesTotal: 10,
+      failed: 0,
+      roots: [{ key: 'docs', path: '/srv/docs' }],
+      lastRun: null,
+    };
+    const polled: GetUploadResponse = { upload: { ...upload, status: 'indexing' }, index };
+    expect(polled.index?.phase).toBe('parse');
+
+    const session: IncognitoSessionResponse = {
+      session: {
+        id,
+        createdAt: 1,
+        idleExpiresAt: 2,
+        heartbeatSeconds: 30,
+        uploads: [{ ...upload, target: 'incognito', status: 'ready' }],
+        totalBytes: 2048,
+      },
+    };
+    const ask: AskRequest = { question: 'What changed?', incognitoSessionId: session.session.id };
+    expect(ask.incognitoSessionId).toBe(id);
+
+    const capabilities: CapabilitiesResponse[] = [
+      {
+        uploads: { autoTarget: 'documents-folder', documentsFolder: '/srv/docs/Polder uploads' },
+        incognito: { available: true, idleMinutes: 30, maxBytes: 104_857_600 },
+      },
+      { uploads: { autoTarget: 'personal' } },
+      { uploads: { autoTarget: null } },
+      {},
+    ];
+    expect(capabilities.map((c) => c.uploads?.autoTarget)).toEqual([
+      'documents-folder',
+      'personal',
+      null,
+      undefined,
+    ]);
   });
 });

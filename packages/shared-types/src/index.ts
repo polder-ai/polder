@@ -126,6 +126,22 @@ export interface AskRequest {
    * is a 404 `project_not_found`. Both are answered before any SSE header.
    */
   projectId?: string;
+  /**
+   * Answer inside this incognito session (IncognitoSession.id of the caller,
+   * UUIDv4; ADR 0020): the gateway searches the shared sources the caller may
+   * read, read-only, plus the files added to the session, persists no thread
+   * and no message, and keeps the follow-up history in memory.
+   *
+   * Mutually exclusive with `projectId`, `sources` and `threadId`: a request
+   * that combines them is a 400. An unknown or ended session, or one of
+   * another user, is a 404. Both are answered before any SSE header; the
+   * error codes come with the gateway routes (ADR 0020 lists them).
+   *
+   * A gateway without incognito sessions ignores this field and would store
+   * the question as an ordinary thread, so the web app sends it only while
+   * `CapabilitiesResponse.incognito.available` is true.
+   */
+  incognitoSessionId?: string;
 }
 
 export interface Citation {
@@ -209,6 +225,18 @@ export interface CapabilitiesResponse {
    * app then hides the project picker. A UX hint: the gateway's guards decide.
    */
   projects?: ProjectsCapability;
+  /**
+   * Uploads from the chat input outside a chosen project (ADR 0020) for THIS
+   * user. Absent from a gateway that predates them. A UX hint: the gateway's
+   * guards decide.
+   */
+  uploads?: UploadsCapability;
+  /**
+   * Incognito sessions (ADR 0020) for THIS user. Absent when
+   * `incognito.enabled` is false in polder.yaml, or from a gateway that
+   * predates them; the web app then offers no incognito chat.
+   */
+  incognito?: IncognitoCapability;
 }
 
 /** CapabilitiesResponse.projects: whether projects can be used, and the upload limits. */
@@ -221,6 +249,44 @@ export interface ProjectsCapability {
    * a subset of PROJECT_DOCUMENT_EXTENSIONS (default all of them).
    */
   allowedExtensions: ProjectDocumentExtension[];
+}
+
+/**
+ * Where a file from the chat input goes when the user chose no project
+ * (ADR 0020):
+ *   - `documents-folder`: the shared documents folder, so everyone can ask
+ *     about it; only for an administrator (single-user admin or OIDC admin)
+ *     while the filesystem agent can write to its first root;
+ *   - `personal`: the caller's personal inbox project (Project.inbox), only
+ *     the caller can ask about it; for other users while projects are
+ *     available;
+ *   - null: neither, e.g. an administrator whose documents folder is read-only.
+ */
+export type UploadAutoTarget = Extract<UploadTargetKind, 'documents-folder' | 'personal'> | null;
+
+/** CapabilitiesResponse.uploads. Size and type limits are those of ProjectsCapability. */
+export interface UploadsCapability {
+  autoTarget: UploadAutoTarget;
+  /**
+   * Only with `autoTarget` `documents-folder`: the full path of the folder the
+   * filesystem agent writes uploads to (`uploads.subfolder` of its first
+   * root), for the one-time confirmation that names it. Administrators only,
+   * like IndexStatus.roots.
+   */
+  documentsFolder?: string;
+}
+
+/** CapabilitiesResponse.incognito: whether incognito sessions can be used, and their limits. */
+export interface IncognitoCapability {
+  /**
+   * False while the user lacks the access an incognito session needs or the
+   * filesystem agent cannot hold one; the web app then hides the toggle.
+   */
+  available: boolean;
+  /** `incognito.idleMinutes` in polder.yaml: a session without a question or upload for this long ends. */
+  idleMinutes: number;
+  /** `incognito.maxBytes` in polder.yaml: the most bytes of files one session holds. */
+  maxBytes: number;
 }
 
 export interface HealthResponse {
@@ -947,6 +1013,13 @@ export interface Project {
   documentCount: number;
   /** Sum of the documents' sizes, in bytes; counts toward `projects.maxBytesPerUser`. */
   totalBytes: number;
+  /**
+   * True for the caller's personal inbox (ADR 0020): the project the gateway
+   * creates on the first upload with target `personal`, so the web app can
+   * name it in its own language. Absent for other projects and from older
+   * gateways.
+   */
+  inbox?: boolean;
 }
 
 export interface ProjectDocument {
@@ -1046,6 +1119,199 @@ export interface DeleteProjectDocumentResponse {
   id: string;
   /** The project with its new counts. */
   project: Project;
+}
+
+/* ------------------------------------------------------------------ */
+/* Upload targets and incognito sessions (ADR 0020)                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A file from the chat input goes to exactly one target (UploadTarget):
+ *   - `project`: a project of the caller, through
+ *     POST /api/projects/:pid/documents (ADR 0017, unchanged);
+ *   - `personal`: the caller's personal inbox project (Project.inbox);
+ *   - `documents-folder`: the shared documents folder; the filesystem agent
+ *     writes the file into `uploads.subfolder` of its first root under a
+ *     name it generates, and queues a normal index run; administrators only;
+ *   - `incognito`: the caller's incognito session; the file lives in the
+ *     agent's `ephemeral/` directory until the session ends.
+ *
+ * Gateway routes (proposed; none exists yet; error bodies are ApiErrorBody):
+ *   POST   /api/uploads   (multipart, one file in field PROJECT_UPLOAD_FIELD;
+ *          query CreateUploadParams)       → 202 CreateUploadResponse
+ *   GET    /api/uploads/:id                 → GetUploadResponse
+ *   DELETE /api/uploads/:id                 → DeleteUploadResponse
+ *   POST   /api/incognito/sessions          → 201 IncognitoSessionResponse
+ *   GET    /api/incognito/sessions/:sid     → IncognitoSessionResponse
+ *   POST   /api/incognito/sessions/:sid/heartbeat → IncognitoSessionResponse
+ *   DELETE /api/incognito/sessions/:sid     → 204
+ *
+ * Every incognito response, and every upload response for an incognito
+ * session, carries `Cache-Control: no-store`. The error codes come with the
+ * routes, together with the web app's texts for them (ADR 0020 lists them).
+ * Size and type limits are those of ProjectsCapability. Ids are UUIDv4
+ * strings (PROJECT_ID_PATTERN) generated by the gateway; times are epoch
+ * millis.
+ */
+
+// Types only, erased by Node's type stripping (see the setup import below).
+import type { IndexStatus } from './index-status.js';
+
+/** Every upload target kind, in the order the web app lists them. */
+export const UPLOAD_TARGET_KINDS = [
+  'project',
+  'personal',
+  'documents-folder',
+  'incognito',
+] as const;
+export type UploadTargetKind = (typeof UPLOAD_TARGET_KINDS)[number];
+
+export function isUploadTargetKind(value: unknown): value is UploadTargetKind {
+  return (UPLOAD_TARGET_KINDS as readonly unknown[]).includes(value);
+}
+
+/** Where one upload goes: the web app's "Save files to" choice. */
+export type UploadTarget =
+  | {
+      kind: 'project';
+      /** Project.id of the caller. */
+      projectId: string;
+    }
+  | { kind: 'personal' }
+  | { kind: 'documents-folder' }
+  | {
+      kind: 'incognito';
+      /** IncognitoSession.id of the caller. */
+      incognitoSessionId: string;
+    };
+
+/** The targets POST /api/uploads takes; `project` keeps its own route. */
+export type UploadRouteTargetKind = Exclude<UploadTargetKind, 'project'>;
+
+/**
+ * Query parameters of POST /api/uploads. `incognitoSessionId` is required
+ * with target `incognito` and refused with any other. With target
+ * `personal`, PROJECT_NAME_CONFLICT_PARAM and PROJECT_REPLACE_IDS_PARAM work
+ * as on POST /api/projects/:pid/documents.
+ */
+export interface CreateUploadParams {
+  target: UploadRouteTargetKind;
+  incognitoSessionId?: string;
+}
+
+/**
+ * Where an upload to the documents folder or an incognito session is on its
+ * way to being searchable:
+ *   - `waiting` (documents folder only): written, waiting for an index run
+ *     to pick it up;
+ *   - `queued`, `parsing`, `indexing`, `ready`, `failed`: as
+ *     ProjectDocumentStatus. In the documents folder `indexing` covers the
+ *     whole index run; IndexStatus says how far it is.
+ */
+export const UPLOAD_STATUSES = [
+  'waiting',
+  'queued',
+  'parsing',
+  'indexing',
+  'ready',
+  'failed',
+] as const;
+export type UploadStatus = (typeof UPLOAD_STATUSES)[number];
+
+/** The statuses that still change by themselves: the web app keeps polling while an upload has one. */
+export const UPLOAD_PENDING_STATUSES = [
+  'waiting',
+  'queued',
+  'parsing',
+  'indexing',
+] as const satisfies readonly UploadStatus[];
+
+export function isUploadStatus(value: unknown): value is UploadStatus {
+  return (UPLOAD_STATUSES as readonly unknown[]).includes(value);
+}
+
+/**
+ * One file uploaded to the documents folder or to an incognito session. An
+ * upload to the personal inbox is a ProjectDocument instead.
+ */
+export interface Upload {
+  /** UUIDv4 (PROJECT_ID_PATTERN). */
+  id: string;
+  target: Extract<UploadRouteTargetKind, 'documents-folder' | 'incognito'>;
+  /** Display name: the uploaded file's base name, cleaned as ProjectDocument.name. */
+  name: string;
+  extension: ProjectDocumentExtension;
+  sizeBytes: number;
+  /** Epoch millis of the upload. */
+  createdAt: number;
+  status: UploadStatus;
+  /** Set when `status` is `failed`, null otherwise. */
+  errorCode: ProjectDocumentErrorCode | null;
+  /**
+   * Documents folder only: the file name the agent wrote, inside the uploads
+   * subfolder (UploadsCapability.documentsFolder). It differs from `name`
+   * after cleaning, or with a suffix such as " (2)" when the name was taken.
+   */
+  storedName?: string;
+}
+
+/**
+ * Answer of POST /api/uploads. With target `personal` the gateway finds or
+ * creates the caller's inbox project and answers as
+ * POST /api/projects/:pid/documents does (202, or 200 for a `duplicate`);
+ * the client then polls GET /api/projects/:pid. With the other targets it
+ * answers 202 with the Upload, normally `waiting` or `queued`.
+ */
+export type CreateUploadResponse =
+  | ({ target: 'personal' } & UploadProjectDocumentResponse)
+  | { target: 'documents-folder' | 'incognito'; upload: Upload };
+
+/**
+ * Answer of GET /api/uploads/:id: the caller's own upload (404 otherwise).
+ * `index` only for the documents folder: the shared index's status, so one
+ * poll shows the run's progress; null when the filesystem agent did not
+ * answer.
+ */
+export interface GetUploadResponse {
+  upload: Upload;
+  index?: IndexStatus | null;
+}
+
+/**
+ * Answer of DELETE /api/uploads/:id. In the documents folder the agent
+ * removes the file it wrote, and the next index run drops it from the
+ * shared index.
+ */
+export interface DeleteUploadResponse {
+  /** The deleted upload's id. */
+  id: string;
+}
+
+/**
+ * An incognito session: kept in the gateway's memory only, never in its
+ * database. It ends when the user leaves it, when no heartbeat arrives in
+ * time, after IncognitoCapability.idleMinutes without a question or upload,
+ * or when the gateway or the filesystem agent restarts. Ending it deletes
+ * its files and its follow-up history.
+ */
+export interface IncognitoSession {
+  /** UUIDv4 (PROJECT_ID_PATTERN); AskRequest.incognitoSessionId. */
+  id: string;
+  /** Epoch millis. */
+  createdAt: number;
+  /** Epoch millis at which the session ends unless a question or upload comes first. */
+  idleExpiresAt: number;
+  /** How often the web app sends a heartbeat while the session is open, in seconds. */
+  heartbeatSeconds: number;
+  /** The session's files, oldest first. */
+  uploads: Upload[];
+  /** Sum of the files' sizes, in bytes; at most IncognitoCapability.maxBytes. */
+  totalBytes: number;
+}
+
+/** Answer of POST, GET, and heartbeat on /api/incognito/sessions. */
+export interface IncognitoSessionResponse {
+  session: IncognitoSession;
 }
 
 // ---------------------------------------------------------------------------
