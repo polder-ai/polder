@@ -56,6 +56,7 @@
       "body": "{{ product }} bekijkt de processor, het geheugen en de grafische hardware van deze computer en raadt het hardwareprofiel aan dat erbij past. Dit leest alleen deze computer; er gaat niets over het netwerk.",
       "recommended": "Aanbevolen profiel:",
       "recommendedTag": "(aanbevolen)",
+      "notRecommendedTag": "(niet aanbevolen voor deze computer)",
       "choose": "Te gebruiken profiel",
       "confirm": "Dit profiel gebruiken",
       "none": "Geen hardwareprofiel past bij deze computer. Probeer het opnieuw, of kijk in de documentatie welke hardwareprofielen er zijn."

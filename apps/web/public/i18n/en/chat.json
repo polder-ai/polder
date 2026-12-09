@@ -46,6 +46,9 @@
       "projectFetching": "Searching the project...",
       "projectDone": "Project documents read",
       "projectSkipped": "Project skipped",
+      "incognitoFetching": "Searching your incognito files...",
+      "incognitoDone": "Incognito files read",
+      "incognitoSkipped": "Incognito files skipped",
       "fusionStart": "Combining answers...",
       "fusionStreaming": "Composing answer..."
     }

@@ -34,6 +34,7 @@ import {
   hardwareResult,
   initialMemory,
   modelProfile,
+  notRecommended,
   packSearchFailure,
   pastedPath,
   pathProblem,
@@ -361,6 +362,21 @@ describe('profileChoices and hardwareResult', () => {
       'gpu-24gb',
       'cpu-16gb',
     ]);
+  });
+
+  it('lists a smaller serving profile after the candidates and tells it is not recommended', () => {
+    const withSmaller = {
+      ...result,
+      candidates: [
+        ...result.candidates,
+        { profile_id: 'cpu-4gb', score: 1, matched: [], recommended: false },
+      ],
+    } as SetupHardwareResult;
+
+    expect(profileChoices(withSmaller)).toEqual(['cpu-16gb', 'gpu-24gb', 'cpu-4gb']);
+    expect(notRecommended(withSmaller, 'cpu-4gb')).toBe(true);
+    expect(notRecommended(withSmaller, 'cpu-16gb')).toBe(false);
+    expect(notRecommended(withSmaller, 'unknown')).toBe(false);
   });
 
   it('reads the result of a succeeded hardware job only', () => {

@@ -54,6 +54,13 @@ export interface IndexStatus {
   roots: IndexRoot[];
   /** The current run, else the last one; null when the index was never built. */
   lastRun: IndexRun | null;
+  /**
+   * Full path of the folder administrators' uploads go to (ADR 0020): `uploads.subfolder` of the
+   * first root, in the agent's configuration order. Null when the agent cannot write there; absent
+   * from an agent or gateway that predates uploads. Like `roots`, served to admins only: an
+   * explicit, admin-only exception to ADR 0017's rule that no local path reaches the web app.
+   */
+  uploadsFolder?: string | null;
 }
 
 /**

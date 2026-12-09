@@ -26,5 +26,6 @@ A new ADR starts as a pull request and stays open for comments for at least five
 | [0017](0017-projects.md) | Projects: private document collections | Accepted, upload types amended by 0019 |
 | [0018](0018-web-ui-framework.md) | Web UI framework: stay on Angular | Accepted |
 | [0019](0019-built-in-legacy-office-readers.md) | Built-in readers for legacy Word and Excel files | Accepted |
+| [0020](0020-upload-targets-and-incognito-sessions.md) | Upload targets and incognito sessions | Proposed |
 
 To add one, copy the structure of an existing ADR, take the next number, and open a PR.
