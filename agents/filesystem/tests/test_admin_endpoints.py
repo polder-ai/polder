@@ -84,7 +84,7 @@ def test_status_keeps_its_keys_and_adds_the_index_block(tmp_path):
     db.close()
 
     assert set(empty) == _STATUS_KEYS | {"index"}
-    assert empty["index"] == {"roots": [], "run": None}
+    assert empty["index"] == {"roots": [], "run": None, "uploads_folder": None}
 
     settings = Settings()
     settings.media = MediaConfig(dir=str(tmp_path / "media"))

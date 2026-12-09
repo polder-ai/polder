@@ -42,7 +42,7 @@ export interface ChatInputMenuItem {
   labelKey: string;
   /** Parameters of the label. */
   labelParams?: Readonly<Record<string, string>>;
-  icon: 'document' | 'project';
+  icon: 'document' | 'project' | 'shared';
   /**
    * Shown but not usable (`aria-disabled`, so it stays reachable and readable):
    * picking it does nothing, and the label says what is missing.
@@ -149,6 +149,29 @@ let nextInstance = 0;
                   d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
                 />
                 <path d="M12 11v5M9.5 13.5h5" />
+              </svg>
+            }
+            @case ('shared') {
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                width="18"
+                height="18"
+                aria-hidden="true"
+              >
+                <path
+                  d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
+                />
+                <circle cx="9.5" cy="12.5" r="1.5" />
+                <circle cx="14.5" cy="12.5" r="1.5" />
+                <path
+                  d="M7 17c.6-1.2 1.6-2 2.5-2s1.9.8 2.5 2M12 17c.6-1.2 1.6-2 2.5-2s1.9.8 2.5 2"
+                />
               </svg>
             }
           }

@@ -206,7 +206,9 @@ In detail:
       ([#249](https://github.com/polder-ai/polder/issues/249),
       [#250](https://github.com/polder-ai/polder/issues/250),
       [#251](https://github.com/polder-ai/polder/issues/251); proposed design in
-      [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
+      [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md)); the project and the shared
+      documents folder exist ([Add to the shared documents](shared-uploads.md)), the personal inbox
+      does not yet
 - [ ] A file that is already in a project is not added and indexed a second time
       ([#314](https://github.com/polder-ai/polder/issues/314))
 - [ ] Incognito chat: questions and files are removed from Polder when the session ends

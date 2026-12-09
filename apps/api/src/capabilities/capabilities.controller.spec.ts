@@ -36,6 +36,7 @@ import {
 import type { AdminSessionService } from '../admin/admin-session.service';
 import { GATEWAY_ASSISTANT } from '../common/assistant';
 import type { ProjectsService } from '../projects/projects.service';
+import type { UploadsService } from '../uploads/uploads.service';
 
 import { CapabilitiesController } from './capabilities.controller';
 
@@ -118,6 +119,32 @@ describe('CapabilitiesController', () => {
         projects(undefined),
       ).capabilities(requestAs([]));
       expect(res).not.toHaveProperty('projects');
+    });
+
+    it('uploads (ADR 0020): next to projects only, with what UploadsService gives', async () => {
+      const uploads = {
+        capability: jest.fn(async () => ({ autoTarget: 'documents-folder' })),
+      } as unknown as UploadsService & { capability: jest.Mock };
+      const req = requestAs([]);
+      const res = await new CapabilitiesController(
+        flagOff(),
+        undefined,
+        undefined,
+        projects(CAPABILITY),
+        uploads,
+      ).capabilities(req);
+      expect(res.uploads).toEqual({ autoTarget: 'documents-folder' });
+      expect(uploads.capability).toHaveBeenCalledWith(req, CAPABILITY);
+
+      const off = await new CapabilitiesController(
+        flagOff(),
+        undefined,
+        undefined,
+        projects(undefined),
+        uploads,
+      ).capabilities(requestAs([]));
+      expect(off).not.toHaveProperty('uploads');
+      expect(uploads.capability).toHaveBeenCalledTimes(1);
     });
 
     it('access on: asks with the role’s documents feature', async () => {
