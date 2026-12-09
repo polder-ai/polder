@@ -8,7 +8,10 @@
 #   name            stable identifier (download-models.py --only <name>)
 #   kind            gguf    one file fetched by download-models.py and pinned by
 #                           sha256; the inference and embedding servers verify
-#                           it before they start
+#                           it before they start: systemd ExecStartPre and the
+#                           Windows task run download-models.py verify, run-all
+#                           runs tools/model_pin.py (a full hash only when the
+#                           stamp beside the model is missing or differs)
 #                   hf      a Hugging Face repository snapshot loaded in-process
 #                           (sentence-transformers); fetched file by file into the
 #                           Hugging Face cache at the pinned `revision`
