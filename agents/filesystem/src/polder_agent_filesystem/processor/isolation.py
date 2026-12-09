@@ -363,6 +363,8 @@ def _assign_windows_job(limit_bytes: int) -> bool:
 
 def _peak_rss_bytes() -> int:
     """Peak resident size of this process in bytes (POSIX; ``ru_maxrss`` is bytes on macOS)."""
+    if sys.platform == "win32":
+        return 0
     import resource
 
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -656,7 +658,9 @@ class ParseProcesses[T, R]:
         except BaseException:
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise
-        return _Child(process, parent_conn, temp_dir)
+        # On Windows Pipe() returns a PipeConnection, which has the same interface.
+        conn: Any = parent_conn
+        return _Child(process, conn, temp_dir)
 
     def _end(self, slot: int, *, kill: bool) -> None:
         """End the child in ``slot`` (killed when ``kill`` or when it does not end on its own)."""
