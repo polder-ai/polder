@@ -144,7 +144,7 @@ describe('translation catalogs', () => {
     ['errors.answer', [...ANSWER_CODES]],
     ['errors.admin', [...ADMIN_ERROR_CODES]],
     ['errors.auth.forbidden', [...AUTH_FORBIDDEN_CODES]],
-    ['common.sources', [...AGENT_SOURCES, 'project']],
+    ['common.sources', [...AGENT_SOURCES, 'project', 'incognito']],
     ['projects.status', [...PROJECT_DOCUMENT_STATUSES]],
     ['projects.document.error', [...PROJECT_DOCUMENT_ERROR_CODES]],
     ['common.features', [...ACCESS_FEATURES]],

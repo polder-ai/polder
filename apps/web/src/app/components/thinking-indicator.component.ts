@@ -36,6 +36,9 @@ const PHASE_LABEL: Record<StreamPhase, string> = {
   'agent.project.fetching': 'chat.thinking.phase.projectFetching',
   'agent.project.done': 'chat.thinking.phase.projectDone',
   'agent.project.skipped': 'chat.thinking.phase.projectSkipped',
+  'agent.incognito.fetching': 'chat.thinking.phase.incognitoFetching',
+  'agent.incognito.done': 'chat.thinking.phase.incognitoDone',
+  'agent.incognito.skipped': 'chat.thinking.phase.incognitoSkipped',
   'fusion.start': 'chat.thinking.phase.fusionStart',
   'fusion.streaming': 'chat.thinking.phase.fusionStreaming',
 };
