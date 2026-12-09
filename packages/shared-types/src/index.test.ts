@@ -12,12 +12,18 @@ import {
   PROJECT_DOCUMENT_PENDING_STATUSES,
   PROJECT_DOCUMENT_STATUSES,
   PROJECT_ID_PATTERN,
+  PROJECT_NAME_CONFLICT_CHOICES,
+  PROJECT_NAME_CONFLICT_PARAM,
   PROJECT_NAME_MAX_LENGTH,
   PROJECT_NAME_PATTERN,
+  PROJECT_REPLACE_IDS_PARAM,
+  PROJECT_UPLOAD_OUTCOMES,
   isDocumentToolFieldKind,
   isProjectDocumentErrorCode,
   isProjectDocumentExtension,
   isProjectDocumentStatus,
+  isProjectDocumentNameConflictBody,
+  isProjectNameConflictChoice,
   isSearchHit,
   isSnippetId,
   type AskMeta,
@@ -281,6 +287,36 @@ describe('projects', () => {
     expect([...PROJECT_DOCUMENT_PENDING_STATUSES]).toEqual(['queued', 'parsing', 'indexing']);
   });
 
+  it('knows the name-conflict choices and the upload outcomes', () => {
+    expect(PROJECT_NAME_CONFLICT_PARAM).toBe('onNameConflict');
+    expect([...PROJECT_NAME_CONFLICT_CHOICES]).toEqual(['ask', 'replace', 'keep']);
+    for (const choice of PROJECT_NAME_CONFLICT_CHOICES) {
+      expect(isProjectNameConflictChoice(choice)).toBe(true);
+    }
+    for (const value of ['Replace', 'both', '', null, undefined]) {
+      expect(isProjectNameConflictChoice(value)).toBe(false);
+    }
+    expect([...PROJECT_UPLOAD_OUTCOMES]).toEqual(['added', 'replaced', 'duplicate']);
+  });
+
+  it('knows the replace-ids parameter and recognizes a name-conflict body', () => {
+    expect(PROJECT_REPLACE_IDS_PARAM).toBe('replaceIds');
+    const base = { statusCode: 409, code: 'project_document_name_conflict', message: 'x' };
+    expect(isProjectDocumentNameConflictBody(base)).toBe(true);
+    expect(isProjectDocumentNameConflictBody({ ...base, conflictingDocumentIds: ['a'] })).toBe(
+      true,
+    );
+    for (const value of [
+      null,
+      'project_document_name_conflict',
+      { ...base, code: 'project_document_limit_reached' },
+      { ...base, conflictingDocumentIds: 'a' },
+      { ...base, conflictingDocumentIds: [1] },
+    ]) {
+      expect(isProjectDocumentNameConflictBody(value)).toBe(false);
+    }
+  });
+
   it('knows every document error code and nothing else', () => {
     for (const code of PROJECT_DOCUMENT_ERROR_CODES) {
       expect(isProjectDocumentErrorCode(code)).toBe(true);
@@ -302,6 +338,7 @@ describe('projects', () => {
       'project_limit_reached',
       'project_document_limit_reached',
       'project_storage_limit_reached',
+      'project_document_name_conflict',
       'project_file_missing',
       'project_file_too_large',
       'project_type_not_allowed',

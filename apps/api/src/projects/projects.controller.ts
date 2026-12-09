@@ -8,6 +8,8 @@
  *   PATCH  /api/projects/:pid                  → RenameProjectResponse
  *   DELETE /api/projects/:pid                  → DeleteProjectResponse
  *   POST   /api/projects/:pid/documents        → 202 UploadProjectDocumentResponse
+ *          ?onNameConflict=ask|replace|keep       (200 when the content is already there)
+ *          &replaceIds=<id>,<id>                  (with replace: only these are deleted)
  *   DELETE /api/projects/:pid/documents/:did   → DeleteProjectDocumentResponse
  *
  * Guards, in order: ProjectsEnabledGuard (404 `projects_disabled`), then the FeatureGuard of
@@ -26,7 +28,9 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
+  Res,
   UploadedFile,
   UseFilters,
   UseGuards,
@@ -35,6 +39,8 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   PROJECT_DEFAULT_MAX_FILE_SIZE_MB,
+  PROJECT_NAME_CONFLICT_PARAM,
+  PROJECT_REPLACE_IDS_PARAM,
   PROJECT_UPLOAD_FIELD,
   type CreateProjectResponse,
   type DeleteProjectDocumentResponse,
@@ -44,7 +50,7 @@ import {
   type RenameProjectResponse,
   type UploadProjectDocumentResponse,
 } from '@polder-ai/shared-types';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 
 import { RequireFeature } from '../access/require-feature.decorator';
 import { requestIdFromHeaders } from '../common/request-context';
@@ -137,14 +143,22 @@ export class ProjectsController {
     @CurrentUser() userId: string,
     @Param('pid') pid: string,
     @UploadedFile() file: UploadFile | undefined,
+    @Query(PROJECT_NAME_CONFLICT_PARAM) onNameConflict: unknown,
+    @Query(PROJECT_REPLACE_IDS_PARAM) replaceIds: unknown,
     @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<UploadProjectDocumentResponse> {
-    return this.projects.upload(
+    const result = await this.projects.upload(
       userId,
       pid,
       file ? { originalName: file.originalname, buffer: file.buffer } : undefined,
       { requestId: requestIdFromHeaders(req) },
+      onNameConflict,
+      replaceIds,
     );
+    // Nothing was accepted for processing: the content was already there.
+    if (result.outcome === 'duplicate') res.status(200);
+    return result;
   }
 
   @Delete(':pid/documents/:did')

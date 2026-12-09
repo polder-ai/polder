@@ -7,9 +7,19 @@
  *   - Ownership: every method takes the caller's userId and answers 404 `project_not_found`
  *     for an unknown id, a malformed one, and a project of another user alike.
  *   - Upload order (after the route's auth, feature and ownership guards and multer's size
- *     cap): size → extension allow-list → content sniff → per-project and per-user limits →
- *     document id (UUIDv4) → row → raw bytes to the agent. A refused or failed store removes
- *     the row again.
+ *     cap): size → extension allow-list → content sniff → name-conflict choice and replace
+ *     ids → (one user at a time:) same content already in the project → same name →
+ *     per-project and per-user limits → document id (UUIDv4) → row → raw bytes to the agent →
+ *     replaced documents deleted → limits again when a replaced document stayed. A refused or
+ *     failed store removes the row again.
+ *   - Duplicates (#314), within one project only: an upload whose sha256 a document of the
+ *     project already has is not stored again (outcome `duplicate`), unless every such
+ *     document has failed: then it is stored and replaces them. One with the name of a
+ *     document (NFKC, case-folded) but other content is refused with 409
+ *     `project_document_name_conflict` (with those documents' ids) unless the client chose
+ *     `replace` (only the ids it names in `replaceIds`, when it names any) or `keep`. The
+ *     check and the row insert run in the per-user queue, so two parallel uploads of one file
+ *     cannot both get in.
  *   - Delete project or document: the agent first (unreachable → 503, nothing deleted), then
  *     the project's (or the document's) snippets in the caller's stored messages, then the rows.
  *   - An answer that finishes after such a delete stores only the snippets that still exist
@@ -28,13 +38,17 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
-import { Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import {
   PROJECT_ID_PATTERN,
+  PROJECT_NAME_CONFLICT_PARAM,
+  PROJECT_REPLACE_IDS_PARAM,
+  isProjectNameConflictChoice,
   type Project,
   type ProjectDetailResponse,
   type ProjectDocument,
   type ProjectDocumentExtension,
+  type ProjectNameConflictChoice,
   type ProjectsCapability,
   type Snippet,
   type UploadProjectDocumentResponse,
@@ -66,6 +80,7 @@ import {
   mapAgentError,
   projectAgentUnavailable,
   projectContentMismatch,
+  projectDocumentNameConflict,
   projectDocumentNotFound,
   projectError,
   projectFileTooLarge,
@@ -109,6 +124,60 @@ class KeyedQueue {
 
 function sha256(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex');
+}
+
+/**
+ * Two display names are the same document name when they match after compatibility
+ * normalization (NFKC: an NFD name matches its NFC form, a ligature its letters) and without
+ * regard to case (upper- then lower-case, so `ß` matches `SS`).
+ */
+function nameKey(displayName: string): string {
+  return displayName.normalize('NFKC').toUpperCase().toLowerCase();
+}
+
+/** The upload's name-conflict choice: `ask` when absent, else 400 `invalid_request`. */
+function conflictChoice(raw: unknown): ProjectNameConflictChoice {
+  if (raw === undefined || raw === null || raw === '') return 'ask';
+  if (isProjectNameConflictChoice(raw)) return raw;
+  throw projectError(
+    400,
+    'invalid_request',
+    'onNameConflict must be ask, replace or keep.',
+    PROJECT_NAME_CONFLICT_PARAM,
+  );
+}
+
+/**
+ * The ids of PROJECT_REPLACE_IDS_PARAM: null when absent; 400 `invalid_request` when the value
+ * is not a comma-separated list of 1…`max` document ids, or comes without `replace`.
+ */
+function replaceIdsOf(
+  raw: unknown,
+  choice: ProjectNameConflictChoice,
+  max: number,
+): Set<string> | null {
+  if (raw === undefined) return null;
+  const ids = typeof raw === 'string' ? raw.split(',').map((id) => id.trim()) : [];
+  if (
+    choice !== 'replace' ||
+    ids.length === 0 ||
+    ids.length > max ||
+    !ids.every((id) => PROJECT_ID_PATTERN.test(id))
+  ) {
+    throw projectError(
+      400,
+      'invalid_request',
+      `replaceIds must be 1 to ${max} comma-separated document ids, with onNameConflict=replace.`,
+      PROJECT_REPLACE_IDS_PARAM,
+    );
+  }
+  return new Set(ids);
+}
+
+/** A document's live status, as the agent reports it (or as the gateway infers it). */
+interface LiveState {
+  status: ProjectDocument['status'];
+  errorCode: ProjectDocument['errorCode'];
 }
 
 /** The numeric tail of a snippet id for an agent chunk id: its digits, else 0. */
@@ -280,12 +349,28 @@ export class ProjectsService implements OnApplicationBootstrap {
   /**
    * Stores an uploaded document and hands its bytes to the agent, which queues it for parsing
    * and indexing. 202 with the document (normally `queued`) and the project's new counts.
+   *
+   * Content that the project already holds is not stored again: outcome `duplicate` with the
+   * earliest such document that has not failed. When all of them failed, the upload is stored
+   * and they are deleted (outcome `replaced`). A name the project already holds with other
+   * content follows `onNameConflict` (PROJECT_NAME_CONFLICT_PARAM): `ask` (default) → 409
+   * `project_document_name_conflict` with their ids, `keep` → added next to them, `replace` →
+   * added, then the documents named in `replaceIds` (PROJECT_REPLACE_IDS_PARAM; all of that
+   * name when absent) deleted as removeDocument does (outcome `replaced`). Ids that are not
+   * such documents → 409 again, nothing stored.
+   *
+   * A document that cannot be deleted stays and is listed in `notReplacedDocumentIds`. The
+   * limits were checked as if the replaced documents were gone; when one stayed and the
+   * project or the user is now above a limit, the new document is removed again and the
+   * limit's 409 is the answer.
    */
   async upload(
     userId: string,
     projectId: string,
     file: ProjectUpload | undefined,
     options: ProjectsCallOptions = {},
+    onNameConflict?: unknown,
+    replaceIds?: unknown,
   ): Promise<UploadProjectDocumentResponse> {
     await this.owned(userId, projectId);
     if (!file || !file.buffer || file.buffer.length === 0) {
@@ -303,12 +388,54 @@ export class ProjectsService implements OnApplicationBootstrap {
       throw projectContentMismatch();
     }
     if (!this.agent.configured) throw projectAgentUnavailable();
+    const choice = conflictChoice(onNameConflict);
+    const chosenIds = replaceIdsOf(replaceIds, choice, this.cfg.maxDocumentsPerProject);
     const displayName = projectDocumentDisplayName(file.originalName, extension);
     const digest = sha256(file.buffer);
 
     return this.queue.run(userId, async () => {
       const project = await this.owned(userId, projectId);
-      await this.assertRoomFor(userId, projectId, size);
+      const existing = await this.documents.find({
+        where: { projectId },
+        order: { createdAt: 'ASC' },
+      });
+      const sameContent = existing.filter((d) => d.sha256 === digest);
+      if (sameContent.length > 0) {
+        const stateOf = await this.liveStates(projectId, options);
+        const earlier = sameContent.find((d) => stateOf(d).status !== 'failed');
+        if (earlier) return this.duplicateOf(userId, project, earlier, stateOf(earlier));
+        // Every copy failed: store this one and let it replace them.
+        this.logger.log({
+          msg: 'project upload: same content already in the project but failed, stored again',
+          userId,
+          projectId,
+          sha256: digest,
+          failed: sameContent.length,
+        });
+      }
+      const key = nameKey(displayName);
+      const named = existing.filter((d) => d.sha256 !== digest && nameKey(d.displayName) === key);
+      let chosen: ProjectDocumentEntity[] = [];
+      if (named.length > 0 && choice !== 'keep') {
+        const stale =
+          chosenIds !== null && [...chosenIds].some((id) => !named.some((d) => d.id === id));
+        if (choice === 'ask' || stale) {
+          this.logger.log({
+            msg:
+              choice === 'ask'
+                ? 'project upload: name conflict, client to choose'
+                : 'project upload: replace ids are not the documents of that name, client to choose again',
+            userId,
+            projectId,
+            sha256: digest,
+            sameName: named.length,
+          });
+          throw projectDocumentNameConflict(named.map((d) => d.id));
+        }
+        chosen = chosenIds === null ? named : named.filter((d) => chosenIds.has(d.id));
+      }
+      const replacing = [...sameContent, ...chosen];
+      await this.assertRoomFor(userId, projectId, size, replacing);
       const row = Object.assign(new ProjectDocumentEntity(), {
         id: randomUUID(),
         projectId,
@@ -350,8 +477,44 @@ export class ProjectsService implements OnApplicationBootstrap {
           agentSizeBytes: stored.sizeBytes,
         });
       }
+      const replaced: string[] = [];
+      const notReplaced: string[] = [];
+      for (const old of replacing) {
+        try {
+          await this.dropDocument(userId, projectId, old.id, options);
+          replaced.push(old.id);
+        } catch (err) {
+          // The new version is stored; the old one stays and the user can delete it.
+          notReplaced.push(old.id);
+          this.logger.warn({
+            msg: 'project upload: a replaced document could not be deleted',
+            userId,
+            projectId,
+            documentId: old.id,
+            outcome: err instanceof Error ? err.name : 'unknown',
+          });
+        }
+      }
       project.updatedAt = Date.now();
       await this.projects.update({ id: projectId }, { updatedAt: project.updatedAt });
+      if (notReplaced.length > 0) {
+        // The limits counted the replaced documents as gone; one stayed.
+        const broken = await this.limitBroken(userId, projectId);
+        if (broken) {
+          await this.discardStored(userId, projectId, row.id, options);
+          this.logger.warn({
+            msg: 'project upload removed again: a replaced document stayed and a limit is broken',
+            userId,
+            projectId,
+            documentId: row.id,
+            sizeBytes: size,
+            sha256: digest,
+            replaced: replaced.length,
+            notReplaced: notReplaced.length,
+          });
+          throw broken;
+        }
+      }
       this.logger.log({
         msg: 'project upload accepted',
         userId,
@@ -360,13 +523,64 @@ export class ProjectsService implements OnApplicationBootstrap {
         extension,
         sizeBytes: size,
         sha256: digest,
+        replaced: replaced.length,
+        notReplaced: notReplaced.length,
         durationMs: Date.now() - startedAt,
       });
       return {
         document: toDocument(row, stored.status, null),
         project: (await this.toProjects([project]))[0],
+        outcome: replaced.length > 0 ? 'replaced' : 'added',
+        ...(replaced.length > 0 ? { replacedDocumentIds: replaced } : {}),
+        ...(notReplaced.length > 0 ? { notReplacedDocumentIds: notReplaced } : {}),
       };
     });
+  }
+
+  /**
+   * The live status of the project's documents, as `detail` merges it: the agent's, else
+   * `queued` while the bytes are on their way, else `failed`/`file_missing`. Agent
+   * unreachable → the mapped error (503), as every upload.
+   */
+  private async liveStates(
+    projectId: string,
+    options: ProjectsCallOptions,
+  ): Promise<(doc: ProjectDocumentEntity) => LiveState> {
+    let live: Map<string, LiveState>;
+    try {
+      live = new Map((await this.agent.listDocuments(projectId, options)).map((d) => [d.id, d]));
+    } catch (err) {
+      throw mapAgentError(err);
+    }
+    return (doc) =>
+      live.get(doc.id) ??
+      (this.storing.has(doc.id)
+        ? { status: 'queued', errorCode: null }
+        : { status: 'failed', errorCode: 'file_missing' });
+  }
+
+  /**
+   * The answer to an upload whose content the project already holds in `doc`: nothing stored,
+   * the earlier document with its live status.
+   */
+  private async duplicateOf(
+    userId: string,
+    project: ProjectEntity,
+    doc: ProjectDocumentEntity,
+    state: LiveState,
+  ): Promise<UploadProjectDocumentResponse> {
+    this.logger.log({
+      msg: 'project upload: same content already in the project, not stored again',
+      userId,
+      projectId: project.id,
+      documentId: doc.id,
+      sha256: doc.sha256,
+    });
+    return {
+      document: toDocument(doc, state.status, state.errorCode),
+      project: (await this.toProjects([project]))[0],
+      outcome: 'duplicate',
+    };
   }
 
   /**
@@ -388,16 +602,7 @@ export class ProjectsService implements OnApplicationBootstrap {
         ? await this.documents.findOne({ where: { id: documentId, projectId } })
         : null;
       if (!doc) throw projectDocumentNotFound();
-      try {
-        await this.agent.deleteDocument(projectId, documentId, options);
-      } catch (err) {
-        throw mapAgentError(err);
-      }
-      const messages = await this.purges.run(userId, async () => {
-        const purged = await this.threads.purgeProjectSnippets(userId, projectId, documentId);
-        await this.documents.delete({ id: documentId });
-        return purged;
-      });
+      const messages = await this.dropDocument(userId, projectId, documentId, options);
       project.updatedAt = Date.now();
       await this.projects.update({ id: projectId }, { updatedAt: project.updatedAt });
       this.logger.log({
@@ -408,6 +613,29 @@ export class ProjectsService implements OnApplicationBootstrap {
         messagesPurged: messages,
       });
       return { id: documentId, project: (await this.toProjects([project]))[0] };
+    });
+  }
+
+  /**
+   * Deletes one document of a project the caller owns, inside the caller's queue: the agent
+   * first (unreachable → the mapped error, nothing deleted), then its snippets in the caller's
+   * stored messages, then the row. Returns how many messages lost snippets.
+   */
+  private async dropDocument(
+    userId: string,
+    projectId: string,
+    documentId: string,
+    options: ProjectsCallOptions,
+  ): Promise<number> {
+    try {
+      await this.agent.deleteDocument(projectId, documentId, options);
+    } catch (err) {
+      throw mapAgentError(err);
+    }
+    return this.purges.run(userId, async () => {
+      const purged = await this.threads.purgeProjectSnippets(userId, projectId, documentId);
+      await this.documents.delete({ id: documentId });
+      return purged;
     });
   }
 
@@ -679,30 +907,90 @@ export class ProjectsService implements OnApplicationBootstrap {
     return name;
   }
 
-  /** 409 when one more document of `size` bytes would break a per-project or per-user limit. */
-  private async assertRoomFor(userId: string, projectId: string, size: number): Promise<void> {
-    const inProject = await this.documents.count({ where: { projectId } });
-    if (inProject >= this.cfg.maxDocumentsPerProject) {
-      throw projectError(
-        409,
-        'project_document_limit_reached',
-        `This project already holds the maximum of ${this.cfg.maxDocumentsPerProject} documents.`,
-      );
+  /**
+   * 409 when one more document of `size` bytes would break a per-project or per-user limit.
+   * The documents in `replacing` go once the upload is stored, so they do not count.
+   */
+  private async assertRoomFor(
+    userId: string,
+    projectId: string,
+    size: number,
+    replacing: ProjectDocumentEntity[] = [],
+  ): Promise<void> {
+    const freed = replacing.reduce((sum, d) => sum + d.size, 0);
+    const used = await this.usage(userId, projectId);
+    if (used.documents - replacing.length >= this.cfg.maxDocumentsPerProject) {
+      throw this.documentLimitReached();
     }
+    if (used.bytes - freed + size > this.cfg.maxBytesPerUser) {
+      throw this.storageLimitReached();
+    }
+  }
+
+  /** The limit's 409 when the project or the user is above a limit now, else null. */
+  private async limitBroken(userId: string, projectId: string): Promise<HttpException | null> {
+    const used = await this.usage(userId, projectId);
+    if (used.documents > this.cfg.maxDocumentsPerProject) return this.documentLimitReached();
+    if (used.bytes > this.cfg.maxBytesPerUser) return this.storageLimitReached();
+    return null;
+  }
+
+  /** The project's document count and the bytes of all the user's documents. */
+  private async usage(
+    userId: string,
+    projectId: string,
+  ): Promise<{ documents: number; bytes: number }> {
+    const documents = await this.documents.count({ where: { projectId } });
     const row = await this.documents
       .createQueryBuilder('d')
       .innerJoin(ProjectEntity, 'p', 'p.id = d.projectId')
       .where('p.userId = :userId', { userId })
       .select('COALESCE(SUM(d.size), 0)', 'total')
       .getRawOne<{ total: number | string }>();
-    const used = Number(row?.total ?? 0);
-    if (used + size > this.cfg.maxBytesPerUser) {
-      throw projectError(
-        409,
-        'project_storage_limit_reached',
-        'This upload would take your documents above the storage limit.',
-      );
+    return { documents, bytes: Number(row?.total ?? 0) };
+  }
+
+  private documentLimitReached(): HttpException {
+    return projectError(
+      409,
+      'project_document_limit_reached',
+      `This project already holds the maximum of ${this.cfg.maxDocumentsPerProject} documents.`,
+    );
+  }
+
+  private storageLimitReached(): HttpException {
+    return projectError(
+      409,
+      'project_storage_limit_reached',
+      'This upload would take your documents above the storage limit.',
+    );
+  }
+
+  /**
+   * Removes a document this upload just stored: the agent first (a failure is logged, and the
+   * row goes anyway, so the limits hold; search drops hits of documents without a row), then
+   * its snippets, then the row.
+   */
+  private async discardStored(
+    userId: string,
+    projectId: string,
+    documentId: string,
+    options: ProjectsCallOptions,
+  ): Promise<void> {
+    try {
+      await this.agent.deleteDocument(projectId, documentId, options);
+    } catch (err) {
+      this.logger.warn({
+        msg: 'project upload: the agent could not delete a document removed again',
+        projectId,
+        documentId,
+        outcome: err instanceof Error ? err.name : 'unknown',
+      });
     }
+    await this.purges.run(userId, async () => {
+      await this.threads.purgeProjectSnippets(userId, projectId, documentId);
+      await this.documents.delete({ id: documentId });
+    });
   }
 
   /**

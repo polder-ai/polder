@@ -4,7 +4,11 @@
  */
 
 import { HttpException, HttpStatus, InternalServerErrorException, Logger } from '@nestjs/common';
-import type { ApiErrorBody, ApiErrorCode } from '@polder-ai/shared-types';
+import type {
+  ApiErrorBody,
+  ApiErrorCode,
+  ProjectDocumentNameConflictBody,
+} from '@polder-ai/shared-types';
 
 import { errorSummary } from '../media/error-summary';
 
@@ -38,6 +42,23 @@ export const projectNotFound = (): HttpException =>
 
 export const projectDocumentNotFound = (): HttpException =>
   projectError(404, 'project_document_not_found', 'Document not found.');
+
+/**
+ * 409 `project_document_name_conflict` with the ids of the project's documents that have the
+ * upload's name and other content (ProjectDocumentNameConflictBody). The caller owns the
+ * project, so the ids are its own.
+ */
+export const projectDocumentNameConflict = (conflictingDocumentIds: string[]): HttpException => {
+  const body: ProjectDocumentNameConflictBody = {
+    statusCode: 409,
+    code: 'project_document_name_conflict',
+    message:
+      'The project already holds a document with this name and different content. Upload again with onNameConflict=replace (and replaceIds) or onNameConflict=keep.',
+    field: 'onNameConflict',
+    conflictingDocumentIds,
+  };
+  return new HttpException(body, 409);
+};
 
 export const projectAgentUnavailable = (): HttpException =>
   projectError(

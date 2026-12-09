@@ -134,24 +134,35 @@ export function syntheticCfb(
   return Buffer.concat([header, fat, difat, gap, directory]);
 }
 
-/** A synthetic file whose leading bytes match `extension`. */
-export function syntheticFile(extension: ProjectDocumentExtension): Buffer {
+/**
+ * A synthetic file whose leading bytes match `extension`. A `variant` makes the content (and
+ * so its sha256) differ from every other variant, for tests that need several distinct
+ * documents in one project: a zip gets it as its comment, a Compound File as an extra stream,
+ * the other types as a trailing line.
+ */
+export function syntheticFile(
+  extension: ProjectDocumentExtension,
+  variant?: string | number,
+): Buffer {
+  const tail = variant === undefined ? '' : `% variant ${variant}\n`;
+  const zipComment = variant === undefined ? '' : `variant ${variant}`;
+  const cfbExtra = variant === undefined ? [] : [`V${variant}`];
   switch (extension) {
     case 'pdf':
-      return Buffer.from('%PDF-1.7\n% synthetic\n', 'utf-8');
+      return Buffer.from(`%PDF-1.7\n% synthetic\n${tail}`, 'utf-8');
     case 'docx':
-      return syntheticZip(['[Content_Types].xml', '_rels/.rels', 'word/document.xml']);
+      return syntheticZip(['[Content_Types].xml', '_rels/.rels', 'word/document.xml'], zipComment);
     case 'xlsx':
-      return syntheticZip(['[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml']);
+      return syntheticZip(['[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml'], zipComment);
     case 'doc':
-      return syntheticCfb(['1Table', 'WordDocument']);
+      return syntheticCfb(['1Table', 'WordDocument', ...cfbExtra]);
     case 'xls':
-      return syntheticCfb(['Workbook']);
+      return syntheticCfb(['Workbook', ...cfbExtra]);
     case 'txt':
-      return Buffer.from('Synthetic notes about a fictional project.\n', 'utf-8');
+      return Buffer.from(`Synthetic notes about a fictional project.\n${tail}`, 'utf-8');
     case 'md':
-      return Buffer.from('# Synthetic\n\nA fictional heading.\n', 'utf-8');
+      return Buffer.from(`# Synthetic\n\nA fictional heading.\n${tail}`, 'utf-8');
     case 'html':
-      return Buffer.from('<!doctype html><p>Synthetic page</p>\n', 'utf-8');
+      return Buffer.from(`<!doctype html><p>Synthetic page</p>\n${tail}`, 'utf-8');
   }
 }
