@@ -15,9 +15,26 @@
  * it, newest change first.
  */
 
-import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
+import {
+  HttpClient,
+  HttpErrorResponse,
+  type HttpEvent,
+  HttpEventType,
+  HttpParams,
+} from '@angular/common/http';
 import { Service, inject, signal } from '@angular/core';
-import { type Observable, type OperatorFunction, catchError, tap, throwError } from 'rxjs';
+import {
+  EMPTY,
+  type Observable,
+  type OperatorFunction,
+  catchError,
+  filter,
+  map,
+  mergeMap,
+  of,
+  tap,
+  throwError,
+} from 'rxjs';
 import {
   type CreateProjectRequest,
   type CreateProjectResponse,
@@ -37,6 +54,15 @@ import {
 
 import { environment } from '../../environments/environment';
 import { AccessDeniedError, accessDeniedBody, injectReportAccessDenied } from './access.util';
+
+/** The answer of an upload. */
+export interface ProjectUploadDone {
+  type: 'done';
+  response: UploadProjectDocumentResponse;
+}
+
+/** What an upload reports while it runs: the sending progress, then the answer. */
+export type ProjectUploadEvent = { type: 'progress'; percent: number | null } | ProjectUploadDone;
 
 @Service()
 export class ProjectsService {
@@ -110,6 +136,23 @@ export class ProjectsService {
     onNameConflict?: ProjectNameConflictChoice,
     replaceIds: readonly string[] = [],
   ): Observable<UploadProjectDocumentResponse> {
+    return this.uploadWithProgress(id, file, onNameConflict, replaceIds).pipe(
+      filter((event): event is ProjectUploadDone => event.type === 'done'),
+      map((event) => event.response),
+    );
+  }
+
+  /**
+   * Like {@link upload}, but emits a `progress` event while the file is sent (the share of the
+   * bytes that left, 0 to 100, or null when the browser does not know the total) and then
+   * one `done` event with the answer.
+   */
+  uploadWithProgress(
+    id: string,
+    file: File,
+    onNameConflict?: ProjectNameConflictChoice,
+    replaceIds: readonly string[] = [],
+  ): Observable<ProjectUploadEvent> {
     const form = new FormData();
     form.append(PROJECT_UPLOAD_FIELD, file, file.name);
     let params: HttpParams | undefined;
@@ -124,11 +167,31 @@ export class ProjectsService {
       .post<UploadProjectDocumentResponse>(
         `${this.baseUrl}/api/projects/${seg(id)}/documents`,
         form,
-        { params },
+        { params, observe: 'events', reportProgress: true },
       )
       .pipe(
-        this.policyErrors<UploadProjectDocumentResponse>(),
-        tap((res) => this.store(res.project)),
+        this.policyErrors<HttpEvent<UploadProjectDocumentResponse>>(),
+        mergeMap((event): Observable<ProjectUploadEvent> => {
+          if (event.type === HttpEventType.UploadProgress) {
+            const percent = event.total
+              ? Math.min(100, Math.round((event.loaded / event.total) * 100))
+              : null;
+            return of({ type: 'progress', percent });
+          }
+          if (event.type === HttpEventType.Response) {
+            // A 2xx without a body is not an answer: end in an error (shown as a failure)
+            // rather than complete without `done`, which would leave the caller waiting.
+            return event.body
+              ? of({ type: 'done', response: event.body })
+              : throwError(() => new Error('The upload answer has no body.'));
+          }
+          return EMPTY;
+        }),
+        tap((event) => {
+          if (event.type === 'done') {
+            this.store(event.response.project);
+          }
+        }),
       );
   }
 

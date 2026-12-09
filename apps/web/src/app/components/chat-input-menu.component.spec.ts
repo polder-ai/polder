@@ -17,9 +17,9 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { ChatInputMenuComponent, type ChatInputMenuItem } from './chat-input-menu.component';
 
 const ITEMS: ChatInputMenuItem[] = [
-  { id: 'one', labelKey: 'chat.input.analyzePdf', icon: 'document', testId: 'item-one' },
-  { id: 'two', labelKey: 'chat.input.analyzePdf', icon: 'document', testId: 'item-two' },
-  { id: 'three', labelKey: 'chat.input.analyzePdf', icon: 'document', testId: 'item-three' },
+  { id: 'one', labelKey: 'chat.input.chatOnly', icon: 'document', testId: 'item-one' },
+  { id: 'two', labelKey: 'chat.input.chatOnly', icon: 'document', testId: 'item-two' },
+  { id: 'three', labelKey: 'chat.input.chatOnly', icon: 'document', testId: 'item-three' },
 ];
 
 describe('ChatInputMenuComponent', () => {
@@ -92,7 +92,7 @@ describe('ChatInputMenuComponent', () => {
       'item-three',
     ]);
     expect(items.every((el) => el.tabIndex === -1)).toBe(true);
-    expect(items[0]!.textContent?.trim()).toBe('Analyze a PDF');
+    expect(items[0]!.textContent?.trim()).toBe('Use in this chat only (not saved)');
   });
 
   it('gives every instance its own ids', () => {
@@ -230,5 +230,45 @@ describe('ChatInputMenuComponent', () => {
     trigger().click();
     await render();
     expect(panel().hidden).toBe(true);
+  });
+  describe('items with parameters and unavailable items', () => {
+    async function withItems(items: ChatInputMenuItem[]): Promise<string[]> {
+      fixture.componentRef.setInput('items', items);
+      await render();
+      const picked: string[] = [];
+      fixture.componentInstance.itemPick.subscribe((id) => picked.push(id));
+      return picked;
+    }
+
+    it('fills the label parameters', async () => {
+      await withItems([
+        {
+          id: 'p',
+          labelKey: 'chat.input.addToProject',
+          labelParams: { name: 'Contracts' },
+          icon: 'project',
+          testId: 'item-p',
+        },
+      ]);
+      expect(item('p').textContent?.trim()).toBe('Add to project Contracts (only you)');
+    });
+
+    it('announces an unavailable item as disabled, keeps the menu open and picks nothing', async () => {
+      const picked = await withItems([
+        {
+          id: 'p',
+          labelKey: 'chat.input.addToProjectNone',
+          icon: 'project',
+          disabled: true,
+          testId: 'item-p',
+        },
+      ]);
+      await openByClick();
+      expect(item('p').getAttribute('aria-disabled')).toBe('true');
+      item('p').click();
+      await render();
+      expect(picked).toEqual([]);
+      expect(panel().hidden).toBe(false);
+    });
   });
 });
