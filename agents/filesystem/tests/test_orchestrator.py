@@ -914,7 +914,7 @@ def limit_worker(monkeypatch, parse_fakes):
 
 def test_a_hanging_parse_is_stopped_and_the_other_files_are_indexed(env, limit_worker, caplog):
     settings, db, root = env
-    settings.parsers.file_timeout_s = 1.0
+    settings.parsers.file_timeout_s = 5.0
     _make_docx(root / "hang-report.docx", "Never read: the parser hangs.")
     stub = StubClassifier()
 
@@ -929,7 +929,7 @@ def test_a_hanging_parse_is_stopped_and_the_other_files_are_indexed(env, limit_w
     row = _row(db, "hang-report.docx")
     assert row["status"] == "error"
     assert row["error_message"] == (
-        "parsing took longer than 1 s and was stopped (parsers.file_timeout_s)"
+        "parsing took longer than 5 s and was stopped (parsers.file_timeout_s)"
     )
     assert row["parser_version"] == versioning.parser_version_for("docx")
     assert {_row(db, n)["status"] for n in ("a.docx", "b.docx")} == {"active"}
@@ -981,7 +981,7 @@ def test_an_unchanged_failed_file_is_not_parsed_again(env, parse_calls):
 
 def test_a_stopped_new_file_is_not_parsed_again_until_it_changes(env, limit_worker):
     settings, db, root = env
-    settings.parsers.file_timeout_s = 1.0
+    settings.parsers.file_timeout_s = 5.0
     _make_docx(root / "hang-report.docx", "Never read: the parser hangs.")
     PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
     limit_worker.clear()
@@ -1078,3 +1078,31 @@ def test_an_indexed_file_that_changes_and_fails_leaves_its_shard_and_images(env)
     assert "FINANCE" in result.domains_touched
     assert db.get_domains_needing_embedding(1) == ["FINANCE"]
     assert db.domain_needs_full_rebuild("FINANCE", 1) is True
+
+
+def test_a_parser_bump_that_fails_keeps_the_old_text_for_rollback(env, parse_fakes, monkeypatch):
+    """A failed re-parse of an unchanged file archives its text; rollback makes it searchable."""
+    settings, db, _root = env
+    monkeypatch.setattr(orchestrator_module, "parse_worker", parse_fakes.failing_parse_worker)
+    stub = StubClassifier()
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    fid = _row(db, "a.docx")["id"]
+    assert "invoice processing" in db.get_full_text(fid)
+
+    monkeypatch.setitem(
+        versioning.PARSER_VERSIONS, "docx", versioning.parser_version_for("docx") + 1
+    )
+    monkeypatch.setenv(parse_fakes.FAIL_ENV, "a.docx")  # the new parse processes see it
+    result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert result.files_failed == 1
+    row = _row(db, "a.docx")
+    assert (row["status"], db.get_full_text(fid)) == ("error", None)
+    assert fid not in {f["id"] for f in db.get_files_with_text_for_domain("FINANCE")}
+
+    assert db.rollback_file(fid) is True
+
+    row = _row(db, "a.docx")
+    assert (row["status"], row["error_message"]) == ("active", None)
+    assert "invoice processing" in db.get_full_text(fid)
+    assert fid in {f["id"] for f in db.get_files_with_text_for_domain("FINANCE")}

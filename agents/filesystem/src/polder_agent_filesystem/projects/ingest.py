@@ -17,7 +17,9 @@ One job:
    parse runs in a child process with the agent's limits (``processor/isolation.py``): a file
    over ``parsers.file_memory_limit_mb``, or over ``parsers.file_timeout_s`` (at most half of
    ``projects.job_timeout_s``, so it ends before the job limit ends the whole job), ends
-   ``failed`` with ``too_large``, the code for a file over a parse limit.
+   ``failed`` with ``too_large``, the code for a file over a parse limit. When no parse process
+   can start at all (a broken installation, a memory cap too low for Python), the job fails with
+   that error and the documents stay ``queued``: it is not their fault, so no attempt is counted.
 2. the new documents are embedded into the project's one shard: appended
    (``add_documents_incremental``) when nothing else changed, or the shard is rebuilt
    (``rebuild_from``, which reuses every stored vector) when a deletion left vectors to drop or
@@ -39,6 +41,7 @@ from polder_agent_filesystem.processor.isolation import (
     CRASHED,
     FAILED,
     ParseLimits,
+    ParseProcessError,
     ParseProcesses,
     Stopped,
 )
@@ -262,12 +265,21 @@ def ingest_project(
             max_file_size_mb=settings.projects.max_file_size_mb,
         )
         # No parse process starts while nothing is queued.
+        no_parser: ParseProcessError | None = None
         with ParseProcesses(worker, parse_limits(settings)) as runner:
             for doc in db.documents_with_status(STATUS_QUEUED):
                 document_id = doc["id"]
                 if not db.set_status(document_id, STATUS_PARSING, only_from=[STATUS_QUEUED]):
                     continue  # deleted meanwhile
-                code, text, media = _parse(settings, paths, doc, runner)
+                try:
+                    code, text, media = _parse(settings, paths, doc, runner)
+                except ParseProcessError as exc:
+                    # No parse process could start: a fault of this system, not of the
+                    # document. It goes back to the queue, so the failed job that follows
+                    # counts no attempt against it (record_failed_job counts ``parsing``).
+                    db.set_status(document_id, STATUS_QUEUED, only_from=[STATUS_PARSING])
+                    no_parser = exc
+                    break
                 if code is not None:
                     db.set_status(document_id, STATUS_FAILED, code, only_from=[STATUS_PARSING])
                     result.fail(code)
@@ -285,6 +297,15 @@ def ingest_project(
                     )
 
         _index(settings, paths, db, result, embedder)
+
+    if no_parser is not None:
+        logger.error(
+            "Project %s: the job stops, no parse process could start (%s); the queued "
+            "documents stay queued and are not counted as failed",
+            project_id,
+            no_parser,
+        )
+        raise no_parser
 
     logger.info(
         "Project %s: job done: %d parsed, %d ready, failed %s%s",

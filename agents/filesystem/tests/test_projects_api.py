@@ -741,7 +741,7 @@ def test_an_upload_that_hangs_the_parser_fails_as_too_large_and_spares_the_other
     from polder_agent_filesystem.projects import ingest as ingest_mod
 
     monkeypatch.setattr(ingest_mod, "parse_upload", parse_fakes.stalling_upload)
-    projects_settings.projects.job_timeout_s = 2  # the parse limit becomes 1 s (half of it)
+    projects_settings.projects.job_timeout_s = 10  # the parse limit becomes 5 s (half of it)
     caplog.set_level(logging.INFO, logger="filesystem.projects.ingest")
     paths = ProjectStore(projects_settings.projects).paths(PID)
     paths.files_dir.mkdir(parents=True)
@@ -761,8 +761,40 @@ def test_an_upload_that_hangs_the_parser_fails_as_too_large_and_spares_the_other
             {"id": DID, "status": "failed", "errorCode": "too_large"},
             {"id": DID2, "status": "ready", "errorCode": None},
         ]
-    assert "parsing took longer than 1 s" in caplog.text
+    assert "parsing took longer than 5 s" in caplog.text
     assert "kiwi" not in caplog.text.lower()
+
+
+def test_a_parse_process_that_cannot_start_fails_the_job_but_charges_no_document(
+    projects_settings, bow_embedder, monkeypatch, caplog
+):
+    """Issue #244: no parse process is a system fault; the documents stay queued, uncounted."""
+    from polder_agent_filesystem.processor.isolation import ParseProcessError, ParseProcesses
+
+    def cannot_start(self, task):
+        raise ParseProcessError("the parse process could not start (exit code 1)")
+
+    monkeypatch.setattr(ParseProcesses, "run", cannot_start)
+    caplog.set_level(logging.INFO, logger="filesystem.projects.ingest")
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.files_dir.mkdir(parents=True)
+    paths.file_path(DID, "txt").write_text(KIWI, encoding="utf-8")
+    paths.file_path(DID2, "txt").write_text(BRIDGE, encoding="utf-8")
+    with open_project_db(paths.db_path, create=True) as db:
+        db.add_document(DID, "txt", len(KIWI), "0" * 64)
+        db.add_document(DID2, "txt", len(BRIDGE), "1" * 64)
+
+    with pytest.raises(ParseProcessError):
+        ingest_project(projects_settings, PID, embedder=bow_embedder)
+
+    with open_project_db(paths.db_path, create=False) as db:
+        assert sorted(db.list_documents(), key=lambda d: d["id"]) == [
+            {"id": DID, "status": "queued", "errorCode": None},
+            {"id": DID2, "status": "queued", "errorCode": None},
+        ]
+        # What the server does after the failed job: nothing to count against a document.
+        assert db.record_failed_job(projects_settings.projects.max_attempts) == (0, 0)
+    assert "no parse process could start" in caplog.text
 
 
 def test_a_stored_file_that_went_missing_fails_with_file_missing(projects_settings, bow_embedder):

@@ -552,7 +552,9 @@ class Database:
         Its text and image refs go, and a shard that held it is put on the rebuild list, as in
         mark_unsupported: a file that changed and then failed must not keep answering from its
         old text. The archived generations stay (``--rollback``): a failure says nothing about
-        the old text. Returns the stale domain, or None.
+        the old text, and the caller archives the current text first (the orchestrator does,
+        for a changed file and a parser version bump), so rollback_file can restore it.
+        Returns the stale domain, or None.
         """
         return self._mark_without_text(
             file_id,
@@ -1030,7 +1032,9 @@ class Database:
         differs, prev_domain is set so the now-stale shard is rebuilt too.
         The classification cache key is cleared: it belongs to the generation
         being replaced, and a later lookup must not pair it with the restored
-        domain.
+        domain. A file whose last parse failed (status 'error') becomes 'active'
+        again without its error, so the restored text is searchable; any other
+        status (a missing file, for one) stays as it is.
         """
         gens = self._query(
             "SELECT * FROM file_versions WHERE file_id = ? "
@@ -1047,7 +1051,9 @@ class Database:
             "UPDATE files SET full_text = ?, text_hash = ?, domain = ?, "
             "prev_domain = COALESCE(?, prev_domain), domain_confidence = ?, "
             "parser_version = ?, classification_version = ?, "
-            "classification_input_hash = NULL, embedded_text_hash = NULL WHERE id = ?",
+            "classification_input_hash = NULL, embedded_text_hash = NULL, "
+            "error_message = CASE WHEN status = 'error' THEN NULL ELSE error_message END, "
+            "status = CASE WHEN status = 'error' THEN 'active' ELSE status END WHERE id = ?",
             (
                 g["full_text"],
                 g["text_hash"],

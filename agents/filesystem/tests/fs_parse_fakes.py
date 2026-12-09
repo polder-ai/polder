@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -76,6 +78,68 @@ def log_and_echo(task: Any) -> Any:
     return task
 
 
+def log_forever(task: Any) -> Any:
+    """Log without end from several threads, as a parser in a loop of warnings might."""
+
+    def spam() -> None:
+        while True:
+            logging.getLogger("filesystem.parser").warning("still going")
+
+    for _ in range(3):
+        threading.Thread(target=spam, daemon=True).start()
+    spam()
+
+
+def log_many(task: int) -> int:
+    """Log ``task`` records, then return the count."""
+    for i in range(task):
+        logging.getLogger("filesystem.parser").info("record %d", i)
+    return task
+
+
+class _LogsWhenPickled:
+    """Logs while ``conn.send`` pickles it (that used to deadlock the child)."""
+
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
+        logging.getLogger("filesystem.parser").warning("pickling a result")
+        return (str, ("pickled",))
+
+
+def result_that_logs_when_pickled(task: Any) -> Any:
+    return _LogsWhenPickled()
+
+
+def fraction(task: Any) -> Any:
+    """A result of a class no caller allows."""
+    import fractions
+
+    return fractions.Fraction(1, 3)
+
+
+def media_counters(task: Any) -> Any:
+    from polder_agent_filesystem.storage.models import MediaCounters
+
+    counters = MediaCounters(harvested=2)
+    counters.drop("min_bytes")
+    return counters
+
+
+def temp_file_then_hang(task: Any) -> Any:
+    """Write a temporary file (as a converter would), record its path, then hang."""
+    fd, path = tempfile.mkstemp(suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("converted plaintext")
+    _record(path)
+    time.sleep(3600)
+
+
+def report_pid_and_spin(task: Any) -> Any:
+    """Record this process's id and temporary directory, then hold the GIL in an endless C loop."""
+    _record(str(os.getpid()))
+    _record(tempfile.gettempdir())
+    return sum(range(10**18))
+
+
 # --- Share pipeline (stands in for pipeline.parse_worker.parse_worker) ----------------------
 
 
@@ -97,6 +161,25 @@ def limit_testing_parse_worker(task: tuple[str, str, str], *args: Any, **kwargs:
         allocate("big")
     from polder_agent_filesystem.pipeline.parse_worker import parse_worker
 
+    return parse_worker(task, *args, **kwargs)
+
+
+#: Environment variable with file names ``failing_parse_worker`` fails (comma-separated). A new
+#: parse process inherits the environment when it starts, so a test sets it between two runs.
+FAIL_ENV = "FS_PARSE_FAKES_FAIL"
+
+
+def failing_parse_worker(task: tuple[str, str, str], *args: Any, **kwargs: Any) -> Any:
+    """Fail with a parse error on the files named in FAIL_ENV; parse anything else for real."""
+    from polder_agent_filesystem.pipeline.parse_worker import parse_worker
+    from polder_agent_filesystem.storage.database import compute_file_hash
+    from polder_agent_filesystem.storage.models import MediaCounters
+
+    name = Path(task[0]).name
+    _record(name)
+    if name in os.environ.get(FAIL_ENV, "").split(","):
+        content_hash = task[2] or compute_file_hash(task[0])
+        return content_hash, None, "parse_error", "the new parser fails", [], MediaCounters()
     return parse_worker(task, *args, **kwargs)
 
 

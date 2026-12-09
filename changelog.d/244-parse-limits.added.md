@@ -5,4 +5,5 @@
   same limits (#244).
 - A file that failed to parse is no longer parsed again on every run, only after it or its parser
   changes; `polder-filesystem-pipeline --retry-failed` parses all failed files again. A changed
-  file that fails leaves the index instead of answering from its old text (#244).
+  file that fails leaves the index instead of answering from its old text, and `--rollback` can
+  bring that text back (#244).

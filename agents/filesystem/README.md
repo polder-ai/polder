@@ -165,13 +165,19 @@ On Windows with a memory cap, stopping a parse also ends the programs it started
 Tesseract), because they are in its job. Otherwise those end on their own time limits: 120 seconds
 for LibreOffice, `parsers.ocr.timeout_s` for Tesseract.
 
+Each parse process writes its temporary files (LibreOffice conversions, for example) to a private
+directory of its own, which the agent deletes when the process ends, also when it was stopped in
+the middle of a file. On Linux a parse process also ends at once when the agent's process ends.
+
 **A failed file is not retried until it changes.** A file whose parse failed (an error, no text,
 or a stopped parse) is stored with its parser version, size, modification time, and hash, as an
 unsupported file is. Later runs skip it until the file or its parser version changes. Before
-this, every run parsed every failed file again. When an indexed file changes and its new version
-fails, its old text, its image references, and its chunks in the index go; the earlier versions
-that `--rollback` can restore stay. To parse all failed files again, for example after you raise a
-limit or set up OCR, run `polder-filesystem-pipeline --retry-failed` once.
+this, every run parsed every failed file again. When an indexed file fails to parse again, because
+it changed or because a new parser version reads it, its text, its image references, and its
+chunks in the index go. Its last text is kept as an earlier version first, so `--rollback` brings
+it back into search. A rolled-back file is parsed again on the next run when the parser version
+changed. To parse all failed files again, for example after you raise a limit or set up OCR, run
+`polder-filesystem-pipeline --retry-failed` once.
 
 **Upgrading.** Files that failed before this version are parsed once more on the next run, and
 from then on only when they change.

@@ -356,9 +356,18 @@ class PipelineOrchestrator:
                 result.domains_touched.append(d)
 
     def _mark_failed(self, item: _WorkItem, message: str, result: PipelineRunResult) -> None:
-        """Store a failed parse so the unchanged file is not parsed again; count it."""
+        """Store a failed parse so the unchanged file is not parsed again; count it.
+
+        A file that had text (it changed, or its parser version moved on) keeps that text as an
+        archived generation first, as a successful parse would: ``--rollback`` can then bring it
+        back, also when the file itself did not change and only the new parser fails on it.
+        """
         assert item.file_id is not None
         sf = item.scanned
+        if item.reason in ("changed", "resume_parse"):
+            self.db.archive_generation(
+                item.file_id, keep=self.settings.storage.keep_previous_generations
+            )
         stale = self.db.mark_error(
             item.file_id,
             message,
@@ -563,7 +572,10 @@ class PipelineOrchestrator:
         # Children ship their log records back with their results; they are replayed
         # through this process's loggers (file + console). No child starts without work.
         with ParseProcesses(
-            worker, limits, workers=min(max_workers, max(1, total_parse))
+            worker,
+            limits,
+            workers=min(max_workers, max(1, total_parse)),
+            result_types=(MediaCounters,),
         ) as parse_pool:
             _consume(parse_pool.map(tasks))
 
