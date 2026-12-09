@@ -69,6 +69,7 @@ Thumbs.db
 
 # Local agent configuration (copy from config.example.yaml)
 agents/*/config.yaml
+agents/*/libreoffice.json
 agents/*/domains.yaml
 agents/*/sample-data/
 polder.yaml

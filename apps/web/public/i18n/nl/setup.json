@@ -172,6 +172,8 @@
     "steps": {
       "hardware": "Deze computer bekijken.",
       "find-packs": "Zoeken naar modelpakketten.",
+      "find-libreoffice": "Zoeken naar een geïnstalleerde LibreOffice.",
+      "libreoffice": "LibreOffice controleren en de instelling opslaan.",
       "download": "De modellen downloaden.",
       "check": "Het modelpakket controleren.",
       "import": "Het modelpakket importeren.",

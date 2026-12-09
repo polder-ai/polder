@@ -413,7 +413,7 @@ def test_the_native_doc_reader_is_the_default_and_harvests_no_images(tmp_path, m
     def _no_soffice(*_a, **_k):
         raise AssertionError("LibreOffice must not run for method native")
 
-    monkeypatch.setattr(parser_registry.subprocess, "run", _no_soffice)
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _no_soffice)
     parsers = _parsers()
     parsers.libreoffice_path = str(Path(sys.executable))  # configured, but not asked for
     parsed = extract_document(str(_doc(tmp_path, "Gateway notes\r")), "doc", parsers)
@@ -487,7 +487,7 @@ def test_libreoffice_without_a_usable_path_warns_once_and_uses_the_built_in_read
     def _no_soffice(*_a, **_k):
         raise AssertionError("no soffice to run")
 
-    monkeypatch.setattr(parser_registry.subprocess, "run", _no_soffice)
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _no_soffice)
     parsers = _parsers(doc="libreoffice", xls="libreoffice")
     parsers.libreoffice_path = path_value
     doc = _doc(tmp_path, "Built-in text")
@@ -504,7 +504,9 @@ def test_libreoffice_without_a_usable_path_warns_once_and_uses_the_built_in_read
     assert str(tmp_path) not in warnings[0].getMessage()
 
 
-def test_libreoffice_with_a_resolvable_path_still_converts(tmp_path, monkeypatch):
+def test_libreoffice_with_a_usable_path_is_asked_first_and_a_failed_conversion_falls_back(
+    tmp_path, monkeypatch
+):
     called: list[list[str]] = []
 
     class _Proc:
@@ -516,15 +518,18 @@ def test_libreoffice_with_a_resolvable_path_still_converts(tmp_path, monkeypatch
         called.append(cmd)
         return _Proc()
 
-    monkeypatch.setattr(parser_registry.subprocess, "run", _run)
-    fake = tmp_path / "fake-soffice"
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _run)
+    fake = tmp_path / "soffice"
     fake.write_bytes(b"")
+    fake.chmod(0o755)
     parsers = _parsers(doc="libreoffice")
     parsers.libreoffice_path = str(fake)
-    with pytest.raises(ParseError, match="conversion refused"):
-        extract_document(str(_doc(tmp_path, "x")), "doc", parsers)
+    # LibreOffice refuses; the built-in reader reads the same file.
+    assert extract_document(str(_doc(tmp_path, "Built-in text")), "doc", parsers).text == (
+        "Built-in text"
+    )
     assert called
-    assert called[0][0] == str(fake)
+    assert called[0][0] == os.path.realpath(fake)
 
 
 # --- configuration -----------------------------------------------------------

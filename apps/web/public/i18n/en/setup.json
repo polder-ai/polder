@@ -172,6 +172,8 @@
     "steps": {
       "hardware": "Checking this computer.",
       "find-packs": "Searching for model packs.",
+      "find-libreoffice": "Searching for an installed LibreOffice.",
+      "libreoffice": "Checking LibreOffice and saving the setting.",
       "download": "Downloading the models.",
       "check": "Checking the model pack.",
       "import": "Importing the model pack.",
