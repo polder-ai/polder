@@ -14,7 +14,8 @@
  *     ProjectUploadLimitInterceptor, which hands the upload's size cap to multer.
  *
  * ProjectsService is exported for the capabilities route and for chat and ask
- * (`requireProject`, `searchProject`). The repositories come from the global
+ * (`requireProject`, `searchProject`); ProjectsAgentClient, PROJECTS_CONFIG, ProjectsEnabledGuard
+ * and ProjectUploadLimitInterceptor for UploadsModule (ADR 0020). The repositories come from the global
  * PersistenceModule, AccessPolicyService (for `@RequireFeature`) from the global AccessModule.
  */
 
@@ -110,6 +111,13 @@ export function projectsAuthFactory(
     ProjectUploadLimitInterceptor,
   ],
   controllers: [ProjectsController],
-  exports: [ProjectsService],
+  exports: [
+    ProjectsService,
+    // For UploadsModule (ADR 0020): the agent's /uploads routes and the upload size cap.
+    ProjectsAgentClient,
+    PROJECTS_CONFIG,
+    ProjectsEnabledGuard,
+    ProjectUploadLimitInterceptor,
+  ],
 })
 export class ProjectsModule {}

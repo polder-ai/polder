@@ -209,4 +209,70 @@ describe('ProjectsAgentClient', () => {
     fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
     expect(await client().status()).toBe(false);
   });
+  describe('the /uploads routes (ADR 0020)', () => {
+    const UID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+    it('writes the bytes with the token, the name only in a header, never in the URL', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(
+          { id: UID, status: 'waiting', storedName: 'Q3 ü.pdf', sha256: 'ab', sizeBytes: 4 },
+          202,
+        ),
+      );
+      const stored = await client().putUpload(UID, 'pdf', Buffer.from('%PDF'), 1024, 'Q3 ü.pdf');
+      expect(stored).toEqual({ id: UID, storedName: 'Q3 ü.pdf', sha256: 'ab', sizeBytes: 4 });
+      const { url, init } = lastCall();
+      expect(url).toBe(`http://127.0.0.1:7777/uploads/${UID}?ext=pdf&max_bytes=1024`);
+      expect(url).not.toContain('Q3');
+      expect(init.method).toBe('PUT');
+      expect(init.redirect).toBe('error');
+      expect(init.headers).toMatchObject({
+        Authorization: `Bearer ${FAKE_TOKEN}`,
+        'x-polder-upload-name': 'Q3%20%C3%BC.pdf',
+        'content-type': 'application/octet-stream',
+      });
+    });
+
+    it('a header from the caller cannot replace the token', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ id: UID, storedName: 'a.pdf', sha256: 'ab', sizeBytes: 1 }, 202),
+      );
+      await client().putUpload(UID, 'pdf', Buffer.from('%'), 1, 'a.pdf');
+      expect(lastCall().init.headers).toMatchObject({ Authorization: `Bearer ${FAKE_TOKEN}` });
+    });
+
+    it('reads the status and the run progress; unknown values read as null', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          id: UID,
+          status: 'failed',
+          errorCode: 'something_new',
+          storedName: 'a.pdf',
+          index: { phase: 'warp', filesDone: -1, filesTotal: 3 },
+        }),
+      );
+      expect(await client().getUpload(UID)).toEqual({
+        id: UID,
+        status: 'failed',
+        errorCode: null,
+        storedName: 'a.pdf',
+        index: { phase: null, filesDone: null, filesTotal: 3 },
+      });
+      fetchMock.mockResolvedValueOnce(jsonResponse({ id: UID, status: 'done', storedName: 'a' }));
+      await expect(client().getUpload(UID)).rejects.toBeInstanceOf(ProjectsAgentResponseError);
+    });
+
+    it('deletes: removed, gone (404 reads false), changed (409 thrown)', async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ id: UID, deleted: true, fileRemoved: true }));
+      expect(await client().deleteUpload(UID)).toBe(true);
+      fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'not_found' }, 404));
+      expect(await client().deleteUpload(UID)).toBe(false);
+      fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'changed' }, 409));
+      await expect(client().deleteUpload(UID)).rejects.toMatchObject({
+        status: 409,
+        detail: 'changed',
+      });
+      expect(lastCall().init.method).toBe('DELETE');
+    });
+  });
 });

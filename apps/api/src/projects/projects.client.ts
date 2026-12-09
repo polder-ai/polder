@@ -1,6 +1,8 @@
 /**
  * HTTP client of the filesystem agent's /projects routes (ADR 0017): status, list, store,
- * list documents, delete a document or a project, and search. The base URL is
+ * list documents, delete a document or a project, and search; and of its /uploads routes
+ * (ADR 0020): write one file into the shared documents folder, its status, and its deletion,
+ * behind the same token. The base URL is
  * `agents.filesystem.endpoint`, the timeout `projects.timeoutMs`. Project and document ids are
  * UUIDv4 strings the gateway generated; the agent never sees a name or a user id.
  *
@@ -19,10 +21,14 @@
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
+  type IndexPhase,
+  type IndexStatus,
   type ProjectDocumentErrorCode,
   type ProjectDocumentStatus,
+  type UploadStatus,
   isProjectDocumentErrorCode,
   isProjectDocumentStatus,
+  isUploadStatus,
 } from '@polder-ai/shared-types';
 
 import { combineSignals } from '../common/abort-signals';
@@ -93,6 +99,35 @@ export interface AgentProjectHit {
   chunkId: string | number;
   text: string;
   score: number;
+}
+
+/** Answer of `PUT /uploads/{id}`: what the agent wrote into the documents folder. */
+export interface AgentStoredUpload {
+  id: string;
+  /** The file name the agent generated, inside its uploads folder. Never logged. */
+  storedName: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
+/** Answer of `GET /uploads/{id}`. */
+export interface AgentUploadStatus {
+  id: string;
+  status: UploadStatus;
+  /** Null unless failed; an unknown code from a newer agent reads as null. */
+  errorCode: ProjectDocumentErrorCode | null;
+  storedName: string;
+  /** The shared index run's progress; null fields while no run is going. */
+  index: Pick<IndexStatus, 'phase' | 'filesDone' | 'filesTotal'>;
+}
+
+/** Header that carries the upload's file name to the agent, percent-encoded UTF-8. */
+export const UPLOAD_NAME_HEADER = 'x-polder-upload-name';
+
+const INDEX_PHASES: ReadonlySet<unknown> = new Set(['scan', 'parse', 'classify', 'embed']);
+
+function countOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 /** Per-call options: the request id to forward and a signal that aborts the call. */
@@ -302,6 +337,91 @@ export class ProjectsAgentClient {
     return out;
   }
 
+  /**
+   * `PUT /uploads/{id}?ext=&max_bytes=`: the agent writes the bytes into the shared documents
+   * folder under a name it generates from `fileName` (a suggestion, sent percent-encoded in
+   * UPLOAD_NAME_HEADER, never in the URL) and queues an index run. `maxBytes` as in putDocument.
+   */
+  async putUpload(
+    uploadId: string,
+    extension: string,
+    bytes: Buffer,
+    maxBytes: number,
+    fileName: string,
+    options: ProjectsCallOptions = {},
+  ): Promise<AgentStoredUpload> {
+    const query = new URLSearchParams({ ext: extension, max_bytes: String(Math.floor(maxBytes)) });
+    const route = `${this.uploadPath(uploadId)}?${query.toString()}`;
+    const body = await this.call('PUT', route, {
+      ...options,
+      bytes,
+      headers: { [UPLOAD_NAME_HEADER]: encodeURIComponent(fileName) },
+    });
+    if (
+      !isRecord(body) ||
+      body['id'] !== uploadId ||
+      typeof body['storedName'] !== 'string' ||
+      body['storedName'].length === 0 ||
+      typeof body['sha256'] !== 'string' ||
+      typeof body['sizeBytes'] !== 'number'
+    ) {
+      throw new ProjectsAgentResponseError('PUT /uploads/{id}');
+    }
+    return {
+      id: uploadId,
+      storedName: body['storedName'],
+      sha256: body['sha256'],
+      sizeBytes: body['sizeBytes'],
+    };
+  }
+
+  /** `GET /uploads/{id}`: the upload's status and the index run's progress. */
+  async getUpload(uploadId: string, options: ProjectsCallOptions = {}): Promise<AgentUploadStatus> {
+    const body = await this.call('GET', this.uploadPath(uploadId), options);
+    const index = isRecord(body) ? body['index'] : undefined;
+    if (
+      !isRecord(body) ||
+      body['id'] !== uploadId ||
+      !isUploadStatus(body['status']) ||
+      typeof body['storedName'] !== 'string' ||
+      !isRecord(index)
+    ) {
+      throw new ProjectsAgentResponseError('GET /uploads/{id}');
+    }
+    const code = body['errorCode'];
+    const phase = index['phase'];
+    return {
+      id: uploadId,
+      status: body['status'],
+      errorCode: isProjectDocumentErrorCode(code) ? code : null,
+      storedName: body['storedName'],
+      index: {
+        phase: INDEX_PHASES.has(phase) ? (phase as IndexPhase) : null,
+        filesDone: countOrNull(index['filesDone']),
+        filesTotal: countOrNull(index['filesTotal']),
+      },
+    };
+  }
+
+  /**
+   * `DELETE /uploads/{id}`: true when the agent removed the file, false when it was gone already
+   * or the agent did not know the upload (404). A file someone changed stays: the agent answers
+   * 409 `changed`, thrown as ProjectsAgentHttpError.
+   */
+  async deleteUpload(uploadId: string, options: ProjectsCallOptions = {}): Promise<boolean> {
+    try {
+      const body = await this.call('DELETE', this.uploadPath(uploadId), options);
+      return isRecord(body) && body['fileRemoved'] === true;
+    } catch (err) {
+      if (err instanceof ProjectsAgentHttpError && err.status === 404) return false;
+      throw err;
+    }
+  }
+
+  private uploadPath(uploadId: string): string {
+    return `/uploads/${encodeURIComponent(uploadId)}`;
+  }
+
   private projectPath(projectId: string): string {
     return `/projects/${encodeURIComponent(projectId)}`;
   }
@@ -314,13 +434,18 @@ export class ProjectsAgentClient {
   private async call(
     method: 'GET' | 'PUT' | 'POST' | 'DELETE',
     route: string,
-    options: ProjectsCallOptions & { bytes?: Buffer; json?: unknown; timeoutMs?: number },
+    options: ProjectsCallOptions & {
+      bytes?: Buffer;
+      json?: unknown;
+      timeoutMs?: number;
+      headers?: Record<string, string>;
+    },
   ): Promise<unknown> {
     if (this.auth === null) {
       throw new ProjectsAgentUnavailableError('no projects token');
     }
     const headers: Record<string, string> = withRequestId(
-      { accept: 'application/json', Authorization: this.auth.header() },
+      { ...options.headers, accept: 'application/json', Authorization: this.auth.header() },
       options.requestId,
     );
     let body: BodyInit | undefined;

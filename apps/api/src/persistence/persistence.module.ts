@@ -36,6 +36,7 @@ import { AccessAuditEntity } from './entities/access-audit.entity';
 import { AppSettingEntity } from './entities/app-setting.entity';
 import { ProjectEntity } from './entities/project.entity';
 import { ProjectDocumentEntity } from './entities/project-document.entity';
+import { UploadEntity } from './entities/upload.entity';
 
 export const DATA_SOURCE = Symbol('POLDER_DATA_SOURCE');
 export const USER_REPOSITORY = Symbol('POLDER_USER_REPOSITORY');
@@ -49,6 +50,8 @@ export const APP_SETTING_REPOSITORY = Symbol('POLDER_APP_SETTING_REPOSITORY');
 /** Projects (ADR 0017). */
 export const PROJECT_REPOSITORY = Symbol('POLDER_PROJECT_REPOSITORY');
 export const PROJECT_DOCUMENT_REPOSITORY = Symbol('POLDER_PROJECT_DOCUMENT_REPOSITORY');
+/** Uploads into the shared documents folder (ADR 0020). */
+export const UPLOAD_REPOSITORY = Symbol('POLDER_UPLOAD_REPOSITORY');
 
 const logger = new Logger('Persistence');
 
@@ -116,6 +119,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         repositoryProvider(APP_SETTING_REPOSITORY, AppSettingEntity),
         repositoryProvider(PROJECT_REPOSITORY, ProjectEntity),
         repositoryProvider(PROJECT_DOCUMENT_REPOSITORY, ProjectDocumentEntity),
+        repositoryProvider(UPLOAD_REPOSITORY, UploadEntity),
       ],
       exports: [
         DATA_SOURCE,
@@ -127,6 +131,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         APP_SETTING_REPOSITORY,
         PROJECT_REPOSITORY,
         PROJECT_DOCUMENT_REPOSITORY,
+        UPLOAD_REPOSITORY,
       ],
     };
   }
@@ -149,6 +154,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         repositoryProvider(APP_SETTING_REPOSITORY, AppSettingEntity),
         repositoryProvider(PROJECT_REPOSITORY, ProjectEntity),
         repositoryProvider(PROJECT_DOCUMENT_REPOSITORY, ProjectDocumentEntity),
+        repositoryProvider(UPLOAD_REPOSITORY, UploadEntity),
       ],
       exports: [
         DATA_SOURCE,
@@ -160,6 +166,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         APP_SETTING_REPOSITORY,
         PROJECT_REPOSITORY,
         PROJECT_DOCUMENT_REPOSITORY,
+        UPLOAD_REPOSITORY,
       ],
     };
   }

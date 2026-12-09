@@ -28,6 +28,14 @@
  * (`projectName` null) the item is shown unavailable, saying to choose one
  * under the box first. The parent owns the upload and its chips.
  *
+ * With `sharedUpload` (an administrator, ADR 0020) the menu also offers "Add
+ * to shared documents (everyone can see it)", which opens a third hidden file
+ * input (`sharedAccept`) and emits `attachToShared` with the `File`. Until
+ * `sharedConfirmed` is true, picking it emits `sharedUploadConfirm` instead:
+ * the parent asks once, naming the folder, and on yes calls
+ * `openSharedFilePicker()` from inside the click on its confirm button (some
+ * browsers open a file picker only within a user gesture).
+ *
  * Autosize grows the textarea between MIN_ROWS and MAX_ROWS (8) by toggling
  * `height: auto` then snapping to `scrollHeight`, after every render that
  * changed the text. No external libs.
@@ -74,6 +82,13 @@ const ANALYZE_PDF: ChatInputMenuItem = {
 };
 
 const ADD_TO_PROJECT_ID = 'add-to-project';
+
+const ADD_TO_SHARED: ChatInputMenuItem = {
+  id: 'add-to-shared',
+  labelKey: 'chat.input.addToShared',
+  icon: 'shared',
+  testId: 'composer-add-to-shared',
+};
 
 @Component({
   selector: 'pl-chat-input',
@@ -137,6 +152,18 @@ const ADD_TO_PROJECT_ID = 'add-to-project';
             [attr.aria-label]="'chat.input.projectFileInput' | transloco"
             [attr.accept]="projectAccept()"
             (change)="onProjectFileChange($event)"
+          />
+        }
+        @if (sharedUpload()) {
+          <input
+            #sharedFileInput
+            type="file"
+            class="visually-hidden"
+            tabindex="-1"
+            data-testid="composer-shared-file-input"
+            [attr.aria-label]="'chat.input.sharedFileInput' | transloco"
+            [attr.accept]="sharedAccept()"
+            (change)="onSharedFileChange($event)"
           />
         }
         <button
@@ -328,11 +355,21 @@ export class ChatInputComponent {
   readonly projectName = input<string | null>(null);
   /** `accept` of the project file input: the extensions a project takes; null accepts any. */
   readonly projectAccept = input<string | null>(null);
+  /** The menu offers "Add to shared documents" (an administrator, ADR 0020). */
+  readonly sharedUpload = input<boolean>(false);
+  /** The one-time confirmation for the shared folder was given. */
+  readonly sharedConfirmed = input<boolean>(false);
+  /** `accept` of the shared file input; null accepts any. */
+  readonly sharedAccept = input<string | null>(null);
   readonly submitQuestion = output<string>();
   /** Fires when the user picks (or drops) a file in the composer. */
   readonly attach = output<File>();
   /** Fires when the user picks a file to add to the selected project. */
   readonly attachToProject = output<File>();
+  /** Fires when the user picks a file to add to the shared documents folder. */
+  readonly attachToShared = output<File>();
+  /** Fires when the user picks "Add to shared documents" before confirming it once. */
+  readonly sharedUploadConfirm = output<void>();
   /** Fires when the user presses Stop while an answer streams. */
   readonly stopAnswer = output<void>();
 
@@ -362,6 +399,9 @@ export class ChatInputComponent {
             },
       );
     }
+    if (this.sharedUpload()) {
+      items.push(ADD_TO_SHARED);
+    }
     return items;
   });
 
@@ -378,6 +418,7 @@ export class ChatInputComponent {
   readonly textarea = viewChild<ElementRef<HTMLTextAreaElement>>('textarea');
   readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
   readonly projectFileInput = viewChild<ElementRef<HTMLInputElement>>('projectFileInput');
+  readonly sharedFileInput = viewChild<ElementRef<HTMLInputElement>>('sharedFileInput');
   private readonly action = viewChild<ElementRef<HTMLButtonElement>>('action');
 
   private wasStreaming = false;
@@ -485,6 +526,34 @@ export class ChatInputComponent {
       case ADD_TO_PROJECT_ID:
         this.onProjectAttachClick();
         break;
+      case ADD_TO_SHARED.id:
+        if (this.sharedConfirmed()) {
+          this.openSharedFilePicker();
+        } else if (!this.disabled() && this.sharedUpload()) {
+          this.sharedUploadConfirm.emit();
+        }
+        break;
+    }
+  }
+
+  /** Opens the shared file input; call it from inside a user gesture (see the file comment). */
+  openSharedFilePicker(): void {
+    if (this.disabled() || !this.sharedUpload()) {
+      return;
+    }
+    const input = this.sharedFileInput()?.nativeElement;
+    if (!input) {
+      return;
+    }
+    input.value = '';
+    input.click();
+  }
+
+  onSharedFileChange(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (file) {
+      this.attachToShared.emit(file);
     }
   }
 
