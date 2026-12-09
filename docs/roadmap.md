@@ -214,7 +214,7 @@ In detail:
       `.xls` ([#239](https://github.com/polder-ai/polder/issues/239))
 - [ ] A hard time and memory limit per parse, and no retry of unchanged failed files
       ([#244](https://github.com/polder-ai/polder/issues/244))
-- [ ] Files indexed while the inference server is down are classified again instead of staying in
+- [x] Files indexed while the inference server is down are classified again instead of staying in
       the fallback domain ([#260](https://github.com/polder-ai/polder/issues/260))
 - [ ] Settings and setup wizard fixes: translated job step names and a reason for a refused folder
       path, the product name in the wizard's sentences, a refused `{{` or `}}` in a product name,
