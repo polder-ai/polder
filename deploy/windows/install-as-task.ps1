@@ -38,6 +38,9 @@
 .PARAMETER SkipFirewallRule
     Do not add the outbound block rule for llama-server.
 
+.PARAMETER CacheRam
+    Prompt-cache cap in MiB passed to llama-server as --cache-ram. Default: 1024.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File deploy\windows\install-as-task.ps1 -Tier strict -User polder
 #>
@@ -57,6 +60,8 @@ param(
     [int]$Threads = 4,
     [int]$CtxSize = 8192,
     [int]$NPredict = 2048,
+    [ValidateRange(0, 65536)]
+    [int]$CacheRam = 1024,
     [switch]$AtLogOn,
     [switch]$SkipFirewallRule
 )
@@ -94,8 +99,8 @@ function Register-InferenceTier {
 
     # cmd.exe runs the verification first; llama-server starts only if it passes.
     # Loopback only: the host is fixed here, not a parameter. --log-disable keeps
-    # prompts and answers out of any log. The \" survives CommandLineToArgvW as a
-    # literal quote, so llama-server receives {"enable_thinking":false}.
+    # prompts and answers out of any log. --reasoning off keeps thinking-mode chat
+    # templates from emitting <think> blocks; --cache-ram caps the prompt cache.
     $server = @(
         "`"$LlamaServerExe`"",
         "--model `"$ModelPath`"",
@@ -104,9 +109,10 @@ function Register-InferenceTier {
         "--ctx-size $CtxSize",
         "--n-predict $NPredict",
         "--threads $Threads",
+        "--cache-ram $CacheRam",
         '--log-disable',
         '--jinja',
-        '--chat-template-kwargs "{\"enable_thinking\":false}"'
+        '--reasoning off'
     ) -join ' '
     $verify = "`"$Python`" `"$DownloadModels`" verify --only $ModelName"
     $arguments = "/d /s /c `"$verify && $server`""

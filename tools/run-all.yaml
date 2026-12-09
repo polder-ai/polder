@@ -265,7 +265,8 @@ services:
   # (`from_profile`); `model:` and `ctx_size:` here apply without a profile or when the
   # profile does not set them: Qwen3.5-4B Q4_K_M (Apache-2.0, tools/models.yaml pins its
   # SHA-256) with 8192 tokens, the values of cpu-16gb. Qwen3.5 thinks by default (<think>
-  # blocks); `--jinja --chat-template-kwargs {"enable_thinking":false}` turns that off so
+  # blocks); `--jinja --reasoning off` (llama.cpp b11803; it replaces the deprecated
+  # `--chat-template-kwargs '{"enable_thinking":false}'`) turns that off so
   # grounded answers stay clean and CPU latency does not double. `--cache-ram 1024` caps
   # llama-server's host-memory prompt cache at 1 GiB: its default (8 GiB) let the server grow
   # by 3.5 GB (Qwen3.5-4B) to 5.6 GB (Qwen3.6-35B-A3B) after a benchmark, outside the memory
@@ -280,7 +281,7 @@ services:
     from_profile: inference
     model: models/Qwen3.5-4B-Q4_K_M.gguf
     ctx_size: 8192
-    extra_args: ["--n-predict", "2048", "--cache-ram", "1024", "--log-disable", "--jinja", "--chat-template-kwargs", '{"enable_thinking":false}']
+    extra_args: ["--n-predict", "2048", "--cache-ram", "1024", "--log-disable", "--jinja", "--reasoning", "off"]
     env:
       HF_HUB_OFFLINE: "1"
 
