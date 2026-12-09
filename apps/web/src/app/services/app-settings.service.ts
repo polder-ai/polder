@@ -54,6 +54,11 @@ const FIELD_ERROR_RULES: readonly {
   { pattern: /^must not contain \{\{ or \}\}/, key: 'errors.settings.field.braces' },
   { pattern: /^must be a color/, key: 'errors.settings.field.color' },
   { pattern: /^fails the WCAG /, key: 'errors.settings.field.contrast' },
+  {
+    pattern: /^must be a whole number of megabytes from 1 to (\d+)/,
+    key: 'errors.settings.field.fileSize',
+    params: (m) => ({ max: m[1] ?? '' }),
+  },
 ];
 
 /** The text for one refused value: the gateway's English reason, translated; else a generic one. */

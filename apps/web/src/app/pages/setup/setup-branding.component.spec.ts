@@ -2,7 +2,8 @@
  * Behaviour spec for the wizard's branding step (SetupBrandingComponent): "Skip" ends the step
  * without a request, "Save and continue" sends only what changed and applies it at once, the
  * contrast gate refuses a failing color with its reason (and offers the nearest passing tone),
- * the logo upload is embedded, and locked settings only continue. The settings API is a stub.
+ * the logo upload is embedded, locked settings only continue, and the largest file size (#307)
+ * shows the value that applies and saves a new one. The settings API is a stub.
  */
 
 import { provideZonelessChangeDetection, signal } from '@angular/core';
@@ -24,6 +25,7 @@ const SETTINGS: AppSettings = {
   },
   assistant: { name: 'Berta', gender: 'female' },
   language: 'en',
+  projects: { maxFileSizeMb: 25 },
 };
 
 function response(patch: Partial<AppSettingsResponse> = {}): AppSettingsResponse {
@@ -112,6 +114,23 @@ describe('SetupBrandingComponent', () => {
 
     expect(t.done()).toBe(1);
     expect(t.sent).toEqual([]);
+  });
+
+  it('shows the largest file size that applies, with the bound, and saves a new one', async () => {
+    const t = await setup();
+    const input = q<HTMLInputElement>(t.el, 'branding-maxFileSizeMb');
+    expect(input.value).toBe('25');
+    expect(t.el.textContent).toContain('1 to 100');
+
+    type(input, '60');
+    t.fixture.detectChanges();
+    expect(q(t.el, 'branding-save').textContent).toContain('Save');
+    q<HTMLButtonElement>(t.el, 'branding-save').click();
+    await settle(t.fixture);
+
+    expect(t.sent).toEqual([{ 'projects.maxFileSizeMb': '60' }]);
+    expect(t.reloads()).toBe(1);
+    expect(t.done()).toBe(1);
   });
 
   it('saves only what changed, applies it and continues', async () => {

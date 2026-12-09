@@ -104,7 +104,11 @@ describe('projects helpers', () => {
 
     it('refuses a file above the size limit and accepts one exactly at it', () => {
       const problem = checkProjectFile(fileOf('plan.pdf', 2 * 1024 * 1024 + 1), LIMITS);
-      expect(problem && english(problem)).toBe('The file is too large (at most 2 MB).');
+      // Says who can raise the limit and where (#307).
+      expect(problem && english(problem)).toBe(
+        'The file is too large (at most 2 MB). An administrator can change this limit under ' +
+          'Administration → Settings.',
+      );
       expect(checkProjectFile(fileOf('plan.pdf', 2 * 1024 * 1024), LIMITS)).toBeNull();
     });
   });

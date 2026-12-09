@@ -12,11 +12,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import * as yaml from 'js-yaml';
-import { PROJECT_DOCUMENT_EXTENSIONS } from '@polder-ai/shared-types';
+import {
+  PROJECT_DOCUMENT_EXTENSIONS,
+  PROJECT_MAX_FILE_SIZE_MB_CEILING as SHARED_FILE_SIZE_CEILING,
+} from '@polder-ai/shared-types';
 
 import {
   API_SECTIONS,
   PROJECT_EXTENSIONS,
+  PROJECT_MAX_FILE_SIZE_MB_CEILING,
   SHARED_READS,
   accessStatusLine,
   applyEnvOverrides,
@@ -417,6 +421,21 @@ describe('validate()', () => {
       const projects = { allowedExtensions };
       expect(validate({ ...MINIMAL, projects }, 'dev', ROOT).projects.allowedExtensions).toEqual(
         expected,
+      );
+    });
+
+    it('knows the file size ceiling of shared-types', () => {
+      expect(PROJECT_MAX_FILE_SIZE_MB_CEILING).toBe(SHARED_FILE_SIZE_CEILING);
+    });
+
+    it('lowers a maxFileSizeMb above the ceiling to it instead of refusing to start', () => {
+      const at = { maxFileSizeMb: PROJECT_MAX_FILE_SIZE_MB_CEILING };
+      expect(validate({ ...MINIMAL, projects: at }, 'dev', ROOT).projects.maxFileSizeMb).toBe(
+        PROJECT_MAX_FILE_SIZE_MB_CEILING,
+      );
+      const above = { maxFileSizeMb: PROJECT_MAX_FILE_SIZE_MB_CEILING + 400 };
+      expect(validate({ ...MINIMAL, projects: above }, 'dev', ROOT).projects.maxFileSizeMb).toBe(
+        PROJECT_MAX_FILE_SIZE_MB_CEILING,
       );
     });
 

@@ -180,15 +180,22 @@ export class ProjectsAgentClient {
     return ids as string[];
   }
 
-  /** `PUT /projects/{pid}/documents/{did}?ext=`: stores the raw bytes; the agent queues them. */
+  /**
+   * `PUT /projects/{pid}/documents/{did}?ext=&max_bytes=`: stores the raw bytes; the agent queues
+   * them. `maxBytes` is the size cap that applies (the `projects.maxFileSizeMb` setting, in
+   * bytes): the agent checks the body against it instead of its own config.yaml value, so the
+   * two cannot disagree.
+   */
   async putDocument(
     projectId: string,
     documentId: string,
     extension: string,
     bytes: Buffer,
+    maxBytes: number,
     options: ProjectsCallOptions = {},
   ): Promise<AgentStoredDocument> {
-    const route = `${this.documentPath(projectId, documentId)}?ext=${encodeURIComponent(extension)}`;
+    const query = new URLSearchParams({ ext: extension, max_bytes: String(Math.floor(maxBytes)) });
+    const route = `${this.documentPath(projectId, documentId)}?${query.toString()}`;
     const body = await this.call('PUT', route, { ...options, bytes });
     if (
       !isRecord(body) ||

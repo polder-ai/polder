@@ -85,12 +85,14 @@ export function projectsOn(
   threads: ThreadsService,
   over: Partial<ProjectsConfig> = {},
 ): ProjectsService {
+  const cfg = projectsConfig(over);
   return new ProjectsService(
-    projectsConfig(over),
+    cfg,
     ds.getRepository(ProjectEntity),
     ds.getRepository(ProjectDocumentEntity),
     agent as unknown as ProjectsAgentClient,
     threads,
+    cfg.maxFileSizeMb,
   );
 }
 
