@@ -37,6 +37,7 @@ import {
   packSearchFailure,
   pastedPath,
   pathProblem,
+  pathReason,
   percentDone,
   profileChoices,
   readJobId,
@@ -409,6 +410,25 @@ describe('pathProblem', () => {
   it.each(['/Users/Shared/Documents', '\\\\nas\\docs'])('leaves %j to the gateway', (value) => {
     expect(pathProblem(value)).toBeNull();
   });
+});
+
+describe('pathReason', () => {
+  it.each([
+    ['must be a non-empty string', 'setup.path.empty'],
+    ['must be at most 1024 characters', 'setup.path.tooLong'],
+    ['must not contain control characters', 'setup.path.control'],
+    ['must not start or end with white space', 'setup.path.whitespace'],
+    ['must be an absolute path', 'setup.path.absolute'],
+  ])('translates the gateway reason %j', (reason, key) => {
+    expect(pathReason(reason)).toEqual({ key });
+  });
+
+  it.each(['', 'something new the gateway says', 'must be an absolute path, please'])(
+    'falls back to the generic text for %j',
+    (reason) => {
+      expect(pathReason(reason)).toEqual({ key: 'setup.path.refused' });
+    },
+  );
 });
 
 describe('pastedPath', () => {

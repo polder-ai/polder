@@ -167,12 +167,27 @@
     "rate": "{{ rate }}",
     "eta": "nog ongeveer {{ eta }}",
     "failed": "Deze stap is mislukt:",
-    "cancel": "Annuleren"
+    "cancel": "Annuleren",
+    "steps": {
+      "hardware": "Deze computer bekijken.",
+      "find-packs": "Zoeken naar modelpakketten.",
+      "download": "De modellen downloaden.",
+      "check": "Het modelpakket controleren.",
+      "import": "Het modelpakket importeren.",
+      "verify": "De modelbestanden controleren.",
+      "configs": "De configuratie aanmaken.",
+      "record": "Het hardwareprofiel opslaan.",
+      "filesystem-root": "De documentenmap opslaan.",
+      "restart": "De diensten opnieuw starten."
+    }
   },
   "path": {
     "empty": "Typ het volledige pad.",
     "tooLong": "Dit pad is te lang.",
-    "control": "Dit pad bevat tekens die niet zijn toegestaan."
+    "control": "Dit pad bevat tekens die niet zijn toegestaan.",
+    "whitespace": "Dit pad mag niet met een spatie beginnen of eindigen.",
+    "absolute": "Typ het volledige pad, beginnend met de stationsletter of met /.",
+    "refused": "Dit pad kan niet worden gebruikt. Controleer of dit het volledige pad op deze computer is."
   },
   "errors": {
     "invalid": "{{ product }} weigerde dit verzoek.",

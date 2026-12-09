@@ -74,6 +74,7 @@ import {
   packSearchFailure,
   pastedPath,
   pathProblem,
+  pathReason,
   type PollResult,
   pollFailure,
   profileChoices,
@@ -99,9 +100,13 @@ function isAbort(err: unknown): boolean {
 
 function toActionError(err: unknown): ActionError {
   if (err instanceof SetupApiError) {
+    // "Invalid setup request: path" only names the field; the page shows the reason at the field.
+    const fields = Object.keys(err.fieldErrors);
+    const namesPathOnly =
+      err.code === 'invalid' && fields.length > 0 && fields.every((k) => k === 'path');
     return {
       text: err.text,
-      message: err.serverMessage,
+      message: namesPathOnly ? null : err.serverMessage,
       code: err.code,
       fieldErrors: err.fieldErrors,
     };
@@ -466,7 +471,9 @@ function restartedServices(job: SetupJob): string[] {
                             problem | plText
                           }}</small>
                         } @else if (pathFieldError(); as e) {
-                          <small class="field-error" data-testid="pack-error">{{ e }}</small>
+                          <small class="field-error" data-testid="pack-error">{{
+                            e | plText
+                          }}</small>
                         }
                       </label>
                       <button
@@ -795,7 +802,7 @@ function restartedServices(job: SetupJob): string[] {
             @if (folderProblem(); as problem) {
               <small class="field-error" data-testid="folder-error">{{ problem | plText }}</small>
             } @else if (pathFieldError(); as e) {
-              <small class="field-error" data-testid="folder-error">{{ e }}</small>
+              <small class="field-error" data-testid="folder-error">{{ e | plText }}</small>
             }
           </label>
           <button class="pl-btn" type="submit" data-testid="folder-set" [disabled]="acting()">
@@ -1124,10 +1131,11 @@ export class SetupPageComponent {
     }));
   });
 
-  /** The gateway's reason for the path of the last request, as plain text. */
-  protected readonly pathFieldError = computed(
-    () => this.actionError()?.fieldErrors['path'] ?? null,
-  );
+  /** The gateway's reason for the path of the last request, in the page language. */
+  protected readonly pathFieldError = computed(() => {
+    const reason = this.actionError()?.fieldErrors['path'];
+    return reason === undefined ? null : pathReason(reason);
+  });
 
   private readonly heading = viewChild<ElementRef<HTMLElement>>('stepHeading');
 
