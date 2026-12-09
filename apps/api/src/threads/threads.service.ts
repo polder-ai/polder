@@ -24,6 +24,7 @@ import type {
   ThreadMessage,
 } from '@polder-ai/shared-types';
 
+import { stripCoverageNote } from '../common/answer-texts';
 import type { PolderConfig, ThreadsConfig } from '../config/configuration';
 import { THREAD_REPOSITORY, MESSAGE_REPOSITORY } from '../persistence/persistence.module';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
@@ -224,7 +225,7 @@ export class ThreadsService {
       if (m.role === 'user') {
         parts.push(`${SUMMARY_QUESTION_LABEL}: ${m.content}`);
       } else if (m.role === 'assistant') {
-        parts.push(`${SUMMARY_ANSWER_LABEL}: ${m.content}`);
+        parts.push(`${SUMMARY_ANSWER_LABEL}: ${stripCoverageNote(m.content)}`);
       }
     }
     return parts.length > 0 ? parts.join('\n') : undefined;

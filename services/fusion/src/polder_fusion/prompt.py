@@ -28,6 +28,11 @@ from .schema import Snippet
 
 # Heuristic: 0.75 words per token (the real ratio depends on the language).
 _WORDS_PER_TOKEN = 0.75
+# A conservative cap in characters per token. Dutch text and numeric tables (a model splits
+# digits) take far more tokens per word than the word heuristic assumes, so a snippet is also cut
+# by characters. A chunk of 2000 characters fits whole only when its share is 667 tokens or more
+# (at most 7 snippets at the default budget); with more snippets it is cut, which is the point.
+_CHARS_PER_TOKEN = 3
 
 
 @lru_cache(maxsize=8)
@@ -77,9 +82,16 @@ def _truncate_text_to_token_budget(text: str, max_tokens: int) -> str:
         return ""
     max_words = max(1, int(max_tokens * _WORDS_PER_TOKEN))
     words = text.split()
-    if len(words) <= max_words:
-        return text
-    return " ".join(words[:max_words]) + " [...]"
+    cut = text if len(words) <= max_words else " ".join(words[:max_words])
+    max_chars = max(1, max_tokens * _CHARS_PER_TOKEN)
+    if len(cut) > max_chars:
+        cut = cut[:max_chars].rstrip()
+    return cut if cut == text else cut + " [...]"
+
+
+def estimate_tokens(text: str | None) -> int:
+    """A conservative token estimate of ``text`` (characters per token, rounded up)."""
+    return -(-len(text or "") // _CHARS_PER_TOKEN)
 
 
 def per_source_budget(snippet_count: int, per_source: int, total: int) -> int:

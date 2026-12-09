@@ -309,6 +309,39 @@ describe('POST /api/chat/stream — project questions', () => {
     expect(assistant.content).toBe(text);
   });
 
+  it('adds no coverage note to an answer that failed or found nothing (#318)', async () => {
+    const abstain = 'No information found in the sources.';
+    const failing: StreamEvent[] = [];
+    const chunks: FusionStreamChunk[][] = [
+      [
+        { type: 'error', message: 'model failed' },
+        { type: 'done', citations: [] },
+      ],
+      [
+        { type: 'token', text: abstain },
+        { type: 'done', citations: [] },
+      ],
+    ];
+    for (const list of chunks) {
+      const stream = (): Observable<FusionStreamChunk> => of(...list);
+      await app?.close();
+      await boot(true, stream);
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      await projects.upload(USER_A, projectId, {
+        originalName: 'Synthetic second.txt',
+        buffer: syntheticFile('txt'),
+      });
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+      const res = await post({ question: 'What is the budget?', projectId });
+      failing.push(...parseSse(res.text));
+    }
+    const text = failing.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+    expect(text).toBe(abstain);
+    expect(text).not.toContain('documents in this project');
+  });
+
   it('a document deleted while the answer is made leaves no snippet in the thread', async () => {
     const seeded: { projectId?: string; documentId?: string } = {};
     await boot(

@@ -80,3 +80,30 @@ export function coverageText(language: Language, used: number, total: number): s
     .replace('{total}', String(total));
   return `\n\n${text}`;
 }
+
+/**
+ * `text` without a trailing coverage note of any language (see coverageText). Used where an
+ * answer is fed back to the model as history: the note describes the earlier retrieval, and the
+ * model would repeat it.
+ */
+export function stripCoverageNote(text: string): string {
+  for (const template of Object.values(COVERAGE_TEXTS)) {
+    const pattern = new RegExp(
+      `\\n\\n${template
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        .replace('\\{used\\}', '\\d+')
+        .replace('\\{total\\}', '\\d+')}$`,
+    );
+    if (pattern.test(text)) return text.replace(pattern, '');
+  }
+  return text;
+}
+
+/**
+ * True when `text` is an answer that drew on the sources: not empty, and not the fixed "nothing
+ * found" sentence, which is also what fusion answers when it finds nothing relevant.
+ */
+export function isAnswerText(text: string, language: Language): boolean {
+  const trimmed = text.trim();
+  return trimmed.length > 0 && trimmed !== answerText('no_results', language);
+}
