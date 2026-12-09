@@ -30,11 +30,14 @@
     "retry": "Try again",
     "retryLabel": "Try again to add {{ name }}",
     "removeLabel": "Remove {{ name }} from this list",
+    "cancelLabel": "Do not add {{ name }}",
+    "notReplaced": "{{ name }} was added, but the older document it replaces could not be removed. It is still in project {{ project }}; delete it there if you no longer need it.",
+    "notReplacedMany": "{{ name }} was added, but {{ count }} older documents it replaces could not be removed. They are still in project {{ project }}; delete them there if you no longer need them.",
     "announce": {
       "started": "Uploading {{ name }} to project {{ project }}.",
       "ready": "{{ name }} is ready to ask about.",
       "duplicate": "{{ name }} is already in project {{ project }}.",
-      "readySwitched": "{{ name }} is ready to ask about. Answers now come from project {{ project }} only."
+      "readyElsewhere": "{{ name }} is ready in project {{ project }}. To ask about it, choose that project under \"Answer from\"."
     }
   },
   "loading": {

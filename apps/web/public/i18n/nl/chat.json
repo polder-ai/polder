@@ -8,7 +8,7 @@
     "more": "Meer acties",
     "chatOnly": "Alleen in dit gesprek (niet bewaard)",
     "addToProject": "Toevoegen aan project {{ name }} (alleen jij)",
-    "addToProjectNone": "Toevoegen aan een project (kies er eerst een onder het vak)",
+    "addToProjectNone": "Toevoegen aan een project (kies er eerst een onder het invoervak)",
     "projectFileInput": "Kies een bestand om aan het project toe te voegen",
     "stop": "Antwoord stoppen",
     "dropOverlay": "Sleep een PDF om te uploaden"
@@ -21,20 +21,23 @@
   "upload": {
     "uploading": "Uploaden {{ percent }}%",
     "uploadingUnknown": "Uploaden…",
-    "reading": "Lezen…",
+    "reading": "Inlezen…",
     "indexing": "Indexeren…",
-    "ready": "Klaar om te vragen",
+    "ready": "Klaar om vragen over te stellen",
     "duplicate": "Staat al in dit project",
     "failed": "Mislukt: {{ reason }}",
     "gone": "Het document staat niet meer in het project.",
     "retry": "Opnieuw proberen",
     "retryLabel": "Opnieuw proberen om {{ name }} toe te voegen",
     "removeLabel": "{{ name }} uit deze lijst halen",
+    "cancelLabel": "{{ name }} niet toevoegen",
+    "notReplaced": "{{ name }} is toegevoegd, maar het oudere document dat het vervangt kon niet worden verwijderd. Het staat nog in project {{ project }}; verwijder het daar als je het niet meer nodig hebt.",
+    "notReplacedMany": "{{ name }} is toegevoegd, maar {{ count }} oudere documenten die het vervangt konden niet worden verwijderd. Ze staan nog in project {{ project }}; verwijder ze daar als je ze niet meer nodig hebt.",
     "announce": {
       "started": "{{ name }} wordt geüpload naar project {{ project }}.",
       "ready": "{{ name }} is klaar om over te vragen.",
       "duplicate": "{{ name }} staat al in project {{ project }}.",
-      "readySwitched": "{{ name }} is klaar om over te vragen. Antwoorden komen nu alleen uit project {{ project }}."
+      "readyElsewhere": "{{ name }} staat klaar in project {{ project }}. Kies dat project onder \"Antwoord uit\" om erover te vragen."
     }
   },
   "loading": {

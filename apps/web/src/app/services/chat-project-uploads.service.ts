@@ -15,12 +15,13 @@
  * polling is ProjectPollingService's, one poller per project with a chip that
  * waits.
  *
- * When a file is ready to ask about and the composer answers from another
- * project (the user changed "Answer from" meanwhile), the composer switches to
- * the file's project: a project answers only from itself (ADR 0017). Starting
- * an upload, and a file becoming ready (with the switch, if any), are announced
- * through `announcement`, which the page renders in one polite live region;
- * failures are shown by the chip as an alert instead.
+ * An upload goes to the project "Answer from" shows when the file is added. The
+ * selection is never changed by an upload: when the user chose another project
+ * meanwhile (a project answers only from itself, ADR 0017), the announcement
+ * for a file that is ready says in which project it is and where to choose it.
+ * Starting an upload, and a file becoming ready, are announced through
+ * `announcement`, which the page renders in one polite live region; failures
+ * are shown by the chip as an alert instead.
  */
 
 import { DestroyRef, Service, computed, inject, signal } from '@angular/core';
@@ -30,7 +31,7 @@ import {
   type ProjectNameConflictChoice,
   isProjectDocumentErrorCode,
 } from '@polder-ai/shared-types';
-import type { Subscription } from 'rxjs';
+import { Subscription } from 'rxjs';
 
 import { type I18nText, i18nText } from '../i18n/i18n-text';
 import { CapabilitiesService } from './capabilities.service';
@@ -201,7 +202,10 @@ export class ChatProjectUploads {
       notReplaced: 0,
     });
     this.announce('chat.upload.announce.started', { name: item.name, project: item.projectName });
-    const call = this.uploader.send(item.projectId, item.file, choice, replaceIds).subscribe({
+    // Stored before subscribing: a call that ends at once must still find itself in the map.
+    const call = new Subscription();
+    this.calls.set(key, call);
+    const sending = this.uploader.send(item.projectId, item.file, choice, replaceIds).subscribe({
       next: (step) => {
         if (!this.find(key)) {
           return;
@@ -228,9 +232,14 @@ export class ChatProjectUploads {
           }
         }
       },
-      complete: () => this.calls.delete(key),
+      complete: () => {
+        // Only this call's own entry: a retry may have stored a newer one under the same key.
+        if (this.calls.get(key) === call) {
+          this.calls.delete(key);
+        }
+      },
     });
-    this.calls.set(key, call);
+    call.add(sending);
   }
 
   /** Takes a document's status into its chip, and starts polling while it is still processed. */
@@ -268,14 +277,13 @@ export class ChatProjectUploads {
       return;
     }
     const params = { name: item.name, project: item.projectName };
-    if (this.chat.projectId() !== item.projectId) {
-      this.chat.selectProject(item.projectId);
-      this.announce('chat.upload.announce.readySwitched', params);
+    if (item.duplicate) {
+      this.announce('chat.upload.announce.duplicate', params);
+    } else if (this.chat.projectId() === item.projectId) {
+      this.announce('chat.upload.announce.ready', params);
     } else {
-      this.announce(
-        item.duplicate ? 'chat.upload.announce.duplicate' : 'chat.upload.announce.ready',
-        params,
-      );
+      // The user chose another "Answer from" since the file was added: that choice stays.
+      this.announce('chat.upload.announce.readyElsewhere', params);
     }
   }
 
@@ -332,7 +340,17 @@ export class ChatProjectUploads {
     this._uploads.update((all) => all.map((u) => (u.key === key ? { ...u, ...change } : u)));
   }
 
+  /**
+   * Puts the text in the live region. The same text again is first cleared and set in the
+   * next microtask: a region whose text did not change is not read out again.
+   */
   private announce(key: string, params: Record<string, string>): void {
-    this._announcement.set(this.i18n.translate(key, params));
+    const text = this.i18n.translate(key, params);
+    if (this._announcement() === text) {
+      this._announcement.set('');
+      queueMicrotask(() => this._announcement.set(text));
+      return;
+    }
+    this._announcement.set(text);
   }
 }

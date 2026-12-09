@@ -195,6 +195,22 @@ describe('ProjectsService', () => {
     expect(service.projects()[0]?.documentCount).toBe(1);
   });
 
+  it('errors when a successful answer has no body, instead of completing without one', async () => {
+    const file = new File(['hello world'], 'Contract.pdf', { type: 'application/pdf' });
+    const events: unknown[] = [];
+    const outcome = new Promise<unknown>((resolve) =>
+      service.uploadWithProgress(PID, file).subscribe({
+        next: (event) => events.push(event),
+        error: resolve,
+        complete: () => resolve('completed'),
+      }),
+    );
+    http.expectOne(`${BASE}/${PID}/documents`).flush(null, { status: 202, statusText: 'Accepted' });
+    expect(await outcome).toBeInstanceOf(Error);
+    expect(events).toEqual([]);
+    expect(service.projects()).toEqual([]);
+  });
+
   it('sends the name-conflict choice as a query parameter only when there is one (#314)', async () => {
     const file = new File(['hello world'], 'Contract.pdf', { type: 'application/pdf' });
     for (const choice of ['replace', 'keep'] as const) {

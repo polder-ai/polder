@@ -92,6 +92,16 @@ describe('ProjectUploadService', () => {
     expect(done.kind === 'done' && done.response.outcome).toBe('duplicate');
   });
 
+  it('turns a successful answer without a body into a failure, so a waiting caller is released', async () => {
+    const seen = steps(PID, FILE);
+    const waited = service.sendAndWait(PID, FILE);
+    const [first, second] = http.match(URL_);
+    first!.flush(null, { status: 202, statusText: 'Accepted' });
+    second!.flush(null, { status: 200, statusText: 'OK' });
+    expect(seen).toEqual([{ kind: 'failed', reason: { key: 'errors.unknown' } }]);
+    await expect(waited).resolves.toMatchObject({ kind: 'failed' });
+  });
+
   it('turns a name conflict into a question with the ids it lists (#314)', async () => {
     const result = service.sendAndWait(PID, FILE);
     http

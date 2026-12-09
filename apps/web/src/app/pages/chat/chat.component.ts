@@ -279,7 +279,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             (remove)="onRemoveProjectUpload($event)"
             (resolve)="projectUploads.resolveConflict($event.key, $event.choice)"
           />
-          <!-- The one polite live region of the project uploads: started, ready, switched. -->
+          <!-- The one polite live region of the project uploads: started, ready. -->
           <p
             class="visually-hidden"
             role="status"

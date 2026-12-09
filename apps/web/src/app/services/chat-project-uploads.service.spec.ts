@@ -4,8 +4,10 @@
  * "indexing" to "ready" (status polled with fake timers), a duplicate that is
  * ready at once, a failed document, a failed upload that can be retried, a
  * refused file that cannot, the replace-or-keep question for a taken name
- * (#314), cancelling a chip, the switch of "Answer from" to the file's project
- * with its announcement, and no upload without a selected project.
+ * (#314), cancelling a chip, leaving the user's "Answer from" choice alone when
+ * it changed meanwhile (announced instead), a repeated announcement, the page
+ * going away (uploads cancelled, pollers stopped), two chips of one project, and
+ * no upload without a selected project.
  */
 
 import { HttpEventType, provideHttpClient } from '@angular/common/http';
@@ -13,12 +15,15 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type { CapabilitiesResponse, Project, ProjectDocument } from '@polder-ai/shared-types';
+import { of } from 'rxjs';
 
 import { environment } from '../../environments/environment';
+import { i18nText } from '../i18n/i18n-text';
 import { CapabilitiesService } from './capabilities.service';
 import { ChatProjectUploads } from './chat-project-uploads.service';
 import { ChatService } from './chat.service';
 import { PROJECT_POLL_INTERVAL_MS } from './project-polling.service';
+import { ProjectUploadService } from './project-upload.service';
 import { ProjectsService } from './projects.service';
 
 const BASE = `${environment.apiBaseUrl}/api/projects`;
@@ -168,7 +173,7 @@ describe('ChatProjectUploads', () => {
     expect(store.announcement()).toBe('Contract.pdf is already in project Contracts.');
   });
 
-  it('switches "Answer from" to the file\'s project once it is ready, and says so', async () => {
+  it('leaves a changed "Answer from" alone when the file is ready, and says where the file is', async () => {
     await setup();
     store.add(FILE);
     http
@@ -178,10 +183,39 @@ describe('ChatProjectUploads', () => {
     // The user picks another project while the file is being read.
     chosen.set(OTHER);
     await nextPoll([doc({ status: 'ready' })]);
-    expect(selectProject).toHaveBeenCalledWith(PID);
+    expect(selectProject).not.toHaveBeenCalled();
+    expect(chosen()).toBe(OTHER);
+    expect(chip().phase).toBe('ready');
     expect(store.announcement()).toBe(
-      'Contract.pdf is ready to ask about. Answers now come from project Contracts only.',
+      'Contract.pdf is ready in project Contracts. To ask about it, choose that project under "Answer from".',
     );
+  });
+
+  it('says again what it said before: the live region is cleared first', async () => {
+    await setup();
+    const started = 'Uploading Contract.pdf to project Contracts.';
+    store.add(FILE);
+    expect(store.announcement()).toBe(started);
+    store.add(FILE);
+    // Same text: unchanged text is not read out again, so it goes empty first.
+    expect(store.announcement()).toBe('');
+    await flushed();
+    expect(store.announcement()).toBe(started);
+    for (const u of store.uploads()) {
+      store.remove(u.key);
+    }
+    // Both uploads were cancelled with their chips.
+    expect(http.match(POST).map((r) => r.cancelled)).toEqual([true, true]);
+  });
+
+  it('drops the call of an upload that ends at once from its map', async () => {
+    await setup();
+    vi.spyOn(TestBed.inject(ProjectUploadService), 'send').mockReturnValue(
+      of({ kind: 'failed', reason: i18nText('errors.unknown') }),
+    );
+    store.add(FILE);
+    expect(chip().phase).toBe('failed');
+    expect((store as unknown as { calls: Map<number, unknown> }).calls.size).toBe(0);
   });
 
   it('shows why a document failed, without offering a retry that would not help', async () => {
@@ -322,6 +356,56 @@ describe('ChatProjectUploads', () => {
     store.remove(chip().key);
     await vi.advanceTimersByTimeAsync(INTERVAL * 3);
     http.expectNone(`${BASE}/${PID}`);
+  });
+
+  it('cancels uploads and stops the pollers when the page goes away', async () => {
+    await setup();
+    // One chip is waiting for its document (a poll is on its way), one is still being sent.
+    store.add(FILE);
+    http
+      .expectOne(POST)
+      .flush({ document: doc(), project: project(PID, 'Contracts'), outcome: 'added' }, ACCEPTED);
+    await flushed();
+    store.add(new File(['other'], 'Other.pdf'));
+    const sending = http.expectOne(POST);
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    const poll = http.expectOne(`${BASE}/${PID}`);
+
+    TestBed.resetTestingModule();
+    expect(sending.cancelled).toBe(true);
+
+    // The poll that was in flight is not handed on, and nothing is asked afterwards.
+    poll.flush({ project: project(PID, 'Contracts'), documents: [doc({ status: 'ready' })] });
+    await vi.advanceTimersByTimeAsync(INTERVAL * 5);
+    http.expectNone(`${BASE}/${PID}`);
+    expect(store.uploads()[0]?.phase).toBe('reading');
+  });
+
+  it('does not take a chip that finished during a poll for a vanished document', async () => {
+    await setup();
+    const second = new File(['other'], 'Other.pdf');
+    store.add(FILE);
+    http
+      .expectOne(POST)
+      .flush({ document: doc(), project: project(PID, 'Contracts'), outcome: 'added' }, ACCEPTED);
+    await flushed();
+    // A poll is on its way (it will not list the second document) ...
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    const stale = http.expectOne(`${BASE}/${PID}`);
+    // ... when the second chip's upload is answered.
+    store.add(second);
+    const other = doc({ id: 'd-2', name: 'Other.pdf' });
+    http
+      .expectOne(POST)
+      .flush({ document: other, project: project(PID, 'Contracts'), outcome: 'added' }, ACCEPTED);
+    await flushed();
+    stale.flush({ project: project(PID, 'Contracts'), documents: [doc({ status: 'parsing' })] });
+    await flushed();
+    expect(store.uploads().map((u) => u.phase)).toEqual(['reading', 'reading']);
+
+    // The next poll lists both.
+    await nextPoll([doc({ status: 'ready' }), { ...other, status: 'ready' }]);
+    expect(store.uploads().map((u) => u.phase)).toEqual(['ready', 'ready']);
   });
 
   it('says so when a status refresh fails, and goes on', async () => {

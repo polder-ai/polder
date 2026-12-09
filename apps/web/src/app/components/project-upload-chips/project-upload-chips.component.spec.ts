@@ -165,6 +165,11 @@ describe('ProjectUploadChipsComponent', () => {
     const note = q('project-upload-not-replaced')!;
     expect(note.getAttribute('role')).toBe('alert');
     expect(note.textContent).toContain('2 older documents');
+    // The chat has no document list: the text names the project instead.
+    expect(note.textContent).toContain('still in project Contracts');
+    expect(note.textContent).not.toContain('in the list');
+    update([upload({ phase: 'ready', percent: null, notReplaced: 1 })]);
+    expect(q('project-upload-not-replaced')!.textContent).toContain('still in project Contracts');
   });
 
   it('mentions a failed status refresh only while the file waits to be processed', async () => {
@@ -175,10 +180,15 @@ describe('ProjectUploadChipsComponent', () => {
   });
 
   it('names the file in the Remove button', async () => {
-    await show([upload()]);
+    await show([upload({ phase: 'ready', percent: null })]);
     expect(q('project-upload-remove')!.getAttribute('aria-label')).toBe(
       'Remove Contract.pdf from this list',
     );
+  });
+
+  it('labels the button of an upload being sent as a cancel, not a removal', async () => {
+    await show([upload()]);
+    expect(q('project-upload-remove')!.getAttribute('aria-label')).toBe('Do not add Contract.pdf');
   });
 
   it('is not a live region: the page announces the milestones', async () => {

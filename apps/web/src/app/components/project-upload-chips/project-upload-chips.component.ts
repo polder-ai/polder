@@ -66,10 +66,8 @@ export interface ConflictChoice {
                 </span>
                 @if (u.notReplaced > 0) {
                   <span class="chip-note" role="alert" data-testid="project-upload-not-replaced">{{
-                    (u.notReplaced > 1
-                      ? 'projects.detail.upload.notReplacedMany'
-                      : 'projects.detail.upload.notReplaced'
-                    ) | transloco: { name: u.name, count: u.notReplaced }
+                    (u.notReplaced > 1 ? 'chat.upload.notReplacedMany' : 'chat.upload.notReplaced')
+                      | transloco: { name: u.name, count: u.notReplaced, project: u.projectName }
                   }}</span>
                 }
               }
@@ -148,7 +146,9 @@ export interface ConflictChoice {
               [attr.aria-label]="
                 (u.phase === 'conflict'
                   ? 'projects.detail.upload.cancelLabel'
-                  : 'chat.upload.removeLabel'
+                  : u.phase === 'uploading'
+                    ? 'chat.upload.cancelLabel'
+                    : 'chat.upload.removeLabel'
                 ) | transloco: { name: u.name }
               "
               (click)="remove.emit(u.key)"

@@ -24,11 +24,14 @@ import {
 } from '@angular/common/http';
 import { Service, inject, signal } from '@angular/core';
 import {
+  EMPTY,
   type Observable,
   type OperatorFunction,
   catchError,
   filter,
   map,
+  mergeMap,
+  of,
   tap,
   throwError,
 } from 'rxjs';
@@ -168,19 +171,22 @@ export class ProjectsService {
       )
       .pipe(
         this.policyErrors<HttpEvent<UploadProjectDocumentResponse>>(),
-        map((event): ProjectUploadEvent | null => {
+        mergeMap((event): Observable<ProjectUploadEvent> => {
           if (event.type === HttpEventType.UploadProgress) {
             const percent = event.total
               ? Math.min(100, Math.round((event.loaded / event.total) * 100))
               : null;
-            return { type: 'progress', percent };
+            return of({ type: 'progress', percent });
           }
-          if (event.type === HttpEventType.Response && event.body) {
-            return { type: 'done', response: event.body };
+          if (event.type === HttpEventType.Response) {
+            // A 2xx without a body is not an answer: end in an error (shown as a failure)
+            // rather than complete without `done`, which would leave the caller waiting.
+            return event.body
+              ? of({ type: 'done', response: event.body })
+              : throwError(() => new Error('The upload answer has no body.'));
           }
-          return null;
+          return EMPTY;
         }),
-        filter((event): event is ProjectUploadEvent => event !== null),
         tap((event) => {
           if (event.type === 'done') {
             this.store(event.response.project);

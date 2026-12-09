@@ -408,6 +408,26 @@ describe('ProjectDetailPageComponent', () => {
       fixture.destroy();
     });
 
+    it('shows a successful answer without a body as a failure and still sends the next file', async () => {
+      await load(project(), []);
+      pick([fileOf('A.pdf', 10), fileOf('B.pdf', 10)]);
+      await settle();
+      http.expectOne(`${URL_}/documents`).flush(null, { status: 202, statusText: 'Accepted' });
+      await settle();
+      expect(q('[data-testid="upload-failed"]').textContent).toContain('A.pdf');
+      const second = http.expectOne(`${URL_}/documents`);
+      expect(((second.request.body as FormData).get(PROJECT_UPLOAD_FIELD) as File).name).toBe(
+        'B.pdf',
+      );
+      second.flush(
+        { document: doc(2, { name: 'B.pdf', status: 'queued' }), project: project() },
+        { status: 202, statusText: 'Accepted' },
+      );
+      await settle();
+      expect(root.querySelectorAll('.docs > li').length).toBe(1);
+      fixture.destroy();
+    });
+
     it('refuses files the limits rule out, without a request, naming each file', async () => {
       await load(project(), []);
       pick([

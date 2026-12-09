@@ -63,7 +63,10 @@ import {
   ProjectPollingService,
   type ProjectStatusPoller,
 } from '../../services/project-polling.service';
-import { ProjectUploadService } from '../../services/project-upload.service';
+import {
+  type ProjectUploadResult,
+  ProjectUploadService,
+} from '../../services/project-upload.service';
 import { ProjectsService } from '../../services/projects.service';
 import {
   acceptAttribute,
@@ -812,7 +815,14 @@ export class ProjectDetailPageComponent {
     if (this.destroyed || this.id() !== id) {
       return;
     }
-    const result = await this.uploader.sendAndWait(id, file, choice, replaceIds);
+    let result: ProjectUploadResult;
+    try {
+      result = await this.uploader.sendAndWait(id, file, choice, replaceIds);
+    } catch (err) {
+      // Not expected (the upload service reports every outcome as a result), but a rejection
+      // must not poison `uploadChain`: the uploads after this one would never start.
+      result = { kind: 'failed', reason: projectErrorText(err) };
+    }
     if (this.destroyed || (result.kind === 'done' && this.id() !== id)) {
       return;
     }
