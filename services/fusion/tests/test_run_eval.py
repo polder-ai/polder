@@ -142,10 +142,65 @@ def test_uncited_real_answer_is_not_a_decline(runner: ModuleType) -> None:
     assert not result.abstain_observed
 
 
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        ("nl", "Het reglement bevat geen maximum; de vergoeding is 2 euro per dag [wiki-1]."),
+        ("nl", "Artikel 5.3 biedt geen uitzondering, dus de termijn is 6 weken [policy-2]."),
+        ("en", "The policy does not provide a cap; the allowance is 2 euro a day [wiki-1]."),
+        ("en", "No information is shared with third parties; the data stays on site [wiki-1]."),
+    ],
+)
+def test_fact_stating_answer_with_a_decline_verb_is_not_a_decline(
+    runner: ModuleType, language: str, answer: str
+) -> None:
+    """A verb alone ("bevat geen", "does not provide") does not make a decline: only a verb
+    tied to the sources does, or a hallucination on an unanswerable item would pass."""
+    item = _item("q-9", "abstain-edge", abstain=True, must_cite=[])
+    response = {"answer": answer, "citations": [{"snippetId": "wiki-1", "positions": [2]}]}
+    result = _decline(runner, item, response, language)
+    assert not result.abstain_observed
+    assert result.abstain_match is None
+
+
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        ("nl", "Op basis van deze fragmenten kan ik de vraag niet beantwoorden."),
+        ("nl", "Helaas kan ik deze vraag niet beantwoorden met de beschikbare informatie."),
+        ("nl", "Hierover kan ik geen antwoord geven."),
+        ("nl", "In de bronnen staat niets over thuiswerkvergoeding."),
+        ("nl", "Het document bevat geen regels over thuiswerken."),
+        ("nl", "Dit wordt in de bronnen niet beschreven."),
+        ("en", "The sources don't contain an answer to this question."),
+        ("en", "The context doesn\u2019t mention a remote work allowance."),
+        ("en", "There is no information in the sources about this."),
+    ],
+)
+def test_common_decline_wordings_are_recognized(
+    runner: ModuleType, language: str, answer: str
+) -> None:
+    item = _item("q-10", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, language)
+    assert result.abstain_match == "pattern", answer
+
+
+def test_curly_apostrophe_is_normalized_in_patterns_and_answers(
+    runner: ModuleType, tmp_path: Path
+) -> None:
+    path = tmp_path / "patterns.yaml"
+    path.write_text("languages:\n  en:\n    - sources don\u2019t contain\n", encoding="utf-8")
+    patterns = runner.load_decline_patterns("en", path)
+    assert patterns == ["sources don't contain"]
+    assert runner.detect_decline("The sources don\u2019t contain it.", "x", patterns) == "pattern"
+    assert runner.detect_decline("The sources don't contain it.", "x", patterns) == "pattern"
+
+
 def test_unknown_language_falls_back_to_english_patterns(runner: ModuleType) -> None:
     patterns = runner.load_decline_patterns("xx")
     assert patterns == runner.load_decline_patterns("en")
-    assert runner.detect_decline("There is no information on this.", "x", patterns) == "pattern"
+    answer = "There is no information in the sources on this."
+    assert runner.detect_decline(answer, "x", patterns) == "pattern"
 
 
 def test_summary_reports_how_often_the_exact_phrase_is_used(runner: ModuleType) -> None:

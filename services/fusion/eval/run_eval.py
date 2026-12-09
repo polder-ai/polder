@@ -56,9 +56,8 @@ from typing import Any
 import httpx
 import yaml
 
-from polder_fusion.app import _fold
 from polder_fusion.config import get_settings
-from polder_fusion.prompt import abstain_phrase
+from polder_fusion.prompt import abstain_phrase, fold_answer
 
 DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_MIN_ABSTAIN = 0.80
@@ -137,6 +136,11 @@ def _load_dataset(dataset_path: Path) -> tuple[list[dict[str, Any]], str]:
     if not isinstance(items, list) or not items:
         raise ValueError(f"No items found in {dataset_path}")
     return items, str(data.get("language") or "en")
+
+
+def _fold(text: str) -> str:
+    """``fold_answer`` with the typographic apostrophe replaced by the plain one."""
+    return fold_answer(text.replace("\u2019", "'"))
 
 
 def load_decline_patterns(language: str, path: Path = DEFAULT_PATTERNS_PATH) -> list[str]:

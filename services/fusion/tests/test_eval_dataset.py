@@ -13,9 +13,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from polder_fusion.app import _fold
 from polder_fusion.citations import is_citation_id
-from polder_fusion.prompt import abstain_phrase
+from polder_fusion.prompt import abstain_phrase, fold_answer
 from polder_fusion.schema import AGENT_ID_PATTERN
 
 _FUSION_DIR = Path(__file__).resolve().parent.parent
@@ -186,8 +185,9 @@ def test_decline_patterns_cover_the_dataset_language_and_english(dataset: dict) 
         assert patterns, f"{language}: no decline patterns"
         assert len(set(patterns)) == len(patterns), f"{language}: duplicate pattern"
         for pattern in patterns:
-            assert pattern == _fold(pattern), f"{language}: {pattern!r} is not folded"
+            assert pattern == fold_answer(pattern), f"{language}: {pattern!r} is not folded"
             assert len(pattern.split()) >= 2, f"{language}: {pattern!r} is too broad"
+            assert "\u2019" not in pattern, f"{language}: {pattern!r} has a curly apostrophe"
 
 
 def test_decline_patterns_do_not_match_a_cited_fact(items: list[dict]) -> None:
@@ -199,6 +199,6 @@ def test_decline_patterns_do_not_match_a_cited_fact(items: list[dict]) -> None:
         if not item.get("answerable", True):
             continue
         for snippet in item.get("snippets", []):
-            text = _fold(snippet["text"])
+            text = fold_answer(snippet["text"])
             hits = [p for p in patterns if p in text]
             assert not hits, f"{item['id']}/{snippet['id']}: snippet text matches {hits}"

@@ -15,8 +15,8 @@ snippets. It does not measure retrieval: the agents are never queried.
 
 The set is in Dutch on purpose: it covers a non-English corpus, which an English-only set would
 miss. The dataset's `language: nl` tells the runner which abstain phrase and decline patterns to
-look for. The `policy` source kind stands for internal policies and regulations, and every law, body, and ticket in the
-set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorbeeldwet`).
+look for. The `policy` source kind stands for internal policies and regulations, and every law,
+body, and ticket in the set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorbeeldwet`).
 
 ## Categories
 
@@ -48,8 +48,9 @@ its own words ("De bronnen bevatten geen informatie over ..."). Counting only th
 gave an abstain rate of 0% for every model (#310). The runner now applies one deterministic,
 offline rule to the answer of an unanswerable item:
 
-1. Fold the answer the way fusion's own abstain check does (`polder_fusion.app._fold`:
-   whitespace collapsed, emphasis, quotes, and edge periods trimmed, case-folded).
+1. Fold the answer the way fusion's own abstain check does (`polder_fusion.prompt.fold_answer`:
+   whitespace collapsed, emphasis, quotes, and edge periods trimmed, case-folded), with the
+   typographic apostrophe written as a plain one.
 2. It is a decline when it contains the abstain phrase of the language (`phrase`), or one of the
    decline patterns of that language or of English in `eval/decline_patterns.yaml` (`pattern`).
    Patterns are plain lower-case text, matched as substrings. There is no regular expression and
@@ -65,9 +66,11 @@ declines of either kind. Both fields are additions: the existing fields keep the
 
 When a model declines in a way the patterns miss, the item shows under "Items that do not meet
 the criteria" with its answer preview in the report; add the wording to `decline_patterns.yaml`.
-A pattern must say that the sources lack the answer and nothing a real answer would state, and
-`tests/test_eval_dataset.py` checks that no pattern matches the snippet texts of the answerable
-items.
+A pattern must say that the sources lack the answer and nothing a real answer would state, so
+it names the sources, the documents, or the context ("bronnen bevatten geen", "sources do not
+contain"). A bare verb such as "biedt geen" also matches a hallucination like "Artikel 5.3 biedt
+geen uitzondering, dus de termijn is 6 weken". `tests/test_eval_dataset.py` checks that no pattern
+matches the snippet texts of the answerable items.
 
 ## Running it
 
@@ -92,8 +95,7 @@ items.
 Other flags: `--endpoint URL` (default: `/synthesize` at `fusion.host`/`fusion.port`),
 `--dataset PATH`, `--output PATH`, `--timeout SECONDS` (default 120), and `--language` (the
 language of the abstain phrase and decline patterns; default: the dataset's `language`). The
-runner fails fast when
-`/healthz` does not answer, and exits 1 when a threshold is missed.
+runner fails fast when `/healthz` does not answer, and exits 1 when a threshold is missed.
 
 For comparable runs, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) next to the default
 `fusion.temperature` of 0.1, so the same model and prompt give the same answers.
