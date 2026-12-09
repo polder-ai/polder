@@ -220,7 +220,14 @@ describe('/api/projects over HTTP', () => {
         statusCode: 409,
         code: 'project_document_name_conflict',
         field: 'onNameConflict',
+        conflictingDocumentIds: [did],
       });
+
+      const badIds = await http()
+        .post(`${url}?onNameConflict=replace&replaceIds=nope`)
+        .attach('file', syntheticFile('pdf', 2), 'a.pdf');
+      expect(badIds.status).toBe(400);
+      expect(badIds.body).toMatchObject({ code: 'invalid_request', field: 'replaceIds' });
 
       const bad = await http()
         .post(`${url}?onNameConflict=overwrite`)
@@ -229,7 +236,7 @@ describe('/api/projects over HTTP', () => {
       expect(bad.body).toMatchObject({ code: 'invalid_request', field: 'onNameConflict' });
 
       const replaced = await http()
-        .post(`${url}?onNameConflict=replace`)
+        .post(`${url}?onNameConflict=replace&replaceIds=${did}`)
         .attach('file', syntheticFile('pdf', 2), 'a.pdf');
       expect(replaced.status).toBe(202);
       expect(replaced.body).toMatchObject({ outcome: 'replaced', replacedDocumentIds: [did] });
@@ -273,6 +280,40 @@ describe('/api/projects over HTTP', () => {
       }
       expect(agent.deleteProject).not.toHaveBeenCalled();
       expect(agent.putDocument).not.toHaveBeenCalled();
+    });
+
+    it('404 for a duplicate or a same-name upload to another user’s project, with no ids (#314)', async () => {
+      const pid = await createProject('Theirs', 'user-b');
+      const theirs = await http()
+        .post(`/api/projects/${pid}/documents`)
+        .set('x-test-user', 'user-b')
+        .attach('file', syntheticFile('pdf', 1), 'a.pdf');
+      expect(theirs.status).toBe(202);
+      const did = theirs.body.document.id as string;
+      agent.listDocuments.mockResolvedValue([{ id: did, status: 'ready', errorCode: null }]);
+      agent.putDocument.mockClear();
+      const url = `/api/projects/${pid}/documents`;
+      const as = (r: request.Test) => r.set('x-test-user', 'user-a');
+      for (const res of [
+        // The same content: would be a duplicate.
+        await as(http().post(url).attach('file', syntheticFile('pdf', 1), 'copy.pdf')),
+        // The same name, other content: would be a name conflict.
+        await as(http().post(url).attach('file', syntheticFile('pdf', 2), 'a.pdf')),
+        await as(
+          http()
+            .post(`${url}?onNameConflict=replace&replaceIds=${did}`)
+            .attach('file', syntheticFile('pdf', 2), 'a.pdf'),
+        ),
+      ]) {
+        expect(res.status).toBe(404);
+        expect(res.body).toEqual({
+          statusCode: 404,
+          code: 'project_not_found',
+          message: 'Project not found.',
+        });
+      }
+      expect(agent.putDocument).not.toHaveBeenCalled();
+      expect(agent.deleteDocument).not.toHaveBeenCalled();
     });
 
     it('refuses the upload to another user’s project in the guard, before the handler runs', async () => {

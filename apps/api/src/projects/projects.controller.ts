@@ -9,6 +9,7 @@
  *   DELETE /api/projects/:pid                  → DeleteProjectResponse
  *   POST   /api/projects/:pid/documents        → 202 UploadProjectDocumentResponse
  *          ?onNameConflict=ask|replace|keep       (200 when the content is already there)
+ *          &replaceIds=<id>,<id>                  (with replace: only these are deleted)
  *   DELETE /api/projects/:pid/documents/:did   → DeleteProjectDocumentResponse
  *
  * Guards, in order: ProjectsEnabledGuard (404 `projects_disabled`), then the FeatureGuard of
@@ -39,6 +40,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import {
   PROJECT_DEFAULT_MAX_FILE_SIZE_MB,
   PROJECT_NAME_CONFLICT_PARAM,
+  PROJECT_REPLACE_IDS_PARAM,
   PROJECT_UPLOAD_FIELD,
   type CreateProjectResponse,
   type DeleteProjectDocumentResponse,
@@ -142,6 +144,7 @@ export class ProjectsController {
     @Param('pid') pid: string,
     @UploadedFile() file: UploadFile | undefined,
     @Query(PROJECT_NAME_CONFLICT_PARAM) onNameConflict: unknown,
+    @Query(PROJECT_REPLACE_IDS_PARAM) replaceIds: unknown,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<UploadProjectDocumentResponse> {
@@ -151,6 +154,7 @@ export class ProjectsController {
       file ? { originalName: file.originalname, buffer: file.buffer } : undefined,
       { requestId: requestIdFromHeaders(req) },
       onNameConflict,
+      replaceIds,
     );
     // Nothing was accepted for processing: the content was already there.
     if (result.outcome === 'duplicate') res.status(200);

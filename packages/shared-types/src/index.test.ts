@@ -16,11 +16,13 @@ import {
   PROJECT_NAME_CONFLICT_PARAM,
   PROJECT_NAME_MAX_LENGTH,
   PROJECT_NAME_PATTERN,
+  PROJECT_REPLACE_IDS_PARAM,
   PROJECT_UPLOAD_OUTCOMES,
   isDocumentToolFieldKind,
   isProjectDocumentErrorCode,
   isProjectDocumentExtension,
   isProjectDocumentStatus,
+  isProjectDocumentNameConflictBody,
   isProjectNameConflictChoice,
   isSearchHit,
   isSnippetId,
@@ -295,6 +297,24 @@ describe('projects', () => {
       expect(isProjectNameConflictChoice(value)).toBe(false);
     }
     expect([...PROJECT_UPLOAD_OUTCOMES]).toEqual(['added', 'replaced', 'duplicate']);
+  });
+
+  it('knows the replace-ids parameter and recognizes a name-conflict body', () => {
+    expect(PROJECT_REPLACE_IDS_PARAM).toBe('replaceIds');
+    const base = { statusCode: 409, code: 'project_document_name_conflict', message: 'x' };
+    expect(isProjectDocumentNameConflictBody(base)).toBe(true);
+    expect(isProjectDocumentNameConflictBody({ ...base, conflictingDocumentIds: ['a'] })).toBe(
+      true,
+    );
+    for (const value of [
+      null,
+      'project_document_name_conflict',
+      { ...base, code: 'project_document_limit_reached' },
+      { ...base, conflictingDocumentIds: 'a' },
+      { ...base, conflictingDocumentIds: [1] },
+    ]) {
+      expect(isProjectDocumentNameConflictBody(value)).toBe(false);
+    }
   });
 
   it('knows every document error code and nothing else', () => {

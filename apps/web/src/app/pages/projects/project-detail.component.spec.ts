@@ -10,8 +10,11 @@
  *     multipart field, several files one after the other, the client-side
  *     refusals (type, empty, size) without a request, and the gateway's
  *     refusals by code;
- *   - duplicates (#314): content already there (with its date), and the
- *     replace-or-keep-both question for a name with other content;
+ *   - duplicates (#314): content already there (with its date), the
+ *     replace-or-keep-both question for a name with other content (one or
+ *     several documents, replacing exactly the ids it showed), the notice
+ *     for old documents that could not be removed, and the reload after a
+ *     failed replace;
  *   - delete after a confirmation.
  * Texts in English.
  */
@@ -521,16 +524,19 @@ describe('ProjectDetailPageComponent', () => {
       );
     });
 
-    async function conflictOn(name: string): Promise<File> {
+    async function conflictOn(name: string, conflictingDocumentIds?: string[]): Promise<File> {
       const file = fileOf(name, 100);
       pick([file]);
       await settle();
-      http
-        .expectOne(`${URL_}/documents`)
-        .flush(
-          { statusCode: 409, code: 'project_document_name_conflict', message: 'x' },
-          { status: 409, statusText: 'Conflict' },
-        );
+      http.expectOne(`${URL_}/documents`).flush(
+        {
+          statusCode: 409,
+          code: 'project_document_name_conflict',
+          message: 'x',
+          ...(conflictingDocumentIds ? { conflictingDocumentIds } : {}),
+        },
+        { status: 409, statusText: 'Conflict' },
+      );
       await settle();
       return file;
     }
@@ -540,7 +546,7 @@ describe('ProjectDetailPageComponent', () => {
         doc(1, { name: 'Plan.pdf' }),
         doc(2, { name: 'Other.pdf' }),
       ]);
-      const file = await conflictOn('Plan.pdf');
+      const file = await conflictOn('Plan.pdf', ['d-1']);
 
       const question = q('[data-testid="upload-conflict"]');
       expect(question.textContent?.trim()).toBe(
@@ -555,7 +561,7 @@ describe('ProjectDetailPageComponent', () => {
       replace.click();
       await settle();
       expect(q('[data-testid="project-uploads"]').textContent).toContain('Uploading Plan.pdf');
-      const req = http.expectOne(`${URL_}/documents?onNameConflict=replace`);
+      const req = http.expectOne(`${URL_}/documents?onNameConflict=replace&replaceIds=d-1`);
       const sent = (req.request.body as FormData).get(PROJECT_UPLOAD_FIELD) as File;
       expect([sent.name, sent.size]).toEqual([file.name, file.size]);
       req.flush(
@@ -573,6 +579,121 @@ describe('ProjectDetailPageComponent', () => {
       expect(statusOf('d-3')).toBe('Waiting');
       expect(root.querySelectorAll('.docs > li').length).toBe(2);
       fixture.destroy();
+    });
+
+    it('several documents of that name: says how many, and replaces exactly those', async () => {
+      await load(project({ documentCount: 3 }), [
+        doc(1, { name: 'Plan.pdf' }),
+        doc(2, { name: 'plan.pdf' }),
+        doc(3, { name: 'Other.pdf' }),
+      ]);
+      await conflictOn('Plan.pdf', ['d-1', 'd-2']);
+      expect(q('[data-testid="upload-conflict"]').textContent?.trim()).toBe(
+        'This project already has 2 documents named Plan.pdf, with different content. Replace those 2 documents with this file (suggested), or keep them all?',
+      );
+      expect(q('[data-testid="upload-keep-both"]').textContent?.trim()).toBe('Keep all');
+      q<HTMLButtonElement>('[data-testid="upload-replace"]').click();
+      await settle();
+      http.expectOne(`${URL_}/documents?onNameConflict=replace&replaceIds=d-1,d-2`).flush(
+        {
+          document: doc(4, { name: 'Plan.pdf', status: 'queued' }),
+          project: project({ documentCount: 2 }),
+          outcome: 'replaced',
+          replacedDocumentIds: ['d-1', 'd-2'],
+        },
+        { status: 202, statusText: 'Accepted' },
+      );
+      await settle();
+      expect(root.querySelector('[data-testid="document-d-1"]')).toBeNull();
+      expect(root.querySelector('[data-testid="document-d-2"]')).toBeNull();
+      expect(root.querySelectorAll('.docs > li').length).toBe(2);
+      fixture.destroy();
+    });
+
+    it('an older gateway without ids: replace sends no ids', async () => {
+      await load(project({ documentCount: 1 }), [doc(1, { name: 'Plan.pdf' })]);
+      await conflictOn('Plan.pdf');
+      q<HTMLButtonElement>('[data-testid="upload-replace"]').click();
+      await settle();
+      http.expectOne(`${URL_}/documents?onNameConflict=replace`).flush(
+        {
+          document: doc(2, { name: 'Plan.pdf' }),
+          project: project({ documentCount: 1 }),
+          outcome: 'replaced',
+          replacedDocumentIds: ['d-1'],
+        },
+        { status: 202, statusText: 'Accepted' },
+      );
+      await settle();
+      expect(root.querySelectorAll('.docs > li').length).toBe(1);
+    });
+
+    for (const [ids, text] of [
+      [
+        ['d-1'],
+        'Plan.pdf was added, but the older document it replaces could not be removed. It is still in the list; delete it yourself if you no longer need it.',
+      ],
+      [
+        ['d-1', 'd-2'],
+        'Plan.pdf was added, but 2 older documents it replaces could not be removed. They are still in the list; delete them yourself if you no longer need them.',
+      ],
+    ] as const) {
+      it(`says when ${ids.length} old document(s) could not be removed, and keeps them listed`, async () => {
+        await load(project({ documentCount: 2 }), [
+          doc(1, { name: 'Plan.pdf' }),
+          doc(2, { name: 'plan.pdf' }),
+        ]);
+        await conflictOn('Plan.pdf', ['d-1', 'd-2']);
+        q<HTMLButtonElement>('[data-testid="upload-replace"]').click();
+        await settle();
+        const replaced = ['d-1', 'd-2'].filter((d) => !ids.includes(d as never));
+        http.expectOne(`${URL_}/documents?onNameConflict=replace&replaceIds=d-1,d-2`).flush(
+          {
+            document: doc(3, { name: 'Plan.pdf' }),
+            project: project({ documentCount: 3 - replaced.length }),
+            outcome: replaced.length > 0 ? 'replaced' : 'added',
+            ...(replaced.length > 0 ? { replacedDocumentIds: replaced } : {}),
+            notReplacedDocumentIds: [...ids],
+          },
+          { status: 202, statusText: 'Accepted' },
+        );
+        await settle();
+        const note = q('[data-testid="upload-not-replaced"]');
+        expect(note.getAttribute('role')).toBe('alert');
+        expect(note.textContent?.trim()).toBe(text);
+        for (const id of ids) {
+          expect(root.querySelector(`[data-testid="document-${id}"]`)).not.toBeNull();
+        }
+        expect(root.querySelector('[data-testid="document-d-3"]')).not.toBeNull();
+        q<HTMLButtonElement>('[data-testid="project-uploads"] button').click();
+        await settle();
+        expect(root.querySelector('[data-testid="project-uploads"]')).toBeNull();
+      });
+    }
+
+    it('a replace that fails loads the list again: old documents may be gone', async () => {
+      await load(project({ documentCount: 2 }), [
+        doc(1, { name: 'Plan.pdf' }),
+        doc(2, { name: 'Other.pdf' }),
+      ]);
+      await conflictOn('Plan.pdf', ['d-1']);
+      q<HTMLButtonElement>('[data-testid="upload-replace"]').click();
+      await settle();
+      http
+        .expectOne(`${URL_}/documents?onNameConflict=replace&replaceIds=d-1`)
+        .flush(
+          { statusCode: 409, code: 'project_document_limit_reached', message: 'x' },
+          { status: 409, statusText: 'Conflict' },
+        );
+      await settle();
+      expect(q('[data-testid="upload-failed"]').textContent).toContain('Plan.pdf');
+      http.expectOne(URL_).flush({
+        project: project({ documentCount: 1 }),
+        documents: [doc(2, { name: 'Other.pdf' })],
+      });
+      await settle();
+      expect(root.querySelector('[data-testid="document-d-1"]')).toBeNull();
+      expect(root.querySelectorAll('.docs > li').length).toBe(1);
     });
 
     it('keep both sends the file again and lists both', async () => {

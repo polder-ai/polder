@@ -10,8 +10,12 @@
  * Duplicates (#314): a file whose content the project already holds is not
  * added again; the page says so, with the date the earlier copy was added. A
  * file with the name of a document but other content (409
- * `project_document_name_conflict`) asks: replace the old one (suggested) or
- * keep both, and sends the file again with that choice.
+ * `project_document_name_conflict`, with the ids of those documents) asks:
+ * replace the old one(s) (suggested; the question says how many) or keep
+ * both, and sends the file again with that choice and, for replace, exactly
+ * the ids it showed. An old document the gateway could not delete
+ * (`notReplacedDocumentIds`) stays, and the page says so. After a replace
+ * that failed, the list is loaded again: some old documents may be gone.
  *
  * Documents: name, type, size and a status badge (a word, never colour
  * alone). While any document is `queued`, `parsing` or `indexing`
@@ -43,11 +47,12 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import type {
-  Project,
-  ProjectDocument,
-  ProjectNameConflictChoice,
-  UploadProjectDocumentResponse,
+import {
+  type Project,
+  type ProjectDocument,
+  type ProjectNameConflictChoice,
+  type UploadProjectDocumentResponse,
+  isProjectDocumentNameConflictBody,
 } from '@polder-ai/shared-types';
 import { firstValueFrom, map } from 'rxjs';
 
@@ -77,19 +82,24 @@ export const PROJECT_POLL_INTERVAL_MS = new InjectionToken<number>('PROJECT_POLL
 });
 
 /**
- * A file on its way, one that was refused, one that was already there, or one
- * whose name is taken and that waits for the user's choice; shown until it is
- * done or dismissed.
+ * A file on its way, one that was refused, one that was already there, one
+ * whose name is taken and that waits for the user's choice, or one that was
+ * added while an old document it replaces stayed; shown until it is done or
+ * dismissed.
  */
 interface UploadItem {
   key: number;
   name: string;
-  state: 'uploading' | 'failed' | 'duplicate' | 'conflict';
+  state: 'uploading' | 'failed' | 'duplicate' | 'conflict' | 'notReplaced';
   reason: I18nText | null;
   /** `duplicate`: the document that already holds this content. */
   existing?: ProjectDocument;
   /** `conflict`: the file, kept until the user chooses. */
   file?: File;
+  /** `conflict`: the ids of the documents with that name, as the gateway listed them. */
+  conflictIds?: string[];
+  /** `notReplaced`: how many old documents could not be deleted. */
+  notReplaced?: number;
 }
 
 @Component({
@@ -185,12 +195,34 @@ interface UploadItem {
                   >
                     {{ 'projects.detail.upload.dismiss' | transloco }}
                   </button>
+                } @else if (u.state === 'notReplaced') {
+                  <span role="alert" data-testid="upload-not-replaced">{{
+                    ((u.notReplaced ?? 0) > 1
+                      ? 'projects.detail.upload.notReplacedMany'
+                      : 'projects.detail.upload.notReplaced'
+                    ) | transloco: { name: u.name, count: u.notReplaced }
+                  }}</span>
+                  <button
+                    type="button"
+                    class="pl-btn pl-btn--sm"
+                    [attr.aria-label]="
+                      'projects.detail.upload.dismissLabel' | transloco: { name: u.name }
+                    "
+                    (click)="dismissUpload(u.key)"
+                  >
+                    {{ 'projects.detail.upload.dismiss' | transloco }}
+                  </button>
                 } @else if (u.state === 'conflict') {
                   <span
                     role="alert"
                     data-testid="upload-conflict"
                     [id]="'upload-conflict-' + u.key"
-                    >{{ 'projects.detail.upload.conflict' | transloco: { name: u.name } }}</span
+                    >{{
+                      (manyConflicts(u)
+                        ? 'projects.detail.upload.conflictMany'
+                        : 'projects.detail.upload.conflict'
+                      ) | transloco: { name: u.name, count: u.conflictIds?.length }
+                    }}</span
                   >
                   <span
                     class="choices"
@@ -211,7 +243,12 @@ interface UploadItem {
                       data-testid="upload-keep-both"
                       (click)="resolveConflict(u.key, 'keep')"
                     >
-                      {{ 'projects.detail.upload.keepBoth' | transloco }}
+                      {{
+                        (manyConflicts(u)
+                          ? 'projects.detail.upload.keepAll'
+                          : 'projects.detail.upload.keepBoth'
+                        ) | transloco
+                      }}
                     </button>
                     <button
                       type="button"
@@ -606,6 +643,11 @@ export class ProjectDetailPageComponent {
         });
   }
 
+  /** True when the name conflict is with more than one document. */
+  protected manyConflicts(item: UploadItem): boolean {
+    return (item.conflictIds?.length ?? 0) > 1;
+  }
+
   // ------------------------------------------------------------- loading
 
   private async load(id: string): Promise<void> {
@@ -768,11 +810,14 @@ export class ProjectDetailPageComponent {
       return;
     }
     const file = item.file;
+    const replaceIds = choice === 'replace' ? (item.conflictIds ?? []) : [];
     const id = this.id();
     this.uploads.update((all) =>
       all.map((u) => (u.key === key ? { key, name: u.name, state: 'uploading', reason: null } : u)),
     );
-    this.uploadChain = this.uploadChain.then(() => this.uploadOne(id, key, file, choice));
+    this.uploadChain = this.uploadChain.then(() =>
+      this.uploadOne(id, key, file, choice, replaceIds),
+    );
   }
 
   /** Checks each file, then sends the ones that pass, one after the other. */
@@ -802,19 +847,29 @@ export class ProjectDetailPageComponent {
     key: number,
     file: File,
     choice?: ProjectNameConflictChoice,
+    replaceIds: readonly string[] = [],
   ): Promise<void> {
     if (this.destroyed || this.id() !== id) {
       return;
     }
     try {
-      const res = await firstValueFrom(this.projects.upload(id, file, choice));
+      const res = await firstValueFrom(this.projects.upload(id, file, choice, replaceIds));
       if (this.destroyed || this.id() !== id) {
         return;
       }
       this.version++;
       this.project.set(res.project);
       this.takeUpload(res);
-      if (res.outcome === 'duplicate') {
+      const notReplaced = res.notReplacedDocumentIds?.length ?? 0;
+      if (notReplaced > 0) {
+        this.uploads.update((all) =>
+          all.map((u) =>
+            u.key === key
+              ? { key, name: u.name, state: 'notReplaced', reason: null, notReplaced }
+              : u,
+          ),
+        );
+      } else if (res.outcome === 'duplicate') {
         this.uploads.update((all) =>
           all.map((u) =>
             u.key === key ? { ...u, state: 'duplicate', reason: null, existing: res.document } : u,
@@ -831,15 +886,24 @@ export class ProjectDetailPageComponent {
       const conflict =
         err instanceof HttpErrorResponse &&
         bodyCode(err.error) === 'project_document_name_conflict';
+      const conflictIds =
+        err instanceof HttpErrorResponse && isProjectDocumentNameConflictBody(err.error)
+          ? (err.error.conflictingDocumentIds ?? [])
+          : [];
       this.uploads.update((all) =>
         all.map((u) =>
           u.key !== key
             ? u
             : conflict
-              ? { ...u, state: 'conflict', reason: null, file }
+              ? { ...u, state: 'conflict', reason: null, file, conflictIds }
               : { ...u, state: 'failed', reason: projectErrorText(err) },
         ),
       );
+      if (choice === 'replace' && this.id() === id) {
+        // Some old documents may be gone, or others came: show the list as it is now.
+        this.stopPolling();
+        void this.poll();
+      }
     }
   }
 

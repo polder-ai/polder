@@ -52,6 +52,10 @@
       "conflict": "This project already has a document named {{ name }}, with different content. Replace the old document with this file (suggested), or keep both?",
       "replace": "Replace",
       "keepBoth": "Keep both",
+      "conflictMany": "This project already has {{ count }} documents named {{ name }}, with different content. Replace those {{ count }} documents with this file (suggested), or keep them all?",
+      "keepAll": "Keep all",
+      "notReplaced": "{{ name }} was added, but the older document it replaces could not be removed. It is still in the list; delete it yourself if you no longer need it.",
+      "notReplacedMany": "{{ name }} was added, but {{ count }} older documents it replaces could not be removed. They are still in the list; delete them yourself if you no longer need them.",
       "cancel": "Cancel",
       "cancelLabel": "Do not add {{ name }}"
     },

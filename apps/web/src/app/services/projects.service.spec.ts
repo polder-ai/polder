@@ -186,6 +186,21 @@ describe('ProjectsService', () => {
     expect((await plain).outcome).toBe('duplicate');
   });
 
+  it('sends the ids to replace, comma-separated, only with replace (#314)', async () => {
+    const file = new File(['hello world'], 'Contract.pdf', { type: 'application/pdf' });
+    const answer = { document: document_(), project: project({ documentCount: 1 }) };
+    const replaced = firstValueFrom(service.upload(PID, file, 'replace', ['d-1', 'd-2']));
+    http
+      .expectOne(`${BASE}/${PID}/documents?onNameConflict=replace&replaceIds=d-1,d-2`)
+      .flush({ ...answer, outcome: 'replaced' }, { status: 202, statusText: 'Accepted' });
+    await replaced;
+    const kept = firstValueFrom(service.upload(PID, file, 'keep', ['d-1']));
+    http
+      .expectOne(`${BASE}/${PID}/documents?onNameConflict=keep`)
+      .flush({ ...answer, outcome: 'added' }, { status: 202, statusText: 'Accepted' });
+    await kept;
+  });
+
   it('deletes a document and refreshes the project counts', async () => {
     const result = firstValueFrom(service.removeDocument(PID, DID));
     const req = http.expectOne(`${BASE}/${PID}/documents/${DID}`);
