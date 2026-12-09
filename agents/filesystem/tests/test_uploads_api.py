@@ -412,8 +412,10 @@ def test_wrapping_a_descriptor_that_fails_closes_it_once(tmp_path, monkeypatch, 
     # The original error comes through, not a second close's EBADF.
     with pytest.raises(_Boom):
         uploads_store._fdopen(fd, "wb")
-    with pytest.raises(OSError, match=rf"\[Errno {errno.EBADF}\]"):  # closed
+    with pytest.raises(OSError, match=r"Errno 9|WinError 6") as closed:
         os.fstat(fd)
+    # EBADF on POSIX; Windows says "WinError 6" (invalid handle), which maps to EBADF too.
+    assert closed.value.errno == errno.EBADF
 
 
 # --- without dir_fd (Windows): the documents folder is refused ------------------------------------
