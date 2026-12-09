@@ -1046,7 +1046,14 @@ def hardware_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> lis
 
 @dataclass
 class Candidate:
-    """A profile whose match rules all hold, with how specific it is."""
+    """A profile that can run on this computer, with how specific its match rules are.
+
+    :func:`select_profile` returns candidates whose rules all hold; their ``score`` (the
+    number of rules that held) ranks them against each other. :func:`smaller_alternatives`
+    returns profiles whose rules all hold except ``memory_gb.max``: ``score`` is then only
+    the number of rules that did hold, so it is not comparable with a candidate's score
+    and says nothing about preference. Such an alternative is never the recommendation.
+    """
 
     profile_id: str
     score: int
@@ -1144,6 +1151,35 @@ def _range_text(memory: Mapping[str, Any]) -> str:
     if low is not None and high is not None:
         return f"{low}-{high} GB"
     return f"at least {low} GB" if low is not None else f"at most {high} GB"
+
+
+def smaller_alternatives(
+    report: HardwareReport,
+    profiles: Iterable[Profile],
+    *,
+    role: str | None = "serving",
+    exclude: Iterable[str] = (),
+) -> list[Candidate]:
+    """Profiles of ``role`` that can run here although their ``memory_gb.max`` is below it.
+
+    These are the smaller profiles for the same platform and GPU: every match rule holds
+    except the memory maximum, so the profile fits this computer with room to spare but is
+    not recommended for it (selection prefers the larger one). A profile that misses any
+    other rule, the memory minimum included, cannot run here and is left out, as is every id
+    in ``exclude`` (the candidates). The largest come first, then by id.
+    """
+    facts = machine_facts(report)
+    skip = set(exclude)
+    found: list[tuple[float, Candidate]] = []
+    for profile in profiles:
+        if (role is not None and profile.role != role) or profile.id in skip:
+            continue
+        matched, failed = evaluate_match(profile.match, facts)
+        if failed == ["memory_gb.max"]:
+            ceiling = float((profile.match.get("memory_gb") or {}).get("max", 0))
+            found.append((ceiling, Candidate(profile.id, len(matched), matched)))
+    found.sort(key=lambda item: (-item[0], item[1].profile_id))
+    return [candidate for _, candidate in found]
 
 
 def select_profile(

@@ -236,6 +236,11 @@ export function profileChoices(result: SetupHardwareResult): string[] {
   return [...new Set(ids)];
 }
 
+/** Whether `id` can run here but is not recommended for this computer (`recommended: false`). */
+export function notRecommended(result: SetupHardwareResult, id: string): boolean {
+  return result.candidates.some((c) => c.profile_id === id && c.recommended === false);
+}
+
 /** The hardware job's result, when it succeeded and holds one. */
 export function hardwareResult(job: SetupJob | null): SetupHardwareResult | null {
   if (job?.kind !== 'hardware' || job.state !== 'succeeded' || job.result === null) return null;

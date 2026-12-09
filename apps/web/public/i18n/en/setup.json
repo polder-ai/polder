@@ -56,6 +56,7 @@
       "body": "{{ product }} looks at this computer's processor, memory, and graphics hardware and recommends the hardware profile that fits. This reads this computer only; nothing goes over the network.",
       "recommended": "Recommended profile:",
       "recommendedTag": "(recommended)",
+      "notRecommendedTag": "(not recommended for this computer)",
       "choose": "Profile to use",
       "confirm": "Use this profile",
       "none": "No hardware profile fits this computer. Try again, or see the documentation for the hardware profiles."

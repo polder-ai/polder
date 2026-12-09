@@ -105,11 +105,17 @@ export interface HardwareReport {
 
 /* ---- profile recommendation (polder_sdk.profile select --json) ----- */
 
-/** A profile whose match rules all hold, with how specific it is. */
+/**
+ * A profile whose match rules all hold, with how specific it is. The hardware job also lists the
+ * smaller serving profiles that can run on this computer (every rule holds except the memory
+ * maximum) after these, with `recommended: false`; `profile select --json` never sets it.
+ */
 export interface ProfileCandidate {
   profile_id: string;
   score: number;
   matched: string[];
+  /** `false` for a profile that can run here but is not recommended for this computer. */
+  recommended?: boolean;
 }
 
 /**
