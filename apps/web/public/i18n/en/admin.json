@@ -219,6 +219,7 @@
     "locked": "These settings are locked in the server configuration (settings.locked in polder.yaml) and cannot be changed here.",
     "branding": "Branding",
     "productName": "Product name",
+    "nameHint": "Leave empty and save to go back to the default name.",
     "logo": {
       "title": "Logo",
       "hint": "A PNG file. The page makes the favicon and the app icons from it, and proposes brand colors that pass the contrast check. One logo serves both themes.",

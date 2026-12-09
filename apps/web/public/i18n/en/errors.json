@@ -107,7 +107,15 @@
   "settings": {
     "invalid": "Some values are not valid. Check the marked fields.",
     "locked": "These settings are locked in the server configuration.",
-    "invalid_logo": "The server refused the logo files. Choose the file again."
+    "invalid_logo": "The server refused the logo files. Choose the file again.",
+    "field": {
+      "length": "Use 1 to {{ max }} characters.",
+      "namePattern": "Start with a letter or digit. Use only letters, digits, spaces, and . ' -",
+      "invisible": "Do not use control, invisible, or line-break characters, or < and >.",
+      "braces": "Do not use { or } twice in a row.",
+      "color": "Use a color in the form #rrggbb.",
+      "invalid": "This value is not valid."
+    }
   },
   "chat": {
     "agentSkipped": "Source {{ source }} was skipped.",

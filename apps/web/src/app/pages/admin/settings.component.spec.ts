@@ -174,6 +174,16 @@ describe('changedSettings / flatSettings', () => {
       language: 'nl',
     });
   });
+
+  it('sends null for an emptied name, never for another key', () => {
+    const saved = flatSettings(SETTINGS);
+    expect(
+      changedSettings(saved, { ...saved, 'branding.productName': ' ', 'assistant.name': '' }),
+    ).toEqual({ 'branding.productName': null, 'assistant.name': null });
+    expect(changedSettings(saved, { ...saved, 'branding.colors.dark.accent': '' })).toEqual({
+      'branding.colors.dark.accent': '',
+    });
+  });
 });
 
 describe('SettingsPageComponent', () => {
@@ -283,19 +293,66 @@ describe('SettingsPageComponent', () => {
     });
   });
 
-  it('shows the API’s reason under a rejected field', async () => {
+  it('shows the API’s reason under a rejected field, in the language of the page', async () => {
     const { fixture, el } = await setup(undefined, async () => {
       throw new AppSettingsError(400, i18nText('errors.settings.invalid'), 'invalid', {
-        'assistant.name': 'must be 1 to 24 characters, got 30',
+        'assistant.name': 'must be 1 to 24 characters, got 30: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"',
+        'branding.productName': 'must not contain {{ or }}',
       });
     });
     type(q<HTMLInputElement>(el, 'assistantName'), 'x'.repeat(30));
+    type(q<HTMLInputElement>(el, 'productName'), 'A {{ b }}');
     fixture.detectChanges();
     q<HTMLButtonElement>(el, 'settings-save').click();
     await settle(fixture);
 
+    const errors = () =>
+      Array.from(el.querySelectorAll('.field-error')).map((e) => e.textContent?.trim());
     expect(q(el, 'settings-save-error').textContent).toContain('Some values are not valid');
-    expect(el.querySelector('.field-error')?.textContent).toContain('must be 1 to 24 characters');
+    expect(errors()).toEqual(['Do not use { or } twice in a row.', 'Use 1 to 24 characters.']);
+
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await settle(fixture);
+    expect(errors()).toEqual([
+      'Gebruik { of } niet twee keer achter elkaar.',
+      'Gebruik 1 tot 24 tekens.',
+    ]);
+  });
+
+  it('falls back to a generic text for a reason it does not know', async () => {
+    const { fixture, el } = await setup(undefined, async () => {
+      throw new AppSettingsError(400, i18nText('errors.settings.invalid'), 'invalid', {
+        'assistant.name': 'is a surprise',
+      });
+    });
+    type(q<HTMLInputElement>(el, 'assistantName'), 'Fien');
+    fixture.detectChanges();
+    q<HTMLButtonElement>(el, 'settings-save').click();
+    await settle(fixture);
+    expect(el.querySelector('.field-error')?.textContent?.trim()).toBe('This value is not valid.');
+  });
+
+  it('sends null for an emptied name, and shows the default the gateway returns', async () => {
+    const saved = response({ overridden: ['branding.productName', 'assistant.name'] });
+    saved.settings.branding.productName = 'Acme Docs';
+    saved.settings.assistant.name = 'Fien';
+    const { fixture, el, sent } = await setup(
+      async () => saved,
+      async () => response(),
+    );
+    expect(q<HTMLInputElement>(el, 'productName').value).toBe('Acme Docs');
+
+    type(q<HTMLInputElement>(el, 'productName'), '');
+    type(q<HTMLInputElement>(el, 'assistantName'), '   ');
+    fixture.detectChanges();
+    expect(q<HTMLButtonElement>(el, 'settings-save').disabled).toBe(false);
+    q<HTMLButtonElement>(el, 'settings-save').click();
+    await settle(fixture);
+
+    expect(sent).toEqual([{ 'branding.productName': null, 'assistant.name': null }]);
+    expect(q<HTMLInputElement>(el, 'productName').value).toBe('Polder AI');
+    expect(q<HTMLInputElement>(el, 'assistantName').value).toBe('Berta');
+    expect(el.querySelector('.field-error')).toBeNull();
   });
 
   it('is read-only with a note when the settings are locked', async () => {

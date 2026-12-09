@@ -18,7 +18,9 @@
  * Loads GET /api/settings; Save sends only the fields that changed (PUT,
  * a partial update), then applies the new branding at once and reloads the
  * capabilities, so the assistant's name in the chat follows. A 400 shows the
- * API's reason under each rejected field. With `settings.locked` in
+ * API's reason under each rejected field, in the page's language. An emptied
+ * product name or assistant name is sent as null: the gateway then returns
+ * the default. With `settings.locked` in
  * polder.yaml every field is read-only and a note says why.
  *
  * In single-user mode (the capabilities say `admin`) the page offers "Sign out": POST
@@ -43,7 +45,11 @@ import {
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
 import { LanguageService } from '../../i18n/language.service';
-import { AppSettingsError, AppSettingsService } from '../../services/app-settings.service';
+import {
+  AppSettingsError,
+  AppSettingsService,
+  settingFieldErrors,
+} from '../../services/app-settings.service';
 import { BrandingService } from '../../services/branding.service';
 import { CapabilitiesService } from '../../services/capabilities.service';
 import {
@@ -145,11 +151,18 @@ export function flatSettings(s: AppSettings): Values {
   };
 }
 
-/** The keys whose value differs from `saved`, as a PUT body. */
+/** The keys that reset to their default when emptied. */
+const RESETTABLE_KEYS: readonly AppSettingKey[] = ['branding.productName', 'assistant.name'];
+
+/**
+ * The keys whose value differs from `saved`, as a PUT body. An emptied name (blank counts) is
+ * null: the gateway removes the override and returns the default.
+ */
 export function changedSettings(saved: Values, edited: Values): AppSettingsUpdate {
   const body: AppSettingsUpdate = {};
   for (const key of Object.keys(edited) as AppSettingKey[]) {
-    if (edited[key] !== saved[key]) body[key] = edited[key];
+    if (edited[key] === saved[key]) continue;
+    body[key] = RESETTABLE_KEYS.includes(key) && edited[key].trim() === '' ? null : edited[key];
   }
   return body;
 }
@@ -188,8 +201,9 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                 [value]="v['branding.productName']"
                 (input)="set('branding.productName', $event)"
               />
+              <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
               @if (fieldError('branding.productName'); as e) {
-                <small class="field-error">{{ e }}</small>
+                <small class="field-error">{{ e | plText }}</small>
               }
             </label>
             <pl-logo-upload
@@ -279,7 +293,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                             </div>
                           }
                           @if (fieldError(key); as e) {
-                            <small class="field-error">{{ e }}</small>
+                            <small class="field-error">{{ e | plText }}</small>
                           }
                         </div>
                       }
@@ -304,8 +318,9 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                 [value]="v['assistant.name']"
                 (input)="set('assistant.name', $event)"
               />
+              <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
               @if (fieldError('assistant.name'); as e) {
-                <small class="field-error">{{ e }}</small>
+                <small class="field-error">{{ e | plText }}</small>
               }
             </label>
             <label class="field">
@@ -523,7 +538,7 @@ export class SettingsPageComponent {
   protected readonly logoId = signal<string | null>(null);
   protected readonly loadError = signal<I18nText | null>(null);
   protected readonly saveError = signal<I18nText | null>(null);
-  private readonly fieldErrors = signal<Readonly<Record<string, string>>>({});
+  private readonly fieldErrors = signal<Readonly<Record<string, I18nText>>>({});
   /** True right after a successful save, until the next edit. */
   protected readonly savedNotice = signal(false);
 
@@ -617,7 +632,7 @@ export class SettingsPageComponent {
     }
   }
 
-  protected fieldError(key: AppSettingKey): string | null {
+  protected fieldError(key: AppSettingKey): I18nText | null {
     return this.fieldErrors()[key] ?? null;
   }
 
@@ -659,7 +674,7 @@ export class SettingsPageComponent {
     } catch (err) {
       if (err instanceof AppSettingsError) {
         this.saveError.set(err.text);
-        this.fieldErrors.set(err.fieldErrors);
+        this.fieldErrors.set(settingFieldErrors(err.fieldErrors));
         if (err.code === 'locked') this.locked.set(true);
       } else {
         this.saveError.set(i18nText('errors.unknown'));

@@ -17,7 +17,11 @@ import type { AppSettingKey, AppSettingsResponse } from '@polder-ai/shared-types
 
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
-import { AppSettingsError, AppSettingsService } from '../../services/app-settings.service';
+import {
+  AppSettingsError,
+  AppSettingsService,
+  settingFieldErrors,
+} from '../../services/app-settings.service';
 import { BrandingService } from '../../services/branding.service';
 import { CapabilitiesService } from '../../services/capabilities.service';
 import {
@@ -76,8 +80,9 @@ type Values = Record<AppSettingKey, string>;
               [value]="v['branding.productName']"
               (input)="set('branding.productName', $event)"
             />
+            <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
             @if (fieldError('branding.productName'); as e) {
-              <small class="field-error">{{ e }}</small>
+              <small class="field-error">{{ e | plText }}</small>
             }
           </label>
           <label class="field">
@@ -91,8 +96,9 @@ type Values = Record<AppSettingKey, string>;
               [value]="v['assistant.name']"
               (input)="set('assistant.name', $event)"
             />
+            <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
             @if (fieldError('assistant.name'); as e) {
-              <small class="field-error">{{ e }}</small>
+              <small class="field-error">{{ e | plText }}</small>
             }
           </label>
         </fieldset>
@@ -271,7 +277,7 @@ export class SetupBrandingComponent {
   protected readonly logoId = signal<string | null>(null);
   protected readonly loadError = signal<I18nText | null>(null);
   protected readonly saveError = signal<I18nText | null>(null);
-  private readonly fieldErrors = signal<Readonly<Record<string, string>>>({});
+  private readonly fieldErrors = signal<Readonly<Record<string, I18nText>>>({});
 
   protected readonly dirty = computed(() => {
     const saved = this.stored();
@@ -319,7 +325,7 @@ export class SetupBrandingComponent {
     return `${theme}${role === 'accent' ? 'Accent' : 'Secondary'}`;
   }
 
-  protected fieldError(key: AppSettingKey): string | null {
+  protected fieldError(key: AppSettingKey): I18nText | null {
     return this.fieldErrors()[key] ?? null;
   }
 
@@ -380,7 +386,7 @@ export class SetupBrandingComponent {
     } catch (err) {
       if (err instanceof AppSettingsError) {
         this.saveError.set(err.text);
-        this.fieldErrors.set(err.fieldErrors);
+        this.fieldErrors.set(settingFieldErrors(err.fieldErrors));
         if (err.code === 'locked') this.locked.set(true);
       } else {
         this.saveError.set(i18nText('errors.unknown'));

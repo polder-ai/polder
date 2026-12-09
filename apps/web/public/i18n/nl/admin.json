@@ -219,6 +219,7 @@
     "locked": "Deze instellingen zijn vergrendeld in de serverconfiguratie (settings.locked in polder.yaml) en kunnen hier niet worden gewijzigd.",
     "branding": "Huisstijl",
     "productName": "Productnaam",
+    "nameHint": "Laat leeg en sla op om terug te gaan naar de standaardnaam.",
     "logo": {
       "title": "Logo",
       "hint": "Een PNG-bestand. De pagina maakt er het favicon en de app-iconen van, en stelt huisstijlkleuren voor die de contrastcontrole doorstaan. Eén logo geldt voor beide thema's.",

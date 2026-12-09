@@ -7,6 +7,7 @@
  * A failure becomes an AppSettingsError carrying the text to show
  * (`errors.settings.<code>`, or the status text of `errors.*`) and, for a
  * 400 `invalid`, the API's reason per key (`fieldErrors`, English).
+ * `settingFieldErrors` turns those reasons into texts in the page's language.
  */
 
 import { Service } from '@angular/core';
@@ -34,6 +35,40 @@ export class AppSettingsError extends Error {
     super(text.key);
     this.name = 'AppSettingsError';
   }
+}
+
+/** The gateway's reasons for a refused value, each with the translation that says the same. */
+const FIELD_ERROR_RULES: readonly {
+  pattern: RegExp;
+  key: string;
+  params?: (match: RegExpMatchArray) => Record<string, string>;
+}[] = [
+  {
+    pattern: /^must be 1 to (\d+) characters/,
+    key: 'errors.settings.field.length',
+    params: (m) => ({ max: m[1] ?? '' }),
+  },
+  { pattern: /^must start with a letter or digit/, key: 'errors.settings.field.namePattern' },
+  { pattern: /^must not contain control, invisible/, key: 'errors.settings.field.invisible' },
+  // The translation names single braces: a pair of them in the text would read as a placeholder.
+  { pattern: /^must not contain \{\{ or \}\}/, key: 'errors.settings.field.braces' },
+  { pattern: /^must be a color/, key: 'errors.settings.field.color' },
+];
+
+/** The text for one refused value: the gateway's English reason, translated; else a generic one. */
+export function settingFieldError(reason: string): I18nText {
+  for (const rule of FIELD_ERROR_RULES) {
+    const match = rule.pattern.exec(reason);
+    if (match) return i18nText(rule.key, rule.params?.(match));
+  }
+  return i18nText('errors.settings.field.invalid');
+}
+
+/** `settingFieldError` for every key of an AppSettingsError's `fieldErrors`. */
+export function settingFieldErrors(
+  fieldErrors: Readonly<Record<string, string>>,
+): Readonly<Record<string, I18nText>> {
+  return Object.fromEntries(Object.entries(fieldErrors).map(([k, v]) => [k, settingFieldError(v)]));
 }
 
 @Service()

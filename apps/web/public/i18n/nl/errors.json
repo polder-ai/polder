@@ -107,7 +107,15 @@
   "settings": {
     "invalid": "Sommige waarden zijn niet geldig. Controleer de gemarkeerde velden.",
     "locked": "Deze instellingen zijn vergrendeld in de serverconfiguratie.",
-    "invalid_logo": "De server heeft de logobestanden geweigerd. Kies het bestand opnieuw."
+    "invalid_logo": "De server heeft de logobestanden geweigerd. Kies het bestand opnieuw.",
+    "field": {
+      "length": "Gebruik 1 tot {{ max }} tekens.",
+      "namePattern": "Begin met een letter of cijfer. Gebruik alleen letters, cijfers, spaties en . ' -",
+      "invisible": "Gebruik geen stuurtekens, onzichtbare tekens of regeleinden, en geen < of >.",
+      "braces": "Gebruik { of } niet twee keer achter elkaar.",
+      "color": "Gebruik een kleur in de vorm #rrggbb.",
+      "invalid": "Deze waarde is niet geldig."
+    }
   },
   "chat": {
     "agentSkipped": "Bron {{ source }} overgeslagen.",
