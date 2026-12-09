@@ -28,7 +28,7 @@ shared content-addressed MediaStore and a readable marker
     [image: page3-image1.png — first ~200 characters of OCR text]
 
 is inserted at the position where the image sits, so the embedding model embeds
-the OCR content in place. Parsing runs in ProcessPoolExecutor workers, which is
+the OCR content in place. Parsing runs in separate parse processes, which is
 why the workers write the bytes themselves (idempotent, safe cross-process) and
 only RETURN the row-shaped metadata; the orchestrator writes media/media_refs in
 the main process, where the single DB connection lives.
@@ -620,7 +620,7 @@ def _accept_image(
     notch too strict silently empties the harvest and the only symptom is an
     index that answers without pictures. ``source`` only labels the WARNING
     line; the counters are the channel that reliably survives the
-    ProcessPoolExecutor boundary.
+    parse-process boundary.
     """
     if len(data) < cfg.min_bytes:
         counters.drop("min_bytes")
@@ -1541,7 +1541,7 @@ def _libreoffice_profile_uri() -> str:
     LibreOffice serializes on its user profile directory: a second soffice
     process started while another holds the default profile exits 1 and
     writes NOTHING to stderr. Parse workers are separate processes
-    (ProcessPoolExecutor, parsers.max_concurrent_parse), so every worker
+    (processor/isolation.py, parsers.max_concurrent_parse), so every worker
     needs its own profile or roughly half the conversions fail at random.
 
     The profile is created once per process and reused for that process's

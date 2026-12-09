@@ -212,7 +212,7 @@ In detail:
       ([#252](https://github.com/polder-ai/polder/issues/252))
 - [ ] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
       `.xls` ([#239](https://github.com/polder-ai/polder/issues/239))
-- [ ] A hard time and memory limit per parse, and no retry of unchanged failed files
+- [x] A hard time and memory limit per parse, and no retry of unchanged failed files
       ([#244](https://github.com/polder-ai/polder/issues/244))
 - [x] Files indexed while the inference server is down are classified again instead of staying in
       the fallback domain ([#260](https://github.com/polder-ai/polder/issues/260))
