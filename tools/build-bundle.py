@@ -76,6 +76,16 @@ Why each step is the way it is:
   the work folder and never ships. It runs with ``pm-on-fail=error`` and no update check, so
   it never downloads another pnpm. Packages that nothing in production needs (an optional peer
   such as ``ts-node``) are removed afterwards.
+- Files that nothing reads at run time are pruned (``prune`` in ``tools/bundle.yaml``, issue
+  #305): C and C++ headers of ``torch`` and ``numpy``, the CPython test suite, the ``test`` and
+  ``tests`` folders and the ``.pyi`` stubs of the installed packages, and in the gateway's
+  ``node_modules`` the type declarations, source maps, TypeScript sources, Markdown, and test
+  and documentation folders. A bundle holds tens of thousands of small files, and every one of
+  them costs time on a Windows computer that scans each new file when the ZIP is extracted.
+  License and notice files always stay, ``*.dist-info`` folders and Polder's own packages are
+  never touched, and the build then imports the packages ``prune.smoke_imports`` lists and loads
+  every production dependency of the gateway, and refuses a ``node_modules`` file that refers
+  into a removed folder.
 - ``@polder-ai/shared-types`` is published as TypeScript source in the workspace; Node.js
   does not strip types below ``node_modules``, so the bundle gets its compiled JavaScript.
 - The ZIP is deterministic: sorted entries, one timestamp (``SOURCE_DATE_EPOCH``, else the
@@ -92,7 +102,9 @@ import argparse
 import ast
 import base64
 import binascii
+import contextlib
 import datetime as dt
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -303,6 +315,45 @@ class PnpmSpec:
 
 
 @dataclass(frozen=True)
+class PruneScope:
+    """What the build removes below one folder of the bundle (``prune`` in bundle.yaml).
+
+    Every pattern is matched without regard to case. A folder that matches loses every file in
+    it except the ones the ``keep`` patterns of :class:`PruneRules` name.
+    """
+
+    #: Folders by path relative to the scope's root; ``*`` stands for part of one path
+    #: component, ``**`` for any number of components.
+    dirs: tuple[str, ...] = ()
+    #: Folders by name, at any depth.
+    dir_names: tuple[str, ...] = ()
+    #: File names (``fnmatch`` patterns), at any depth.
+    files: tuple[str, ...] = ()
+
+    def is_empty(self) -> bool:
+        return not (self.dirs or self.dir_names or self.files)
+
+
+@dataclass(frozen=True)
+class PruneRules:
+    """The ``prune`` block: files no bundle reads at run time, per folder of the bundle."""
+
+    #: File names (``fnmatch`` patterns) that no rule removes: license and notice texts.
+    keep: tuple[str, ...] = ()
+    #: Below ``runtime/python`` (explicit folders of the standard library and the install).
+    python: PruneScope = field(default_factory=PruneScope)
+    #: Below the bundled Python's ``site-packages``.
+    site_packages: PruneScope = field(default_factory=PruneScope)
+    #: Below the gateway's ``node_modules``.
+    node_modules: PruneScope = field(default_factory=PruneScope)
+    #: Modules the build imports from the pruned Python (those that are installed).
+    smoke_imports: tuple[str, ...] = ()
+    #: ``node_modules`` files (path patterns) that may refer into a pruned folder: their own
+    #: test helpers, which nothing loads at run time.
+    ignore_references: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class BundleConfig:
     """The parsed ``tools/bundle.yaml``."""
 
@@ -312,6 +363,7 @@ class BundleConfig:
     llama: LlamaLicense
     targets: Mapping[str, Target]
     pnpm: PnpmSpec
+    prune: PruneRules = field(default_factory=PruneRules)
 
 
 def _sha256(raw: object, where: str) -> str:
@@ -466,6 +518,61 @@ def _runtime(raw: object, where: str, allowed: frozenset[str]) -> RuntimeSpec:
     )
 
 
+def _patterns(raw: object, where: str, *, paths: bool = False) -> tuple[str, ...]:
+    """A list of ``fnmatch`` patterns; ``paths`` allows ``/`` (a folder path, ``**`` included)."""
+    patterns = _strings(raw, where)
+    for pattern in patterns:
+        parts = pattern.split("/")
+        if "\\" in pattern:
+            problem = "uses a backslash"
+        elif len(parts) > 1 and not paths:
+            problem = "is a name, not a path"
+        elif not all(parts) or {".", ".."} & set(parts):
+            problem = "is not a relative path"
+        elif any("**" in part and part != "**" for part in parts):
+            problem = "uses `**` inside a path component"
+        else:
+            continue
+        raise BuildError(f"{where}: {pattern!r} {problem}")
+    return patterns
+
+
+def _prune_scope(raw: object, where: str) -> PruneScope:
+    block = _mapping(raw or {}, where)
+    unknown = sorted(set(block) - {"dirs", "dir_names", "files"})
+    if unknown:
+        raise BuildError(f"{where}: unknown keys {', '.join(map(str, unknown))}")
+    return PruneScope(
+        dirs=_patterns(block.get("dirs"), f"{where}.dirs", paths=True),
+        dir_names=_patterns(block.get("dir_names"), f"{where}.dir_names"),
+        files=_patterns(block.get("files"), f"{where}.files"),
+    )
+
+
+def _prune_rules(raw: object, where: str) -> PruneRules:
+    block = _mapping(raw or {}, where)
+    unknown = sorted(
+        set(block)
+        - {"keep", "python", "site_packages", "node_modules", "smoke_imports", "ignore_references"}
+    )
+    if unknown:
+        raise BuildError(f"{where}: unknown keys {', '.join(map(str, unknown))}")
+    rules = PruneRules(
+        keep=_patterns(block.get("keep"), f"{where}.keep"),
+        python=_prune_scope(block.get("python"), f"{where}.python"),
+        site_packages=_prune_scope(block.get("site_packages"), f"{where}.site_packages"),
+        node_modules=_prune_scope(block.get("node_modules"), f"{where}.node_modules"),
+        smoke_imports=_strings(block.get("smoke_imports"), f"{where}.smoke_imports"),
+        ignore_references=_patterns(
+            block.get("ignore_references"), f"{where}.ignore_references", paths=True
+        ),
+    )
+    scopes = (rules.python, rules.site_packages, rules.node_modules)
+    if any(not scope.is_empty() for scope in scopes) and not rules.keep:
+        raise BuildError(f"{where}: `keep` must name the license files that pruning never removes")
+    return rules
+
+
 def parse_config(raw: object, where: str = "bundle.yaml") -> BundleConfig:
     """Validate the contents of ``bundle.yaml``; raises :class:`BuildError`."""
     top = _mapping(raw, where)
@@ -502,7 +609,8 @@ def parse_config(raw: object, where: str = "bundle.yaml") -> BundleConfig:
         targets[str(key)] = target
     if not targets:
         raise BuildError(f"{where}: no `targets` listed")
-    return BundleConfig(allowed, python, node, llama, targets, pnpm)
+    prune = _prune_rules(top.get("prune"), f"{where}: prune")
+    return BundleConfig(allowed, python, node, llama, targets, pnpm, prune)
 
 
 def load_config(path: Path = DEFAULT_CONFIG) -> BundleConfig:
@@ -829,6 +937,173 @@ def copy_tree(
         copy_file(path, dest / relative, keep_mtime=keep_mtime)
         count += 1
     return count
+
+
+# ---------------------------------------------------------------------------
+# Pruning: fewer, needed files (issue #305)
+# ---------------------------------------------------------------------------
+
+
+def path_matches(relative: str, pattern: str) -> bool:
+    """Whether the ``/``-separated ``relative`` path matches ``pattern`` (case-insensitive).
+
+    ``*`` and ``?`` stay inside one path component, a component ``**`` stands for any number of
+    components (none included), and the pattern must cover the whole path.
+    """
+
+    def walk(parts: Sequence[str], patterns: Sequence[str]) -> bool:
+        if not patterns:
+            return not parts
+        if patterns[0] == "**":
+            return any(walk(parts[start:], patterns[1:]) for start in range(len(parts) + 1))
+        return (
+            bool(parts)
+            and fnmatch.fnmatchcase(parts[0], patterns[0])
+            and walk(parts[1:], patterns[1:])
+        )
+
+    return walk(relative.lower().split("/"), pattern.lower().split("/"))
+
+
+def _name_matches(name: str, patterns: Iterable[str]) -> bool:
+    lowered = name.lower()
+    return any(fnmatch.fnmatchcase(lowered, pattern.lower()) for pattern in patterns)
+
+
+@dataclass
+class PruneReport:
+    """What one :func:`prune_tree` call removed."""
+
+    files: int = 0
+    size: int = 0
+    #: The folders a rule matched, relative to the pruned root (license files may remain in them).
+    folders: list[str] = field(default_factory=list)
+
+    def add(self, other: PruneReport) -> None:
+        self.files += other.files
+        self.size += other.size
+        self.folders.extend(other.folders)
+
+    def describe(self) -> str:
+        return f"{self.files} files, {self.size / 1_000_000:.1f} MB"
+
+
+def _unlink(path: Path) -> int:
+    """Remove a file or link (read-only ones too, as on Windows); returns its size in bytes."""
+    size = 0 if path.is_symlink() else path.stat().st_size
+    try:
+        path.unlink()
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        path.unlink()
+    return size
+
+
+def prune_tree(
+    root: Path,
+    scope: PruneScope,
+    keep: Sequence[str],
+    *,
+    protect: Callable[[str], bool] = lambda _relative: False,
+) -> PruneReport:
+    """Remove from ``root`` what ``scope`` names, except files whose name matches ``keep``.
+
+    A matching folder is emptied of everything but the files ``keep`` names (license and
+    notice texts must stay, wherever they are), and removed when nothing is left. Symbolic
+    links are removed, never followed. ``protect`` takes the path of a folder relative to
+    ``root`` and returns True for one that is left alone completely (package metadata, Polder's
+    own packages).
+    """
+    report = PruneReport()
+    if not root.is_dir() or scope.is_empty():
+        return report
+
+    def drop(directory: Path) -> None:
+        for current, dirs, files in os.walk(directory, topdown=False):
+            base = Path(current)
+            linked = [name for name in dirs if (base / name).is_symlink()]
+            for name in [*files, *linked]:
+                if not _name_matches(name, keep):
+                    report.size += _unlink(base / name)
+                    report.files += 1
+            for name in dirs:
+                with contextlib.suppress(OSError):
+                    (base / name).rmdir()  # only when nothing is left in it
+        with contextlib.suppress(OSError):
+            directory.rmdir()
+
+    for current, dirs, files in os.walk(root):
+        base = Path(current)
+        here = base.relative_to(root).as_posix()
+        descend = []
+        for name in sorted(dirs):
+            path = base / name
+            relative = name if here == "." else f"{here}/{name}"
+            if path.is_symlink() or protect(relative):
+                continue
+            if _name_matches(name, scope.dir_names) or any(
+                path_matches(relative, pattern) for pattern in scope.dirs
+            ):
+                report.folders.append(relative)
+                drop(path)
+            else:
+                descend.append(name)
+        dirs[:] = descend
+        for name in files:
+            if _name_matches(name, scope.files) and not _name_matches(name, keep):
+                report.size += _unlink(base / name)
+                report.files += 1
+    return report
+
+
+def site_packages_protected(relative: str) -> bool:
+    """Folders of ``site-packages`` that pruning never enters: metadata and Polder's packages.
+
+    ``importlib.metadata`` (and so THIRD-PARTY-LICENSES.md) reads ``*.dist-info``, and every
+    license text a wheel ships sits in it.
+    """
+    parts = relative.lower().split("/")
+    return parts[-1].endswith((".dist-info", ".egg-info")) or (
+        len(parts) == 1 and parts[0].startswith(("polder_", "polder-"))
+    )
+
+
+def node_modules_protected(relative: str) -> bool:
+    """Folders of ``node_modules`` that pruning never enters: Polder's own ``@polder-ai`` scope."""
+    return relative.lower().split("/")[0] == SHARED_TYPES_PACKAGE.split("/")[0]
+
+
+#: Relative module references in JavaScript: ``require("./x")``, ``import "./x"``,
+#: ``from "../x"``, ``import("./x")``.
+_JS_RELATIVE = re.compile(
+    r"""(?:require\s*\(|\bimport\s*\(?|\bfrom)\s*(['"])(\.{1,2}/[^'"\n]*)\1"""
+)
+_JS_SUFFIXES = (".js", ".cjs", ".mjs")
+
+
+def pruned_references(root: Path, folders: Iterable[str], ignore: Sequence[str] = ()) -> list[str]:
+    """JavaScript files below ``root`` that refer, by a relative path, into a pruned folder.
+
+    ``folders`` are paths relative to ``root`` (:attr:`PruneReport.folders`). A bundle that
+    kept such a file would fail when Node.js reaches the reference, so the build refuses it.
+    Files that match a pattern of ``ignore`` (paths relative to ``root``) are not checked.
+    Returns ``file -> reference`` lines.
+    """
+    gone = [Path(os.path.normpath(root / folder)).as_posix().lower() for folder in folders]
+    if not gone:
+        return []
+    found = []
+    for relative, path in walk_tree(root):
+        if not relative.lower().endswith(_JS_SUFFIXES) or path.is_symlink():
+            continue
+        if any(path_matches(relative, pattern) for pattern in ignore):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for match in _JS_RELATIVE.finditer(text):
+            target = Path(os.path.normpath(path.parent / match.group(2))).as_posix().lower()
+            if any(target == folder or target.startswith(folder + "/") for folder in gone):
+                found.append(f"{relative} -> {match.group(2)}")
+    return found
 
 
 @dataclass(frozen=True)
@@ -1787,6 +2062,27 @@ class Build:
                 remove_tree(path)
         scrub_direct_urls(site_packages(python_dir))
 
+    def prune_python(self) -> None:
+        """Drop what nothing reads at run time from the bundled Python (``prune`` in bundle.yaml).
+
+        Runs before the checks and before the bytecode is compiled, so they see, and the bundle
+        holds, exactly the pruned tree. Polder's own packages and every ``*.dist-info`` folder
+        (metadata, license texts) are never touched.
+        """
+        rules = self.config.prune
+        python_dir = self.bundle / PYTHON_DIR
+        report = prune_tree(python_dir, rules.python, rules.keep)
+        sites = prune_tree(
+            site_packages(python_dir),
+            rules.site_packages,
+            rules.keep,
+            protect=site_packages_protected,
+        )
+        info(
+            f"pruned the bundled Python: {report.describe()} of the install, "
+            f"{sites.describe()} of site-packages"
+        )
+
     def check_python(self, python: Path) -> None:
         names = uv_commands(self.root)
         code = (
@@ -1799,6 +2095,17 @@ class Build:
         # -B: no bytecode with this folder in it; compile_bytecode() writes it afterwards.
         run([str(python), "-I", "-B", "-c", code, *names], cwd=self.bundle)
         info(f"bundled Python provides {', '.join(names)}")
+        modules = self.config.prune.smoke_imports
+        if modules:
+            # Pruning must not break an import: every listed module that is installed loads.
+            smoke = (
+                "import importlib, importlib.util, sys\n"
+                "for name in sys.argv[1:]:\n"
+                "    if importlib.util.find_spec(name) is not None:\n"
+                "        importlib.import_module(name)\n"
+                "        print('imported', name)\n"
+            )
+            run([str(python), "-I", "-B", "-c", smoke, *modules], cwd=self.bundle)
 
     def compile_bytecode(self, python: Path) -> None:
         """Compile the bundled Python's modules once everything is installed and checked.
@@ -1906,6 +2213,17 @@ class Build:
         removed = prune_node_modules(app)
         if removed:
             info(f"removed {len(removed)} packages production does not need: {', '.join(removed)}")
+        rules = self.config.prune
+        modules = app / "node_modules"
+        report = prune_tree(modules, rules.node_modules, rules.keep, protect=node_modules_protected)
+        info(f"pruned node_modules: {report.describe()}")
+        dangling = pruned_references(modules, report.folders, rules.ignore_references)
+        if dangling:
+            shown = "\n  ".join(dangling[:20])
+            raise BuildError(
+                "files in node_modules refer into folders that pruning removed (narrow the "
+                f"`prune.node_modules` rules in bundle.yaml):\n  {shown}"
+            )
         leftovers = dev_only_dependencies(app, deployed_manifest)
         if leftovers:
             raise BuildError(f"development dependencies in the gateway: {', '.join(leftovers)}")
@@ -1917,9 +2235,12 @@ class Build:
             "if (db.prepare('select 1 as x').get().x !== 1) process.exit(1);"
             "const types = require('@polder-ai/shared-types');"
             "if (!Array.isArray(types.AGENT_SOURCES)) process.exit(1);"
+            "for (const name of process.argv.slice(1)) require(name);"
             "console.log('node', process.version, 'better-sqlite3 and shared-types load');"
         )
-        run([str(node), "-e", code], cwd=self.bundle / API_DIR)
+        # Every production dependency of the gateway must load from the pruned node_modules.
+        dependencies = sorted(_read_manifest(self.bundle / API_DIR).get("dependencies") or {})
+        run([str(node), "-e", code, *dependencies], cwd=self.bundle / API_DIR)
 
     # -- Polder's own files -------------------------------------------------------------------
 
@@ -2016,6 +2337,7 @@ class Build:
             pnpm_dir = self.unpack_pnpm(archives)
             self.add_llama(archives)
             self.install_python_packages(python)
+            self.prune_python()
             self.build_node_apps(build_node, pnpm_dir)
             self.add_project_files()
             self.write_marker()

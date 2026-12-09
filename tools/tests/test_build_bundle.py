@@ -1714,3 +1714,386 @@ def test_the_build_constraints_pin_the_backend_with_hashes() -> None:
     assert any(pin.startswith("hatchling==") for pin in pins)
     assert all("==" in pin for pin in pins)
     assert text.count("--hash=sha256:") >= len(pins)
+
+
+# ---------------------------------------------------------------------------
+# Pruning (issue #305): fewer files, and never a license
+# ---------------------------------------------------------------------------
+
+
+def _shipped_prune() -> Any:
+    return bb.load_config(TOOLS_DIR / "bundle.yaml").prune
+
+
+def _files(root: Path) -> set[str]:
+    return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    ("path", "pattern", "expected"),
+    [
+        ("torch/include", "torch/include", True),
+        ("Torch/Include", "torch/include", True),
+        ("torch/include/c10", "torch/include", False),
+        ("a/torch/include", "torch/include", False),
+        ("lib/python3.13/test", "lib/python3.*/test", True),
+        ("lib/python3.13/x/test", "lib/python3.*/test", False),
+        ("a/b/date-fns/_lib/test.js", "**/date-fns/_lib/test.*", True),
+        ("date-fns/_lib/test.js", "**/date-fns/_lib/test.*", True),
+        ("date-fns/_lib/other.js", "**/date-fns/_lib/test.*", False),
+        ("a/b", "*", False),
+    ],
+)
+def test_path_matches_anchors_at_the_root_and_stops_at_a_slash(
+    path: str, pattern: str, expected: bool
+) -> None:
+    assert bb.path_matches(path, pattern) is expected
+
+
+def test_the_shipped_prune_rules_cover_every_folder_and_keep_the_licenses() -> None:
+    rules = _shipped_prune()
+    for scope in (rules.python, rules.site_packages, rules.node_modules):
+        assert not scope.is_empty()
+    for name in ("LICENSE", "LICENSE.md", "LICENCE.txt", "license.txt", "NOTICE", "COPYING"):
+        assert bb._name_matches(name, rules.keep), name
+    assert rules.smoke_imports
+    # What a runtime may still build or compile with is not pruned: triton and the CUDA packages.
+    patterns = [*rules.python.dirs, *rules.site_packages.dirs, *rules.site_packages.dir_names]
+    assert not [p for p in patterns if "triton" in p or "nvidia" in p]
+    # Nothing in Python's or the gateway's own code is named by a rule.
+    assert not [p for p in rules.node_modules.files if p.endswith((".js", ".cjs", ".mjs", ".json"))]
+    assert not [p for p in rules.site_packages.files if p.endswith((".py", ".so", ".pyd", ".pth"))]
+
+
+def test_prune_site_packages_drops_headers_tests_and_stubs_and_keeps_the_licenses(
+    tmp_path: Path,
+) -> None:
+    sites = tmp_path / "site-packages"
+    for dropped in (
+        "torch/include/ATen/ATen.h",
+        "torch/include/c10/test/x.cpp",
+        "numpy/_core/include/numpy/npy_math.h",
+        "numpy/_core/tests/test_a.py",
+        "numpy/_core/tests/data/x.npy",
+        "scipy/stats/tests/test_b.py",
+        "sympy/Tests/test_c.py",
+        "attr/__init__.pyi",
+        "pkg/py.typed.pyi",
+    ):
+        _write(sites / dropped)
+    kept = {
+        "torch/__init__.py",
+        "torch/lib/torch_cpu.dll",
+        "torch/_C/__init__.cpython-313.so",
+        "numpy/_core/_multiarray_umath.pyd",
+        "numpy/testing/__init__.py",  # a runtime package, named testing, not test
+        "numpy/_core/include_dir_is_not_include/x.py",
+        "triton/backends/nvidia/include/cuda.h",  # triton compiles with it
+        "nvidia/cu13/include/cuda_runtime.h",
+        "pkg/__init__.py",
+        "pkg/py.typed",
+        "polder_sdk/tests/fixture.pyi",  # Polder's own packages are never pruned
+        "polder_sdk/include/x.txt",
+        "numpy-2.0.dist-info/METADATA",
+        "numpy-2.0.dist-info/tests/inside.pyi",  # metadata folders are never entered
+        "numpy-2.0.dist-info/licenses/LICENSE",
+        "numpy-2.0.dist-info/licenses/numpy/_core/include/numpy/random/LICENSE.txt",
+        # licenses and notices stay even inside a pruned folder
+        "torch/include/LICENSE",
+        "torch/include/ATen/third_party/NOTICE.txt",
+        "numpy/_core/include/numpy/random/LICENSE.txt",
+        "scipy/stats/tests/LICENSE.md",
+        "scipy/_lib/tests/COPYING",
+    }
+    for relative in kept:
+        _write(sites / relative)
+    rules = _shipped_prune()
+
+    report = bb.prune_tree(
+        sites, rules.site_packages, rules.keep, protect=bb.site_packages_protected
+    )
+
+    assert _files(sites) == kept
+    assert report.files == 9
+    assert "torch/include" in report.folders
+    # Folders that are left empty go; a folder with a license in it stays.
+    assert not (sites / "numpy/_core/tests").exists()
+    assert not (sites / "torch/include/c10").exists()
+    assert (sites / "torch/include/ATen/third_party").is_dir()
+    assert not (sites / "torch/include/ATen/ATen.h").exists()
+
+
+def test_prune_python_install_drops_the_test_suite_and_headers(tmp_path: Path) -> None:
+    rules = _shipped_prune()
+    for lib in ("Lib", "lib/python3.13"):
+        root = tmp_path / lib.replace("/", "_")
+        tree = {
+            f"{lib}/test/test_os.py": False,
+            f"{lib}/test/support/__init__.py": False,
+            f"{lib}/test/LICENSE": True,
+            f"{lib}/os.py": True,
+            f"{lib}/unittest/__init__.py": True,  # the unittest package is not the test suite
+            f"{lib}/json/tool.py": True,
+            f"{lib}/site-packages/pkg/test/inside.py": True,  # that is the packages' scope
+            f"{lib}/idlelib/idle_test/x.py": True,
+            "include/Python.h": False,
+            "include/cpython/object.h": False,
+            "include/python3.13/pyconfig.h": False,  # the layout of a posix install
+            f"{lib}/ctypes/include/x.h": True,  # `include` names the top-level folder only
+            "LICENSE.txt": True,
+            "licenses/openssl-3/LICENSE": True,
+        }
+        for relative in tree:
+            _write(root / relative, "x")
+        report = bb.prune_tree(root, rules.python, rules.keep)
+        assert _files(root) == {r for r, survives in tree.items() if survives}
+        assert report.files == 5
+        assert sorted(report.folders) == sorted([f"{lib}/test", "include"])
+
+
+def test_prune_node_modules_drops_declarations_maps_sources_docs_and_tests(
+    tmp_path: Path,
+) -> None:
+    nm = tmp_path / "node_modules"
+    dropped = [
+        "a/index.d.ts",
+        "a/lib/types.d.mts",
+        "a/lib/types.d.cts",
+        "a/src/index.ts",
+        "a/src/index.mts",
+        "a/dist/index.js.map",
+        "a/dist/index.mjs.map",
+        "a/README.md",
+        "a/CHANGELOG",
+        "a/Changelog.txt",
+        "a/docs/guide.html",
+        "a/test/a.test.js",
+        "a/tests/b.js",
+        "a/__tests__/c.js",
+        "@s/b/HISTORY.markdown",
+        "@s/b/lib/x.d.ts",
+    ]
+    kept = [
+        "a/package.json",
+        "a/index.js",
+        "a/dist/index.cjs",
+        "a/dist/index.mjs",
+        "a/lib/history.js",  # a module called history is code
+        "a/lib/changelog.js",
+        "a/lib/data.json",
+        "a/lib/native.node",
+        "a/node_modules/c/index.js",
+        "@s/b/package.json",
+        "@s/b/index.js",
+        # licenses and notices, in any spelling and in any folder
+        "a/LICENSE",
+        "a/LICENSE.md",
+        "a/license.txt",
+        "a/LICENCE",
+        "a/NOTICE",
+        "a/NOTICE.md",
+        "a/COPYING",
+        "a/docs/LICENSE.md",
+        "a/test/fixtures/LICENSE",
+        "@s/b/LICENSE-MIT.md",
+        "@s/b/PATENTS",
+        # Polder's own package is never pruned
+        "@polder-ai/shared-types/package.json",
+        "@polder-ai/shared-types/dist/index.js",
+        "@polder-ai/shared-types/src/index.ts",
+        "@polder-ai/shared-types/README.md",
+    ]
+    for relative in [*dropped, *kept]:
+        _write(nm / relative)
+    rules = _shipped_prune()
+
+    report = bb.prune_tree(nm, rules.node_modules, rules.keep, protect=bb.node_modules_protected)
+
+    assert _files(nm) == set(kept)
+    assert report.files == len(dropped)
+    assert sorted(report.folders) == ["a/__tests__", "a/docs", "a/test", "a/tests"]
+    assert not (nm / "a/tests").exists()
+    assert (nm / "a/docs/LICENSE.md").is_file()
+
+
+def test_prune_tree_removes_links_in_a_pruned_folder_and_never_follows_them(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside"
+    _write(outside / "precious.txt", "keep me")
+    tree = tmp_path / "tree"
+    _write(tree / "pkg/tests/a.py")
+    _write(tree / "pkg/real.py")
+    _symlink_or_skip(tree / "pkg/tests/link", str(outside))
+    _symlink_or_skip(tree / "pkg/keepme.py", "real.py")
+    scope = bb.PruneScope(dir_names=("tests",))
+    report = bb.prune_tree(tree, scope, ["license*"])
+    assert (outside / "precious.txt").read_text(encoding="utf-8") == "keep me"
+    assert not (tree / "pkg/tests").exists()
+    assert (tree / "pkg/keepme.py").is_symlink()
+    assert report.files == 2
+
+
+def test_prune_tree_does_nothing_without_rules_or_a_folder(tmp_path: Path) -> None:
+    _write(tmp_path / "x/tests/a.py")
+    assert bb.prune_tree(tmp_path, bb.PruneScope(), ["license*"]).files == 0
+    assert bb.prune_tree(tmp_path / "absent", bb.PruneScope(dir_names=("tests",)), []).files == 0
+    assert (tmp_path / "x/tests/a.py").is_file()
+
+
+def test_prune_tree_removes_read_only_files(tmp_path: Path) -> None:
+    target = _write(tmp_path / "pkg/tests/a.py")
+    target.chmod(stat.S_IREAD)
+    bb.prune_tree(tmp_path, bb.PruneScope(dir_names=("tests",)), [])
+    assert not (tmp_path / "pkg/tests").exists()
+
+
+def test_pruned_references_find_a_kept_file_that_needs_a_removed_folder(tmp_path: Path) -> None:
+    nm = tmp_path / "node_modules"
+    _write(
+        nm / "a/index.js", "const x = require('./lib/x');\nconst h = require(\"./helpers/h\");\n"
+    )
+    _write(nm / "a/lib/x.js", "module.exports = 1;\n")
+    _write(nm / "b/index.mjs", "import { t } from '../a/test/util.js';\nexport default t;\n")
+    _write(nm / "b/other.cjs", "const t = await import('./tests/fixture');\n")
+    _write(
+        nm / "b/safe.js", "require('./tests-are-not-test'); require('fs'); require('c/test/x');\n"
+    )
+    folders = ["a/helpers", "a/test", "b/tests"]
+    found = bb.pruned_references(nm, folders)
+    assert found == [
+        "a/index.js -> ./helpers/h",
+        "b/index.mjs -> ../a/test/util.js",
+        "b/other.cjs -> ./tests/fixture",
+    ]
+    assert bb.pruned_references(nm, folders, ["a/**", "b/index.*", "b/other.cjs"]) == []
+    assert bb.pruned_references(nm, []) == []
+
+
+def test_pruned_references_of_the_shipped_rules_tolerate_the_date_fns_test_helper(
+    tmp_path: Path,
+) -> None:
+    nm = tmp_path / "node_modules"
+    _write(nm / "date-fns/_lib/test.js", 'import { vi } from "./test/vitest";\n')
+    _write(nm / "date-fns/_lib/test/vitest.js")
+    rules = _shipped_prune()
+    report = bb.prune_tree(nm, rules.node_modules, rules.keep)
+    assert report.folders == ["date-fns/_lib/test"]
+    assert bb.pruned_references(nm, report.folders)
+    assert bb.pruned_references(nm, report.folders, rules.ignore_references) == []
+
+
+@pytest.mark.parametrize("key", ["macos-arm64", "windows-x86_64"])
+def test_prune_python_prunes_the_install_and_its_site_packages(
+    tmp_path: Path, key: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = bb.parse_config({**_config(), "prune": _prune_block()})
+    build = bb.Build(REPO_ROOT, config, config.targets[key], "0", tmp_path)
+    python_dir = build.bundle / bb.PYTHON_DIR
+    lib = "Lib" if build.target.is_windows else "lib/python3.13"
+    sites = python_dir / lib / "site-packages"
+    for relative in (
+        f"{lib}/test/test_os.py",
+        "include/Python.h",
+        f"{lib}/site-packages/torch/include/a.h",
+        f"{lib}/site-packages/scipy/tests/t.py",
+    ):
+        _write(python_dir / relative)
+    for relative in (
+        f"{lib}/os.py",
+        f"{lib}/site-packages/torch/__init__.py",
+        f"{lib}/site-packages/torch/include/LICENSE",
+        f"{lib}/site-packages/scipy-1.dist-info/licenses/LICENSE",
+        "LICENSE.txt",
+    ):
+        _write(python_dir / relative)
+
+    build.prune_python()
+
+    assert _files(python_dir) == {
+        f"{lib}/os.py",
+        f"{lib}/site-packages/torch/__init__.py",
+        f"{lib}/site-packages/torch/include/LICENSE",
+        f"{lib}/site-packages/scipy-1.dist-info/licenses/LICENSE",
+        "LICENSE.txt",
+    }
+    assert sites.is_dir()
+    assert "pruned the bundled Python" in capsys.readouterr().out
+
+
+def _prune_block() -> dict[str, Any]:
+    """The shipped ``prune`` block, as the dict ``parse_config`` reads."""
+    import yaml
+
+    raw = yaml.safe_load((TOOLS_DIR / "bundle.yaml").read_text(encoding="utf-8"))
+    return dict(raw["prune"])
+
+
+def test_a_bundle_config_without_a_prune_block_prunes_nothing() -> None:
+    config = bb.parse_config(_config())
+    assert config.prune == bb.PruneRules()
+    assert config.prune.python.is_empty()
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda b: b.pop("keep"), "`keep` must name the license files"),
+        (lambda b: b.update(keep=["*licen[cs]e*", ""]), "list of strings"),
+        (lambda b: b["python"].update(dirs=["/include"]), "is not a relative path"),
+        (lambda b: b["python"].update(dirs=["../include"]), "is not a relative path"),
+        (lambda b: b["python"].update(dirs=["Lib\\test"]), "backslash"),
+        (lambda b: b["python"].update(dirs=["a**/b"]), "`**` inside a path component"),
+        (lambda b: b["node_modules"].update(dir_names=["a/test"]), "is a name, not a path"),
+        (lambda b: b["node_modules"].update(files=["a/*.ts"]), "is a name, not a path"),
+        (lambda b: b["site_packages"].update(dirs="torch/include"), "list of strings"),
+        (lambda b: b["python"].update(globs=["x"]), "unknown keys"),
+        (lambda b: b.update(excludes=["x"]), "unknown keys"),
+    ],
+)
+def test_parse_config_refuses_a_malformed_prune_block(change: Any, message: str) -> None:
+    block = _prune_block()
+    change(block)
+    with pytest.raises(bb.BuildError, match=re.escape(message)):
+        bb.parse_config({**_config(), "prune": block})
+
+
+def test_a_prune_block_without_rules_needs_no_keep_list() -> None:
+    config = bb.parse_config({**_config(), "prune": {"smoke_imports": ["json"]}})
+    assert config.prune.smoke_imports == ("json",)
+
+
+def test_check_python_imports_the_listed_modules_after_pruning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = bb.parse_config({**_config(), "prune": {"smoke_imports": ["numpy", "scipy"]}})
+    build = bb.Build(REPO_ROOT, config, config.targets["macos-arm64"], "0", tmp_path)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(bb, "uv_commands", lambda _root: ["polder"])
+    monkeypatch.setattr(bb, "run", lambda command, **_: calls.append(list(command)) or "")
+    build.check_python(Path("python"))
+    assert [call[-1] for call in calls] == ["polder", "scipy"]
+    smoke = calls[1]
+    assert smoke[:3] == ["python", "-I", "-B"]
+    assert smoke[-2:] == ["numpy", "scipy"]
+    assert "find_spec" in smoke[4]
+    # Nothing to import: nothing to run.
+    calls.clear()
+    plain = bb.parse_config(_config())
+    bb.Build(REPO_ROOT, plain, plain.targets["macos-arm64"], "0", tmp_path).check_python(
+        Path("python")
+    )
+    assert len(calls) == 1
+
+
+def test_check_node_loads_every_production_dependency_of_the_gateway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = bb.parse_config(_config())
+    build = bb.Build(REPO_ROOT, config, config.targets["macos-arm64"], "0", tmp_path)
+    _package(build.bundle / bb.API_DIR, "api", dependencies={"zed": "1", "@s/alpha": "1"})
+    calls: list[list[str]] = []
+    monkeypatch.setattr(bb, "run", lambda command, **_: calls.append(list(command)) or "")
+    build.check_node()
+    assert calls[0][-2:] == ["@s/alpha", "zed"]
+    assert "process.argv.slice(1)" in calls[0][2]

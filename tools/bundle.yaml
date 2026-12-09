@@ -141,6 +141,72 @@ llama_cpp:
     size: 1078
     sha256: "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
 
+# Pruning (issue #305). A bundle holds tens of thousands of small files, and Windows computers
+# with real-time protection scan each of them while the ZIP is extracted. The build removes what
+# nothing reads at run time, in every bundle, after the install and before the checks, so the
+# checks run against the tree that ships. Every pattern is matched without regard to case.
+#   keep           file names no rule removes: license and notice texts, wherever they are
+#                  (also inside a folder that is pruned; MIT, BSD, and Apache-2.0 ask for them).
+#   dirs           folders by path relative to the scope's root ("*" inside one path component,
+#                  "**" for any number of components); everything in them goes but `keep`.
+#   dir_names      folders by name at any depth, treated the same way.
+#   files          file names (fnmatch) at any depth.
+#   smoke_imports  modules the build imports from the pruned Python when they are installed
+#                  (a bundle carries the extras of its target, not all of them).
+#   ignore_references  node_modules files (paths, as for `dirs`) that may name a removed folder
+#                  because nothing loads them at run time: a package's own test helpers.
+# Never touched: `*.dist-info` and `*.egg-info` folders (importlib.metadata and the license
+# texts of every wheel), Polder's own packages (`polder_*` in site-packages, `@polder-ai` in
+# node_modules), and everything not named here.
+# Why each rule is safe:
+#   - Headers (torch, numpy, CPython `include/`) are read by a C or C++ compiler that builds an
+#     extension; a bundle has no compiler and never builds one. triton's and the CUDA packages'
+#     headers stay: triton compiles with them when it runs.
+#   - The CPython test suite (`Lib/test`) is only run with `python -m test`, and the `test` and
+#     `tests` folders of packages only by their own test runners. `.pyi` stubs are read by type
+#     checkers, never by the import system.
+#   - Node.js does not load TypeScript below node_modules (.ts, .mts, .cts, and the .d.ts
+#     declarations), reads a source map only with --enable-source-maps (nothing here sets it),
+#     and nothing reads Markdown, a changelog, or a documentation or test folder of a package.
+#     The build also fails when a remaining .js file refers by a relative path into a folder
+#     that was removed.
+# Not pruned, on purpose: Tcl/Tk, tkinter, IDLE, pip, and the CUDA and triton packages.
+prune:
+  keep: ["*licen[cs]e*", "*notice*", "copying*", "copyright*", "patents*"]
+  python:
+    dirs:
+      - "Lib/test"
+      - "lib/python3.*/test"
+      - "include"
+  site_packages:
+    dirs:
+      - "torch/include"
+      - "numpy/_core/include"
+      - "pymupdf/mupdf-devel/include"
+    dir_names: ["test", "tests"]
+    files: ["*.pyi"]
+  node_modules:
+    dir_names: ["test", "tests", "__tests__", "docs"]
+    files: ["*.ts", "*.mts", "*.cts", "*.map", "*.md", "*.markdown", "changelog", "changelog.txt"]
+  # date-fns' _lib/test.js imports ./test/vitest; the package's entry points never load it.
+  ignore_references: ["**/date-fns/_lib/test.*"]
+  smoke_imports:
+    - numpy
+    - scipy
+    - sklearn
+    - sympy
+    - networkx
+    - mpmath
+    - joblib
+    - torch
+    - transformers
+    - sentence_transformers
+    - faiss
+    - fitz
+    - yaml
+    - fastapi
+    - uvicorn
+
 # One bundle per target. `os` is the sys.platform the bundle runs on (bundle.json), `arch` the
 # CPU architecture. `llama_backends` are tools/llama.yaml backends; the first one is the default
 # that runtime/llama.cpp/active.json names, the others sit next to it for a profile that picks
