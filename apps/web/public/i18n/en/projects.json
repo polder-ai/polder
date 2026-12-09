@@ -45,7 +45,7 @@
       "dismiss": "Dismiss",
       "dismissLabel": "Dismiss the message about {{ name }}",
       "typeNotAllowed": "This file type is not allowed. Allowed types: {{ types }}.",
-      "tooLarge": "The file is too large (at most {{ maxMb }} MB).",
+      "tooLarge": "The file is too large (at most {{ maxMb }} MB). An administrator can change this limit under Administration → Settings.",
       "empty": "The file is empty.",
       "duplicate": "{{ name }} is already in this project (added {{ date }}). It was not added again.",
       "duplicateAs": "{{ name }} is already in this project as {{ existing }} (added {{ date }}). It was not added again.",

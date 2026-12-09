@@ -318,7 +318,7 @@ projects:
 |---|---|
 | `enabled` | `false` turns every `/projects` route off: they answer 503 |
 | `dir` | Where the project folders live. Relative paths resolve like the other data paths: `agents/filesystem/data/projects` in a checkout, `<data>/index/filesystem/projects` with `POLDER_DATA_DIR` set. It must not be the media directory, the index directory, or a parent of either. |
-| `max_file_size_mb` | Largest upload in megabytes (at least 1), checked while the file streams in. Keep it in line with `projects.maxFileSizeMb` in `polder.yaml`. |
+| `max_file_size_mb` | Largest upload in megabytes (1 to 100), checked while the file streams in, for an upload that names no limit. The API gateway always names one: its `projects.maxFileSizeMb` setting (**Administration > Settings**), sent as `max_bytes` with each upload. So this value no longer has to match `polder.yaml`. A value above 100 is lowered to 100 with a warning. |
 | `allowed_extensions` | A non-empty subset of `pdf`, `docx`, `xlsx`, `txt`, `md`, `html`, `doc`, `xls`. Keep it in line with `projects.allowedExtensions` in `polder.yaml`. |
 | `max_concurrent_jobs` | Ingest processes at the same time (at least 1). They compete for CPU with pipeline runs. |
 | `job_timeout_s` | Time limit per pending document of an ingest job, in seconds (default 600). A job over its limit is killed and counts as a failed attempt. |
@@ -343,7 +343,11 @@ starts. Scanned PDFs need OCR: Tesseract, the `ocr` extra, and the `pdf-fallback
 in an unsupported format, ends `failed` with the reason `parse_failed`. Each document is parsed in
 a process of its own with the limits of [Parse limits and failed files](#parse-limits-and-failed-files);
 for uploads the time limit is at most half of `job_timeout_s`, so a stuck file ends before the job
-does. A document over either limit ends `failed` with the reason `too_large`.
+does. A document over either limit ends `failed` with the reason `too_large`. The size caps of
+`parsers.extensions.<ext>.max_bytes_mb` (20 MB for `.doc`, `.xls`, `.txt`, `.md`, and `.html` in
+the example) do not apply to uploads: the upload limit already held them to the gateway's setting,
+so every upload is parsed up to 100 MB, the highest limit the setting allows. They still apply to
+the documents folder.
 
 You can run one job by hand, for example to see its log output. Do it only while the server runs
 no job for that project, and give it the same configuration as the server (`--config`, or

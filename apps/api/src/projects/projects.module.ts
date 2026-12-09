@@ -7,7 +7,11 @@
  *     Null when absent or unusable; that is logged once at boot, without the value. The
  *     variable is removed from the process environment once read, so no child process the
  *     gateway starts inherits it;
- *   - ProjectsAgentClient, ProjectsService, ProjectsController (/api/projects/**).
+ *   - PROJECT_MAX_FILE_SIZE_MB: a reader of the runtime setting `projects.maxFileSizeMb`
+ *     (SettingsService, from the global SettingsModule), so the largest upload follows
+ *     Administration → Settings without a restart;
+ *   - ProjectsAgentClient, ProjectsService, ProjectsController (/api/projects/**), and
+ *     ProjectUploadLimitInterceptor, which hands the upload's size cap to multer.
  *
  * ProjectsService is exported for the capabilities route and for chat and ask
  * (`requireProject`, `searchProject`). The repositories come from the global
@@ -17,14 +21,21 @@
 import { Logger, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 
+import type { SettingSource } from '../common/setting-source';
 import type { PolderConfig } from '../config/configuration';
+import { SettingsService } from '../settings/settings.service';
 import { ThreadsModule } from '../threads/threads.module';
 
 import { ProjectsAgentClient } from './projects.client';
 import { ProjectsController } from './projects.controller';
-import { ProjectOwnerGuard, ProjectsEnabledGuard } from './projects.guards';
+import {
+  ProjectOwnerGuard,
+  ProjectsEnabledGuard,
+  ProjectUploadLimitInterceptor,
+} from './projects.guards';
 import { ProjectsService } from './projects.service';
 import {
+  PROJECT_MAX_FILE_SIZE_MB,
   PROJECTS_AGENT_AUTH,
   PROJECTS_AGENT_CONFIG,
   PROJECTS_CONFIG,
@@ -84,10 +95,19 @@ export function projectsAuthFactory(
       useFactory: (cfg: ConfigService) =>
         projectsAuthFactory(process.env, cfg.get<PolderConfig['projects']>('projects')?.enabled),
     },
+    {
+      provide: PROJECT_MAX_FILE_SIZE_MB,
+      inject: [SettingsService],
+      useFactory:
+        (settings: SettingsService): SettingSource<number> =>
+        () =>
+          settings.effective().projects.maxFileSizeMb,
+    },
     ProjectsAgentClient,
     ProjectsService,
     ProjectsEnabledGuard,
     ProjectOwnerGuard,
+    ProjectUploadLimitInterceptor,
   ],
   controllers: [ProjectsController],
   exports: [ProjectsService],

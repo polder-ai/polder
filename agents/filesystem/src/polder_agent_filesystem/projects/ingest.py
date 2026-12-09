@@ -36,7 +36,12 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
 
-from polder_agent_filesystem.config import ParserExtensionConfig, ParsersConfig, Settings
+from polder_agent_filesystem.config import (
+    PROJECT_MAX_FILE_SIZE_MB_CEILING,
+    ParserExtensionConfig,
+    ParsersConfig,
+    Settings,
+)
 from polder_agent_filesystem.processor.isolation import (
     CRASHED,
     FAILED,
@@ -98,14 +103,24 @@ def doc_key(record: dict) -> str | None:
 def project_parsers(settings: Settings) -> ParsersConfig:
     """The agent's parser settings with exactly the project file types switched on.
 
-    Per-type limits (``max_pages``, ``max_bytes_mb``, ...) come from ``parsers.extensions``
-    when the type is configured there; ``include_globs`` (a scan filter) never applies, and
-    the native parsers always run (project types never need LibreOffice).
+    Per-type limits (``max_pages``, ``max_rows_per_sheet``, ...) come from
+    ``parsers.extensions`` when the type is configured there; ``include_globs`` (a scan filter)
+    never applies, and the native parsers always run (project types never need LibreOffice).
+    The size cap is not the type's ``max_bytes_mb`` but PROJECT_MAX_FILE_SIZE_MB_CEILING: the
+    upload was already held to the size setting that applied, so a parser never refuses for
+    size a file the upload let in (a 20 MB ``.doc`` cap under a 25 MB upload limit did, #307).
+    The per-parse time and memory limits (:func:`parse_limits`) still guard the parse.
     """
     extensions: dict[str, ParserExtensionConfig] = {}
     for ext in settings.projects.allowed_extensions:
         base = settings.parsers.extensions.get(ext) or ParserExtensionConfig()
-        extensions[ext] = replace(base, enabled=True, method="native", include_globs=[])
+        extensions[ext] = replace(
+            base,
+            enabled=True,
+            method="native",
+            include_globs=[],
+            max_bytes_mb=PROJECT_MAX_FILE_SIZE_MB_CEILING,
+        )
     return replace(settings.parsers, extensions=extensions)
 
 
@@ -262,7 +277,7 @@ def ingest_project(
             parse_upload,
             parsers=project_parsers(settings),
             media_cfg=replace(settings.media, dir=str(paths.media_dir)),
-            max_file_size_mb=settings.projects.max_file_size_mb,
+            max_file_size_mb=PROJECT_MAX_FILE_SIZE_MB_CEILING,
         )
         # No parse process starts while nothing is queued.
         no_parser: ParseProcessError | None = None

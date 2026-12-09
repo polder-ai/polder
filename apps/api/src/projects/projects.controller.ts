@@ -15,8 +15,9 @@
  * Guards, in order: ProjectsEnabledGuard (404 `projects_disabled`), then the FeatureGuard of
  * `@RequireFeature('documents')` (403 AccessDeniedBody), then on the upload ProjectOwnerGuard
  * (404 `project_not_found`). All of them run before the FileInterceptor, so a refused upload is
- * never buffered. Every route checks ownership in ProjectsService too. Errors are ApiErrorBody
- * objects with a `project_*` code.
+ * never buffered. ProjectUploadLimitInterceptor then gives multer the size cap that applies now
+ * (the runtime setting `projects.maxFileSizeMb`). Every route checks ownership in
+ * ProjectsService too. Errors are ApiErrorBody objects with a `project_*` code.
  */
 
 import {
@@ -38,7 +39,6 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
-  PROJECT_DEFAULT_MAX_FILE_SIZE_MB,
   PROJECT_NAME_CONFLICT_PARAM,
   PROJECT_REPLACE_IDS_PARAM,
   PROJECT_UPLOAD_FIELD,
@@ -60,21 +60,11 @@ import { CurrentUser } from '../identity/current-user.decorator';
 import {
   ProjectOwnerGuard,
   ProjectsEnabledGuard,
+  ProjectUploadLimitInterceptor,
   ProjectUploadTooLargeFilter,
+  projectUploadLimits,
 } from './projects.guards';
 import { ProjectsService } from './projects.service';
-
-/**
- * Multipart limits of the upload, besides the file size: exactly one file part and nothing
- * else, few part headers. Busboy stops parsing at a limit, so extra parts are refused before
- * they are buffered (multer answers 400).
- */
-export const PROJECT_UPLOAD_MULTIPART_LIMITS = {
-  files: 1,
-  fields: 0,
-  parts: 1,
-  headerPairs: 20,
-} as const;
 
 /** Reads a request body's `name` without trusting the body's shape. */
 function nameOf(body: unknown): unknown {
@@ -132,9 +122,11 @@ export class ProjectsController {
   @HttpCode(202)
   @UseGuards(ProjectOwnerGuard)
   @UseFilters(ProjectUploadTooLargeFilter)
+  // In this order: the limit interceptor sets the cap that the FileInterceptor's limits read.
   @UseInterceptors(
+    ProjectUploadLimitInterceptor,
     FileInterceptor(PROJECT_UPLOAD_FIELD, {
-      limits: { ...PROJECT_UPLOAD_MULTIPART_LIMITS, fileSize: resolveProjectFileSizeCap() },
+      limits: projectUploadLimits,
       // Browsers send the file name as raw UTF-8; busboy's default would read it as latin1.
       defParamCharset: 'utf8',
     }),
@@ -172,21 +164,4 @@ export class ProjectsController {
       requestId: requestIdFromHeaders(req),
     });
   }
-}
-
-/**
- * The multer file-size cap from `projects.maxFileSizeMb`, read at module load: the decorator
- * runs before DI, so the config file is read again through the ConfigModule's loader (as the
- * documents controller does). ProjectsService checks the size again.
- */
-export function resolveProjectFileSizeCap(): number {
-  try {
-    // Lazy require to avoid a circular import (config -> module -> controller).
-    const { loadConfig } = require('../config/configuration');
-    const mb = loadConfig()?.projects?.maxFileSizeMb;
-    if (typeof mb === 'number' && mb > 0) return Math.floor(mb * 1024 * 1024);
-  } catch {
-    // Keep boot resilient when a unit test imports the controller without a config file.
-  }
-  return PROJECT_DEFAULT_MAX_FILE_SIZE_MB * 1024 * 1024;
 }

@@ -106,13 +106,22 @@ describe('ProjectsService', () => {
   let threads: ThreadsService;
   let logs: jest.SpyInstance[];
 
-  function service(over: Partial<ProjectsConfig> = {}): ProjectsService {
+  /**
+   * The service with `over` as polder.yaml's section. The size setting is polder.yaml's value
+   * unless `maxFileSizeMb` reads another one (the runtime setting, per upload).
+   */
+  function service(
+    over: Partial<ProjectsConfig> = {},
+    maxFileSizeMb?: () => number,
+  ): ProjectsService {
+    const cfg = baseConfig(over);
     return new ProjectsService(
-      baseConfig(over),
+      cfg,
       ds.getRepository(ProjectEntity),
       ds.getRepository(ProjectDocumentEntity),
       agent as unknown as ProjectsAgentClient,
       threads,
+      maxFileSizeMb ?? cfg.maxFileSizeMb,
     );
   }
 
@@ -258,9 +267,16 @@ describe('ProjectsService', () => {
         errorCode: null,
       });
       expect(res.project).toMatchObject({ documentCount: 1, totalBytes: bytes.length });
-      expect(agent.putDocument).toHaveBeenCalledWith(p.id, res.document.id, 'docx', bytes, {
-        requestId: 'req-1',
-      });
+      expect(agent.putDocument).toHaveBeenCalledWith(
+        p.id,
+        res.document.id,
+        'docx',
+        bytes,
+        1048576,
+        {
+          requestId: 'req-1',
+        },
+      );
       const row = await ds.getRepository(ProjectDocumentEntity).findOneByOrFail({
         id: res.document.id,
       });
@@ -315,8 +331,36 @@ describe('ProjectsService', () => {
         sheet.document.id,
         'xls',
         syntheticFile('xls'),
+        expect.any(Number),
         expect.anything(),
       );
+    });
+
+    it('checks the size setting that applies now and sends that cap to the agent (#307)', async () => {
+      let setting = 1;
+      const svc = service({ maxFileSizeMb: 50, maxBytesPerUser: 10_000_000 }, () => setting);
+      const p = await svc.create('user-a', 'Docs');
+      const big = Buffer.alloc(1024 * 1024 + 1, 0x41);
+
+      const refused = await errorOf(svc.upload('user-a', p.id, upload('a.txt', big)));
+      expect(refused).toMatchObject({ status: 413, code: 'project_file_too_large' });
+      expect(refused.message).toContain('1 MB');
+      expect(agent.putDocument).not.toHaveBeenCalled();
+
+      setting = 3;
+      expect(svc.maxFileSizeMb()).toBe(3);
+      expect(svc.maxFileSizeBytes()).toBe(3 * 1024 * 1024);
+      const res = await svc.upload('user-a', p.id, upload('a.txt', big));
+      expect(res.document.status).toBe('queued');
+      expect(agent.putDocument).toHaveBeenCalledWith(
+        p.id,
+        res.document.id,
+        'txt',
+        big,
+        3 * 1024 * 1024,
+        expect.anything(),
+      );
+      expect((await svc.capability(true))?.maxFileSizeMb).toBe(3);
     });
 
     it('409 at maxDocumentsPerProject, also for parallel uploads', async () => {
