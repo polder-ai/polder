@@ -1068,6 +1068,19 @@ class Database:
         self._execute("DELETE FROM file_versions WHERE id = ?", (g["id"],))
         return True
 
+    def get_file_status(self, abspath: str) -> dict | None:
+        """The status columns of the file at ``abspath`` (no text), or None without a row.
+
+        For the upload status route: ``status``, ``content_hash``, ``text_hash``,
+        ``embedding_version``, ``embedded_text_hash`` and ``error_message``.
+        """
+        rows = self._query(
+            "SELECT status, content_hash, text_hash, embedding_version, embedded_text_hash, "
+            "error_message FROM files WHERE abspath = ?",
+            (abspath,),
+        )
+        return dict(rows[0]) if rows else None
+
     def find_file_ids(
         self, extension: str | None = None, domain: str | None = None, abspath: str | None = None
     ) -> list[int]:

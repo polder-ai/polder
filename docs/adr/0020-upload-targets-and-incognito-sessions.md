@@ -76,17 +76,28 @@ The agent:
   `..`, or a symbolic link or junction that points elsewhere).
 - **Generates the file name.** The client's file name is only a suggestion:
   - the base name only: everything up to the last `/` or `\` is dropped;
-  - control characters, bidirectional overrides and isolates, and the characters Windows forbids
+  - control characters, invisible format characters (such as zero-width spaces and soft hyphens),
+    bidirectional overrides and isolates, and the characters Windows forbids
     (`< > : " / \ | ? *`) are removed; leading dots and trailing dots and spaces are removed;
-  - a stem that is a reserved Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`,
-    `LPT1` to `LPT9`, and their superscript-digit forms), in any case and with any extension, gets
+  - dots left inside the stem become `_`, so an inner extension cannot disguise the file
+    (`x.docx.exe` is stored as `x_docx_exe.pdf`);
+  - a stem that is a reserved Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`,
+    `LPT0` to `LPT9`, and their superscript-digit forms), in any case and with any extension, gets
     a suffix so it is no longer reserved;
   - the name is normalized to NFC and cut to fit the file system's name limit, with room for a
     collision suffix;
   - the extension is the one the type check accepted (the allow-list and magic-byte checks of
     ADR 0017), in lowercase; an empty stem becomes a fixed placeholder.
-- **Never overwrites.** It creates the file exclusively (`open(..., "xb")`), so a race with another
-  writer cannot replace a file either. When the name is taken it tries `name (2).ext`,
+- **Never writes through a link.** On Linux and macOS it walks from the root with directory
+  handles that refuse links, creates the file exclusively under the held folder handle, and checks
+  that the folder is still in place before the first byte. A delete hashes the open file and
+  removes it only when it is still the same file in the same place. On Windows this target is not
+  available yet (the agent reports no writable folder, so the web app does not offer it): Python
+  has no directory handles there, and a write or delete by path can be redirected by a junction
+  swapped in between the check and the use. It comes back with a write that holds Windows file
+  handles from the root to the file.
+- **Never overwrites.** The exclusive create means a race with another writer cannot replace a
+  file either. When the name is taken it tries `name (2).ext`,
   `name (3).ext`, and so on, up to a fixed limit, and then refuses. A partial file is removed when
   the write fails.
 - **Records what it wrote.** It keeps the upload id, the path relative to the root, and the

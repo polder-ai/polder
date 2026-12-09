@@ -1157,7 +1157,8 @@ export interface DeleteProjectDocumentResponse {
  *     the file lives in the agent's `ephemeral/` directory until the session
  *     ends.
  *
- * Gateway routes (proposed; none exists yet; error bodies are ApiErrorBody):
+ * Gateway routes (error bodies are ApiErrorBody; /api/uploads exists since
+ * #251, the others are proposed):
  *   POST   /api/uploads   (multipart, one file in field PROJECT_UPLOAD_FIELD)
  *                                           → 202 CreateUploadResponse
  *   GET    /api/uploads/:id                 → GetUploadResponse
@@ -1883,11 +1884,24 @@ export interface AccessAdminErrorBody {
  *   - `project_agent_unavailable` (503): the filesystem agent is unreachable
  *     or does not serve projects; nothing was changed;
  *   - `project_agent_error` (502): the filesystem agent failed or answered
- *     with something unexpected.
+ *     with something unexpected;
+ *   - `upload_not_found` (404): unknown upload id on /api/uploads/:id, or an
+ *     upload of another user;
+ *   - `upload_target_forbidden` (403): /api/uploads for a user who is not an
+ *     administrator (ADR 0020);
+ *   - `upload_target_unavailable` (503): the filesystem agent has no
+ *     documents folder it can write to (no reachable first root, or its
+ *     `uploads.subfolder` is a link, outside the root, or read-only), or
+ *     writing the file there failed (disk full, no permission);
+ *   - `upload_changed` (409): DELETE /api/uploads/:id while the file in the
+ *     documents folder no longer has the uploaded content; it is not deleted.
+ *     The file checks of POST /api/uploads answer with the `project_file_*`,
+ *     `project_type_not_allowed`, `project_content_mismatch` and
+ *     `project_agent_*` codes, as on /api/projects.
  *
  * Multer's own 413 for an upload above the size cap carries no code; treat a
  * 413 without one as `document_too_large` on /api/documents and as
- * `project_file_too_large` on /api/projects.
+ * `project_file_too_large` on /api/projects and /api/uploads.
  */
 export const API_ERROR_CODES = [
   'invalid_request',
@@ -1922,6 +1936,10 @@ export const API_ERROR_CODES = [
   'project_content_mismatch',
   'project_agent_unavailable',
   'project_agent_error',
+  'upload_not_found',
+  'upload_target_forbidden',
+  'upload_target_unavailable',
+  'upload_changed',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 

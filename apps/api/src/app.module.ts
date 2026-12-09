@@ -21,6 +21,7 @@
  *   - SetupModule (/api/setup/*: the setup wizard through run-all's control channel; #48)
  *   - ProjectsModule (/api/projects/**: private document collections; ADR 0017)
  *   - IndexStatusModule (/api/index/status: the filesystem agent's indexing progress; #225)
+ *   - UploadsModule (/api/uploads/**: admins' uploads into the shared documents folder; ADR 0020)
  */
 
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
@@ -61,6 +62,7 @@ import { SettingsModule } from './settings/settings.module';
 import { SetupModule } from './setup/setup.module';
 import { ProjectsModule } from './projects/projects.module';
 import { IndexStatusModule } from './index-status/index-status.module';
+import { UploadsModule } from './uploads/uploads.module';
 
 // OIDC sign-in is opt-in via identity.keycloak.enabled. When disabled the AuthModule is not
 // imported, so the /api/auth/* routes do not exist, no client secret is required, and the
@@ -145,6 +147,7 @@ const authModules = _bootCfg.identity.keycloak?.enabled ? [AuthModule.forRoot()]
     MediaModule,
     ProjectsModule,
     IndexStatusModule,
+    UploadsModule,
     ...authModules,
   ],
   controllers: [HealthController],

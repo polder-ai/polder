@@ -11,7 +11,9 @@
     "addToProjectNone": "Add to a project (first choose one under the box)",
     "projectFileInput": "Choose a file to add to the project",
     "stop": "Stop answer",
-    "dropOverlay": "Drop a PDF to upload"
+    "dropOverlay": "Drop a PDF to upload",
+    "addToShared": "Add to shared documents (everyone can see it)",
+    "sharedFileInput": "Choose a file to add to the shared documents"
   },
   "filePill": {
     "group": "Attached file",
@@ -37,8 +39,12 @@
       "started": "Uploading {{ name }} to project {{ project }}.",
       "ready": "{{ name }} is ready to ask about.",
       "duplicate": "{{ name }} is already in project {{ project }}.",
-      "readyElsewhere": "{{ name }} is ready in project {{ project }}. To ask about it, choose that project under \"Answer from\"."
-    }
+      "readyElsewhere": "{{ name }} is ready in project {{ project }}. To ask about it, choose that project under \"Answer from\".",
+      "sharedStarted": "Adding {{ name }} to the shared documents.",
+      "sharedReady": "{{ name }} is in the shared documents and ready to ask about."
+    },
+    "waiting": "Waiting for the next index run",
+    "indexingFiles": "Indexing… {{ done }} of {{ total }} files"
   },
   "loading": {
     "label": "Composing the answer..."
@@ -167,5 +173,13 @@
     "manage": "Manage projects",
     "loadFailed": "Your projects could not be loaded.",
     "retry": "Try again"
+  },
+  "sharedUpload": {
+    "confirm": {
+      "title": "Add to the shared documents?",
+      "message": "Files you add this way are saved in {{ folder }}. Everyone who may search the shared documents can find and read them, and the next index run processes them like any other file there. If this folder syncs with a cloud service such as OneDrive, iCloud Drive or Dropbox, the files leave this computer too.",
+      "messageNoFolder": "Files you add this way are saved in the shared documents folder, the first folder of the index. Everyone who may search the shared documents can find and read them. If this folder syncs with a cloud service such as OneDrive, iCloud Drive or Dropbox, the files leave this computer too.",
+      "ok": "Add files"
+    }
   }
 }

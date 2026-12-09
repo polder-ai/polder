@@ -5,11 +5,13 @@
  * Agent block (snake_case):
  *   index: { roots: [{ key, path }],
  *            run: null | { id, state, phase, files_done, files_total, files_failed,
- *                          started_at, ended_at, error } }
+ *                          started_at, ended_at, error },
+ *            uploads_folder?: string | null }
  *
  * Mapping: `phase`, `filesDone` and `filesTotal` are the run's values while it is `running`,
  * else null; `failed` is the run's `files_failed` (0 without a run); `lastRun` the run with a
- * string id. Every other key of `/status` (`last_run`, `stats`, ...) and of the block is
+ * string id; `uploadsFolder` the agent's `uploads_folder` (ADR 0020), cleaned like a root path,
+ * and left out when an older agent does not send it. Every other key of `/status` (`last_run`, `stats`, ...) and of the block is
  * dropped. The run's `error` is a plain text: control and bidi characters become spaces, and
  * it is cut to ERROR_MAX_CHARS characters.
  *
@@ -155,15 +157,32 @@ function parseRun(value: Record<string, unknown>): ParsedRun {
   };
 }
 
+/** `uploadsFolder` of IndexStatus: absent from an agent that predates uploads. */
+function parseUploadsFolder(index: Record<string, unknown>): Pick<IndexStatus, 'uploadsFolder'> {
+  if (!('uploads_folder' in index)) return {};
+  const folder = index['uploads_folder'];
+  if (folder === null) return { uploadsFolder: null };
+  return { uploadsFolder: cleanRootText(nonEmptyString(folder, 'index.uploads_folder')) };
+}
+
 /** The agent's `GET /status` body as IndexStatus; MalformedStatusError on any other shape. */
 export function parseIndexStatus(body: unknown): IndexStatus {
   if (!isRecord(body)) throw new MalformedStatusError('the body');
   const index = body['index'];
   if (!isRecord(index)) throw new MalformedStatusError('index');
   const roots = parseRoots(index['roots']);
+  const uploads = parseUploadsFolder(index);
   const run = index['run'];
   if (run === null) {
-    return { phase: null, filesDone: null, filesTotal: null, failed: 0, roots, lastRun: null };
+    return {
+      phase: null,
+      filesDone: null,
+      filesTotal: null,
+      failed: 0,
+      roots,
+      lastRun: null,
+      ...uploads,
+    };
   }
   if (!isRecord(run)) throw new MalformedStatusError('index.run');
   const parsed = parseRun(run);
@@ -174,6 +193,7 @@ export function parseIndexStatus(body: unknown): IndexStatus {
     failed: parsed.run.filesFailed,
     roots,
     lastRun: parsed.run,
+    ...uploads,
   };
 }
 
