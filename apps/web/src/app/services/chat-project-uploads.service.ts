@@ -47,8 +47,12 @@ import {
   uploadLimits,
 } from './projects.util';
 
+/**
+ * Where a chip's file is. `waiting` (shared documents folder only, ChatSharedUploads): written,
+ * waiting for the next index run to pick it up.
+ */
 export type ChatUploadPhase =
-  'uploading' | 'reading' | 'indexing' | 'ready' | 'conflict' | 'failed';
+  'uploading' | 'waiting' | 'reading' | 'indexing' | 'ready' | 'conflict' | 'failed';
 
 export interface ChatUpload {
   key: number;
@@ -69,6 +73,10 @@ export interface ChatUpload {
   duplicate: boolean;
   /** How many older documents a replace could not delete. */
   notReplaced: number;
+  /** The file goes to the shared documents folder (ChatSharedUploads), not to a project. */
+  shared?: boolean;
+  /** Shared, `indexing`: files done of total in the index run's current phase, when known. */
+  run?: { done: number; total: number } | null;
 }
 
 @Service({ autoProvided: false })

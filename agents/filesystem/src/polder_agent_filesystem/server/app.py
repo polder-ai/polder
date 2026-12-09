@@ -7,12 +7,15 @@ Endpoints:
     GET  /media/{media_id}    bytes of one harvested image
     GET  /healthz             liveness + shard inventory
     GET  /status              last pipeline run, counters, potential domains, and the
-                              ``index`` block: roots plus the current run's progress
+                              ``index`` block: roots, the current run's progress, and
+                              ``uploads_folder`` (the documents folder uploads go to, or null)
     POST /api/run             trigger a pipeline run (essential when the scheduler
                               is disabled with schedule.enabled: false)
     POST /api/rebuild-index   rebuild dirty shards in a subprocess
     /projects/...             private project documents, for the API gateway only
                               (bearer token; see polder_agent_filesystem.projects.api)
+    /uploads/...              uploads into the shared documents folder, for the API gateway
+                              only (the same bearer token; see polder_agent_filesystem.uploads.api)
 
 The status page text comes from the message catalog of ``settings.language``; every value
 interpolated into its HTML is escaped. JSON responses and error details are English API text.
@@ -48,6 +51,9 @@ from polder_agent_filesystem.rag import search as search_mod
 from polder_agent_filesystem.rag.media_filter import filter_boilerplate_images
 from polder_agent_filesystem.rag.synthesize import synthesize
 from polder_agent_filesystem.storage.database import Database
+from polder_agent_filesystem.uploads.api import PATH_PREFIX as UPLOADS_PATH_PREFIX
+from polder_agent_filesystem.uploads.api import UploadsService
+from polder_agent_filesystem.uploads.api import build_router as build_uploads_router
 from polder_sdk.bearer import BearerTokenMiddleware
 from polder_sdk.mediastore import (
     VARIANT_MIME,
@@ -97,9 +103,10 @@ def create_app(
 ) -> FastAPI:
     """Build the agent's app.
 
-    ``projects_token`` is the per-run token of the /projects routes (the caller reads it from
-    ``POLDER_FILESYSTEM_PROJECTS_TOKEN``); None leaves them answering 503. ``projects_runner``
-    replaces the ingest subprocess (tests).
+    ``projects_token`` is the per-run token of the /projects and /uploads routes (the caller
+    reads it from ``POLDER_FILESYSTEM_PROJECTS_TOKEN``); None leaves them answering 503.
+    ``projects_runner`` replaces the ingest subprocess (tests). ``scheduler`` also starts the
+    pipeline run an upload into the documents folder asks for.
     """
     projects = ProjectsService(settings, projects_token, runner=projects_runner)
     app = FastAPI(title=settings.pipeline.name, lifespan=projects.lifespan)
@@ -111,7 +118,18 @@ def create_app(
         path_prefix=PROJECTS_PATH_PREFIX,
         unavailable_detail=PROJECTS_UNAVAILABLE,
     )
+    # Uploads into the documents folder depend on projects (ADR 0020): the same token, the
+    # same 503 while it is not set, checked before a body is read.
+    app.add_middleware(
+        BearerTokenMiddleware,
+        token=projects.active_token,
+        path_prefix=UPLOADS_PATH_PREFIX,
+        unavailable_detail=PROJECTS_UNAVAILABLE,
+    )
+    uploads = UploadsService(settings, db, available=projects.available, scheduler=scheduler)
+    app.state.uploads = uploads
     app.include_router(build_router(projects))
+    app.include_router(build_uploads_router(uploads))
     ask_lock = asyncio.Lock()
     media_store = MediaStore(Path(settings.media.dir))
     messages = message_catalog(settings.language)
@@ -148,7 +166,10 @@ def create_app(
             },
             # Works for runs started by the scheduler AND by a separate pipeline process:
             # both record their progress in the shared run row (pipeline/progress.py).
-            "index": index_status(db, settings, pid_alive),
+            "index": {
+                **index_status(db, settings, pid_alive),
+                "uploads_folder": uploads.uploads_folder(),
+            },
         }
 
     @app.post("/search")

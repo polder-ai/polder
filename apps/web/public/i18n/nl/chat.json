@@ -11,7 +11,9 @@
     "addToProjectNone": "Toevoegen aan een project (kies er eerst een onder het invoervak)",
     "projectFileInput": "Kies een bestand om aan het project toe te voegen",
     "stop": "Antwoord stoppen",
-    "dropOverlay": "Sleep een PDF om te uploaden"
+    "dropOverlay": "Sleep een PDF om te uploaden",
+    "addToShared": "Toevoegen aan gedeelde documenten (iedereen kan het zien)",
+    "sharedFileInput": "Kies een bestand om toe te voegen aan de gedeelde documenten"
   },
   "filePill": {
     "group": "Bijgevoegd bestand",
@@ -37,8 +39,12 @@
       "started": "{{ name }} wordt geüpload naar project {{ project }}.",
       "ready": "{{ name }} is klaar om over te vragen.",
       "duplicate": "{{ name }} staat al in project {{ project }}.",
-      "readyElsewhere": "{{ name }} staat klaar in project {{ project }}. Kies dat project onder \"Antwoord uit\" om erover te vragen."
-    }
+      "readyElsewhere": "{{ name }} staat klaar in project {{ project }}. Kies dat project onder \"Antwoord uit\" om erover te vragen.",
+      "sharedStarted": "{{ name }} wordt toegevoegd aan de gedeelde documenten.",
+      "sharedReady": "{{ name }} staat in de gedeelde documenten en is klaar om naar te vragen."
+    },
+    "waiting": "Wacht op de volgende indexering",
+    "indexingFiles": "Indexeren… {{ done }} van {{ total }} bestanden"
   },
   "loading": {
     "label": "Bezig met antwoord opstellen..."
@@ -167,5 +173,13 @@
     "manage": "Projecten beheren",
     "loadFailed": "Je projecten konden niet worden geladen.",
     "retry": "Opnieuw proberen"
+  },
+  "sharedUpload": {
+    "confirm": {
+      "title": "Toevoegen aan de gedeelde documenten?",
+      "message": "Bestanden die je zo toevoegt, worden opgeslagen in {{ folder }}. Iedereen die in de gedeelde documenten mag zoeken, kan ze vinden en lezen, en de volgende indexering verwerkt ze zoals elk ander bestand daar. Als deze map synchroniseert met een clouddienst zoals OneDrive, iCloud Drive of Dropbox, verlaten de bestanden ook deze computer.",
+      "messageNoFolder": "Bestanden die je zo toevoegt, worden opgeslagen in de map met gedeelde documenten, de eerste map van de index. Iedereen die in de gedeelde documenten mag zoeken, kan ze vinden en lezen. Als deze map synchroniseert met een clouddienst zoals OneDrive, iCloud Drive of Dropbox, verlaten de bestanden ook deze computer.",
+      "ok": "Bestanden toevoegen"
+    }
   }
 }

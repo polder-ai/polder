@@ -294,6 +294,7 @@ example and that folder, which sets all of this.
 | `POST /api/run` | Start a pipeline run (requires the `X-API-Key` header) |
 | `POST /api/rebuild-index` | Rebuild dirty shards in a subprocess (requires the `X-API-Key` header) |
 | `/projects/...` | Store, list, delete, and search the documents of one project; for the API gateway only (bearer token; see [Projects](#projects)) |
+| `/uploads/...` | Write one administrator's upload into the shared documents folder, report its status, delete it; for the API gateway only (the same bearer token; see [Uploads into the documents folder](#uploads-into-the-documents-folder)) |
 
 ### Index status
 
@@ -304,7 +305,8 @@ example and that folder, which sets all of this.
 "index": {
   "roots": [{"key": "docs", "path": "/srv/docs"}],
   "run": {"id": 42, "state": "running", "phase": "parse", "files_done": 120, "files_total": 800,
-          "files_failed": 3, "started_at": "2026-12-07T09:00:00+00:00", "ended_at": null, "error": null}
+          "files_failed": 3, "started_at": "2026-12-07T09:00:00+00:00", "ended_at": null, "error": null},
+  "uploads_folder": "/srv/docs/Polder uploads"
 }
 ```
 
@@ -320,6 +322,10 @@ example and that folder, which sets all of this.
   otherwise it is `finished` when the pipeline ends. A run whose process is gone without an
   outcome is `interrupted`.
 - A rebuild started on its own (`POST /api/rebuild-index`, `--rebuild-only`) is not tracked.
+- `uploads_folder`: the folder administrators' uploads go to, while the agent could write a file
+  there now; `null` otherwise (see
+  [Uploads into the documents folder](#uploads-into-the-documents-folder)). Reporting it creates
+  nothing.
 
 The agent manifest is [`agent.yaml`](agent.yaml). These endpoints move under `/v1/` when the
 agent contract in `docs/architecture/overview.md` is finalized.
@@ -394,6 +400,54 @@ uv run polder-filesystem-project-ingest --project 0b6f3f5e-1c2d-4e5f-8a9b-0c1d2e
 The id is a lowercase UUID, the name of the project's folder. The command exits with 0 even when
 documents failed, because each document's status says why. It exits with 2 for an invalid id and
 with 1 for an unexpected error.
+
+## Uploads into the documents folder
+
+An administrator can add a file to the shared documents from the chat box (ADR 0020, issue #251;
+the user's view is in [Add a file to the shared documents](../../docs/shared-uploads.md)). The API
+gateway checks the file as it checks a project upload and streams it to this agent, which owns
+the write:
+
+- **Where.** Into `uploads.subfolder` (default `Polder uploads`) of the first enabled root in
+  `sources.roots`, the first entry `GET /status` lists under `index.roots`. The agent creates the
+  subfolder when it is missing. It refuses when the root cannot be reached, when any part of the
+  subfolder is a symbolic link or a Windows junction, when the resolved folder lies outside the
+  root or inside the projects directory, or when it cannot write there.
+- **The name.** The client's file name is a suggestion: the agent keeps its base name, removes
+  control and text-direction characters and the characters Windows forbids, normalizes it to
+  NFC, removes leading dots and trailing dots and spaces, renames reserved Windows device names
+  (`CON`, `NUL`, `COM1`, `LPT¹` and so on, with any extension) by adding `_`, shortens it to fit,
+  and adds the accepted extension in lowercase. It never overwrites: when the name is taken it
+  writes `name (2).ext`, `name (3).ext`, up to `(100)`, each with an exclusive create.
+- **Checks.** The extension must be in `projects.allowed_extensions` and enabled under
+  `parsers.extensions`; the size is capped as for a project upload; the content must pass the
+  same type sniff. The upload streams into `uploads.dir` first and reaches the folder only after
+  it passed.
+- **Indexing.** After the write the agent starts a pipeline run, or, when one is going, marks one
+  more run to start after it. The file then takes the normal path: parsing, classification by
+  the local model, and the shared index.
+- **Records.** `uploads.dir` holds `uploads.db`: per upload the root, the path below it, the
+  SHA-256 and size of the content. `DELETE /uploads/{id}` removes the file only while it is still
+  a regular file inside its root with that content; otherwise it answers 409 `changed` and the
+  file stays. The next index run drops a deleted file from the index.
+
+Status (`GET /uploads/{id}`): `waiting` until a run that started after the upload picks it up,
+`indexing` while that run (or its index rebuild) works, `ready` once the file's text is in the
+index, and `failed` with a reason: `too_large`, `unsupported_type` or `parse_failed` from the
+file's row, `file_missing` when the file is gone, or `index_failed` when a later run ended
+without the file (excluded by a pattern, below `parsers.min_file_size_bytes`, or a failed run).
+With `research.auto_rebuild_index_after_pipeline: false` a parsed file stays `waiting` until the
+index is rebuilt.
+
+```yaml
+uploads:
+  subfolder: "Polder uploads"   # below the first root; "/" separates folders
+  dir: "data/uploads"           # records and staging; resolves like the other data paths
+```
+
+Both keys have these defaults in the code; `config.example.yaml` does not list them. The
+routes use the projects token and answer 503 (`projects_unavailable`) whenever the `/projects`
+routes do. Logs carry upload ids, sizes and SHA-256 digests; the stored name only at debug level.
 
 ## Limitations
 

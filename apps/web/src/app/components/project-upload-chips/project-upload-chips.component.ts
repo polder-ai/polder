@@ -2,12 +2,14 @@
  * pl-project-upload-chips: the files the user added to a project from the
  * composer, one chip each, above the box.
  *
- * Presentational: the list and its state belong to ChatProjectUploads. A chip
- * says where the file is on its way to being ready to ask about, in words
- * (never colour alone): "Uploading 45%" with a thin progress bar, "Reading…",
- * "Indexing…", "Ready to ask" with a check, or "Already in this project" for a
- * file the project held already. A failure shows "Failed: <reason>" as an
- * alert with Try again (when sending again can help) and Remove. A name the
+ * Presentational: the list and its state belong to ChatProjectUploads (or
+ * ChatSharedUploads). A chip says where the file is on its way to being ready
+ * to ask about, in words (never colour alone): "Uploading 45%" with a thin
+ * progress bar, "Reading…", "Indexing…", "Ready to ask" with a check, or
+ * "Already in this project" for a file the project held already. A file for
+ * the shared documents folder (ADR 0020) also shows "Waiting for the next
+ * index run", and "Indexing… 3 of 10 files" while the index run counts files.
+ * A failure shows "Failed: <reason>" as an alert with Try again (when sending again can help) and Remove. A name the
  * project already holds asks to replace or keep both, with the texts of the
  * project page. The chips themselves are not live regions: the page announces
  * the milestones in its one polite region, and only failures and questions are
@@ -49,6 +51,11 @@ export interface ConflictChoice {
                   </progress>
                 }
               }
+              @case ('waiting') {
+                <span class="chip-state" data-testid="project-upload-state">{{
+                  'chat.upload.waiting' | transloco
+                }}</span>
+              }
               @case ('reading') {
                 <span class="chip-state" data-testid="project-upload-state">{{
                   'chat.upload.reading' | transloco
@@ -56,7 +63,10 @@ export interface ConflictChoice {
               }
               @case ('indexing') {
                 <span class="chip-state" data-testid="project-upload-state">{{
-                  'chat.upload.indexing' | transloco
+                  u.run
+                    ? ('chat.upload.indexingFiles'
+                      | transloco: { done: u.run.done, total: u.run.total })
+                    : ('chat.upload.indexing' | transloco)
                 }}</span>
               }
               @case ('ready') {
@@ -132,7 +142,7 @@ export interface ConflictChoice {
                 }
               }
             }
-            @if (u.phase === 'reading' || u.phase === 'indexing') {
+            @if (u.phase === 'waiting' || u.phase === 'reading' || u.phase === 'indexing') {
               @if (refreshFailed()) {
                 <span class="chip-note" data-testid="project-upload-refresh-failed">{{
                   'projects.detail.refreshFailed' | transloco

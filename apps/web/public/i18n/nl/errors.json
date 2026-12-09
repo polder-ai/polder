@@ -35,7 +35,11 @@
     "project_type_not_allowed": "Dit bestandstype is niet toegestaan in een project.",
     "project_content_mismatch": "De inhoud van het bestand komt niet overeen met het bestandstype.",
     "project_agent_unavailable": "De documentenservice voor projecten is niet bereikbaar. Er is niets gewijzigd. Probeer het later opnieuw.",
-    "project_agent_error": "De documentenservice voor projecten had een probleem. Probeer het later opnieuw."
+    "project_agent_error": "De documentenservice voor projecten had een probleem. Probeer het later opnieuw.",
+    "upload_not_found": "Deze upload bestaat niet meer.",
+    "upload_target_forbidden": "Alleen beheerders kunnen bestanden toevoegen aan de gedeelde documenten.",
+    "upload_target_unavailable": "De map met gedeelde documenten kan nu geen bestanden aannemen. Controleer in Beheer of de eerste map van de index bereikbaar en beschrijfbaar is.",
+    "upload_changed": "Het bestand in de map met gedeelde documenten is na de upload gewijzigd en is daarom niet verwijderd."
   },
   "access": {
     "no_access_role": "Je hebt geen toegang meer.",

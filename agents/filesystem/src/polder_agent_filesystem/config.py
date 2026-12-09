@@ -48,6 +48,7 @@ from typing import Any
 
 import yaml
 
+from polder_agent_filesystem.uploads.names import is_reserved_device_name
 from polder_sdk import libreoffice, paths
 from polder_sdk.env import resolve_env_refs
 from polder_sdk.locale import Catalog, load_catalog
@@ -556,6 +557,64 @@ class ProjectsConfig:
 
 
 @dataclass
+class UploadsConfig:
+    """Uploads into the shared documents folder from the chat input (ADR 0020, #251).
+
+    The API gateway streams an administrator's upload to ``PUT /uploads/{id}`` (the projects
+    bearer token, so uploads are off whenever projects are). The agent writes it into
+    ``subfolder`` of the first enabled source root under a name it generates, and queues a normal
+    pipeline run. ``dir`` holds the agent's record of what it wrote and the staging area of an
+    upload in progress; it resolves like the other data paths.
+
+    Not in config.example.yaml: the code defaults apply until an administrator adds the section.
+    """
+
+    subfolder: str = "Polder uploads"
+    dir: str = "data/uploads"
+
+
+#: Characters Windows forbids in a path component, checked in ``uploads.subfolder``.
+_WINDOWS_FORBIDDEN = frozenset('<>:"|?*')
+
+
+def _build_uploads(data: Any, state: Callable[[str], str], projects_dir: str) -> UploadsConfig:
+    """Validate the ``uploads:`` section; ``subfolder`` must stay below the first root.
+
+    ``subfolder`` is one or more folder names separated by ``/`` (or ``\\``): no absolute path,
+    no drive, no ``.`` or ``..``, no character Windows forbids, no control character, and no
+    name that ends in a dot or a space. ``dir`` must not be the projects directory or lie in it.
+    """
+    uploads = _build_dataclass(UploadsConfig, data if isinstance(data, dict) else None)
+    raw = str(uploads.subfolder if uploads.subfolder is not None else "").strip()
+    parts = raw.replace("\\", "/").split("/")
+    problem = None
+    if not raw:
+        problem = "is empty"
+    elif raw.startswith(("/", "\\")) or (len(raw) > 1 and raw[1] == ":"):
+        problem = "is an absolute path"
+    else:
+        for part in parts:
+            if part in ("", ".", ".."):
+                problem = "has an empty, '.' or '..' folder name"
+            elif any(c in _WINDOWS_FORBIDDEN or ord(c) < 32 or ord(c) == 127 for c in part):
+                problem = "has a character Windows does not allow in a folder name"
+            elif part != part.rstrip(". "):
+                problem = "has a folder name that ends in a dot or a space"
+            elif is_reserved_device_name(part):
+                problem = "has a folder name Windows reserves for a device (such as CON or COM1)"
+            if problem:
+                break
+    if problem:
+        raise ValueError(f"uploads.subfolder {problem}: name a folder below the first root")
+    uploads.subfolder = "/".join(parts)
+    uploads.dir = state(str(uploads.dir or UploadsConfig.dir))
+    own = Path(uploads.dir).resolve()
+    if _inside(own, Path(projects_dir).resolve()):
+        raise ValueError("uploads.dir must not be the projects directory or lie inside it")
+    return uploads
+
+
+@dataclass
 class LoggingConfig:
     level: str = "INFO"
     format: str = "json"
@@ -584,6 +643,7 @@ class Settings:
     links: LinksConfig = field(default_factory=LinksConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
     projects: ProjectsConfig = field(default_factory=ProjectsConfig)
+    uploads: UploadsConfig = field(default_factory=UploadsConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     # File these settings were loaded from; set by load_config(), never read from YAML.
     # Subprocesses (the index rebuild) receive it so they load the same configuration.
@@ -946,6 +1006,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     server.host = require_loopback(str(server.host), SERVICE_NAME)
 
     projects = _build_projects(raw.get("projects"), state, media.dir, embeddings.index_dir)
+    uploads = _build_uploads(raw.get("uploads"), state, projects.dir)
 
     pipeline = _build_dataclass(PipelineConfig, raw.get("pipeline"))
     pipeline.progress_interval_s = float(pipeline.progress_interval_s)
@@ -970,6 +1031,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         links=links,
         server=server,
         projects=projects,
+        uploads=uploads,
         logging=logging_cfg,
         source_path=str(path.resolve()),
     )

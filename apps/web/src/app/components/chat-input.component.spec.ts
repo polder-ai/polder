@@ -213,6 +213,86 @@ describe('ChatInputComponent controls', () => {
       });
     });
 
+    describe('add to shared documents (ADR 0020)', () => {
+      function menuTexts(): string[] {
+        return Array.from(root().querySelectorAll('[role="menuitem"]')).map(
+          (el) => el.textContent?.trim() ?? '',
+        );
+      }
+
+      async function pick(): Promise<void> {
+        q<HTMLButtonElement>('composer-more')!.click();
+        await render();
+        q<HTMLButtonElement>('composer-add-to-shared')!.click();
+      }
+
+      it('is offered last, saying everyone can see it, only with sharedUpload', async () => {
+        await build({ projectUpload: true, projectName: 'HR', sharedUpload: true });
+        expect(menuTexts()).toEqual([
+          'Use in this chat only (not saved)',
+          'Add to project HR (only you)',
+          'Add to shared documents (everyone can see it)',
+        ]);
+        expect(q('composer-shared-file-input')!.getAttribute('aria-label')).toBe(
+          'Choose a file to add to the shared documents',
+        );
+      });
+
+      it('is gone, with its file input, without sharedUpload', async () => {
+        await build({ sharedUpload: false });
+        expect(q('composer-add-to-shared')).toBeNull();
+        expect(q('composer-shared-file-input')).toBeNull();
+      });
+
+      it('asks for the confirmation first, without opening the picker', async () => {
+        await build({ sharedUpload: true, sharedConfirmed: false });
+        let asked = 0;
+        let opened = 0;
+        fixture.componentInstance.sharedUploadConfirm.subscribe(() => asked++);
+        q<HTMLInputElement>('composer-shared-file-input')!.click = () => {
+          opened++;
+        };
+        await pick();
+        expect(asked).toBe(1);
+        expect(opened).toBe(0);
+
+        // The parent's confirm button then opens it, within its own click.
+        fixture.componentInstance.openSharedFilePicker();
+        expect(opened).toBe(1);
+      });
+
+      it('opens the picker at once once confirmed, and emits attachToShared for the file', async () => {
+        await build({ sharedUpload: true, sharedConfirmed: true, sharedAccept: '.pdf' });
+        const input = q<HTMLInputElement>('composer-shared-file-input')!;
+        expect(input.getAttribute('accept')).toBe('.pdf');
+        let opened = 0;
+        input.click = () => {
+          opened++;
+        };
+        await pick();
+        expect(opened).toBe(1);
+
+        const shared: File[] = [];
+        fixture.componentInstance.attachToShared.subscribe((file) => shared.push(file));
+        const file = new File(['x'], 'a.pdf');
+        Object.defineProperty(input, 'files', { value: [file] });
+        input.dispatchEvent(new Event('change'));
+        expect(shared).toEqual([file]);
+        expect(attached).toEqual([]);
+      });
+
+      it('does not open the picker while the composer is disabled', async () => {
+        await build({ sharedUpload: true, sharedConfirmed: true, disabled: true });
+        let opened = 0;
+        q<HTMLInputElement>('composer-shared-file-input')!.click = () => {
+          opened++;
+        };
+        fixture.componentInstance.onMenuPick('add-to-shared');
+        fixture.componentInstance.openSharedFilePicker();
+        expect(opened).toBe(0);
+      });
+    });
+
     it('emits attach for a PDF dropped on the composer', async () => {
       await build();
       const file = new File(['%PDF'], 'a.pdf', { type: 'application/pdf' });

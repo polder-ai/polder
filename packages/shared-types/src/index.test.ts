@@ -371,6 +371,18 @@ describe('projects', () => {
     }
     expect(new Set(API_ERROR_CODES).size).toBe(API_ERROR_CODES.length);
   });
+
+  it('has an API error code for every documents-folder upload failure (ADR 0020)', () => {
+    const codes: readonly string[] = API_ERROR_CODES;
+    for (const code of [
+      'upload_not_found',
+      'upload_target_forbidden',
+      'upload_target_unavailable',
+      'upload_changed',
+    ]) {
+      expect(codes).toContain(code);
+    }
+  });
 });
 
 describe('upload targets and incognito sessions (ADR 0020)', () => {

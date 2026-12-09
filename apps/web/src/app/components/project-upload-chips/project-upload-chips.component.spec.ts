@@ -70,6 +70,20 @@ describe('ProjectUploadChipsComponent', () => {
 
   afterEach(() => fixture.destroy());
 
+  it('shared documents (ADR 0020): waiting for the index run, then the run counters', async () => {
+    const shared = { shared: true, projectId: '', projectName: '', percent: null };
+    await show([upload({ ...shared, phase: 'waiting' })]);
+    expect(state()).toBe('Waiting for the next index run');
+    update([upload({ ...shared, phase: 'indexing', run: { done: 3, total: 10 } })]);
+    expect(state()).toBe('Indexing… 3 of 10 files');
+    update([upload({ ...shared, phase: 'indexing', run: null })]);
+    expect(state()).toBe('Indexing…');
+    update([upload({ ...shared, phase: 'ready' })]);
+    expect(state()).toBe('✓ Ready to ask');
+    update([upload({ ...shared, phase: 'waiting' })], true);
+    expect(q('project-upload-refresh-failed')).not.toBeNull();
+  });
+
   it('renders nothing without uploads', async () => {
     await show([]);
     expect(q('project-upload-chips')).toBeNull();

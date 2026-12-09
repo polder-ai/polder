@@ -1,0 +1,216 @@
+/**
+ * Spec for the composer's uploads into the shared documents folder
+ * (ChatSharedUploads, ADR 0020): offered only for `autoTarget`
+ * `documents-folder`; the chip's walk from "uploading" through "waiting for
+ * the next index run" and "indexing" with the run's counters to "ready"
+ * (status polled with fake timers); a failed file, a refused upload that
+ * cannot be retried and a network failure that can; the one-time
+ * confirmation remembered in local storage; the folder read from the index
+ * status; and polling that stops with the page.
+ */
+
+import { HttpEventType, provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import type { CapabilitiesResponse, Upload } from '@polder-ai/shared-types';
+
+import { environment } from '../../environments/environment';
+import { CapabilitiesService } from './capabilities.service';
+import { ChatSharedUploads, SHARED_UPLOAD_CONFIRMED_KEY } from './chat-shared-uploads.service';
+import { IndexStatusService } from './index-status.service';
+import { PROJECT_POLL_INTERVAL_MS } from './project-polling.service';
+
+const BASE = `${environment.apiBaseUrl}/api/uploads`;
+const ID = '3f2b1c4e-5d6a-4b7c-8d9e-0a1b2c3d4e5f';
+const INTERVAL = 500;
+const FILE = new File(['hello world'], 'Contract.pdf');
+const ACCEPTED = { status: 202, statusText: 'Accepted' };
+
+const ADMIN_CAPS: CapabilitiesResponse = {
+  projects: { available: true, maxFileSizeMb: 1, allowedExtensions: ['pdf', 'txt'] },
+  uploads: { autoTarget: 'documents-folder' },
+};
+
+function upload(over: Partial<Upload> = {}): Upload {
+  return {
+    id: ID,
+    target: 'documents-folder',
+    name: 'Contract.pdf',
+    extension: 'pdf',
+    sizeBytes: 11,
+    createdAt: 1,
+    status: 'waiting',
+    errorCode: null,
+    storedName: 'Contract (2).pdf',
+    ...over,
+  };
+}
+
+describe('ChatSharedUploads', () => {
+  let store: ChatSharedUploads;
+  let http: HttpTestingController;
+  let indexStatus: { status: ReturnType<typeof vi.fn> };
+
+  async function setup(caps: CapabilitiesResponse = ADMIN_CAPS): Promise<void> {
+    vi.useFakeTimers();
+    indexStatus = {
+      status: vi.fn().mockResolvedValue({
+        agent: 'ok',
+        status: { uploadsFolder: '/srv/docs/Polder uploads' },
+      }),
+    };
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        ChatSharedUploads,
+        { provide: PROJECT_POLL_INTERVAL_MS, useValue: INTERVAL },
+        { provide: IndexStatusService, useValue: indexStatus },
+        { provide: CapabilitiesService, useValue: { capabilities: signal(caps).asReadonly() } },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+    store = TestBed.inject(ChatSharedUploads);
+  }
+
+  async function nextPoll(answer: Upload, index: unknown = null): Promise<void> {
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    http.expectOne(`${BASE}/${ID}`).flush({ upload: answer, index });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  function chip() {
+    const [first] = store.uploads();
+    if (!first) {
+      throw new Error('no chip');
+    }
+    return first;
+  }
+
+  beforeEach(() => localStorage.removeItem(SHARED_UPLOAD_CONFIRMED_KEY));
+
+  afterEach(() => {
+    http.verify();
+    vi.useRealTimers();
+    localStorage.removeItem(SHARED_UPLOAD_CONFIRMED_KEY);
+  });
+
+  it('is offered only for the documents-folder target', async () => {
+    await setup({ ...ADMIN_CAPS, uploads: { autoTarget: null } });
+    expect(store.offered()).toBe(false);
+    store.add(FILE);
+    http.expectNone(BASE);
+    expect(store.uploads()).toEqual([]);
+  });
+
+  it('walks uploading -> waiting -> indexing with counters -> ready, announcing the milestones', async () => {
+    await setup();
+    expect(store.offered()).toBe(true);
+    expect(store.accept()).toBe('.pdf,.txt');
+    store.add(FILE);
+    expect(chip()).toMatchObject({ phase: 'uploading', percent: 0, shared: true });
+    expect(store.announcement()).toBe('Adding Contract.pdf to the shared documents.');
+
+    const req = http.expectOne(BASE);
+    expect(req.request.method).toBe('POST');
+    req.event({ type: HttpEventType.UploadProgress, loaded: 30, total: 100 });
+    expect(chip().percent).toBe(30);
+    req.flush({ upload: upload() }, ACCEPTED);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chip().phase).toBe('waiting');
+
+    await nextPoll(upload());
+    expect(chip().phase).toBe('waiting');
+    await nextPoll(upload({ status: 'indexing' }), {
+      phase: 'parse',
+      filesDone: 3,
+      filesTotal: 10,
+    });
+    expect(chip()).toMatchObject({ phase: 'indexing', run: { done: 3, total: 10 } });
+    await nextPoll(upload({ status: 'indexing' }), {
+      phase: 'embed',
+      filesDone: null,
+      filesTotal: null,
+    });
+    expect(chip()).toMatchObject({ phase: 'indexing', run: null });
+    await nextPoll(upload({ status: 'ready' }));
+    expect(chip().phase).toBe('ready');
+    expect(store.announcement()).toBe(
+      'Contract.pdf is in the shared documents and ready to ask about.',
+    );
+
+    await vi.advanceTimersByTimeAsync(INTERVAL * 3);
+    http.expectNone(`${BASE}/${ID}`);
+  });
+
+  it('shows a failed file with its reason, without Try again', async () => {
+    await setup();
+    store.add(FILE);
+    http.expectOne(BASE).flush({ upload: upload() }, ACCEPTED);
+    await vi.advanceTimersByTimeAsync(0);
+    await nextPoll(upload({ status: 'failed', errorCode: 'no_text' }));
+    expect(chip()).toMatchObject({ phase: 'failed', retryable: false });
+    expect(chip().reason?.key).toBe('projects.document.error.no_text');
+  });
+
+  it('a refusal cannot be retried, a network failure can', async () => {
+    await setup();
+    store.add(FILE);
+    http
+      .expectOne(BASE)
+      .flush(
+        { statusCode: 403, code: 'upload_target_forbidden', message: 'x' },
+        { status: 403, statusText: 'Forbidden' },
+      );
+    expect(chip()).toMatchObject({ phase: 'failed', retryable: false });
+    expect(chip().reason?.key).toBe('errors.api.upload_target_forbidden');
+    store.retry(chip().key);
+    http.expectNone(BASE);
+
+    store.remove(chip().key);
+    store.add(FILE);
+    http.expectOne(BASE).error(new ProgressEvent('error'));
+    expect(chip()).toMatchObject({ phase: 'failed', retryable: true });
+    store.retry(chip().key);
+    http.expectOne(BASE).flush({ upload: upload() }, ACCEPTED);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chip().phase).toBe('waiting');
+    store.remove(chip().key);
+  });
+
+  it('refuses a file of a type projects do not take, without a call', async () => {
+    await setup();
+    store.add(new File(['x'], 'tool.exe'));
+    http.expectNone(BASE);
+    expect(chip()).toMatchObject({ phase: 'failed', retryable: false });
+  });
+
+  it('remembers the one-time confirmation in this browser', async () => {
+    await setup();
+    expect(store.confirmed()).toBe(false);
+    store.confirm();
+    expect(store.confirmed()).toBe(true);
+    expect(localStorage.getItem(SHARED_UPLOAD_CONFIRMED_KEY)).toBe('1');
+  });
+
+  it('reads the folder for the confirmation from the index status', async () => {
+    await setup();
+    expect(await store.folder()).toEqual({ path: '/srv/docs/Polder uploads' });
+    indexStatus.status.mockRejectedValueOnce(new Error('403'));
+    expect(await store.folder()).toBeNull();
+    indexStatus.status.mockResolvedValueOnce({ agent: 'unavailable', status: null });
+    expect(await store.folder()).toBeNull();
+  });
+
+  it('stops polling when the page goes away', async () => {
+    await setup();
+    store.add(FILE);
+    http.expectOne(BASE).flush({ upload: upload() }, ACCEPTED);
+    await vi.advanceTimersByTimeAsync(0);
+    TestBed.resetTestingModule();
+    await vi.advanceTimersByTimeAsync(INTERVAL * 3);
+    http.expectNone(`${BASE}/${ID}`);
+  });
+});

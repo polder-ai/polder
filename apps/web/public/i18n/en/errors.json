@@ -35,7 +35,11 @@
     "project_type_not_allowed": "This file type is not allowed in a project.",
     "project_content_mismatch": "The content of the file does not match its file type.",
     "project_agent_unavailable": "The document service for projects cannot be reached. Nothing was changed. Try again later.",
-    "project_agent_error": "The document service for projects ran into a problem. Try again later."
+    "project_agent_error": "The document service for projects ran into a problem. Try again later.",
+    "upload_not_found": "This upload no longer exists.",
+    "upload_target_forbidden": "Only administrators can add files to the shared documents.",
+    "upload_target_unavailable": "The shared documents folder cannot take files right now. Check in Administration that the first folder of the index can be reached and written to.",
+    "upload_changed": "The file in the shared documents folder was changed after the upload, so it was not deleted."
   },
   "access": {
     "no_access_role": "You no longer have access.",
