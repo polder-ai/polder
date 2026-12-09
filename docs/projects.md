@@ -123,6 +123,20 @@ The answer comes only from that project's documents, with citations. Polder does
 other sources while a project is selected, and a project cannot be combined with them yet. A
 citation shows the document's name and the excerpt. It shows no file path and no download link.
 
+### How many documents an answer uses
+
+A question about a whole project, such as "what is the average price over the year?", needs a
+passage from every document. Polder therefore takes the best passage of each document first, and
+only then a second passage of any document. It takes up to `projects.maxSources` passages (16 by
+default), and the fusion service shares the model's context among them
+(`fusion.contextBudgetTokens`), so each passage gets a shorter excerpt when there are many.
+
+When the answer used fewer documents than the project holds, it ends with a sentence such as
+"This answer uses 8 of the 13 documents in this project." Documents that are still being read or
+that failed count in that total too. For a question about a larger project, raise
+`projects.maxSources` (at most 50), and on a profile with a larger context (`ctx_size` 16384)
+raise `fusion.contextBudgetTokens` as well, for example to 12000.
+
 As with every answer, check what matters: a small local model can be wrong, and it can answer
 without a citation. See [Known issues](known-issues.md#answers-and-sources).
 
@@ -155,6 +169,7 @@ for how the copy works), then restart Polder.
 | `projects.maxBytesPerUser` | `1073741824` (1 GiB) | Total size of one user's documents |
 | `projects.timeoutMs` | `30000` | Timeout of one call to the filesystem agent |
 | `projects.topK` | `8` | Passages taken from the project for each question (1 to 50) |
+| `projects.maxSources` | `16` | A project with more documents than `topK` gets up to this many passages, so each document can be represented (1 to 50) |
 | `projects.scoreFloor` | not set | Drops passages that score below this value |
 
 The filesystem agent checks the file size and the file types again, with its own `projects:`

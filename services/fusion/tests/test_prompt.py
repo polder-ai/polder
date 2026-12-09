@@ -5,7 +5,13 @@ from __future__ import annotations
 import pytest
 
 from polder_fusion.citations import parse_citations
-from polder_fusion.prompt import abstain_phrase, build_messages, build_prompt, system_prompt
+from polder_fusion.prompt import (
+    abstain_phrase,
+    build_messages,
+    build_prompt,
+    per_source_budget,
+    system_prompt,
+)
 from polder_fusion.schema import Snippet, SnippetImage
 from polder_sdk.locale import load_catalog
 
@@ -46,6 +52,24 @@ def test_truncation_respects_token_budget() -> None:
     word_count = len([w for w in body.split() if w == "word"])
     assert word_count <= 100
     assert "[...]" in body
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    [(0, 2000), (1, 2000), (2, 2000), (5, 1000), (13, 384), (5000, 1), (50000, 1)],
+)
+def test_many_snippets_share_the_context_budget(count: int, expected: int) -> None:
+    # #318: 13 project documents must fit one context instead of 13 x 2000 tokens.
+    assert per_source_budget(count, 2000, 5000) == expected
+
+
+def test_the_shared_budget_keeps_a_long_snippet_list_within_the_context() -> None:
+    snippets = [_snip(f"prj-{i}-0", " ".join(["word"] * 2000)) for i in range(13)]
+    budget = per_source_budget(len(snippets), 2000, 5000)
+    prompt = build_prompt("Q?", snippets, token_budget_per_source=budget)
+    # 0.75 words per token: the 13 bodies together stay within about 5000 tokens of words.
+    assert prompt.count("word") <= int(5000 * 0.75)
+    assert prompt.count("<snippet id=") == 13
 
 
 @pytest.mark.parametrize("language", LANGUAGES)

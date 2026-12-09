@@ -95,6 +95,11 @@ fusion:
   seed: null
   # Approximate token budget per snippet; longer snippet texts are truncated.
   tokenBudgetPerSource: 2000
+  # Approximate token budget of all snippets of one answer together. Many snippets share it
+  # equally (each at most tokenBudgetPerSource), so a question over many project documents stays
+  # within the model's context. 5000 fits ctx_size 8192 with maxTokens 1024; raise it (for
+  # example to 12000) for a profile with ctx_size 16384.
+  contextBudgetTokens: 5000
   # Seconds to wait between inference-server probes at startup ([] probes once).
   startupProbeDelaysS: [1, 2, 4, 8, 8, 8, 8]
   # Relevance gate: when the best rerank score of a question is below this, answer "no
@@ -361,5 +366,9 @@ projects:
   timeoutMs: 30000
   # Hits requested per question asked of a project (1 to 50).
   topK: 8
+  # A project with more documents than topK gets up to this many hits, so a question about all
+  # of its documents can see each of them (1 to 50). Fusion's contextBudgetTokens divides the
+  # model's context among them; the answer says when it used fewer documents than the project has.
+  maxSources: 16
   # Drop hits scoring below this before rerank; leave out to keep every hit.
   # scoreFloor: 0.2

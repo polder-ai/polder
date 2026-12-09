@@ -342,6 +342,12 @@ export interface ProjectsConfig {
   timeoutMs: number;
   /** Hits requested per project search (1 to 50). */
   topK: number;
+  /**
+   * Most hits a project question may request so that every document of the project can be
+   * represented (1 to 50). A project with more documents than `topK` gets up to this many hits;
+   * fusion's `contextBudgetTokens` shares its context among them.
+   */
+  maxSources: number;
   /** Hits scoring below this are dropped before rerank; null keeps every hit. */
   scoreFloor: number | null;
 }
@@ -524,6 +530,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     maxBytesPerUser: 'number',
     timeoutMs: 'number',
     topK: 'number',
+    maxSources: 'number',
     scoreFloor: 'number',
   },
   // Shared with fusion, which validates it the same way; listed here so the gateway rejects an
@@ -1421,6 +1428,7 @@ function validateProjects(p: Section): ProjectsConfig {
     maxBytesPerUser: p.num('maxBytesPerUser', DEFAULT_PROJECT_MAX_BYTES_PER_USER, POSITIVE_INT),
     timeoutMs: p.num('timeoutMs', 30_000, POSITIVE),
     topK: p.num('topK', 8, AGENT_TOP_K),
+    maxSources: p.num('maxSources', 16, AGENT_TOP_K),
     scoreFloor: p.has('scoreFloor') ? p.num('scoreFloor', 0) : null,
   };
 }

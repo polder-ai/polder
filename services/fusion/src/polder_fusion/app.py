@@ -231,7 +231,11 @@ def _render(request: FusionRequest, settings: FusionSettings) -> str | list[dict
         "question": request.question,
         "snippets": request.snippets,
         "thread_summary": request.threadSummary,
-        "token_budget_per_source": settings.token_budget_per_source,
+        "token_budget_per_source": prompt_mod.per_source_budget(
+            len(request.snippets),
+            settings.token_budget_per_source,
+            settings.context_budget_tokens,
+        ),
         "language": _language(request, settings),
         "assistant_name": _assistant_name(request),
     }

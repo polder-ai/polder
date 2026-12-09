@@ -116,6 +116,7 @@ describe('/api/projects over HTTP', () => {
         maxBytesPerUser: 10_000_000,
         timeoutMs: 1000,
         topK: 8,
+        maxSources: 16,
         scoreFloor: null,
         ...over,
       },

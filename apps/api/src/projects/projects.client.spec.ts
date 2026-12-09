@@ -31,6 +31,7 @@ const cfg: ProjectsConfig = {
   maxBytesPerUser: 1024,
   timeoutMs: 1000,
   topK: 8,
+  maxSources: 16,
   scoreFloor: null,
 };
 const agent: AgentEndpointConfig = { endpoint: 'http://127.0.0.1:7777', timeoutMs: 1, topK: 5 };

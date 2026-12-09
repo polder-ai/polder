@@ -343,6 +343,7 @@ describe('validate()', () => {
         maxBytesPerUser: 1024 * 1024 * 1024,
         timeoutMs: 30_000,
         topK: 8,
+        maxSources: 16,
         scoreFloor: null,
       });
     });
@@ -364,6 +365,7 @@ describe('validate()', () => {
             maxBytesPerUser: 1000,
             timeoutMs: 500,
             topK: 50,
+            maxSources: 12,
             scoreFloor: 0.25,
           },
         },
@@ -379,6 +381,7 @@ describe('validate()', () => {
         maxBytesPerUser: 1000,
         timeoutMs: 500,
         topK: 50,
+        maxSources: 12,
         scoreFloor: 0.25,
       });
     });

@@ -129,6 +129,11 @@ class FusionSettings(BaseSettings):
     seed: int | None = None
     # Approximate token budget per snippet; longer snippet texts are truncated.
     token_budget_per_source: int = Field(default=2000, ge=1)
+    # Approximate token budget of all snippets together (#318). With many snippets each gets an
+    # equal share, at most ``token_budget_per_source``, so the prompt stays within the model's
+    # context. The default fits a ``ctx_size`` of 8192 with ``max_tokens`` 1024, the system
+    # prompt and a follow-up summary; raise it for a profile with a larger context.
+    context_budget_tokens: int = Field(default=5000, ge=1)
     # Delays between inference-server probes at startup (seconds). The server may still be
     # loading its model when every service starts at once; afterwards each request re-probes.
     startup_probe_delays_s: list[float] = Field(default=[1.0, 2.0, 4.0, 8.0, 8.0, 8.0, 8.0])
