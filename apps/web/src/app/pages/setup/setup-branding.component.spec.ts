@@ -129,6 +129,39 @@ describe('SetupBrandingComponent', () => {
     expect(t.done()).toBe(1);
   });
 
+  it('leaves a blank name without a stored override out, and shows the name again on blur', async () => {
+    const t = await setup();
+    const input = q<HTMLInputElement>(t.el, 'branding-productName');
+
+    type(input, '');
+    t.fixture.detectChanges();
+    input.dispatchEvent(new Event('blur'));
+    t.fixture.detectChanges();
+    expect(input.value).toBe('Polder AI');
+
+    type(q<HTMLInputElement>(t.el, 'branding-assistantName'), '');
+    type(input, ' ');
+    t.fixture.detectChanges();
+    expect(q(t.el, 'branding-save').textContent).toContain('Continue');
+    q<HTMLButtonElement>(t.el, 'branding-save').click();
+    await settle(t.fixture);
+
+    expect(t.sent).toEqual([]);
+    expect(t.done()).toBe(1);
+  });
+
+  it('sends null for a blank name with a stored override', async () => {
+    const t = await setup(async () => response({ overridden: ['branding.productName'] }));
+
+    type(q<HTMLInputElement>(t.el, 'branding-productName'), '');
+    t.fixture.detectChanges();
+    q<HTMLButtonElement>(t.el, 'branding-save').click();
+    await settle(t.fixture);
+
+    expect(t.sent).toEqual([{ 'branding.productName': null }]);
+    expect(t.done()).toBe(1);
+  });
+
   it('refuses a color below the contrast gate and offers the nearest passing tone', async () => {
     const t = await setup();
 
