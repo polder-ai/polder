@@ -126,3 +126,24 @@ def projects_settings(tmp_path):
     settings.projects.dir = str(tmp_path / "data" / "projects")
     settings.logging.file = str(tmp_path / "logs" / "filesystem.log")
     return settings
+
+
+# --- Parse processes (issue #244) -------------------------------------------------------------
+
+
+@pytest.fixture
+def parse_fakes(monkeypatch, tmp_path):
+    """The ``fs_parse_fakes`` module, importable in the spawned parse processes too.
+
+    The test directory goes on ``sys.path`` (a spawned child inherits the parent's), and the
+    fakes record the files they are called with in ``parse_fakes.log`` (``calls(log)``).
+    """
+    import importlib
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    fakes = importlib.import_module("fs_parse_fakes")
+    log = tmp_path / "parse-calls.log"
+    monkeypatch.setenv(fakes.LOG_ENV, str(log))
+    monkeypatch.setattr(fakes, "log", log, raising=False)
+    return fakes

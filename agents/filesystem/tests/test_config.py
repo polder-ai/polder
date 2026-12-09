@@ -113,3 +113,37 @@ def test_a_non_mapping_config_is_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="mapping"):
         load_config(config_path)
+
+
+def test_parse_limits_default_and_are_read(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(INLINE_CONFIG, encoding="utf-8")
+    defaults = load_config(config_path).parsers
+    assert (defaults.file_timeout_s, defaults.file_memory_limit_mb) == (600.0, 2048)
+
+    config_path.write_text(
+        INLINE_CONFIG + "parsers:\n  file_timeout_s: 90\n  file_memory_limit_mb: 0\n",
+        encoding="utf-8",
+    )
+    parsers = load_config(config_path).parsers
+    assert (parsers.file_timeout_s, parsers.file_memory_limit_mb) == (90.0, 0)
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ("file_timeout_s: 0", "file_timeout_s"),
+        ("file_timeout_s: -5", "file_timeout_s"),
+        ("file_timeout_s: .inf", "file_timeout_s"),
+        ("file_timeout_s: soon", "file_timeout_s"),
+        ("file_memory_limit_mb: -1", "file_memory_limit_mb"),
+        ("file_memory_limit_mb: 1.5", "file_memory_limit_mb"),
+        ("file_memory_limit_mb: true", "file_memory_limit_mb"),
+    ],
+)
+def test_an_invalid_parse_limit_stops_the_process(tmp_path, line, key):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(INLINE_CONFIG + f"parsers:\n  {line}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=f"parsers.{key}"):
+        load_config(config_path)

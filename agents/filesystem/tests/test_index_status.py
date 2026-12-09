@@ -513,6 +513,26 @@ def test_no_rebuild_means_finished_right_after_the_pipeline(pipeline_env):
     assert calls == []
 
 
+def test_retry_failed_reaches_the_run(pipeline_env, monkeypatch):
+    """--retry-failed parses unchanged failed files again (issue #244)."""
+    from polder_agent_filesystem.cli import run_pipeline
+    from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
+
+    seen: list[bool] = []
+    real = PipelineOrchestrator.run
+
+    def run(self, *args, **kwargs):
+        seen.append(kwargs.get("retry_failed", False))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(PipelineOrchestrator, "run", run)
+
+    run_pipeline.main(["--no-rebuild"])
+    run_pipeline.main(["--no-rebuild", "--retry-failed"])
+
+    assert seen == [False, True]
+
+
 # --- Display-safe reasons (security review of #225) ---------------------------------------------
 
 

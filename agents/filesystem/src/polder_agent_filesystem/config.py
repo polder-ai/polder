@@ -358,6 +358,12 @@ class ParsersConfig:
     libreoffice_path: str = ""
     min_file_size_bytes: int = 128
     max_concurrent_parse: int = 1  # >1 = hash/parse/OCR in parallel worker processes
+    # Every file is parsed in a child process (processor/isolation.py) that is ended when it
+    # runs longer than file_timeout_s or uses more memory than file_memory_limit_mb (0 = no
+    # memory cap). The file then becomes an error row that is not parsed again until it or its
+    # parser version changes (or `polder-filesystem-pipeline --retry-failed`).
+    file_timeout_s: float = 600.0
+    file_memory_limit_mb: int = 2048
     ocr: OcrConfig = field(default_factory=OcrConfig)
     redaction: RedactionConfig = field(default_factory=RedactionConfig)
 
@@ -670,6 +676,30 @@ def _build_extension(ext: str, data: dict[str, Any] | None) -> ParserExtensionCo
     return cfg
 
 
+def _parse_timeout(value: Any) -> float:
+    """``parsers.file_timeout_s``: a finite number of seconds above 0 (default when absent)."""
+    if value is None:
+        return ParsersConfig.file_timeout_s
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        seconds = math.nan
+    if isinstance(value, bool) or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"parsers.file_timeout_s must be a number above 0, got {value!r}")
+    return seconds
+
+
+def _parse_memory_limit(value: Any) -> int:
+    """``parsers.file_memory_limit_mb``: a whole number of megabytes, 0 for no cap."""
+    if value is None:
+        return ParsersConfig.file_memory_limit_mb
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(
+            f"parsers.file_memory_limit_mb must be a whole number of 0 or more, got {value!r}"
+        )
+    return value
+
+
 def _anchor(value: str, base: Path) -> str:
     """Resolve a relative path from the configuration file against ``base``."""
     if not value or value == ":memory:":
@@ -826,6 +856,8 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         libreoffice_path=parsers_data.get("libreoffice_path", ""),
         min_file_size_bytes=parsers_data.get("min_file_size_bytes", 128),
         max_concurrent_parse=parsers_data.get("max_concurrent_parse", 1),
+        file_timeout_s=_parse_timeout(parsers_data.get("file_timeout_s")),
+        file_memory_limit_mb=_parse_memory_limit(parsers_data.get("file_memory_limit_mb")),
         ocr=_build_dataclass(OcrConfig, parsers_data.get("ocr")),
         redaction=_build_dataclass(RedactionConfig, parsers_data.get("redaction")),
     )

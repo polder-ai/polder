@@ -242,6 +242,65 @@ def test_mark_unsupported_is_all_or_nothing(db, fail_on):
     assert len(db.get_media_for_file(_DOC)) == 1
 
 
+def _mark_error(db, fid, **overrides):
+    args = {
+        "message": "parsing took longer than 600 s and was stopped (parsers.file_timeout_s)",
+        "parser_version": 6,
+        "size_bytes": 321,
+        "mtime": 2000.0,
+        "content_hash": "hash-2",
+    }
+    args.update(overrides)
+    return db.mark_error(fid, **args)
+
+
+def test_mark_error_stores_what_the_partition_needs_and_drops_text_and_images(db):
+    """Issue #244: an unchanged failed file is not parsed again, and a changed file that fails
+    stops answering from its old text and images; its archived generations stay."""
+    fid = _insert_processed(db)
+    db.archive_generation(fid, keep=3)
+    db.mark_embedded(fid, 1, compute_text_hash("text v1"))
+    db.upsert_media_for_file(_DOC, [_media()])
+
+    assert _mark_error(db, fid) == "finance"
+
+    row = db._query("SELECT * FROM files WHERE id = ?", (fid,))[0]
+    assert row["status"] == "error"
+    assert (row["parser_version"], row["size_bytes"], row["mtime"], row["content_hash"]) == (
+        6,
+        321,
+        2000.0,
+        "hash-2",
+    )
+    assert (row["full_text"], row["text_hash"], row["embedded_text_hash"]) == (None, None, None)
+    assert db.get_media_for_file(_DOC) == []
+    assert db.domain_needs_full_rebuild("finance", 1) is True
+    versions = db._query("SELECT COUNT(*) AS c FROM file_versions WHERE file_id = ?", (fid,))
+    assert versions[0]["c"] == 1
+    db.finalize_domain_rebuild("finance")
+    row = db._query("SELECT embedding_version FROM files WHERE id = ?", (fid,))[0]
+    assert row["embedding_version"] is None
+
+
+def test_touching_a_failed_file_keeps_it_failed(db):
+    fid = db.insert_file(_scanned(), "hash-1")
+    _mark_error(db, fid)
+
+    db.touch_file(fid, 3000.0)
+
+    assert db._query("SELECT status FROM files WHERE id = ?", (fid,))[0]["status"] == "error"
+
+
+def test_mark_oversized_drops_the_files_image_refs(db):
+    fid = _insert_processed(db)
+    db.upsert_media_for_file(_DOC, [_media()])
+
+    db.mark_oversized(fid, "over the size cap", _scanned())
+
+    assert db.get_media_for_file(_DOC) == []
+    assert db.get_full_text(fid) is None
+
+
 def test_mark_unsupported_of_a_never_embedded_file_leaves_every_shard_alone(db):
     fid = _insert_processed(db)  # parsed and classified, but never embedded
 

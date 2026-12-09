@@ -97,6 +97,7 @@ Key settings:
 | `sources.exclude_patterns` | File and folder names to skip everywhere (lock files, credential stores) |
 | `domains.known_file` | Taxonomy file: one shard per domain, keywords for classification and routing |
 | `parsers.*` | Per-extension toggles and limits, OCR, redaction, and for `.doc`/`.xls` the reader (`method`) and the optional LibreOffice path |
+| `parsers.file_timeout_s`, `parsers.file_memory_limit_mb` | Time limit in seconds (default 600) and memory cap in MB (default 2048, 0 for none) of the parse of one file; see [Parse limits and failed files](#parse-limits-and-failed-files) |
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
@@ -119,6 +120,7 @@ on your own files first with the [classifier eval](eval/README.md).
 ```bash
 uv run polder-filesystem-pipeline              # scan + parse + classify + rebuild shards
 uv run polder-filesystem-pipeline --dry-run    # partition report only; writes nothing
+uv run polder-filesystem-pipeline --retry-failed   # also parse unchanged files that failed before
 uv run polder-filesystem-server                # HTTP server on server.host:server.port
 uv run polder-filesystem-rebuild-index         # rebuild dirty shards (normally run for you)
 uv run polder-filesystem-rebuild-index --force-full   # after an EMBEDDING_VERSION bump
@@ -129,6 +131,56 @@ uv run polder-filesystem-project-ingest --project <project id>  # parse and inde
 `--dry-run` opens the database read-only and records no run. `polder-filesystem-purge-full-text`
 removes the stored text of deleted files and archived generations (dry run by default, `--yes`
 to apply), for example before backing up the database.
+
+## Parse limits and failed files
+
+Every file is parsed in a separate process, never in the agent's own process that answers
+searches. That process is stopped when one file takes longer than `parsers.file_timeout_s` or
+needs more memory than `parsers.file_memory_limit_mb`, so a file that makes a parser library loop
+or allocate without bound cannot stall a run or take the agent down. The file becomes an error,
+the run goes on with the next file, and a new process takes over. The log has one WARNING line
+per stopped file, with the file's database id and the reason, never its name or path:
+
+```text
+Parse stopped (file id 812): parsing took longer than 600 s and was stopped (parsers.file_timeout_s)
+```
+
+```yaml
+parsers:
+  file_timeout_s: 600          # seconds per file, above 0
+  file_memory_limit_mb: 2048   # MB per parse process; 0 = no memory cap
+```
+
+Each process in `max_concurrent_parse` has its own cap. Raise the time limit when OCR runs with
+the vision model (`parsers.ocr.vlm_enabled`): that can take minutes per document. How the memory
+cap works depends on the operating system:
+
+| System | Memory cap |
+|---|---|
+| Linux | `RLIMIT_DATA`, enforced by the kernel: an allocation above the cap fails. |
+| macOS | Best effort: macOS does not enforce a memory limit on a process, so a watchdog in the parse process checks its peak memory ten times a second and ends it above the cap. A parser that allocates very fast can go past the cap for that moment; the time limit stays the backstop. |
+| Windows | A Job object with a memory limit: an allocation above the cap fails. If the job cannot be set up, one warning is logged and only the time limit applies. |
+
+On Windows with a memory cap, stopping a parse also ends the programs it started (LibreOffice,
+Tesseract), because they are in its job. Otherwise those end on their own time limits: 120 seconds
+for LibreOffice, `parsers.ocr.timeout_s` for Tesseract.
+
+Each parse process writes its temporary files (LibreOffice conversions, for example) to a private
+directory of its own, which the agent deletes when the process ends, also when it was stopped in
+the middle of a file. On Linux a parse process also ends at once when the agent's process ends.
+
+**A failed file is not retried until it changes.** A file whose parse failed (an error, no text,
+or a stopped parse) is stored with its parser version, size, modification time, and hash, as an
+unsupported file is. Later runs skip it until the file or its parser version changes. Before
+this, every run parsed every failed file again. When an indexed file fails to parse again, because
+it changed or because a new parser version reads it, its text, its image references, and its
+chunks in the index go. Its last text is kept as an earlier version first, so `--rollback` brings
+it back into search. A rolled-back file is parsed again on the next run when the parser version
+changed. To parse all failed files again, for example after you raise a limit or set up OCR, run
+`polder-filesystem-pipeline --retry-failed` once.
+
+**Upgrading.** Files that failed before this version are parsed once more on the next run, and
+from then on only when they change.
 
 ## Older Word and Excel files
 
@@ -288,7 +340,10 @@ starts. Scanned PDFs need OCR: Tesseract, the `ocr` extra, and the `pdf-fallback
 (see [Install](#install)); without them such a document fails with `no_text`. Uploaded `.doc` and
 `.xls` files always use the built-in readers, whatever `parsers.extensions.<ext>.method` says
 (see [Older Word and Excel files](#older-word-and-excel-files)); a password-protected one, or one
-in an unsupported format, ends `failed` with the reason `parse_failed`.
+in an unsupported format, ends `failed` with the reason `parse_failed`. Each document is parsed in
+a process of its own with the limits of [Parse limits and failed files](#parse-limits-and-failed-files);
+for uploads the time limit is at most half of `job_timeout_s`, so a stuck file ends before the job
+does. A document over either limit ends `failed` with the reason `too_large`.
 
 You can run one job by hand, for example to see its log output. Do it only while the server runs
 no job for that project, and give it the same configuration as the server (`--config`, or
@@ -317,6 +372,9 @@ with 1 for an unexpected error.
 - Legacy `.doc` and `.xls` are read without LibreOffice, but as text and numbers only: no images,
   and for `.doc` only the main body. Encrypted files, Word 6.0/95 and older, and Excel 4.0 and
   older get the status `unsupported` (see [Older Word and Excel files](#older-word-and-excel-files)).
+- The memory cap on parsing is best effort on macOS, and on Linux and macOS a stopped parse does
+  not end a LibreOffice or Tesseract process it started (see
+  [Parse limits and failed files](#parse-limits-and-failed-files)).
 - OCR needs Tesseract; without it those files are skipped with a warning. OCR of scanned PDFs
   also needs the AGPL-licensed `pdf-fallback-agpl` extra (see above).
 
