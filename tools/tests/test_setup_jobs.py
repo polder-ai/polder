@@ -1499,6 +1499,27 @@ def test_the_hardware_step_adds_the_smaller_serving_profiles_marked_not_recommen
     assert "apple-silicon-36gb" not in by_id  # an ingest profile stays out of the wizard
 
 
+def test_the_hardware_step_leaves_an_ingest_profile_with_a_memory_maximum_out(
+    monkeypatch, tmp_path, capsys
+):
+    from polder_sdk import profile as profile_mod
+
+    # Fits a 32 GB Mac like apple-silicon-16gb does; only its role keeps it out of the wizard.
+    small_ingest = profile_mod.Profile(
+        id="small-ingest",
+        role="ingest",
+        match={"os": "macos", "arch": "arm64", "memory_gb": {"min": 16, "max": 28}},
+    )
+    shipped = profile_mod.load_all_profiles()
+    monkeypatch.setattr(profile_mod, "load_all_profiles", lambda: [*shipped, small_ingest])
+
+    result = _step_hardware_result(monkeypatch, tmp_path, _mac(32), capsys)
+
+    ids = [c["profile_id"] for c in result["candidates"]]
+    assert "apple-silicon-16gb" in ids
+    assert "small-ingest" not in ids
+
+
 def test_the_hardware_step_adds_nothing_on_a_machine_the_smaller_profiles_do_not_fit(
     monkeypatch, tmp_path, capsys
 ):

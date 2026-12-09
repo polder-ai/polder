@@ -1227,4 +1227,24 @@ def test_a_profile_for_another_platform_or_gpu_is_not_an_alternative():
 
 
 def test_the_role_decides_which_profiles_are_alternatives():
-    assert _alternatives(FIXTURES["m-series-32gb"], role="ingest") == []
+    # A synthetic ingest profile with a memory maximum: on a 32 GB Mac it fits like
+    # apple-silicon-16gb does, so only its role keeps it out of the serving alternatives.
+    small_ingest = Profile(
+        id="small-ingest",
+        role="ingest",
+        match={"os": "macos", "arch": "arm64", "memory_gb": {"min": 16, "max": 28}},
+    )
+    profiles = [*shipped(), small_ingest]
+    report = FIXTURES["m-series-32gb"]
+
+    def alternatives(role: str | None) -> list[str]:
+        selection = select_profile(report, profiles, role=role)
+        exclude = [c.profile_id for c in selection.candidates]
+        return [
+            c.profile_id for c in smaller_alternatives(report, profiles, role=role, exclude=exclude)
+        ]
+
+    assert alternatives("serving") == ["apple-silicon-16gb"]
+    assert "small-ingest" in alternatives("ingest")
+    assert "apple-silicon-16gb" not in alternatives("ingest")
+    assert {"apple-silicon-16gb", "small-ingest"} <= set(alternatives(None))

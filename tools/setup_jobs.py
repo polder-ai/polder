@@ -1465,8 +1465,11 @@ def _step_hardware(with_llama: Path | None) -> int:
     report = detect_hardware(llama_server=with_llama)
     selection = select_profile(report, profiles, state=read_profile_state(path), role="serving")
     result = selection.to_dict()
-    # The smaller serving profiles that can run here too, after the candidates and marked
-    # `recommended: false`; the wizard offers them next to the recommendation (#279).
+    # The smaller serving profiles that can run here too, marked `recommended: false`; the
+    # wizard offers them next to the recommendation (#279). They come after the candidates:
+    # those match every rule, the alternatives only fit with room to spare. The order is not
+    # the wizard's order (it lists the recommendation first, see `profileChoices`), and an
+    # alternative's `score` is not comparable with a candidate's.
     result["candidates"] = [
         *result["candidates"],
         *(

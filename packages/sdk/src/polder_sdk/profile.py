@@ -1046,7 +1046,14 @@ def hardware_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> lis
 
 @dataclass
 class Candidate:
-    """A profile whose match rules all hold, with how specific it is."""
+    """A profile that can run on this computer, with how specific its match rules are.
+
+    :func:`select_profile` returns candidates whose rules all hold; their ``score`` (the
+    number of rules that held) ranks them against each other. :func:`smaller_alternatives`
+    returns profiles whose rules all hold except ``memory_gb.max``: ``score`` is then only
+    the number of rules that did hold, so it is not comparable with a candidate's score
+    and says nothing about preference. Such an alternative is never the recommendation.
+    """
 
     profile_id: str
     score: int
