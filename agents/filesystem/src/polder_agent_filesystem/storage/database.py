@@ -279,6 +279,38 @@ class Database:
                     raise
             else:
                 logger.info("Migration: added pipeline_runs.%s", name)
+        self._migrate_failed_classifications(conn)
+
+    @staticmethod
+    def _migrate_failed_classifications(conn: sqlite3.Connection) -> None:
+        """Make classifications that failed under older code count as not done (issue #260).
+
+        Older code stored a classifier error (an unreachable server, for one) as a final result:
+        the fallback domain, confidence 0.0, the current classification version, and an input
+        hash that later answered every lookup from the cache. Such a file was never classified
+        again until its content changed. Confidence 0.0 marks exactly those rows: since
+        classification version 11 no successful classification stores it (the keyword pre-pass
+        stores 0.9, and a model's confidence is None or in (0, 1]). NULLing the version and the
+        input hash makes the next run classify them again, without parsing them again.
+
+        Read first and written only when such a row exists, so opening a database normally
+        takes no write lock here; once the rows are fixed the check finds nothing.
+        """
+        stale = conn.execute(
+            "SELECT 1 FROM files WHERE domain_confidence = 0 "
+            "AND classification_version IS NOT NULL LIMIT 1"
+        ).fetchone()
+        if stale is None:
+            return
+        cur = conn.execute(
+            "UPDATE files SET classification_version = NULL, classification_input_hash = NULL "
+            "WHERE domain_confidence = 0 AND classification_version IS NOT NULL"
+        )
+        logger.info(
+            "Migration: %d documents whose classification failed are classified again on the "
+            "next run",
+            cur.rowcount,
+        )
 
     def close(self) -> None:
         if self._conn is not None:
@@ -590,6 +622,23 @@ class Database:
                 file_id,
             ),
         )
+
+    def mark_classification_pending(self, file_id: int, fallback_domain: str) -> str:
+        """Record that a file could not be classified this run; return the domain it is in.
+
+        The file keeps the domain it had (its old shard keeps serving it); a file that never
+        had one goes to ``fallback_domain``, so it is searchable meanwhile. The classification
+        version and input hash are NULLed, so the next run classifies it again
+        (``needs_reclassify``) and no later lookup takes the missing answer from the cache. The
+        text and the embed sentinel are left alone: the next run reuses the stored text.
+        """
+        self._execute(
+            "UPDATE files SET domain = COALESCE(domain, ?), "
+            "classification_version = NULL, classification_input_hash = NULL WHERE id = ?",
+            (fallback_domain, file_id),
+        )
+        rows = self._query("SELECT domain FROM files WHERE id = ?", (file_id,))
+        return str(rows[0]["domain"]) if rows and rows[0]["domain"] else fallback_domain
 
     def mark_error(self, file_id: int, message: str) -> None:
         self._execute(

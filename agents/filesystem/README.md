@@ -25,6 +25,15 @@ inference server that answers questions, with an input-hash cache) → per-domai
 subprocess. Version numbers per parser, for classification, and for embedding decide what is
 reprocessed after an upgrade.
 
+A file the classifier could not classify, because its server could not be reached or failed on
+that file, gets no final domain. It keeps the domain it had, or the fallback domain when it is new,
+so it stays searchable. The next run classifies it again from its stored text, without parsing it
+again. After the first refused connection a run stops calling the classifier and classifies the
+remaining files by the keyword pre-pass only. The run ends as finished and logs one warning with the
+number of files it could not classify (`N unclassified` in the partition line). A model answer that
+lands on the fallback domain on purpose, such as one below `classifier.confidence_threshold`, is
+final.
+
 ## Install
 
 From the repository root:

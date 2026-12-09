@@ -9,6 +9,12 @@ again when a purge removed its text or its last parse failed. Version columns
 are only advanced AFTER the corresponding step succeeded, so a mid-run crash
 auto-resumes on the next run.
 
+A file the classifier could not classify (server unreachable, or an error) is not stored as
+classified: it keeps its domain (a new file gets the fallback domain) with a NULL classification
+version, so the next run classifies it again from its stored text (``resume_classify``). After
+the first connection error the rest of the run uses only what needs no server (the keyword
+pre-pass and the cache); the run reports the count in ``files_unclassified``.
+
 Embedding never runs here: the index rebuild (``cli/rebuild_index.py``) is
 spawned as a subprocess by the caller (the pipeline command, the scheduler, or
 the /api/rebuild-index endpoint).
@@ -16,6 +22,7 @@ the /api/rebuild-index endpoint).
 
 import logging
 import os
+import threading
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
@@ -41,7 +48,12 @@ from polder_agent_filesystem.processor.parser_registry import (
     extract_document,
 )
 from polder_agent_filesystem.storage.database import Database, compute_file_hash
-from polder_agent_filesystem.storage.models import MediaCounters, PipelineRunResult, ScannedFile
+from polder_agent_filesystem.storage.models import (
+    ClassificationResult,
+    MediaCounters,
+    PipelineRunResult,
+    ScannedFile,
+)
 
 logger = logging.getLogger("filesystem.pipeline")
 
@@ -579,43 +591,79 @@ class PipelineOrchestrator:
             total_cls = len(to_classify)
             logger.info("Classify phase: %d files (concurrency %d)", total_cls, max_workers)
             method_counts: dict[str, int] = {}
+            fallback_domain = self.settings.domains.fallback_domain
+            # Set by the first file whose classifier call could not reach the server. From then
+            # on the rest of the run asks no server (each call would wait through the backend's
+            # retries first) and those files wait for the next run.
+            server_down = threading.Event()
 
-            def _classify(item: _WorkItem):
+            def _classify(item: _WorkItem) -> tuple[_WorkItem, ClassificationResult | None]:
                 sf = item.scanned
                 # Set by the parse phase or the resume path for every item here.
                 assert item.file_id is not None
                 assert item.full_text is not None
-                return item, classifier.classify_file(
-                    item.file_id,
-                    sf.relpath,
-                    Path(sf.abspath).name,
-                    item.full_text,
-                )
+                args = (item.file_id, sf.relpath, Path(sf.abspath).name, item.full_text)
+                if server_down.is_set():
+                    return item, classifier.classify_without_backend(*args)
+                cls = classifier.classify_file(*args)
+                if cls.method == "fallback" and cls.unreachable:
+                    server_down.set()
+                return item, cls
 
+            announced = False
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
                 for i, (item, cls_result) in enumerate(pool.map(_classify, to_classify), start=1):
-                    if item.reason == "resume_classify":
-                        self.db.archive_generation(item.file_id, keep=keep)
-                    self.db.update_after_classify(item.file_id, cls_result, CLASSIFICATION_VERSION)
-                    if cls_result.domain not in result.domains_touched:
-                        result.domains_touched.append(cls_result.domain)
-                    key = "cached" if cls_result.cached else cls_result.method
-                    method_counts[key] = method_counts.get(key, 0) + 1
-                    # confidence is float | None: the model does not always
-                    # fill the field in usably, and "%.2f" on None would make
-                    # logging drop the whole line with a TypeError.
-                    conf = (
-                        "n/a" if cls_result.confidence is None else f"{cls_result.confidence:.2f}"
-                    )
-                    logger.info(
-                        "Classify %d/%d [%s] %s -> %s (%s)",
-                        i,
-                        total_cls,
-                        key,
-                        item.scanned.relpath,
-                        cls_result.domain,
-                        conf,
-                    )
+                    file_id = item.file_id
+                    assert file_id is not None  # checked in _classify
+                    if server_down.is_set() and not announced:
+                        announced = True
+                        logger.warning(
+                            "Classifier not reachable: the remaining files of this run are "
+                            "classified by keywords only, the others again on the next run"
+                        )
+                    if cls_result is None or cls_result.method == "fallback":
+                        # Not classified: an error, or skipped while the server was down. Never
+                        # stored as a classification, so the next run tries again.
+                        domain = self.db.mark_classification_pending(file_id, fallback_domain)
+                        result.files_unclassified += 1
+                        if (
+                            item.reason != "resume_classify"
+                            and domain not in result.domains_touched
+                        ):
+                            result.domains_touched.append(domain)
+                        method_counts["unclassified"] = method_counts.get("unclassified", 0) + 1
+                        logger.debug(
+                            "Classify %d/%d [unclassified] %s -> %s (next run)",
+                            i,
+                            total_cls,
+                            item.scanned.relpath,
+                            domain,
+                        )
+                    else:
+                        if item.reason == "resume_classify":
+                            self.db.archive_generation(file_id, keep=keep)
+                        self.db.update_after_classify(file_id, cls_result, CLASSIFICATION_VERSION)
+                        if cls_result.domain not in result.domains_touched:
+                            result.domains_touched.append(cls_result.domain)
+                        key = "cached" if cls_result.cached else cls_result.method
+                        method_counts[key] = method_counts.get(key, 0) + 1
+                        # confidence is float | None: the model does not always
+                        # fill the field in usably, and "%.2f" on None would make
+                        # logging drop the whole line with a TypeError.
+                        conf = (
+                            "n/a"
+                            if cls_result.confidence is None
+                            else f"{cls_result.confidence:.2f}"
+                        )
+                        logger.info(
+                            "Classify %d/%d [%s] %s -> %s (%s)",
+                            i,
+                            total_cls,
+                            key,
+                            item.scanned.relpath,
+                            cls_result.domain,
+                            conf,
+                        )
                     if i % 50 == 0 or i == total_cls:
                         logger.info("Classify: %d/%d %s", i, total_cls, method_counts)
                     progress.update("classify", i, total_cls, result.files_failed)
@@ -623,6 +671,10 @@ class PipelineOrchestrator:
             # How much repairing _resolve_key had to do on the keys this model
             # emitted. A quality signal that needs no gold labels; see log_resolve_stats().
             classifier.log_resolve_stats()
+
+            degraded = result.unclassified_summary_line()
+            if degraded:
+                logger.warning(degraded)
 
         result.status = "done"
         self.db.finish_run(result.run_id, result, rebuild_follows=rebuild_follows)
