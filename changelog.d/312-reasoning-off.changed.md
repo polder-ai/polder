@@ -3,6 +3,8 @@
   `enable_thinking` setting, which llama.cpp b11803 warns about at every start. The systemd and
   Windows installs also get the `--cache-ram 1024` prompt-cache cap that `tools/run-all.yaml`
   already had (#312).
-  Upgrading a systemd install: copy the new `inference-*.env` files to `/etc/polder/` again (or add
-  `POLDER_INFERENCE_REASONING=off` and `POLDER_INFERENCE_CACHE_RAM=1024` to your own), because the
-  unit no longer reads `POLDER_INFERENCE_CHAT_TEMPLATE_KWARGS`.
+  Upgrading: the systemd unit hardcodes `--reasoning off` and defaults the cache cap to 1024, so
+  existing `/etc/polder/inference-*.env` files keep working once the new unit is installed and
+  `systemctl daemon-reload` has run.
+  On Windows, run `deploy\windows\install-as-task.ps1` again to give existing tasks the new
+  arguments.

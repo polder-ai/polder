@@ -36,6 +36,9 @@ EnvironmentFile=/etc/polder/inference-%i.env
 # Never download anything at runtime.
 Environment=HF_HUB_OFFLINE=1
 
+# Default prompt-cache cap (MiB) for env files written before it existed; the env file wins.
+Environment=POLDER_INFERENCE_CACHE_RAM=1024
+
 # Model integrity: refuse to start unless the GGUF matches its pin in
 # tools/models.yaml. A non-zero exit fails the unit before llama-server runs.
 ExecStartPre=/opt/polder/.venv/bin/python /opt/polder/tools/download-models.py verify --only ${POLDER_INFERENCE_MODEL_NAME}
@@ -55,7 +58,7 @@ ExecStart=/opt/polder/runtime/llama.cpp/current/llama-server \
   --cache-ram ${POLDER_INFERENCE_CACHE_RAM} \
   --log-disable \
   --jinja \
-  --reasoning ${POLDER_INFERENCE_REASONING}
+  --reasoning off
 
 # Recover from crashes, but give up on a crash loop (StartLimit* above).
 Restart=on-failure

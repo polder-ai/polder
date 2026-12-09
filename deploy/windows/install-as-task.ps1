@@ -60,6 +60,7 @@ param(
     [int]$Threads = 4,
     [int]$CtxSize = 8192,
     [int]$NPredict = 2048,
+    [ValidateRange(0, 65536)]
     [int]$CacheRam = 1024,
     [switch]$AtLogOn,
     [switch]$SkipFirewallRule

@@ -62,7 +62,9 @@ def _systemd_flags(tier: str) -> dict[str, str]:
     block = re.search(r"^ExecStart=(.*?)(?:\n(?!\s)|\Z)", unit, re.M | re.S)
     assert block, "no ExecStart= in the systemd unit"
     command = block.group(1).replace("\\\n", " ")
-    env = _env_file(SYSTEMD_DIR / f"inference-{tier}.env")
+    # Environment= lines are defaults; values from the EnvironmentFile win (systemd's rule).
+    env = dict(re.findall(r"^Environment=(\w+)=(\S*)$", unit, re.M))
+    env.update(_env_file(SYSTEMD_DIR / f"inference-{tier}.env"))
     expanded = re.sub(r"\$\{(\w+)\}", lambda m: env[m.group(1)], command)
     return _flags(shlex.split(expanded))
 
@@ -106,6 +108,12 @@ def test_reasoning_is_off_and_the_prompt_cache_is_capped_everywhere():
     for name, flags in _all_paths().items():
         assert flags.get("--reasoning") == "off", name
         assert flags.get("--cache-ram") == "1024", name
+
+
+def test_the_installed_servers_bind_to_loopback_only():
+    # run-all sets the host outside extra_args, so only the install paths are checked here.
+    for name in ("systemd strict", "systemd general", "windows"):
+        assert _all_paths()[name].get("--host") == "127.0.0.1", name
 
 
 def test_no_path_uses_the_deprecated_chat_template_kwargs_flag():
