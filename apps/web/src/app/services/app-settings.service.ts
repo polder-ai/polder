@@ -53,6 +53,7 @@ const FIELD_ERROR_RULES: readonly {
   // The translation names single braces: a pair of them in the text would read as a placeholder.
   { pattern: /^must not contain \{\{ or \}\}/, key: 'errors.settings.field.braces' },
   { pattern: /^must be a color/, key: 'errors.settings.field.color' },
+  { pattern: /^fails the WCAG /, key: 'errors.settings.field.contrast' },
 ];
 
 /** The text for one refused value: the gateway's English reason, translated; else a generic one. */

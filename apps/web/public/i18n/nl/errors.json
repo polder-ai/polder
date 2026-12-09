@@ -109,11 +109,12 @@
     "locked": "Deze instellingen zijn vergrendeld in de serverconfiguratie.",
     "invalid_logo": "De server heeft de logobestanden geweigerd. Kies het bestand opnieuw.",
     "field": {
-      "length": "Gebruik 1 tot {{ max }} tekens.",
+      "length": "1 tot en met {{ max }} tekens",
       "namePattern": "Begin met een letter of cijfer. Gebruik alleen letters, cijfers, spaties en . ' -",
       "invisible": "Gebruik geen stuurtekens, onzichtbare tekens of regeleinden, en geen < of >.",
       "braces": "Gebruik { of } niet twee keer achter elkaar.",
       "color": "Gebruik een kleur in de vorm #rrggbb.",
+      "contrast": "Te weinig contrast met de achtergrond. Kies een donkerdere of lichtere kleur.",
       "invalid": "Deze waarde is niet geldig."
     }
   },

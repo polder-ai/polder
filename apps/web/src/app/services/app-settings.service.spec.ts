@@ -122,6 +122,11 @@ describe('settingFieldError', () => {
     ],
     ['must not contain {{ or }}', 'errors.settings.field.braces', undefined],
     ['must be a color in the form #rrggbb, got "red"', 'errors.settings.field.color', undefined],
+    [
+      'fails the WCAG 2.2 AA contrast in the light theme: 2.1:1 text on background (needs 4.5:1)',
+      'errors.settings.field.contrast',
+      undefined,
+    ],
     ['must be one of en, nl', 'errors.settings.field.invalid', undefined],
     ['is not a known setting', 'errors.settings.field.invalid', undefined],
   ])('maps "%s" to %s', (reason, key, params) => {

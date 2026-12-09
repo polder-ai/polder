@@ -17,6 +17,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { TranslocoService } from '@jsverse/transloco';
 import {
+  type AppSettingKey,
   type AppSettings,
   type AppSettingsResponse,
   type AppSettingsUpdate,
@@ -168,21 +169,41 @@ describe('changedThemes', () => {
 describe('changedSettings / flatSettings', () => {
   it('names only the keys that differ', () => {
     const saved = flatSettings(SETTINGS);
-    expect(changedSettings(saved, saved)).toEqual({});
-    expect(changedSettings(saved, { ...saved, language: 'nl', 'assistant.name': 'Fien' })).toEqual({
+    expect(changedSettings(saved, saved, [])).toEqual({});
+    expect(changedSettings(saved, { ...saved, language: 'nl', 'assistant.name': 'Fien' }, []),
+    ).toEqual({
       'assistant.name': 'Fien',
       language: 'nl',
     });
   });
 
-  it('sends null for an emptied name, never for another key', () => {
+  it('sends null for an emptied name with a stored override, never for another key', () => {
+    const saved = flatSettings(SETTINGS);
+    const overridden: AppSettingKey[] = ['branding.productName', 'assistant.name'];
+    expect(
+      changedSettings(
+        saved,
+        { ...saved, 'branding.productName': ' ', 'assistant.name': '' },
+        overridden,
+      ),
+    ).toEqual({ 'branding.productName': null, 'assistant.name': null });
+    expect(
+      changedSettings(saved, { ...saved, 'branding.colors.dark.accent': '' }, overridden),
+    ).toEqual({ 'branding.colors.dark.accent': '' });
+  });
+
+  it('leaves an emptied name without a stored override out: nothing to reset', () => {
     const saved = flatSettings(SETTINGS);
     expect(
-      changedSettings(saved, { ...saved, 'branding.productName': ' ', 'assistant.name': '' }),
-    ).toEqual({ 'branding.productName': null, 'assistant.name': null });
-    expect(changedSettings(saved, { ...saved, 'branding.colors.dark.accent': '' })).toEqual({
-      'branding.colors.dark.accent': '',
-    });
+      changedSettings(saved, { ...saved, 'branding.productName': ' ', 'assistant.name': '' }, []),
+    ).toEqual({});
+    expect(
+      changedSettings(
+        saved,
+        { ...saved, 'branding.productName': '', 'assistant.name': 'Fien' },
+        ['assistant.name'],
+      ),
+    ).toEqual({ 'assistant.name': 'Fien' });
   });
 });
 
@@ -315,7 +336,7 @@ describe('SettingsPageComponent', () => {
     await settle(fixture);
     expect(errors()).toEqual([
       'Gebruik { of } niet twee keer achter elkaar.',
-      'Gebruik 1 tot 24 tekens.',
+      '1 tot en met 24 tekens',
     ]);
   });
 
@@ -353,6 +374,38 @@ describe('SettingsPageComponent', () => {
     expect(q<HTMLInputElement>(el, 'productName').value).toBe('Polder AI');
     expect(q<HTMLInputElement>(el, 'assistantName').value).toBe('Berta');
     expect(el.querySelector('.field-error')).toBeNull();
+  });
+
+  it('does not send or mark dirty a blank name without an override, and shows the name again on blur', async () => {
+    const { fixture, el, sent } = await setup();
+    const productName = q<HTMLInputElement>(el, 'productName');
+
+    type(productName, '');
+    fixture.detectChanges();
+    expect(q<HTMLButtonElement>(el, 'settings-save').disabled).toBe(true);
+
+    productName.dispatchEvent(new Event('blur'));
+    fixture.detectChanges();
+    expect(productName.value).toBe('Polder AI');
+
+    // Another edit saves; the blank name is left out of the body.
+    type(q<HTMLInputElement>(el, 'assistantName'), '  ');
+    type(q<HTMLSelectElement>(el, 'language'), 'nl', 'change');
+    fixture.detectChanges();
+    q<HTMLButtonElement>(el, 'settings-save').click();
+    await settle(fixture);
+    expect(sent).toEqual([{ language: 'nl' }]);
+    expect(q<HTMLInputElement>(el, 'assistantName').value).toBe('Berta');
+  });
+
+  it('keeps a blank name with an override blank on blur until Save resets it', async () => {
+    const { fixture, el } = await setup(async () => response({ overridden: ['assistant.name'] }));
+    const input = q<HTMLInputElement>(el, 'assistantName');
+    type(input, '');
+    input.dispatchEvent(new Event('blur'));
+    fixture.detectChanges();
+    expect(input.value).toBe('');
+    expect(q<HTMLButtonElement>(el, 'settings-save').disabled).toBe(false);
   });
 
   it('is read-only with a note when the settings are locked', async () => {

@@ -19,8 +19,9 @@
  * a partial update), then applies the new branding at once and reloads the
  * capabilities, so the assistant's name in the chat follows. A 400 shows the
  * API's reason under each rejected field, in the page's language. An emptied
- * product name or assistant name is sent as null: the gateway then returns
- * the default. With `settings.locked` in
+ * product name or assistant name is sent as null when it has a stored override: the gateway then
+ * returns the default. Without an override a blank name is no change, and the name that applies
+ * shows again when the field loses focus. With `settings.locked` in
  * polder.yaml every field is read-only and a note says why.
  *
  * In single-user mode (the capabilities say `admin`) the page offers "Sign out": POST
@@ -156,13 +157,23 @@ const RESETTABLE_KEYS: readonly AppSettingKey[] = ['branding.productName', 'assi
 
 /**
  * The keys whose value differs from `saved`, as a PUT body. An emptied name (blank counts) is
- * null: the gateway removes the override and returns the default.
+ * null when the key has a stored override (`overridden`): the gateway removes it and returns the
+ * default. Without an override there is nothing to reset, and the gateway refuses a null as "the
+ * body changes nothing", so a blank name is no change: the key is left out.
  */
-export function changedSettings(saved: Values, edited: Values): AppSettingsUpdate {
+export function changedSettings(
+  saved: Values,
+  edited: Values,
+  overridden: readonly AppSettingKey[],
+): AppSettingsUpdate {
   const body: AppSettingsUpdate = {};
   for (const key of Object.keys(edited) as AppSettingKey[]) {
     if (edited[key] === saved[key]) continue;
-    body[key] = RESETTABLE_KEYS.includes(key) && edited[key].trim() === '' ? null : edited[key];
+    if (RESETTABLE_KEYS.includes(key) && edited[key].trim() === '') {
+      if (overridden.includes(key)) body[key] = null;
+      continue;
+    }
+    body[key] = edited[key];
   }
   return body;
 }
@@ -200,6 +211,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                 data-testid="productName"
                 [value]="v['branding.productName']"
                 (input)="set('branding.productName', $event)"
+                (blur)="restoreName('branding.productName')"
               />
               <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
               @if (fieldError('branding.productName'); as e) {
@@ -317,6 +329,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                 data-testid="assistantName"
                 [value]="v['assistant.name']"
                 (input)="set('assistant.name', $event)"
+                (blur)="restoreName('assistant.name')"
               />
               <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
               @if (fieldError('assistant.name'); as e) {
@@ -530,6 +543,8 @@ export class SettingsPageComponent {
 
   /** What the gateway last said. */
   private readonly stored = signal<Values | null>(null);
+  /** The keys with a stored override, as the gateway last said. */
+  private readonly overridden = signal<readonly AppSettingKey[]>([]);
   /** The form's current values; null until loaded. */
   protected readonly values = signal<Values | null>(null);
   protected readonly locked = signal(false);
@@ -546,7 +561,7 @@ export class SettingsPageComponent {
     const saved = this.stored();
     const values = this.values();
     return (
-      saved !== null && values !== null && Object.keys(changedSettings(saved, values)).length > 0
+      saved !== null && values !== null && Object.keys(changedSettings(saved, values, this.overridden())).length > 0
     );
   });
 
@@ -643,6 +658,17 @@ export class SettingsPageComponent {
     this.clearContrastError();
   }
 
+  /**
+   * A name left blank without a stored override has nothing to reset: show the name that applies
+   * again when the field loses focus. A name with an override stays blank until Save resets it.
+   */
+  protected restoreName(key: 'branding.productName' | 'assistant.name'): void {
+    const saved = this.stored();
+    const values = this.values();
+    if (!saved || !values || values[key].trim() !== '' || this.overridden().includes(key)) return;
+    this.values.set({ ...values, [key]: saved[key] });
+  }
+
   private async load(): Promise<void> {
     try {
       this.show(await this.api.get());
@@ -656,7 +682,7 @@ export class SettingsPageComponent {
     const saved = this.stored();
     const values = this.values();
     if (!saved || !values || this.locked()) return;
-    const body = changedSettings(saved, values);
+    const body = changedSettings(saved, values, this.overridden());
     if (Object.keys(body).length === 0) return;
     if (this.contrastBlocked()) {
       this.saveError.set(i18nText(CONTRAST_BLOCKED));
@@ -702,6 +728,7 @@ export class SettingsPageComponent {
   private show(res: AppSettingsResponse): void {
     const flat = flatSettings(res.settings);
     this.stored.set(flat);
+    this.overridden.set(res.overridden);
     this.values.set(flat);
     this.locked.set(res.locked);
     this.logoId.set(res.logoId ?? null);

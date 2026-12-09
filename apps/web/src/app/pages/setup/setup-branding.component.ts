@@ -79,6 +79,7 @@ type Values = Record<AppSettingKey, string>;
               data-testid="branding-productName"
               [value]="v['branding.productName']"
               (input)="set('branding.productName', $event)"
+              (blur)="restoreName('branding.productName')"
             />
             <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
             @if (fieldError('branding.productName'); as e) {
@@ -95,6 +96,7 @@ type Values = Record<AppSettingKey, string>;
               data-testid="branding-assistantName"
               [value]="v['assistant.name']"
               (input)="set('assistant.name', $event)"
+              (blur)="restoreName('assistant.name')"
             />
             <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
             @if (fieldError('assistant.name'); as e) {
@@ -271,6 +273,7 @@ export class SetupBrandingComponent {
   protected readonly roles = PALETTE_ROLES;
 
   private readonly stored = signal<Values | null>(null);
+  private readonly overridden = signal<readonly AppSettingKey[]>([]);
   protected readonly values = signal<Values | null>(null);
   protected readonly locked = signal(false);
   protected readonly saving = signal(false);
@@ -283,7 +286,7 @@ export class SetupBrandingComponent {
     const saved = this.stored();
     const values = this.values();
     return (
-      saved !== null && values !== null && Object.keys(changedSettings(saved, values)).length > 0
+      saved !== null && values !== null && Object.keys(changedSettings(saved, values, this.overridden())).length > 0
     );
   });
 
@@ -334,6 +337,14 @@ export class SetupBrandingComponent {
     this.values.update((v) => (v ? { ...v, [key]: value } : v));
   }
 
+  /** A name left blank without a stored override shows the name that applies again on blur. */
+  protected restoreName(key: 'branding.productName' | 'assistant.name'): void {
+    const saved = this.stored();
+    const values = this.values();
+    if (!saved || !values || values[key].trim() !== '' || this.overridden().includes(key)) return;
+    this.values.set({ ...values, [key]: saved[key] });
+  }
+
   protected applyFix(key: AppSettingKey, hex: string): void {
     this.values.update((v) => (v ? { ...v, [key]: hex } : v));
   }
@@ -378,7 +389,7 @@ export class SetupBrandingComponent {
     this.saveError.set(null);
     this.fieldErrors.set({});
     try {
-      const res = await this.api.update(changedSettings(saved, values));
+      const res = await this.api.update(changedSettings(saved, values, this.overridden()));
       this.show(res);
       this.branding.apply({ ...res.settings.branding, logoId: res.logoId });
       this.capabilities.reload();
@@ -399,6 +410,7 @@ export class SetupBrandingComponent {
   private show(res: AppSettingsResponse): void {
     const flat = flatSettings(res.settings);
     this.stored.set(flat);
+    this.overridden.set(res.overridden);
     this.values.set(flat);
     this.locked.set(res.locked);
     this.logoId.set(res.logoId ?? null);

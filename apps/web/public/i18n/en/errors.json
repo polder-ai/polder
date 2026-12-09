@@ -114,6 +114,7 @@
       "invisible": "Do not use control, invisible, or line-break characters, or < and >.",
       "braces": "Do not use { or } twice in a row.",
       "color": "Use a color in the form #rrggbb.",
+      "contrast": "Not enough contrast with the background. Choose a darker or lighter color.",
       "invalid": "This value is not valid."
     }
   },
