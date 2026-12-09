@@ -562,14 +562,21 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         /* Compact header: menu, logo (in place of the title) and
            the icon-only admin/language/theme/auth controls in one row. */
         .header {
-          flex-wrap: wrap;
+          flex-wrap: nowrap;
           justify-content: flex-start;
-          gap: 8px 0;
+          gap: 0;
           padding: 8px;
         }
+        .hamburger-btn {
+          flex: none;
+        }
+        /* The logo gives way to the controls (a long name is cut with an
+           ellipsis) so the row does not wrap down to 360 px and the header keeps
+           its height. */
         .header-logo {
           display: flex;
-          flex-shrink: 0;
+          flex: 0 1 auto;
+          min-width: 76px;
           margin: 0 auto 0 4px;
         }
         .header-title {
@@ -627,6 +634,19 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         .sidebar ::ng-deep .icon-btn {
           min-width: 44px;
           min-height: 44px;
+        }
+      }
+      /* Below 360 px one row cannot hold all the controls (WCAG 1.4.10, reflow at
+         320 px): the header wraps again instead of overflowing sideways. */
+      @media (max-width: 359px) {
+        .header {
+          flex-wrap: wrap;
+          row-gap: 8px;
+        }
+        /* The line breaks on the logo's smallest width, so only controls that
+           cannot fit even beside a squeezed logo move to a second row. */
+        .header-logo {
+          flex: 1 1 76px;
         }
       }
       /* Reduced motion: the drawer opens and closes at once (no slide, no
