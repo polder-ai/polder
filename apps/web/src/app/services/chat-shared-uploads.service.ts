@@ -13,7 +13,8 @@
  * Before the first file the page asks for a one-time confirmation that names
  * the folder (`IndexStatus.uploadsFolder`, read with the admin-only index
  * status); `confirmed` remembers the answer in this browser, per user and per
- * folder (sharedUploadConfirmedKey), so another administrator, or a changed
+ * folder (sharedUploadConfirmedKey, which keeps a digest of the path, not the
+ * path itself), so another administrator, or a changed
  * `uploads.subfolder` or first root, asks again. The folder is read once the
  * upload is offered, so the answer is known before the click that needs it.
  *
@@ -65,10 +66,24 @@ export const SHARED_UPLOAD_CONFIRMED_KEY_PREFIX = 'polder.sharedUploadConfirmed'
 
 /**
  * localStorage key: `userId` confirmed adding files to the shared folder at `folderPath`.
- * Both parts are percent-encoded, so neither can run into the other.
+ * The user id is percent-encoded, so it cannot run into the next part; the folder is kept only
+ * as its folderDigest, so the browser's storage never holds the path.
  */
 export function sharedUploadConfirmedKey(userId: string, folderPath: string): string {
-  return `${SHARED_UPLOAD_CONFIRMED_KEY_PREFIX}:${encodeURIComponent(userId)}:${encodeURIComponent(folderPath)}`;
+  return `${SHARED_UPLOAD_CONFIRMED_KEY_PREFIX}:${encodeURIComponent(userId)}:${folderDigest(folderPath)}`;
+}
+
+/**
+ * FNV-1a (32 bit) of the UTF-8 bytes of `folderPath`, as 8 hex digits. It only has to tell one
+ * user's folders apart, and it is synchronous (crypto.subtle is async, and missing outside a
+ * secure context), so `confirmed` can stay a computed signal.
+ */
+export function folderDigest(folderPath: string): string {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(folderPath)) {
+    hash = Math.imul(hash ^ byte, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 /** The folder for the confirmation: its path, or null when it could not be read. */

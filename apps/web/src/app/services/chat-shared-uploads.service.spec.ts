@@ -20,6 +20,7 @@ import { CapabilitiesService } from './capabilities.service';
 import {
   ChatSharedUploads,
   SHARED_UPLOAD_CONFIRMED_KEY_PREFIX,
+  folderDigest,
   sharedUploadConfirmedKey,
 } from './chat-shared-uploads.service';
 import { CURRENT_USER_ID } from './identity.service';
@@ -216,11 +217,30 @@ describe('ChatSharedUploads', () => {
     store.confirm();
     expect(store.confirmed()).toBe(true);
     expect(localStorage.getItem(sharedUploadConfirmedKey(USER, FOLDER))).toBe('1');
+    // The key names the folder by a digest only: the browser's storage never holds the path.
+    const stored = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '');
+    expect(stored.filter((key) => key.startsWith(SHARED_UPLOAD_CONFIRMED_KEY_PREFIX))).toEqual([
+      `${SHARED_UPLOAD_CONFIRMED_KEY_PREFIX}:${USER}:${folderDigest(FOLDER)}`,
+    ]);
+    expect(stored.some((key) => key.includes('srv') || key.includes('Polder%20uploads'))).toBe(
+      false,
+    );
 
     // A new page in this browser knows it as soon as the folder is read.
     TestBed.resetTestingModule();
     await setup();
     expect(store.confirmed()).toBe(true);
+  });
+
+  it('names a folder by the FNV-1a digest of its UTF-8 path', () => {
+    // Published FNV-1a 32-bit test vectors.
+    expect(folderDigest('')).toBe('811c9dc5');
+    expect(folderDigest('a')).toBe('e40c292c');
+    expect(folderDigest('foobar')).toBe('bf9cf968');
+    expect(folderDigest('/srv/docs/Polder uploads')).toMatch(/^[0-9a-f]{8}$/);
+    expect(folderDigest('/srv/docs/Überweisungen')).not.toBe(
+      folderDigest('/srv/docs/Uberweisungen'),
+    );
   });
 
   it('asks another administrator in this browser again', async () => {

@@ -46,7 +46,6 @@ Logs carry upload ids, sizes and sha256 digests; the stored name only at DEBUG l
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import errno
 import hashlib
 import logging
@@ -244,8 +243,11 @@ class UploadsService:
             )
         except BaseException:
             # Without a record nobody could delete it: take the file out again, the safe way.
-            with contextlib.suppress(Exception):
+            try:
                 remove_unchanged(target.root_path, relpath, sha256)
+            except Exception:
+                # No exception text: it could name the path.
+                logger.warning("Upload %s: the unrecorded file could not be removed", upload_id)
             raise
         logger.debug("Upload %s stored as %r", upload_id, path.name)
         return path.name

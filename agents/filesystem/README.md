@@ -408,6 +408,8 @@ the user's view is in [Add a file to the shared documents](../../docs/shared-upl
 gateway checks the file as it checks a project upload and streams it to this agent, which owns
 the write:
 
+- **Not on Windows yet.** Without directory descriptors (`dir_fd`) the agent refuses these
+  uploads (`unsupported_platform`) and reports no uploads folder, until a handle-based write lands.
 - **Where.** Into `uploads.subfolder` (default `Polder uploads`) of the first enabled root in
   `sources.roots`, the first entry `GET /status` lists under `index.roots`. The agent creates the
   subfolder when it is missing. It refuses when the root cannot be reached, when any part of the

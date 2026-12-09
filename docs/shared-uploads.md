@@ -46,6 +46,9 @@ name is taken, it adds a number, such as `Report (2).pdf`.
 Polder does not offer the entry when it cannot write to that folder, for example when the first
 folder of the index cannot be reached, or when `Polder uploads` is a link to another place.
 
+On Windows, Polder does not offer the entry yet: it cannot yet write there in a way that a folder
+link swapped in at the same moment could not redirect.
+
 ## What to know first
 
 - **Everyone can read it.** The file becomes part of the shared documents, with the same access
@@ -63,6 +66,7 @@ folder of the index cannot be reached, or when `Polder uploads` is a link to ano
 - A personal inbox for users who are not administrators. For now, they add files to a
   [project](projects.md).
 - Deleting an uploaded file from the chat box.
+- Adding a file to the shared documents on Windows.
 
 For the reasoning behind upload targets, read
 [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md).

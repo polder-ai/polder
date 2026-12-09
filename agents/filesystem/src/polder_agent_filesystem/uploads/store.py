@@ -9,14 +9,13 @@ projects directory (which the scan never enters). A refusal is :class:`TargetUna
 ``reason`` names no path.
 
 **No race with a swapped folder.** A folder in the subfolder can be replaced by a link between
-the check and the write. Where the platform has ``dir_fd`` (Linux, macOS), every step below the
-root goes through directory descriptors: each component is created with ``mkdir`` relative to its
-parent's descriptor and opened with ``O_NOFOLLOW``, and the file is created relative to the
-folder's descriptor, which stays open from the check to the last byte, so a link is never
-followed. Without ``dir_fd`` (Windows), the file is created by path, and before a byte is written
-the real path of the created file (``os.path.realpath`` while the handle is open, which keeps the
-folders on its path from being renamed) must be the real root joined with the subfolder and the
-name; otherwise it is removed and the write refused.
+the check and the write. Every step below the root goes through directory descriptors
+(``dir_fd``): each component is created with ``mkdir`` relative to its parent's descriptor and
+opened with ``O_NOFOLLOW``, and the file is created relative to the folder's descriptor, which
+stays open from the check to the last byte, so a link is never followed. The folder can still be
+renamed to a place outside the root during a long copy, but that needs write access to the
+destination already and so gives nothing new. Without ``dir_fd`` (Windows) uploads to the
+documents folder are refused (``unsupported_platform``) until a handle-based write lands.
 
 **The write** (:func:`write_exclusive`) copies an already checked staging file into the target
 folder under the first free name of :func:`names.candidate_names`, each tried with an exclusive
@@ -26,10 +25,10 @@ file was created in (it was moved, or a link took its place), the file is remove
 refused. A failed copy removes what it wrote.
 
 **The delete** (:func:`remove_unchanged`) removes only the regular file the agent wrote, with the
-recorded content. With ``dir_fd`` it opens the file below the folder's descriptor (``O_NOFOLLOW``),
-hashes that open file, checks that the name still refers to it (same device and inode) and that the
-folder is still in its place, and unlinks the name relative to the folder's descriptor. Without
-``dir_fd`` it checks the real path before hashing and again right before the unlink.
+recorded content. It opens the file below the folder's descriptor (``O_NOFOLLOW``), hashes that
+open file, checks that the name still refers to it (same device and inode) and that the folder is
+still in its place, and unlinks the name relative to the folder's descriptor. Without ``dir_fd``
+it refuses (:class:`FileChanged`) and keeps the file.
 
 **The records** (:class:`UploadRecords`, ``<uploads.dir>/uploads.db``) keep, per upload id, the
 root it went to, the path relative to that root, the SHA-256 and size of the content, the time,
@@ -42,6 +41,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import io
 import os
 import shutil
 import sqlite3
@@ -51,7 +51,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePath, PurePosixPath
-from typing import IO, Any
+from typing import IO, Any, BinaryIO, Literal
 
 from polder_agent_filesystem.config import Settings, SourceRootConfig
 from polder_agent_filesystem.uploads.names import candidate_names
@@ -206,12 +206,22 @@ def _still_in_place(root: Path, parts: Sequence[str], folder_fd: int) -> bool:
     return (now.st_dev, now.st_ino) == (held.st_dev, held.st_ino)
 
 
-# --- real paths (platforms without dir_fd) --------------------------------------------------------
+def _fdopen(fd: int, mode: Literal["rb", "wb"]) -> BinaryIO:
+    """A buffered file object that owns ``fd``; ``fd`` is closed when this fails, never leaked.
 
-
-def _is_at(path: Path, expected: Path) -> bool:
-    """True when ``path`` really is ``expected``: no link or junction on the way leads elsewhere."""
-    return os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.fspath(expected))
+    Built in two steps so the descriptor is closed exactly once: a failed ``FileIO`` leaves it
+    open (closed here), a failed buffer closes it through the ``FileIO``.
+    """
+    try:
+        raw = io.FileIO(fd, mode, closefd=True)
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        return io.BufferedWriter(raw) if mode == "wb" else io.BufferedReader(raw)
+    except BaseException:
+        raw.close()
+        raise
 
 
 def resolve_target(settings: Settings, *, create: bool) -> Target:
@@ -219,8 +229,10 @@ def resolve_target(settings: Settings, *, create: bool) -> Target:
 
     With ``create`` false nothing is created: a missing subfolder is returned as it would be,
     after the existing part of it passed the same checks, and its nearest existing ancestor must
-    be writable.
+    be writable. Without ``dir_fd`` the reason is always ``unsupported_platform``.
     """
+    if not _USE_DIR_FD:
+        raise TargetUnavailable("unsupported_platform")
     found = first_root(settings)
     if found is None:
         raise TargetUnavailable("no_root")
@@ -234,7 +246,7 @@ def resolve_target(settings: Settings, *, create: bool) -> Target:
         raise TargetUnavailable("root_unreachable") from None
     parts = PurePosixPath(settings.uploads.subfolder).parts
 
-    if create and _USE_DIR_FD:
+    if create:
         # Created through descriptors: a component swapped for a link is never followed.
         os.close(_open_folder(root_path, parts, create=True))
     folder = root_path
@@ -247,14 +259,8 @@ def resolve_target(settings: Settings, *, create: bool) -> Target:
             if is_link(folder):
                 raise TargetUnavailable("link")
             if not folder.exists():
-                if not create or _USE_DIR_FD:
-                    missing = True
-                    continue
-                folder.mkdir(exist_ok=True)
-                # Without dir_fd a link can still take its place: checked here and, for the
-                # file itself, again after its exclusive create (write_exclusive).
-                if is_link(folder):
-                    raise TargetUnavailable("link")
+                missing = True
+                continue
             if not folder.is_dir():
                 raise TargetUnavailable("not_a_folder")
         existing = folder
@@ -304,7 +310,7 @@ def write_exclusive(source: Path, target: Target, stem: str, extension: str) -> 
     failed copy removes its partial file.
     """
     if not _USE_DIR_FD:
-        return _write_by_path(source, target, stem, extension)
+        raise TargetUnavailable("unsupported_platform")
     folder_fd = _open_folder(target.root_path, target.parts, create=True)
     try:
         for name in candidate_names(stem, extension):
@@ -313,7 +319,7 @@ def write_exclusive(source: Path, target: Target, stem: str, extension: str) -> 
             except FileExistsError:
                 continue
             try:
-                with open(fd, "wb", closefd=True) as handle:
+                with _fdopen(fd, "wb") as handle:
                     if not _still_in_place(target.root_path, target.parts, folder_fd):
                         raise TargetUnavailable("moved")
                     _copy(source, handle)
@@ -327,30 +333,6 @@ def write_exclusive(source: Path, target: Target, stem: str, extension: str) -> 
         os.close(folder_fd)
 
 
-def _write_by_path(source: Path, target: Target, stem: str, extension: str) -> Path:
-    """write_exclusive without dir_fd: by path, the created file's real path checked first."""
-    expected_folder = target.real_root.joinpath(*target.parts)
-    for name in candidate_names(stem, extension):
-        path = target.folder / name
-        try:
-            handle = open(path, "xb")  # noqa: SIM115 - closed below, removed on failure
-        except FileExistsError:
-            continue
-        try:
-            with handle:
-                # On Windows the open handle keeps the folders on its path from being renamed,
-                # so the real path checked here is where the bytes go.
-                if not _is_at(path, expected_folder / name):
-                    raise TargetUnavailable("moved")
-                _copy(source, handle)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                path.unlink()
-            raise
-        return path
-    raise NoFreeName()
-
-
 def _sha256_of(handle: IO[bytes]) -> str:
     digest = hashlib.sha256()
     while chunk := handle.read(_CHUNK):
@@ -358,25 +340,21 @@ def _sha256_of(handle: IO[bytes]) -> str:
     return digest.hexdigest()
 
 
-def file_sha256(path: Path) -> str:
-    """SHA-256 of a file's bytes."""
-    with open(path, "rb") as handle:
-        return _sha256_of(handle)
-
-
 def remove_unchanged(root_path: str | Path, relpath: str, sha256: str) -> bool:
     """Delete ``root_path/relpath`` when it is the regular file with content ``sha256``.
 
     Returns False when the file (or its folder, or the root) is gone. Raises
     :class:`FileChanged` when the path is now a link or has a link on the way, is not a regular
-    file, lies elsewhere, or has other content; ``OSError`` when it cannot be read or removed.
+    file, lies elsewhere, or has other content, and always without ``dir_fd`` (the file stays);
+    ``OSError`` when it cannot be read or removed.
     """
+    if not _USE_DIR_FD:
+        # No safe delete by path (module docstring); the agent writes nothing there either.
+        raise FileChanged()
     root = Path(root_path)
     parts = PurePath(relpath).parts
     if not parts or PurePath(relpath).is_absolute() or any(p in ("", ".", "..") for p in parts):
         raise FileChanged()
-    if not _USE_DIR_FD:
-        return _remove_by_path(root, parts, sha256)
     *dirs, name = parts
     try:
         folder_fd = _open_folder(root, dirs, create=False)
@@ -395,7 +373,7 @@ def remove_unchanged(root_path: str | Path, relpath: str, sha256: str) -> bool:
             if exc.errno in _LINK_ERRNOS:
                 raise FileChanged() from None
             raise
-        with open(fd, "rb", closefd=True) as handle:
+        with _fdopen(fd, "rb") as handle:
             held = os.fstat(handle.fileno())
             if not stat.S_ISREG(held.st_mode) or _sha256_of(handle) != sha256:
                 raise FileChanged()
@@ -408,22 +386,6 @@ def remove_unchanged(root_path: str | Path, relpath: str, sha256: str) -> bool:
         return True
     finally:
         os.close(folder_fd)
-
-
-def _remove_by_path(root: Path, parts: Sequence[str], sha256: str) -> bool:
-    """remove_unchanged without dir_fd: the real path checked before the hash and the unlink."""
-    path = root.joinpath(*parts)
-    if not os.path.lexists(path):
-        return False
-    expected = root.resolve(strict=True).joinpath(*parts)
-    if is_link(path) or not path.is_file() or not _is_at(path, expected):
-        raise FileChanged()
-    if file_sha256(path) != sha256:
-        raise FileChanged()
-    if not _is_at(path, expected):  # a folder on the way swapped for a link meanwhile
-        raise FileChanged()
-    path.unlink()
-    return True
 
 
 def abspath_of(record: dict[str, Any]) -> str:

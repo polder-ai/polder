@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import io
 import logging
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
 
@@ -33,6 +35,11 @@ UID2 = "50be8fa3-6172-4394-8fe0-5b6c7d8e9fa0"
 TOKEN = "test-only-projects-token-0123456789"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 TEXT = b"Kiwi growers in the valley harvest in May. The kiwi crop was large this year.\n" * 3
+
+#: Tests that need a successful write: without dir_fd (Windows) the documents folder is refused.
+dir_fd_only = pytest.mark.skipif(
+    not uploads_store._USE_DIR_FD, reason="no dir_fd here: uploads to the folder are refused"
+)
 
 
 class _Scheduler:
@@ -168,6 +175,7 @@ def test_with_projects_switched_off_the_routes_answer_503(settings, db, schedule
 # --- the write -----------------------------------------------------------------------------------
 
 
+@dir_fd_only
 def test_an_upload_lands_in_the_subfolder_of_the_first_enabled_root(client, settings, scheduler):
     response = _put(client)
     assert response.status_code == 202, response.text
@@ -187,6 +195,7 @@ def test_an_upload_lands_in_the_subfolder_of_the_first_enabled_root(client, sett
     assert (Path(settings.uploads.dir) / RECORDS_FILE).is_file()
 
 
+@dir_fd_only
 def test_the_client_name_never_leaves_the_folder(client, settings):
     response = _put(client, name="../../../outside/CON.txt")
     assert response.status_code == 202, response.text
@@ -195,6 +204,7 @@ def test_the_client_name_never_leaves_the_folder(client, settings):
     assert not (Path(settings.sources.roots[1].path).parent / "outside").exists()
 
 
+@dir_fd_only
 def test_a_taken_name_gets_a_number_and_nothing_is_overwritten(client, settings):
     folder = _folder(settings)
     folder.mkdir()
@@ -207,6 +217,7 @@ def test_a_taken_name_gets_a_number_and_nothing_is_overwritten(client, settings)
     assert (folder / "Kiwi report (2).txt").read_bytes() == TEXT
 
 
+@dir_fd_only
 def test_the_same_id_twice_is_a_conflict(client, settings):
     assert _put(client).status_code == 202
     response = _put(client, name="other.txt")
@@ -215,6 +226,7 @@ def test_the_same_id_twice_is_a_conflict(client, settings):
     assert [p.name for p in _folder(settings).iterdir()] == ["Kiwi report.txt"]
 
 
+@dir_fd_only
 @pytest.mark.parametrize("target", ["inside", "outside"])
 def test_a_linked_subfolder_is_refused(client, settings, tmp_path, target):
     root = Path(settings.sources.roots[1].path)
@@ -234,13 +246,12 @@ def test_a_linked_subfolder_is_refused(client, settings, tmp_path, target):
 # --- a folder swapped for a link during the write or the delete -----------------------------------
 
 
-@pytest.fixture(params=["dir_fd", "by_path"])
-def write_mode(request, monkeypatch):
-    """Both ways of the store: directory descriptors (Linux, macOS) and real paths (Windows)."""
-    if request.param == "dir_fd" and not uploads_store._USE_DIR_FD:
+@pytest.fixture
+def write_mode() -> str:
+    """The store's only way to write: directory descriptors (Linux, macOS)."""
+    if not uploads_store._USE_DIR_FD:
         pytest.skip("no dir_fd on this platform")
-    monkeypatch.setattr(uploads_store, "_USE_DIR_FD", request.param == "dir_fd")
-    return request.param
+    return "dir_fd"
 
 
 def _symlinks_or_skip(tmp_path: Path) -> None:
@@ -355,6 +366,99 @@ def test_a_failed_write_is_refused_without_the_path_in_the_log(
     assert not any(record.exc_info for record in caplog.records)
 
 
+@dir_fd_only
+def test_a_failed_record_removes_the_file_and_a_failed_removal_logs_only_the_id(
+    client, settings, monkeypatch, caplog
+):
+    secret = "/srv/secret-share/Polder uploads/Kiwi report.txt"
+
+    def no_record(self, record):
+        raise RuntimeError("records database unavailable")
+
+    def no_removal(root_path, relpath, sha256):
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES), secret)
+
+    monkeypatch.setattr(uploads_store.UploadRecords, "add", no_record)
+    monkeypatch.setattr(uploads_api, "remove_unchanged", no_removal)
+    caplog.set_level(logging.DEBUG, logger="filesystem.uploads.api")
+    assert _put(client).status_code == 500
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in warnings] == [
+        f"Upload {UID}: the unrecorded file could not be removed"
+    ]
+    assert not any(r.exc_info for r in warnings)
+    assert not any("secret-share" in r.getMessage() for r in caplog.records)
+
+
+class _Boom(Exception):
+    pass
+
+
+def _raise_boom(*args: Any, **kwargs: Any) -> Any:
+    raise _Boom()
+
+
+@pytest.mark.parametrize("failing", ["FileIO", "BufferedWriter"])
+def test_wrapping_a_descriptor_that_fails_closes_it_once(tmp_path, monkeypatch, failing):
+    path = tmp_path / "file.txt"
+    path.write_bytes(b"x")
+    fake_io = SimpleNamespace(
+        FileIO=_raise_boom if failing == "FileIO" else io.FileIO,
+        BufferedWriter=_raise_boom,
+        BufferedReader=_raise_boom,
+    )
+    monkeypatch.setattr(uploads_store, "io", fake_io)
+    fd = os.open(path, os.O_WRONLY)
+    # The original error comes through, not a second close's EBADF.
+    with pytest.raises(_Boom):
+        uploads_store._fdopen(fd, "wb")
+    with pytest.raises(OSError, match=rf"\[Errno {errno.EBADF}\]"):  # closed
+        os.fstat(fd)
+
+
+# --- without dir_fd (Windows): the documents folder is refused ------------------------------------
+
+
+def test_without_dir_fd_the_folder_is_not_offered_and_a_put_is_refused(
+    client, settings, scheduler, monkeypatch
+):
+    monkeypatch.setattr(uploads_store, "_USE_DIR_FD", False)
+    assert client.get("/status").json()["index"]["uploads_folder"] is None
+    response = _put(client)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "target_unavailable"}
+    with pytest.raises(uploads_store.TargetUnavailable) as refused:
+        uploads_store.resolve_target(settings, create=True)
+    assert refused.value.reason == "unsupported_platform"
+    assert not _folder(settings).exists()
+    assert not _staging(settings).exists() or not any(_staging(settings).iterdir())
+    assert scheduler.requests == 0
+
+
+def test_without_dir_fd_remove_unchanged_refuses_and_keeps_the_file(settings, monkeypatch):
+    root = Path(settings.sources.roots[1].path)
+    stored = _folder(settings) / "Kiwi report.txt"
+    stored.parent.mkdir()
+    stored.write_bytes(TEXT)
+    monkeypatch.setattr(uploads_store, "_USE_DIR_FD", False)
+    with pytest.raises(uploads_store.FileChanged):
+        uploads_store.remove_unchanged(
+            root, "Polder uploads/Kiwi report.txt", hashlib.sha256(TEXT).hexdigest()
+        )
+    assert stored.read_bytes() == TEXT
+
+
+@dir_fd_only
+def test_without_dir_fd_a_delete_is_refused_and_the_file_stays(client, settings, monkeypatch):
+    assert _put(client).status_code == 202
+    monkeypatch.setattr(uploads_store, "_USE_DIR_FD", False)
+    response = client.delete(f"/uploads/{UID}", headers=AUTH)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "changed"}
+    assert (_folder(settings) / "Kiwi report.txt").read_bytes() == TEXT
+    assert _status(client)["storedName"] == "Kiwi report.txt"  # the record stays
+
+
 def test_a_missing_first_root_is_refused(client, settings):
     Path(settings.sources.roots[1].path).rmdir()
     response = _put(client)
@@ -363,6 +467,7 @@ def test_a_missing_first_root_is_refused(client, settings):
     assert client.get("/status").json()["index"]["uploads_folder"] is None
 
 
+@dir_fd_only
 def test_a_nested_subfolder_is_created(client, settings):
     settings.uploads.subfolder = "Shared/From chat"
     assert _put(client).status_code == 202
@@ -370,6 +475,7 @@ def test_a_nested_subfolder_is_created(client, settings):
     assert (root / "Shared" / "From chat" / "Kiwi report.txt").read_bytes() == TEXT
 
 
+@dir_fd_only
 @pytest.mark.parametrize(
     ("body", "ext", "status", "detail"),
     [
@@ -408,6 +514,7 @@ def test_a_malformed_id_is_404(client, uid):
     assert client.delete(f"/uploads/{uid}", headers=AUTH).status_code == 404
 
 
+@dir_fd_only
 def test_no_file_name_in_the_logs_at_info(client, caplog):
     caplog.set_level(logging.INFO)
     assert _put(client, name="Secret merger plan.txt").status_code == 202
@@ -453,6 +560,7 @@ def _status(client: TestClient, uid: str = UID) -> dict[str, Any]:
     return response.json()
 
 
+@dir_fd_only
 def test_the_status_follows_the_index_run(client, settings, db):
     earlier = _start_run(db)
     _finish_run(db, earlier)
@@ -477,6 +585,7 @@ def test_the_status_follows_the_index_run(client, settings, db):
     assert _status(client)["status"] == "ready"
 
 
+@dir_fd_only
 def test_a_run_that_was_going_during_the_upload_does_not_count(client, settings, db):
     run = _start_run(db)
     assert _put(client).status_code == 202
@@ -485,6 +594,7 @@ def test_a_run_that_was_going_during_the_upload_does_not_count(client, settings,
     assert _status(client)["status"] == "waiting"
 
 
+@dir_fd_only
 @pytest.mark.parametrize(
     ("row_status", "code"),
     [("oversized", "too_large"), ("unsupported", "unsupported_type"), ("error", "parse_failed")],
@@ -496,6 +606,7 @@ def test_a_failed_file_row_fails_the_upload(client, settings, db, row_status, co
     assert (body["status"], body["errorCode"]) == ("failed", code)
 
 
+@dir_fd_only
 def test_a_run_that_skipped_the_file_fails_the_upload(client, db):
     assert _put(client).status_code == 202
     run = _start_run(db)
@@ -505,6 +616,7 @@ def test_a_run_that_skipped_the_file_fails_the_upload(client, db):
     assert (body["status"], body["errorCode"]) == ("failed", "index_failed")
 
 
+@dir_fd_only
 def test_a_removed_file_fails_the_upload(client, settings):
     assert _put(client).status_code == 202
     (_folder(settings) / "Kiwi report.txt").unlink()
@@ -518,6 +630,7 @@ def test_an_unknown_upload_is_404(client):
     assert response.json() == {"detail": "not_found"}
 
 
+@dir_fd_only
 def test_the_status_block_names_the_folder(client, settings):
     index = client.get("/status").json()["index"]
     assert index["uploads_folder"] == str(_folder(settings))
@@ -528,6 +641,7 @@ def test_the_status_block_names_the_folder(client, settings):
 # --- delete --------------------------------------------------------------------------------------
 
 
+@dir_fd_only
 def test_delete_removes_the_unchanged_file(client, settings):
     assert _put(client).status_code == 202
     response = client.delete(f"/uploads/{UID}", headers=AUTH)
@@ -537,6 +651,7 @@ def test_delete_removes_the_unchanged_file(client, settings):
     assert client.get(f"/uploads/{UID}", headers=AUTH).status_code == 404
 
 
+@dir_fd_only
 def test_delete_keeps_a_file_someone_changed(client, settings):
     assert _put(client).status_code == 202
     stored = _folder(settings) / "Kiwi report.txt"
@@ -548,6 +663,7 @@ def test_delete_keeps_a_file_someone_changed(client, settings):
     assert _status(client)["storedName"] == "Kiwi report.txt"  # the record stays
 
 
+@dir_fd_only
 def test_delete_keeps_a_file_replaced_by_a_link(client, settings, tmp_path):
     assert _put(client).status_code == 202
     stored = _folder(settings) / "Kiwi report.txt"
@@ -563,6 +679,7 @@ def test_delete_keeps_a_file_replaced_by_a_link(client, settings, tmp_path):
     assert stored.is_symlink()
 
 
+@dir_fd_only
 def test_delete_of_a_file_that_is_gone_forgets_the_upload(client, settings):
     assert _put(client).status_code == 202
     (_folder(settings) / "Kiwi report.txt").unlink()
@@ -572,6 +689,7 @@ def test_delete_of_a_file_that_is_gone_forgets_the_upload(client, settings):
     assert client.get(f"/uploads/{UID}", headers=AUTH).status_code == 404
 
 
+@dir_fd_only
 def test_a_restart_clears_unfinished_staging_files(settings, db, scheduler):
     staging = _staging(settings)
     staging.mkdir(parents=True)

@@ -90,9 +90,12 @@ The agent:
     ADR 0017), in lowercase; an empty stem becomes a fixed placeholder.
 - **Never writes through a link.** On Linux and macOS it walks from the root with directory
   handles that refuse links, creates the file exclusively under the held folder handle, and checks
-  that the folder is still in place before the first byte. On Windows, which has no directory
-  handles, it creates the file exclusively and checks the file's real path before writing. A
-  delete hashes the open file and removes it only when it is still the same file in the same place.
+  that the folder is still in place before the first byte. A delete hashes the open file and
+  removes it only when it is still the same file in the same place. On Windows this target is not
+  available yet (the agent reports no writable folder, so the web app does not offer it): Python
+  has no directory handles there, and a write or delete by path can be redirected by a junction
+  swapped in between the check and the use. It comes back with a write that holds Windows file
+  handles from the root to the file.
 - **Never overwrites.** The exclusive create means a race with another writer cannot replace a
   file either. When the name is taken it tries `name (2).ext`,
   `name (3).ext`, and so on, up to a fixed limit, and then refuses. A partial file is removed when
