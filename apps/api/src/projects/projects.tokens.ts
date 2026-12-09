@@ -22,3 +22,10 @@ export interface ProjectsAgentAuth {
   /** `Bearer <token>`. */
   header(): string;
 }
+
+/**
+ * The largest upload in MiB, a SettingSource<number>: the runtime setting
+ * `projects.maxFileSizeMb` (SettingsService), which falls back to polder.yaml. Read per upload,
+ * so a change in Administration applies to the next one without a restart.
+ */
+export const PROJECT_MAX_FILE_SIZE_MB = Symbol('PROJECT_MAX_FILE_SIZE_MB');

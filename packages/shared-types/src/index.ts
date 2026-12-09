@@ -235,7 +235,11 @@ export interface CapabilitiesResponse {
 /** CapabilitiesResponse.projects: whether projects can be used, and the upload limits. */
 export interface ProjectsCapability {
   available: boolean;
-  /** `projects.maxFileSizeMb` in polder.yaml (default PROJECT_DEFAULT_MAX_FILE_SIZE_MB). */
+  /**
+   * The largest upload in MiB: the runtime setting `projects.maxFileSizeMb`
+   * (AppSettings.projects), else polder.yaml, else
+   * PROJECT_DEFAULT_MAX_FILE_SIZE_MB; at most PROJECT_MAX_FILE_SIZE_MB_CEILING.
+   */
   maxFileSizeMb: number;
   /**
    * `projects.allowedExtensions` in polder.yaml: lowercase, without the dot,
@@ -858,6 +862,14 @@ export function isProjectDocumentExtension(value: unknown): value is ProjectDocu
 
 /** Default of `projects.maxFileSizeMb` in polder.yaml: the largest upload, in MiB. */
 export const PROJECT_DEFAULT_MAX_FILE_SIZE_MB = 25;
+
+/**
+ * The highest value `projects.maxFileSizeMb` may take, in MiB: the bound of the
+ * runtime setting, of polder.yaml (a higher value there is lowered to it), and
+ * of the filesystem agent, whose parsers apply no smaller cap of their own to
+ * an upload. Reading a file takes many times its size in memory.
+ */
+export const PROJECT_MAX_FILE_SIZE_MB_CEILING = 100;
 
 /** Name of the multipart field that carries the file on POST /api/projects/:pid/documents. */
 export const PROJECT_UPLOAD_FIELD = 'file';
@@ -1862,7 +1874,8 @@ export interface AccessAdminErrorBody {
  *     documents to replace (PROJECT_REPLACE_IDS_PARAM); nothing was stored.
  *     The body is a ProjectDocumentNameConflictBody;
  *   - `project_file_missing` (400): no file, or an empty one;
- *   - `project_file_too_large` (413): above `projects.maxFileSizeMb`;
+ *   - `project_file_too_large` (413): above the `projects.maxFileSizeMb`
+ *     setting (AppSettings.projects);
  *   - `project_type_not_allowed` (415): the file name's extension is not in
  *     `projects.allowedExtensions`;
  *   - `project_content_mismatch` (415): the leading bytes do not match the
@@ -1939,6 +1952,7 @@ export const APP_SETTING_KEYS = [
   'assistant.name',
   'assistant.gender',
   'language',
+  'projects.maxFileSizeMb',
 ] as const;
 export type AppSettingKey = (typeof APP_SETTING_KEYS)[number];
 
@@ -1964,6 +1978,14 @@ export interface AppSettings {
   };
   assistant: { name: string; gender: AssistantGender };
   language: AppLanguage;
+  /**
+   * The largest file a user may upload, in MiB: one value for the gateway's
+   * check and the filesystem agent's (ProjectsCapability.maxFileSizeMb). Whole
+   * MiB from 1 to PROJECT_MAX_FILE_SIZE_MB_CEILING when saved here; polder.yaml
+   * may hold a fraction. Sent as a decimal string in AppSettingsUpdate, like
+   * every other key.
+   */
+  projects: { maxFileSizeMb: number };
 }
 
 /** Answer of GET and PUT /api/settings (admin only). */

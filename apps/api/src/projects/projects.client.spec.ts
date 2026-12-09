@@ -90,15 +90,17 @@ describe('ProjectsAgentClient', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it('PUT: raw bytes as octet-stream with ?ext=, and the agent’s answer', async () => {
+  it('PUT: raw bytes as octet-stream with ?ext= and the size cap, and the agent’s answer', async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({ id: DID, status: 'queued', sha256: 'ab'.repeat(32), sizeBytes: 3 }, 202),
     );
     const bytes = Buffer.from('abc');
-    const stored = await client().putDocument(PID, DID, 'pdf', bytes);
+    const stored = await client().putDocument(PID, DID, 'pdf', bytes, 40 * 1024 * 1024);
     expect(stored).toEqual({ id: DID, status: 'queued', sha256: 'ab'.repeat(32), sizeBytes: 3 });
     const { url, init } = lastCall();
-    expect(url).toBe(`http://127.0.0.1:7777/projects/${PID}/documents/${DID}?ext=pdf`);
+    expect(url).toBe(
+      `http://127.0.0.1:7777/projects/${PID}/documents/${DID}?ext=pdf&max_bytes=41943040`,
+    );
     expect(init.method).toBe('PUT');
     expect(init.body).toBe(bytes);
     expect(init.headers).toMatchObject({ 'content-type': 'application/octet-stream' });
@@ -108,9 +110,9 @@ describe('ProjectsAgentClient', () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({ id: PID, status: 'queued', sha256: 'x', sizeBytes: 3 }, 202),
     );
-    await expect(client().putDocument(PID, DID, 'pdf', Buffer.from('abc'))).rejects.toBeInstanceOf(
-      ProjectsAgentResponseError,
-    );
+    await expect(
+      client().putDocument(PID, DID, 'pdf', Buffer.from('abc'), 1024),
+    ).rejects.toBeInstanceOf(ProjectsAgentResponseError);
   });
 
   it.each([
@@ -121,7 +123,7 @@ describe('ProjectsAgentClient', () => {
   ])('PUT: HTTP %i carries the agent’s detail %s', async (status, detail) => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ detail }, status));
     const err = await client()
-      .putDocument(PID, DID, 'pdf', Buffer.from('abc'))
+      .putDocument(PID, DID, 'pdf', Buffer.from('abc'), 1024)
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ProjectsAgentHttpError);
     expect(err).toMatchObject({ status, detail });

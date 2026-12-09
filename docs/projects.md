@@ -52,8 +52,9 @@ Open the project, then drag files onto the page or choose "Choose files".
 | `doc`, `xls` | Word 97 and newer, and Excel 5.0 and newer. Polder reads text and numbers only: no images, and for a `.doc` only the main body (no headers, footers, footnotes, comments, or text boxes). It never runs LibreOffice on an upload. A password-protected file, Word 6.0/95 and older, and Excel 4.0 and older end as failed. |
 | `txt`, `md`, `html` | Must be UTF-8 (a byte-order mark is fine). See [Known issues](known-issues.md#projects). |
 
-The default size limit is 25 MB per file. The page shows the limits that apply on your server.
-Archives and other file types are refused.
+The default size limit is 25 MB per file. An administrator can change it under **Administration >
+Settings** (see [The largest file](#the-largest-file)). The page shows the limits that apply on
+your server. Archives and other file types are refused.
 
 Polder checks each file before it stores it. It looks at the extension and at the first bytes of
 the content, so a renamed file does not get through. A refused file shows one of these messages:
@@ -62,7 +63,7 @@ the content, so a renamed file does not get through. A refused file shows one of
 |---|---|
 | This file type is not allowed | The extension is not in the allowed list |
 | The content of the file does not match its file type | For example a `.pdf` that is not a PDF, a text file that is not UTF-8, or a `.doc` that is really a `.docx` (a `.doc` must be a Word file and an `.xls` an Excel file in the older format) |
-| The file is too large | The file is above the size limit |
+| The file is too large | The file is above the size limit. An administrator can raise it, see [The largest file](#the-largest-file). |
 | The file is empty or missing | There was nothing to upload |
 | You have reached the maximum number of projects | See [Limits](#limits) |
 | This project holds the maximum number of documents | See [Limits](#limits) |
@@ -205,7 +206,7 @@ for how the copy works), then restart Polder.
 | Key | Default | Meaning |
 |---|---|---|
 | `projects.enabled` | `true` | Turns projects on or off. Off answers every `/api/projects` route with 404 and hides the page. |
-| `projects.maxFileSizeMb` | `25` | Largest upload in megabytes |
+| `projects.maxFileSizeMb` | `25` | Largest upload in megabytes, at most 100. A value saved in the web app wins, see [The largest file](#the-largest-file). |
 | `projects.allowedExtensions` | `pdf, docx, xlsx, txt, md, html, doc, xls` | File types you accept. Only these eight exist; leave out the ones you do not want. |
 | `projects.maxDocumentsPerProject` | `200` | Documents in one project |
 | `projects.maxProjectsPerUser` | `50` | Projects per user |
@@ -215,10 +216,48 @@ for how the copy works), then restart Polder.
 | `projects.maxSources` | `16` | A project with more documents than `topK` gets up to this many passages, so each document can be represented (1 to 50) |
 | `projects.scoreFloor` | not set | Drops passages that score below this value |
 
-The filesystem agent checks the file size and the file types again, with its own `projects:`
-section in `agents/filesystem/config.yaml` (`max_file_size_mb`, `allowed_extensions`). Keep the
-two in line: when you raise the size limit, raise it in both files. See the
+The filesystem agent checks the file size and the file types again. The gateway sends it the size
+limit that applies with each upload, so the agent's own `max_file_size_mb` in
+`agents/filesystem/config.yaml` no longer has to match. The file types come from its own
+`projects:` section (`allowed_extensions`): keep that list in line with `projects.allowedExtensions`.
+See the
 [agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#projects).
+
+### The largest file
+
+An administrator sets the largest file under **Administration > Settings**, in the **Files**
+section, or in the setup wizard's branding step. It takes a whole number of megabytes from 1 to
+100, and applies from the next upload on, without a restart. Empty the field and save to go back
+to `projects.maxFileSizeMb` from `polder.yaml`.
+
+This one value is the limit everywhere a project file is checked:
+
+- the web app, before it sends a file;
+- the gateway, while the file comes in;
+- the filesystem agent, which gets the value with each upload and stores nothing larger;
+- the agent's parsers. They read every project file the upload let in: the per-type caps of the
+  documents folder (`parsers.extensions.<type>.max_bytes_mb` in the agent's `config.yaml`, 20 MB
+  for `.doc` and `.xls` by default) do not apply to project files.
+
+That is also why an updated installation needs no file edits: its configuration files may still
+hold the values from first setup, but the saved setting wins.
+
+Reading a file takes much more memory than the file's size: a spreadsheet or a long PDF can need
+ten times its size or more. Raise the limit only on a computer with plenty of memory. The agent's
+time and memory limit per file (`parsers.file_timeout_s` and `parsers.file_memory_limit_mb`, see
+the [agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md))
+still applies: a file that needs more ends as failed with "The content of this file is too large
+to process".
+
+The setting does not cover two other limits, which stay in the configuration files:
+
+- **The documents folder.** Files the agent indexes from the folder keep
+  `sources.max_file_size_mb` (100 MB) and the per-type caps in `agents/filesystem/config.yaml`.
+  A folder can hold thousands of files that are read in parallel, so its caps protect the memory
+  of the whole computer.
+- **Document analysis of a PDF in the chat.** It keeps `documentTools.maxFileSizeMb` in
+  `polder.yaml` (25 MB): the document-tools service reads the whole file for one job and does not
+  keep it.
 
 **Upgrading.** `doc` and `xls` are new in the default list. A list that is exactly the one
 beta.1 and beta.2 shipped, `pdf, docx, xlsx, txt, md, html` in that order, counts as unchanged and

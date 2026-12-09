@@ -93,7 +93,7 @@
     },
     "branding": {
       "title": "Make it yours",
-      "body": "Optional: the name, the colors, and the logo people see. You can change all of this later under Administration → Settings."
+      "body": "Optional: the name, the colors, and the logo people see, and the largest file they can upload. You can change all of this later under Administration → Settings."
     },
     "folder": {
       "title": "Choose your documents",

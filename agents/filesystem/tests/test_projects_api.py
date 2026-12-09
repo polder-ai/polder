@@ -244,6 +244,71 @@ def test_a_declared_size_over_the_cap_is_413_before_the_body_is_read(projects_se
         assert _put(client, b"x" * (1024 * 1024)).status_code == 202
 
 
+def test_the_gateways_cap_wins_over_config_yaml(projects_settings, runner):
+    """The gateway sends its size setting; config.yaml's value from first setup no longer counts."""
+    mib = 1024 * 1024
+    projects_settings.projects.max_file_size_mb = 1
+    with _client(projects_settings, runner) as client:
+
+        def put(body: bytes, max_bytes: int, did: str) -> Any:
+            return client.put(
+                f"/projects/{PID}/documents/{did}",
+                params={"ext": "txt", "max_bytes": str(max_bytes)},
+                content=body,
+                headers={**AUTH, "Content-Type": "application/octet-stream"},
+            )
+
+        # Above config.yaml's 1 MB, within the gateway's 2 MB.
+        assert put(b"x" * (mib + 1), 2 * mib, DID).status_code == 202
+        # Below config.yaml's 1 MB, above the gateway's cap.
+        refused = put(b"x" * 2048, 1024, DID2)
+        assert refused.status_code == 413
+        assert refused.json() == {"detail": "too_large"}
+
+
+@pytest.mark.parametrize("max_bytes", ["0", "-1", str(100 * 1024 * 1024 + 1), "ten"])
+def test_a_cap_outside_1_byte_to_the_ceiling_is_422(client, projects_settings, max_bytes):
+    response = client.put(
+        f"/projects/{PID}/documents/{DID}",
+        params={"ext": "txt", "max_bytes": max_bytes},
+        content=KIWI.encode(),
+        headers={**AUTH, "Content-Type": "application/octet-stream"},
+    )
+    assert response.status_code == 422
+    assert not Path(projects_settings.projects.dir).exists()
+
+
+def test_the_parsers_never_refuse_for_size_what_the_upload_let_in(projects_settings, tmp_path):
+    """A per-type cap below the upload cap (20 MB .doc under 25 MB uploads) no longer applies."""
+    from polder_agent_filesystem.config import (
+        PROJECT_MAX_FILE_SIZE_MB_CEILING,
+        ParserExtensionConfig,
+    )
+    from polder_agent_filesystem.projects.ingest import project_parsers
+    from polder_agent_filesystem.projects.parse_worker import parse_upload
+
+    for ext in ("txt", "doc", "xls", "html"):
+        projects_settings.parsers.extensions[ext] = ParserExtensionConfig(max_bytes_mb=1)
+    parsers = project_parsers(projects_settings)
+    assert {ext: cfg.max_bytes_mb for ext, cfg in parsers.extensions.items()} == dict.fromkeys(
+        projects_settings.projects.allowed_extensions, PROJECT_MAX_FILE_SIZE_MB_CEILING
+    )
+    # The domain shards keep their own caps.
+    assert projects_settings.parsers.extensions["doc"].max_bytes_mb == 1
+
+    upload = tmp_path / "large.txt"
+    upload.write_text((KIWI + "\n") * (1024 * 1024 // len(KIWI) + 10), encoding="utf-8")
+    assert upload.stat().st_size > 1024 * 1024
+    code, text, _media, _detail = parse_upload(
+        (str(upload), "txt"),
+        parsers,
+        projects_settings.media,
+        PROJECT_MAX_FILE_SIZE_MB_CEILING,
+    )
+    assert code is None
+    assert text.startswith("Kiwi growers")
+
+
 @pytest.mark.asyncio
 async def test_the_cap_holds_while_streaming_even_when_the_header_lies(projects_settings, runner):
     """A body larger than its Content-Length is cut off at the cap; the partial file goes."""

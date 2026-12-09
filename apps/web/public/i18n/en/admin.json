@@ -297,6 +297,9 @@
       "en": "English",
       "nl": "Dutch"
     },
+    "files": "Files",
+    "maxFileSizeMb": "Largest file (MB)",
+    "maxFileSizeHint": "The largest file, in MB, that people can add to a project: 1 to {{ max }}. Reading a file takes much more memory than its size, so a high limit needs a computer with plenty of memory. The documents folder and document analysis of a PDF in the chat keep their own limits. Leave empty and save to go back to the value from the server configuration.",
     "save": "Save",
     "saved": "Saved.",
     "signOut": "Sign out of administration",

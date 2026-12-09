@@ -2,7 +2,8 @@
  * /api/projects over HTTP: the real controller, guards, FileInterceptor and ProjectsService
  * (in-memory database, fake agent client). Pins the guard order (projects_disabled, then the
  * documents feature, then ownership, all before multer buffers an upload), the status codes,
- * the multipart limits, UTF-8 file names, and multer's 413 carrying a code.
+ * the multipart limits, UTF-8 file names, multer's 413 carrying a code, and multer's size cap
+ * following the runtime setting `projects.maxFileSizeMb` (#307).
  */
 
 import {
@@ -33,11 +34,14 @@ import { ThreadEntity } from '../persistence/entities/thread.entity';
 import { ThreadsService } from '../threads/threads.service';
 
 import type { ProjectsAgentClient } from './projects.client';
-import { PROJECT_UPLOAD_MULTIPART_LIMITS, ProjectsController } from './projects.controller';
+import { ProjectsController } from './projects.controller';
 import {
+  PROJECT_UPLOAD_MULTIPART_LIMITS,
   ProjectOwnerGuard,
   ProjectsEnabledGuard,
+  ProjectUploadLimitInterceptor,
   ProjectUploadTooLargeFilter,
+  projectUploadLimits,
 } from './projects.guards';
 import { ProjectsService } from './projects.service';
 import { syntheticFile } from './projects.test-utils';
@@ -72,6 +76,8 @@ describe('/api/projects over HTTP', () => {
     search: jest.Mock;
   };
   let svc: ProjectsService;
+  /** The runtime setting `projects.maxFileSizeMb` as the service reads it, per upload. */
+  let maxFileSizeMb: number;
 
   beforeAll(() => {
     for (const level of ['log', 'warn', 'error', 'debug'] as const) {
@@ -85,6 +91,7 @@ describe('/api/projects over HTTP', () => {
     access: { enabled: boolean } = { enabled: false },
   ): Promise<void> {
     h = await accessHarness(testSettings({ access }));
+    maxFileSizeMb = over.maxFileSizeMb ?? 1;
     if (access.enabled) await h.policy.createRole(customRole({ groupName: FINANCE }), ACTOR);
     agent = {
       configured: true,
@@ -124,6 +131,7 @@ describe('/api/projects over HTTP', () => {
       h.ds.getRepository(ProjectDocumentEntity),
       agent as unknown as ProjectsAgentClient,
       threads,
+      () => maxFileSizeMb,
     );
     const moduleRef = await Test.createTestingModule({
       controllers: [ProjectsController],
@@ -131,6 +139,7 @@ describe('/api/projects over HTTP', () => {
         { provide: ProjectsService, useValue: svc },
         ProjectsEnabledGuard,
         ProjectOwnerGuard,
+        ProjectUploadLimitInterceptor,
         { provide: AccessPolicyService, useValue: h.policy },
       ],
     }).compile();
@@ -364,6 +373,39 @@ describe('/api/projects over HTTP', () => {
       expect(content.body.code).toBe('project_content_mismatch');
     });
 
+    it('multer stops at the size setting that applies now, and the agent gets it (#307)', async () => {
+      const pid = await createProject();
+      const upload = jest.spyOn(svc, 'upload');
+      const post = (bytes: number) =>
+        http()
+          .post(`/api/projects/${pid}/documents`)
+          .attach('file', Buffer.alloc(bytes, 0x41), 'a.txt');
+      const mib = 1024 * 1024;
+
+      const refused = await post(mib + 1);
+      expect(refused.status).toBe(413);
+      expect(refused.body.code).toBe('project_file_too_large');
+      // multer refused it: the handler never ran (a cap fixed at module load would be 25 MB).
+      expect(upload).not.toHaveBeenCalled();
+
+      maxFileSizeMb = 2;
+      const accepted = await post(mib + 1);
+      expect(accepted.status).toBe(202);
+      expect(agent.putDocument).toHaveBeenCalledWith(
+        pid,
+        expect.any(String),
+        'txt',
+        expect.any(Buffer),
+        2 * mib,
+        expect.anything(),
+      );
+
+      maxFileSizeMb = 1;
+      upload.mockClear();
+      expect((await post(mib + 2)).status).toBe(413);
+      expect(upload).not.toHaveBeenCalled();
+    });
+
     it('503 project_agent_unavailable while the gateway has no token', async () => {
       agent.configured = false;
       const pid = await createProject();
@@ -416,6 +458,20 @@ describe('/api/projects over HTTP', () => {
         200,
       );
     });
+  });
+});
+
+describe('projectUploadLimits', () => {
+  it('takes the cap the interceptor left on the request, else the default, never none', () => {
+    const svc = { maxFileSizeBytes: () => 7 * 1024 * 1024 } as unknown as ProjectsService;
+    const req = {} as Request;
+    const ctx = { switchToHttp: () => ({ getRequest: () => req }) } as never;
+    new ProjectUploadLimitInterceptor(svc).intercept(ctx, { handle: () => ({}) as never });
+    expect(projectUploadLimits(req)).toEqual({
+      ...PROJECT_UPLOAD_MULTIPART_LIMITS,
+      fileSize: 7 * 1024 * 1024,
+    });
+    expect(projectUploadLimits({} as Request).fileSize).toBe(25 * 1024 * 1024);
   });
 });
 

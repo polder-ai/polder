@@ -238,7 +238,7 @@ In detail:
       Defender scan of the Windows bundle ([#277](https://github.com/polder-ai/polder/issues/277), [#278](https://github.com/polder-ai/polder/issues/278))
 - [ ] Extracting the Windows download takes less time: it holds about 62,800 files
       ([#305](https://github.com/polder-ai/polder/issues/305))
-- [ ] The maximum file size is set in the Administration pages and in setup, 25 MB by default
+- [x] The maximum file size is set in the Administration pages and in setup, 25 MB by default
       ([#307](https://github.com/polder-ai/polder/issues/307))
 - [ ] A short test in the setup wizard recommends the profile that suits the computer best
       ([#313](https://github.com/polder-ai/polder/issues/313))

@@ -517,6 +517,15 @@ class ServerConfig:
 #: legacy .doc/.xls are read by the built-in readers; project uploads never run LibreOffice.
 PROJECT_EXTENSIONS: tuple[str, ...] = ("pdf", "docx", "xlsx", "txt", "md", "html", "doc", "xls")
 
+#: The largest project upload any setting can allow, in MB (shared-types
+#: PROJECT_MAX_FILE_SIZE_MB_CEILING). The API gateway sends the cap that applies with each upload
+#: (the ``projects.maxFileSizeMb`` setting); ``projects.max_file_size_mb`` below is only the cap
+#: of an upload that names none. The parsers apply this ceiling, not ``parsers.extensions``'
+#: ``max_bytes_mb``, to project documents, so every upload the cap let in is also parsed; the
+#: per-parse time and memory limits (``parsers.file_timeout_s``, ``file_memory_limit_mb``) still
+#: apply.
+PROJECT_MAX_FILE_SIZE_MB_CEILING = 100
+
 #: ``projects.allowed_extensions`` as config.example.yaml shipped it in 0.1.0-beta.1 and beta.2.
 #: First setup copied that file and updates keep it, so this exact list (same entries, same
 #: order, after normalization) counts as never edited and gets the current default.
@@ -536,7 +545,9 @@ class ProjectsConfig:
 
     enabled: bool = True
     dir: str = "data/projects"  # relative paths resolve like the other data paths
-    max_file_size_mb: int = 25  # the largest upload, enforced while the body streams
+    # The largest upload of a request that names no cap (the gateway always sends its setting),
+    # enforced while the body streams; at most PROJECT_MAX_FILE_SIZE_MB_CEILING.
+    max_file_size_mb: int = 25
     allowed_extensions: list[str] = field(default_factory=lambda: list(PROJECT_EXTENSIONS))
     max_concurrent_jobs: int = 1  # ingest subprocesses running at the same time
     job_timeout_s: int = 600  # per pending document; an ingest job running longer is killed
@@ -786,6 +797,13 @@ def _build_projects(
             raise ValueError(f"projects.{name} must be at least 1")
         setattr(projects, name, value)
     projects.max_file_size_mb = int(projects.max_file_size_mb)
+    if projects.max_file_size_mb > PROJECT_MAX_FILE_SIZE_MB_CEILING:
+        logger.warning(
+            "projects.max_file_size_mb is above %d: using %d MB, the most a project file can have.",
+            PROJECT_MAX_FILE_SIZE_MB_CEILING,
+            PROJECT_MAX_FILE_SIZE_MB_CEILING,
+        )
+        projects.max_file_size_mb = PROJECT_MAX_FILE_SIZE_MB_CEILING
     projects.dir = state(str(projects.dir or ProjectsConfig.dir))
 
     own = Path(projects.dir).resolve()
