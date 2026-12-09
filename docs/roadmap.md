@@ -205,14 +205,16 @@ In detail:
       administrators, and into a personal inbox for others
       ([#249](https://github.com/polder-ai/polder/issues/249),
       [#250](https://github.com/polder-ai/polder/issues/250),
-      [#251](https://github.com/polder-ai/polder/issues/251))
+      [#251](https://github.com/polder-ai/polder/issues/251); proposed design in
+      [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
 - [ ] A file that is already in a project is not added and indexed a second time
       ([#314](https://github.com/polder-ai/polder/issues/314))
 - [ ] Incognito chat: questions and files are removed from Polder when the session ends
-      ([#252](https://github.com/polder-ai/polder/issues/252))
+      ([#252](https://github.com/polder-ai/polder/issues/252); proposed design in
+      [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
 - [ ] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
       `.xls` ([#239](https://github.com/polder-ai/polder/issues/239))
-- [ ] A hard time and memory limit per parse, and no retry of unchanged failed files
+- [x] A hard time and memory limit per parse, and no retry of unchanged failed files
       ([#244](https://github.com/polder-ai/polder/issues/244))
 - [x] Files indexed while the inference server is down are classified again instead of staying in
       the fallback domain ([#260](https://github.com/polder-ai/polder/issues/260))

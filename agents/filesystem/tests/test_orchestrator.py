@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -646,18 +647,33 @@ def _summary_lines(caplog) -> list[str]:
     ]
 
 
+class _ParseCalls:
+    """Names of the files the parse processes parsed, read back from the fakes' log."""
+
+    def __init__(self, fakes):
+        self._fakes = fakes
+
+    def _names(self) -> list[str]:
+        return self._fakes.calls(self._fakes.log)
+
+    def count(self, name: str) -> int:
+        return self._names().count(name)
+
+    def clear(self) -> None:
+        self._fakes.log.unlink(missing_ok=True)
+
+    def __eq__(self, other: object) -> bool:
+        return self._names() == other
+
+    def __repr__(self) -> str:
+        return repr(self._names())
+
+
 @pytest.fixture
-def parse_calls(monkeypatch):
-    """Paths handed to the parser in this process (serial runs only)."""
-    calls: list[str] = []
-    real = orchestrator_module.extract_document
-
-    def counting(abspath, *args, **kwargs):
-        calls.append(Path(abspath).name)
-        return real(abspath, *args, **kwargs)
-
-    monkeypatch.setattr(orchestrator_module, "extract_document", counting)
-    return calls
+def parse_calls(monkeypatch, parse_fakes):
+    """Files handed to the parser; parsing runs in child processes, so they report to a file."""
+    monkeypatch.setattr(orchestrator_module, "parse_worker", parse_fakes.recording_parse_worker)
+    return _ParseCalls(parse_fakes)
 
 
 def test_an_unsupported_file_gets_its_own_status_and_is_not_a_failure(env, caplog):
@@ -884,3 +900,209 @@ def test_the_summary_omits_the_libreoffice_hint_when_every_file_is_encrypted():
         "It is not tried again until it changes."
     )
     assert PipelineRunResult().unsupported_summary_line() == ""
+
+
+# --- Hard parse limits and no retry of unchanged failed files (#244) ----------------------------
+
+
+@pytest.fixture
+def limit_worker(monkeypatch, parse_fakes):
+    """Parse processes hang on files named hang*, allocate on huge*, and record every call."""
+    monkeypatch.setattr(orchestrator_module, "parse_worker", parse_fakes.limit_testing_parse_worker)
+    return _ParseCalls(parse_fakes)
+
+
+def test_a_hanging_parse_is_stopped_and_the_other_files_are_indexed(env, limit_worker, caplog):
+    settings, db, root = env
+    settings.parsers.file_timeout_s = 5.0
+    _make_docx(root / "hang-report.docx", "Never read: the parser hangs.")
+    stub = StubClassifier()
+
+    started = time.monotonic()
+    with caplog.at_level("INFO"):
+        result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert time.monotonic() - started < 30
+    assert result.status == "done"
+    assert (result.files_new, result.files_failed) == (3, 1)
+    assert stub.calls == 2
+    row = _row(db, "hang-report.docx")
+    assert row["status"] == "error"
+    assert row["error_message"] == (
+        "parsing took longer than 5 s and was stopped (parsers.file_timeout_s)"
+    )
+    assert row["parser_version"] == versioning.parser_version_for("docx")
+    assert {_row(db, n)["status"] for n in ("a.docx", "b.docx")} == {"active"}
+    # The reason is logged at WARNING; the path only at DEBUG.
+    stopped = [r for r in caplog.records if "Parse stopped" in r.getMessage()]
+    assert stopped
+    assert all(r.levelname == "WARNING" for r in stopped)
+    assert not [r for r in caplog.records if "hang-report" in r.getMessage()]
+
+
+@pytest.mark.skipif(
+    not (sys.platform.startswith("linux") or sys.platform in ("darwin", "win32")),
+    reason="no memory cap on this operating system",
+)
+def test_a_parse_over_the_memory_cap_is_stopped(env, limit_worker):
+    settings, db, root = env
+    settings.parsers.file_memory_limit_mb = 256
+    _make_docx(root / "huge-sheet.docx", "Never read: the parser allocates without bound.")
+
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert (result.status, result.files_failed) == ("done", 1)
+    row = _row(db, "huge-sheet.docx")
+    assert row["status"] == "error"
+    # MemoryError (Linux, Windows) or the macOS watchdog; a C library may end the child instead.
+    assert "parsers.file_memory_limit_mb" in row["error_message"]
+    assert _row(db, "a.docx")["status"] == "active"
+
+
+def test_an_unchanged_failed_file_is_not_parsed_again(env, parse_calls):
+    settings, db, root = env
+    (root / "broken.docx").write_bytes(b"not a real docx file at all")
+    stub = StubClassifier()
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    assert parse_calls.count("broken.docx") == 1
+    parse_calls.clear()
+
+    result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert parse_calls == []
+    assert (result.files_skipped, result.files_resumed, result.files_failed) == (3, 0, 0)
+    row = _row(db, "broken.docx")
+    assert (row["status"], row["parser_version"]) == (
+        "error",
+        versioning.parser_version_for("docx"),
+    )
+    assert row["content_hash"]
+
+
+def test_a_stopped_new_file_is_not_parsed_again_until_it_changes(env, limit_worker):
+    settings, db, root = env
+    settings.parsers.file_timeout_s = 5.0
+    _make_docx(root / "hang-report.docx", "Never read: the parser hangs.")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    limit_worker.clear()
+
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    assert limit_worker == []
+
+    _make_docx(root / "hang-report.docx", "Changed, and much longer than it was before the change.")
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    assert limit_worker == ["hang-report.docx"]
+    assert result.files_changed == 1
+
+
+def test_touching_a_failed_file_does_not_parse_it_or_make_it_active(env, parse_calls):
+    settings, db, root = env
+    (root / "broken.docx").write_bytes(b"not a real docx file at all")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    parse_calls.clear()
+
+    stat = (root / "broken.docx").stat()
+    os.utime(root / "broken.docx", (stat.st_atime, stat.st_mtime + 60))
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert parse_calls == []
+    assert result.files_changed == 0
+    assert _row(db, "broken.docx")["status"] == "error"
+
+
+def test_a_changed_failed_file_is_parsed_again_and_can_become_active(env, parse_calls):
+    settings, db, root = env
+    (root / "broken.docx").write_bytes(b"not a real docx file at all")
+    stub = StubClassifier()
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    parse_calls.clear()
+
+    _make_docx(root / "broken.docx", "Repaired: an invoice after all.")
+    result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert parse_calls == ["broken.docx"]
+    assert (result.files_changed, result.files_failed) == (1, 0)
+    row = _row(db, "broken.docx")
+    assert (row["status"], row["error_message"]) == ("active", None)
+
+
+def test_a_parser_version_bump_parses_a_failed_file_again(env, parse_calls, monkeypatch):
+    settings, db, root = env
+    (root / "broken.docx").write_bytes(b"not a real docx file at all")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    parse_calls.clear()
+
+    bumped = versioning.parser_version_for("docx") + 1
+    monkeypatch.setitem(versioning.PARSER_VERSIONS, "docx", bumped)
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    # Every docx is parsed again; the failed one too, and it fails again with the new version.
+    assert parse_calls.count("broken.docx") == 1
+    row = _row(db, "broken.docx")
+    assert (row["status"], row["parser_version"]) == ("error", bumped)
+
+
+def test_retry_failed_parses_an_unchanged_failed_file_again(env, parse_calls):
+    settings, db, root = env
+    (root / "broken.docx").write_bytes(b"not a real docx file at all")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    parse_calls.clear()
+
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run(retry_failed=True)
+
+    assert parse_calls == ["broken.docx"]
+    assert (result.files_resumed, result.files_skipped, result.files_failed) == (1, 2, 1)
+    assert _row(db, "broken.docx")["status"] == "error"
+
+
+def test_an_indexed_file_that_changes_and_fails_leaves_its_shard_and_images(env):
+    settings, db, root = env
+    stub = StubClassifier()
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    for file in db.get_files_with_text_for_domain("FINANCE"):
+        db.mark_embedded(file["id"], 1, file["text_hash"])
+    row = _row(db, "a.docx")
+    db.upsert_media_for_file(
+        row["abspath"],
+        [{"media_id": "m" * 64, "ext": "png", "mime": "image/png", "byte_size": 9, "position": 0}],
+    )
+    assert db.get_domains_needing_embedding(1) == []
+
+    (root / "a.docx").write_bytes(b"damaged now: no longer a docx at all, and longer than before")
+    result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert result.files_failed == 1
+    row = _row(db, "a.docx")
+    assert (row["status"], db.get_full_text(row["id"])) == ("error", None)
+    assert db.get_media_for_file(row["abspath"]) == []
+    assert "FINANCE" in result.domains_touched
+    assert db.get_domains_needing_embedding(1) == ["FINANCE"]
+    assert db.domain_needs_full_rebuild("FINANCE", 1) is True
+
+
+def test_a_parser_bump_that_fails_keeps_the_old_text_for_rollback(env, parse_fakes, monkeypatch):
+    """A failed re-parse of an unchanged file archives its text; rollback makes it searchable."""
+    settings, db, _root = env
+    monkeypatch.setattr(orchestrator_module, "parse_worker", parse_fakes.failing_parse_worker)
+    stub = StubClassifier()
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    fid = _row(db, "a.docx")["id"]
+    assert "invoice processing" in db.get_full_text(fid)
+
+    monkeypatch.setitem(
+        versioning.PARSER_VERSIONS, "docx", versioning.parser_version_for("docx") + 1
+    )
+    monkeypatch.setenv(parse_fakes.FAIL_ENV, "a.docx")  # the new parse processes see it
+    result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert result.files_failed == 1
+    row = _row(db, "a.docx")
+    assert (row["status"], db.get_full_text(fid)) == ("error", None)
+    assert fid not in {f["id"] for f in db.get_files_with_text_for_domain("FINANCE")}
+
+    assert db.rollback_file(fid) is True
+
+    row = _row(db, "a.docx")
+    assert (row["status"], row["error_message"]) == ("active", None)
+    assert "invoice processing" in db.get_full_text(fid)
+    assert fid in {f["id"] for f in db.get_files_with_text_for_domain("FINANCE")}

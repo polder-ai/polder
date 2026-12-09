@@ -49,7 +49,7 @@ class MediaCounters:
     """Per-run tally of the embedded-image harvest.
 
     Lives here rather than in the parser so it can travel: the parse phase runs
-    in a ProcessPoolExecutor and the workers have no database connection, so
+    in separate parse processes that have no database connection, so
     each worker fills its own instance and returns it alongside the media
     metadata; the main process merges them into the run result.
 

@@ -535,10 +535,10 @@ def test_a_document_that_keeps_crashing_the_job_fails_and_spares_the_others(
     projects_settings.projects.max_attempts = 2
     real_parse = ingest_mod._parse
 
-    def parse(settings, paths, doc):
+    def parse(settings, paths, doc, runner):
         if doc["id"] == DID2:
             raise _Crash
-        return real_parse(settings, paths, doc)
+        return real_parse(settings, paths, doc, runner)
 
     monkeypatch.setattr(ingest_mod, "_parse", parse)
     runs: list[str] = []
@@ -693,14 +693,13 @@ def test_the_lock_map_holds_no_entry_once_a_project_is_deleted(client):
     assert client.app.state.projects._locks == {}
 
 
-def test_a_parse_error_logs_its_type_never_its_message(projects_settings, caplog, monkeypatch):
-    from polder_agent_filesystem.processor.parser_registry import ParseError
+def test_a_parse_error_logs_its_type_never_its_message(
+    projects_settings, caplog, monkeypatch, parse_fakes
+):
     from polder_agent_filesystem.projects import ingest as ingest_mod
 
-    def broken(*args, **kwargs):
-        raise ParseError("quoted from the document: kiwi orchard secrets")
-
-    monkeypatch.setattr(ingest_mod, "extract_document", broken)
+    # Parsing runs in a child process: the fake replaces extract_document there.
+    monkeypatch.setattr(ingest_mod, "parse_upload", parse_fakes.upload_with_parse_error)
     caplog.set_level(logging.DEBUG, logger="filesystem.projects.ingest")
     paths = ProjectStore(projects_settings.projects).paths(PID)
     paths.files_dir.mkdir(parents=True)
@@ -715,15 +714,11 @@ def test_a_parse_error_logs_its_type_never_its_message(projects_settings, caplog
 
 
 def test_an_unsupported_format_fails_as_parse_failed_and_logs_only_its_reason(
-    projects_settings, caplog, monkeypatch
+    projects_settings, caplog, monkeypatch, parse_fakes
 ):
-    from polder_agent_filesystem.processor.parser_registry import UnsupportedFormatError
     from polder_agent_filesystem.projects import ingest as ingest_mod
 
-    def locked(*args, **kwargs):
-        raise UnsupportedFormatError("unsupported format: quoted kiwi orchard text", "encrypted")
-
-    monkeypatch.setattr(ingest_mod, "extract_document", locked)
+    monkeypatch.setattr(ingest_mod, "parse_upload", parse_fakes.upload_in_unsupported_format)
     caplog.set_level(logging.DEBUG, logger="filesystem.projects.ingest")
     paths = ProjectStore(projects_settings.projects).paths(PID)
     paths.files_dir.mkdir(parents=True)
@@ -737,6 +732,69 @@ def test_an_unsupported_format_fails_as_parse_failed_and_logs_only_its_reason(
         assert db.list_documents() == [{"id": DID, "status": "failed", "errorCode": "parse_failed"}]
     assert "unsupported format (encrypted)" in caplog.text
     assert "kiwi" not in caplog.text.lower()
+
+
+def test_an_upload_that_hangs_the_parser_fails_as_too_large_and_spares_the_others(
+    projects_settings, bow_embedder, monkeypatch, parse_fakes, caplog
+):
+    """Issue #244: the parse limit ends one upload, well before the job limit ends the job."""
+    from polder_agent_filesystem.projects import ingest as ingest_mod
+
+    monkeypatch.setattr(ingest_mod, "parse_upload", parse_fakes.stalling_upload)
+    projects_settings.projects.job_timeout_s = 10  # the parse limit becomes 5 s (half of it)
+    caplog.set_level(logging.INFO, logger="filesystem.projects.ingest")
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.files_dir.mkdir(parents=True)
+    hang = "HANG " + KIWI
+    paths.file_path(DID, "txt").write_text(hang, encoding="utf-8")
+    paths.file_path(DID2, "txt").write_text(BRIDGE, encoding="utf-8")
+    with open_project_db(paths.db_path, create=True) as db:
+        db.add_document(DID, "txt", len(hang), "0" * 64)
+        db.add_document(DID2, "txt", len(BRIDGE), "1" * 64)
+
+    started = time.monotonic()
+    ingest_project(projects_settings, PID, embedder=bow_embedder)
+
+    assert time.monotonic() - started < 30
+    with open_project_db(paths.db_path, create=False) as db:
+        assert sorted(db.list_documents(), key=lambda d: d["id"]) == [
+            {"id": DID, "status": "failed", "errorCode": "too_large"},
+            {"id": DID2, "status": "ready", "errorCode": None},
+        ]
+    assert "parsing took longer than 5 s" in caplog.text
+    assert "kiwi" not in caplog.text.lower()
+
+
+def test_a_parse_process_that_cannot_start_fails_the_job_but_charges_no_document(
+    projects_settings, bow_embedder, monkeypatch, caplog
+):
+    """Issue #244: no parse process is a system fault; the documents stay queued, uncounted."""
+    from polder_agent_filesystem.processor.isolation import ParseProcessError, ParseProcesses
+
+    def cannot_start(self, task):
+        raise ParseProcessError("the parse process could not start (exit code 1)")
+
+    monkeypatch.setattr(ParseProcesses, "run", cannot_start)
+    caplog.set_level(logging.INFO, logger="filesystem.projects.ingest")
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.files_dir.mkdir(parents=True)
+    paths.file_path(DID, "txt").write_text(KIWI, encoding="utf-8")
+    paths.file_path(DID2, "txt").write_text(BRIDGE, encoding="utf-8")
+    with open_project_db(paths.db_path, create=True) as db:
+        db.add_document(DID, "txt", len(KIWI), "0" * 64)
+        db.add_document(DID2, "txt", len(BRIDGE), "1" * 64)
+
+    with pytest.raises(ParseProcessError):
+        ingest_project(projects_settings, PID, embedder=bow_embedder)
+
+    with open_project_db(paths.db_path, create=False) as db:
+        assert sorted(db.list_documents(), key=lambda d: d["id"]) == [
+            {"id": DID, "status": "queued", "errorCode": None},
+            {"id": DID2, "status": "queued", "errorCode": None},
+        ]
+        # What the server does after the failed job: nothing to count against a document.
+        assert db.record_failed_job(projects_settings.projects.max_attempts) == (0, 0)
+    assert "no parse process could start" in caplog.text
 
 
 def test_a_stored_file_that_went_missing_fails_with_file_missing(projects_settings, bow_embedder):

@@ -381,8 +381,15 @@ def test_returning_file_whose_last_parse_failed_is_parsed_again(env):
     must not come back 'active' on its old text: it is parsed again, and the parse decides."""
     settings, db, folder_a, _folder_b, away = env
     _run(settings, db)
-    db.mark_error(_row(db, "a1.txt")["id"], "parse failed")
-    assert _row(db, "a1.txt")["text_hash"] is not None  # old text still there
+    row = _row(db, "a1.txt")
+    db.mark_error(
+        row["id"],
+        "parse failed",
+        row["parser_version"],
+        row["size_bytes"],
+        row["mtime"],
+        row["content_hash"],
+    )
 
     before = _move_out(folder_a, away, "a1.txt")
     assert _run(settings, db).files_missing == 1

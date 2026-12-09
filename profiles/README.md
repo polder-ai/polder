@@ -266,7 +266,7 @@ The rules are data in the profiles, never code:
 | `arch` | the architecture is `x86_64` or `arm64`; one name or a list |
 | `gpu_vendor` | a GPU is from `apple`, `amd`, `nvidia`, or `intel`; `none` holds when there is no such GPU. One name or a list. |
 | `backends` | llama.cpp offers every listed backend: `metal`, `vulkan`, `cuda`, `cpu` (from `--list-devices`, else inferred from the GPUs) |
-| `memory_gb` | `min` and/or `max`: the memory the OS shows, in GB, with 2 GB of slack below `min`. On a machine with a firmware GPU carve-out, that is what remains after it. |
+| `memory_gb` | `min` and/or `max`: the memory the OS shows, in GB, with 2 GB of slack below `min`. On a machine with a firmware GPU carve-out, that is what remains after it. `max` means "a larger sibling is preferred above this": it is never a hard limit (the setup wizard still offers the profile on a bigger computer, marked "not recommended") and not a proxy for GPU memory. |
 | `gpu_memory_gb_min` | the GPU can use at least this much memory: llama.cpp's figure, else dedicated memory (plus shared memory with unified memory) |
 | `unified_memory` | the GPU shares system memory (`true`) or not (`false`), as the hardware report says: reported on Apple Silicon and by llama.cpp's Vulkan backend, inferred on Windows (see [Unified memory](../docs/operations/hardware-detection.md#unified-memory)). Unknown satisfies neither, and a discrete card is usually unknown, so do not rely on `false`. |
 

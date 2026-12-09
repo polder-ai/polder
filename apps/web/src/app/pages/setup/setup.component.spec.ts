@@ -464,6 +464,40 @@ describe('SetupPageComponent', () => {
     expect(gateway.count('POST /api/setup/hardware')).toBe(1);
   });
 
+  it('offers a smaller profile that can run here, marked, and keeps the recommendation selected', async () => {
+    gateway.status(status());
+    gateway.on(
+      'POST /api/setup/hardware',
+      ok(
+        job({
+          state: 'succeeded',
+          result: {
+            ...HARDWARE,
+            candidates: [
+              ...HARDWARE.candidates,
+              { profile_id: 'cpu-4gb', score: 1, matched: ['os'], recommended: false },
+            ],
+          },
+        }),
+        202,
+      ),
+    );
+    render();
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    expect(q<HTMLInputElement>('profile-cpu-16gb')!.checked).toBe(true);
+    const tags = el().querySelectorAll('[data-testid="not-recommended-tag"]');
+    expect(tags).toHaveLength(1);
+    expect(tags[0]!.closest('label')!.textContent).toContain('cpu-4gb');
+    expect(tags[0]!.textContent).toContain('not recommended for this computer');
+
+    q<HTMLInputElement>('profile-cpu-4gb')!.click();
+    await click('confirm-profile');
+    await until(() => step() === 'models', 'the models step');
+
+    expect(q('models-profile')!.textContent).toBe('cpu-4gb');
+  });
+
   it('moves the focus to the heading of a new step', async () => {
     gateway.status(status());
     await throughHardware();

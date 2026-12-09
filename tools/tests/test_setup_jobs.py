@@ -1452,3 +1452,92 @@ def test_loading_setup_leaves_no_sdk_paths_module_behind(monkeypatch):
     finally:
         for added in set(sys.modules) - set(before):
             del sys.modules[added]
+
+
+def _step_hardware_result(monkeypatch, tmp_path, report, capsys) -> dict[str, Any]:
+    from polder_sdk import hardware
+
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(REPO_ROOT / "profiles"))
+    monkeypatch.setenv("POLDER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(hardware, "detect_hardware", lambda **_: report)
+    assert setup_jobs._step_hardware(None) == 0
+    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])["result"]
+
+
+def _mac(memory_gb: int):
+    from polder_sdk.hardware import CpuInfo, GpuInfo, HardwareReport, MemoryInfo
+
+    size = memory_gb * 1024**3
+    return HardwareReport(
+        os="macos",
+        platform="Darwin",
+        arch="arm64",
+        cpu=CpuInfo(name="Apple M2 Max", neon=True),
+        memory=MemoryInfo(visible_bytes=size, installed_bytes=size),
+        gpus=[
+            GpuInfo(
+                source="system_profiler",
+                name="Apple M2 Max",
+                vendor="apple",
+                shared_memory_bytes=size,
+                unified_memory=True,
+            )
+        ],
+    )
+
+
+def test_the_hardware_step_adds_the_smaller_serving_profiles_marked_not_recommended(
+    monkeypatch, tmp_path, capsys
+):
+    result = _step_hardware_result(monkeypatch, tmp_path, _mac(32), capsys)
+
+    assert result["profile_id"] == "apple-silicon-32gb"
+    by_id = {c["profile_id"]: c for c in result["candidates"]}
+    assert list(by_id) == ["apple-silicon-32gb", "cpu-16gb", "apple-silicon-16gb"]
+    assert by_id["apple-silicon-16gb"]["recommended"] is False
+    assert "recommended" not in by_id["apple-silicon-32gb"]  # matches the contract's candidates
+    assert "apple-silicon-36gb" not in by_id  # an ingest profile stays out of the wizard
+
+
+def test_the_hardware_step_leaves_an_ingest_profile_with_a_memory_maximum_out(
+    monkeypatch, tmp_path, capsys
+):
+    from polder_sdk import profile as profile_mod
+
+    # Fits a 32 GB Mac like apple-silicon-16gb does; only its role keeps it out of the wizard.
+    small_ingest = profile_mod.Profile(
+        id="small-ingest",
+        role="ingest",
+        match={"os": "macos", "arch": "arm64", "memory_gb": {"min": 16, "max": 28}},
+    )
+    shipped = profile_mod.load_all_profiles()
+    monkeypatch.setattr(profile_mod, "load_all_profiles", lambda: [*shipped, small_ingest])
+
+    result = _step_hardware_result(monkeypatch, tmp_path, _mac(32), capsys)
+
+    ids = [c["profile_id"] for c in result["candidates"]]
+    assert "apple-silicon-16gb" in ids
+    assert "small-ingest" not in ids
+
+
+def test_the_hardware_step_adds_nothing_on_a_machine_the_smaller_profiles_do_not_fit(
+    monkeypatch, tmp_path, capsys
+):
+    result = _step_hardware_result(monkeypatch, tmp_path, _mac(16), capsys)
+
+    assert [c["profile_id"] for c in result["candidates"]] == ["apple-silicon-16gb", "cpu-16gb"]
+    assert all("recommended" not in c for c in result["candidates"])
+
+
+def test_a_non_recommended_serving_profile_is_accepted_by_the_download_job(install):
+    ctx = _ctx(
+        install,
+        profiles=lambda: ["cpu-16gb", "apple-silicon-16gb"],
+        role=lambda _profile: "serving",
+    )
+
+    plan = setup_jobs.plan_job(
+        "download-models", {"profile": "apple-silicon-16gb", "accept_licenses": []}, ctx
+    )
+
+    assert plan.result == {"profile": "apple-silicon-16gb", "recorded": True}
