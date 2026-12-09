@@ -91,6 +91,8 @@ describe('SettingsService', () => {
       await h.ds.getRepository(AppSettingEntity).insert([
         { key: 'assistant.name', value: '"<script>"', updatedAt: 1, updatedBy: 'x' },
         { key: 'theme.font', value: '"Comic"', updatedAt: 1, updatedBy: 'x' },
+        // A product name saved before #268 refused braces: ignored, the default applies.
+        { key: 'branding.productName', value: '"My {{ x }}"', updatedAt: 1, updatedBy: 'x' },
         { key: 'language', value: 'not json', updatedAt: 1, updatedBy: 'x' },
         { key: 'assistant.gender', value: '"neutral"', updatedAt: 1, updatedBy: 'x' },
         // The admin revocation epoch shares the table: skipped silently, never a setting.
@@ -98,6 +100,7 @@ describe('SettingsService', () => {
       ]);
       await h.service.reload();
       expect(h.service.effective().assistant).toEqual({ name: 'Berta', gender: 'neutral' });
+      expect(h.service.effective().branding.productName).toBe('Polder AI');
       expect(h.service.effective().language).toBe('en');
       const logged = warn.mock.calls.map((c) => String(c[0])).join('\n');
       expect(logged).not.toContain('admin.sessionEpoch');
