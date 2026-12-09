@@ -257,9 +257,11 @@ export function folderWarnings(job: SetupJob | null): string[] {
 
 /**
  * A path as pasted into a path field: line breaks and tabs at the ends removed, and one pair of
- * double quotes around it too. Windows Explorer's "Copy as path" wraps the path in quotes, which
- * the gateway refuses as not absolute. Quotes are stripped only when the inside holds no other
- * quote, so a lone or unbalanced quote stays and the gateway reports it. Spaces are left alone:
+ * quotes around it too. Windows Explorer's "Copy as path" wraps the path in double quotes, and
+ * macOS can wrap one in single quotes; the gateway refuses both as not absolute. Double quotes are
+ * stripped only when the inside holds no other double quote, so a lone or unbalanced quote stays
+ * and the gateway reports it. Single quotes are stripped only around a path that starts with "/",
+ * because an apostrophe inside is part of a folder name. Spaces are left alone:
  * a folder name may end in one, and the gateway reports a stray space instead of the wizard
  * quietly choosing another folder.
  */
@@ -269,6 +271,7 @@ export function pastedPath(text: string): string {
     const inside = trimmed.slice(1, -1);
     if (!inside.includes('"')) return inside;
   }
+  if (trimmed.startsWith("'/") && trimmed.endsWith("'")) return trimmed.slice(1, -1);
   return trimmed;
 }
 

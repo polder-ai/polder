@@ -345,12 +345,12 @@ describe('SetupPageComponent', () => {
     // Before a name is saved, the default product name shows.
     expect(el().querySelector('h1')!.textContent).toContain('Start Polder AI with the launcher');
 
-    rename('KnolGPT');
+    rename('AcmeGPT');
     const text = q('no-channel')!.parentElement!.textContent!;
 
-    expect(el().querySelector('h1')!.textContent).toContain('Start KnolGPT with the launcher');
-    expect(text).toContain('runs when KnolGPT is started with the launcher');
-    expect(text).toContain('when KnolGPT is ready for setup');
+    expect(el().querySelector('h1')!.textContent).toContain('Start AcmeGPT with the launcher');
+    expect(text).toContain('runs when AcmeGPT is started with the launcher');
+    expect(text).toContain('when AcmeGPT is ready for setup');
     expect(text).not.toContain('Polder AI');
     // The files and the folder keep their names.
     const codes = [...el().querySelectorAll('code')].map((c) => c.textContent);
@@ -360,8 +360,8 @@ describe('SetupPageComponent', () => {
 
     TestBed.inject(TranslocoService).setActiveLang('nl');
     fixture!.detectChanges();
-    expect(el().querySelector('h1')!.textContent).toContain('Start KnolGPT met het startprogramma');
-    expect(q('no-channel')!.textContent).toContain('de supervisor van KnolGPT');
+    expect(el().querySelector('h1')!.textContent).toContain('Start AcmeGPT met het startprogramma');
+    expect(q('no-channel')!.textContent).toContain('de supervisor van AcmeGPT');
     expect(el().textContent).toContain('in de map van Polder');
     expect([...el().querySelectorAll('code')].map((c) => c.textContent)).toEqual(
       expect.arrayContaining(['Polder.cmd', 'Polder.command']),
@@ -374,20 +374,20 @@ describe('SetupPageComponent', () => {
       body: { statusCode: 503, code: 'unavailable', message: 'down' },
     });
     render();
-    rename('KnolGPT');
+    rename('AcmeGPT');
     await until(() => step() === 'unreachable', 'the unreachable view');
 
-    expect(el().querySelector('h1')!.textContent).toContain('KnolGPT does not answer');
-    expect(el().textContent).toContain('check that KnolGPT still runs');
+    expect(el().querySelector('h1')!.textContent).toContain('AcmeGPT does not answer');
+    expect(el().textContent).toContain('check that AcmeGPT still runs');
     expect(q('status-error')!.textContent).toContain(
-      'The supervisor of KnolGPT does not answer. Start KnolGPT with the launcher.',
+      'The supervisor of AcmeGPT does not answer. Start AcmeGPT with the launcher.',
     );
     expect(el().textContent).not.toContain('Polder AI');
 
     TestBed.inject(TranslocoService).setActiveLang('nl');
     fixture!.detectChanges();
-    expect(el().querySelector('h1')!.textContent).toContain('KnolGPT antwoordt niet');
-    expect(q('status-error')!.textContent).toContain('De supervisor van KnolGPT antwoordt niet');
+    expect(el().querySelector('h1')!.textContent).toContain('AcmeGPT antwoordt niet');
+    expect(q('status-error')!.textContent).toContain('De supervisor van AcmeGPT antwoordt niet');
   });
 
   it('names the configured product in the finished texts, and keeps the command names', async () => {
@@ -408,13 +408,13 @@ describe('SetupPageComponent', () => {
       ),
     );
     render();
-    rename('KnolGPT');
+    rename('AcmeGPT');
     await until(() => step() === 'finished', 'the finished view');
 
-    expect(el().querySelector('h1')!.textContent).toContain('KnolGPT is set up');
-    expect(q('status-problem')!.textContent).toContain('KnolGPT could not read part of its setup');
-    expect(el().textContent).toContain('KnolGPT is running.');
-    expect(el().textContent).toContain('stop KnolGPT, delete');
+    expect(el().querySelector('h1')!.textContent).toContain('AcmeGPT is set up');
+    expect(q('status-problem')!.textContent).toContain('AcmeGPT could not read part of its setup');
+    expect(el().textContent).toContain('AcmeGPT is running.');
+    expect(el().textContent).toContain('stop AcmeGPT, delete');
     // "Polder data folder" names a folder on disk.
     expect(el().textContent).toContain('in your Polder data folder');
 
@@ -423,16 +423,16 @@ describe('SetupPageComponent', () => {
     await until(() => q('restart-note') !== null, 'the restart note');
 
     const note = q('restart-note')!.textContent!;
-    expect(note).toContain('Restart KnolGPT so it uses the new folder');
+    expect(note).toContain('Restart AcmeGPT so it uses the new folder');
     expect(note).toContain('Polder.cmd stop');
     expect(note).toContain('./Polder.command stop');
     expect(note).toContain('polder stop');
-    expect(q('restart-first')!.textContent).toContain('Restart KnolGPT first');
+    expect(q('restart-first')!.textContent).toContain('Restart AcmeGPT first');
 
     TestBed.inject(TranslocoService).setActiveLang('nl');
     fixture!.detectChanges();
-    expect(el().querySelector('h1')!.textContent).toContain('KnolGPT is geïnstalleerd');
-    expect(q('restart-note')!.textContent).toContain('Start KnolGPT opnieuw');
+    expect(el().querySelector('h1')!.textContent).toContain('AcmeGPT is geïnstalleerd');
+    expect(q('restart-note')!.textContent).toContain('Start AcmeGPT opnieuw');
     expect(q('restart-note')!.textContent).toContain('Polder.cmd stop');
   });
 
