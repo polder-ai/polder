@@ -86,6 +86,79 @@ def test_abstention_is_detected_by_the_given_phrase(runner: ModuleType) -> None:
     assert not en_result.abstain_observed
 
 
+def _decline(runner: ModuleType, item: dict[str, Any], response: dict[str, Any], lang: str) -> Any:
+    return runner._evaluate_item(
+        item, response, 1.0, abstain_phrase(lang), runner.load_decline_patterns(lang)
+    )
+
+
+def test_dutch_decline_without_the_phrase_counts_as_abstention(runner: ModuleType) -> None:
+    """The #280 case: models decline in substance, not with the catalog phrase."""
+    item = _item("q-3", "abstain-edge", abstain=True, must_cite=[])
+    answer = "De bronnen bevatten geen informatie over de vergoeding voor thuiswerken."
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_observed
+    assert result.abstain_match == "pattern"
+    assert result.citation_ok
+
+
+def test_english_decline_without_the_phrase_counts_as_abstention(runner: ModuleType) -> None:
+    item = _item("q-4", "abstain-edge", abstain=True, must_cite=[])
+    answer = "The sources do not contain any information about the remote work allowance."
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "en")
+    assert result.abstain_observed
+    assert result.abstain_match == "pattern"
+
+
+def test_exact_phrase_is_reported_as_phrase_even_when_folded(runner: ModuleType) -> None:
+    item = _item("q-5", "abstain-edge", abstain=True, must_cite=[])
+    answer = "**Geen informatie gevonden in de bronnen.**"
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_match == "phrase"
+
+
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        ("nl", "Medewerkers hebben recht op 25 verlofdagen per jaar [wiki-1]."),
+        ("en", "Employees are entitled to 25 days of leave per year [wiki-1]."),
+    ],
+)
+def test_cited_real_answer_is_not_a_decline(runner: ModuleType, language: str, answer: str) -> None:
+    """A real answer that states facts with a citation must not count, even on an item that
+    expects an abstention (the model answered anyway)."""
+    item = _item("q-6", "abstain-edge", abstain=True, must_cite=[])
+    response = {"answer": answer, "citations": [{"snippetId": "wiki-1", "positions": [2]}]}
+    result = _decline(runner, item, response, language)
+    assert not result.abstain_observed
+    assert result.abstain_match is None
+    assert not result.citation_ok
+
+
+def test_uncited_real_answer_is_not_a_decline(runner: ModuleType) -> None:
+    """A missing citation alone does not make an answer a decline."""
+    item = _item("q-7", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": "Het is 25 dagen.", "citations": []}, "nl")
+    assert not result.abstain_observed
+
+
+def test_unknown_language_falls_back_to_english_patterns(runner: ModuleType) -> None:
+    patterns = runner.load_decline_patterns("xx")
+    assert patterns == runner.load_decline_patterns("en")
+    assert runner.detect_decline("There is no information on this.", "x", patterns) == "pattern"
+
+
+def test_summary_reports_how_often_the_exact_phrase_is_used(runner: ModuleType) -> None:
+    item = _item("q-8", "abstain-edge", abstain=True, must_cite=[])
+    phrase = _decline(runner, item, {"answer": abstain_phrase("nl"), "citations": []}, "nl")
+    pattern = _decline(
+        runner, item, {"answer": "Deze bronnen bevatten geen informatie.", "citations": []}, "nl"
+    )
+    summary = runner._summarize([phrase, pattern], 0.8, 0.8, 0.7, 0.1)
+    assert summary.abstain_rate == 1.0
+    assert summary.abstain_phrase_rate == 0.5
+
+
 def test_run_passes_and_writes_a_report(
     runner: ModuleType, httpx_mock: HTTPXMock, tmp_path: Path
 ) -> None:

@@ -13,12 +13,14 @@ from pathlib import Path
 import pytest
 import yaml
 
+from polder_fusion.app import _fold
 from polder_fusion.citations import is_citation_id
 from polder_fusion.prompt import abstain_phrase
 from polder_fusion.schema import AGENT_ID_PATTERN
 
 _FUSION_DIR = Path(__file__).resolve().parent.parent
 _DATASET_PATH = _FUSION_DIR / "eval" / "dataset.yaml"
+_PATTERNS_PATH = _FUSION_DIR / "eval" / "decline_patterns.yaml"
 
 _SNIPPET_ID_RE = re.compile(r"^[a-z]+-\d+$")
 _AGENT_ID_RE = re.compile(AGENT_ID_PATTERN)
@@ -173,3 +175,30 @@ def test_abstain_matches_answerable(items: list[dict]) -> None:
         assert expected_abstain != bool(item.get("answerable", True)), (
             f"{item['id']}: abstain/answerable mismatch"
         )
+
+
+def test_decline_patterns_cover_the_dataset_language_and_english(dataset: dict) -> None:
+    """Every pattern is plain, already folded text, so a match is explainable by eye."""
+    with _PATTERNS_PATH.open("r", encoding="utf-8") as fh:
+        languages = yaml.safe_load(fh)["languages"]
+    assert {"en", dataset["language"]} <= set(languages)
+    for language, patterns in languages.items():
+        assert patterns, f"{language}: no decline patterns"
+        assert len(set(patterns)) == len(patterns), f"{language}: duplicate pattern"
+        for pattern in patterns:
+            assert pattern == _fold(pattern), f"{language}: {pattern!r} is not folded"
+            assert len(pattern.split()) >= 2, f"{language}: {pattern!r} is too broad"
+
+
+def test_decline_patterns_do_not_match_a_cited_fact(items: list[dict]) -> None:
+    """No pattern fires on the snippet texts of the dataset: they state facts, not declines."""
+    with _PATTERNS_PATH.open("r", encoding="utf-8") as fh:
+        languages = yaml.safe_load(fh)["languages"]
+    patterns = [p for lang in ("nl", "en") for p in languages[lang]]
+    for item in items:
+        if not item.get("answerable", True):
+            continue
+        for snippet in item.get("snippets", []):
+            text = _fold(snippet["text"])
+            hits = [p for p in patterns if p in text]
+            assert not hits, f"{item['id']}/{snippet['id']}: snippet text matches {hits}"

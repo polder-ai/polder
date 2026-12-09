@@ -1,0 +1,52 @@
+# Decline patterns of the fusion eval, per language (see EVAL.md, "How a decline is detected").
+#
+# The system prompt does not give the model the catalog's abstain phrase, so a model that has
+# nothing to answer declines in its own words ("De bronnen bevatten geen informatie over ...").
+# run_eval.py counts an answer on an unanswerable item as a decline when, after folding, it
+# contains the catalog phrase or one of these patterns.
+#
+# Rules for a pattern:
+#   - Plain text, no regular expression. Matching is a substring test on the folded answer
+#     (whitespace collapsed, case-folded), so write patterns in lower case.
+#   - It must say that the sources lack the answer. Never a fact-stating phrase, so a cited,
+#     real answer does not match.
+#   - Keep it specific: "geen informatie" is fine, "geen" alone is not.
+# The runner checks the dataset language's patterns and the English ones.
+languages:
+  en:
+    - no information
+    - no relevant information
+    - no mention of
+    - does not contain
+    - do not contain
+    - does not provide
+    - do not provide
+    - does not mention
+    - do not mention
+    - not mentioned in the sources
+    - not covered in the sources
+    - not found in the sources
+    - cannot answer
+    - can't answer
+    - unable to answer
+    - not possible to answer
+  nl:
+    - geen informatie
+    - geen relevante informatie
+    - geen gegevens
+    - geen vermelding
+    - bevat geen
+    - bevatten geen
+    - biedt geen
+    - bieden geen
+    - vermeldt geen
+    - vermelden geen
+    - niet vermeld in de bronnen
+    - niet genoemd in de bronnen
+    - niet behandeld in de bronnen
+    - niet terug te vinden in de bronnen
+    - niet in de bronnen
+    - kan de vraag niet beantwoorden
+    - kan deze vraag niet beantwoorden
+    - kan niet beantwoord worden
+    - niet te beantwoorden

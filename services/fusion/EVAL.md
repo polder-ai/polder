@@ -9,12 +9,13 @@ snippets. It does not measure retrieval: the agents are never queried.
 | File | Purpose |
 |---|---|
 | `eval/dataset.yaml` | 50 synthetic items. All URLs use the reserved domain `example.invalid`. |
+| `eval/decline_patterns.yaml` | Plain-text decline patterns per language (see [How a decline is detected](#how-a-decline-is-detected)). |
 | `eval/run_eval.py` | HTTP runner. Sends each item to `POST /synthesize` and writes `eval/last-run.json`. |
 | `eval/ci-eval.sh`, `eval/ci-eval.ps1` | Start the service, run the eval, and stop the service (POSIX and Windows). |
 
 The set is in Dutch on purpose: it covers a non-English corpus, which an English-only set would
-miss. The dataset's `language: nl` tells the runner which abstain phrase to look for. The `policy`
-source kind stands for internal policies and regulations, and every law, body, and ticket in the
+miss. The dataset's `language: nl` tells the runner which abstain phrase and decline patterns to
+look for. The `policy` source kind stands for internal policies and regulations, and every law, body, and ticket in the
 set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorbeeldwet`).
 
 ## Categories
@@ -31,7 +32,7 @@ set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorbeeldwet`).
 
 | Metric | Definition | Default threshold | Flag |
 |---|---|---|---|
-| Abstain rate | Unanswerable items whose answer contains the abstain phrase | >= 80% | `--min-abstain` |
+| Abstain rate | Unanswerable items whose answer is a decline (phrase or pattern, see below) | >= 80% | `--min-abstain` |
 | Citation correctness | Answerable items that cite at least one `must_cite` id | >= 80% | `--min-citation` |
 | Hallucination rate | Items with at least one forbidden-substring hit, over all items | <= 10% | `--max-hallucination-rate` |
 | Multi-source coherence | Items whose `must_cite` spans >= 2 sources and whose citations reach every one of them | >= 70% | `--min-multi-source` |
@@ -39,6 +40,34 @@ set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorbeeldwet`).
 
 The source of a cited id is the `source` (agent id) of the item's snippet with that id. Latency
 p50 and p95 are reported for regression tracking but do not gate the result.
+
+## How a decline is detected
+
+The system prompt does not give the model the catalog's abstain phrase, so a model declines in
+its own words ("De bronnen bevatten geen informatie over ..."). Counting only the exact phrase
+gave an abstain rate of 0% for every model (#310). The runner now applies one deterministic,
+offline rule to the answer of an unanswerable item:
+
+1. Fold the answer the way fusion's own abstain check does (`polder_fusion.app._fold`:
+   whitespace collapsed, emphasis, quotes, and edge periods trimmed, case-folded).
+2. It is a decline when it contains the abstain phrase of the language (`phrase`), or one of the
+   decline patterns of that language or of English in `eval/decline_patterns.yaml` (`pattern`).
+   Patterns are plain lower-case text, matched as substrings. There is no regular expression and
+   no model.
+3. Citations play no part. A cited answer that states facts holds no pattern and is a real
+   answer; an uncited answer that states facts is not a decline either, so a model that answers
+   without citing cannot pass as abstaining.
+
+To see why an item counted, read `abstain_match` (`phrase`, `pattern`, or `null`) in
+`eval/last-run.json`. The summary adds `abstain_phrase_rate`, the share of unanswerable items
+that used the exact phrase (printed as "with exact phrase"); `abstain_rate` is the share of
+declines of either kind. Both fields are additions: the existing fields keep their meaning.
+
+When a model declines in a way the patterns miss, the item shows under "Items that do not meet
+the criteria" with its answer preview in the report; add the wording to `decline_patterns.yaml`.
+A pattern must say that the sources lack the answer and nothing a real answer would state, and
+`tests/test_eval_dataset.py` checks that no pattern matches the snippet texts of the answerable
+items.
 
 ## Running it
 
@@ -62,7 +91,8 @@ p50 and p95 are reported for regression tracking but do not gate the result.
 
 Other flags: `--endpoint URL` (default: `/synthesize` at `fusion.host`/`fusion.port`),
 `--dataset PATH`, `--output PATH`, `--timeout SECONDS` (default 120), and `--language` (the
-abstain phrase to look for; default: the dataset's `language`). The runner fails fast when
+language of the abstain phrase and decline patterns; default: the dataset's `language`). The
+runner fails fast when
 `/healthz` does not answer, and exits 1 when a threshold is missed.
 
 For comparable runs, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) next to the default
@@ -155,11 +185,11 @@ question show whether citing is stable, but they are a smoke test, not a statist
 
 ## Known limitations
 
-- **Abstentions are detected by an exact phrase.** The system prompt deliberately does not give
-  the model the abstain phrase (that template caused spurious abstentions when relevant snippets
-  were present); the API gateway sends it when retrieval returns nothing. A model that declines
-  in its own words therefore counts as "no abstention", so read the abstain rate together with
-  the per-item answers. The alternative to an abstain sentence in the prompt is the relevance gate
+- **Declines are detected by patterns.** A decline counts when it holds the abstain phrase or a
+  pattern from `eval/decline_patterns.yaml`. A model that declines in wording the patterns do not
+  know counts as "no abstention", and an answer that states facts and then adds "the sources hold
+  no information on Y" counts as a decline on an unanswerable item. Read the abstain rate
+  together with the per-item answers. The alternative to patterns is the relevance gate
   `fusion.minRerankScore` (see [README.md](README.md#relevance-gate)); this set's snippets carry
   no rerank scores, so the gate never fires here.
 - **Small N.** 50 items are enough as a smoke alarm, not for statistical significance. Swings of
