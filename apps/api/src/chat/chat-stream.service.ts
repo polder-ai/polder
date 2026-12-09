@@ -55,7 +55,7 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { IDENTITY_ANSWER_CODE, NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
-import { projectSearch } from '../ask/project-retrieval';
+import { projectCoverageNote, projectSearch, rerankTopK } from '../ask/project-retrieval';
 import {
   answerText,
   DEFAULT_LANGUAGE,
@@ -263,6 +263,7 @@ export class ChatStreamService {
                 .rerank(req.question, snippets, {
                   requestId,
                   signal: controller.signal,
+                  topK: rerankTopK(req.projectId, snippets),
                 })
                 .then((rerankOutcome) => {
                   if (cancelled) return;
@@ -342,6 +343,28 @@ export class ChatStreamService {
 
           const finishFusion = (): void => {
             const fusionLatencyMs = Date.now() - fusionStart;
+            void (
+              interrupted
+                ? Promise.resolve(undefined)
+                : projectCoverageNote(
+                    this.projects,
+                    req.projectId,
+                    snippets,
+                    readSetting(this.language),
+                  )
+            ).then((note) => {
+              if (cancelled) return;
+              // A project answer that used fewer documents than the project holds says so,
+              // after the model's text, so every citation position stays valid (#318).
+              if (note !== undefined) {
+                assistantBuf.push(note);
+                subscriber.next({ type: 'token', text: note });
+              }
+              persistAndFinish(fusionLatencyMs);
+            });
+          };
+
+          const persistAndFinish = (fusionLatencyMs: number): void => {
             const accumulated = assistantBuf.join('');
             // A partial answer has no citations by construction; it is
             // marked interrupted, not uncited.

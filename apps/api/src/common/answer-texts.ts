@@ -64,3 +64,19 @@ export function answerText(
     Object.hasOwn(vars, key) ? vars[key] : placeholder,
   );
 }
+
+const COVERAGE_TEXTS: Readonly<Record<Language, string>> = {
+  en: 'This answer uses {used} of the {total} documents in this project.',
+  nl: 'Dit antwoord gebruikt {used} van de {total} documenten in dit project.',
+};
+
+/**
+ * The note under a project answer that drew on fewer documents than the project holds (#318),
+ * as its own paragraph: it is appended to the answer text, after every citation position.
+ */
+export function coverageText(language: Language, used: number, total: number): string {
+  const text = COVERAGE_TEXTS[language]
+    .replace('{used}', String(used))
+    .replace('{total}', String(total));
+  return `\n\n${text}`;
+}
