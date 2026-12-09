@@ -628,9 +628,16 @@ def write_root(target: Path, example: Path, folder: str) -> dict[str, Any]:
 
 _LOADED: dict[tuple[str, str], ModuleType] = {}
 _LOAD_LOCK = threading.Lock()
-#: The name tools/setup.py loads ``polder_sdk/paths.py`` under; the installed module is lent
-#: (a bundle has no SDK sources). Must match ``load_sdk_paths()`` in tools/setup.py.
-_SETUP_SDK_PATHS_MODULE = "polder_sdk_paths_for_setup"
+
+
+def _installed_sdk_paths() -> ModuleType:
+    """The installed ``polder_sdk.paths``: what a loaded tools/setup.py gets as its SDK paths.
+
+    A bundle has no SDK sources for setup to load by path, and one module for all of them is the
+    point. Lent through the loaded module, not ``sys.modules``: an entry there would outlive this
+    loader and replace what other code in the process finds under that name.
+    """
+    return paths
 
 
 def _load_tool(tools: Path, filename: str, name: str) -> ModuleType:
@@ -639,8 +646,6 @@ def _load_tool(tools: Path, filename: str, name: str) -> ModuleType:
     with _LOAD_LOCK:
         if key in _LOADED:
             return _LOADED[key]
-        if filename == "setup.py":
-            sys.modules.setdefault(_SETUP_SDK_PATHS_MODULE, paths)
         module_name = f"{name}_{len(_LOADED)}"
         spec = importlib.util.spec_from_file_location(module_name, tools / filename)
         if spec is None or spec.loader is None:
@@ -658,6 +663,9 @@ def _load_tool(tools: Path, filename: str, name: str) -> ModuleType:
         finally:
             if added:
                 sys.path.remove(str(tools))
+        if filename == "setup.py":
+            # every caller in setup.py looks ``load_sdk_paths`` up when it runs
+            module.load_sdk_paths = _installed_sdk_paths  # type: ignore[attr-defined]
         _LOADED[key] = module
         return module
 

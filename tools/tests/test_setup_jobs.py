@@ -1431,3 +1431,24 @@ def test_the_pack_check_step(tmp_path, capsys):
     assert setup_jobs.main(["check-pack", str(_zip(tmp_path / "models.zip"))]) == 0
     assert setup_jobs.main(["check-pack", str(tmp_path / "gone.zip")]) == 1
     assert "does not exist" in capsys.readouterr().out
+
+
+def test_loading_setup_leaves_no_sdk_paths_module_behind(monkeypatch):
+    """The installed SDK paths reach setup through its module, not through sys.modules (#262).
+
+    A ``polder_sdk_paths_for_setup`` entry left in sys.modules breaks code that expects to be
+    the one to lend or load it, such as the first start of a bundle in the launcher.
+    """
+    name = "polder_sdk_paths_for_setup"
+    before = dict(sys.modules)
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(setup_jobs, "_LOADED", {})
+    try:
+        setup = setup_jobs._load_tool(TOOLS_DIR, "setup.py", "polder_setup_for_jobs")
+
+        assert name not in sys.modules
+        assert setup.load_sdk_paths() is setup_jobs.paths
+        assert name not in sys.modules
+    finally:
+        for added in set(sys.modules) - set(before):
+            del sys.modules[added]
