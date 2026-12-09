@@ -10,9 +10,10 @@
 # (see strix-halo-128gb or apple-silicon-36gb) and copy the shards over.
 #
 # Hardware: any x86-64 or ARM64 machine with 6 or more cores and 16 GB of RAM on Linux, macOS, or
-# Windows. llama.cpp runs on the CPU; on Apple Silicon setup-llama installs the Metal build, which
-# also runs on the CPU. Verified end to end on macOS (Apple Silicon); Linux and Windows are not yet
-# verified.
+# Windows. llama.cpp runs on the CPU; on Apple Silicon setup-llama installs the Metal build, and
+# llama.cpp offloads the model to the GPU there by its own defaults (33 of 33 layers, 25 of 25 for
+# bge-m3), at the speed of apple-silicon-16gb. Verified end to end on macOS (Apple Silicon); Linux
+# and Windows are not yet verified.
 #
 # The base config.example.yaml files already describe this setup (shared embedding server,
 # inference server for /ask), so the overlay is deliberately small: only the values that would
@@ -23,7 +24,7 @@ profile:
   role: serving
   description: "Single machine, no GPU required: 6 or more cores, 16 GB RAM"
   # The end of the recommendation sentence: "This computer has ..., so <reason>".
-  reason: "it runs the language model on the processor, which works on any computer with 16 GB of memory or more."
+  reason: "it runs the language model on the processor (on a Mac, on its graphics processor through Metal) and works on any computer with 16 GB of memory or more."
   # Any platform and CPU vendor. With no rules this profile matches every machine, and
   # automatic selection falls back to it when no other profile matches.
   match: {}

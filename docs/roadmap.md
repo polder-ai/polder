@@ -243,7 +243,7 @@ In detail:
       declined answer ([#310](https://github.com/polder-ai/polder/issues/310),
       [#311](https://github.com/polder-ai/polder/issues/311),
       [#312](https://github.com/polder-ai/polder/issues/312))
-- [ ] `cpu-16gb` no longer says the model runs on the processor on Apple Silicon
+- [x] `cpu-16gb` no longer says the model runs on the processor on Apple Silicon
       ([#263](https://github.com/polder-ai/polder/issues/263))
 - [ ] Project housekeeping: the OpenSSF Best Practices badge
       ([#217](https://github.com/polder-ai/polder/issues/217)) and three test fixes
