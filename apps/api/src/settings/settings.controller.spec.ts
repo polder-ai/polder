@@ -410,6 +410,18 @@ describe('settings HTTP API', () => {
       ]);
     });
 
+    it('refuses a product name with {{ or }} and says why (#268)', async () => {
+      await start();
+      const res = await request(server())
+        .put('/api/settings')
+        .set('Host', HOST)
+        .set('Cookie', adminCookie())
+        .send({ 'branding.productName': 'My {{ product }} app' });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid');
+      expect(res.body.fieldErrors['branding.productName']).toContain('{{ or }}');
+    });
+
     it('answers 400 with a field error for a color below the WCAG AA contrast', async () => {
       await start();
       const res = await request(server())

@@ -4,8 +4,10 @@
  *
  * - `productName` (default "Polder AI"): page titles, the logo's alt text, the sign-in texts.
  *   After NFC normalization and trimming, 1 to 60 characters, without control, format or
- *   separator characters (newlines, zero-width, bidi overrides) and without `<` and `>`. The
- *   web app renders it as text, never as HTML; the rule keeps it on one visible line.
+ *   separator characters (newlines, zero-width, bidi overrides), without `<` and `>`, and without
+ *   `{{` or `}}`. The web app renders it as text, never as HTML, and passes it into translated
+ *   texts as an interpolation value that Transloco would interpolate again (a `{{` could loop
+ *   forever, #268); the rule keeps it on one visible line.
  * - `colors.{light,dark}.{accent,secondary}`: `#rrggbb`. Only the format is checked here and
  *   for polder.yaml; a change through PUT /api/settings must also pass the WCAG 2.2 AA contrast
  *   gate of common/palette.ts (SettingsService), as the settings page does before it saves.
@@ -40,6 +42,7 @@ export const PRODUCT_NAME_MAX_LENGTH = 60;
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const INVISIBLE_OR_MARKUP = /[\p{C}\p{Zl}\p{Zp}<>]/u;
+const TEMPLATE_DELIMITER = /\{\{|\}\}/;
 
 /**
  * Returns `raw` NFC-normalized and trimmed, or throws an Error saying why it is not a valid
@@ -56,6 +59,9 @@ export function normalizeProductName(raw: unknown): string {
   }
   if (INVISIBLE_OR_MARKUP.test(name)) {
     throw new Error('must not contain control, invisible or line-break characters, or < >');
+  }
+  if (TEMPLATE_DELIMITER.test(name)) {
+    throw new Error('must not contain {{ or }}');
   }
   return name;
 }
