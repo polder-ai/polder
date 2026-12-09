@@ -42,7 +42,9 @@ ExecStartPre=/opt/polder/.venv/bin/python /opt/polder/tools/download-models.py v
 
 # Loopback only: the host is fixed here on purpose, not configurable.
 # --ctx-size and --n-predict cap the work one request can cause;
-# --log-disable keeps prompts and answers out of the journal.
+# --log-disable keeps prompts and answers out of the journal; --reasoning off keeps
+# thinking-mode templates (Qwen3.x) from emitting <think> blocks; --cache-ram caps the
+# host-memory prompt cache (llama.cpp's default is 8 GiB).
 ExecStart=/opt/polder/runtime/llama.cpp/current/llama-server \
   --model ${POLDER_INFERENCE_MODEL} \
   --host 127.0.0.1 \
@@ -50,9 +52,10 @@ ExecStart=/opt/polder/runtime/llama.cpp/current/llama-server \
   --ctx-size ${POLDER_INFERENCE_CTX_SIZE} \
   --n-predict ${POLDER_INFERENCE_N_PREDICT} \
   --threads ${POLDER_INFERENCE_THREADS} \
+  --cache-ram ${POLDER_INFERENCE_CACHE_RAM} \
   --log-disable \
   --jinja \
-  --chat-template-kwargs ${POLDER_INFERENCE_CHAT_TEMPLATE_KWARGS}
+  --reasoning ${POLDER_INFERENCE_REASONING}
 
 # Recover from crashes, but give up on a crash loop (StartLimit* above).
 Restart=on-failure
