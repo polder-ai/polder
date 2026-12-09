@@ -15,7 +15,7 @@
  * it, newest change first.
  */
 
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { Service, inject, signal } from '@angular/core';
 import { type Observable, type OperatorFunction, catchError, tap, throwError } from 'rxjs';
 import {
@@ -24,9 +24,12 @@ import {
   type DeleteProjectDocumentResponse,
   type DeleteProjectResponse,
   type ListProjectsResponse,
+  PROJECT_NAME_CONFLICT_PARAM,
+  PROJECT_REPLACE_IDS_PARAM,
   PROJECT_UPLOAD_FIELD,
   type Project,
   type ProjectDetailResponse,
+  type ProjectNameConflictChoice,
   type RenameProjectRequest,
   type RenameProjectResponse,
   type UploadProjectDocumentResponse,
@@ -93,15 +96,35 @@ export class ProjectsService {
     );
   }
 
-  /** Uploads one file (multipart, field PROJECT_UPLOAD_FIELD); the answer is 202, parsing continues in the background. */
-  upload(id: string, file: File): Observable<UploadProjectDocumentResponse> {
+  /**
+   * Uploads one file (multipart, field PROJECT_UPLOAD_FIELD); the answer is 202, parsing
+   * continues in the background, or 200 with outcome `duplicate` when the project already
+   * holds this content. Without `onNameConflict` the gateway asks: a name the project already
+   * holds with other content fails with 409 `project_document_name_conflict` (with the ids of
+   * those documents); send the upload again with `replace` and the ids the user agreed to
+   * replace (`replaceIds`, only with `replace`), or with `keep`.
+   */
+  upload(
+    id: string,
+    file: File,
+    onNameConflict?: ProjectNameConflictChoice,
+    replaceIds: readonly string[] = [],
+  ): Observable<UploadProjectDocumentResponse> {
     const form = new FormData();
     form.append(PROJECT_UPLOAD_FIELD, file, file.name);
+    let params: HttpParams | undefined;
+    if (onNameConflict) {
+      params = new HttpParams().set(PROJECT_NAME_CONFLICT_PARAM, onNameConflict);
+      if (onNameConflict === 'replace' && replaceIds.length > 0) {
+        params = params.set(PROJECT_REPLACE_IDS_PARAM, replaceIds.join(','));
+      }
+    }
     // No Content-Type: the browser sets the multipart boundary itself.
     return this.http
       .post<UploadProjectDocumentResponse>(
         `${this.baseUrl}/api/projects/${seg(id)}/documents`,
         form,
+        { params },
       )
       .pipe(
         this.policyErrors<UploadProjectDocumentResponse>(),

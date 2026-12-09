@@ -69,6 +69,49 @@ the content, so a renamed file does not get through. A refused file shows one of
 | Your projects have reached the storage limit | See [Limits](#limits) |
 | The document service for projects cannot be reached | The filesystem agent is down. Nothing was changed. Try again later. |
 
+### A file that is already in the project
+
+Polder compares each upload with the documents of the same project, never with other projects
+or with other users' documents. It compares the content (a SHA-256 hash), not the file's date,
+which copying a file can keep or change.
+
+| The upload has | Polder does |
+|---|---|
+| The same content as a document in the project, under any name | Adds nothing, and says that the file is already there and when it was added |
+| The same content as a document whose status is **Failed** | Adds it, and deletes the failed document, so a failed file can simply be uploaded again |
+| The name of a document in the project, with different content | Asks whether to replace the old document (suggested) or keep both. With several documents of that name, it says how many. |
+| Anything else | Adds it |
+
+**Replace** stores the new file first, then deletes the documents the question was about, as
+[Delete a document](#delete-documents-and-projects) does. From then on answers come from the new
+version only. If the filesystem agent cannot delete an old document, it stays in the list, the
+page says so, and you can delete it yourself. **Keep both** adds the file next to the old
+document. **Cancel** adds nothing.
+
+Replace checks the [limits](#limits) as if the old documents were already gone. If one of them
+cannot be deleted and the project or your storage is then over a limit, the new file is removed
+again and the page shows the limit message.
+
+Two names count as the same when they differ only in upper and lower case or in how the
+characters are encoded (Unicode NFKC, so an accented letter typed as one character or as a letter
+plus an accent, a ligature such as `ﬁ`, and full-width letters all match their plain forms).
+Some differences remain:
+
+- Polder keeps at most the first 255 characters of a file name. Two long names that differ only
+  after that are the same name to Polder.
+- Characters that Polder removes from names (control characters and text-direction overrides)
+  do not count.
+- Names that only look alike, such as a Latin `a` and a Cyrillic `а`, are different names.
+
+For API clients: `POST /api/projects/{id}/documents` without `onNameConflict` answers a name
+conflict with 409 `project_document_name_conflict`, whose `conflictingDocumentIds` lists the
+documents of that name. Send the file again with `onNameConflict=keep`, or with
+`onNameConflict=replace&replaceIds=<id>,<id>` to delete exactly those documents. Without
+`replaceIds`, replace deletes every document of that name. An upload whose content is already
+there answers 200 with `outcome: "duplicate"`.
+
+Documents that were added twice before this check existed stay until you delete one of them.
+
 ### Status of a document
 
 A stored file is read and indexed in the background. The page shows the

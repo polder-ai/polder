@@ -160,6 +160,47 @@ describe('ProjectsService', () => {
     expect(service.projects()[0]?.documentCount).toBe(1);
   });
 
+  it('sends the name-conflict choice as a query parameter only when there is one (#314)', async () => {
+    const file = new File(['hello world'], 'Contract.pdf', { type: 'application/pdf' });
+    for (const choice of ['replace', 'keep'] as const) {
+      const result = firstValueFrom(service.upload(PID, file, choice));
+      const req = http.expectOne(`${BASE}/${PID}/documents?onNameConflict=${choice}`);
+      expect(req.request.method).toBe('POST');
+      req.flush(
+        {
+          document: document_(),
+          project: project({ documentCount: 1 }),
+          outcome: choice === 'replace' ? 'replaced' : 'added',
+        },
+        { status: 202, statusText: 'Accepted' },
+      );
+      await result;
+    }
+    const plain = firstValueFrom(service.upload(PID, file));
+    const req = http.expectOne(`${BASE}/${PID}/documents`);
+    expect(req.request.params.keys()).toEqual([]);
+    req.flush(
+      { document: document_(), project: project({ documentCount: 1 }), outcome: 'duplicate' },
+      { status: 200, statusText: 'OK' },
+    );
+    expect((await plain).outcome).toBe('duplicate');
+  });
+
+  it('sends the ids to replace, comma-separated, only with replace (#314)', async () => {
+    const file = new File(['hello world'], 'Contract.pdf', { type: 'application/pdf' });
+    const answer = { document: document_(), project: project({ documentCount: 1 }) };
+    const replaced = firstValueFrom(service.upload(PID, file, 'replace', ['d-1', 'd-2']));
+    http
+      .expectOne(`${BASE}/${PID}/documents?onNameConflict=replace&replaceIds=d-1,d-2`)
+      .flush({ ...answer, outcome: 'replaced' }, { status: 202, statusText: 'Accepted' });
+    await replaced;
+    const kept = firstValueFrom(service.upload(PID, file, 'keep', ['d-1']));
+    http
+      .expectOne(`${BASE}/${PID}/documents?onNameConflict=keep`)
+      .flush({ ...answer, outcome: 'added' }, { status: 202, statusText: 'Accepted' });
+    await kept;
+  });
+
   it('deletes a document and refreshes the project counts', async () => {
     const result = firstValueFrom(service.removeDocument(PID, DID));
     const req = http.expectOne(`${BASE}/${PID}/documents/${DID}`);

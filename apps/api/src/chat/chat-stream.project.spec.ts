@@ -285,7 +285,7 @@ describe('POST /api/chat/stream — project questions', () => {
     const { projectId, documentId } = await seedProject(projects, USER_A);
     await projects.upload(USER_A, projectId, {
       originalName: 'Synthetic second.txt',
-      buffer: syntheticFile('txt'),
+      buffer: syntheticFile('txt', 'second'),
     });
     agent.search.mockResolvedValue([
       { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
@@ -329,7 +329,7 @@ describe('POST /api/chat/stream — project questions', () => {
       const { projectId, documentId } = await seedProject(projects, USER_A);
       await projects.upload(USER_A, projectId, {
         originalName: 'Synthetic second.txt',
-        buffer: syntheticFile('txt'),
+        buffer: syntheticFile('txt', 'second'),
       });
       agent.search.mockResolvedValue([
         { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },

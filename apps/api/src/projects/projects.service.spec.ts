@@ -8,11 +8,15 @@
  * log.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { HttpException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { ApiErrorBody, Snippet } from '@polder-ai/shared-types';
+import type {
+  ApiErrorBody,
+  ProjectDocumentNameConflictBody,
+  Snippet,
+} from '@polder-ai/shared-types';
 import { DataSource } from 'typeorm';
 
 import type { ProjectsConfig } from '../config/configuration';
@@ -319,7 +323,9 @@ describe('ProjectsService', () => {
       const svc = service({ maxDocumentsPerProject: 2 });
       const p = await svc.create('user-a', 'Docs');
       const results = await Promise.allSettled(
-        [1, 2, 3].map((i) => svc.upload('user-a', p.id, upload(`${i}.txt`, syntheticFile('txt')))),
+        [1, 2, 3].map((i) =>
+          svc.upload('user-a', p.id, upload(`${i}.txt`, syntheticFile('txt', i))),
+        ),
       );
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(2);
       const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
@@ -336,7 +342,9 @@ describe('ProjectsService', () => {
       const two = await svc.create('user-a', 'Two');
       await svc.upload('user-a', one.id, upload('a.txt', file));
       await svc.upload('user-a', two.id, upload('b.txt', file));
-      expect(await errorOf(svc.upload('user-a', two.id, upload('c.txt', file)))).toMatchObject({
+      expect(
+        await errorOf(svc.upload('user-a', two.id, upload('c.txt', syntheticFile('txt', 'c')))),
+      ).toMatchObject({
         status: 409,
         code: 'project_storage_limit_reached',
       });
@@ -380,6 +388,576 @@ describe('ProjectsService', () => {
         await errorOf(svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')))),
       ).toMatchObject({ status: 503, code: 'project_agent_unavailable' });
       expect(agent.putDocument).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('duplicates (#314)', () => {
+    /** What the fake agent holds, by document id: stored documents are `ready`. */
+    let held: Map<string, { id: string; status: string; errorCode: string | null }>;
+
+    beforeEach(() => {
+      held = new Map();
+      agent.putDocument.mockImplementation(
+        async (_pid: string, did: string, _ext: string, bytes: Buffer) => {
+          held.set(did, { id: did, status: 'ready', errorCode: null });
+          return {
+            id: did,
+            status: 'queued',
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+            sizeBytes: bytes.length,
+          };
+        },
+      );
+      agent.listDocuments.mockImplementation(async () => [...held.values()]);
+      agent.deleteDocument.mockImplementation(async (_pid: string, did: string) =>
+        held.delete(did),
+      );
+    });
+
+    const rowIds = async (projectId: string): Promise<string[]> =>
+      (await ds.getRepository(ProjectDocumentEntity).find({ where: { projectId } }))
+        .map((r) => r.id)
+        .sort();
+
+    it('the same content under another name is not stored again; answers the earlier document', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      const bytes = syntheticFile('pdf');
+      const first = await svc.upload('user-a', p.id, upload(SECRET_NAME, bytes));
+      expect(first.outcome).toBe('added');
+      agent.listDocuments.mockResolvedValueOnce([
+        { id: first.document.id, status: 'ready', errorCode: null },
+      ]);
+
+      const again = await svc.upload('user-a', p.id, upload('copy of the plan.pdf', bytes));
+
+      expect(again.outcome).toBe('duplicate');
+      expect(again.document).toEqual({ ...first.document, status: 'ready' });
+      expect(again.project).toMatchObject({ documentCount: 1, totalBytes: bytes.length });
+      expect(agent.putDocument).toHaveBeenCalledTimes(1);
+      expect(await ds.getRepository(ProjectDocumentEntity).count()).toBe(1);
+      expect(logged()).not.toContain('Confidential');
+      expect(logged()).not.toContain('copy of the plan');
+    });
+
+    it('compares within one project only: another project or another user adds it', async () => {
+      const svc = service();
+      const mine = await svc.create('user-a', 'Mine');
+      const other = await svc.create('user-a', 'Other');
+      const theirs = await svc.create('user-b', 'Theirs');
+      const bytes = syntheticFile('txt');
+      await svc.upload('user-a', mine.id, upload('a.txt', bytes));
+      expect((await svc.upload('user-a', other.id, upload('a.txt', bytes))).outcome).toBe('added');
+      expect((await svc.upload('user-b', theirs.id, upload('a.txt', bytes))).outcome).toBe('added');
+      expect(agent.putDocument).toHaveBeenCalledTimes(3);
+    });
+
+    it('two parallel uploads of one file store it once', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      const bytes = syntheticFile('md');
+      const results = await Promise.all(
+        ['a.md', 'b.md', 'a.md'].map((name) => svc.upload('user-a', p.id, upload(name, bytes))),
+      );
+      expect(results.map((r) => r.outcome).sort()).toEqual(['added', 'duplicate', 'duplicate']);
+      expect(new Set(results.map((r) => r.document.id)).size).toBe(1);
+      expect(agent.putDocument).toHaveBeenCalledTimes(1);
+      expect(await ds.getRepository(ProjectDocumentEntity).count()).toBe(1);
+    });
+
+    it('a failed upload leaves nothing behind, so the same file can be added again', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      agent.putDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
+      await errorOf(svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf'))));
+      const retry = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')));
+      expect(retry.outcome).toBe('added');
+    });
+
+    it('a duplicate wins over a full project, and needs the agent for its status', async () => {
+      const svc = service({ maxDocumentsPerProject: 1 });
+      const p = await svc.create('user-a', 'Docs');
+      const bytes = syntheticFile('pdf');
+      await svc.upload('user-a', p.id, upload('a.pdf', bytes));
+      expect((await svc.upload('user-a', p.id, upload('b.pdf', bytes))).outcome).toBe('duplicate');
+      agent.listDocuments.mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
+      expect(await errorOf(svc.upload('user-a', p.id, upload('b.pdf', bytes)))).toMatchObject({
+        status: 503,
+        code: 'project_agent_unavailable',
+      });
+    });
+
+    it('the same name with other content: 409 by default (case-insensitive), nothing stored', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      await svc.upload('user-a', p.id, upload('Report.pdf', syntheticFile('pdf', 1)));
+      for (const choice of [undefined, 'ask']) {
+        expect(
+          await errorOf(
+            svc.upload('user-a', p.id, upload('REPORT.pdf', syntheticFile('pdf', 2)), {}, choice),
+          ),
+        ).toMatchObject({ status: 409, code: 'project_document_name_conflict' });
+      }
+      expect(agent.putDocument).toHaveBeenCalledTimes(1);
+      expect(await ds.getRepository(ProjectDocumentEntity).count()).toBe(1);
+      // Another name with other content is simply added.
+      const other = await svc.upload(
+        'user-a',
+        p.id,
+        upload('Report 2.pdf', syntheticFile('pdf', 2)),
+      );
+      expect(other.outcome).toBe('added');
+    });
+
+    it('keep: stored next to the older one', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      const old = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 1)));
+      const res = await svc.upload(
+        'user-a',
+        p.id,
+        upload('a.pdf', syntheticFile('pdf', 2)),
+        {},
+        'keep',
+      );
+      expect(res.outcome).toBe('added');
+      expect(res.replacedDocumentIds).toBeUndefined();
+      expect(res.project.documentCount).toBe(2);
+      expect(agent.deleteDocument).not.toHaveBeenCalledWith(
+        p.id,
+        old.document.id,
+        expect.anything(),
+      );
+    });
+
+    it('replace: stores the new version, then deletes every document of that name with its snippets', async () => {
+      const svc = service({ maxDocumentsPerProject: 3 });
+      const p = await svc.create('user-a', 'Docs');
+      const one = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 1)));
+      const two = await svc.upload(
+        'user-a',
+        p.id,
+        upload('A.PDF', syntheticFile('pdf', 2)),
+        {},
+        'keep',
+      );
+      const keep = await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf', 3)));
+      const order: string[] = [];
+      agent.putDocument.mockImplementationOnce(async (_pid: string, did: string, _e, b: Buffer) => {
+        order.push('put');
+        return {
+          id: did,
+          status: 'queued',
+          sha256: createHash('sha256').update(b).digest('hex'),
+          sizeBytes: b.length,
+        };
+      });
+      agent.deleteDocument.mockImplementation(async (_pid: string, did: string) => {
+        order.push(`delete ${did}`);
+        return true;
+      });
+      const purge = jest.spyOn(threads, 'purgeProjectSnippets');
+
+      // The project is full: the replaced documents do not count.
+      const res = await svc.upload(
+        'user-a',
+        p.id,
+        upload('a.pdf', syntheticFile('pdf', 4)),
+        { requestId: 'req-r' },
+        'replace',
+      );
+
+      expect(res.outcome).toBe('replaced');
+      expect(res.replacedDocumentIds).toEqual([one.document.id, two.document.id]);
+      expect(order).toEqual(['put', `delete ${one.document.id}`, `delete ${two.document.id}`]);
+      expect(agent.deleteDocument).toHaveBeenCalledWith(p.id, one.document.id, {
+        requestId: 'req-r',
+      });
+      expect(purge).toHaveBeenCalledWith('user-a', p.id, one.document.id);
+      expect(purge).toHaveBeenCalledWith('user-a', p.id, two.document.id);
+      const rows = await ds
+        .getRepository(ProjectDocumentEntity)
+        .find({ where: { projectId: p.id } });
+      expect(rows.map((r) => r.id).sort()).toEqual([keep.document.id, res.document.id].sort());
+      expect(res.project.documentCount).toBe(2);
+    });
+
+    it('replace: a document the agent cannot delete stays and is not listed as replaced', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      const old = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 1)));
+      agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
+      const res = await svc.upload(
+        'user-a',
+        p.id,
+        upload('a.pdf', syntheticFile('pdf', 2)),
+        {},
+        'replace',
+      );
+      // Not a plain `replaced`: nothing was replaced, and the client learns which one stayed.
+      expect(res.outcome).toBe('added');
+      expect(res.replacedDocumentIds).toBeUndefined();
+      expect(res.notReplacedDocumentIds).toEqual([old.document.id]);
+      expect(await ds.getRepository(ProjectDocumentEntity).countBy({ id: old.document.id })).toBe(
+        1,
+      );
+      expect(res.project.documentCount).toBe(2);
+    });
+
+    it('replace: of two documents, the one that cannot be deleted is listed apart', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      const one = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 1)));
+      const two = await svc.upload(
+        'user-a',
+        p.id,
+        upload('a.pdf', syntheticFile('pdf', 2)),
+        {},
+        'keep',
+      );
+      agent.deleteDocument.mockImplementation(async (_pid: string, did: string) => {
+        if (did === two.document.id) throw new ProjectsAgentUnavailableError('unreachable');
+        return held.delete(did);
+      });
+      const res = await svc.upload(
+        'user-a',
+        p.id,
+        upload('a.pdf', syntheticFile('pdf', 3)),
+        {},
+        'replace',
+      );
+      expect(res).toMatchObject({
+        outcome: 'replaced',
+        replacedDocumentIds: [one.document.id],
+        notReplacedDocumentIds: [two.document.id],
+      });
+      expect(await rowIds(p.id)).toEqual([two.document.id, res.document.id].sort());
+    });
+
+    it('replace without a same-named document is a plain add', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      const res = await svc.upload(
+        'user-a',
+        p.id,
+        upload('a.pdf', syntheticFile('pdf')),
+        {},
+        'replace',
+      );
+      expect(res.outcome).toBe('added');
+      expect(agent.deleteDocument).not.toHaveBeenCalled();
+    });
+
+    it('400 invalid_request for an unknown choice, before the agent', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Docs');
+      for (const choice of ['overwrite', ['replace', 'keep'], 1]) {
+        expect(
+          await errorOf(
+            svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')), {}, choice),
+          ),
+        ).toMatchObject({ status: 400, code: 'invalid_request', field: 'onNameConflict' });
+      }
+      expect(agent.putDocument).not.toHaveBeenCalled();
+    });
+
+    describe('the same content as a document that failed', () => {
+      for (const [label, failOnAgent] of [
+        [
+          'the agent reports it failed',
+          (did: string) => held.set(did, { id: did, status: 'failed', errorCode: 'parse_failed' }),
+        ],
+        ['the agent lost it (file_missing)', (did: string) => held.delete(did)],
+      ] as const) {
+        it(`${label}: stored again, replacing the failed one`, async () => {
+          const svc = service({ maxDocumentsPerProject: 1 });
+          const p = await svc.create('user-a', 'Docs');
+          const bytes = syntheticFile('pdf');
+          const failed = await svc.upload('user-a', p.id, upload('a.pdf', bytes));
+          failOnAgent(failed.document.id);
+
+          // Same name too, and a full project: neither a conflict nor the limit stops it.
+          const res = await svc.upload('user-a', p.id, upload('a.pdf', bytes));
+
+          expect(res.outcome).toBe('replaced');
+          expect(res.replacedDocumentIds).toEqual([failed.document.id]);
+          expect(res.document.id).not.toBe(failed.document.id);
+          expect(agent.putDocument).toHaveBeenCalledTimes(2);
+          expect(agent.deleteDocument).toHaveBeenCalledWith(p.id, failed.document.id, {});
+          expect(await rowIds(p.id)).toEqual([res.document.id]);
+          expect(res.project.documentCount).toBe(1);
+        });
+      }
+
+      it('a copy that did not fail still makes it a duplicate', async () => {
+        const svc = service();
+        const p = await svc.create('user-a', 'Docs');
+        const bytes = syntheticFile('pdf');
+        const first = await svc.upload('user-a', p.id, upload('a.pdf', bytes));
+        held.set(first.document.id, { id: first.document.id, status: 'indexing', errorCode: null });
+        const again = await svc.upload('user-a', p.id, upload('b.pdf', bytes));
+        expect(again).toMatchObject({
+          outcome: 'duplicate',
+          document: { id: first.document.id, status: 'indexing' },
+        });
+        expect(agent.putDocument).toHaveBeenCalledTimes(1);
+      });
+
+      it('a failed copy that cannot be deleted stays and is reported', async () => {
+        const svc = service();
+        const p = await svc.create('user-a', 'Docs');
+        const bytes = syntheticFile('pdf');
+        const failed = await svc.upload('user-a', p.id, upload('a.pdf', bytes));
+        held.set(failed.document.id, {
+          id: failed.document.id,
+          status: 'failed',
+          errorCode: 'index_failed',
+        });
+        agent.deleteDocument.mockRejectedValueOnce(
+          new ProjectsAgentUnavailableError('unreachable'),
+        );
+        const res = await svc.upload('user-a', p.id, upload('a.pdf', bytes));
+        expect(res).toMatchObject({
+          outcome: 'added',
+          notReplacedDocumentIds: [failed.document.id],
+        });
+        expect(await rowIds(p.id)).toEqual([failed.document.id, res.document.id].sort());
+      });
+    });
+
+    describe('the documents to replace (replaceIds)', () => {
+      async function twoNamed(svc: ProjectsService) {
+        const p = await svc.create('user-a', 'Docs');
+        const one = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 1)));
+        const two = await svc.upload(
+          'user-a',
+          p.id,
+          upload('A.pdf', syntheticFile('pdf', 2)),
+          {},
+          'keep',
+        );
+        const other = await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf', 3)));
+        return { p, one: one.document.id, two: two.document.id, other: other.document.id };
+      }
+
+      it('the 409 lists the ids of the documents of that name, oldest first', async () => {
+        const svc = service({ maxDocumentsPerProject: 5 });
+        const { p, one, two } = await twoNamed(svc);
+        const body = (await errorOf(
+          svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 4))),
+        )) as ProjectDocumentNameConflictBody & { status: number };
+        expect(body).toMatchObject({ status: 409, code: 'project_document_name_conflict' });
+        expect(body.conflictingDocumentIds).toEqual([one, two]);
+      });
+
+      it('replace deletes only the ids it names', async () => {
+        const svc = service({ maxDocumentsPerProject: 5 });
+        const { p, one, two, other } = await twoNamed(svc);
+        const res = await svc.upload(
+          'user-a',
+          p.id,
+          upload('a.pdf', syntheticFile('pdf', 4)),
+          {},
+          'replace',
+          two,
+        );
+        expect(res).toMatchObject({ outcome: 'replaced', replacedDocumentIds: [two] });
+        expect(agent.deleteDocument).not.toHaveBeenCalledWith(p.id, one, expect.anything());
+        expect(await rowIds(p.id)).toEqual([one, other, res.document.id].sort());
+      });
+
+      it('names all of them, comma-separated', async () => {
+        const svc = service({ maxDocumentsPerProject: 5 });
+        const { p, one, two } = await twoNamed(svc);
+        const res = await svc.upload(
+          'user-a',
+          p.id,
+          upload('a.pdf', syntheticFile('pdf', 4)),
+          {},
+          'replace',
+          `${two},${one}`,
+        );
+        expect([...(res.replacedDocumentIds ?? [])].sort()).toEqual([one, two].sort());
+      });
+
+      it('an id that is not a document of that name: 409 again with the current ids, nothing stored', async () => {
+        const svc = service({ maxDocumentsPerProject: 5 });
+        const { p, one, two, other } = await twoNamed(svc);
+        const theirs = await svc.create('user-b', 'Theirs');
+        const theirDoc = await svc.upload(
+          'user-b',
+          theirs.id,
+          upload('a.pdf', syntheticFile('pdf', 9)),
+        );
+        agent.putDocument.mockClear();
+        for (const ids of [other, theirDoc.document.id, randomUUID(), `${one},${randomUUID()}`]) {
+          const body = (await errorOf(
+            svc.upload(
+              'user-a',
+              p.id,
+              upload('a.pdf', syntheticFile('pdf', 4)),
+              {},
+              'replace',
+              ids,
+            ),
+          )) as ProjectDocumentNameConflictBody & { status: number };
+          expect(body).toMatchObject({ status: 409, code: 'project_document_name_conflict' });
+          expect(body.conflictingDocumentIds).toEqual([one, two]);
+        }
+        expect(agent.putDocument).not.toHaveBeenCalled();
+        expect(agent.deleteDocument).not.toHaveBeenCalled();
+        expect(await rowIds(p.id)).toEqual([one, two, other].sort());
+        expect(await rowIds(theirs.id)).toEqual([theirDoc.document.id]);
+      });
+
+      it('ids of documents that are gone, and no document of that name left: a plain add', async () => {
+        const svc = service();
+        const p = await svc.create('user-a', 'Docs');
+        const res = await svc.upload(
+          'user-a',
+          p.id,
+          upload('a.pdf', syntheticFile('pdf')),
+          {},
+          'replace',
+          randomUUID(),
+        );
+        expect(res.outcome).toBe('added');
+        expect(agent.deleteDocument).not.toHaveBeenCalled();
+      });
+
+      it('400 invalid_request for a malformed list, or one without replace, before the agent', async () => {
+        const svc = service({ maxDocumentsPerProject: 2 });
+        const p = await svc.create('user-a', 'Docs');
+        const id = randomUUID();
+        for (const [choice, ids] of [
+          ['replace', ''],
+          ['replace', 'not-an-id'],
+          ['replace', `${id},`],
+          ['replace', [id]],
+          ['replace', `${id},${randomUUID()},${randomUUID()}`],
+          ['keep', id],
+          [undefined, id],
+        ] as const) {
+          expect(
+            await errorOf(
+              svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')), {}, choice, ids),
+            ),
+          ).toMatchObject({ status: 400, code: 'invalid_request', field: 'replaceIds' });
+        }
+        expect(agent.putDocument).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('limits with replace', () => {
+      it('a document limit broken because a replaced document stayed: the new one goes again', async () => {
+        const svc = service({ maxDocumentsPerProject: 2 });
+        const p = await svc.create('user-a', 'Docs');
+        const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 1)));
+        const b = await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf', 2)));
+        agent.deleteDocument.mockRejectedValueOnce(
+          new ProjectsAgentUnavailableError('unreachable'),
+        );
+
+        expect(
+          await errorOf(
+            svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 3)), {}, 'replace'),
+          ),
+        ).toMatchObject({ status: 409, code: 'project_document_limit_reached' });
+
+        const newId = agent.putDocument.mock.calls[2][1] as string;
+        expect(agent.deleteDocument).toHaveBeenLastCalledWith(p.id, newId, {});
+        expect(held.has(newId)).toBe(false);
+        expect(await rowIds(p.id)).toEqual([a.document.id, b.document.id].sort());
+      });
+
+      it('bytes: the replaced document frees its size', async () => {
+        const old = syntheticFile('pdf', 'x'.repeat(4000));
+        const next = syntheticFile('pdf', 'y'.repeat(4000));
+        const svc = service({ maxBytesPerUser: old.length + next.length - 1 });
+        const p = await svc.create('user-a', 'Docs');
+        const first = await svc.upload('user-a', p.id, upload('a.pdf', old));
+        // keep would need both sizes: refused.
+        expect(
+          await errorOf(svc.upload('user-a', p.id, upload('a.pdf', next), {}, 'keep')),
+        ).toMatchObject({ status: 409, code: 'project_storage_limit_reached' });
+        const res = await svc.upload('user-a', p.id, upload('a.pdf', next), {}, 'replace');
+        expect(res).toMatchObject({
+          outcome: 'replaced',
+          replacedDocumentIds: [first.document.id],
+          project: { totalBytes: next.length },
+        });
+      });
+
+      it('bytes: when the replaced document stays, the new one goes again with the storage 409', async () => {
+        const old = syntheticFile('pdf', 'x'.repeat(4000));
+        const next = syntheticFile('pdf', 'y'.repeat(4000));
+        const svc = service({ maxBytesPerUser: old.length + next.length - 1 });
+        const p = await svc.create('user-a', 'Docs');
+        const first = await svc.upload('user-a', p.id, upload('a.pdf', old));
+        agent.deleteDocument.mockRejectedValueOnce(
+          new ProjectsAgentUnavailableError('unreachable'),
+        );
+        expect(
+          await errorOf(svc.upload('user-a', p.id, upload('a.pdf', next), {}, 'replace')),
+        ).toMatchObject({ status: 409, code: 'project_storage_limit_reached' });
+        expect(await rowIds(p.id)).toEqual([first.document.id]);
+        expect(held.size).toBe(1);
+        expect(logged()).toContain('a replaced document stayed and a limit is broken');
+      });
+
+      it('the new document goes from the gateway even when the agent cannot delete it', async () => {
+        const svc = service({ maxDocumentsPerProject: 1 });
+        const p = await svc.create('user-a', 'Docs');
+        const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 1)));
+        agent.deleteDocument.mockRejectedValue(new ProjectsAgentUnavailableError('unreachable'));
+        expect(
+          await errorOf(
+            svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 2)), {}, 'replace'),
+          ),
+        ).toMatchObject({ status: 409, code: 'project_document_limit_reached' });
+        expect(await rowIds(p.id)).toEqual([a.document.id]);
+      });
+    });
+
+    describe('names (nameKey)', () => {
+      for (const [stored, uploaded] of [
+        ['Cafe\u0301 notes.pdf', 'Caf\u00e9 NOTES.pdf'],
+        ['Stra\u00dfe.pdf', 'STRASSE.pdf'],
+        ['\ufb01nal report.pdf', 'final report.pdf'],
+        ['\uff32eport.pdf', 'report.pdf'],
+      ]) {
+        it(`${JSON.stringify(stored)} and ${JSON.stringify(uploaded)} are one name`, async () => {
+          const svc = service();
+          const p = await svc.create('user-a', 'Docs');
+          await svc.upload('user-a', p.id, upload(stored, syntheticFile('pdf', 1)));
+          expect(
+            await errorOf(svc.upload('user-a', p.id, upload(uploaded, syntheticFile('pdf', 2)))),
+          ).toMatchObject({ status: 409, code: 'project_document_name_conflict' });
+        });
+      }
+    });
+
+    it('the conflict, replace and limit logs carry no file name', async () => {
+      const svc = service({ maxDocumentsPerProject: 1 });
+      const p = await svc.create('user-a', 'Docs');
+      await svc.upload('user-a', p.id, upload(SECRET_NAME, syntheticFile('pdf', 1)));
+      await errorOf(svc.upload('user-a', p.id, upload(SECRET_NAME, syntheticFile('pdf', 2))));
+      agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
+      await errorOf(
+        svc.upload('user-a', p.id, upload(SECRET_NAME, syntheticFile('pdf', 3)), {}, 'replace'),
+      );
+      const res = await svc.upload(
+        'user-a',
+        p.id,
+        upload(SECRET_NAME, syntheticFile('pdf', 4)),
+        {},
+        'replace',
+      );
+      expect(res.outcome).toBe('replaced');
+      expect(logged()).toContain('name conflict, client to choose');
+      expect(logged()).toContain('project upload accepted');
+      expect(logged()).not.toContain('Confidential');
+      expect(logged()).not.toContain('merger');
     });
   });
 
@@ -510,7 +1088,7 @@ describe('ProjectsService', () => {
       const svc = service();
       const p = await svc.create('user-a', 'Docs');
       const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')));
-      await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf')));
+      await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf', 'b')));
       agent.deleteDocument.mockResolvedValueOnce(false);
       const res = await svc.removeDocument('user-a', p.id, a.document.id);
       expect(res).toMatchObject({ id: a.document.id, project: { documentCount: 1 } });
@@ -552,7 +1130,7 @@ describe('ProjectsService', () => {
       const svc = service();
       const p = await svc.create('user-a', 'Docs');
       const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')));
-      const b = await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf')));
+      const b = await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf', 'b')));
       const message = await threadWithProjectSnippet('user-a', p.id, [
         a.document.id,
         b.document.id,
@@ -638,13 +1216,13 @@ describe('ProjectsService', () => {
       const svc = service({ topK: 2, maxSources: 3, maxDocumentsPerProject: 5 });
       const p = await svc.create('user-a', 'Docs');
       for (const name of ['a.pdf', 'b.pdf']) {
-        await svc.upload('user-a', p.id, upload(name, syntheticFile('pdf')));
+        await svc.upload('user-a', p.id, upload(name, syntheticFile('pdf', name)));
       }
       agent.search.mockResolvedValue([]);
       await svc.searchProject('user-a', p.id, 'q');
       expect(agent.search.mock.calls[0][2]).toBe(2);
       for (const name of ['c.pdf', 'd.pdf']) {
-        await svc.upload('user-a', p.id, upload(name, syntheticFile('pdf')));
+        await svc.upload('user-a', p.id, upload(name, syntheticFile('pdf', name)));
       }
       await svc.searchProject('user-a', p.id, 'q');
       expect(agent.search.mock.calls[1][2]).toBe(3);
@@ -692,7 +1270,7 @@ describe('ProjectsService', () => {
       const svc = service();
       const p = await svc.create('user-a', 'Docs');
       const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf')));
-      const b = await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf')));
+      const b = await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf', 'b')));
       const other = await svc.create('user-b', 'Not yours');
       const theirs = await svc.upload('user-b', other.id, upload('c.pdf', syntheticFile('pdf')));
       await svc.removeDocument('user-a', p.id, b.document.id);
