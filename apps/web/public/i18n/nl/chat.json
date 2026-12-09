@@ -46,6 +46,9 @@
       "projectFetching": "Project doorzoeken...",
       "projectDone": "Projectdocumenten gelezen",
       "projectSkipped": "Project overgeslagen",
+      "incognitoFetching": "Je incognitobestanden doorzoeken...",
+      "incognitoDone": "Incognitobestanden gelezen",
+      "incognitoSkipped": "Incognitobestanden overgeslagen",
       "fusionStart": "Antwoorden combineren...",
       "fusionStreaming": "Antwoord opstellen..."
     }

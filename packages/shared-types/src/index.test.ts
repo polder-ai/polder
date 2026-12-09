@@ -20,7 +20,6 @@ import {
   PROJECT_UPLOAD_OUTCOMES,
   UPLOAD_PENDING_STATUSES,
   UPLOAD_STATUSES,
-  UPLOAD_TARGET_KINDS,
   isDocumentToolFieldKind,
   isProjectDocumentErrorCode,
   isProjectDocumentExtension,
@@ -30,16 +29,16 @@ import {
   isSearchHit,
   isSnippetId,
   isUploadStatus,
-  isUploadTargetKind,
   type AskMeta,
   type AskRequest,
   type CapabilitiesResponse,
+  type CreateProjectResponse,
   type CreateUploadResponse,
+  type DoneEvent,
   type GetUploadResponse,
+  type IncognitoAskRequest,
   type IncognitoSessionResponse,
   type IndexStatus,
-  type Project,
-  type UploadTarget,
   type DocumentTool,
   type DocumentToolResult,
   type RetrievalSource,
@@ -379,21 +378,6 @@ describe('upload targets and incognito sessions (ADR 0020)', () => {
     storedName: 'Quarterly report (2).pdf',
   };
 
-  it('knows the four upload targets and nothing else', () => {
-    expect([...UPLOAD_TARGET_KINDS]).toEqual([
-      'project',
-      'personal',
-      'documents-folder',
-      'incognito',
-    ]);
-    for (const kind of UPLOAD_TARGET_KINDS) {
-      expect(isUploadTargetKind(kind)).toBe(true);
-    }
-    for (const value of ['documents', 'Personal', 'shared', '', null, undefined]) {
-      expect(isUploadTargetKind(value)).toBe(false);
-    }
-  });
-
   it('knows the upload statuses: the project ones plus waiting for an index run', () => {
     expect([...UPLOAD_STATUSES]).toEqual([
       'waiting',
@@ -412,60 +396,105 @@ describe('upload targets and incognito sessions (ADR 0020)', () => {
     expect([...UPLOAD_PENDING_STATUSES]).toEqual(['waiting', 'queued', 'parsing', 'indexing']);
   });
 
-  it('types the targets, the routes, and the capabilities', () => {
-    const targets: UploadTarget[] = [
-      { kind: 'project', projectId: id },
-      { kind: 'personal' },
-      { kind: 'documents-folder' },
-      { kind: 'incognito', incognitoSessionId: id },
+  it('keeps incognito out of the agent sources and gives it snippets and phases', () => {
+    expect(AGENT_SOURCES as readonly string[]).not.toContain('incognito');
+    const snippet: Snippet = {
+      id: 'inc-1-4',
+      source: 'incognito',
+      title: upload.name,
+      url: '',
+      score: 0.7,
+      text: 'Revenue grew…',
+      metadata: { uploadId: id },
+    };
+    const phases: StreamPhase[] = [
+      'agent.incognito.fetching',
+      'agent.incognito.done',
+      'agent.incognito.skipped',
     ];
-    expect(targets.map((t) => t.kind)).toEqual([...UPLOAD_TARGET_KINDS]);
-
-    const created: CreateUploadResponse = { target: 'documents-folder', upload };
-    const inbox: Project = {
-      id,
-      name: 'Inbox',
-      createdAt: 1,
-      updatedAt: 1,
-      documentCount: 1,
-      totalBytes: 2048,
-      inbox: true,
+    const meta: AskMeta = {
+      requestId: 'r-1',
+      durationMs: 12,
+      agentLatencies: { filesystem: 10, incognito: 8 },
+      fusionLatencyMs: 3,
     };
-    const personal: CreateUploadResponse = {
-      target: 'personal',
-      project: inbox,
-      document: { ...upload, projectId: id, status: 'queued' },
-      outcome: 'added',
-    };
-    expect([created.target, personal.target]).toEqual(['documents-folder', 'personal']);
+    expect(isSnippetId(snippet.id)).toBe(true);
+    expect(phases.every((phase) => phase.startsWith(`agent.${snippet.source}.`))).toBe(true);
+    expect(Object.keys(meta.agentLatencies)).toContain(snippet.source);
+  });
 
-    const index: IndexStatus = {
+  it('asks in an incognito session with the question and topK only, and persists no thread', () => {
+    const ask: IncognitoAskRequest = { question: 'What changed?', topK: 5 };
+    expect(Object.keys(ask)).toEqual(['question', 'topK']);
+    // @ts-expect-error: an incognito question names no thread, project, or sources.
+    const withThread: IncognitoAskRequest = { question: 'What changed?', threadId: id };
+    expect(withThread.question).toBe('What changed?');
+    // AskRequest itself gains no incognito field: an older gateway would ignore it.
+    // @ts-expect-error: no incognitoSessionId on AskRequest.
+    const legacy: AskRequest = { question: 'What changed?', incognitoSessionId: id };
+    expect(legacy.question).toBe('What changed?');
+
+    const done: DoneEvent = {
+      type: 'done',
+      citations: [],
+      snippets: [],
+      meta: { requestId: 'r-1', durationMs: 12, agentLatencies: {}, fusionLatencyMs: 3 },
+    };
+    expect(done.thread).toBeUndefined();
+  });
+
+  it('types the routes, the inbox, the session, and the capabilities', () => {
+    const created: CreateUploadResponse = { upload };
+    expect(Object.keys(created)).toEqual(['upload']);
+
+    const inbox: CreateProjectResponse = {
+      project: {
+        id,
+        name: 'Inbox',
+        createdAt: 1,
+        updatedAt: 1,
+        documentCount: 0,
+        totalBytes: 0,
+        inbox: true,
+      },
+    };
+    expect(inbox.project.inbox).toBe(true);
+
+    const full: IndexStatus = {
       phase: 'parse',
       filesDone: 3,
       filesTotal: 10,
       failed: 0,
       roots: [{ key: 'docs', path: '/srv/docs' }],
       lastRun: null,
+      uploadsFolder: '/srv/docs/Polder uploads',
     };
-    const polled: GetUploadResponse = { upload: { ...upload, status: 'indexing' }, index };
-    expect(polled.index?.phase).toBe('parse');
+    const polled: GetUploadResponse = {
+      upload: { ...upload, status: 'indexing' },
+      index: { phase: full.phase, filesDone: full.filesDone, filesTotal: full.filesTotal },
+    };
+    expect(polled.index).toEqual({ phase: 'parse', filesDone: 3, filesTotal: 10 });
+    // @ts-expect-error: the upload poll carries no roots (no local path).
+    const leaky: GetUploadResponse = { upload, index: { ...polled.index, roots: full.roots } };
+    expect(leaky.upload.id).toBe(id);
 
+    const { storedName: _storedName, ...unnamed } = upload;
     const session: IncognitoSessionResponse = {
       session: {
         id,
         createdAt: 1,
-        idleExpiresAt: 2,
+        idleSecondsLeft: 1800,
         heartbeatSeconds: 30,
-        uploads: [{ ...upload, target: 'incognito', status: 'ready' }],
+        uploads: [{ ...unnamed, target: 'incognito', status: 'ready' }],
         totalBytes: 2048,
       },
     };
-    const ask: AskRequest = { question: 'What changed?', incognitoSessionId: session.session.id };
-    expect(ask.incognitoSessionId).toBe(id);
+    expect(session.session.uploads.map((u) => u.target)).toEqual(['incognito']);
 
     const capabilities: CapabilitiesResponse[] = [
       {
-        uploads: { autoTarget: 'documents-folder', documentsFolder: '/srv/docs/Polder uploads' },
+        projects: { available: true, maxFileSizeMb: 25, allowedExtensions: ['pdf'] },
+        uploads: { autoTarget: 'documents-folder' },
         incognito: { available: true, idleMinutes: 30, maxBytes: 104_857_600 },
       },
       { uploads: { autoTarget: 'personal' } },
@@ -478,5 +507,8 @@ describe('upload targets and incognito sessions (ADR 0020)', () => {
       null,
       undefined,
     ]);
+    // @ts-expect-error: the folder's path is in IndexStatus.uploadsFolder (admins only), not here.
+    const withPath: CapabilitiesResponse = { uploads: { autoTarget: null, documentsFolder: '/x' } };
+    expect(withPath.uploads?.autoTarget).toBeNull();
   });
 });
