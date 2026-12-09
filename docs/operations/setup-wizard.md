@@ -183,6 +183,9 @@ computer. After setup, the services run offline.
 Once setup is finished, `/setup` shows that Polder is set up and how to change things:
 
 - **Product name, colors, logo, assistant:** **Administration > Settings**, at any time.
+- **Older Office files (an installed LibreOffice):** **Administration > Settings > Older Office
+  files**, in single-user mode ([Settings](settings.md#older-office-files-an-installed-libreoffice)).
+  The wizard itself has no step for it.
 - **Documents folder:** **Administration > Documents folder** opens the `/setup` page, where you
   choose another folder (single-user mode only; with sign-in through an identity provider the
   operator edits the documents agent's configuration). Polder saves the folder and restarts its

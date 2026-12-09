@@ -172,7 +172,8 @@ describe('changedSettings / flatSettings', () => {
   it('names only the keys that differ', () => {
     const saved = flatSettings(SETTINGS);
     expect(changedSettings(saved, saved, [])).toEqual({});
-    expect(changedSettings(saved, { ...saved, language: 'nl', 'assistant.name': 'Fien' }, []),
+    expect(
+      changedSettings(saved, { ...saved, language: 'nl', 'assistant.name': 'Fien' }, []),
     ).toEqual({
       'assistant.name': 'Fien',
       language: 'nl',
@@ -214,11 +215,9 @@ describe('changedSettings / flatSettings', () => {
       changedSettings(saved, { ...saved, 'branding.productName': ' ', 'assistant.name': '' }, []),
     ).toEqual({});
     expect(
-      changedSettings(
-        saved,
-        { ...saved, 'branding.productName': '', 'assistant.name': 'Fien' },
-        ['assistant.name'],
-      ),
+      changedSettings(saved, { ...saved, 'branding.productName': '', 'assistant.name': 'Fien' }, [
+        'assistant.name',
+      ]),
     ).toEqual({ 'assistant.name': 'Fien' });
   });
 });
@@ -510,6 +509,15 @@ describe('SettingsPageComponent', () => {
     expect(reloads()).toBe(1);
     expect(navigate).toHaveBeenCalledWith('/');
   });
+  it('shows "Older Office files" only to the single-user admin (the setup routes exist only there)', async () => {
+    expect(q((await setup()).el, 'office')).toBeNull();
+    TestBed.resetTestingModule();
+
+    const { el } = await setup(undefined, undefined, true);
+    expect(q(el, 'office')).not.toBeNull();
+    expect(q(el, 'office').textContent).toContain('Older Office files');
+  });
+
   describe('the contrast gate', () => {
     it('lists each colour’s checks with ratios; the default palette passes', async () => {
       const { el } = await setup();

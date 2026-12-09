@@ -4,7 +4,9 @@
  * validation (nothing reaches run-all on a refusal), the job routes (camelCase, reuse of the
  * hardware job, 409 passed through, cancel of a finished job), finish (reload only), index
  * (202/200/409 `not_ready`), status from the channel (and without one), the search for model
- * packs (its result checked entry by entry, an older run-all's refusal), and the rate limit:
+ * packs (its result checked entry by entry, an older run-all's refusal), the routes for an
+ * installed LibreOffice (strict body, program name checked again, results cut down), and the
+ * rate limit:
  * the polled routes get more room than the routes that start something.
  */
 
@@ -39,6 +41,9 @@ const HOST = '127.0.0.1:3000';
 const WEB = 'http://127.0.0.1:4200';
 /** An absolute folder on this machine (it need not exist). */
 const ABSOLUTE = join(tmpdir(), 'polder-example-folder');
+/** An absolute path to a program named as LibreOffice's (it need not exist). */
+const SOFFICE_DIR = join(tmpdir(), 'polder-example-office', 'program');
+const SOFFICE = join(SOFFICE_DIR, 'soffice');
 const OIDC = {
   identity: {
     keycloak: {
@@ -140,6 +145,8 @@ describe('setup HTTP API', () => {
       ['post', '/api/setup/models/import', { profileId: 'cpu-16gb', path: ABSOLUTE }],
       ['post', '/api/setup/models/find-packs', undefined],
       ['post', '/api/setup/folder', { path: ABSOLUTE }],
+      ['post', '/api/setup/libreoffice/find', undefined],
+      ['post', '/api/setup/libreoffice', { enabled: false }],
       ['get', '/api/setup/jobs/j1', undefined],
       ['post', '/api/setup/jobs/j1/cancel', undefined],
       ['post', '/api/setup/finish', undefined],
@@ -309,6 +316,22 @@ describe('setup HTTP API', () => {
       ['folder', '/api/setup/folder', { path: 42 }, 'path'],
       ['folder', '/api/setup/folder', { path: `${ABSOLUTE}\n` }, 'path'],
       ['folder', '/api/setup/folder', [ABSOLUTE], 'body'],
+      ['libreoffice', '/api/setup/libreoffice', {}, 'enabled'],
+      ['libreoffice', '/api/setup/libreoffice', { enabled: 'yes' }, 'enabled'],
+      ['libreoffice', '/api/setup/libreoffice', { enabled: true }, 'path'],
+      ['libreoffice', '/api/setup/libreoffice', { enabled: true, path: 'soffice' }, 'path'],
+      ['libreoffice', '/api/setup/libreoffice', { enabled: true, path: tooLong }, 'path'],
+      ['libreoffice', '/api/setup/libreoffice', { enabled: true, path: SOFFICE_DIR }, 'path'],
+      [
+        'libreoffice',
+        '/api/setup/libreoffice',
+        { enabled: true, path: join(SOFFICE_DIR, 'sh') },
+        'path',
+      ],
+      ['libreoffice', '/api/setup/libreoffice', { enabled: true, path: `${SOFFICE}\n` }, 'path'],
+      ['libreoffice', '/api/setup/libreoffice', { enabled: false, path: SOFFICE }, 'path'],
+      ['libreoffice', '/api/setup/libreoffice', { enabled: false, extra: 1 }, 'extra'],
+      ['libreoffice', '/api/setup/libreoffice', [SOFFICE], 'body'],
     ])('%s refuses a bad body (%#) with 400 naming %s', async (_kind, path, body, field) => {
       await start();
       const res = await asAdmin(request(server()).post(path)).send(body as object);
@@ -721,6 +744,265 @@ describe('setup HTTP API', () => {
       const res = await asAdmin(request(server()).get('/api/setup/models/find-packs'));
       expect(res.status).toBe(404);
       expect(channel.requests).toHaveLength(0);
+    });
+  });
+
+  describe('LibreOffice routes', () => {
+    const VERSION = '24.8.2.1';
+    const found = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+      path: SOFFICE,
+      version: VERSION,
+      error: null,
+      ...over,
+    });
+
+    /** run-all answers every job as `kind` in `state`, with `result`. */
+    function answerJobs(kind: string, state: string, result: unknown): void {
+      let n = 0;
+      channel.routes.set('POST /jobs', () => ({
+        status: 202,
+        body: { id: `lo-${++n}`, kind, state: 'running' },
+      }));
+      channel.routes.set('GET /jobs/*', (req) => ({
+        status: 200,
+        body: { id: req.path.split('/')[2], kind, state, result },
+      }));
+    }
+
+    it('starts a find-libreoffice job without arguments and answers what it found', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [
+          found(),
+          found({ path: join(tmpdir(), 'old', 'soffice.exe'), version: null, error: 'too old' }),
+        ],
+        current: { schema_version: 1, enabled: true, path: SOFFICE, version: VERSION },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.status).toBe(202);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.body).toMatchObject({ id: 'lo-1', kind: 'find-libreoffice', state: 'succeeded' });
+      expect(res.body.result).toEqual({
+        installations: [
+          { path: SOFFICE, version: VERSION, error: null },
+          { path: join(tmpdir(), 'old', 'soffice.exe'), version: null, error: 'too old' },
+        ],
+        current: { enabled: true, path: SOFFICE, version: VERSION },
+      });
+      const starts = authorized(channel).filter((r) => r.method === 'POST');
+      expect(starts.map((r) => r.body)).toEqual([{ kind: 'find-libreoffice', args: {} }]);
+    });
+
+    it('drops installations the install route would refuse, and caps the list', async () => {
+      const many = Array.from({ length: 12 }, () => found());
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [
+          found({ path: 'relative/soffice' }),
+          found({ path: join(tmpdir(), 'sh') }),
+          found({ path: `${SOFFICE}\u0007` }),
+          'soffice',
+          ...many,
+        ],
+        current: null,
+        problem: 'the choice file is damaged\n(x)',
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result.installations).toHaveLength(8);
+      expect(res.body.result.installations.every((i: { path: string }) => i.path === SOFFICE)).toBe(
+        true,
+      );
+      expect(res.body.result.current).toBeNull();
+      expect(res.body.result.problem).toBe('the choice file is damaged (x)');
+    });
+
+    it('shows a version that is no version, and a choice that names no program, as unusable', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [found({ version: '<b>24</b>', error: null })],
+        current: { enabled: true, path: 'relative/soffice', version: VERSION },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result.installations).toEqual([
+        { path: SOFFICE, version: null, error: 'LibreOffice did not report a version' },
+      ]);
+      expect(res.body.result.current).toBeNull();
+      expect(res.body.result.currentUnreadable).toBe(true);
+    });
+
+    it('reuses a running search and starts a new one once it ended', async () => {
+      let state = 'running';
+      let n = 0;
+      channel.routes.set('POST /jobs', () => ({
+        status: 202,
+        body: { id: `lo-${++n}`, kind: 'find-libreoffice', state: 'running' },
+      }));
+      channel.routes.set('GET /jobs/*', (req) => ({
+        status: 200,
+        body: { id: req.path.split('/')[2], kind: 'find-libreoffice', state, result: null },
+      }));
+      await start();
+      const first = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      const second = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect([first.body.id, second.body.id]).toEqual(['lo-1', 'lo-1']);
+      state = 'succeeded';
+      const again = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(again.body.id).toBe('lo-2');
+    });
+
+    it('reuses a search that succeeded within five minutes, not an older one, and not after a change', async () => {
+      let endedAt = new Date(Date.now() - 60_000).toISOString();
+      let n = 0;
+      channel.routes.set('POST /jobs', (req) => ({
+        status: 202,
+        body: {
+          id: `lo-${++n}`,
+          kind: (req.body as { kind: string }).kind,
+          state: 'running',
+        },
+      }));
+      channel.routes.set('GET /jobs/*', (req) => ({
+        status: 200,
+        body: {
+          id: req.path.split('/')[2],
+          kind: 'find-libreoffice',
+          state: 'succeeded',
+          ended_at: endedAt,
+          result: { installations: [], current: null },
+        },
+      }));
+      await start();
+      const find = () => asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      const first = await find();
+      const second = await find();
+      expect([first.body.id, second.body.id]).toEqual(['lo-1', 'lo-1']);
+
+      endedAt = new Date(Date.now() - 301_000).toISOString();
+      const old = await find();
+      expect(old.body.id).toBe('lo-2');
+
+      endedAt = new Date(Date.now() - 1000).toISOString();
+      await asAdmin(request(server()).post('/api/setup/libreoffice')).send({ enabled: false });
+      const afterChange = await find();
+      expect(afterChange.body.id).not.toBe('lo-2');
+      expect(afterChange.body.id).toBe('lo-4');
+    });
+
+    it('marks a switched-on choice that names no usable program as unreadable, not as off', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: { enabled: true, path: 'relative/soffice', version: VERSION },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result.current).toBeNull();
+      expect(res.body.result.currentUnreadable).toBe(true);
+    });
+
+    it('does not mark a switched-off choice, or none, as unreadable', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: { enabled: false, path: '', version: '' },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result).toEqual({
+        installations: [],
+        current: { enabled: false, path: '', version: '' },
+      });
+    });
+
+    it("passes an older run-all's refusal of the kind on as 400 invalid", async () => {
+      channel.routes.set('POST /jobs', () => ({
+        status: 400,
+        body: { error: 'unknown job kind' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid');
+    });
+
+    it('starts the job to switch on with the path, and the job to switch off without one', async () => {
+      channel.routes.set('POST /jobs', (req) => ({
+        status: 202,
+        body: { id: 'j9', kind: (req.body as { kind: string }).kind, state: 'running' },
+      }));
+      await start();
+      const upper = join(SOFFICE_DIR, 'SOFFICE.EXE');
+      const on = await asAdmin(request(server()).post('/api/setup/libreoffice')).send({
+        enabled: true,
+        path: upper,
+      });
+      expect(on.status).toBe(202);
+      expect(on.body).toEqual({ id: 'j9', kind: 'libreoffice', state: 'running' });
+      expect(on.headers['cache-control']).toBe('no-store');
+      const off = await asAdmin(request(server()).post('/api/setup/libreoffice')).send({
+        enabled: false,
+      });
+      expect(off.status).toBe(202);
+      expect(authorized(channel).map((r) => r.body)).toEqual([
+        { kind: 'libreoffice', args: { enabled: true, path: upper } },
+        { kind: 'libreoffice', args: { enabled: false } },
+      ]);
+    });
+
+    it('answers a busy run-all with 409 busy', async () => {
+      channel.routes.set('POST /jobs', () => ({
+        status: 409,
+        body: { error: 'another job runs' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice')).send({
+        enabled: false,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('busy');
+    });
+
+    it('cuts the result of a libreoffice job down to the choice and the restarted services', async () => {
+      answerJobs('libreoffice', 'succeeded', {
+        schema_version: 1,
+        enabled: true,
+        path: SOFFICE,
+        version: VERSION,
+        config: join(tmpdir(), 'libreoffice.json'),
+        restarted: ['filesystem-agent', 7],
+      });
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/lo-5'));
+      expect(res.status).toBe(200);
+      expect(res.body.result).toEqual({
+        enabled: true,
+        path: SOFFICE,
+        version: VERSION,
+        restarted: ['filesystem-agent'],
+      });
+    });
+
+    it('answers the failed job of a restart that did not work with its error and no result', async () => {
+      channel.routes.set('GET /jobs/*', (req) => ({
+        status: 200,
+        body: {
+          id: req.path.split('/')[2],
+          kind: 'libreoffice',
+          state: 'failed',
+          progress: { step: 'restart', step_index: 2, steps: 2 },
+          error: 'The LibreOffice setting is saved, but the documents agent did not restart.',
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/lo-5'));
+      expect(res.body).toMatchObject({ state: 'failed', result: null });
+      expect(res.body.progress.step).toBe('restart');
+      expect(res.body.error).toContain('saved');
+    });
+
+    it('drops a result that is no choice', async () => {
+      answerJobs('libreoffice', 'succeeded', { enabled: true, path: 'relative/soffice' });
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/lo-5'));
+      expect(res.body.result).toBeNull();
     });
   });
 
