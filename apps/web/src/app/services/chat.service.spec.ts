@@ -215,6 +215,28 @@ describe('ChatService (streaming)', () => {
     });
   });
 
+  it('a context overflow shows its own text, not "answer model not available" (#318)', () => {
+    const svc = TestBed.inject(ChatService);
+    capsSubject.next({});
+
+    svc.submit('hello');
+    pending[0]!.subject.next({
+      type: 'error',
+      source: 'fusion',
+      code: 'fusion_context_overflow',
+      message: 'too much text',
+    });
+
+    expect(svc.streaming()).toBe(false);
+    const errorMsg = svc.messages().find((m) => m.role === 'error');
+    expect(errorMsg?.errorKey).toBe('errors.stream.fusion_context_overflow');
+    expect(svc.errorState()).toEqual({
+      kind: 'fatal',
+      text: { key: 'errors.stream.fusion_context_overflow' },
+      detail: 'too much text',
+    });
+  });
+
   it('a 429 before the stream starts is a fatal state with the rate-limit text', () => {
     apiSpy.streamChat.mockReturnValue(
       throwError(() => new StreamHttpError(429, { statusCode: 429, code: 'rate_limited' })),
@@ -534,6 +556,25 @@ describe('ChatService (streaming)', () => {
     });
     expect(threadsStub.onChatDoneWithThread).toHaveBeenCalledWith('thr-new');
   });
+
+  it.each(['fusion_error', 'fusion_unavailable', 'fusion_context_overflow'] as const)(
+    'on a %s that names the stored thread, binds to it like a done (#318)',
+    (code) => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      svc.submit('hi');
+      pending[0]!.subject.next({
+        type: 'error',
+        source: 'fusion',
+        code,
+        message: 'no answer',
+        threadId: 'thr-new',
+      });
+      expect(threadsStub.onChatDoneWithThread).toHaveBeenCalledWith('thr-new');
+      expect(svc.streaming()).toBe(false);
+      expect(svc.errorState()).not.toBeNull();
+    },
+  );
 
   describe('error states', () => {
     it('emits an agent-skipped state for non-fatal per-agent errors', () => {

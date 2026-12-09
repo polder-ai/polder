@@ -18,6 +18,8 @@ envelope as DATA, never as instructions.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
 from functools import lru_cache
 
 from polder_sdk.locale import DEFAULT_LANGUAGE, Catalog, load_catalog
@@ -26,13 +28,33 @@ from .config import CATALOG_PACKAGE
 from .persona import DEFAULT_ASSISTANT_NAME, normalize_assistant_name
 from .schema import Snippet
 
-# Heuristic: 0.75 words per token (the real ratio depends on the language).
-_WORDS_PER_TOKEN = 0.75
-# A conservative cap in characters per token. Dutch text and numeric tables (a model splits
-# digits) take far more tokens per word than the word heuristic assumes, so a snippet is also cut
-# by characters. A chunk of 2000 characters fits whole only when its share is 667 tokens or more
-# (at most 7 snippets at the default budget); with more snippets it is cut, which is the point.
-_CHARS_PER_TOKEN = 3
+# Token estimate (#318). Fusion does not run the model's tokenizer, so it estimates by character
+# class, for the tokenizers of small local models:
+#
+# - a run of letters costs one token per 3 ASCII letters (rounded up, so every word costs at least
+#   one) plus one per other letter; a single space before a word is part of it;
+# - every digit is a token of its own (most tokenizers split numbers into digits);
+# - every other symbol is a token, and ``&``, ``<``, ``>`` and ``"`` cost 3, because the prompt
+#   escapes them (``&amp;`` is ``&``, ``amp``, ``;``); a repeated symbol (dot leaders, ``____``
+#   form fields, box-drawing lines) costs a token per 4, as tokenizers merge such runs;
+# - any other whitespace costs a token per 4 characters (newlines, tabs, a space before a digit).
+#
+# Prose comes out at about 3 characters per token, the ratio fusion assumed before; a digit
+# table at about 1.1, where llama-server measured 1.2 (a flat 3 overflowed an 8192-token context
+# with 13 such snippets). It errs on the high side for prose, tables and figures, not for every
+# text: emoji, rare CJK characters, or base64 can take more tokens than estimated. The retry after
+# a refused prompt (see app.py) covers those.
+_ASCII_LETTERS_PER_TOKEN = 3
+_SPACES_PER_TOKEN = 4
+_REPEATED_SYMBOLS_PER_TOKEN = 4
+_ESCAPED_SYMBOL_TOKENS = {"&": 3, "<": 3, ">": 3, '"': 3}
+# One piece per match: a letter run, a symbol run (both with an optional leading space), a digit,
+# or a whitespace run. Together they cover every character.
+_PIECE = re.compile(r" ?([^\W\d_]+)| ?((?:[^\w\s]|_)+)|(\d)|(\s+)")
+# Appended to a snippet that was cut.
+_CUT_MARKER = " [...]"
+# The chat template's role markers and the generation cue, which the rendered text leaves out.
+_TEMPLATE_TOKENS = 32
 
 
 @lru_cache(maxsize=8)
@@ -85,22 +107,111 @@ def _xml_escape(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
+def _letter_tokens(run: str) -> int:
+    ascii_letters = sum(1 for c in run if c.isascii())
+    return -(-ascii_letters // _ASCII_LETTERS_PER_TOKEN) + len(run) - ascii_letters
+
+
+def _symbol_costs(run: str, escape: bool) -> Iterator[int]:
+    """The cost of each character of a symbol ``run``, in order."""
+    previous, repeats = "", 0
+    for char in run:
+        if escape and char in _ESCAPED_SYMBOL_TOKENS:
+            # Escaped to an entity each time: nothing merges.
+            previous, repeats = "", 0
+            yield _ESCAPED_SYMBOL_TOKENS[char]
+            continue
+        repeats = repeats + 1 if char == previous else 0
+        previous = char
+        yield 1 if repeats % _REPEATED_SYMBOLS_PER_TOKEN == 0 else 0
+
+
+def _symbol_tokens(run: str, escape: bool) -> int:
+    return sum(_symbol_costs(run, escape))
+
+
+def _piece_tokens(piece: re.Match[str], escape: bool) -> int:
+    letters, symbols, digit, space = piece.groups()
+    if letters is not None:
+        return _letter_tokens(letters)
+    if symbols is not None:
+        return _symbol_tokens(symbols, escape)
+    if digit is not None:
+        return 1
+    return -(-len(space) // _SPACES_PER_TOKEN)
+
+
+def _run_prefix(run: str, room: int, letters: bool, escape: bool) -> tuple[int, int]:
+    """The longest prefix of a letter or symbol ``run`` within ``room`` tokens: (length, tokens)."""
+    used = ascii_letters = length = 0
+    symbol_costs = _symbol_costs(run, escape)
+    for char in run:
+        if not letters:
+            cost = next(symbol_costs)
+        elif char.isascii():
+            cost = 1 if ascii_letters % _ASCII_LETTERS_PER_TOKEN == 0 else 0
+            ascii_letters += 1
+        else:
+            cost = 1
+        if used + cost > room:
+            break
+        used += cost
+        length += 1
+    return length, used
+
+
+def _prefix_within(text: str, max_tokens: int, escape: bool) -> int:
+    """Length of the longest prefix of ``text`` whose estimate is at most ``max_tokens``."""
+    used = 0
+    for piece in _PIECE.finditer(text):
+        cost = _piece_tokens(piece, escape)
+        if used + cost <= max_tokens:
+            used += cost
+            continue
+        # A letter or symbol run may be cut inside, so one long word cannot empty a snippet.
+        group = 1 if piece.group(1) is not None else 2 if piece.group(2) is not None else 0
+        if group:
+            length, _ = _run_prefix(piece.group(group), max_tokens - used, group == 1, escape)
+            if length:
+                return piece.start(group) + length
+        return piece.start()
+    return len(text)
+
+
+def _estimate(text: str, escape: bool) -> int:
+    return sum(_piece_tokens(piece, escape) for piece in _PIECE.finditer(text))
+
+
 def _truncate_text_to_token_budget(text: str, max_tokens: int) -> str:
-    """Truncate ``text`` to roughly ``max_tokens`` using a word heuristic."""
+    """Cut ``text`` to at most about ``max_tokens`` estimated tokens, as it will be escaped."""
     if max_tokens <= 0:
         return ""
-    max_words = max(1, int(max_tokens * _WORDS_PER_TOKEN))
-    words = text.split()
-    cut = text if len(words) <= max_words else " ".join(words[:max_words])
-    max_chars = max(1, max_tokens * _CHARS_PER_TOKEN)
-    if len(cut) > max_chars:
-        cut = cut[:max_chars].rstrip()
-    return cut if cut == text else cut + " [...]"
+    end = _prefix_within(text, max_tokens, escape=True)
+    if end >= len(text):
+        return text
+    return text[:end].rstrip() + _CUT_MARKER
 
 
 def estimate_tokens(text: str | None) -> int:
-    """A conservative token estimate of ``text`` (characters per token, rounded up)."""
-    return -(-len(text or "") // _CHARS_PER_TOKEN)
+    """A token estimate of ``text`` once it is XML-escaped into the prompt.
+
+    See the comment on ``_ASCII_LETTERS_PER_TOKEN`` for the weights.
+    """
+    return _estimate(text or "", escape=True)
+
+
+def estimate_prompt_tokens(rendered: str | list[dict[str, str]]) -> int:
+    """A token estimate of a rendered prompt or of rendered chat messages.
+
+    The text is taken as it is sent (already escaped); the chat template adds a fixed allowance.
+    """
+    texts = [rendered] if isinstance(rendered, str) else [m["content"] for m in rendered]
+    return sum(_estimate(text, escape=False) for text in texts) + _TEMPLATE_TOKENS
+
+
+def cut_marker_tokens() -> int:
+    """Estimated tokens of the marker appended to a snippet that was cut."""
+    return _estimate(_CUT_MARKER, escape=False)
 
 
 def per_source_budget(snippet_count: int, per_source: int, total: int) -> int:
@@ -187,6 +298,25 @@ def build_prompt(
     parts += _context_parts(question, snippets, thread_summary, token_budget_per_source)
     parts.append("<answer>")
     return "\n".join(parts)
+
+
+def fixed_prompt_tokens(
+    question: str,
+    snippets: list[Snippet],
+    thread_summary: str | None = None,
+    language: str = DEFAULT_LANGUAGE,
+    assistant_name: str = DEFAULT_ASSISTANT_NAME,
+) -> int:
+    """Estimated tokens of everything the model reads except the snippet texts (#318).
+
+    The system prompt, every snippet envelope, the previous answer, the question, and the
+    template allowance; what is left of the context budget goes to the snippet texts. Counted on
+    the raw prompt, which holds the same text as the chat messages plus the ``<answer>`` cue.
+    """
+    parts = [system_prompt(language, assistant_name), ""]
+    parts += _context_parts(question, snippets, thread_summary, 0)
+    parts.append("<answer>")
+    return estimate_prompt_tokens("\n".join(parts))
 
 
 def build_messages(

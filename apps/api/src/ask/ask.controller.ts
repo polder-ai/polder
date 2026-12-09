@@ -21,10 +21,13 @@
  *
  * A fusion service that cannot answer yet (still starting, restarting, or its
  * inference server not ready) is a 503 `fusion_unavailable` with fixed text,
- * never the upstream error.
+ * never the upstream error. A model that gave no answer is a 502 with fixed
+ * text, never an empty answer (#318): `fusion_context_overflow` when the
+ * question draws on more text than its context holds, else `fusion_failed`.
  */
 
 import {
+  BadGatewayException,
   BadRequestException,
   Body,
   Controller,
@@ -38,7 +41,11 @@ import type { AgentSource, ApiErrorBody, AskResponse } from '@polder-ai/shared-t
 
 import { AccessPolicyService } from '../access/access-policy.service';
 import { requestIdFromHeaders } from '../common/request-context';
-import { FusionUnavailableError } from '../fusion/fusion.client';
+import {
+  FUSION_CONTEXT_OVERFLOW_MESSAGE,
+  FusionFailedError,
+  FusionUnavailableError,
+} from '../fusion/fusion.client';
 import { ProjectsService } from '../projects/projects.service';
 
 import { AskRequestValidationError, invalidRequestBody, parseAskRequest } from './ask.dto';
@@ -50,6 +57,20 @@ const FUSION_UNAVAILABLE_BODY: ApiErrorBody = {
   statusCode: 503,
   code: 'fusion_unavailable',
   message: 'Polder is still starting, or the answer model is not running. Try again in a moment.',
+};
+
+/** What POST /api/ask answers when the question draws on more text than the model can read. */
+const FUSION_CONTEXT_OVERFLOW_BODY: ApiErrorBody = {
+  statusCode: 502,
+  code: 'fusion_context_overflow',
+  message: FUSION_CONTEXT_OVERFLOW_MESSAGE,
+};
+
+/** What POST /api/ask answers when the answer model failed or timed out. */
+const FUSION_FAILED_BODY: ApiErrorBody = {
+  statusCode: 502,
+  code: 'fusion_failed',
+  message: 'The answer model could not answer this question. Try again.',
 };
 
 @Controller('api')
@@ -91,6 +112,12 @@ export class AskController {
       if (err instanceof FusionUnavailableError) {
         this.logger.warn(`POST /api/ask: ${err.message}`);
         throw new ServiceUnavailableException(FUSION_UNAVAILABLE_BODY);
+      }
+      if (err instanceof FusionFailedError) {
+        this.logger.warn(`POST /api/ask: ${err.message}`);
+        throw new BadGatewayException(
+          err.code === 'context_overflow' ? FUSION_CONTEXT_OVERFLOW_BODY : FUSION_FAILED_BODY,
+        );
       }
       throw err;
     }

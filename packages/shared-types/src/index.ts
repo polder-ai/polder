@@ -570,6 +570,10 @@ export interface DoneEvent {
  *     before the first token;
  *   - `fusion_unavailable` (source `fusion`, ends the stream): the fusion call
  *     failed (connection, HTTP status, timeout) before the first token;
+ *   - `fusion_context_overflow` (source `fusion`): the question draws on more
+ *     text than the answer model's context holds, even after fusion cut the
+ *     snippets (fusion's `context_overflow`, #318); asking about fewer
+ *     documents, or a larger context, helps, trying again does not;
  *   - `stream_failed` (source `fatal`, ends the stream): setup or the agent
  *     fan-out failed.
  */
@@ -577,6 +581,7 @@ export const STREAM_ERROR_CODES = [
   'no_sources_reached',
   'fusion_error',
   'fusion_unavailable',
+  'fusion_context_overflow',
   'stream_failed',
 ] as const;
 export type StreamErrorCode = (typeof STREAM_ERROR_CODES)[number];
@@ -593,9 +598,32 @@ export interface ErrorEvent {
   code: StreamErrorCode;
   /** English fallback text or a technical reason; the web app prefers its own text for `code`. */
   message: string;
+  /**
+   * On an error that ends the stream after the question was stored: the
+   * thread it was stored in, a new one included. No `done` follows to carry
+   * DoneEvent.thread, so the web app binds to the thread from here.
+   */
+  threadId?: string;
 }
 
 export type StreamEvent = PhaseEvent | TokenEvent | DoneEvent | ErrorEvent;
+
+/**
+ * Why the fusion model gave no answer (#318), on a FusionStreamChunk `error`
+ * and as `detail.code` of a 502 from fusion's `POST /synthesize`:
+ *   - `context_overflow`: the prompt does not fit the model's context, even
+ *     after fusion cut the snippets and tried again;
+ *   - `inference_failed`: the model answered with an error, or took longer
+ *     than fusion's `inferenceTimeoutS`;
+ *   - `inference_unavailable`: the inference server went away.
+ * Mirrors `FusionErrorCode` in services/fusion (schema.py).
+ */
+export const FUSION_ERROR_CODES = [
+  'context_overflow',
+  'inference_failed',
+  'inference_unavailable',
+] as const;
+export type FusionErrorCode = (typeof FUSION_ERROR_CODES)[number];
 
 /** One SSE event of the fusion service's `POST /synthesize/stream`. */
 export interface FusionStreamChunk {
@@ -607,8 +635,10 @@ export interface FusionStreamChunk {
   invalidCitations?: string[];
   /** On `done`: see FusionResponse.uncited. */
   uncited?: boolean;
-  /** Present on `error`. */
+  /** Present on `error`: fixed text, never the inference server's reply. */
   message?: string;
+  /** On an `error` the model caused; absent on other errors. */
+  code?: FusionErrorCode;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1843,6 +1873,10 @@ export interface AccessAdminErrorBody {
  *   - `fusion_unavailable` (503): POST /api/ask while the fusion service cannot
  *     answer: it is still starting, restarting, or not running, or its
  *     inference server is not ready;
+ *   - `fusion_context_overflow` (502): POST /api/ask whose question draws on
+ *     more text than the answer model's context holds (#318);
+ *   - `fusion_failed` (502): POST /api/ask whose answer model failed or timed
+ *     out, so there is no answer (never an empty one);
  *   - `document_tool_missing` (400): POST /api/documents/extract without `tool_id`;
  *   - `document_file_missing` (400): no file, or an empty one;
  *   - `document_too_large` (413): above documentTools.maxFileSizeMb;
@@ -1912,6 +1946,8 @@ export const API_ERROR_CODES = [
   'thread_not_found',
   'access_policy_unavailable',
   'fusion_unavailable',
+  'fusion_context_overflow',
+  'fusion_failed',
   'document_tool_missing',
   'document_file_missing',
   'document_too_large',

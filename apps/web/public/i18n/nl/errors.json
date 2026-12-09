@@ -8,6 +8,8 @@
     "thread_not_found": "Dit gesprek bestaat niet meer.",
     "access_policy_unavailable": "De toegangsinstellingen zijn nu niet te lezen. Probeer het zo opnieuw.",
     "fusion_unavailable": "{{ product }} is nog aan het opstarten, of het antwoordmodel draait niet. Probeer het zo opnieuw.",
+    "fusion_context_overflow": "Voor deze vraag is meer tekst nodig dan het antwoordmodel in één keer kan lezen. Een beheerder kan het model een grotere context geven.",
+    "fusion_failed": "Het antwoordmodel kon deze vraag niet beantwoorden. Probeer het opnieuw.",
     "document_tool_missing": "Kies een analyse voor het document.",
     "document_file_missing": "Het bestand is leeg of ontbreekt. Kies een ander bestand.",
     "document_too_large": "Het bestand is te groot.",
@@ -92,6 +94,7 @@
     "no_sources_reached": "Geen van de bronnen was bereikbaar.",
     "fusion_error": "Het antwoordmodel meldde een fout.",
     "fusion_unavailable": "Het lokale antwoordmodel is niet beschikbaar.",
+    "fusion_context_overflow": "Voor deze vraag is meer tekst nodig dan het antwoordmodel in één keer kan lezen. Een beheerder kan het model een grotere context geven.",
     "stream_failed": "Er ging iets mis bij het antwoorden. Probeer het opnieuw."
   },
   "answer": {

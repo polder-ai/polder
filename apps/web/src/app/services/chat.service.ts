@@ -20,7 +20,8 @@
  * with the persisted history of a thread (and cancels any in-flight stream),
  * or empties the surface when the active thread is cleared elsewhere.
  * `clearForNewChat()` resets the surface for a fresh question. A question
- * carries the active `threadId`; a `done` event with a `thread` payload
+ * carries the active `threadId`; a `done` event with a `thread` payload, or
+ * an `error` event with a `threadId` (the stream then ends without `done`),
  * makes that thread the active one and refreshes the list.
  *
  * Roles and permissions, inert while the capabilities carry no `access`:
@@ -417,6 +418,12 @@ export class ChatService {
         this.detectAllAgentsFailed();
         return;
       case 'error':
+        if (evt.threadId) {
+          // The stream ends without `done`, but the question was stored: bind to its thread
+          // and refresh the list as `done` would, so the next question does not start another.
+          this.loadedThreadId = evt.threadId;
+          this.threads.onChatDoneWithThread(evt.threadId);
+        }
         this.handleErrorEvent(evt);
         return;
     }
@@ -436,10 +443,13 @@ export class ChatService {
    * A stream `error` event: fusion failures get their own state, `fatal`
    * ends the answer, the gateway's `no_sources_reached` is left to the
    * `no_results` answer that follows it, and anything else is a non-fatal
-   * agent warning the stream survives.
+   * agent warning the stream survives. A context overflow is not an
+   * unavailable model: it ends the answer with its own text (#318).
    */
   private handleErrorEvent(evt: ErrorEvent): void {
-    if (evt.source === 'fusion') {
+    if (evt.source === 'fusion' && evt.code === 'fusion_context_overflow') {
+      this.handleFatal(streamErrorText(evt.code), evt.message);
+    } else if (evt.source === 'fusion') {
       // The fusion model is required for any answer.
       this.handleFusionUnavailable(evt.message);
     } else if (evt.source === 'fatal') {
