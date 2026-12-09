@@ -90,7 +90,9 @@ def test_find_pin_matches_the_file_not_the_spelling(tmp_path):
     assert model_pin.find_pin(inventory, tmp_path / "models" / "c.gguf", to_path) == (True, None)
     assert model_pin.find_pin(inventory, tmp_path / "models" / "a.gguf", to_path) == (False, None)
     assert model_pin.find_pin(inventory, tmp_path / "own.gguf", to_path) == (False, None)
-    assert model_pin.find_pin(None, b, to_path) == (False, None)
+    for broken in (None, {}, {"models": 5}, "text"):
+        with pytest.raises(model_pin.ModelPinError, match="no `models:` list"):
+            model_pin.find_pin(broken, b, to_path)
 
 
 def test_a_same_size_edit_with_the_old_mtime_is_caught_by_the_change_time(model):

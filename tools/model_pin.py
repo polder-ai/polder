@@ -137,9 +137,15 @@ def verify_model(model: Path, pin: str) -> str:
 
 
 def _same_file(a: Path, b: Path) -> bool:
+    """True when ``a`` and ``b`` are the same file: by device and inode where both exist (so
+    links and letter case on a case-insensitive disk do not matter), else by resolved path."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        pass
     try:
         return os.path.normcase(a.resolve()) == os.path.normcase(b.resolve())
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: a link loop on Python 3.12
         return False
 
 
@@ -152,10 +158,14 @@ def find_pin(
     relocated models folder counts), is the same file as ``model`` after resolving links and
     case. ``found`` False: no entry covers it (an operator's own model). ``found`` True with a
     ``pin`` of None: the entry has no ``sha256``, which ``download-models.py verify`` refuses too.
+
+    Raises:
+        ModelPinError: the inventory is not a mapping with a ``models`` list (empty or damaged).
     """
-    if not isinstance(inventory, dict):
-        return False, None
-    for entry in inventory.get("models") or []:
+    models = inventory.get("models") if isinstance(inventory, dict) else None
+    if not isinstance(models, list):
+        raise ModelPinError("tools/models.yaml has no `models:` list; the model cannot be verified")
+    for entry in models:
         if not isinstance(entry, dict) or entry.get("kind") != "gguf":
             continue
         target = entry.get("target_path")
