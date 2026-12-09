@@ -232,9 +232,36 @@ The LibreOffice hint is left out when every file is password-protected. The part
 headless then converts the file to `.docx` or `.xlsx` first, which also harvests its images.
 If the path is empty or not found, the agent logs one warning per process and uses the built-in
 reader. The agent never installs or downloads LibreOffice. `method` accepts only `native` and
-`libreoffice`; the configuration does not load with any other value. An administrator switch
-that detects LibreOffice for you is planned in
-[#239](https://github.com/polder-ai/polder/issues/239) and does not exist yet.
+`libreoffice`; the configuration does not load with any other value.
+
+Before every conversion the agent checks the program: an absolute path (or `soffice` on the
+`PATH`) to an executable file named `soffice`, `soffice.exe`, or `soffice.bin`, not on a network
+share, and on macOS and Linux owned by root or you and not writable by others. A program that fails
+the check is not run: the built-in reader runs after one warning. A conversion that fails also
+falls back to the built-in reader. Uploads to a project never use LibreOffice.
+
+**Switching it on without editing `config.yaml`.** An installed LibreOffice can be found, checked,
+and switched on with a command; Polder never installs it:
+
+```bash
+uv run python -m polder_sdk.libreoffice detect                      # lists what it finds, with versions
+uv run python -m polder_sdk.libreoffice enable /usr/lib/libreoffice/program/soffice
+uv run python -m polder_sdk.libreoffice status
+uv run python -m polder_sdk.libreoffice disable                     # the built-in readers
+```
+
+`detect` looks in the standard places of your operating system. `enable` runs
+`soffice --version` once, in a throwaway profile with a time limit, and stores the real path and
+version in `libreoffice.json` next to the agent's `config.yaml`. Restart Polder afterwards. While
+the switch is on, `doc` and `xls` use LibreOffice whatever `config.yaml` says; `disable` makes
+them use the built-in readers; without the file, `config.yaml` decides. The setup jobs
+`find-libreoffice` and `libreoffice` do the same for run-all; the Administration screen is
+[#239](https://github.com/polder-ai/polder/issues/239). See
+[ADR 0021](../../docs/adr/0021-installed-libreoffice-opt-in.md).
+
+Switching does not parse again the `.doc` and `.xls` files that earlier runs stored: a file is
+parsed again when it changes or the parser version does. To make LibreOffice read files that were
+`unsupported` or that failed, change those files or index with `--retry-failed` for failed ones.
 
 **Upgrading.** The parser versions of `doc` and `xls` are now 6, so the next run parses every
 existing `.doc` and `.xls` once more. The parser version does not depend on `method`. A

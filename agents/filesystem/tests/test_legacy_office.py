@@ -504,7 +504,9 @@ def test_libreoffice_without_a_usable_path_warns_once_and_uses_the_built_in_read
     assert str(tmp_path) not in warnings[0].getMessage()
 
 
-def test_libreoffice_with_a_resolvable_path_still_converts(tmp_path, monkeypatch):
+def test_libreoffice_with_a_usable_path_is_asked_first_and_a_failed_conversion_falls_back(
+    tmp_path, monkeypatch
+):
     called: list[list[str]] = []
 
     class _Proc:
@@ -517,14 +519,17 @@ def test_libreoffice_with_a_resolvable_path_still_converts(tmp_path, monkeypatch
         return _Proc()
 
     monkeypatch.setattr(parser_registry.subprocess, "run", _run)
-    fake = tmp_path / "fake-soffice"
+    fake = tmp_path / "soffice"
     fake.write_bytes(b"")
+    fake.chmod(0o755)
     parsers = _parsers(doc="libreoffice")
     parsers.libreoffice_path = str(fake)
-    with pytest.raises(ParseError, match="conversion refused"):
-        extract_document(str(_doc(tmp_path, "x")), "doc", parsers)
+    # LibreOffice refuses; the built-in reader reads the same file.
+    assert extract_document(str(_doc(tmp_path, "Built-in text")), "doc", parsers).text == (
+        "Built-in text"
+    )
     assert called
-    assert called[0][0] == str(fake)
+    assert called[0][0] == os.path.realpath(fake)
 
 
 # --- configuration -----------------------------------------------------------

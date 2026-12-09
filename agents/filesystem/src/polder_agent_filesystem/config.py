@@ -48,7 +48,7 @@ from typing import Any
 
 import yaml
 
-from polder_sdk import paths
+from polder_sdk import libreoffice, paths
 from polder_sdk.env import resolve_env_refs
 from polder_sdk.locale import Catalog, load_catalog
 from polder_sdk.net import require_loopback
@@ -663,6 +663,34 @@ def _build_dataclass(cls: Any, data: dict[str, Any] | None) -> Any:
     return cls(**filtered)
 
 
+#: The extensions the administrator's LibreOffice switch decides.
+LEGACY_OFFICE_EXTENSIONS: tuple[str, ...] = ("doc", "xls")
+
+
+def apply_libreoffice_choice(parsers: ParsersConfig, config_path: Path) -> None:
+    """Apply the administrator's LibreOffice switch (``libreoffice.json`` next to the config).
+
+    On: ``parsers.libreoffice_path`` is the stored program and ``doc``/``xls`` use
+    ``method: libreoffice`` (the program is checked again before every conversion, see
+    ``parser_registry``). Off: ``doc``/``xls`` use the built-in readers whatever ``config.yaml``
+    says. No file: ``config.yaml`` decides. A damaged file is ignored with a warning, so the
+    built-in readers or ``config.yaml`` stay in charge. See :mod:`polder_sdk.libreoffice`.
+    """
+    try:
+        choice = libreoffice.read_choice(libreoffice.choice_file(config_path))
+    except libreoffice.LibreOfficeError as exc:
+        logger.warning("Ignoring the LibreOffice switch: %s", exc)
+        return
+    if choice is None:
+        return
+    if choice.enabled:
+        parsers.libreoffice_path = choice.path
+    for ext in LEGACY_OFFICE_EXTENSIONS:
+        cfg = parsers.extensions.get(ext)
+        if cfg is not None:
+            cfg.method = "libreoffice" if choice.enabled else "native"
+
+
 def _build_extension(ext: str, data: dict[str, Any] | None) -> ParserExtensionConfig:
     """One ``parsers.extensions.<ext>`` entry, with ``method`` checked and normalized."""
     cfg: ParserExtensionConfig = _build_dataclass(ParserExtensionConfig, data)
@@ -861,6 +889,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         ocr=_build_dataclass(OcrConfig, parsers_data.get("ocr")),
         redaction=_build_dataclass(RedactionConfig, parsers_data.get("redaction")),
     )
+    apply_libreoffice_choice(parsers, path)
 
     # The media store is written by pipeline workers and read by the server: two
     # entrypoints that may run with different working directories.

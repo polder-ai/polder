@@ -213,7 +213,9 @@ In detail:
       ([#252](https://github.com/polder-ai/polder/issues/252); proposed design in
       [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
 - [ ] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
-      `.xls` ([#239](https://github.com/polder-ai/polder/issues/239))
+      `.xls` ([#239](https://github.com/polder-ai/polder/issues/239)); detection, validation, the
+      setup jobs and a command line exist ([ADR 0021](adr/0021-installed-libreoffice-opt-in.md)),
+      the Administration and setup wizard screens do not yet
 - [x] A hard time and memory limit per parse, and no retry of unchanged failed files
       ([#244](https://github.com/polder-ai/polder/issues/244))
 - [x] Files indexed while the inference server is down are classified again instead of staying in

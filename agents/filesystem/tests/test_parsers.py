@@ -68,11 +68,13 @@ def no_fitz(monkeypatch):
 def _fake_soffice_path(tmp_path: Path) -> str:
     """A file that stands in for soffice: the tests mock subprocess.run, never run it.
 
-    It must exist, because ``method: "libreoffice"`` falls back to the built-in reader
-    when parsers.libreoffice_path does not resolve.
+    It must pass the checks of ``polder_sdk.libreoffice.check_binary`` (named soffice,
+    executable, private), because ``method: "libreoffice"`` falls back to the built-in reader
+    when parsers.libreoffice_path is refused.
     """
-    fake = tmp_path / "fake-soffice"
+    fake = tmp_path / "soffice"
     fake.write_bytes(b"")
+    fake.chmod(0o755)
     return str(fake)
 
 
@@ -370,8 +372,9 @@ def test_legacy_office_silent_failure_still_reports_a_reason(tmp_path, monkeypat
     f = tmp_path / "legacy.doc"
     f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
 
+    # The conversion itself, not extract_document: that one falls back to the built-in reader.
     with pytest.raises(ParseError, match="no output on stdout/stderr"):
-        extract_text(str(f), "doc", cfg)
+        parser_registry.parse_legacy_office(f, cfg.extensions["doc"], cfg)
 
 
 @pytest.mark.agpl
