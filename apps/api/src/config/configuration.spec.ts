@@ -312,6 +312,8 @@ describe('validate()', () => {
       [{ productName: '' }, 'branding.productName must be 1 to 60 characters'],
       [{ productName: 'a\nb' }, 'branding.productName must not contain control'],
       [{ productName: '<b>x</b>' }, 'branding.productName must not contain'],
+      [{ productName: 'My {{ product }} app' }, 'branding.productName must not contain {{ or }}'],
+      [{ productName: 'Acme }} Docs' }, 'branding.productName must not contain {{ or }}'],
       [{ colors: { light: { accent: 'green' } } }, 'branding.colors.light.accent must be a color'],
       [
         { colors: { dark: { secondary: '#abc' } } },
