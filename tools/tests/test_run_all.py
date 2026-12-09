@@ -40,7 +40,7 @@ import bootstrap_helpers  # noqa: E402 - on sys.path once run-all is loaded
 
 
 @pytest.fixture(autouse=True)
-def _no_model_pin_check(request, monkeypatch):
+def _no_model_pin_check(monkeypatch):
     """The fake models here are empty files: test_model_pin.py covers the pin check (#311)."""
     monkeypatch.setattr(run_all, "verify_model_pin", lambda *_args, **_kwargs: None)
 

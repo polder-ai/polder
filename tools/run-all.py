@@ -1196,32 +1196,38 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
 def verify_model_pin(name: str, model: str, path: Path, inventory: Path | None = None) -> None:
     """Refuse a model that does not match its tools/models.yaml pin (#311).
 
-    A model without a pin (an operator's own file, or an entry with ``sha256: null``) starts with
-    a warning. A full hash runs only when the stamp beside the model does not match (see
-    tools/model_pin.py).
-
-    Raises:
-        ValueError: (model_pin.ModelPinError) the file's SHA-256 is not the pin.
+    Refused (ValueError): the file does not match, cannot be read, the inventory cannot be read,
+    or its entry has no `sha256` (like `download-models.py verify`). A model no entry covers (an
+    operator's own file) starts with a warning. A full hash runs only when the stamp beside the
+    model is missing or differs (see tools/model_pin.py).
     """
     inventory = inventory or MODELS_INVENTORY
     try:
         raw = yaml.safe_load(inventory.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
-        _warn_once(f"{name}: cannot read {inventory.name} ({exc}); {model} is not verified")
+        raise model_pin.ModelPinError(
+            f"{name}: cannot read {inventory.name} to verify {model}: {exc}"
+        ) from exc
+    found, pin = model_pin.find_pin(raw, path, model_file)
+    if not found:
+        _warn_once(f"{name}: {model} is not in tools/models.yaml; it is not verified")
         return
-    pin = model_pin.pin_for(raw, model)
     if pin is None:
-        _warn_once(f"{name}: {model} has no SHA-256 pin in tools/models.yaml; it is not verified")
-        return
-    if not model_pin.stamp_path(path).is_file():
-        info(
-            f"{name}: verifying {path.name} against its pin "
-            "(once after a download; this can take a while)"
+        raise model_pin.ModelPinError(
+            f"{name}: {model} has no sha256 pin in tools/models.yaml; "
+            "pin it (download-models.py pin) or remove the entry"
         )
+    if not model_pin.stamp_path(path).is_file():
+        info(f"{name}: verifying {path.name} against its pin (this can take a while)")
     try:
-        model_pin.verify_model(path, pin)
+        outcome = model_pin.verify_model(path, pin)
     except model_pin.ModelPinError as exc:
         raise model_pin.ModelPinError(f"{name}: {exc}") from exc
+    if outcome == "hashed-unstamped":
+        warn(
+            f"{name}: could not write the verification stamp beside {path.name}; "
+            "the model is hashed again at every start"
+        )
 
 
 def _describe_llama_server(spec: dict[str, Any]) -> str:
