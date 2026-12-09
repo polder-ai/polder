@@ -45,6 +45,7 @@ function baseConfig(over: Partial<ProjectsConfig> = {}): ProjectsConfig {
     maxBytesPerUser: 10_000,
     timeoutMs: 1000,
     topK: 8,
+    maxSources: 16,
     scoreFloor: null,
     ...over,
   };
@@ -631,6 +632,25 @@ describe('ProjectsService', () => {
       const snippets = await svc.searchProject('user-a', p.id, 'q');
       expect(agent.search.mock.calls[0][2]).toBe(6);
       expect(snippets.map((s) => s.text)).toEqual(['high']);
+    });
+
+    it('raises the default to the number of documents, up to projects.maxSources', async () => {
+      const svc = service({ topK: 2, maxSources: 3, maxDocumentsPerProject: 5 });
+      const p = await svc.create('user-a', 'Docs');
+      for (const name of ['a.pdf', 'b.pdf']) {
+        await svc.upload('user-a', p.id, upload(name, syntheticFile('pdf')));
+      }
+      agent.search.mockResolvedValue([]);
+      await svc.searchProject('user-a', p.id, 'q');
+      expect(agent.search.mock.calls[0][2]).toBe(2);
+      for (const name of ['c.pdf', 'd.pdf']) {
+        await svc.upload('user-a', p.id, upload(name, syntheticFile('pdf')));
+      }
+      await svc.searchProject('user-a', p.id, 'q');
+      expect(agent.search.mock.calls[1][2]).toBe(3);
+      expect(await svc.documentCount(p.id)).toBe(4);
+      await svc.searchProject('user-a', p.id, 'q', 1);
+      expect(agent.search.mock.calls[2][2]).toBe(1);
     });
 
     it('passes the agent’s errors through for the caller to map', async () => {

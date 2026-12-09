@@ -19,6 +19,7 @@ import type { Request } from 'express';
 import type { EffectiveAccess, Snippet } from '@polder-ai/shared-types';
 
 import type { AccessPolicyService } from '../access/access-policy.service';
+import { coverageText, type Language } from '../common/answer-texts';
 import { mapAgentError, projectNotFound } from '../projects/projects.errors';
 import type { ProjectsService } from '../projects/projects.service';
 
@@ -78,4 +79,41 @@ function failureReason(err: unknown): string {
     if (typeof code === 'string') return code;
   }
   return FALLBACK_REASON;
+}
+
+/**
+ * The rerank cut for a question: none for a project question (rerank orders the project's hits
+ * but keeps all of them, so every document the search returned reaches fusion), else the
+ * configured `rerank.topKAfterRerank` (undefined).
+ */
+export function rerankTopK(projectId: string | undefined, snippets: Snippet[]): number | undefined {
+  return projectId === undefined ? undefined : Math.max(snippets.length, 1);
+}
+
+/**
+ * The sentence added to a project answer that used fewer documents than the project has, for
+ * example "This answer uses 8 of the 13 documents in this project.", in `language`; undefined
+ * when it used all of them, for a question that is not about a project, or when the count is
+ * not available. Never throws: a failed count only leaves the sentence out.
+ */
+export async function projectCoverageNote(
+  projects: ProjectsService | undefined,
+  projectId: string | undefined,
+  snippets: Snippet[],
+  language: Language,
+): Promise<string | undefined> {
+  if (!projects || projectId === undefined || snippets.length === 0) return undefined;
+  const used = new Set<string>();
+  for (const s of snippets) {
+    const documentId = s.metadata?.['documentId'];
+    if (s.source === 'project' && typeof documentId === 'string') used.add(documentId);
+  }
+  let total: number;
+  try {
+    total = await projects.documentCount(projectId);
+  } catch {
+    return undefined;
+  }
+  if (used.size >= total) return undefined;
+  return coverageText(language, used.size, total);
 }

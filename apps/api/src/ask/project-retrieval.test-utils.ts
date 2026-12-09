@@ -63,6 +63,7 @@ export function projectsConfig(over: Partial<ProjectsConfig> = {}): ProjectsConf
     maxBytesPerUser: 100_000,
     timeoutMs: 1000,
     topK: 8,
+    maxSources: 16,
     scoreFloor: null,
     ...over,
   };

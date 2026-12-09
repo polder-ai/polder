@@ -82,6 +82,17 @@ def _truncate_text_to_token_budget(text: str, max_tokens: int) -> str:
     return " ".join(words[:max_words]) + " [...]"
 
 
+def per_source_budget(snippet_count: int, per_source: int, total: int) -> int:
+    """The token budget of each of ``snippet_count`` snippets.
+
+    An equal share of ``total``, at most ``per_source``: a few snippets keep their full budget,
+    many share the context instead of overflowing it (#318). Never below 1 token.
+    """
+    if snippet_count <= 0:
+        return per_source
+    return max(1, min(per_source, total // snippet_count))
+
+
 def _wrap_snippet(snippet: Snippet, token_budget: int) -> str:
     """Wrap a single snippet as an ``<snippet>`` block with attributes."""
     body = _truncate_text_to_token_budget(snippet.text, token_budget)

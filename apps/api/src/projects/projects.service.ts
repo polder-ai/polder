@@ -431,7 +431,8 @@ export class ProjectsService implements OnApplicationBootstrap {
     options: ProjectsCallOptions = {},
   ): Promise<Snippet[]> {
     await this.owned(userId, projectId);
-    const k = Math.min(Math.max(Math.trunc(topK ?? this.cfg.topK), 1), AGENT_TOP_K_MAX);
+    const requested = topK ?? (await this.defaultTopK(projectId));
+    const k = Math.min(Math.max(Math.trunc(requested), 1), AGENT_TOP_K_MAX);
     const hits = await this.agent.search(projectId, query, k, options);
     if (hits.length === 0) return [];
     const docs = await this.documents.find({
@@ -453,6 +454,25 @@ export class ProjectsService implements OnApplicationBootstrap {
       });
     }
     return applyScoreFloor(snippets, this.cfg.scoreFloor, this.logger, 'project');
+  }
+
+  /**
+   * The documents of `projectId`, whatever their status. The base of "this answer uses N of M
+   * documents": a document that is still being read or failed counts too, so the note never
+   * suggests that the answer saw everything while some of it is missing.
+   */
+  async documentCount(projectId: string): Promise<number> {
+    return this.documents.countBy({ projectId });
+  }
+
+  /**
+   * Hits for a project question without an explicit topK: `projects.topK`, raised to the number
+   * of documents so each can be represented, up to `projects.maxSources`.
+   */
+  private async defaultTopK(projectId: string): Promise<number> {
+    const { topK, maxSources } = this.cfg;
+    if (maxSources <= topK) return topK;
+    return Math.min(Math.max(topK, await this.documentCount(projectId)), maxSources);
   }
 
   /* ---- storing an answer ------------------------------------------------------------------- */

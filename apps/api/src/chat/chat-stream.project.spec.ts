@@ -41,6 +41,7 @@ import { UserEntity } from '../persistence/entities/user.entity';
 import { createInMemoryDataSource } from '../persistence/test-utils';
 import { ProjectsAgentUnavailableError } from '../projects/projects.client';
 import { ProjectsService } from '../projects/projects.service';
+import { syntheticFile } from '../projects/projects.test-utils';
 import type { ThreadRelevanceService } from '../threads/thread-relevance.service';
 import type { ThreadsService } from '../threads/threads.service';
 
@@ -277,6 +278,35 @@ describe('POST /api/chat/stream — project questions', () => {
     await projects.remove(USER_A, projectId);
     const purged = await ds.getRepository(MessageEntity).findOneByOrFail({ id: assistant.id });
     expect(purged.snippets).toBe('');
+  });
+
+  it('keeps every project hit through rerank and says when the answer used fewer documents (#318)', async () => {
+    await boot();
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    await projects.upload(USER_A, projectId, {
+      originalName: 'Synthetic second.txt',
+      buffer: syntheticFile('txt'),
+    });
+    agent.search.mockResolvedValue([
+      { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      { documentId, chunkId: 4, text: SYNTHETIC_TEXT, score: 0.7 },
+    ]);
+    const rerank = jest.spyOn(passthroughRerank, 'rerank');
+
+    const res = await post({ question: 'What is the budget?', projectId });
+
+    expect(rerank).toHaveBeenCalledWith(
+      'What is the budget?',
+      expect.any(Array),
+      expect.objectContaining({ topK: 2 }),
+    );
+    const events = parseSse(res.text);
+    const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+    const note = '\n\nThis answer uses 1 of the 2 documents in this project.';
+    expect(text).toBe(`The budget is fictional [prj-0-3].${note}`);
+    expect(done(events).citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
+    const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
+    expect(assistant.content).toBe(text);
   });
 
   it('a document deleted while the answer is made leaves no snippet in the thread', async () => {
