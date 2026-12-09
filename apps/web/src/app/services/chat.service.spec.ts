@@ -620,7 +620,8 @@ describe('ChatService (streaming)', () => {
       });
       expect(svc.errorState()!.kind).toBe('fusion-unavailable');
       expect(svc.streaming()).toBe(false);
-      expect(svc.messages()[1].errorKey).toBe('errors.stream.fusion_unavailable');
+      // One error block only: the inline one, not also an error bubble (#272).
+      expect(svc.messages().map((m) => m.role)).toEqual(['user']);
     });
 
     it('clearError() resets errorState and skipped-agents', () => {
