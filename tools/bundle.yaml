@@ -172,7 +172,8 @@ llama_cpp:
 #     that was removed.
 # Not pruned, on purpose: Tcl/Tk, tkinter, IDLE, pip, and the CUDA and triton packages.
 prune:
-  keep: ["*licen[cs]e*", "*notice*", "copying*", "copyright*", "patents*"]
+  # readme* stays: some packages (cookie-signature) carry their license notice only there.
+  keep: ["*licen[cs]e*", "*notice*", "copying*", "copyright*", "patents*", "authors*", "readme*"]
   python:
     dirs:
       - "Lib/test"

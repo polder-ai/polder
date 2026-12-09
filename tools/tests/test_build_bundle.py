@@ -1754,7 +1754,16 @@ def test_the_shipped_prune_rules_cover_every_folder_and_keep_the_licenses() -> N
     rules = _shipped_prune()
     for scope in (rules.python, rules.site_packages, rules.node_modules):
         assert not scope.is_empty()
-    for name in ("LICENSE", "LICENSE.md", "LICENCE.txt", "license.txt", "NOTICE", "COPYING"):
+    for name in (
+        "LICENSE",
+        "LICENSE.md",
+        "LICENCE.txt",
+        "license.txt",
+        "NOTICE",
+        "COPYING",
+        "Readme.md",
+        "AUTHORS",
+    ):
         assert bb._name_matches(name, rules.keep), name
     assert rules.smoke_imports
     # What a runtime may still build or compile with is not pruned: triton and the CUDA packages.
@@ -1863,7 +1872,6 @@ def test_prune_node_modules_drops_declarations_maps_sources_docs_and_tests(
         "a/src/index.mts",
         "a/dist/index.js.map",
         "a/dist/index.mjs.map",
-        "a/README.md",
         "a/CHANGELOG",
         "a/Changelog.txt",
         "a/docs/guide.html",
@@ -1897,6 +1905,9 @@ def test_prune_node_modules_drops_declarations_maps_sources_docs_and_tests(
         "a/test/fixtures/LICENSE",
         "@s/b/LICENSE-MIT.md",
         "@s/b/PATENTS",
+        # a package whose only license notice is its readme (cookie-signature), and authors
+        "a/README.md",
+        "a/AUTHORS.md",
         # Polder's own package is never pruned
         "@polder-ai/shared-types/package.json",
         "@polder-ai/shared-types/dist/index.js",
