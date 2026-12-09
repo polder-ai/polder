@@ -571,7 +571,8 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           flex: none;
         }
         /* The logo gives way to the controls (a long name is cut with an
-           ellipsis) so the row never wraps and the header keeps its height. */
+           ellipsis) so the row does not wrap down to 360 px and the header keeps
+           its height. */
         .header-logo {
           display: flex;
           flex: 0 1 auto;
@@ -633,6 +634,19 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         .sidebar ::ng-deep .icon-btn {
           min-width: 44px;
           min-height: 44px;
+        }
+      }
+      /* Below 360 px one row cannot hold all the controls (WCAG 1.4.10, reflow at
+         320 px): the header wraps again instead of overflowing sideways. */
+      @media (max-width: 359px) {
+        .header {
+          flex-wrap: wrap;
+          row-gap: 8px;
+        }
+        /* The line breaks on the logo's smallest width, so only controls that
+           cannot fit even beside a squeezed logo move to a second row. */
+        .header-logo {
+          flex: 1 1 76px;
         }
       }
       /* Reduced motion: the drawer opens and closes at once (no slide, no
