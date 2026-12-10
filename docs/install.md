@@ -359,6 +359,25 @@ The shortcut points at the install folder it was made from. After you move the f
 a new one, `Polder.cmd doctor` warns that the shortcut starts Polder from another folder; run
 `.\Polder.cmd shortcut` in the new folder to point it there.
 
+## Windows: the status icon
+
+To see at a glance whether Polder runs, start its icon in the notification area of the taskbar:
+
+```powershell
+.\Polder.cmd tray
+```
+
+The icon is the Polder mark with a colored dot: green when Polder runs, amber while it starts or
+stops, red when a service is down or setup is not finished. When Polder is stopped, the mark is
+grey. The tooltip says the same in words. Right-click the icon for Open Polder, Start, Stop, Index
+the documents, Show the log, Run doctor, and Quit; double-click opens Polder in the browser. Quit
+asks whether Polder stops as well. The icon stays when you close the browser tab, and also when
+Polder stops, so you can start it again from there.
+
+The icon starts with Windows only when you choose "Start the tray with Windows" in its menu, or
+run `.\Polder.cmd tray --autostart on`. That adds one value for your user account only;
+`.\Polder.cmd tray --autostart off`, or the same menu item, removes it again.
+
 ## Update
 
 1. Stop the running Polder: `Polder.cmd stop` (Windows) or `./Polder.command stop` (macOS) in the
