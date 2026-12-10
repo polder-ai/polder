@@ -13,7 +13,13 @@
     "stop": "Antwoord stoppen",
     "dropOverlay": "Sleep een PDF om te uploaden",
     "addToShared": "Toevoegen aan gedeelde documenten (iedereen kan het zien)",
-    "sharedFileInput": "Kies een bestand om toe te voegen aan de gedeelde documenten"
+    "sharedFileInput": "Kies een bestand om toe te voegen aan de gedeelde documenten",
+    "calculate": "Berekenen",
+    "calculateHint": "Gemiddelde, totaal, laagste of hoogste over de documenten van het project",
+    "calculateNone": "Kies eerst een project onder het invoervak",
+    "calculatePill": "Berekenen",
+    "calculateRemove": "Berekenen weghalen",
+    "placeholderCalculate": "Wat moet er berekend worden? Bijvoorbeeld: de gemiddelde prijs van artikel X"
   },
   "filePill": {
     "group": "Bijgevoegd bestand",
@@ -81,7 +87,11 @@
       "incognitoDone": "Incognitobestanden gelezen",
       "incognitoSkipped": "Incognitobestanden overgeslagen",
       "fusionStart": "Antwoorden combineren...",
-      "fusionStreaming": "Antwoord opstellen..."
+      "fusionStreaming": "Antwoord opstellen...",
+      "calculationStart": "Berekening begrijpen...",
+      "calculationReading": "Documenten lezen...",
+      "calculationReadingProgress": "{{ done }} van {{ total }} gelezen",
+      "calculationExplaining": "Berekenen..."
     }
   },
   "documents": {

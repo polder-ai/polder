@@ -225,6 +225,14 @@ class ProjectDatabase(Database):
         )
         return dict(rows[0]) if rows else None
 
+    def full_text(self, document_id: str, max_chars: int) -> str:
+        """The first ``max_chars`` characters of a document's extracted text ("" for none)."""
+        rows = self._query(
+            "SELECT substr(full_text, 1, ?) AS text FROM project_documents WHERE id = ?",
+            (max_chars, document_id),
+        )
+        return str(rows[0]["text"] or "") if rows else ""
+
     def list_documents(self) -> list[dict[str, Any]]:
         """Every document as ``{"id", "status", "errorCode"}``, oldest upload first."""
         rows = self._query(

@@ -42,7 +42,9 @@ export interface ChatInputMenuItem {
   labelKey: string;
   /** Parameters of the label. */
   labelParams?: Readonly<Record<string, string>>;
-  icon: 'document' | 'project' | 'shared';
+  /** Transloco key of a short line under the label, saying what the item does. */
+  hintKey?: string;
+  icon: 'document' | 'project' | 'shared' | 'calculate';
   /**
    * Shown but not usable (`aria-disabled`, so it stays reachable and readable):
    * picking it does nothing, and the label says what is missing.
@@ -174,8 +176,32 @@ let nextInstance = 0;
                 />
               </svg>
             }
+            @case ('calculate') {
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                width="18"
+                height="18"
+                aria-hidden="true"
+              >
+                <rect x="5" y="3" width="14" height="18" rx="2" />
+                <path d="M8 7h8M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01" />
+              </svg>
+            }
           }
-          <span>{{ item.labelKey | transloco: item.labelParams ?? {} }}</span>
+          @if (item.hintKey) {
+            <span class="menu-item-text">
+              <span>{{ item.labelKey | transloco: item.labelParams ?? {} }}</span>
+              <span class="menu-item-hint">{{ item.hintKey | transloco }}</span>
+            </span>
+          } @else {
+            <span>{{ item.labelKey | transloco: item.labelParams ?? {} }}</span>
+          }
         </button>
       }
     </div>
@@ -250,6 +276,15 @@ let nextInstance = 0;
       .menu-item-disabled {
         color: var(--pl-fg-muted);
         cursor: default;
+      }
+      .menu-item-text {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .menu-item-hint {
+        color: var(--pl-fg-muted);
+        font-size: 0.8rem;
       }
       @media (pointer: coarse) {
         .menu-trigger {

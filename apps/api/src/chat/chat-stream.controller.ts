@@ -26,11 +26,20 @@
  * caller (assertProjectAccess: 404 `projects_disabled`, 403, 404
  * `project_not_found`), again before the first SSE header, so the web app
  * reads a plain JSON error.
+ *
+ * A calculation (`mode: 'calculate'`, #319, ADR 0023) is a project question:
+ * the same checks, plus 400 `calculation_requires_project` without a
+ * `projectId` (parseAskRequest), and CalculationStreamService.start: 409
+ * `calculation_unavailable` while the agent does not calculate, 429
+ * `calculation_busy` while another calculation runs. All come before the
+ * first SSE header, and a calculation is never answered as an ordinary
+ * question instead. The framing and the disconnect handling are the same as
+ * for a question, so Stop aborts the agent's calculation.
  */
 
-import { BadRequestException, Body, Controller, Post, Req, Res } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Optional, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import type { Subscription } from 'rxjs';
+import type { Observable, Subscription } from 'rxjs';
 import type { AgentSource, StreamEvent } from '@polder-ai/shared-types';
 
 import { AccessPolicyService } from '../access/access-policy.service';
@@ -39,6 +48,7 @@ import { AskRequestValidationError, invalidRequestBody, parseAskRequest } from '
 import { assertProjectAccess } from '../ask/project-retrieval';
 import { ProjectsService } from '../projects/projects.service';
 
+import { CalculationStreamService, calculationUnavailable } from './calculation-stream.service';
 import { ChatStreamService } from './chat-stream.service';
 
 @Controller('api')
@@ -47,6 +57,8 @@ export class ChatStreamController {
     private readonly chat: ChatStreamService,
     private readonly policy: AccessPolicyService,
     private readonly projects: ProjectsService,
+    /** Calculations (#319); absent in specs that build the controller without them. */
+    @Optional() private readonly calculations?: CalculationStreamService,
   ) {}
 
   @Post('chat/stream')
@@ -58,7 +70,7 @@ export class ChatStreamController {
 
     let parsed;
     try {
-      parsed = parseAskRequest(body);
+      parsed = parseAskRequest(body, { calculate: true });
     } catch (err) {
       if (err instanceof AskRequestValidationError) {
         throw new BadRequestException(invalidRequestBody(err));
@@ -72,6 +84,17 @@ export class ChatStreamController {
       sources = this.policy.resolveSources(access, parsed.sources, req);
     }
     const requestId = requestIdFromHeaders(req);
+    const userId = (req as Request & { userId?: string }).userId;
+    let calculation: Observable<StreamEvent> | undefined;
+    if (parsed.mode === 'calculate') {
+      // parseAskRequest refused `calculate` without a project.
+      if (!this.calculations || parsed.projectId === undefined) throw calculationUnavailable();
+      calculation = await this.calculations.start(
+        { ...parsed, projectId: parsed.projectId },
+        requestId,
+        { userId },
+      );
+    }
 
     res.setHeader('content-type', 'text/event-stream');
     res.setHeader('cache-control', 'no-cache, no-transform');
@@ -86,8 +109,9 @@ export class ChatStreamController {
     };
     req.on('close', onClose);
 
-    const userId = (req as Request & { userId?: string }).userId;
-    sub = this.chat.stream(parsed, requestId, { userId, sources }).subscribe({
+    const events: Observable<StreamEvent> =
+      calculation ?? this.chat.stream(parsed, requestId, { userId, sources });
+    sub = events.subscribe({
       next: (evt: StreamEvent) => {
         res.write(`event: ${namedEventFor(evt)}\n`);
         res.write(`data: ${JSON.stringify(evt)}\n\n`);
@@ -110,6 +134,8 @@ export class ChatStreamController {
         res.end();
       },
     });
+    // A client that left while the calculation started fired `close` before the listener.
+    if (calculation && req.socket?.destroyed) sub.unsubscribe();
   }
 }
 

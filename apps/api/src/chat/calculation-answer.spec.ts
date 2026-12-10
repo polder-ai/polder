@@ -1,0 +1,476 @@
+/**
+ * The Markdown answer of a calculation (#319): the explanation with its document placeholders
+ * filled in, or the template list (where the lowest and highest are, "from X to Y"), the notes
+ * on a change left out, the table with one cited row per used document, "Used 12 of 13
+ * documents. Not used: …" with every reason in en and nl, the refusal sentences, the snippets
+ * that hold the excerpts, and the escaping of everything that comes from a document or a model.
+ */
+
+import { CALCULATION_REFUSALS, type CalculationRefusal } from '@polder-ai/shared-types';
+
+import { CALCULATION_TEXTS } from '../common/answer-texts';
+import type { AgentCalculationResult, AgentCalculationRow } from '../projects/projects.client';
+import type { CalculationTarget } from '../projects/projects.service';
+
+import {
+  buildCalculationAnswer,
+  explanationText,
+  formatDecimal,
+  markdownText,
+} from './calculation-answer';
+
+const PID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+/** The id of synthetic document `i` (1 to 13). */
+const doc = (i: number): string => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+
+/** 13 synthetic four-weekly price lists, period 13 without a value. */
+function thirteen(): { targets: CalculationTarget[]; rows: AgentCalculationRow[] } {
+  const targets: CalculationTarget[] = [];
+  const rows: AgentCalculationRow[] = [];
+  for (let i = 1; i <= 13; i += 1) {
+    const id = doc(i);
+    targets.push({ id, name: `period-${String(i).padStart(2, '0')}.xlsx` });
+    rows.push(
+      i === 13
+        ? {
+            documentId: id,
+            status: 'not_found',
+            value: null,
+            unit: null,
+            currency: null,
+            excerpt: null,
+          }
+        : {
+            documentId: id,
+            status: 'used',
+            value: `0.2${String(i).padStart(2, '0')}`,
+            unit: 'kg',
+            currency: 'EUR',
+            excerpt: `Example grain A ... 0,2${String(i).padStart(2, '0')}`,
+          },
+    );
+  }
+  return { targets, rows };
+}
+
+function result(over: Partial<AgentCalculationResult> = {}): AgentCalculationResult {
+  const { rows } = thirteen();
+  return {
+    request: {
+      item: 'Example grain A',
+      measure: 'price per kg',
+      operations: ['average', 'change'],
+    },
+    rows,
+    results: [
+      { operation: 'average', value: '0.2065', display: '0.2065' },
+      {
+        operation: 'change',
+        value: '0.011',
+        display: '+0.011',
+        percent: '5.4',
+        percentDisplay: '+5.4',
+        fromDocumentId: doc(1),
+        toDocumentId: doc(12),
+      },
+    ],
+    notes: [],
+    currency: 'EUR',
+    unit: 'kg',
+    documentsUsed: 12,
+    documentsTotal: 13,
+    explanation: null,
+    refusal: null,
+    ...over,
+  };
+}
+
+describe('buildCalculationAnswer', () => {
+  it('writes the figures, a cited table row per used document, and "Used 12 of 13"', () => {
+    const { targets } = thirteen();
+    const answer = buildCalculationAnswer(result(), targets, PID, 'en');
+
+    const [heading, table, coverage] = answer.text.split('\n\n');
+    expect(heading).toBe(
+      [
+        'Calculated for Example grain A:',
+        '- Average: **€ 0.2065 / kg**',
+        '- Change from period-01.xlsx to period-12.xlsx: **+€ 0.011 / kg** (+5.4%)',
+      ].join('\n'),
+    );
+    const lines = table.split('\n');
+    expect(lines.slice(0, 3)).toEqual([
+      '| Document | Value | Source |',
+      '|---|---|---|',
+      '| period-01.xlsx | € 0.201 / kg | [prj-0-0] |',
+    ]);
+    expect(lines).toHaveLength(2 + 12);
+    expect(lines.at(-1)).toBe('| period-12.xlsx | € 0.212 / kg | [prj-11-0] |');
+    expect(coverage).toBe('Used 12 of 13 documents. Not used: period-13.xlsx (no value found).');
+
+    // One project snippet per row, holding the excerpt, cited where its marker stands.
+    expect(answer.snippets).toHaveLength(12);
+    expect(answer.snippets[0]).toEqual({
+      id: 'prj-0-0',
+      source: 'project',
+      title: 'period-01.xlsx',
+      url: '',
+      score: 1,
+      text: 'Example grain A ... 0,201',
+      metadata: { projectId: PID, documentId: targets[0].id },
+    });
+    expect(answer.text).not.toContain('Example grain A ... 0,201');
+    for (const citation of answer.citations) {
+      expect(citation.positions).toHaveLength(1);
+      expect(answer.text.slice(citation.positions[0])).toMatch(
+        new RegExp(`^\\[${citation.snippetId}\\]`),
+      );
+    }
+    expect(answer.citations.map((c) => c.snippetId)).toEqual(answer.snippets.map((s) => s.id));
+
+    expect(answer.summary).toMatchObject({
+      item: 'Example grain A',
+      operations: ['average', 'change'],
+      documentsUsed: 12,
+      documentsTotal: 13,
+      currency: 'EUR',
+      unit: 'kg',
+    });
+    expect(answer.summary.refusal).toBeUndefined();
+    expect(answer.summary.rows[0]).toEqual({
+      documentId: targets[0].id,
+      status: 'used',
+      value: '0.201',
+      snippetId: 'prj-0-0',
+    });
+    expect(answer.summary.rows[12]).toEqual({ documentId: targets[12].id, status: 'not_found' });
+    expect(answer.summary.results[1]).toEqual({
+      operation: 'change',
+      value: '0.011',
+      display: '+0.011',
+      percent: '5.4',
+      fromDocumentId: doc(1),
+      toDocumentId: doc(12),
+    });
+    expect(answer.summary.notes).toEqual([]);
+  });
+
+  it('writes Dutch texts and separators for language nl', () => {
+    const { targets } = thirteen();
+    const base = result();
+    const answer = buildCalculationAnswer(
+      result({
+        results: [
+          { ...base.results[0], display: '0,2065' },
+          { ...base.results[1], display: '+0,011', percentDisplay: '+5,4' },
+        ],
+      }),
+      targets,
+      PID,
+      'nl',
+    );
+    expect(answer.text).toContain('Berekend voor Example grain A:');
+    expect(answer.text).toContain('- Gemiddelde: **€ 0,2065 / kg**');
+    expect(answer.text).toContain(
+      '- Verandering van period-01.xlsx tot period-12.xlsx: **+€ 0,011 / kg** (+5,4%)',
+    );
+    expect(answer.text).toContain('| Document | Waarde | Bron |');
+    expect(answer.text).toContain('| period-01.xlsx | € 0,201 / kg | [prj-0-0] |');
+    expect(
+      answer.text.endsWith(
+        '12 van 13 documenten gebruikt. Niet gebruikt: period-13.xlsx (geen waarde gevonden).',
+      ),
+    ).toBe(true);
+  });
+
+  it("adds the agent's explanation after the figures, without citation markers or HTML", () => {
+    const { targets } = thirteen();
+    const answer = buildCalculationAnswer(
+      result({
+        explanation:
+          'The average price was **€ 0.2065** [prj-3-0] [7] <img src=x onerror=alert(1)> [note].',
+      }),
+      targets,
+      PID,
+      'en',
+    );
+    const [figures, explanation] = answer.text.split('\n\n');
+    expect(figures.split('\n')[1]).toBe('- Average: **€ 0.2065 / kg**');
+    expect(explanation).toBe(
+      'The average price was **€ 0.2065**   &lt;img src=x onerror=alert(1)> [note].',
+    );
+    // Only the table cites: one position per snippet.
+    expect(answer.citations.every((c) => c.positions.length === 1)).toBe(true);
+  });
+
+  it('keeps the figures written by code when the explanation swaps them', () => {
+    const { targets } = thirteen();
+    const answer = buildCalculationAnswer(
+      result({
+        request: { item: 'Example grain A', measure: null, operations: ['average', 'min', 'max'] },
+        results: [
+          { operation: 'average', value: '0.25', display: '0.25' },
+          { operation: 'min', value: '0.20', display: '0.20', documentIds: [doc(1)] },
+          { operation: 'max', value: '0.30', display: '0.30', documentIds: [doc(2)] },
+        ],
+        // Every number is one of the figures, but average and highest are swapped.
+        explanation: 'The average was 0.30, the lowest 0.20 and the highest 0.25.',
+      }),
+      targets,
+      PID,
+      'en',
+    );
+    const [figures, explanation] = answer.text.split('\n\n');
+    expect(figures).toBe(
+      [
+        'Calculated for Example grain A:',
+        '- Average: **€ 0.25 / kg**',
+        '- Lowest: **€ 0.20 / kg** (period-01.xlsx)',
+        '- Highest: **€ 0.30 / kg** (period-02.xlsx)',
+      ].join('\n'),
+    );
+    expect(explanation).toBe('The average was 0.30, the lowest 0.20 and the highest 0.25.');
+  });
+
+  it('escapes display names, units and currencies, so a name can neither break the table nor cite', () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const missing = '00000000-0000-4000-8000-000000000002';
+    const answer = buildCalculationAnswer(
+      result({
+        request: { item: 'grain | [prj-9-0]', measure: null, operations: ['sum'] },
+        currency: null,
+        unit: null,
+        rows: [
+          {
+            documentId: id,
+            status: 'used',
+            value: '1234567.5',
+            unit: 'k|g',
+            currency: 'X`Y',
+            excerpt: null,
+          },
+          {
+            documentId: missing,
+            status: 'unreadable',
+            value: null,
+            unit: null,
+            currency: null,
+            excerpt: null,
+          },
+        ],
+        results: [{ operation: 'sum', value: '1234567.5', display: '1,234,567.5 | x' }],
+      }),
+      [
+        { id, name: 'a|b [prj-0-0] `c` <d> \\e\nf_g*h https://example.com/x' },
+        { id: missing, name: 'www.example.com list.xlsx' },
+      ],
+      PID,
+      'en',
+    );
+    const lines = answer.text.split('\n');
+    expect(answer.text).toContain('Calculated for grain \\| \\[prj-9-0\\]:');
+    expect(answer.text).toContain('- Total: **1,234,567.5 \\| x**');
+    const row = lines.find((l) => l.startsWith('| a'));
+    expect(row).toBe(
+      '| a\\|b \\[prj-0-0\\] \\`c\\` &lt;d> \\\\e f\\_g\\*h https\\://example.com/x | ' +
+        'X\\`Y 1,234,567.5 / k\\|g | [prj-0-0] |',
+    );
+    // The table keeps three columns: the only unescaped pipes are the four of the row.
+    expect(row?.replace(/\\\|/g, '').split('|')).toHaveLength(5);
+    expect(answer.text).toContain('Not used: www\\.example.com list.xlsx (could not be read).');
+    // The single real citation sits on the real marker, not on the escaped one in the name.
+    expect(answer.citations).toEqual([
+      { snippetId: 'prj-0-0', positions: [answer.text.lastIndexOf('[prj-0-0]')] },
+    ]);
+    expect(answer.snippets[0].text).toBe('X`Y 1,234,567.5 / k|g');
+  });
+
+  it('counts a document the agent left out as not read, and ignores rows of other documents', () => {
+    const { targets, rows } = thirteen();
+    const answer = buildCalculationAnswer(
+      result({
+        rows: [
+          ...rows.slice(1),
+          { ...rows[0], documentId: 'ffffffff-ffff-4fff-8fff-ffffffffffff' },
+        ],
+      }),
+      targets,
+      PID,
+      'en',
+    );
+    expect(answer.summary.documentsUsed).toBe(11);
+    expect(answer.text).toContain(
+      'Used 11 of 13 documents. Not used: period-01.xlsx (could not be read), ' +
+        'period-13.xlsx (no value found).',
+    );
+    expect(answer.summary.rows.map((r) => r.documentId)).toEqual(targets.map((t) => t.id));
+  });
+
+  it.each(CALCULATION_REFUSALS.map((r) => [r]))(
+    'refusal %s: one sentence in en and nl, no table, no snippets',
+    (refusal: CalculationRefusal) => {
+      const { targets } = thirteen();
+      for (const language of ['en', 'nl'] as const) {
+        const answer = buildCalculationAnswer(
+          result({ refusal, results: [] }),
+          targets,
+          PID,
+          language,
+        );
+        expect(answer.text).not.toContain('|');
+        expect(answer.text).not.toMatch(/\{\w+\}/);
+        expect(answer.snippets).toEqual([]);
+        expect(answer.citations).toEqual([]);
+        expect(answer.summary.refusal).toBe(refusal);
+        expect(answer.summary.results).toEqual([]);
+        expect(answer.summary.documentsUsed).toBe(0);
+        expect(answer.text.length).toBeGreaterThan(20);
+        expect(
+          answer.text.startsWith(CALCULATION_TEXTS[language].refusals[refusal].slice(0, 10)),
+        ).toBe(true);
+      }
+    },
+  );
+
+  it('names where the lowest and highest values are, at most three names per line', () => {
+    const { targets } = thirteen();
+    const answer = buildCalculationAnswer(
+      result({
+        request: { item: 'Example grain A', measure: null, operations: ['min', 'max'] },
+        results: [
+          { operation: 'min', value: '0.201', display: '0.201', documentIds: [doc(1)] },
+          {
+            operation: 'max',
+            value: '0.212',
+            display: '0.212',
+            documentIds: [doc(8), doc(9), doc(10), doc(11), doc(12)],
+          },
+        ],
+      }),
+      targets,
+      PID,
+      'en',
+    );
+    expect(answer.text.split('\n\n')[0]).toBe(
+      [
+        'Calculated for Example grain A:',
+        '- Lowest: **€ 0.201 / kg** (period-01.xlsx)',
+        '- Highest: **€ 0.212 / kg** (period-08.xlsx, period-09.xlsx, period-10.xlsx and 2 more)',
+      ].join('\n'),
+    );
+    expect(answer.summary.results[1].documentIds).toHaveLength(5);
+  });
+
+  it("fills the explanation's placeholders with escaped display names the agent never saw", () => {
+    const { targets } = thirteen();
+    targets[0] = { ...targets[0], name: 'P1 *draft* [prj-5-0].xlsx' };
+    const answer = buildCalculationAnswer(
+      result({
+        explanation: 'The price rose by **€ 0.011** from {first_document} to {last_document}.',
+      }),
+      targets,
+      PID,
+      'en',
+    );
+    const [figures, explanation] = answer.text.split('\n\n');
+    expect(figures.startsWith('Calculated for Example grain A:')).toBe(true);
+    expect(explanation).toBe(
+      'The price rose by **€ 0.011** from P1 \\*draft\\* \\[prj-5-0\\].xlsx to period-12.xlsx.',
+    );
+    expect(answer.citations.every((c) => c.positions.length === 1)).toBe(true);
+  });
+
+  it.each([
+    ['a placeholder without its figure', 'The lowest was in {lowest_document}.'],
+    ['an unknown placeholder', 'The value of {document_name} was used.'],
+  ])('leaves the explanation out for %s', (_what, explanation) => {
+    const { targets } = thirteen();
+    const answer = buildCalculationAnswer(result({ explanation }), targets, PID, 'en');
+    expect(answer.text).toBe(buildCalculationAnswer(result(), targets, PID, 'en').text);
+    const [heading, first] = answer.text.split('\n');
+    expect([heading, first.slice(0, 10)]).toEqual([
+      'Calculated for Example grain A:',
+      '- Average:',
+    ]);
+    expect(answer.text).not.toContain('{');
+  });
+
+  it('says why the change was left out, in en and nl', () => {
+    const { targets } = thirteen();
+    const over = {
+      results: [result().results[0]],
+      notes: ['change_order_unclear' as const],
+    };
+    const en = buildCalculationAnswer(result(over), targets, PID, 'en');
+    expect(en.text.split('\n\n')[1]).toBe(CALCULATION_TEXTS.en.notes.change_order_unclear);
+    expect(en.text).not.toContain('Change from');
+    expect(en.summary.notes).toEqual(['change_order_unclear']);
+    const nl = buildCalculationAnswer(result(over), targets, PID, 'nl');
+    expect(nl.text).toContain('De verandering is niet berekend');
+  });
+
+  it('gives every reason a document was not used', () => {
+    const { targets, rows } = thirteen();
+    const statuses = [
+      'ambiguous',
+      'ambiguous_number',
+      'currency_unknown',
+      'unit_unknown',
+      'scaled',
+      'unsupported_type',
+      'unreadable',
+      'truncated',
+      'not_ready',
+    ] as const;
+    const changed: AgentCalculationRow[] = rows.map((row, i) =>
+      i < statuses.length
+        ? { ...row, status: statuses[i], value: null, excerpt: null, unit: null, currency: null }
+        : row,
+    );
+    for (const language of ['en', 'nl'] as const) {
+      const answer = buildCalculationAnswer(result({ rows: changed }), targets, PID, language);
+      for (const status of statuses) {
+        expect(answer.text).toContain(`(${CALCULATION_TEXTS[language].reasons[status]})`);
+      }
+      expect(answer.summary.rows.slice(0, statuses.length).map((r) => r.status)).toEqual([
+        ...statuses,
+      ]);
+    }
+  });
+
+  it('names the reason of a refusal clearly', () => {
+    const { targets } = thirteen();
+    expect(
+      buildCalculationAnswer(result({ refusal: 'mixed_currency' }), targets, PID, 'en').text,
+    ).toBe(
+      'The documents give Example grain A in different currencies, so I did not calculate a result.',
+    );
+    expect(buildCalculationAnswer(result({ refusal: 'mixed_unit' }), targets, PID, 'nl').text).toBe(
+      'De documenten geven Example grain A in verschillende eenheden, dus ik heb geen uitkomst ' +
+        'berekend.',
+    );
+    expect(
+      buildCalculationAnswer(result({ refusal: 'no_values', request: null }), targets, PID, 'en')
+        .text,
+    ).toBe('None of the 13 documents in this project gives a value for the item.');
+  });
+});
+
+describe('formatting helpers', () => {
+  it('formats exact decimals with the separators of the language, digits unchanged', () => {
+    expect(formatDecimal('1234567.0100', 'en')).toBe('1,234,567.0100');
+    expect(formatDecimal('1234567.0100', 'nl')).toBe('1.234.567,0100');
+    expect(formatDecimal('-0.5', 'nl')).toBe('-0,5');
+    expect(formatDecimal('999', 'en')).toBe('999');
+  });
+
+  it('flattens and cuts long text', () => {
+    expect(markdownText('a\r\nb\tc\u202Ed')).toBe('a b cd');
+    expect(markdownText('x'.repeat(300))).toHaveLength(120);
+  });
+
+  it('keeps emphasis in an explanation but drops control characters', () => {
+    expect(explanationText('**A**\u0007 rose\n\n\n\nby 2.')).toBe('**A** rose\n\nby 2.');
+  });
+});

@@ -328,7 +328,9 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             [sharedUpload]="sharedUploads.offered()"
             [sharedConfirmed]="sharedUploads.confirmed()"
             [sharedAccept]="sharedUploads.accept()"
+            [calculateEnabled]="calculateOffered()"
             (submitQuestion)="onSubmitQuestion($event)"
+            (submitCalculation)="onSubmitCalculation($event)"
             (stopAnswer)="chat.cancel()"
             (attach)="onAttachFile($event)"
             (attachToProject)="projectUploads.add($event)"
@@ -767,6 +769,11 @@ export class ChatPageComponent implements OnDestroy {
    * grants it together with a usable chat mode (never on a disabled composer).
    */
   readonly documentsAllowed = computed<boolean>(() => documentsOffered(this.access()));
+  /** The composer offers "Calculate" (#319): projects are available and the agent calculates. */
+  readonly calculateOffered = computed<boolean>(() => {
+    const projects = this.chat.capabilities().projects;
+    return projects?.available === true && projects.calculate === true;
+  });
 
   // Document-tools state.
   private readonly _attachedFile = signal<File | null>(null);
@@ -1085,6 +1092,14 @@ export class ChatPageComponent implements OnDestroy {
       return;
     }
     this.chat.submit(question);
+  }
+
+  /**
+   * A question sent with the composer's "Calculate" pill: a calculation over
+   * the selected project's documents. An attached PDF plays no part in it.
+   */
+  onSubmitCalculation(question: string): void {
+    this.chat.submit(question, 'calculate');
   }
 
   closePicker(): void {

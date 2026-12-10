@@ -12,11 +12,19 @@
  *   assistant.ts) and says what it does. It refers to the assistant by name only, never by a
  *   pronoun, so it reads right for every configured gender.
  * - The languages are the ones fusion ships a catalog for.
+ * - CALCULATION_TEXTS are the sentences around a calculation's figures (#319, ADR 0023): see
+ *   chat/calculation-answer.ts, which fills them in.
  *
  * No runtime imports: configuration.ts imports this file, and the TypeORM CLI loads that.
  */
 
-import type { AnswerCode } from '@polder-ai/shared-types';
+import type {
+  AnswerCode,
+  CalculationNote,
+  CalculationOperation,
+  CalculationRefusal,
+  CalculationRowStatus,
+} from '@polder-ai/shared-types';
 
 export const LANGUAGES = ['en', 'nl'] as const;
 export type Language = (typeof LANGUAGES)[number];
@@ -106,4 +114,157 @@ export function stripCoverageNote(text: string): string {
 export function isAnswerText(text: string, language: Language): boolean {
   const trimmed = text.trim();
   return trimmed.length > 0 && trimmed !== answerText('no_results', language);
+}
+
+/** The texts of a calculation answer in one language. `{key}` is filled in by fillText. */
+export interface CalculationTexts {
+  /** The first line of the answer when the agent gave no explanation of its own. */
+  heading: string;
+  /** A label per operation, for the list under the heading. */
+  operations: Readonly<Record<CalculationOperation, string>>;
+  /** The label of `change`, naming the first and the last document with a value. */
+  changeBetween: string;
+  /** More documents than a line names: "{list} and {count} more". */
+  moreDocuments: string;
+  /** Column headers of the table of values. */
+  table: Readonly<{ document: string; value: string; source: string }>;
+  /** How many documents gave a value: "Used 12 of 13 documents." */
+  coverage: string;
+  /** The documents that gave none: `{list}` is "name (reason), name (reason)". */
+  notUsed: string;
+  /** Why a document gave no value. */
+  reasons: Readonly<Record<Exclude<CalculationRowStatus, 'used'>, string>>;
+  /** Why an operation was left out, under the figures. */
+  notes: Readonly<Record<CalculationNote, string>>;
+  /** Why the calculation gave no result; the whole answer then. */
+  refusals: Readonly<Record<CalculationRefusal, string>>;
+  /** `item` when the request named none. */
+  unnamedItem: string;
+}
+
+export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
+  en: {
+    heading: 'Calculated for {item}:',
+    operations: {
+      average: 'Average',
+      sum: 'Total',
+      min: 'Lowest',
+      max: 'Highest',
+      change: 'Change',
+    },
+    changeBetween: 'Change from {from} to {to}',
+    moreDocuments: '{list} and {count} more',
+    table: { document: 'Document', value: 'Value', source: 'Source' },
+    coverage: 'Used {used} of {total} documents.',
+    notUsed: 'Not used: {list}.',
+    reasons: {
+      not_found: 'no value found',
+      ambiguous: 'more than one possible value',
+      ambiguous_number: 'the number can be read in two ways',
+      currency_unknown: 'no currency, where the others have one',
+      unit_unknown: 'no unit, where the others have one',
+      scaled: 'the value is in thousands or millions',
+      unsupported_type: 'this file type is not read for calculations yet',
+      unreadable: 'could not be read',
+      truncated: 'too large to read in full',
+      not_ready: 'not processed yet',
+    },
+    notes: {
+      change_order_unclear:
+        'The change is not calculated: the names of the documents do not put them in one ' +
+        'order of periods or dates.',
+      change_needs_two_values:
+        'The change is not calculated: fewer than two documents give a value.',
+    },
+    refusals: {
+      request_unclear:
+        'I could not tell from the question what to calculate. Name the item and the ' +
+        'calculation, for example: "What is the average price of item X?"',
+      mixed_currency:
+        'The documents give {item} in different currencies, so I did not calculate a result.',
+      mixed_unit: 'The documents give {item} in different units, so I did not calculate a result.',
+      no_values: 'None of the {total} documents in this project gives a value for {item}.',
+      period_unsupported:
+        'A calculation over some of the periods is not possible yet. Ask about all documents ' +
+        'in the project instead.',
+      too_many_documents:
+        'This project holds {total} documents, more than one calculation can read. Make a ' +
+        'project with fewer documents for the calculation.',
+      change_order_unclear:
+        'I can calculate the change only when the names of the documents put them in one ' +
+        'order of periods or dates, such as "Period 3" or "2026-01". Rename them, or ask for ' +
+        'the average, total, lowest or highest instead.',
+      change_needs_two_values:
+        'Fewer than two documents give a value for {item}, so there is no change to calculate.',
+    },
+    unnamedItem: 'the item',
+  },
+  nl: {
+    heading: 'Berekend voor {item}:',
+    operations: {
+      average: 'Gemiddelde',
+      sum: 'Totaal',
+      min: 'Laagste',
+      max: 'Hoogste',
+      change: 'Verandering',
+    },
+    changeBetween: 'Verandering van {from} tot {to}',
+    moreDocuments: '{list} en nog {count}',
+    table: { document: 'Document', value: 'Waarde', source: 'Bron' },
+    coverage: '{used} van {total} documenten gebruikt.',
+    notUsed: 'Niet gebruikt: {list}.',
+    reasons: {
+      not_found: 'geen waarde gevonden',
+      ambiguous: 'meer dan één mogelijke waarde',
+      ambiguous_number: 'het getal is op twee manieren te lezen',
+      currency_unknown: 'geen valuta, waar de andere er een hebben',
+      unit_unknown: 'geen eenheid, waar de andere er een hebben',
+      scaled: 'de waarde staat in duizenden of miljoenen',
+      unsupported_type: 'dit bestandstype wordt nog niet gelezen voor berekeningen',
+      unreadable: 'kon niet worden gelezen',
+      truncated: 'te groot om helemaal te lezen',
+      not_ready: 'nog niet verwerkt',
+    },
+    notes: {
+      change_order_unclear:
+        'De verandering is niet berekend: de namen van de documenten zetten ze niet in één ' +
+        'volgorde van perioden of datums.',
+      change_needs_two_values:
+        'De verandering is niet berekend: minder dan twee documenten geven een waarde.',
+    },
+    refusals: {
+      request_unclear:
+        'Uit de vraag kon ik niet opmaken wat ik moet berekenen. Noem het artikel en de ' +
+        'berekening, bijvoorbeeld: "Wat is de gemiddelde prijs van artikel X?"',
+      mixed_currency:
+        'De documenten geven {item} in verschillende valuta, dus ik heb geen uitkomst berekend.',
+      mixed_unit:
+        'De documenten geven {item} in verschillende eenheden, dus ik heb geen uitkomst berekend.',
+      no_values: 'Geen van de {total} documenten in dit project geeft een waarde voor {item}.',
+      period_unsupported:
+        'Een berekening over een deel van de perioden kan nog niet. Vraag het over alle ' +
+        'documenten in het project.',
+      too_many_documents:
+        'Dit project bevat {total} documenten, meer dan één berekening kan lezen. Maak voor de ' +
+        'berekening een project met minder documenten.',
+      change_order_unclear:
+        'De verandering kan ik alleen berekenen als de namen van de documenten ze in één ' +
+        'volgorde van perioden of datums zetten, zoals "Periode 3" of "2026-01". Geef ze ' +
+        'zulke namen, of vraag naar het gemiddelde, totaal, laagste of hoogste.',
+      change_needs_two_values:
+        'Minder dan twee documenten geven een waarde voor {item}, dus er is geen verandering ' +
+        'te berekenen.',
+    },
+    unnamedItem: 'het artikel',
+  },
+};
+
+/**
+ * `template` with each `{key}` replaced by `vars[key]` in one pass (a value is never scanned for
+ * placeholders itself); a placeholder without a value stays as it is.
+ */
+export function fillText(template: string, vars: Readonly<Record<string, string>>): string {
+  return template.replace(/\{(\w+)\}/g, (placeholder, key: string) =>
+    Object.hasOwn(vars, key) ? vars[key] : placeholder,
+  );
 }

@@ -41,7 +41,10 @@
     "upload_not_found": "This upload no longer exists.",
     "upload_target_forbidden": "Only administrators can add files to the shared documents.",
     "upload_target_unavailable": "The shared documents folder cannot take files right now. Check in Administration that the first folder of the index can be reached and written to.",
-    "upload_changed": "The file in the shared documents folder was changed after the upload, so it was not deleted."
+    "upload_changed": "The file in the shared documents folder was changed after the upload, so it was not deleted.",
+    "calculation_requires_project": "Choose a project first: a calculation reads the documents of one project.",
+    "calculation_busy": "Another calculation is running. Try again when it is done.",
+    "calculation_unavailable": "Calculations are not available right now. Try again later or ask your administrator."
   },
   "access": {
     "no_access_role": "You no longer have access.",
@@ -95,7 +98,10 @@
     "fusion_error": "The answer model reported an error.",
     "fusion_unavailable": "The local answer model is not available.",
     "fusion_context_overflow": "This question needs more text than the answer model can read at once. An administrator can give the model a larger context.",
-    "stream_failed": "Something went wrong while answering. Try again."
+    "stream_failed": "Something went wrong while answering. Try again.",
+    "calculation_busy": "Another calculation is running. Try again when it is done.",
+    "calculation_time_limit": "The calculation took too long and was stopped. Try again with fewer documents.",
+    "calculation_unavailable": "Calculations are not available right now. Try again later or ask your administrator."
   },
   "answer": {
     "no_results": "No relevant information was found in the connected sources. Try rephrasing your question.",
