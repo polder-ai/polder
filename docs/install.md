@@ -339,7 +339,9 @@ it opens the browser again and does not start a second copy.
 
 ## Windows: start Polder from the Start menu
 
-To find Polder with Windows search, add it to your Start menu. Run this in the install folder:
+To find Polder with Windows search, add it to your Start menu. The setup wizard offers this on its
+last step ("Add Polder to the Start menu", ticked by default). To add it later, or again, run this
+in the install folder:
 
 ```powershell
 .\Polder.cmd shortcut
@@ -349,6 +351,8 @@ This writes one shortcut, `Polder.lnk`, to your own Start menu folder
 (`%APPDATA%\Microsoft\Windows\Start Menu\Programs`). It needs no administrator rights and changes
 nothing for other users. Type "Polder" in Windows search and press Enter: Polder starts, as with a
 double-click on `Polder.cmd`. If it already runs, only the browser opens.
+The shortcut shows the Polder logo from `polder.ico` in the install folder. A logo uploaded under
+branding does not change it.
 
 To remove the shortcut, run `.\Polder.cmd shortcut --remove` in the install folder the shortcut
 starts. It deletes that one file and nothing else. A shortcut that starts Polder from another

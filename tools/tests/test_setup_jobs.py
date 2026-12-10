@@ -620,6 +620,7 @@ def test_a_fresh_install_has_nothing(install, tmp_path):
         "configs": False,
         "filesystem_root": {"state": "missing", "path": None},
         "index_started": False,
+        "start_menu_shortcut": False,
     }
 
 
