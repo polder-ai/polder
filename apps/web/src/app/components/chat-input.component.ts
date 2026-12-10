@@ -26,7 +26,9 @@
  * you)", which opens a second hidden file input (limited to `projectAccept`)
  * and emits `attachToProject` with the `File`. Without a selected project
  * (`projectName` null) the item is shown unavailable, saying to choose one
- * under the box first. The parent owns the upload and its chips.
+ * under the box first, unless `inboxUpload` (ADR 0020): then it offers "Add to
+ * my inbox (only you)" and emits `attachToProject` the same way. The parent
+ * owns the upload and its chips.
  *
  * With `sharedUpload` (an administrator, ADR 0020) the menu also offers "Add
  * to shared documents (everyone can see it)", which opens a third hidden file
@@ -422,6 +424,8 @@ export class ChatInputComponent {
   readonly projectUpload = input<boolean>(false);
   /** Name of the project the files would go to (the one "Answer from" shows), or null. */
   readonly projectName = input<string | null>(null);
+  /** Without a project, the upload goes to the user's personal inbox (ADR 0020). */
+  readonly inboxUpload = input<boolean>(false);
   /** `accept` of the project file input: the extensions a project takes; null accepts any. */
   readonly projectAccept = input<string | null>(null);
   /** The menu offers "Add to shared documents" (an administrator, ADR 0020). */
@@ -455,21 +459,28 @@ export class ChatInputComponent {
     if (this.projectUpload()) {
       const name = this.projectName();
       items.push(
-        name === null
+        name === null && this.inboxUpload()
           ? {
               id: ADD_TO_PROJECT_ID,
-              labelKey: 'chat.input.addToProjectNone',
+              labelKey: 'chat.input.addToInbox',
               icon: 'project',
-              disabled: true,
               testId: 'composer-add-to-project',
             }
-          : {
-              id: ADD_TO_PROJECT_ID,
-              labelKey: 'chat.input.addToProject',
-              labelParams: { name },
-              icon: 'project',
-              testId: 'composer-add-to-project',
-            },
+          : name === null
+            ? {
+                id: ADD_TO_PROJECT_ID,
+                labelKey: 'chat.input.addToProjectNone',
+                icon: 'project',
+                disabled: true,
+                testId: 'composer-add-to-project',
+              }
+            : {
+                id: ADD_TO_PROJECT_ID,
+                labelKey: 'chat.input.addToProject',
+                labelParams: { name },
+                icon: 'project',
+                testId: 'composer-add-to-project',
+              },
       );
     }
     if (this.calculateEnabled()) {
@@ -683,7 +694,8 @@ export class ChatInputComponent {
   }
 
   onProjectAttachClick(): void {
-    if (this.disabled() || !this.projectUpload() || this.projectName() === null) {
+    const target = this.projectName() !== null || this.inboxUpload();
+    if (this.disabled() || !this.projectUpload() || !target) {
       return;
     }
     const input = this.projectFileInput()?.nativeElement;

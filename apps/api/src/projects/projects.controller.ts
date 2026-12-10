@@ -4,6 +4,8 @@
  *
  *   GET    /api/projects                       → ListProjectsResponse
  *   POST   /api/projects                       → 201 CreateProjectResponse
+ *   POST   /api/projects/inbox                 → 201 CreateProjectResponse (ADR 0020; no body,
+ *                                                200 when the caller already has an inbox)
  *   GET    /api/projects/:pid                  → ProjectDetailResponse (live status)
  *   PATCH  /api/projects/:pid                  → RenameProjectResponse
  *   DELETE /api/projects/:pid                  → DeleteProjectResponse
@@ -89,6 +91,17 @@ export class ProjectsController {
     @Body() body: unknown,
   ): Promise<CreateProjectResponse> {
     return { project: await this.projects.create(userId, nameOf(body)) };
+  }
+
+  /** The caller's personal inbox, found or created; never another user's (ADR 0020). */
+  @Post('inbox')
+  async inbox(
+    @CurrentUser() userId: string,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<CreateProjectResponse> {
+    const { project, created } = await this.projects.inbox(userId);
+    res.status(created ? 201 : 200);
+    return { project };
   }
 
   @Get(':pid')

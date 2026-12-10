@@ -130,6 +130,63 @@ describe('ChatProjectUploads', () => {
     expect(store.uploads()).toEqual([]);
   });
 
+  describe('personal inbox (ADR 0020)', () => {
+    const INBOX = '5c4b3a29-1807-4f6e-8d5c-4b3a29180716';
+    const PERSONAL: CapabilitiesResponse = {
+      projects: { available: true, maxFileSizeMb: 1, allowedExtensions: ['pdf', 'txt'] },
+      uploads: { autoTarget: 'personal' },
+    } as CapabilitiesResponse;
+
+    it('without a project, finds or creates the inbox first and uploads there', async () => {
+      await setup(PERSONAL);
+      expect(store.inboxDefault()).toBe(false);
+      chosen.set(null);
+      expect(store.inboxDefault()).toBe(true);
+      store.add(FILE);
+      const inbox = http.expectOne(`${BASE}/inbox`);
+      expect(inbox.request.method).toBe('POST');
+      inbox.flush(
+        { project: { ...project(INBOX, 'Inbox'), inbox: true } },
+        { status: 201, statusText: 'Created' },
+      );
+      await flushed();
+      expect(chip()).toMatchObject({
+        phase: 'uploading',
+        projectId: INBOX,
+        projectName: 'My inbox',
+      });
+      http.expectOne(`${BASE}/${INBOX}/documents`).flush(
+        {
+          document: doc({ projectId: INBOX }),
+          project: project(INBOX, 'Inbox'),
+          outcome: 'added',
+        },
+        ACCEPTED,
+      );
+      await flushed();
+      expect(chip().phase).toBe('reading');
+      store.remove(chip().key);
+    });
+
+    it('is not the default for an administrator, and shows a failed inbox call as a chip', async () => {
+      await setup();
+      chosen.set(null);
+      expect(store.inboxDefault()).toBe(false);
+      TestBed.resetTestingModule();
+      await setup(PERSONAL);
+      chosen.set(null);
+      store.add(FILE);
+      http.expectOne(`${BASE}/inbox`).flush(null, { status: 503, statusText: 'Unavailable' });
+      await flushed();
+      expect(chip()).toMatchObject({
+        phase: 'failed',
+        retryable: false,
+        reason: i18nText('chat.upload.inboxFailed'),
+      });
+      http.expectNone(`${BASE}/${INBOX}/documents`);
+    });
+  });
+
   it('walks uploading (real progress) -> reading -> indexing -> ready, announcing the milestones', async () => {
     await setup();
     store.add(FILE);

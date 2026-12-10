@@ -39,6 +39,7 @@ import { AppSettings0000101700000000000 } from './migrations/000010-app-settings
 import { DropLegacyTables0000111700000000000 } from './migrations/000011-drop-legacy-tables';
 import { Projects0000121700000000000 } from './migrations/000012-projects';
 import { Uploads0000131700000000000 } from './migrations/000013-uploads';
+import { ProjectInbox0000141700000000000 } from './migrations/000014-project-inbox';
 
 /**
  * Resolve a database path against the project root (the same root the config loader uses:
@@ -68,6 +69,7 @@ export const MIGRATIONS = [
   DropLegacyTables0000111700000000000,
   Projects0000121700000000000,
   Uploads0000131700000000000,
+  ProjectInbox0000141700000000000,
 ] as const;
 
 export function buildDataSourceOptions(overrides?: Partial<DataSourceOptions>): DataSourceOptions {

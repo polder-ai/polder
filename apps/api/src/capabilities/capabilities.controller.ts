@@ -17,8 +17,8 @@
  * `uploads`: sent only together with `projects` (ADR 0020). `autoTarget` is `documents-folder`
  * for an administrator (the single-user admin cookie, or the OIDC admin group) while projects
  * are available and the filesystem agent reports a documents folder it can write to
- * (UploadsService.capability, briefly cached); null otherwise. `personal` (the inbox) is not
- * offered yet.
+ * (UploadsService.capability, briefly cached); `personal` (the inbox) for any other user while
+ * projects are available; null otherwise.
  *
  * `access`: the effective access of
  * THIS user — exactly what enforcement resolves for the session — and only

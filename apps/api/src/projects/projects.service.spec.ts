@@ -210,6 +210,84 @@ describe('ProjectsService', () => {
       await expect(svc.create('user-b', 'one')).resolves.toBeDefined();
     });
 
+    it('inbox: found or created once per owner, also for parallel calls (ADR 0020)', async () => {
+      const svc = service();
+      const results = await Promise.all([svc.inbox('user-a'), svc.inbox('user-a')]);
+      expect(results.map((r) => r.created).sort()).toEqual([false, true]);
+      expect(results[0].project.id).toBe(results[1].project.id);
+      expect(results[0].project.inbox).toBe(true);
+      const theirs = await svc.inbox('user-b');
+      expect(theirs.created).toBe(true);
+      expect(theirs.project.id).not.toBe(results[0].project.id);
+      expect(await svc.list('user-a')).toEqual([expect.objectContaining({ inbox: true })]);
+      // An ordinary project carries no inbox flag.
+      expect(await svc.create('user-a', 'Plain')).not.toHaveProperty('inbox');
+    });
+
+    it('inbox: the database refuses a second inbox of one owner', async () => {
+      const repo = ds.getRepository(ProjectEntity);
+      const row = (id: string, userId: string) =>
+        Object.assign(new ProjectEntity(), {
+          id,
+          userId,
+          name: 'Inbox',
+          createdAt: 1,
+          updatedAt: 1,
+          inbox: true,
+        });
+      await repo.insert(row('11111111-1111-4111-8111-111111111111', 'user-a'));
+      await expect(
+        repo.insert(row('22222222-2222-4222-8222-222222222222', 'user-a')),
+      ).rejects.toThrow();
+      await repo.insert(row('33333333-3333-4333-8333-333333333333', 'user-b'));
+      // Ordinary projects are not limited by the index.
+      for (const id of [
+        '44444444-4444-4444-8444-444444444444',
+        '55555555-5555-4555-8555-555555555555',
+      ]) {
+        await repo.insert({ id, userId: 'user-a', name: 'P', createdAt: 1, updatedAt: 1 });
+      }
+    });
+
+    it('inbox: a racing insert elsewhere still answers the one inbox', async () => {
+      const svc = service();
+      const repo = ds.getRepository(ProjectEntity);
+      const insert = repo.insert.bind(repo);
+      jest.spyOn(repo, 'insert').mockImplementationOnce(async (entity) => {
+        // Another gateway process wins between the lookup and this insert.
+        await insert({ ...(entity as ProjectEntity), id: '66666666-6666-4666-8666-666666666666' });
+        return insert(entity);
+      });
+      const result = await svc.inbox('user-a');
+      expect(result).toMatchObject({
+        created: false,
+        project: { id: '66666666-6666-4666-8666-666666666666', inbox: true },
+      });
+      expect(await ds.getRepository(ProjectEntity).count()).toBe(1);
+    });
+
+    it('inbox: not counted toward maxProjectsPerUser, rename refused with 409', async () => {
+      const svc = service({ maxProjectsPerUser: 1 });
+      await svc.create('user-a', 'one');
+      const { project } = await svc.inbox('user-a');
+      expect(await errorOf(svc.create('user-a', 'two'))).toMatchObject({
+        status: 409,
+        code: 'project_limit_reached',
+      });
+      expect(await errorOf(svc.rename('user-a', project.id, 'Renamed'))).toMatchObject({
+        status: 409,
+        code: 'project_inbox_rename_refused',
+      });
+      expect(await errorOf(svc.rename('user-b', project.id, 'Renamed'))).toMatchObject({
+        status: 404,
+        code: 'project_not_found',
+      });
+      // A user at the limit gets the inbox all the same.
+      const fresh = service({ maxProjectsPerUser: 1 });
+      await fresh.create('user-b', 'one');
+      await expect(fresh.inbox('user-b')).resolves.toMatchObject({ created: true });
+    });
+
     it('404 project_not_found for another user’s project on every route, and for bad ids', async () => {
       const svc = service();
       const p = await svc.create('user-a', 'Mine');

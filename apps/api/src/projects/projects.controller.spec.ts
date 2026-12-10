@@ -173,6 +173,39 @@ describe('/api/projects over HTTP', () => {
   describe('enabled, access off', () => {
     beforeEach(() => boot());
 
+    it('POST /inbox: 201 then 200 with the same project, one per owner, rename 409', async () => {
+      const [first, second] = await Promise.all([
+        http().post('/api/projects/inbox'),
+        http().post('/api/projects/inbox'),
+      ]);
+      expect([first.status, second.status].sort()).toEqual([200, 201]);
+      expect(first.body.project.id).toBe(second.body.project.id);
+      expect(first.body.project).toMatchObject({ inbox: true, documentCount: 0 });
+      const pid = first.body.project.id as string;
+
+      const other = await http().post('/api/projects/inbox').set('x-test-user', 'user-b');
+      expect(other.status).toBe(201);
+      expect(other.body.project.id).not.toBe(pid);
+      expect((await http().get(`/api/projects/${pid}`).set('x-test-user', 'user-b')).status).toBe(
+        404,
+      );
+
+      const renamed = await http().patch(`/api/projects/${pid}`).send({ name: 'Other' });
+      expect(renamed.status).toBe(409);
+      expect(renamed.body.code).toBe('project_inbox_rename_refused');
+
+      const up = await http()
+        .post(`/api/projects/${pid}/documents`)
+        .attach('file', syntheticFile('pdf'), 'Synthetic.pdf');
+      expect(up.status).toBe(202);
+      expect(up.body.project).toMatchObject({ id: pid, inbox: true, documentCount: 1 });
+
+      expect((await http().delete(`/api/projects/${pid}`)).status).toBe(200);
+      const again = await http().post('/api/projects/inbox');
+      expect(again.status).toBe(201);
+      expect(again.body.project.id).not.toBe(pid);
+    });
+
     it('create 201, list, detail, rename, upload 202, delete document, delete project', async () => {
       const pid = await createProject();
       expect((await http().get('/api/projects')).body.projects).toHaveLength(1);

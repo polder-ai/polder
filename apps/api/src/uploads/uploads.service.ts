@@ -243,11 +243,12 @@ export class UploadsService {
   /**
    * CapabilitiesResponse.uploads, next to `projects`: `documents-folder` for an administrator
    * while projects are available and the agent reports a documents folder it can write to
-   * (IndexStatus.uploadsFolder, cached for UPLOADS_FOLDER_CACHE_MS); else null. The personal
-   * inbox (`personal`) is not offered yet: it needs POST /api/projects/inbox.
+   * (IndexStatus.uploadsFolder, cached for UPLOADS_FOLDER_CACHE_MS); `personal` (the inbox,
+   * POST /api/projects/inbox) for any other user while projects are available; else null.
    */
   async capability(req: Request, projects: ProjectsCapability): Promise<UploadsCapability> {
-    if (!projects.available || !this.isAdministrator(req)) return { autoTarget: null };
+    if (!projects.available) return { autoTarget: null };
+    if (!this.isAdministrator(req)) return { autoTarget: 'personal' };
     return { autoTarget: (await this.folderWritable()) ? 'documents-folder' : null };
   }
 

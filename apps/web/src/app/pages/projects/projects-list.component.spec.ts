@@ -97,6 +97,15 @@ describe('ProjectsListPageComponent', () => {
     expect(root.querySelector('[data-testid="projects-empty"]')).toBeNull();
   });
 
+  it('shows the personal inbox by its localized name, without a rename (ADR 0020)', async () => {
+    await open([project(P1, 'Inbox', { inbox: true }), project(P2, 'HR files')]);
+    const inbox = row(P1);
+    expect(q('[data-testid="project-open"]', inbox).textContent?.trim()).toBe('My inbox');
+    expect(inbox.querySelector('[data-testid="project-rename"]')).toBeNull();
+    expect(inbox.querySelector('[data-testid="project-delete"]')).not.toBeNull();
+    expect(row(P2).querySelector('[data-testid="project-rename"]')).not.toBeNull();
+  });
+
   it('says so when there are no projects yet', async () => {
     await open([]);
     expect(q('[data-testid="projects-empty"]').textContent).toContain('You have no projects yet');

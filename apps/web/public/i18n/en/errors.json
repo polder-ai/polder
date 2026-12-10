@@ -29,6 +29,7 @@
     "project_name_invalid": "The project name is empty, too long or contains characters that are not allowed.",
     "project_sources_conflict": "A project cannot be combined with other sources. Choose a project or the sources, not both.",
     "project_limit_reached": "You have reached the maximum number of projects. Delete a project to create a new one.",
+    "project_inbox_rename_refused": "Your inbox cannot be renamed.",
     "project_document_limit_reached": "This project holds the maximum number of documents. Delete a document to add another.",
     "project_storage_limit_reached": "Your projects have reached the storage limit. Delete documents to free up space.",
     "project_document_name_conflict": "A document with this name, but different content, is already in this project.",

@@ -40,7 +40,9 @@ import { ProjectsService } from '../../services/projects.service';
         >
           <option value="" [selected]="!selected()">{{ 'chat.project.none' | transloco }}</option>
           @for (p of projects.projects(); track p.id) {
-            <option [value]="p.id" [selected]="p.id === selected()">{{ p.name }}</option>
+            <option [value]="p.id" [selected]="p.id === selected()">
+              {{ p.inbox ? ('projects.inboxName' | transloco) : p.name }}
+            </option>
           }
         </select>
         <a class="picker-manage" routerLink="/projects" data-testid="project-manage">

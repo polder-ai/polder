@@ -97,6 +97,17 @@ export class ProjectsService {
     );
   }
 
+  /**
+   * The caller's personal inbox (ADR 0020), found or created by the gateway (201 created, 200
+   * existing); stored in the list like any project.
+   */
+  inbox(): Observable<CreateProjectResponse> {
+    return this.http.post<CreateProjectResponse>(`${this.baseUrl}/api/projects/inbox`, null).pipe(
+      this.policyErrors<CreateProjectResponse>(),
+      tap((res) => this.store(res.project)),
+    );
+  }
+
   /** The project with its documents and their live status. Refreshes the project in the list. */
   detail(id: string): Observable<ProjectDetailResponse> {
     return this.http.get<ProjectDetailResponse>(`${this.baseUrl}/api/projects/${seg(id)}`).pipe(
