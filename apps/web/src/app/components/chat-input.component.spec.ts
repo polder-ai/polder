@@ -234,7 +234,7 @@ describe('ChatInputComponent controls', () => {
         const item = q('composer-calculate')!;
         expect(item.textContent).toContain('Calculate');
         expect(item.querySelector('.menu-item-hint')?.textContent?.trim()).toBe(
-          'Average, total, lowest or highest across the project’s documents',
+          'First version: average, total, lowest or highest across the project’s documents',
         );
         expect(item.getAttribute('aria-disabled')).toBeNull();
       });

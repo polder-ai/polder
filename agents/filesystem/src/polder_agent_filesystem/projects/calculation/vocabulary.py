@@ -151,6 +151,65 @@ UNIT_WORDS: Final = {
 #: Units that are a single letter (see :data:`UNIT_WORDS`).
 SHORT_UNITS: Final = frozenset(word for word in UNIT_WORDS if len(word) == 1)
 
+#: Month names and abbreviations: "per 15 March" is a date, not a price per 15 of anything.
+MONTH_WORDS: Final = frozenset(
+    {
+        # en
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+        "jan",
+        "feb",
+        "mar",
+        "apr",
+        "jun",
+        "jul",
+        "aug",
+        "sep",
+        "sept",
+        "oct",
+        "nov",
+        "dec",
+        # nl
+        "januari",
+        "februari",
+        "maart",
+        "mei",
+        "juni",
+        "juli",
+        "augustus",
+        "oktober",
+        "mrt",
+        "okt",
+    }
+)
+
+#: Plurals of time spans: a title "revised per 3 months" is not about a price per 3 of anything.
+TIME_SPAN_WORDS: Final = frozenset(
+    {"days", "weeks", "months", "years", "dagen", "weken", "maanden", "jaren"}
+)
+
+#: Abbreviations with a "/" that is no "per": Dutch "t/m" (up to and including), "m/v".
+SLASH_ABBREVIATIONS: Final = ("t/m", "m/v")
+
+#: A column header made of these words, with one of :data:`UNIT_COLUMN_WORDS` among them, is a
+#: unit column ("Unit", "Price unit", "Eenheid", "Per"); "Content per unit" is not.
+UNIT_COLUMN_WORDS: Final = frozenset(
+    {"unit", "units", "uom", "per", "eenheid", "prijseenheid", "verkoopeenheid"}
+)
+UNIT_COLUMN_FILLER: Final = frozenset(
+    {"price", "prijs", "sales", "verkoop", "order", "of", "measure", "in"}
+)
+
 #: Words that label a number as a period, not a value ("period 3", "week 12", "jaar 2010").
 PERIOD_WORDS: Final = frozenset(
     {

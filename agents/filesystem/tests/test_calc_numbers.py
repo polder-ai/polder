@@ -11,6 +11,7 @@ from polder_agent_filesystem.projects.calculation.numbers import (
     AMBIGUOUS,
     COMMA,
     DOT,
+    amount_marks,
     cell_number,
     decimal_mark,
     decimals_of,
@@ -22,6 +23,8 @@ from polder_agent_filesystem.projects.calculation.numbers import (
     format_is_percent,
     format_is_scaled,
     from_cell,
+    number_marks,
+    price_bases,
     read_digits,
     with_decimals,
 )
@@ -109,15 +112,73 @@ def test_a_number_after_a_period_word_is_a_label():
     ]
 
 
-def test_the_unambiguous_numbers_decide_the_decimal_mark_only_when_they_agree():
-    dutch = ["Prijs | € 0,214", "Totaal | 1.234,56", "Ander | 12,5"]
-    english = ["Price | 0.214", "Total | 1,234.56"]
-    assert decimal_mark(dutch) == COMMA
-    assert decimal_mark(english) == DOT
-    assert decimal_mark(["1.234", "1,234"]) is None  # nothing unambiguous
-    assert decimal_mark(["12,5", "12,5", "12,5", "12.5"]) is None  # no majority vote
+def test_amounts_decide_the_decimal_mark_only_when_they_agree():
+    dutch = ["€ 0,214", "1.234,56 EUR", "€12,5"]
+    english = ["€ 0.214", "USD 1,234.56"]
+    assert decimal_mark(amount_marks(dutch)) == COMMA
+    assert decimal_mark(amount_marks(english)) == DOT
+    assert decimal_mark(amount_marks(["€ 1.234", "€ 1,234"])) is None  # nothing unambiguous
+    assert decimal_mark(amount_marks(["€ 12,5", "€ 12,5", "€ 12.5"])) is None  # no majority
+    assert decimal_mark(amount_marks(["1.250,-"])) == COMMA
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Bereikbaar van 8.30 tot 17.00 uur",
+        "Prijslijst versie 2.1",
+        "1.5 m",
+        "1.5 € 20",  # the currency belongs to the number after it
+        "Korting 2,5%",
+    ],
+)
+def test_a_number_that_is_no_amount_shows_no_notation(text):
+    assert amount_marks([text]) == frozenset()
+
+
+def test_the_numbers_of_a_column_show_their_notation_without_a_currency():
+    assert number_marks(["0,214", "12"]) == {COMMA}
     # A date or a version is no number, so it shows no mark.
-    assert decimal_mark(["28.01.2010", "v1.2.3", "0,5"]) == COMMA
+    assert number_marks(["28.01.2010", "v1.2.3", "0,5"]) == {COMMA}
+
+
+def test_a_whole_amount_reads_in_its_own_notation():
+    assert [t.value for t in find_numbers("€ 1.250,-", None)] == [Decimal(1250)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Price per 100 kg",
+        "per 1.000 stuks",
+        "price per 100 g",
+        "Price per 100",
+        "€/100",
+        "EUR / 100 kg",
+        "Prijs per 1 000 stuks",
+    ],
+)
+def test_a_number_other_than_one_after_per_is_a_price_basis(text):
+    assert price_bases(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Price per kg",
+        "Price per 1 kg",
+        "Prices per 15 March 2026",
+        "Prijzen per 15 maart",
+        "Prices per 01-03-2026",
+        "Prices per 2026",
+        "Prices per supplier",
+        "Price list, period 03",
+        "Model KS/200",
+        "Open 24/7",
+    ],
+)
+def test_a_date_a_code_or_one_unit_is_no_price_basis(text):
+    assert price_bases(text) == []
 
 
 def test_a_cell_is_a_number_only_with_nothing_else_around_it():

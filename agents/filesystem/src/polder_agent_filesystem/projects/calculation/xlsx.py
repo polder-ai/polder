@@ -15,8 +15,8 @@ empty cells included:
   and currency of its number format, and ``%`` for a percentage (the value times 100, as shown);
 - a merged range gives its value to every cell it covers, so a merged header names each column
   below it;
-- a text cell is read like text: the workbook's notation (the decimal mark its text numbers
-  show) decides an ambiguous ``1.234``; without one it stays ambiguous;
+- a text cell is read like text: only other amounts in text cells (with a currency, or in the
+  same column) decide an ambiguous ``1.234``; without them it stays ambiguous;
 - dates and booleans are text, never numbers; formulas give their cached value, and a formula
   without one (a workbook written by a program that does not calculate) is marked, which makes
   the item's row ``unreadable`` instead of empty when the value would come from it;
@@ -50,8 +50,8 @@ from polder_agent_filesystem.processor.parser_registry import (
 )
 from polder_agent_filesystem.projects.calculation.numbers import (
     NumberToken,
+    amount_marks,
     cell_number,
-    decimal_mark,
     exact,
     format_currency,
     format_decimals,
@@ -99,7 +99,7 @@ def _number_cell(value: float | int, number_format: str) -> Cell:
     shown = with_decimals(number, decimals)
     text = exact(shown) + (" %" if unit else "")
     token = NumberToken(0, len(text), shown, format_currency(number_format), unit)
-    return Cell(text, token, decimals, scaled=scaled)
+    return Cell(text, token, decimals, scaled=scaled, typed=True)
 
 
 def _text(value: Any) -> str:
@@ -108,7 +108,7 @@ def _text(value: Any) -> str:
     return str(value).strip()[:MAX_CELL_CHARS]
 
 
-def _cell(raw: _Raw | None, mark: str | None) -> Cell:
+def _cell(raw: _Raw | None) -> Cell:
     if raw is None:
         return Cell("")
     value, number_format = raw
@@ -122,7 +122,7 @@ def _cell(raw: _Raw | None, mark: str | None) -> Cell:
     if not text:
         return Cell("")
     if isinstance(value, str):
-        return Cell(text, cell_number(text, mark))
+        return Cell(text, cell_number(text, None))
     return Cell(text)
 
 
@@ -229,8 +229,12 @@ def _formula_cells(source: Any, names: set[str]) -> dict[str, set[tuple[int, int
     return found
 
 
-def workbook_blocks(path: Path, max_rows: int, max_columns: int) -> tuple[list[Block], str | None]:
-    """The blocks of every visible sheet of the workbook at ``path``, and its text notation.
+def workbook_blocks(
+    path: Path, max_rows: int, max_columns: int
+) -> tuple[list[Block], frozenset[str]]:
+    """The blocks of every visible sheet of the workbook at ``path``, and its amounts' marks.
+
+    The marks are those of the amounts in text cells (:func:`~.numbers.amount_marks`).
 
     Raises:
         _Truncated: a visible sheet is larger than ``max_rows`` or ``max_columns``.
@@ -257,12 +261,12 @@ def workbook_blocks(path: Path, max_rows: int, max_columns: int) -> tuple[list[B
         for raw in row
         if raw is not None and isinstance(value := raw[0], str)
     ]
-    mark = decimal_mark(texts)
+    marks = amount_marks(texts)
     blocks: list[Block] = []
     for sheet in sheets:
         current: Block = []
         for raw_row in sheet:
-            row = tuple(_cell(raw, mark) for raw in raw_row)
+            row = tuple(_cell(raw) for raw in raw_row)
             if not any(cell.text or cell.uncached for cell in row):
                 if current:
                     blocks.append(current)
@@ -271,7 +275,7 @@ def workbook_blocks(path: Path, max_rows: int, max_columns: int) -> tuple[list[B
             current.append(row)
         if current:
             blocks.append(current)
-    return blocks, mark
+    return blocks, marks
 
 
 def read_xlsx_value(
@@ -289,7 +293,7 @@ def read_xlsx_value(
             _refuse_encrypted_package(path)
             raise ParseError("not a XLSX")
         _check_ooxml_expansion(path, cfg, max_file_size_mb)
-        blocks, mark = workbook_blocks(path, cfg.max_rows_per_sheet, max_columns)
+        blocks, marks = workbook_blocks(path, cfg.max_rows_per_sheet, max_columns)
     except _Truncated:
         return (TRUNCATED, None, None, None, None)
     except MemoryError:
@@ -298,7 +302,7 @@ def read_xlsx_value(
         reraise_memory_error(exc)
         return (UNREADABLE, None, None, None, None)
     found = RowMatcher(item, measure, max_matches=max_matches).extract_blocks(
-        blocks, mark, positional=True
+        blocks, marks, positional=True
     )
     return (
         found.status,

@@ -537,14 +537,14 @@ _SHIPPED_PROJECT_EXTENSIONS_BETA_2: tuple[str, ...] = ("pdf", "docx", "xlsx", "t
 class ProjectsCalculationConfig:
     """Calculations over a project's documents (``POST /projects/{pid}/calculate``, #319).
 
-    Off by default. The model (``research.qa_inference_url``, loopback only) turns the question
-    into a request and, with ``explain``, writes a short text that the answer adds after the
-    figures; it never sees document text or names. Values are read by code (an ``.xlsx`` from
-    its stored file in a parse process, other types from their extracted text) and computed
-    with ``Decimal``.
+    On by default, as a first version; ``enabled: false`` switches it off. The model
+    (``research.qa_inference_url``, loopback only) turns the question into a request and, with
+    ``explain``, writes a short text that the answer adds after the figures; it never sees
+    document text or names. Values are read by code (an ``.xlsx`` from its stored file in a
+    parse process, other types from their extracted text) and computed with ``Decimal``.
     """
 
-    enabled: bool = False
+    enabled: bool = True
     max_documents: int = 50  # documents per calculation; more is refused (too_many_documents)
     # The whole calculation, model calls included; below the gateway's own limit
     # (projects.calculateTimeoutMs) and Node's request timeout.

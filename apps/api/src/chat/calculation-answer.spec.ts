@@ -21,6 +21,18 @@ import {
 
 const PID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
+/** The note that ends every calculation answer, as it must read. */
+const NOTES = {
+  en:
+    '*Calculations are a first version and the result can be incomplete: not every layout can ' +
+    'be read yet (for example PDF tables with several numbers on a line), and calculating over ' +
+    'only some of the periods is not possible. Check the figures against the sources.*',
+  nl:
+    '*Rekenen is een eerste versie en de uitkomst kan onvolledig zijn: nog niet elke opmaak kan ' +
+    'worden gelezen (bijvoorbeeld pdf-tabellen met meerdere getallen op een regel) en rekenen ' +
+    'over alleen een deel van de periodes kan nog niet. Controleer de getallen in de bronnen.*',
+} as const;
+
 /** The id of synthetic document `i` (1 to 13). */
 const doc = (i: number): string => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
 
@@ -91,7 +103,7 @@ describe('buildCalculationAnswer', () => {
     const { targets } = thirteen();
     const answer = buildCalculationAnswer(result(), targets, PID, 'en');
 
-    const [heading, table, coverage] = answer.text.split('\n\n');
+    const [heading, incomplete, table, coverage, note] = answer.text.split('\n\n');
     expect(heading).toBe(
       [
         'Calculated for Example grain A:',
@@ -107,7 +119,11 @@ describe('buildCalculationAnswer', () => {
     ]);
     expect(lines).toHaveLength(2 + 12);
     expect(lines.at(-1)).toBe('| period-12.xlsx | € 0.212 / kg | [prj-11-0] |');
+    expect(incomplete).toBe(
+      '**This result is incomplete: 1 of 13 documents is not counted (see below).**',
+    );
     expect(coverage).toBe('Used 12 of 13 documents. Not used: period-13.xlsx (no value found).');
+    expect(note).toBe(NOTES.en);
 
     // One project snippet per row, holding the excerpt, cited where its marker stands.
     expect(answer.snippets).toHaveLength(12);
@@ -177,9 +193,13 @@ describe('buildCalculationAnswer', () => {
     );
     expect(answer.text).toContain('| Document | Waarde | Bron |');
     expect(answer.text).toContain('| period-01.xlsx | € 0,201 / kg | [prj-0-0] |');
+    expect(answer.text.split('\n\n')[1]).toBe(
+      '**Deze uitkomst is onvolledig: 1 van de 13 documenten telt niet mee (zie hieronder).**',
+    );
     expect(
       answer.text.endsWith(
-        '12 van 13 documenten gebruikt. Niet gebruikt: period-13.xlsx (geen waarde gevonden).',
+        '12 van 13 documenten gebruikt. Niet gebruikt: period-13.xlsx (geen waarde gevonden).' +
+          `\n\n${NOTES.nl}`,
       ),
     ).toBe(true);
   });
@@ -195,7 +215,7 @@ describe('buildCalculationAnswer', () => {
       PID,
       'en',
     );
-    const [figures, explanation] = answer.text.split('\n\n');
+    const [figures, , explanation] = answer.text.split('\n\n');
     expect(figures.split('\n')[1]).toBe('- Average: **€ 0.2065 / kg**');
     expect(explanation).toBe(
       'The average price was **€ 0.2065**   &lt;img src=x onerror=alert(1)> [note].',
@@ -221,7 +241,7 @@ describe('buildCalculationAnswer', () => {
       PID,
       'en',
     );
-    const [figures, explanation] = answer.text.split('\n\n');
+    const [figures, , explanation] = answer.text.split('\n\n');
     expect(figures).toBe(
       [
         'Calculated for Example grain A:',
@@ -307,8 +327,51 @@ describe('buildCalculationAnswer', () => {
     expect(answer.summary.rows.map((r) => r.documentId)).toEqual(targets.map((t) => t.id));
   });
 
+  it.each([
+    ['en', 2, '**This result is incomplete: 2 of 13 documents are not counted (see below).**'],
+    [
+      'nl',
+      2,
+      '**Deze uitkomst is onvolledig: 2 van de 13 documenten tellen niet mee (zie hieronder).**',
+    ],
+    ['en', 1, '**This result is incomplete: 1 of 13 documents is not counted (see below).**'],
+    [
+      'nl',
+      1,
+      '**Deze uitkomst is onvolledig: 1 van de 13 documenten telt niet mee (zie hieronder).**',
+    ],
+  ] as const)(
+    'says in %s directly under the figures that %i documents are not counted',
+    (language, missing, line) => {
+      const { targets, rows } = thirteen();
+      // Period 13 has no value already.
+      const changed: AgentCalculationRow[] = rows.map((row, i) =>
+        i < missing - 1 ? { ...row, status: 'ambiguous', value: null, excerpt: null } : row,
+      );
+      const answer = buildCalculationAnswer(result({ rows: changed }), targets, PID, language);
+      const [figures, incomplete] = answer.text.split('\n\n');
+      expect(figures.startsWith(CALCULATION_TEXTS[language].heading.slice(0, 10))).toBe(true);
+      expect(incomplete).toBe(line);
+    },
+  );
+
+  it.each(['en', 'nl'] as const)(
+    'has no incomplete line in %s when every document is counted, but keeps the note',
+    (language) => {
+      const { targets, rows } = thirteen();
+      const all: AgentCalculationRow[] = rows.map((row) => ({
+        ...row,
+        status: 'used',
+        value: row.value ?? '0.213',
+      }));
+      const answer = buildCalculationAnswer(result({ rows: all }), targets, PID, language);
+      expect(answer.text).not.toMatch(/This result is incomplete|Deze uitkomst is onvolledig/);
+      expect(answer.text.endsWith(`\n\n${NOTES[language]}`)).toBe(true);
+    },
+  );
+
   it.each(CALCULATION_REFUSALS.map((r) => [r]))(
-    'refusal %s: one sentence in en and nl, no table, no snippets',
+    'refusal %s: one sentence and the note in en and nl, no table, no snippets',
     (refusal: CalculationRefusal) => {
       const { targets } = thirteen();
       for (const language of ['en', 'nl'] as const) {
@@ -329,6 +392,9 @@ describe('buildCalculationAnswer', () => {
         expect(
           answer.text.startsWith(CALCULATION_TEXTS[language].refusals[refusal].slice(0, 10)),
         ).toBe(true);
+        const paragraphs = answer.text.split('\n\n');
+        expect(paragraphs).toHaveLength(2);
+        expect(paragraphs[1]).toBe(NOTES[language]);
       }
     },
   );
@@ -373,7 +439,7 @@ describe('buildCalculationAnswer', () => {
       PID,
       'en',
     );
-    const [figures, explanation] = answer.text.split('\n\n');
+    const [figures, , explanation] = answer.text.split('\n\n');
     expect(figures.startsWith('Calculated for Example grain A:')).toBe(true);
     expect(explanation).toBe(
       'The price rose by **€ 0.011** from P1 \\*draft\\* \\[prj-5-0\\].xlsx to period-12.xlsx.',
@@ -403,7 +469,7 @@ describe('buildCalculationAnswer', () => {
       notes: ['change_order_unclear' as const],
     };
     const en = buildCalculationAnswer(result(over), targets, PID, 'en');
-    expect(en.text.split('\n\n')[1]).toBe(CALCULATION_TEXTS.en.notes.change_order_unclear);
+    expect(en.text.split('\n\n')[2]).toBe(CALCULATION_TEXTS.en.notes.change_order_unclear);
     expect(en.text).not.toContain('Change from');
     expect(en.summary.notes).toEqual(['change_order_unclear']);
     const nl = buildCalculationAnswer(result(over), targets, PID, 'nl');
@@ -444,16 +510,17 @@ describe('buildCalculationAnswer', () => {
     expect(
       buildCalculationAnswer(result({ refusal: 'mixed_currency' }), targets, PID, 'en').text,
     ).toBe(
-      'The documents give Example grain A in different currencies, so I did not calculate a result.',
+      'The documents give Example grain A in different currencies, so I did not calculate a ' +
+        `result.\n\n${NOTES.en}`,
     );
     expect(buildCalculationAnswer(result({ refusal: 'mixed_unit' }), targets, PID, 'nl').text).toBe(
       'De documenten geven Example grain A in verschillende eenheden, dus ik heb geen uitkomst ' +
-        'berekend.',
+        `berekend.\n\n${NOTES.nl}`,
     );
     expect(
       buildCalculationAnswer(result({ refusal: 'no_values', request: null }), targets, PID, 'en')
         .text,
-    ).toBe('None of the 13 documents in this project gives a value for the item.');
+    ).toBe(`None of the 13 documents in this project gives a value for the item.\n\n${NOTES.en}`);
   });
 });
 
