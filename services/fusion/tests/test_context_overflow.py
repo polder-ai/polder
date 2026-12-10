@@ -318,7 +318,8 @@ def _assert_no_backend_reply_logged(caplog: pytest.LogCaptureFixture) -> None:
         logged = " ".join(str(value) for value in vars(record).values())
         assert "exceed_context_size_error" not in logged
         assert "slot unavailable" not in logged
-        assert "4711" not in logged
+        # The words of the question: a bare number can turn up in a request id or a timestamp.
+        assert "item 4711" not in logged
 
 
 def test_the_error_codes_match_the_typescript_contract() -> None:
