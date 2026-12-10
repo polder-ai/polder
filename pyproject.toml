@@ -62,6 +62,7 @@ files = [
   "tools/setup_jobs.py",
   "tools/diagnostics.py",
   "tools/llama_install.py",
+  "tools/model_pin.py",
   "tools/sync-labels.py",
   "tools/third_party_licenses.py",
 ]

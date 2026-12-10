@@ -191,7 +191,7 @@ describe('ChatService (streaming)', () => {
     expect(svc.streaming()).toBe(true);
   });
 
-  it('fatal stream error replaces the assistant placeholder with an error message', () => {
+  it('fatal stream error drops the assistant placeholder for one inline error block', () => {
     const svc = TestBed.inject(ChatService);
     capsSubject.next({});
 
@@ -205,9 +205,8 @@ describe('ChatService (streaming)', () => {
 
     expect(svc.streaming()).toBe(false);
     expect(svc.error()).toBe('gateway exploded');
-    const errorMsg = svc.messages().find((m) => m.role === 'error');
-    expect(errorMsg?.errorKey).toBe('errors.stream.stream_failed');
-    expect(errorMsg?.content).toBe('gateway exploded');
+    // One error block only: the inline one, not also an error bubble (#272).
+    expect(svc.messages().map((m) => m.role)).toEqual(['user']);
     expect(svc.errorState()).toEqual({
       kind: 'fatal',
       text: { key: 'errors.stream.stream_failed' },
@@ -228,8 +227,7 @@ describe('ChatService (streaming)', () => {
     });
 
     expect(svc.streaming()).toBe(false);
-    const errorMsg = svc.messages().find((m) => m.role === 'error');
-    expect(errorMsg?.errorKey).toBe('errors.stream.fusion_context_overflow');
+    expect(svc.messages().map((m) => m.role)).toEqual(['user']);
     expect(svc.errorState()).toEqual({
       kind: 'fatal',
       text: { key: 'errors.stream.fusion_context_overflow' },
@@ -246,7 +244,7 @@ describe('ChatService (streaming)', () => {
     svc.submit('hello');
 
     expect(svc.errorState()?.text).toEqual({ key: 'errors.rate_limited' });
-    expect(svc.messages().find((m) => m.role === 'error')?.errorKey).toBe('errors.rate_limited');
+    expect(svc.messages().map((m) => m.role)).toEqual(['user']);
   });
 
   it('marks a fixed gateway answer with its answer code', () => {
