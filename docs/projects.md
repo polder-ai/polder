@@ -275,6 +275,20 @@ The gateway waits up to `projects.calculateTimeoutMs` in `polder.yaml` (150000 m
 calculation. For the reasoning, read
 [ADR 0023](adr/0023-calculations-over-project-documents.md).
 
+## Your personal inbox
+
+A user who is not an administrator can add a file from the chat box without choosing a project
+first. With no project chosen under the box, the "+" menu offers "Add to my inbox (only you)".
+The file goes to your personal inbox: a project of your own that Polder creates the first time you
+use it, and that only you can ask about ([ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md)).
+
+- The inbox appears in your project list as "My inbox" ("Mijn inbox" in Dutch) and works like
+  any project: choose it under the box to ask about its files.
+- You have one inbox. Two tabs that add a first file at the same moment use the same one.
+- It does not count toward `projects.maxProjectsPerUser`, so you can still add a file when you have
+  the maximum number of projects. Its files do count toward `projects.maxBytesPerUser`.
+- You cannot rename it. You can delete it; the next file you add creates a new one.
+
 ## Delete documents and projects
 
 - **Delete a document.** Choose "Delete" next to it. The document disappears from search at once,

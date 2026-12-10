@@ -30,6 +30,10 @@
  *   - Changes of one user (create, upload, deletes) run one at a time, so two parallel uploads
  *     cannot both slip under a limit.
  *   - Logs carry ids, sizes and sha256 only: never a project or document name, never text.
+ *   - Personal inbox (ADR 0020): `inbox` finds or creates the caller's one inbox project (the
+ *     per-user queue and the unique index `uq_projects_user_inbox` keep racing calls to one).
+ *     It does not count toward `maxProjectsPerUser`, renaming it is refused (409
+ *     `project_inbox_rename_refused`), and deleting it works like for any project.
  *
  * At startup the service removes the agent's projects that have no row any more (best effort,
  * in the background; skipped when the gateway has no projects at all or when more than half of
@@ -204,6 +208,9 @@ function chunkTail(chunkId: string | number): string {
   return /^[0-9]{1,12}$/.test(text) ? text : '0';
 }
 
+/** The inbox's stored name (ADR 0020); never shown, the web app localizes Project.inbox. */
+export const INBOX_STORED_NAME = 'Inbox';
+
 @Injectable()
 export class ProjectsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(ProjectsService.name);
@@ -309,7 +316,7 @@ export class ProjectsService implements OnApplicationBootstrap {
     this.assertEnabled();
     const name = this.validName(rawName);
     return this.queue.run(userId, async () => {
-      const count = await this.projects.count({ where: { userId } });
+      const count = await this.projects.count({ where: { userId, inbox: false } });
       if (count >= this.cfg.maxProjectsPerUser) {
         throw projectError(
           409,
@@ -331,8 +338,47 @@ export class ProjectsService implements OnApplicationBootstrap {
     });
   }
 
+  /**
+   * The caller's personal inbox (ADR 0020), created when there is none: `created` is false when
+   * it already existed. Not limited by `maxProjectsPerUser`. The stored name is a fixed
+   * placeholder; the web app shows its own localized name for `Project.inbox`.
+   */
+  async inbox(userId: string): Promise<{ project: Project; created: boolean }> {
+    this.assertEnabled();
+    return this.queue.run(userId, async () => {
+      const existing = await this.projects.findOne({ where: { userId, inbox: true } });
+      if (existing) return { project: (await this.toProjects([existing]))[0], created: false };
+      const now = Date.now();
+      const row = Object.assign(new ProjectEntity(), {
+        id: randomUUID(),
+        userId,
+        name: INBOX_STORED_NAME,
+        createdAt: now,
+        updatedAt: now,
+        inbox: true,
+      });
+      try {
+        await this.projects.insert(row);
+      } catch (err) {
+        // Another gateway process won the race: the unique index kept it to one inbox.
+        const winner = await this.projects.findOne({ where: { userId, inbox: true } });
+        if (!winner) throw err;
+        return { project: (await this.toProjects([winner]))[0], created: false };
+      }
+      this.logger.log({ msg: 'project inbox created', userId, projectId: row.id });
+      return { project: this.toProject(row, []), created: true };
+    });
+  }
+
   async rename(userId: string, projectId: string, rawName: unknown): Promise<Project> {
     const project = await this.owned(userId, projectId);
+    if (project.inbox) {
+      throw projectError(
+        409,
+        'project_inbox_rename_refused',
+        'Your personal inbox cannot be renamed.',
+      );
+    }
     const name = this.validName(rawName);
     project.name = name;
     project.updatedAt = Date.now();
@@ -1110,6 +1156,7 @@ function toProjectDto(row: ProjectEntity, documentCount: number, totalBytes: num
     updatedAt: row.updatedAt,
     documentCount,
     totalBytes,
+    ...(row.inbox ? { inbox: true } : {}),
   };
 }
 

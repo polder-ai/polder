@@ -117,7 +117,9 @@ interface UploadItem {
       }
 
       @if (project(); as p) {
-        <h1 #heading tabindex="-1" data-testid="project-name">{{ p.name }}</h1>
+        <h1 #heading tabindex="-1" data-testid="project-name">
+          {{ p.inbox ? ('projects.inboxName' | transloco) : p.name }}
+        </h1>
         <p class="summary">
           {{
             'projects.detail.summary'

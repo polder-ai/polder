@@ -149,6 +149,20 @@ describe('ChatInputComponent controls', () => {
         expect(q('composer-add-to-project')!.getAttribute('aria-disabled')).toBeNull();
       });
 
+      it('offers the personal inbox when no project is selected and uploads go there (ADR 0020)', async () => {
+        await build({ projectUpload: true, projectName: null, inboxUpload: true });
+        expect(menuTexts()[1]).toBe('Add to my inbox (only you)');
+        expect(q('composer-add-to-project')!.getAttribute('aria-disabled')).toBeNull();
+        let opened = 0;
+        q<HTMLInputElement>('composer-project-file-input')!.click = () => {
+          opened++;
+        };
+        q<HTMLButtonElement>('composer-more')!.click();
+        await render();
+        q<HTMLButtonElement>('composer-add-to-project')!.click();
+        expect(opened).toBe(1);
+      });
+
       it('shows the project entry unavailable, with the reason, when no project is selected', async () => {
         await build({ projectUpload: true, projectName: null });
         expect(menuTexts()[1]).toBe('Add to a project (first choose one under the box)');

@@ -324,6 +324,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             [attachEnabled]="documentsAllowed()"
             [projectUpload]="projectUploads.offered()"
             [projectName]="projectUploads.target()?.name ?? null"
+            [inboxUpload]="projectUploads.inboxDefault()"
             [projectAccept]="projectUploads.accept()"
             [sharedUpload]="sharedUploads.offered()"
             [sharedConfirmed]="sharedUploads.confirmed()"

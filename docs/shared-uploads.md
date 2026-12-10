@@ -61,10 +61,11 @@ link swapped in at the same moment could not redirect.
 - **Removing it.** Delete the file from the folder as you would any other file. The next index run
   removes it from the answers.
 
+Users who are not administrators add files to their own
+[personal inbox](projects.md#your-personal-inbox) instead.
+
 ## Not available yet
 
-- A personal inbox for users who are not administrators. For now, they add files to a
-  [project](projects.md).
 - Deleting an uploaded file from the chat box.
 - Adding a file to the shared documents on Windows.
 

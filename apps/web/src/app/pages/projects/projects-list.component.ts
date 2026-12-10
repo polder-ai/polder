@@ -134,7 +134,7 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
                     [routerLink]="['/projects', p.id]"
                     [attr.aria-label]="'projects.list.openLabel' | transloco: { name: p.name }"
                     data-testid="project-open"
-                    >{{ p.name }}</a
+                    >{{ p.inbox ? ('projects.inboxName' | transloco) : p.name }}</a
                   >
                   <span class="row-meta">
                     {{
@@ -146,17 +146,20 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
                   </span>
                 </div>
                 <div class="row-actions">
-                  <button
-                    type="button"
-                    class="pl-btn"
-                    data-testid="project-rename"
-                    [attr.data-rename-for]="p.id"
-                    [attr.aria-label]="'projects.list.renameLabel' | transloco: { name: p.name }"
-                    [disabled]="busyId() === p.id"
-                    (click)="startRename(p)"
-                  >
-                    {{ 'projects.list.rename' | transloco }}
-                  </button>
+                  <!-- The inbox keeps its localized name (ADR 0020): no rename. -->
+                  @if (!p.inbox) {
+                    <button
+                      type="button"
+                      class="pl-btn"
+                      data-testid="project-rename"
+                      [attr.data-rename-for]="p.id"
+                      [attr.aria-label]="'projects.list.renameLabel' | transloco: { name: p.name }"
+                      [disabled]="busyId() === p.id"
+                      (click)="startRename(p)"
+                    >
+                      {{ 'projects.list.rename' | transloco }}
+                    </button>
+                  }
                   <button
                     type="button"
                     class="pl-btn pl-btn--danger"

@@ -85,14 +85,17 @@ describe('UploadsService.capability', () => {
     });
   });
 
-  it('offers nothing to a user who is not an admin, without asking the agent', async () => {
-    expect(await service(false).capability(withGroups(), AVAILABLE)).toEqual({ autoTarget: null });
+  it('offers the personal inbox to a user who is not an admin, without asking the agent', async () => {
+    expect(await service(false).capability(withGroups(), AVAILABLE)).toEqual({
+      autoTarget: 'personal',
+    });
     expect(status).not.toHaveBeenCalled();
   });
 
-  it('offers nothing while projects are unavailable', async () => {
+  it('offers nothing while projects are unavailable, to admins and other users', async () => {
     const off = { ...AVAILABLE, available: false };
     expect(await service(true).capability(withGroups(), off)).toEqual({ autoTarget: null });
+    expect(await service(false).capability(withGroups(), off)).toEqual({ autoTarget: null });
     expect(status).not.toHaveBeenCalled();
   });
 

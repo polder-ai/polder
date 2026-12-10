@@ -2114,7 +2114,11 @@ export interface AccessAdminErrorBody {
  *   - `project_sources_conflict` (400): an ask or chat request with both
  *     `projectId` and `sources`;
  *   - `project_limit_reached` (409): the user already has
- *     `projects.maxProjectsPerUser` projects;
+ *     `projects.maxProjectsPerUser` projects (the personal inbox does not
+ *     count);
+ *   - `project_inbox_rename_refused` (409): PATCH /api/projects/:pid on the
+ *     caller's personal inbox (Project.inbox, ADR 0020); the web app names
+ *     the inbox in its own language;
  *   - `project_document_limit_reached` (409): the project already holds
  *     `projects.maxDocumentsPerProject` documents;
  *   - `project_storage_limit_reached` (409): the upload would take the user's
@@ -2187,6 +2191,7 @@ export const API_ERROR_CODES = [
   'project_name_invalid',
   'project_sources_conflict',
   'project_limit_reached',
+  'project_inbox_rename_refused',
   'project_document_limit_reached',
   'project_storage_limit_reached',
   'project_document_name_conflict',

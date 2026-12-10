@@ -15,6 +15,11 @@
  * polling is ProjectPollingService's, one poller per project with a chip that
  * waits.
  *
+ * With no project chosen and `capabilities.uploads.autoTarget` `personal` (a
+ * user who is not an administrator, ADR 0020), `inboxDefault` is true and an
+ * upload goes to the user's personal inbox, found or created first through
+ * ProjectsService.inbox.
+ *
  * An upload goes to the project "Answer from" shows when the file is added. The
  * selection is never changed by an upload: when the user chose another project
  * meanwhile (a project answers only from itself, ADR 0017), the announcement
@@ -98,6 +103,8 @@ export class ChatProjectUploads {
   /** The document each chip waits for, by chip key. */
   private readonly documents = new Map<number, string>();
   private readonly pollers = new Map<string, ProjectStatusPoller>();
+  /** POST /api/projects/inbox calls in flight; cancelled with the page. */
+  private readonly inboxCalls = new Subscription();
 
   readonly uploads = this._uploads.asReadonly();
   /** The text for the page's polite live region. */
@@ -115,9 +122,19 @@ export class ChatProjectUploads {
     if (!id) {
       return null;
     }
-    const name = this.projects.projects().find((p) => p.id === id)?.name;
-    return name === undefined ? null : { id, name };
+    const project = this.projects.projects().find((p) => p.id === id);
+    if (!project) {
+      return null;
+    }
+    return { id, name: project.inbox ? this.i18n.translate('projects.inboxName') : project.name };
   });
+  /** No project chosen, and uploads go to the personal inbox (ADR 0020). */
+  readonly inboxDefault = computed<boolean>(
+    () =>
+      this.offered() &&
+      this.target() === null &&
+      this.capabilities.capabilities().uploads?.autoTarget === 'personal',
+  );
   /** Value of the file input's `accept`. */
   readonly accept = computed<string>(() => acceptAttribute(this.limits().allowedExtensions));
 
@@ -125,6 +142,7 @@ export class ChatProjectUploads {
 
   constructor() {
     inject(DestroyRef).onDestroy(() => {
+      this.inboxCalls.unsubscribe();
       for (const call of this.calls.values()) {
         call.unsubscribe();
       }
@@ -139,11 +157,39 @@ export class ChatProjectUploads {
   /** Adds `file` to the project the composer answers from; a refused file shows as a failed chip. */
   add(file: File): void {
     const target = this.target();
-    if (!target) {
+    if (target) {
+      this.addTo(file, target);
       return;
     }
-    const key = ++this.seq;
-    const base: ChatUpload = {
+    if (!this.inboxDefault()) {
+      return;
+    }
+    const call = this.projects.inbox().subscribe({
+      next: (res) => this.addTo(file, { id: res.project.id, name: this.inboxName() }),
+      error: () => {
+        // Shown as a failed chip, like a refused upload; adding the file again tries again.
+        const key = ++this.seq;
+        this._uploads.update((all) => [
+          ...all,
+          {
+            ...this.chip(key, file, { id: '', name: this.inboxName() }),
+            phase: 'failed',
+            percent: null,
+            reason: i18nText('chat.upload.inboxFailed'),
+            retryable: false,
+          },
+        ]);
+      },
+    });
+    this.inboxCalls.add(call);
+  }
+
+  private inboxName(): string {
+    return this.i18n.translate('projects.inboxName');
+  }
+
+  private chip(key: number, file: File, target: { id: string; name: string }): ChatUpload {
+    return {
       key,
       name: file.name,
       file,
@@ -157,6 +203,11 @@ export class ChatProjectUploads {
       duplicate: false,
       notReplaced: 0,
     };
+  }
+
+  private addTo(file: File, target: { id: string; name: string }): void {
+    const key = ++this.seq;
+    const base = this.chip(key, file, target);
     const problem = checkProjectFile(file, this.limits());
     if (problem) {
       this._uploads.update((all) => [

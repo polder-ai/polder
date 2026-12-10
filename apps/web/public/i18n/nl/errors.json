@@ -29,6 +29,7 @@
     "project_name_invalid": "De projectnaam is leeg, te lang of bevat tekens die niet zijn toegestaan.",
     "project_sources_conflict": "Een project kan niet worden gecombineerd met andere bronnen. Kies een project of de bronnen, niet allebei.",
     "project_limit_reached": "Je hebt het maximale aantal projecten bereikt. Verwijder een project om een nieuw te maken.",
+    "project_inbox_rename_refused": "Je inbox kan geen andere naam krijgen.",
     "project_document_limit_reached": "Dit project bevat het maximale aantal documenten. Verwijder een document om er een toe te voegen.",
     "project_storage_limit_reached": "Je projecten hebben de opslaglimiet bereikt. Verwijder documenten om ruimte vrij te maken.",
     "project_document_name_conflict": "Er staat al een document met deze naam, maar met een andere inhoud, in dit project.",

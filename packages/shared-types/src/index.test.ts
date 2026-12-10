@@ -369,6 +369,7 @@ describe('projects', () => {
       'project_name_invalid',
       'project_sources_conflict',
       'project_limit_reached',
+      'project_inbox_rename_refused',
       'project_document_limit_reached',
       'project_storage_limit_reached',
       'project_document_name_conflict',
