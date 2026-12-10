@@ -46,8 +46,15 @@ name is taken, it adds a number, such as `Report (2).pdf`.
 Polder does not offer the entry when it cannot write to that folder, for example when the first
 folder of the index cannot be reached, or when `Polder uploads` is a link to another place.
 
-On Windows, Polder does not offer the entry yet: it cannot yet write there in a way that a folder
-link swapped in at the same moment could not redirect.
+A file smaller than the index's minimum size (128 bytes by default) is refused, because the index
+run would skip it.
+
+On Windows, Polder does not offer the entry either when the first folder of the index is on a
+network share (a `\\server\share` path or a mapped network drive), because it cannot rule out a
+folder being swapped on the server during the write. A folder in a OneDrive or similar
+cloud-synced location can show up as a link to Polder, and is then refused as well. A remote
+file system that is mounted as a local disk (for example through WinFsp or Dokan) is not
+recognized as a network share; do not use one as the documents folder for uploads.
 
 ## What to know first
 
@@ -67,7 +74,6 @@ Users who are not administrators add files to their own
 ## Not available yet
 
 - Deleting an uploaded file from the chat box.
-- Adding a file to the shared documents on Windows.
 
 For the reasoning behind upload targets, read
 [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md).

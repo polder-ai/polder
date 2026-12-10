@@ -91,11 +91,12 @@ The agent:
 - **Never writes through a link.** On Linux and macOS it walks from the root with directory
   handles that refuse links, creates the file exclusively under the held folder handle, and checks
   that the folder is still in place before the first byte. A delete hashes the open file and
-  removes it only when it is still the same file in the same place. On Windows this target is not
-  available yet (the agent reports no writable folder, so the web app does not offer it): Python
-  has no directory handles there, and a write or delete by path can be redirected by a junction
-  swapped in between the check and the use. It comes back with a write that holds Windows file
-  handles from the root to the file.
+  removes it only when it is still the same file in the same place. Windows has no directory
+  descriptors, so there the agent holds a file handle on the root and every folder below it,
+  opened without following a reparse point and without `FILE_SHARE_DELETE`: no folder on the way
+  can be renamed or swapped for a junction while it is held. The file is created exclusively
+  without following a link, its final path is checked through the handle, and a delete hashes
+  and removes the file through one handle that nobody may write or delete meanwhile.
 - **Never overwrites.** The exclusive create means a race with another writer cannot replace a
   file either. When the name is taken it tries `name (2).ext`,
   `name (3).ext`, and so on, up to a fixed limit, and then refuses. A partial file is removed when
@@ -262,6 +263,7 @@ the web app's catalog test requires a text for every code in `API_ERROR_CODES`. 
 | `upload_target_forbidden` | 403 | `/api/uploads` for a user who is not an administrator |
 | `upload_target_unavailable` | 503 | No writable documents folder |
 | `upload_changed` | 409 | The file in the documents folder no longer has the uploaded content, so it is not deleted |
+| `upload_file_too_small` | 422 | The file is below the agent's `parsers.min_file_size_bytes`, so the index run would skip it; nothing is written |
 | `project_inbox_rename_refused` | 409 | A rename of the personal inbox |
 | `incognito_disabled` | 404 | Any incognito route while `incognito.enabled` is false |
 | `incognito_session_not_found` | 404 | Unknown or ended session, or a session of another user |

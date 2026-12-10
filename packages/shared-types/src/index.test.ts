@@ -392,6 +392,7 @@ describe('projects', () => {
       'upload_target_forbidden',
       'upload_target_unavailable',
       'upload_changed',
+      'upload_file_too_small',
     ]) {
       expect(codes).toContain(code);
     }

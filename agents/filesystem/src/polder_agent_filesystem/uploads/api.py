@@ -14,6 +14,9 @@ false``, every route answers ``503 {"detail": "projects_unavailable"}`` (ADR 002
     DELETE /uploads/{id}                   -> {id, deleted: true, fileRemoved}; 409 ``changed``
                                               when the file no longer has the uploaded content
 
+A body shorter than ``parsers.min_file_size_bytes`` is refused before it is read
+(``422 too_small``): the scanner skips such a file, so it would never be indexed.
+
 A write that fails on the disk (no space, no permission, a path too long) answers
 ``write_failed``: 507 when the disk or the quota is full (ENOSPC, EDQUOT), else 409. Only the
 errno name is logged, never the path.
@@ -347,6 +350,9 @@ def build_router(service: UploadsService) -> APIRouter:
         cap = max_bytes if max_bytes is not None else config.max_file_size_mb * 1024 * 1024
         if int(length) > cap:
             raise HTTPException(status_code=413, detail="too_large")
+        if int(length) < settings.parsers.min_file_size_bytes:
+            # The scanner skips it (parsers.min_file_size_bytes): it would never be indexed.
+            raise HTTPException(status_code=422, detail="too_small")
         name = unquote(request.headers.get(NAME_HEADER, ""), encoding="utf-8", errors="replace")
         if await asyncio.to_thread(service.records.exists, upload_id):
             raise HTTPException(status_code=409, detail="exists")
