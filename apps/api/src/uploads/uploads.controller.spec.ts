@@ -358,6 +358,15 @@ describe('/api/uploads over HTTP', () => {
       },
     );
 
+    it('answers upload_file_too_small when the agent refuses a file below its minimum size', async () => {
+      await start();
+      agent.putUpload.mockRejectedValue(new ProjectsAgentHttpError(422, 'too_small'));
+      const res = await admin('post', '/api/uploads').attach('file', syntheticFile('pdf'), 'a.pdf');
+      expect(res.status).toBe(422);
+      expect(res.body.code).toBe('upload_file_too_small');
+      expect(await ds!.getRepository(UploadEntity).count()).toBe(0);
+    });
+
     it('keeps a file someone changed: 409 upload_changed, the row stays', async () => {
       await start();
       const up = await admin('post', '/api/uploads').attach('file', syntheticFile('pdf'), 'a.pdf');

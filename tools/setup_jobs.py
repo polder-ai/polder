@@ -39,6 +39,11 @@ it as one-off child processes under its own supervision. This module holds both 
   ``start-menu-shortcut`` add Polder to the user's own Start menu (``polder_launcher.shortcut``,
                         #234); takes no arguments, so no path reaches it from the request. Only a
                         Windows bundle offers it (``setup_status``'s ``start_menu_shortcut``)
+  ``benchmark``         "Test this computer" (#313, ``tools/setup_bench.py``): measure one serving
+                        profile whose models are on disk (the recorded one, or ``profile``) and
+                        recommend keeping it or a smaller or larger one; records the result in
+                        state.json, never the profile. Downloads nothing; limited by
+                        ``setup_jobs.benchmark.timeout_s``
 
   The profile is recorded, and the configs are created, only after every file is verified: a
   failed or cancelled download records nothing and leaves its ``.part`` files for the next try.
@@ -109,9 +114,12 @@ KINDS = (
     "find-libreoffice",
     "libreoffice",
     "start-menu-shortcut",
+    "benchmark",
 )
 #: The kinds that change the installation (models, the recorded profile): setup mode only.
 INSTALLING_KINDS = ("download-models", "import-pack")
+#: Changes nothing that is installed, but needs the memory a running Polder holds.
+SETUP_ONLY_KINDS = ("benchmark",)
 STATES = ("running", "succeeded", "failed", "cancelled")
 FILESYSTEM_EXAMPLE = Path("agents") / "filesystem" / "config.example.yaml"
 #: The config the filesystem agent's service names as its `requires_config` (tools/run-all.yaml).
@@ -542,6 +550,24 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
             (*py, jobs_script, "start-menu-shortcut"),
             timeout_s=SHORTCUT_TIMEOUT_S,
             timeout_error="the Start menu shortcut was not written in time",
+        )
+        return JobPlan(kind, (step,))
+    if kind == "benchmark":
+        checked = _args(args, {"profile"}, set())
+        argv = (*py, jobs_script, "benchmark")
+        if "profile" in checked:
+            argv += ("--profile", _profile(checked["profile"], ctx))
+        import setup_bench
+
+        try:
+            limit = setup_bench.load_bench_config(ctx.root).timeout_s
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            raise JobError(f"the test of this computer is not configured: {exc}") from None
+        step = Step(
+            "benchmark",
+            argv,
+            timeout_s=limit + setup_bench.RUNNER_GRACE_S,
+            timeout_error=f"the test of this computer did not finish within {limit:g} s",
         )
         return JobPlan(kind, (step,))
     raise JobError(f"unknown job kind {kind!r}")
@@ -1706,6 +1732,74 @@ def _step_filesystem_root(root: Path, folder: str) -> int:
     return 0
 
 
+def _step_benchmark(root: Path, profile_arg: str | None) -> int:
+    """Measure one serving profile whose models are on disk and recommend a profile (#313)."""
+    import setup_bench
+    from polder_sdk.hardware import detect_hardware
+    from polder_sdk.profile import (
+        load_all_profiles,
+        load_profile,
+        record_benchmark,
+        select_profile,
+        smaller_alternatives,
+    )
+
+    tools = root / "tools"
+    config = setup_bench.load_bench_config(root)
+    path = state_file()
+    state = read_profile_state(path)
+    profiles = load_all_profiles()
+    report = detect_hardware()
+    selection = select_profile(report, profiles, state=state, role="serving")
+    profile_id = profile_arg or (state.profile_id if state else None) or selection.profile_to_use
+    if not profile_id:
+        _emit("error", "choose a profile first: no profile is recorded or recommended")
+        return 1
+    profile = load_profile(profile_id)
+    if profile.role != "serving":
+        _emit("error", f"profile {profile_id} is not a serving profile")
+        return 1
+    if not installed_models_present(tools, profile_id):
+        _emit("error", f"the models of profile {profile_id} are not on this computer yet")
+        return 1
+    fitting = [c.profile_id for c in selection.candidates]
+    fitting += [c.profile_id for c in smaller_alternatives(report, profiles, exclude=fitting)]
+    ladder = setup_bench.profile_ladder(profiles, [*fitting, profile_id])
+    bench = _load_tool(tools, "bench-inference.py", "polder_bench_inference_for_jobs")
+    run_all = _load_tool(tools, "run-all.py", "polder_run_all_for_jobs")
+    spec = setup_bench.inference_spec(root, profile_id)
+    target = setup_bench.build_target(run_all, profile, spec, setup_bench.free_port())
+    model = target.model_file.name
+
+    def progress(phase: str) -> None:
+        print(json.dumps({"phase": phase, "model": model}), flush=True)
+
+    try:
+        measured, source = setup_bench.run_benchmark(
+            bench=bench,
+            config=config,
+            profile_id=profile_id,
+            command=target.command,
+            model_name=model,
+            running_url=bench.default_url(tools, profile_id),
+            progress=progress,
+            server_env=target.env,
+            key_env=target.key_env,
+        )
+    except (setup_bench.BenchStepError, bench.BenchError) as exc:
+        _emit("error", str(exc)[:ERROR_CAP])
+        return 1
+    advice = setup_bench.recommend(
+        measured.ttft_s, measured.generation_tok_s, config, profile_id, ladder
+    )
+    entry = setup_bench.result_entry(
+        measured, profile_id=profile_id, model=model, source=source, advice=advice, config=config
+    )
+    record_benchmark(entry, report, path=path)
+    _emit("result", {**entry, "state_file": str(path)})
+    return 0
+
+
 def _step_start_menu_shortcut(root: Path) -> int:
     """Write the user's Start menu shortcut for this bundle, as ``Polder.cmd shortcut`` does."""
     from polder_launcher import shortcut
@@ -1738,6 +1832,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     switch.add_argument("--on", metavar="PATH", default=None)
     switch.add_argument("--off", action="store_true")
     steps.add_parser("start-menu-shortcut", help="add Polder to the user's Start menu (Windows)")
+    bench = steps.add_parser("benchmark", help="test this computer's inference speed (#313)")
+    bench.add_argument("--profile", default=None)
     args = parser.parse_args(argv)
     try:
         if args.step == "hardware":
@@ -1752,6 +1848,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _step_libreoffice(ROOT, None if args.off else args.on)
         if args.step == "start-menu-shortcut":
             return _step_start_menu_shortcut(ROOT)
+        if args.step == "benchmark":
+            return _step_benchmark(ROOT, args.profile)
         if args.step == "check-pack":
             check_pack(args.pack)
             return 0

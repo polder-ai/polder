@@ -127,7 +127,16 @@
       "failures": "A service does not start. `Polder.cmd doctor` (Windows), `./Polder.command doctor` (macOS), or `polder doctor` says why; its log is shown by `logs` the same way.",
       "skipWait": "Continue anyway",
       "startMenu": "Add {{ product }} to the Start menu, so Windows search finds it",
-      "startMenuFailed": "{{ product }} could not be added to the Start menu. Untick the box to finish without it:"
+      "startMenuFailed": "{{ product }} could not be added to the Start menu. Untick the box to finish without it:",
+      "benchmark": {
+        "body": "Optional: test how fast this computer runs the profile's language model. It takes up to five minutes, uses only the models already on this computer, and changes nothing.",
+        "start": "Test this computer",
+        "numbers": "First words after {{ ttft }} s, then {{ speed }} tokens per second, for a question with {{ tokens }} tokens of sources.",
+        "keep": "Recommendation: keep the profile {{ profile }}.",
+        "smaller": "Recommendation: this computer answers slowly with this profile. The smaller profile {{ profile }} suits it better; choose it by running setup again if you want.",
+        "larger": "Recommendation: this computer has speed to spare. The larger profile {{ profile }} also runs here; choose it by running setup again if you want.",
+        "failed": "The test did not finish. Setup can go on without it:"
+      }
     },
     "index": {
       "title": "Index your documents",
@@ -187,7 +196,8 @@
       "configs": "Writing the configuration.",
       "record": "Saving the hardware profile.",
       "filesystem-root": "Saving the documents folder.",
-      "restart": "Restarting the services."
+      "restart": "Restarting the services.",
+      "benchmark": "Testing this computer (at most a few minutes)."
     }
   },
   "path": {

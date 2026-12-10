@@ -2149,6 +2149,9 @@ export interface AccessAdminErrorBody {
  *     writing the file there failed (disk full, no permission);
  *   - `upload_changed` (409): DELETE /api/uploads/:id while the file in the
  *     documents folder no longer has the uploaded content; it is not deleted;
+ *   - `upload_file_too_small` (422): POST /api/uploads with a file below the
+ *     filesystem agent's `parsers.min_file_size_bytes`, which the index run
+ *     would skip; nothing was written;
  *   - `incognito_disabled` (404): any /api/incognito route while
  *     `incognito.enabled` or `projects.enabled` is false (ADR 0020);
  *   - `incognito_session_not_found` (404): an unknown or ended incognito
@@ -2213,6 +2216,7 @@ export const API_ERROR_CODES = [
   'upload_target_forbidden',
   'upload_target_unavailable',
   'upload_changed',
+  'upload_file_too_small',
   'incognito_disabled',
   'incognito_session_not_found',
   'incognito_session_limit_reached',
@@ -2475,6 +2479,7 @@ export const SETUP_JOB_KINDS: readonly SetupJobKind[] = [
   'find-libreoffice',
   'libreoffice',
   'start-menu-shortcut',
+  'benchmark',
 ];
 export const SETUP_JOB_STATES: readonly SetupJobState[] = [
   'running',

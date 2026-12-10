@@ -66,8 +66,14 @@ def main(argv: list[str] | None = None) -> None:
     setup_logging(settings.logging)
     try:
         ingest_project(settings, args.project)
-    except Exception:
-        logger.error("Project %s: ingest job failed", args.project, exc_info=True)
+    except Exception as exc:
+        if args.ephemeral:
+            # A parser's message can quote the document, which must not reach the log.
+            logger.error(
+                "Incognito session %s: ingest job failed (%s)", args.project, type(exc).__name__
+            )
+        else:
+            logger.error("Project %s: ingest job failed", args.project, exc_info=True)
         sys.exit(1)
 
 

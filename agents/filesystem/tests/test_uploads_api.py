@@ -12,6 +12,9 @@ import hashlib
 import io
 import logging
 import os
+import string
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +32,11 @@ from polder_agent_filesystem.uploads import store as uploads_store
 from polder_agent_filesystem.uploads.api import NAME_HEADER
 from polder_agent_filesystem.uploads.store import RECORDS_FILE, STAGING_DIR
 
+if sys.platform == "win32":
+    import _winapi
+
+    from polder_agent_filesystem.uploads import _win
+
 UID = "4fad7e92-5061-4283-bedf-4a5b6c7d8e9f"
 UID2 = "50be8fa3-6172-4394-8fe0-5b6c7d8e9fa0"
 #: The bearer token these tests configure (a test value, not a secret).
@@ -36,9 +44,10 @@ TOKEN = "test-only-projects-token-0123456789"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 TEXT = b"Kiwi growers in the valley harvest in May. The kiwi crop was large this year.\n" * 3
 
-#: Tests that need a successful write: without dir_fd (Windows) the documents folder is refused.
+#: Tests that need a successful write: directory descriptors (Linux, macOS) or Windows handles.
 dir_fd_only = pytest.mark.skipif(
-    not uploads_store._USE_DIR_FD, reason="no dir_fd here: uploads to the folder are refused"
+    not (uploads_store._USE_DIR_FD or uploads_store._USE_WIN_HANDLES),
+    reason="no dir_fd or Windows handles here: uploads to the folder are refused",
 )
 
 
@@ -344,8 +353,9 @@ def test_delete_through_a_folder_swapped_for_a_link_is_refused(
 @pytest.mark.parametrize(
     ("code", "status"), [(errno.ENOSPC, 507), (errno.EACCES, 409), (errno.ENAMETOOLONG, 409)]
 )
+@dir_fd_only
 def test_a_failed_write_is_refused_without_the_path_in_the_log(
-    client, settings, monkeypatch, caplog, write_mode, code, status
+    client, settings, monkeypatch, caplog, code, status
 ):
     secret = "/srv/secret-share/Polder uploads/Kiwi report.txt"
 
@@ -418,13 +428,14 @@ def test_wrapping_a_descriptor_that_fails_closes_it_once(tmp_path, monkeypatch, 
     assert closed.value.errno == errno.EBADF
 
 
-# --- without dir_fd (Windows): the documents folder is refused ------------------------------------
+# --- without dir_fd or Windows handles: the documents folder is refused ---------------------------
 
 
 def test_without_dir_fd_the_folder_is_not_offered_and_a_put_is_refused(
     client, settings, scheduler, monkeypatch
 ):
     monkeypatch.setattr(uploads_store, "_USE_DIR_FD", False)
+    monkeypatch.setattr(uploads_store, "_USE_WIN_HANDLES", False)
     assert client.get("/status").json()["index"]["uploads_folder"] is None
     response = _put(client)
     assert response.status_code == 409
@@ -443,6 +454,7 @@ def test_without_dir_fd_remove_unchanged_refuses_and_keeps_the_file(settings, mo
     stored.parent.mkdir()
     stored.write_bytes(TEXT)
     monkeypatch.setattr(uploads_store, "_USE_DIR_FD", False)
+    monkeypatch.setattr(uploads_store, "_USE_WIN_HANDLES", False)
     with pytest.raises(uploads_store.FileChanged):
         uploads_store.remove_unchanged(
             root, "Polder uploads/Kiwi report.txt", hashlib.sha256(TEXT).hexdigest()
@@ -454,11 +466,51 @@ def test_without_dir_fd_remove_unchanged_refuses_and_keeps_the_file(settings, mo
 def test_without_dir_fd_a_delete_is_refused_and_the_file_stays(client, settings, monkeypatch):
     assert _put(client).status_code == 202
     monkeypatch.setattr(uploads_store, "_USE_DIR_FD", False)
+    monkeypatch.setattr(uploads_store, "_USE_WIN_HANDLES", False)
     response = client.delete(f"/uploads/{UID}", headers=AUTH)
     assert response.status_code == 409
     assert response.json() == {"detail": "changed"}
     assert (_folder(settings) / "Kiwi report.txt").read_bytes() == TEXT
     assert _status(client)["storedName"] == "Kiwi report.txt"  # the record stays
+
+
+def test_a_body_below_the_parser_minimum_is_refused_before_it_is_read(client, settings, scheduler):
+    settings.parsers.min_file_size_bytes = 128
+    response = _put(client, body=b"Kiwi.\n" * 10)  # 60 bytes: the scanner would skip it
+    assert response.status_code == 422
+    assert response.json() == {"detail": "too_small"}
+    assert not _folder(settings).exists()
+    assert not _staging(settings).exists()
+    assert scheduler.requests == 0
+
+
+@dir_fd_only
+def test_a_subfolder_in_another_case_is_recorded_as_spelled_on_disk(client, settings, db):
+    root = Path(settings.sources.roots[1].path)
+    on_disk = root / "polder uploads"
+    on_disk.mkdir()
+    if not (root / "Polder uploads").exists():
+        pytest.skip("this file system tells names apart by case")
+    assert _put(client).status_code == 202
+    assert [p.name for p in root.iterdir()] == ["polder uploads"]
+    assert client.get("/status").json()["index"]["uploads_folder"] == str(on_disk)
+    # The scanner's row carries the spelling on disk; the status must find it.
+    stored = on_disk / "Kiwi report.txt"
+    scanned = ScannedFile(
+        root_key="first",
+        abspath=os.path.abspath(stored),
+        relpath=os.path.relpath(stored, root),
+        extension="txt",
+        size_bytes=len(TEXT),
+        mtime=0.0,
+    )
+    db.insert_file(scanned, hashlib.sha256(TEXT).hexdigest(), status="unsupported")
+    assert (_status(client)["status"], _status(client)["errorCode"]) == (
+        "failed",
+        "unsupported_type",
+    )
+    assert client.delete(f"/uploads/{UID}", headers=AUTH).status_code == 200
+    assert not stored.exists()
 
 
 def test_a_missing_first_root_is_refused(client, settings):
@@ -699,3 +751,285 @@ def test_a_restart_clears_unfinished_staging_files(settings, db, scheduler):
     with _client(settings, db, scheduler) as client:
         assert not (staging / f"{UID}.part").exists()
         assert _put(client).status_code == 202
+
+
+# --- Windows: real junctions, and swaps that must fail --------------------------------------------
+#
+# Junctions need no privilege, so these tests really create them in tmp_path and try to put one in
+# place of a folder while the agent writes or deletes.
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows file handles")
+
+
+def _junction(link: Path, target: Path) -> None:
+    _winapi.CreateJunction(str(target), str(link))
+
+
+def _try_swap(folder: Path, outside: Path) -> BaseException | None:
+    """Move ``folder`` aside and put a junction to ``outside`` in its place; the error, if any."""
+    try:
+        folder.rename(folder.with_name(f"{folder.name} (moved)"))
+    except OSError as exc:
+        return exc
+    _junction(folder, outside)
+    return None
+
+
+@pytest.fixture
+def outside(tmp_path: Path) -> Path:
+    path = tmp_path / "outside"
+    path.mkdir()
+    return path
+
+
+@windows_only
+def test_a_junction_as_the_subfolder_is_refused(client, settings, outside):
+    _junction(_folder(settings), outside)
+    assert client.get("/status").json()["index"]["uploads_folder"] is None
+    response = _put(client)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "target_unavailable"}
+    assert not any(outside.iterdir())
+    with pytest.raises(_win.Unavailable) as refused:
+        _win.Folder.open(Path(settings.sources.roots[1].path), ["Polder uploads"], create=True)
+    assert refused.value.reason == "link"
+
+
+@windows_only
+def test_a_junction_higher_up_the_subfolder_is_refused(client, settings, outside):
+    settings.uploads.subfolder = "Shared/From chat"
+    (outside / "From chat").mkdir()
+    _junction(Path(settings.sources.roots[1].path) / "Shared", outside)
+    response = _put(client)
+    assert response.status_code == 409
+    assert not any((outside / "From chat").iterdir())
+
+
+@windows_only
+def test_a_folder_swapped_for_a_junction_after_the_check_is_refused(
+    client, settings, outside, monkeypatch
+):
+    _folder(settings).mkdir()
+    real_stem = uploads_api.stored_stem
+    swaps: list[BaseException | None] = []
+
+    def swap_then_name(name: str, extension: str) -> str:
+        # After resolve_target checked the folder, before the write walks to it again.
+        swaps.append(_try_swap(_folder(settings), outside))
+        return real_stem(name, extension)
+
+    monkeypatch.setattr(uploads_api, "stored_stem", swap_then_name)
+    response = _put(client)
+    assert swaps == [None]  # nothing held the folder yet: the swap happened
+    assert response.status_code == 409
+    assert response.json() == {"detail": "target_unavailable"}
+    assert not any(outside.iterdir())
+
+
+@windows_only
+@pytest.mark.parametrize("subfolder", ["Polder uploads", "Shared/From chat"])
+def test_no_folder_on_the_way_can_be_swapped_while_the_file_is_written(
+    client, settings, outside, monkeypatch, subfolder
+):
+    settings.uploads.subfolder = subfolder
+    root = Path(settings.sources.roots[1].path)
+    top = root / subfolder.split("/")[0]
+    real_names = uploads_store.candidate_names
+    real_copy = uploads_store._copy
+    swaps: list[BaseException | None] = []
+
+    def swap_then_names(stem: str, extension: str) -> Any:
+        swaps.append(_try_swap(top, outside))  # the folders are held: before the create
+        return real_names(stem, extension)
+
+    def swap_then_copy(source: Path, handle: Any) -> None:
+        swaps.append(_try_swap(top, outside))  # and while the bytes go in
+        real_copy(source, handle)
+
+    monkeypatch.setattr(uploads_store, "candidate_names", swap_then_names)
+    monkeypatch.setattr(uploads_store, "_copy", swap_then_copy)
+    response = _put(client)
+    assert len(swaps) == 2
+    assert all(isinstance(swap, PermissionError) for swap in swaps), swaps
+    assert response.status_code == 202, response.text
+    assert (root / subfolder / "Kiwi report.txt").read_bytes() == TEXT
+    assert not any(outside.iterdir())
+
+
+@windows_only
+def test_no_folder_can_be_swapped_while_a_delete_checks_the_file(
+    client, settings, outside, monkeypatch
+):
+    assert _put(client).status_code == 202
+    victim = outside / "Kiwi report.txt"
+    victim.write_bytes(TEXT)  # same name and content, but not the file the agent wrote
+    real_hash = uploads_store._sha256_of
+    swaps: list[BaseException | None] = []
+
+    def hash_then_swap(handle: Any) -> str:
+        digest = real_hash(handle)
+        swaps.append(_try_swap(_folder(settings), outside))  # after the check, before the delete
+        return digest
+
+    monkeypatch.setattr(uploads_store, "_sha256_of", hash_then_swap)
+    response = client.delete(f"/uploads/{UID}", headers=AUTH)
+    assert len(swaps) == 1
+    assert isinstance(swaps[0], PermissionError), swaps
+    assert response.status_code == 200
+    assert response.json()["fileRemoved"] is True
+    assert not (_folder(settings) / "Kiwi report.txt").exists()
+    assert victim.read_bytes() == TEXT
+
+
+@windows_only
+def test_delete_through_a_folder_swapped_for_a_junction_is_refused(client, settings, outside):
+    assert _put(client).status_code == 202
+    victim = outside / "Kiwi report.txt"
+    victim.write_bytes(TEXT)
+    assert _try_swap(_folder(settings), outside) is None  # between requests nothing is held
+    response = client.delete(f"/uploads/{UID}", headers=AUTH)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "changed"}
+    assert victim.read_bytes() == TEXT
+    assert _status(client)["storedName"] == "Kiwi report.txt"  # the record stays
+
+
+@windows_only
+def test_delete_keeps_a_file_replaced_by_a_junction(client, settings, outside):
+    assert _put(client).status_code == 202
+    stored = _folder(settings) / "Kiwi report.txt"
+    stored.unlink()
+    _junction(stored, outside)
+    response = client.delete(f"/uploads/{UID}", headers=AUTH)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "changed"}
+    assert stored.is_junction()
+    assert outside.is_dir()
+
+
+@windows_only
+def test_delete_while_someone_writes_the_file_is_refused_and_the_file_stays(client, settings):
+    assert _put(client).status_code == 202
+    stored = _folder(settings) / "Kiwi report.txt"
+    with open(stored, "ab"):
+        response = client.delete(f"/uploads/{UID}", headers=AUTH)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "busy"}
+    assert stored.read_bytes() == TEXT
+
+
+@windows_only
+def test_a_failed_copy_deletes_the_new_file_through_its_handle(client, settings, monkeypatch):
+    def fail(source: Path, handle: Any) -> None:
+        handle.write(b"partial")
+        handle.flush()
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(uploads_store, "_copy", fail)
+    response = _put(client)
+    assert response.status_code == 507
+    assert not any(_folder(settings).iterdir())
+
+
+@windows_only
+def test_an_existing_name_is_never_opened(client, settings, outside):
+    folder = _folder(settings)
+    folder.mkdir()
+    _junction(folder / "Kiwi report.txt", outside)  # a link where the first name would go
+    response = _put(client)
+    assert response.status_code == 202, response.text
+    assert response.json()["storedName"] == "Kiwi report (2).txt"
+    assert not any(outside.iterdir())
+
+
+@windows_only
+@pytest.mark.parametrize(
+    ("folder", "expected"),
+    [
+        # A drive root ends in a separator. Synthetic paths: hygiene: allow
+        ("\\\\?\\C:\\", "\\\\?\\C:\\Polder uploads"),  # hygiene: allow
+        ("\\\\?\\C:\\Shared", "\\\\?\\C:\\Shared\\Polder uploads"),  # hygiene: allow
+    ],
+)
+def test_a_component_is_joined_with_one_separator(folder, expected):
+    assert _win.join(folder, "Polder uploads") == expected
+
+
+@pytest.fixture
+def subst_drive(settings) -> Any:
+    """The first root as the root of a ``subst`` drive; the drive is removed afterwards."""
+    used = set(os.listdrives()) if hasattr(os, "listdrives") else set()
+    free = [c for c in reversed(string.ascii_uppercase[3:]) if f"{c}:\\" not in used]
+    if not free:
+        pytest.skip("no free drive letter")
+    drive = f"{free[0]}:"
+    root = settings.sources.roots[1].path
+    made = subprocess.run(["subst", drive, root], capture_output=True, check=False)
+    if made.returncode != 0:
+        pytest.skip("subst is not available here")
+    try:
+        settings.sources.roots[1].path = drive + "\\"
+        yield Path(root)
+    finally:
+        subprocess.run(["subst", drive, "/d"], capture_output=True, check=False)
+
+
+@windows_only
+def test_an_upload_into_a_drive_root_lands_and_is_deleted(client, settings, subst_drive):
+    response = _put(client)
+    assert response.status_code == 202, response.text
+    assert (subst_drive / "Polder uploads" / "Kiwi report.txt").read_bytes() == TEXT
+    assert client.delete(f"/uploads/{UID}", headers=AUTH).status_code == 200
+    assert not (subst_drive / "Polder uploads" / "Kiwi report.txt").exists()
+
+
+@windows_only
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("\\\\files.example.test\\share\\docs", True),
+        ("//files.example.test/share/docs", True),
+        ("relative\\docs", False),
+    ],
+)
+def test_a_network_path_is_remote(path, expected):
+    assert _win.remote(path) is expected
+
+
+@windows_only
+def test_a_local_root_is_not_remote(tmp_path):
+    assert _win.remote(str(tmp_path)) is False
+
+
+@windows_only
+def test_a_root_on_a_network_share_is_refused(client, settings, monkeypatch):
+    monkeypatch.setattr(_win, "remote", lambda path: True)
+    assert client.get("/status").json()["index"]["uploads_folder"] is None
+    with pytest.raises(uploads_store.TargetUnavailable) as refused:
+        uploads_store.resolve_target(settings, create=True)
+    assert refused.value.reason == "remote_root"
+    with pytest.raises(_win.Unavailable) as walk:
+        _win.Folder.open(Path(settings.sources.roots[1].path), ["Polder uploads"], create=True)
+    assert walk.value.reason == "remote_root"
+    assert _put(client).status_code == 409
+    assert not _folder(settings).exists()
+
+
+@windows_only
+def test_a_new_file_is_not_shared_for_writing_while_it_is_written(client, settings, monkeypatch):
+    real_copy = uploads_store._copy
+    opened: list[BaseException | None] = []
+
+    def try_to_write_then_copy(source: Path, handle: Any) -> None:
+        try:
+            with open(_folder(settings) / "Kiwi report.txt", "ab"):
+                opened.append(None)
+        except OSError as exc:
+            opened.append(exc)
+        real_copy(source, handle)
+
+    monkeypatch.setattr(uploads_store, "_copy", try_to_write_then_copy)
+    assert _put(client).status_code == 202
+    assert len(opened) == 1
+    assert isinstance(opened[0], PermissionError), opened
+    assert (_folder(settings) / "Kiwi report.txt").read_bytes() == TEXT

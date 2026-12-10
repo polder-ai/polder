@@ -43,6 +43,7 @@
     "upload_target_forbidden": "Only administrators can add files to the shared documents.",
     "upload_target_unavailable": "The shared documents folder cannot take files right now. Check in Administration that the first folder of the index can be reached and written to.",
     "upload_changed": "The file in the shared documents folder was changed after the upload, so it was not deleted.",
+    "upload_file_too_small": "This file is too small to be indexed, so it was not added to the shared documents.",
     "incognito_disabled": "Incognito chats are not available on this Polder.",
     "incognito_session_not_found": "This incognito chat has ended. Its questions and files were deleted from Polder.",
     "incognito_session_limit_reached": "Too many incognito chats are open right now. Try again later.",

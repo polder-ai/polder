@@ -549,8 +549,17 @@ the user's view is in [Add a file to the shared documents](../../docs/shared-upl
 gateway checks the file as it checks a project upload and streams it to this agent, which owns
 the write:
 
-- **Not on Windows yet.** Without directory descriptors (`dir_fd`) the agent refuses these
-  uploads (`unsupported_platform`) and reports no uploads folder, until a handle-based write lands.
+- **No write through a link.** On Linux and macOS the agent walks from the root with directory
+  descriptors (`dir_fd`, `O_NOFOLLOW`). On Windows it holds a file handle on every folder from
+  the root down, opened without following a reparse point and without `FILE_SHARE_DELETE`, so
+  none can be renamed or replaced by a junction while it writes or deletes; the file's final
+  path is checked through its handle, and a delete hashes and removes through one handle. Any
+  reparse point below the root is refused, including cloud-file placeholders (OneDrive). A root
+  on a network share (a UNC path or a mapped network drive) is refused on Windows
+  (`remote_root`): the file server, not this machine, keeps the share modes, and an SMB server
+  need not. A platform with neither refuses (`unsupported_platform`).
+- **Too small.** A body shorter than `parsers.min_file_size_bytes` is refused before it is read
+  (`422 too_small`), since the scanner would skip it.
 - **Where.** Into `uploads.subfolder` (default `Polder uploads`) of the first enabled root in
   `sources.roots`, the first entry `GET /status` lists under `index.roots`. The agent creates the
   subfolder when it is missing. It refuses when the root cannot be reached, when any part of the

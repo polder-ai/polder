@@ -530,6 +530,16 @@ def test_a_reload_that_fails_is_reported_and_changes_nothing(children, monkeypat
     assert control.mode == "setup"
 
 
+def test_the_computer_test_runs_only_in_setup_mode(children):
+    control = _control([GATEWAY], setup_mode=False)
+    control.jobs.submit = lambda *a: pytest.fail("must not start")  # type: ignore[method-assign]
+
+    code, body = control.submit_job("benchmark", {})
+
+    assert code == 409
+    assert "only during setup" in body["error"]
+
+
 def test_reload_runs_only_in_setup_mode(children):
     control = _control([GATEWAY], setup_mode=False, reselect=lambda: pytest.fail("no"))
 
