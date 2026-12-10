@@ -14,8 +14,18 @@ the check and the write. Every step below the root goes through directory descri
 opened with ``O_NOFOLLOW``, and the file is created relative to the folder's descriptor, which
 stays open from the check to the last byte, so a link is never followed. The folder can still be
 renamed to a place outside the root during a long copy, but that needs write access to the
-destination already and so gives nothing new. Without ``dir_fd`` (Windows) uploads to the
-documents folder are refused (``unsupported_platform``) until a handle-based write lands.
+destination already and so gives nothing new.
+
+**Windows** has no ``dir_fd``; there the walk, the write and the delete hold file handles from
+the root to the file (:mod:`._win`): every folder below the root is opened without following a
+reparse point and held without ``FILE_SHARE_DELETE``, so it cannot be renamed or replaced by a
+junction while the agent works in it, and the file's final path is checked through its handle.
+A root on a network share is refused (``remote_root``): the server enforces share modes there,
+and an SMB server need not. A platform with neither refuses (``unsupported_platform``).
+
+**Spelling.** A folder that exists in another case (``polder uploads`` for ``Polder uploads``,
+on a file system that ignores case) is used with the spelling on disk, so the recorded path is
+the one the scanner writes into the ``files`` table.
 
 **The write** (:func:`write_exclusive`) copies an already checked staging file into the target
 folder under the first free name of :func:`names.candidate_names`, each tried with an exclusive
@@ -27,7 +37,8 @@ refused. A failed copy removes what it wrote.
 **The delete** (:func:`remove_unchanged`) removes only the regular file the agent wrote, with the
 recorded content. It opens the file below the folder's descriptor (``O_NOFOLLOW``), hashes that
 open file, checks that the name still refers to it (same device and inode) and that the folder is
-still in its place, and unlinks the name relative to the folder's descriptor. Without ``dir_fd``
+still in its place, and unlinks the name relative to the folder's descriptor. On Windows it
+hashes and deletes through one handle that nobody may write or delete meanwhile. Without either
 it refuses (:class:`FileChanged`) and keeps the file.
 
 **The records** (:class:`UploadRecords`, ``<uploads.dir>/uploads.db``) keep, per upload id, the
@@ -47,6 +58,7 @@ import shutil
 import sqlite3
 import stat
 import sys
+import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -68,6 +80,10 @@ _FILE_MODE = 0o666
 _CHUNK = 1 << 20
 
 if sys.platform == "win32":
+    from polder_agent_filesystem.uploads import _win
+
+    #: Walk, create and delete through held Windows handles (module docstring).
+    _USE_WIN_HANDLES = True
     _USE_DIR_FD = False
     _O_ROOT = 0
     _O_DIR = 0
@@ -75,6 +91,7 @@ if sys.platform == "win32":
     _O_READ_FILE = 0
     _LINK_ERRNOS: frozenset[int] = frozenset()
 else:
+    _USE_WIN_HANDLES = False
     #: Walk, create and delete through directory descriptors (module docstring).
     _USE_DIR_FD = {os.open, os.mkdir, os.stat, os.unlink} <= os.supports_dir_fd
     _O_ROOT = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC  # the configured root may be a link
@@ -206,6 +223,23 @@ def _still_in_place(root: Path, parts: Sequence[str], folder_fd: int) -> bool:
     return (now.st_dev, now.st_ino) == (held.st_dev, held.st_ino)
 
 
+def _on_disk_name(parent: Path, name: str) -> str:
+    """``name`` as ``parent`` spells it on disk, when the file system found it in another case."""
+    try:
+        if not os.path.lexists(parent / name):
+            return name
+        entries = os.listdir(parent)
+    except OSError:
+        return name
+    if name in entries:
+        return name
+    folded = unicodedata.normalize("NFC", name).casefold()
+    for entry in entries:
+        if unicodedata.normalize("NFC", entry).casefold() == folded:
+            return entry
+    return name
+
+
 def _fdopen(fd: int, mode: Literal["rb", "wb"]) -> BinaryIO:
     """A buffered file object that owns ``fd``; ``fd`` is closed when this fails, never leaked.
 
@@ -229,9 +263,10 @@ def resolve_target(settings: Settings, *, create: bool) -> Target:
 
     With ``create`` false nothing is created: a missing subfolder is returned as it would be,
     after the existing part of it passed the same checks, and its nearest existing ancestor must
-    be writable. Without ``dir_fd`` the reason is always ``unsupported_platform``.
+    be writable. Without ``dir_fd`` or Windows handles the reason is always
+    ``unsupported_platform``.
     """
-    if not _USE_DIR_FD:
+    if not (_USE_DIR_FD or _USE_WIN_HANDLES):
         raise TargetUnavailable("unsupported_platform")
     found = first_root(settings)
     if found is None:
@@ -244,15 +279,29 @@ def resolve_target(settings: Settings, *, create: bool) -> Target:
         real_root = root_path.resolve(strict=True)
     except OSError:
         raise TargetUnavailable("root_unreachable") from None
+    if sys.platform == "win32" and _USE_WIN_HANDLES and _win.remote(str(real_root)):
+        # A network share: the server keeps the share modes the walk relies on (module docstring).
+        raise TargetUnavailable("remote_root")
     parts = PurePosixPath(settings.uploads.subfolder).parts
 
     if create:
-        # Created through descriptors: a component swapped for a link is never followed.
-        os.close(_open_folder(root_path, parts, create=True))
+        # Created through descriptors or handles: a component swapped for a link is never
+        # followed.
+        if sys.platform == "win32" and _USE_WIN_HANDLES:
+            try:
+                _win.Folder.open(root_path, parts, create=True).close()
+            except _win.Unavailable as exc:
+                raise TargetUnavailable(exc.reason) from None
+        else:
+            os.close(_open_folder(root_path, parts, create=True))
     folder = root_path
     missing = False
+    on_disk: list[str] = []
     try:
         for part in parts:
+            if not missing:
+                part = _on_disk_name(folder, part)
+            on_disk.append(part)
             folder = folder / part
             if missing:
                 continue
@@ -279,7 +328,11 @@ def resolve_target(settings: Settings, *, create: bool) -> Target:
     if not os.access(existing, os.W_OK):
         raise TargetUnavailable("not_writable")
     return Target(
-        root_key=key, root_path=root_path, folder=folder, real_root=real_root, parts=parts
+        root_key=key,
+        root_path=root_path,
+        folder=folder,
+        real_root=real_root,
+        parts=tuple(on_disk),
     )
 
 
@@ -309,6 +362,8 @@ def write_exclusive(source: Path, target: Target, stem: str, extension: str) -> 
     is a link, was moved or swapped (module docstring), and ``OSError`` when the copy fails; a
     failed copy removes its partial file.
     """
+    if sys.platform == "win32" and _USE_WIN_HANDLES:
+        return _write_windows(source, target, stem, extension)
     if not _USE_DIR_FD:
         raise TargetUnavailable("unsupported_platform")
     folder_fd = _open_folder(target.root_path, target.parts, create=True)
@@ -345,10 +400,10 @@ def remove_unchanged(root_path: str | Path, relpath: str, sha256: str) -> bool:
 
     Returns False when the file (or its folder, or the root) is gone. Raises
     :class:`FileChanged` when the path is now a link or has a link on the way, is not a regular
-    file, lies elsewhere, or has other content, and always without ``dir_fd`` (the file stays);
-    ``OSError`` when it cannot be read or removed.
+    file, lies elsewhere, or has other content, and always without ``dir_fd`` or Windows handles
+    (the file stays); ``OSError`` when it cannot be read or removed.
     """
-    if not _USE_DIR_FD:
+    if not (_USE_DIR_FD or _USE_WIN_HANDLES):
         # No safe delete by path (module docstring); the agent writes nothing there either.
         raise FileChanged()
     root = Path(root_path)
@@ -356,6 +411,8 @@ def remove_unchanged(root_path: str | Path, relpath: str, sha256: str) -> bool:
     if not parts or PurePath(relpath).is_absolute() or any(p in ("", ".", "..") for p in parts):
         raise FileChanged()
     *dirs, name = parts
+    if sys.platform == "win32" and _USE_WIN_HANDLES:
+        return _remove_windows(root, dirs, name, sha256)
     try:
         folder_fd = _open_folder(root, dirs, create=False)
     except TargetUnavailable as exc:
@@ -386,6 +443,65 @@ def remove_unchanged(root_path: str | Path, relpath: str, sha256: str) -> bool:
         return True
     finally:
         os.close(folder_fd)
+
+
+if sys.platform == "win32":
+
+    def _write_windows(source: Path, target: Target, stem: str, extension: str) -> Path:
+        """:func:`write_exclusive` through held Windows handles (:mod:`._win`)."""
+        try:
+            folder = _win.Folder.open(target.root_path, target.parts, create=True)
+        except _win.Unavailable as exc:
+            raise TargetUnavailable(exc.reason) from None
+        with folder:
+            if not _win.same_path(
+                _win.plain_path(folder.path), str(target.real_root.joinpath(*target.parts))
+            ):
+                # The root now leads elsewhere than when the target was checked.
+                raise TargetUnavailable("moved")
+            for name in candidate_names(stem, extension):
+                try:
+                    file = folder.create_file(name)
+                except FileExistsError:
+                    continue
+                with file:
+                    try:
+                        if not folder.holds(file, name):
+                            raise TargetUnavailable("moved")
+                        with file.writer() as handle:
+                            _copy(source, handle)
+                    except BaseException:
+                        with contextlib.suppress(OSError):
+                            file.delete()
+                        raise
+                return target.folder / name
+            raise NoFreeName()
+
+    def _remove_windows(root: Path, dirs: Sequence[str], name: str, sha256: str) -> bool:
+        """:func:`remove_unchanged` through held Windows handles (:mod:`._win`)."""
+        try:
+            folder = _win.Folder.open(root, dirs, create=False)
+        except _win.Unavailable as exc:
+            if exc.reason == "missing":
+                return False
+            if exc.reason == "root_unreachable":
+                raise OSError(errno.EACCES, "root unreachable") from None
+            raise FileChanged() from None
+        with folder:
+            try:
+                file = folder.open_file(name)
+            except FileNotFoundError:
+                return False
+            with file:
+                if not file.is_regular() or not folder.holds(file, name):
+                    raise FileChanged()
+                with file.reader() as handle:
+                    if _sha256_of(handle) != sha256:
+                        raise FileChanged()
+                if not folder.holds(file, name):
+                    raise FileChanged()
+                file.delete()
+        return True
 
 
 def abspath_of(record: dict[str, Any]) -> str:

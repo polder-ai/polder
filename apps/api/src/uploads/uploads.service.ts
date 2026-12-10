@@ -68,7 +68,12 @@ import {
 import { ProjectsService } from '../projects/projects.service';
 import { PROJECTS_CONFIG } from '../projects/projects.tokens';
 
-import { uploadChanged, uploadNotFound, uploadTargetUnavailable } from './uploads.errors';
+import {
+  uploadChanged,
+  uploadFileTooSmall,
+  uploadNotFound,
+  uploadTargetUnavailable,
+} from './uploads.errors';
 
 /** An uploaded file as the controller hands it over (multer's memory storage). */
 export interface UploadedFileInput {
@@ -288,8 +293,13 @@ export class UploadsService {
  * The folder cannot take the file (`target_unavailable`, `name_taken`) or the disk write failed
  * (`write_failed`: 507 when the disk or quota is full, 409 otherwise, e.g. no permission): all
  * are 503 `upload_target_unavailable`, since retrying later or fixing the folder is the remedy.
+ * A file below the agent's `parsers.min_file_size_bytes` (422 `too_small`) is 422
+ * `upload_file_too_small`: the index run would skip it.
  */
 function mapUploadAgentError(err: unknown): HttpException {
+  if (err instanceof ProjectsAgentHttpError && err.status === 422 && err.detail === 'too_small') {
+    return uploadFileTooSmall();
+  }
   if (
     err instanceof ProjectsAgentHttpError &&
     ((err.status === 409 &&

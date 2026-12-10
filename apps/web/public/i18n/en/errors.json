@@ -43,6 +43,7 @@
     "upload_target_forbidden": "Only administrators can add files to the shared documents.",
     "upload_target_unavailable": "The shared documents folder cannot take files right now. Check in Administration that the first folder of the index can be reached and written to.",
     "upload_changed": "The file in the shared documents folder was changed after the upload, so it was not deleted.",
+    "upload_file_too_small": "This file is too small to be indexed, so it was not added to the shared documents.",
     "calculation_requires_project": "Choose a project first: a calculation reads the documents of one project.",
     "calculation_busy": "Another calculation is running. Try again when it is done.",
     "calculation_unavailable": "Calculations are not available right now. Try again later or ask your administrator."
