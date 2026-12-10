@@ -212,8 +212,10 @@ prompt cache off, the server's own timings); no document is read.
 - **Result.** Time to first token and generation speed, compared with the thresholds in the same
   block: slower than `slow_ttft_s` or `slow_generation_tok_s` recommends the next smaller profile
   that runs here, at least as fast as both `fast_*` values the next larger one (ordered by memory
-  floor), otherwise keeping the profile. The job never changes the profile; the admin chooses. The
-  last result is recorded in `state.json` under `benchmark`, with the hardware fingerprint.
+  floor), otherwise keeping the profile. Profiles with the same language model count as one (the
+  current profile, else one made for this kind of hardware), so the advice always names a profile
+  with another model. The job never changes the profile; the admin chooses. The last result is
+  recorded in `state.json` under `benchmark`, with the hardware fingerprint.
 
 ## Network use
 

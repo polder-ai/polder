@@ -127,11 +127,27 @@ def load_bench_config(root: Path) -> BenchConfig:
 # --- the recommendation --------------------------------------------------------------------------
 
 
-def profile_ladder(profiles: Sequence[Profile], fitting: Sequence[str]) -> list[str]:
-    """The ids in ``fitting`` (serving profiles that run here), smallest memory floor first."""
+def profile_ladder(profiles: Sequence[Profile], fitting: Sequence[str], current: str) -> list[str]:
+    """The ids in ``fitting`` (serving profiles that run here), smallest memory floor first.
+
+    Only one profile per language model (``inference.model``) stays, so "smaller" and "larger"
+    always name another model (#377): ``current``; else one made for particular hardware (a
+    non-empty ``match``); else the one listed first in ``fitting``, which starts with the best
+    matches for this computer. A profile without an inference model is never merged.
+    """
     by_id = {profile.id: profile for profile in profiles}
     known = [pid for pid in dict.fromkeys(fitting) if pid in by_id]
-    return sorted(known, key=lambda pid: (memory_floor(by_id[pid]) or 0.0, pid))
+    kept: list[str] = []
+    models: set[str] = set()
+    # A stable sort: profiles that rank the same keep their order in ``fitting``.
+    for pid in sorted(known, key=lambda pid: (pid != current, not by_id[pid].match)):
+        model = (by_id[pid].runtime.get("inference") or {}).get("model")
+        if model in models:
+            continue
+        if model:
+            models.add(model)
+        kept.append(pid)
+    return sorted(kept, key=lambda pid: (memory_floor(by_id[pid]) or 0.0, pid))
 
 
 def recommend(
@@ -139,7 +155,7 @@ def recommend(
 ) -> dict[str, Any]:
     """``{speed, verdict, profile}``: speed slow|ok|fast; verdict keep|smaller|larger.
 
-    ``ladder`` lists the profiles that run on this computer, smallest first. A slow result
+    ``ladder`` is :func:`profile_ladder`'s list, smallest first. A slow result
     with no smaller profile, or a fast one with no larger profile, keeps the profile.
     """
     slow = ttft_s > config.slow_ttft_s or generation_tok_s < config.slow_generation_tok_s
