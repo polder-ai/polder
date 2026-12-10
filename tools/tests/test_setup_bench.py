@@ -39,7 +39,7 @@ CONFIG = setup_bench.BenchConfig(
 )
 
 FAKE_SERVER = r"""
-import json, os, sys
+import json, os, socketserver, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 args = sys.argv[1:]
@@ -93,7 +93,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {})
 
 
-HTTPServer((host, port), Handler).serve_forever()
+class Server(HTTPServer):
+    def server_bind(self):
+        # HTTPServer looks the host name up here, which takes tens of seconds on macOS runners.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+Server((host, port), Handler).serve_forever()
 """
 
 
