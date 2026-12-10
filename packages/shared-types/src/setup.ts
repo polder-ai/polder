@@ -277,6 +277,15 @@ export interface SetupLibreOfficeResult extends LibreOfficeChoice {
   restarted?: string[];
 }
 
+/**
+ * `result` of a succeeded `start-menu-shortcut` job (#234): the shortcut written in the user's
+ * own Start menu folder, and whether it carries the bundle's `polder.ico`.
+ */
+export interface SetupStartMenuShortcutResult {
+  path: string;
+  icon: boolean;
+}
+
 /** What a job's `result` holds once it succeeded, by kind. */
 export type SetupJobResult =
   | SetupHardwareResult
@@ -284,7 +293,8 @@ export type SetupJobResult =
   | SetupFolderResult
   | SetupFindPacksResult
   | SetupFindLibreOfficeResult
-  | SetupLibreOfficeResult;
+  | SetupLibreOfficeResult
+  | SetupStartMenuShortcutResult;
 
 /* ---- job progress (run-all; download fields of download-models.py) -- */
 
@@ -329,7 +339,8 @@ export type SetupJobKind =
   | 'filesystem-root'
   | 'find-packs'
   | 'find-libreoffice'
-  | 'libreoffice';
+  | 'libreoffice'
+  | 'start-menu-shortcut';
 
 export type SetupJobState = 'running' | 'succeeded' | 'failed' | 'cancelled';
 
@@ -424,6 +435,11 @@ export interface SetupStatus {
    * wizard then cannot tell and assumes nothing.
    */
   indexStarted?: boolean;
+  /**
+   * Whether the wizard may offer to add Polder to the Windows Start menu (#234): true only for a
+   * Polder bundle on Windows. Absent when run-all did not say (an older run-all, or no channel).
+   */
+  startMenuShortcut?: boolean;
   /** What run-all could not read, in English. */
   problem?: string;
 }

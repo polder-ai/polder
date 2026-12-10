@@ -125,7 +125,9 @@
       "serviceFailed": "start niet",
       "readyCount": "{{ ready }} van {{ total }} diensten klaar",
       "failures": "Een dienst start niet. `Polder.cmd doctor` (Windows), `./Polder.command doctor` (macOS) of `polder doctor` zegt waarom; het logboek toont `logs` op dezelfde manier.",
-      "skipWait": "Toch verdergaan"
+      "skipWait": "Toch verdergaan",
+      "startMenu": "{{ product }} aan het Startmenu toevoegen, zodat Windows Zoeken het vindt",
+      "startMenuFailed": "{{ product }} kon niet aan het Startmenu worden toegevoegd. Haal het vinkje weg om zonder af te ronden:"
     },
     "index": {
       "title": "Je documenten indexeren",
@@ -177,6 +179,7 @@
       "find-packs": "Zoeken naar modelpakketten.",
       "find-libreoffice": "Zoeken naar een geïnstalleerde LibreOffice.",
       "libreoffice": "LibreOffice controleren en de instelling opslaan.",
+      "start-menu-shortcut": "De snelkoppeling in het Startmenu maken.",
       "download": "De modellen downloaden.",
       "check": "Het modelpakket controleren.",
       "import": "Het modelpakket importeren.",

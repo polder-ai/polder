@@ -130,6 +130,14 @@ export class SetupController {
     return this.setup.setLibreOffice(parseLibreOfficeRequest(body));
   }
 
+  /** Adds Polder to the user's Windows Start menu (#234); takes no body. */
+  @Post('start-menu-shortcut')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Header('Cache-Control', 'no-store')
+  startMenuShortcut(): Promise<SetupJobRef> {
+    return this.setup.addStartMenuShortcut();
+  }
+
   @Get('jobs/:id')
   @Throttle(POLL_THROTTLE)
   @Header('Cache-Control', 'no-store')

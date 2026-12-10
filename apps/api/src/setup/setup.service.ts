@@ -18,7 +18,8 @@
  *     the stored choice, read-only), stale after FIND_LIBREOFFICE_STALE_MS, also reused for
  *     FIND_LIBREOFFICE_REUSE_MS after it succeeded (dropped by setLibreOffice()); its result is
  *     checked field by field (toFindLibreOfficeResult).
- *   - downloadModels(), importPack(), setFolder(), setLibreOffice(): start a job (202
+ *   - downloadModels(), importPack(), setFolder(), setLibreOffice(), addStartMenuShortcut()
+ *     (no arguments, Windows bundle only, #234): start a job (202
  *     `{id, kind, state}`). A `libreoffice` job's result is cut down to what the contract names
  *     (toLibreOfficeResult).
  *   - job(), cancel(): poll and cancel any job by id. A cancel of a job that already finished
@@ -217,6 +218,19 @@ export class SetupService {
     return ref;
   }
 
+  /**
+   * Adds Polder to the user's Start menu (#234). The job takes no arguments: run-all runs the
+   * launcher's shortcut code for its own installation, so nothing from the request reaches it.
+   */
+  async addStartMenuShortcut(): Promise<SetupJobRef> {
+    const channel = this.requireChannel();
+    const ref = toRef(
+      await this.guard('start-menu-shortcut', () => channel.startJob('start-menu-shortcut', {})),
+    );
+    this.logger.log(`setup: Start menu shortcut started (job ${ref.id})`);
+    return ref;
+  }
+
   async job(id: string): Promise<SetupJob> {
     const channel = this.requireChannel();
     return toJob(await this.guard('jobs', () => channel.getJob(id)));
@@ -406,6 +420,9 @@ function toStatus(body: Record<string, unknown>): SetupStatus {
     if (problem) status.problem = problem;
     // Whether an index run ever started; an older run-all does not say, and then neither do we.
     if (typeof setup['index_started'] === 'boolean') status.indexStarted = setup['index_started'];
+    if (typeof setup['start_menu_shortcut'] === 'boolean') {
+      status.startMenuShortcut = setup['start_menu_shortcut'];
+    }
   }
   const reload = body['reload'];
   if (isRecord(reload)) {

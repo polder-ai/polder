@@ -2466,6 +2466,7 @@ export const SETUP_JOB_KINDS: readonly SetupJobKind[] = [
   'find-packs',
   'find-libreoffice',
   'libreoffice',
+  'start-menu-shortcut',
 ];
 export const SETUP_JOB_STATES: readonly SetupJobState[] = [
   'running',

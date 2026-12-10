@@ -74,6 +74,8 @@ const PRODUCT_KEYS = [
   'setup.steps.done.title',
   'setup.steps.finish.body',
   'setup.steps.finish.reloading',
+  'setup.steps.finish.startMenu',
+  'setup.steps.finish.startMenuFailed',
   'setup.steps.finish.title',
   'setup.steps.finished.applied',
   'setup.steps.finished.body',

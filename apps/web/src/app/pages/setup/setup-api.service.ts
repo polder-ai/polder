@@ -116,6 +116,11 @@ export class SetupApiService {
     return this.json<SetupJobRef>('POST', '/libreoffice', request, signal);
   }
 
+  /** Adds Polder to the Windows Start menu (#234); run-all offers it for a Windows bundle only. */
+  startMenuShortcut(signal?: AbortSignal): Promise<SetupJobRef> {
+    return this.json<SetupJobRef>('POST', '/start-menu-shortcut', undefined, signal);
+  }
+
   job(id: string, signal?: AbortSignal): Promise<SetupJob> {
     return this.json<SetupJob>('GET', `/jobs/${encodeURIComponent(id)}`, undefined, signal);
   }

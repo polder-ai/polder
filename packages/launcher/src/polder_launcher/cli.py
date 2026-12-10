@@ -9,6 +9,8 @@
     polder doctor                                check what Polder needs; plain-language fixes
     polder shortcut [--remove]                   (Windows bundle) add or remove the user's
                                                  Start menu shortcut
+    polder tray [--autostart on|off]             (Windows) show the status icon in the tray;
+                                                 opt in or out of starting it with Windows
 
 `polder` starts one supervisor (``tools/run-all.py --detached``) and talks to it through its
 loopback control channel; it never starts a service itself. Exit codes: 0 done, 1 failed,
@@ -39,7 +41,7 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from polder_launcher import doctor, shortcut
+from polder_launcher import doctor, shortcut, tray
 from polder_launcher.client import (
     ChannelError,
     ControlClient,
@@ -908,6 +910,49 @@ def cmd_shortcut(args: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def cmd_tray(args: argparse.Namespace, ctx: Context) -> int:
+    """Start the tray icon in its own windowless process, or switch its autostart (#236)."""
+    if ctx.platform != "win32":
+        ctx.out("The status icon exists only on Windows for now.")
+        return EXIT_FAILED
+    installation = ctx.load()
+    if args.autostart:
+        from polder_launcher.tray_win32 import WinRegistry
+
+        autostart = tray.Autostart(WinRegistry(), installation)
+        if autostart.enabled() != (args.autostart == "on"):
+            autostart.toggle()
+        ctx.out(
+            "The status icon starts with Windows."
+            if args.autostart == "on"
+            else "The status icon no longer starts with Windows."
+        )
+        return EXIT_OK
+    # Its own process: not this console's, not run-all's job, so closing either leaves it.
+    common: dict[str, Any] = {
+        "cwd": str(installation.root),
+        "env": installation.env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    command = tray.tray_command(installation)
+    try:
+        ctx.popen(command, creationflags=tray.TRAY_CREATION_FLAGS, **common)
+    except PermissionError:
+        # This window's job does not allow breakaway (as in spawn_detached): the icon may then
+        # close with this window.
+        ctx.out(
+            "Warning: the icon could not be started outside this window's job; it may close "
+            "when this window closes."
+        )
+        flags = tray.TRAY_CREATION_FLAGS & ~tray.CREATE_BREAKAWAY_FROM_JOB
+        ctx.popen(command, creationflags=flags, **common)
+    ctx.out("The Polder icon is in the notification area of the taskbar.")
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -965,6 +1010,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     link.add_argument("--remove", action="store_true", help="remove the Start menu shortcut")
     link.set_defaults(handler=cmd_shortcut)
+
+    icon = sub.add_parser("tray", help="(Windows) show Polder's status icon in the tray")
+    icon.add_argument(
+        "--autostart",
+        choices=("on", "off"),
+        default="",
+        help="start the icon when you sign in to Windows (on), or no longer (off)",
+    )
+    icon.set_defaults(handler=cmd_tray)
     return parser
 
 
