@@ -337,7 +337,7 @@
   },
   "libreoffice": {
     "title": "Older Office files",
-    "intro": "Polder reads older Word and Excel files (.doc and .xls) with its own readers, which read text and numbers. LibreOffice reads more of them, such as files with images or from Word 6 and 95. Polder never ships or downloads LibreOffice. You can switch on a copy that is already installed on this computer; Polder checks it first and keeps it in its own protected profile. You keep that copy up to date yourself.",
+    "intro": "Polder reads older Word and Excel files (.doc and .xls) with its own readers, which read text and numbers. LibreOffice reads more of them, such as files with images or from Word 6 and 95. Polder never ships or downloads LibreOffice. You can switch on a copy that is already installed on this computer; Polder checks it first and keeps it in its own protected profile. You keep that copy up to date yourself. Files you upload to a project or add to an incognito chat are always read with the built-in readers.",
     "notHere": "This setting is available in single-user installations only. An installation with sign-in is set up by its operators.",
     "stateUnknown": "Looking for the current setting…",
     "stateUnreadable": "The current setting is not known. Search again to read it.",

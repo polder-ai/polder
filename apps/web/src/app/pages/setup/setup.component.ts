@@ -1221,7 +1221,7 @@ export class SetupPageComponent {
   protected readonly shortcutDone = signal(false);
   /** The "Test this computer" job of this visit (#313); optional, never needed to finish. */
   protected readonly benchJob = signal<SetupJob | null>(null);
-  /** Why the computer test failed or was cancelled (run-all's text). */
+  /** Why the computer test failed (run-all's text); a cancelled test is not a failure. */
   protected readonly benchError = signal<string | null>(null);
   protected readonly benchRunning = computed(() => this.benchJob()?.state === 'running');
   protected readonly benchResult = computed<SetupBenchmarkResult | null>(() => {
@@ -1736,7 +1736,7 @@ export class SetupPageComponent {
         job = await this.api.job(ref.id, this.abort.signal);
         this.benchJob.set(job);
       }
-      if (job.state === 'failed' || job.state === 'cancelled') {
+      if (job.state === 'failed') {
         this.benchError.set(job.error ?? job.state);
       }
     } catch (err) {

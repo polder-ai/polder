@@ -15,18 +15,21 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import setup_bench
 import setup_jobs
-from polder_sdk.hardware import HardwareReport
-from polder_sdk.profile import STATE_KEY, record_benchmark
+from polder_sdk.hardware import CpuInfo, GpuInfo, HardwareReport, MemoryInfo
+from polder_sdk.profile import STATE_KEY, Profile, load_profile, record_benchmark
 from setup_jobs import JobContext, JobError
 
 TOOLS = Path(__file__).resolve().parent.parent
+PROFILES = TOOLS.parent / "profiles"
 PY = ("/usr/bin/python3",)
+GIB = 1024**3
 
 CONFIG = setup_bench.BenchConfig(
     prompt_tokens=400,
@@ -184,6 +187,107 @@ LADDER = ["small", "medium", "large"]
 def test_recommend(ttft, gen, current, expected):
     advice = setup_bench.recommend(ttft, gen, CONFIG, current, LADDER)
     assert (advice["speed"], advice["verdict"], advice["profile"]) == expected
+
+
+# --- one profile per model, with the shipped profiles (#377) -------------------------------------
+
+
+def _mac(memory_gb: int) -> HardwareReport:
+    size = memory_gb * GIB
+    return HardwareReport(
+        os="macos",
+        platform="Darwin",
+        arch="arm64",
+        cpu=CpuInfo(name="Apple M5 Pro", neon=True),
+        memory=MemoryInfo(visible_bytes=size, installed_bytes=size),
+        gpus=[
+            GpuInfo(
+                source="system_profiler",
+                name="Apple M5 Pro",
+                vendor="apple",
+                shared_memory_bytes=size,
+                unified_memory=True,
+            )
+        ],
+    )
+
+
+def _ryzen_ai_max() -> HardwareReport:
+    """128 GB under Windows with 32 GB assigned to the iGPU."""
+    return HardwareReport(
+        os="windows",
+        platform="Windows",
+        arch="x86_64",
+        cpu=CpuInfo(name="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"),
+        memory=MemoryInfo(visible_bytes=95 * GIB, installed_bytes=128 * GIB),
+        gpus=[
+            GpuInfo(
+                source="dxgi",
+                name="AMD Radeon(TM) 8060S Graphics",
+                vendor="amd",
+                vendor_id="0x1002",
+                dedicated_memory_bytes=32 * GIB,
+                shared_memory_bytes=47 * GIB,
+            )
+        ],
+    )
+
+
+FAST = (0.5, 500.0)
+SLOW = (500.0, 0.5)
+
+
+@pytest.mark.parametrize(
+    ("report", "current", "speed", "expected"),
+    [
+        (_mac(64), "apple-silicon-16gb", FAST, ("larger", "apple-silicon-32gb")),
+        (_mac(64), "apple-silicon-16gb", SLOW, ("keep", "apple-silicon-16gb")),
+        (_mac(64), "cpu-16gb", FAST, ("larger", "apple-silicon-32gb")),
+        (_mac(64), "apple-silicon-32gb", SLOW, ("smaller", "apple-silicon-16gb")),
+        (_mac(64), "apple-silicon-32gb", FAST, ("larger", "apple-silicon-64gb")),
+        (_mac(64), "apple-silicon-48gb", FAST, ("keep", "apple-silicon-48gb")),
+        (_mac(64), "apple-silicon-48gb", SLOW, ("smaller", "apple-silicon-32gb")),
+        (_mac(64), "apple-silicon-64gb", SLOW, ("smaller", "apple-silicon-32gb")),
+        (_mac(48), "apple-silicon-32gb", FAST, ("larger", "apple-silicon-48gb")),
+        (_mac(32), "apple-silicon-32gb", SLOW, ("smaller", "apple-silicon-16gb")),
+        (_mac(16), "apple-silicon-16gb", FAST, ("keep", "apple-silicon-16gb")),
+        (_ryzen_ai_max(), "amd-unified-64gb", SLOW, ("keep", "amd-unified-64gb")),
+        (_ryzen_ai_max(), "cpu-16gb", FAST, ("keep", "cpu-16gb")),
+    ],
+)
+def test_the_job_never_advises_a_profile_with_the_same_model(
+    tmp_path, monkeypatch, capsys, report, current, speed, expected
+):
+    """The whole job step, so the candidates are the ones real hardware facts give."""
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(PROFILES))
+    monkeypatch.setenv("POLDER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr("polder_sdk.hardware.detect_hardware", lambda: report)
+    monkeypatch.setattr(setup_jobs, "installed_models_present", lambda tools, profile: True)
+    stub = SimpleNamespace(BenchError=RuntimeError, default_url=lambda tools, profile: None)
+    monkeypatch.setattr(setup_jobs, "_load_tool", lambda *args: stub)
+    target = SimpleNamespace(model_file=Path("fake.gguf"), command=[], env={}, key_env="KEY")
+    monkeypatch.setattr(setup_bench, "inference_spec", lambda root, profile: {})
+    monkeypatch.setattr(setup_bench, "build_target", lambda *args: target)
+    ttft, gen = speed
+    measured = setup_bench.Measured(
+        prompt_tokens=4000, prompt_tok_s=100.0, generation_tok_s=gen, ttft_s=ttft
+    )
+    monkeypatch.setattr(setup_bench, "run_benchmark", lambda **kwargs: (measured, "started"))
+
+    assert setup_jobs._step_benchmark(TOOLS.parent, current) == 0
+
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])["result"]
+    assert (result["verdict"], result["recommended_profile"]) == expected
+
+
+def test_a_profile_without_an_inference_model_is_never_merged():
+    profiles = [
+        load_profile("cpu-16gb", directory=PROFILES),
+        Profile(id="bare-a", role="serving"),
+        Profile(id="bare-b", role="serving", runtime={"inference": {"ctx_size": 8192}}),
+    ]
+    ladder = setup_bench.profile_ladder(profiles, ["cpu-16gb", "bare-a", "bare-b"], "cpu-16gb")
+    assert sorted(ladder) == ["bare-a", "bare-b", "cpu-16gb"]
 
 
 # --- the server lifecycle ------------------------------------------------------------------------

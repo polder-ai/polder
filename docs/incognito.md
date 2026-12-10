@@ -41,7 +41,9 @@ A session ends, and Polder deletes its questions, answers, and files, when:
 - **The conversation** lives only in the gateway's memory. No row goes to its database, and the
   server tells the browser not to cache any answer (`Cache-Control: no-store`).
 - **The files** live in the filesystem agent's `projects.ephemeral_dir`, one folder per session,
-  until the session ends. The agent's own temporary files for them go in that folder too.
+  until the session ends. The agent's own temporary files for them go in that folder too. Its
+  built-in readers always read them, also when
+  [LibreOffice](operations/settings.md#older-office-files-an-installed-libreoffice) is switched on.
 - **A question** searches the shared sources the user may read, read-only, plus the session's own
   files.
 - **The logs** carry session ids, sizes, and checksums, never a question or a file name.

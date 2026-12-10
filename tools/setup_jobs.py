@@ -1764,7 +1764,7 @@ def _step_benchmark(root: Path, profile_arg: str | None) -> int:
         return 1
     fitting = [c.profile_id for c in selection.candidates]
     fitting += [c.profile_id for c in smaller_alternatives(report, profiles, exclude=fitting)]
-    ladder = setup_bench.profile_ladder(profiles, [*fitting, profile_id])
+    ladder = setup_bench.profile_ladder(profiles, [*fitting, profile_id], profile_id)
     bench = _load_tool(tools, "bench-inference.py", "polder_bench_inference_for_jobs")
     run_all = _load_tool(tools, "run-all.py", "polder_run_all_for_jobs")
     spec = setup_bench.inference_spec(root, profile_id)
