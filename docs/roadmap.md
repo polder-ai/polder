@@ -232,7 +232,8 @@ In detail:
       [#271](https://github.com/polder-ai/polder/issues/271),
       [#272](https://github.com/polder-ai/polder/issues/272),
       [#274](https://github.com/polder-ai/polder/issues/274))
-- [ ] The setup wizard also offers smaller profiles than the recommended one
+- [x] The setup wizard also offers smaller profiles than the recommended one, with the download
+      size and disk space of each
       ([#279](https://github.com/polder-ai/polder/issues/279))
 - [x] Apple Silicon serving profiles per memory class: a larger model for 32 to 36 GB, and new
       profiles for 48 GB and for 64 GB or more. Measured on one 64 GB Mac; speed on 16, 32, and

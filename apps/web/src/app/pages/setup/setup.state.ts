@@ -241,6 +241,41 @@ export function notRecommended(result: SetupHardwareResult, id: string): boolean
   return result.candidates.some((c) => c.profile_id === id && c.recommended === false);
 }
 
+/** The figures the wizard shows for one profile's download (#279), as text for translation. */
+export interface DownloadFigures {
+  /** Download size, such as "4.4 GB" (10^9 bytes, in the page's language). */
+  download: string;
+  /** Free space to keep in the models folder, in the same unit. */
+  disk: string;
+  /** Rough download time in whole minutes at `speed`. */
+  minutes: number;
+  /** The connection speed in Mbit/s. */
+  speed: number;
+}
+
+/**
+ * What profile `id` downloads and needs on disk, from the hardware result (the `size` fields
+ * of `tools/models.yaml`); null when the result has no figures for it.
+ */
+export function downloadFigures(
+  result: SetupHardwareResult | null,
+  id: string | null,
+  lang: string,
+): DownloadFigures | null {
+  const figures = id ? result?.downloads?.[id] : undefined;
+  const speed = result?.download_mbit_s;
+  if (!figures || !speed || !Number.isFinite(speed) || speed <= 0) return null;
+  const { download_bytes: download, disk_bytes: disk } = figures;
+  // A profile with no sized download (no GGUF files) shows the general note instead.
+  if (!Number.isFinite(download) || !Number.isFinite(disk) || download <= 0) return null;
+  return {
+    download: formatGigabytes(download, lang),
+    disk: formatGigabytes(disk, lang),
+    minutes: Math.max(1, Math.ceil((download * 8) / (speed * 1e6) / 60)),
+    speed,
+  };
+}
+
 /** The hardware job's result, when it succeeded and holds one. */
 export function hardwareResult(job: SetupJob | null): SetupHardwareResult | null {
   if (job?.kind !== 'hardware' || job.state !== 'succeeded' || job.result === null) return null;

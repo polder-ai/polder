@@ -64,6 +64,8 @@ import {
   type SetupStep,
   type WizardMemory,
   deriveStep,
+  downloadFigures,
+  type DownloadFigures,
   folderWarnings,
   formatDateTime,
   formatGigabytes,
@@ -289,6 +291,11 @@ function restartedServices(job: SetupJob): string[] {
                             'setup.steps.hardware.notRecommendedTag' | transloco
                           }}</span>
                         }
+                        @if (downloadFor(id); as figures) {
+                          <span class="muted" [attr.data-testid]="'profile-download-' + id">{{
+                            'setup.steps.hardware.download' | transloco: figures
+                          }}</span>
+                        }
                       </label>
                     }
                   </fieldset>
@@ -368,8 +375,12 @@ function restartedServices(job: SetupJob): string[] {
                           </li>
                         </ul>
                         <p>{{ 'setup.steps.models.network.nothingElse' | transloco: params() }}</p>
-                        <p class="muted" data-testid="size-note">
-                          {{ 'setup.steps.models.network.sizes' | transloco }}
+                        <p data-testid="size-note">
+                          @if (downloadFor(profile()); as figures) {
+                            {{ 'setup.steps.models.network.size' | transloco: figures }}
+                          } @else {
+                            {{ 'setup.steps.models.network.sizeUnknown' | transloco }}
+                          }
                         </p>
                         <div class="actions">
                           <button
@@ -1073,6 +1084,10 @@ export class SetupPageComponent {
   protected isNotRecommended(id: string): boolean {
     const result = this.hardware();
     return result !== null && notRecommended(result, id);
+  }
+  /** Download size, disk space and rough time of a profile, when the hardware step gave them. */
+  protected downloadFor(id: string | null): DownloadFigures | null {
+    return downloadFigures(this.hardware(), id, this.language.lang());
   }
   protected readonly hardwareSummary = computed(() => {
     const hw = this.hardware()?.hardware;

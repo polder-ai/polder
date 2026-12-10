@@ -101,6 +101,15 @@ memory_fit:
   # memory is not nearly full
   system_reserve_gb: 3.0
 
+# What the setup wizard shows per profile before a download (#279): the download is the sum of
+# the `size` fields of the profile's gguf entries (Hugging Face snapshots have no size here and
+# add about 0.5 GB), the disk space it asks for adds `headroom_fraction` on top, and the rough
+# time is at `reference_mbit_s`. tools/download-models.py stops before a download that does not
+# fit the free space of the models folder.
+download_estimate:
+  headroom_fraction: 0.25
+  reference_mbit_s: 100
+
 models:
   # --- Embeddings ---------------------------------------------------------------
   # bge-m3 in F16 for the shared embedding server (llama-server on :8010) that

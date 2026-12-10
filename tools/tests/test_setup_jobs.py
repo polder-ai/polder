@@ -1541,3 +1541,37 @@ def test_a_non_recommended_serving_profile_is_accepted_by_the_download_job(insta
     )
 
     assert plan.result == {"profile": "apple-silicon-16gb", "recorded": True}
+
+
+def test_the_hardware_step_gives_every_choice_its_download_and_disk_space(
+    monkeypatch, tmp_path, capsys
+):
+    """The sizes come from tools/models.yaml, so the wizard shows them before a download (#279)."""
+    inventory = yaml.safe_load((REPO_ROOT / "tools" / "models.yaml").read_text(encoding="utf-8"))
+    headroom = inventory["download_estimate"]["headroom_fraction"]
+
+    def gguf_bytes(profile_id: str) -> int:
+        return sum(
+            entry["size"]
+            for entry in inventory["models"]
+            if entry.get("kind", "gguf") == "gguf"
+            and (not entry.get("profiles") or profile_id in entry["profiles"])
+        )
+
+    result = _step_hardware_result(monkeypatch, tmp_path, _mac(64), capsys)
+
+    downloads = result["downloads"]
+    assert set(downloads) == set(setup_jobs.profile_ids(result))
+    for profile_id, figures in downloads.items():
+        assert figures["download_bytes"] == gguf_bytes(profile_id) > 0
+        assert figures["disk_bytes"] == int(figures["download_bytes"] * (1 + headroom))
+    largest, smallest = downloads["apple-silicon-64gb"], downloads["apple-silicon-16gb"]
+    assert largest["download_bytes"] > smallest["download_bytes"]
+    assert result["download_mbit_s"] == inventory["download_estimate"]["reference_mbit_s"]
+
+
+def test_profile_downloads_is_empty_without_an_estimate_block(tmp_path):
+    models_yaml = tmp_path / "models.yaml"
+    models_yaml.write_text("models: []\n", encoding="utf-8")
+
+    assert setup_jobs.profile_downloads(models_yaml, ["cpu-16gb"]) == {}
