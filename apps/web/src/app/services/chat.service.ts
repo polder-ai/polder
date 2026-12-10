@@ -646,30 +646,20 @@ export class ChatService {
   }
 
   private handleFatal(text: I18nText, message: string): void {
-    // Replace the in-flight assistant placeholder with an error message,
-    // keeping prior conversation history intact. Text that already streamed
-    // in (e.g. the connection dropped mid-answer) stays as a partial answer;
-    // the error block below it still offers a retry.
+    // Drop the in-flight assistant placeholder and show only the inline error
+    // block, keeping prior conversation history intact: an error bubble would
+    // repeat its text and retry (#272). Text that already streamed in (e.g.
+    // the connection dropped mid-answer) stays as a partial answer; the error
+    // block below it still offers a retry.
     const id = this.currentAssistantId;
     const keptPartial = this.keepPartialAnswer();
     this._error.set(message);
     this._errorState.set({ kind: 'fatal', text, detail: message });
     if (id && !keptPartial) {
-      this.replaceWithError(id, text.key, message);
+      this._messages.update((msgs) => msgs.filter((m) => m.id !== id));
     }
     this.abortInternal({ markCancelled: false });
     this.finalizeStream();
-  }
-
-  /** Turns the message `id` into an error bubble showing `errorKey`. */
-  private replaceWithError(id: string, errorKey: string, detail: string): void {
-    this._messages.update((msgs) =>
-      msgs.map((m) =>
-        m.id === id
-          ? { id: m.id, role: 'error' as const, content: detail, errorKey, createdAt: m.createdAt }
-          : m,
-      ),
-    );
   }
 
   private abortInternal(opts: { markCancelled: boolean }): void {

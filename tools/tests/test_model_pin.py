@@ -28,6 +28,16 @@ def model(tmp_path: Path) -> Path:
     return path
 
 
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        # Windows without the right to create symlinks.
+        pytest.skip("this machine cannot create symlinks")
+
+
 def test_a_matching_model_is_hashed_once_then_trusted_by_its_stamp(model, monkeypatch):
     assert model_pin.verify_model(model, PIN.upper()) == "hashed"
     assert json.loads(model_pin.stamp_path(model).read_text())["sha256"] == PIN
@@ -83,9 +93,6 @@ def test_find_pin_matches_the_file_not_the_spelling(tmp_path):
     assert model_pin.find_pin(inventory, tmp_path / "models" / ".." / "models" / "b.gguf", to_path)[
         0
     ]
-    link = tmp_path / "link.gguf"
-    link.symlink_to(b)
-    assert model_pin.find_pin(inventory, link, to_path) == (True, "ab" * 32)
     # An entry without a pin is found, with no pin; an unknown file and a non-GGUF entry are not.
     assert model_pin.find_pin(inventory, tmp_path / "models" / "c.gguf", to_path) == (True, None)
     assert model_pin.find_pin(inventory, tmp_path / "models" / "a.gguf", to_path) == (False, None)
@@ -93,6 +100,10 @@ def test_find_pin_matches_the_file_not_the_spelling(tmp_path):
     for broken in (None, {}, {"models": 5}, "text"):
         with pytest.raises(model_pin.ModelPinError, match="no `models:` list"):
             model_pin.find_pin(broken, b, to_path)
+    # A link to the file finds the pin too. Last: a machine without symlinks skips from here.
+    link = tmp_path / "link.gguf"
+    _symlink_or_skip(link, b)
+    assert model_pin.find_pin(inventory, link, to_path) == (True, "ab" * 32)
 
 
 def test_a_same_size_edit_with_the_old_mtime_is_caught_by_the_change_time(model):
@@ -111,7 +122,7 @@ def test_a_stamp_that_is_not_a_plain_file_is_not_trusted(model, tmp_path):
     model_pin.verify_model(model, PIN)
     real.write_text(model_pin.stamp_path(model).read_text())
     model_pin.stamp_path(model).unlink()
-    model_pin.stamp_path(model).symlink_to(real)
+    _symlink_or_skip(model_pin.stamp_path(model), real)
     assert model_pin.verify_model(model, PIN) == "hashed"  # hashed again, then rewritten
     assert not model_pin.stamp_path(model).is_symlink()
 

@@ -1104,11 +1104,20 @@ class LlamaSettings:
 def models_inventory_path(name: str, inventory: Path | None = None) -> str:
     """`target_path` of the GGUF entry `name` in tools/models.yaml.
 
-    Raises ValueError when there is no such entry or it is not a single GGUF file.
+    Raises ValueError when the inventory cannot be read, there is no such entry, or it is not
+    a single GGUF file.
     """
     inventory = inventory or MODELS_INVENTORY
-    raw = yaml.safe_load(inventory.read_text(encoding="utf-8")) or {}
-    for entry in raw.get("models") or []:
+    try:
+        raw = yaml.safe_load(inventory.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise ValueError(f"cannot read {inventory.name} to find model {name!r}: {exc}") from exc
+    models = raw.get("models") if isinstance(raw, dict) else None
+    if not isinstance(models, list):
+        raise ValueError(
+            f"cannot read {inventory.name} to find model {name!r}: it has no `models:` list"
+        )
+    for entry in models:
         if isinstance(entry, dict) and entry.get("name") == name:
             target = entry.get("target_path")
             if entry.get("kind") != "gguf" or not isinstance(target, str) or not target:

@@ -190,7 +190,13 @@ def test_a_marked_bundle_json_on_macos_is_a_problem_that_points_to_the_install_g
 def test_a_linked_bundle_json_is_not_looked_at(complete, tmp_path):
     target = tmp_path / "elsewhere.json"
     (complete.root / "bundle.json").replace(target)
-    (complete.root / "bundle.json").symlink_to(target)
+    try:
+        (complete.root / "bundle.json").symlink_to(target)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        # Windows without the right to create symlinks.
+        pytest.skip("this machine cannot create symlinks")
 
     def never(path: Path) -> bool:
         raise AssertionError("the mark of a link's target says nothing about this folder")

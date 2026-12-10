@@ -68,6 +68,8 @@ def _node_root(tmp_path, monkeypatch, content="26\n"):
 
 def test_a_missing_node_names_the_lts_from_node_version(tmp_path, monkeypatch, capsys):
     _node_root(tmp_path, monkeypatch)
+    # Not only PATH: a uv in ~/.local/bin would be found and asked for its version.
+    monkeypatch.setattr(setup, "find_uv", lambda: None)
     monkeypatch.setattr(setup.shutil, "which", lambda name: None)
     monkeypatch.setattr(setup, "pnpm_command", lambda: ["/bin/pnpm"])
     instance = setup.Setup(_args(extra=[]), "cpu-16gb", ("node",))
