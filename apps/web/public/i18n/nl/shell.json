@@ -5,7 +5,8 @@
     "adminAudit": "Wijzigingslog · Beheer · {{ product }}",
     "adminSettings": "Instellingen · Beheer · {{ product }}",
     "adminIndexing": "Indexeren · Beheer · {{ product }}",
-    "projects": "Projecten · {{ product }}"
+    "projects": "Projecten · {{ product }}",
+    "incognito": "Incognito · {{ product }}"
   },
   "skipToConversation": "Spring naar het gesprek",
   "header": {
@@ -57,5 +58,15 @@
       "default": "Standaard",
       "none": "geen"
     }
+  },
+  "incognito": {
+    "toggle": "Incognitogesprek",
+    "newChat": "Nieuw incognitogesprek",
+    "strip": "Incognito: niet bewaard. Bestanden die je hier toevoegt, worden verwijderd als je weggaat, dit tabblad sluit of Polder herstart.",
+    "leave": "Verlaten",
+    "confirmTitle": "Dit incognitogesprek verlaten?",
+    "confirmMessage": "De vragen, antwoorden en bestanden worden uit Polder verwijderd. Je kunt dit gesprek niet meer openen.",
+    "confirmOk": "Verlaten en verwijderen",
+    "projectsOff": "Een incognitogesprek antwoordt uit de gedeelde bronnen en de bestanden die je hier toevoegt. Projecten zijn er niet beschikbaar."
   }
 }

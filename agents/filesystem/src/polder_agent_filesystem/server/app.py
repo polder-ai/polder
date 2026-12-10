@@ -16,6 +16,9 @@ Endpoints:
                               (bearer token; see polder_agent_filesystem.projects.api)
     /uploads/...              uploads into the shared documents folder, for the API gateway
                               only (the same bearer token; see polder_agent_filesystem.uploads.api)
+    /ephemeral/...            incognito sessions, for the API gateway only (the same bearer
+                              token; see polder_agent_filesystem.projects.ephemeral); the
+                              ephemeral directory is wiped before the first request is served
 
 The status page text comes from the message catalog of ``settings.language``; every value
 interpolated into its HTML is escaped. JSON responses and error details are English API text.
@@ -25,6 +28,8 @@ import asyncio
 import hmac
 import logging
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -46,6 +51,9 @@ from polder_agent_filesystem.projects.api import (
     ProjectsService,
     build_router,
 )
+from polder_agent_filesystem.projects.ephemeral import PATH_PREFIX as EPHEMERAL_PATH_PREFIX
+from polder_agent_filesystem.projects.ephemeral import EphemeralService
+from polder_agent_filesystem.projects.ephemeral import build_router as build_ephemeral_router
 from polder_agent_filesystem.projects.jobs import JobRunner
 from polder_agent_filesystem.rag import search as search_mod
 from polder_agent_filesystem.rag.media_filter import filter_boilerplate_images
@@ -100,17 +108,28 @@ def create_app(
     *,
     projects_token: str | None = None,
     projects_runner: JobRunner | None = None,
+    ephemeral_runner: JobRunner | None = None,
 ) -> FastAPI:
     """Build the agent's app.
 
     ``projects_token`` is the per-run token of the /projects and /uploads routes (the caller
     reads it from ``POLDER_FILESYSTEM_PROJECTS_TOKEN``); None leaves them answering 503.
-    ``projects_runner`` replaces the ingest subprocess (tests). ``scheduler`` also starts the
+    ``projects_runner`` and ``ephemeral_runner`` replace the ingest subprocess of projects and
+    of incognito sessions (tests). ``scheduler`` also starts the
     pipeline run an upload into the documents folder asks for.
     """
     projects = ProjectsService(settings, projects_token, runner=projects_runner)
-    app = FastAPI(title=settings.pipeline.name, lifespan=projects.lifespan)
+    ephemeral = EphemeralService(settings, projects_token, runner=ephemeral_runner)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # The ephemeral wipe comes first and has no condition (ADR 0020): before any request.
+        async with ephemeral.lifespan(app), projects.lifespan(app):
+            yield
+
+    app = FastAPI(title=settings.pipeline.name, lifespan=lifespan)
     app.state.projects = projects
+    app.state.ephemeral = ephemeral
     # Checked before any /projects body is read; every other route keeps its own rules.
     app.add_middleware(
         BearerTokenMiddleware,
@@ -126,10 +145,18 @@ def create_app(
         path_prefix=UPLOADS_PATH_PREFIX,
         unavailable_detail=PROJECTS_UNAVAILABLE,
     )
+    # Incognito sessions depend on projects (ADR 0020): the same token, checked before a body.
+    app.add_middleware(
+        BearerTokenMiddleware,
+        token=ephemeral.active_token,
+        path_prefix=EPHEMERAL_PATH_PREFIX,
+        unavailable_detail=PROJECTS_UNAVAILABLE,
+    )
     uploads = UploadsService(settings, db, available=projects.available, scheduler=scheduler)
     app.state.uploads = uploads
     app.include_router(build_router(projects))
     app.include_router(build_uploads_router(uploads))
+    app.include_router(build_ephemeral_router(ephemeral))
     ask_lock = asyncio.Lock()
     media_store = MediaStore(Path(settings.media.dir))
     messages = message_catalog(settings.language)

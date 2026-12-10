@@ -20,7 +20,10 @@
     "calculateNone": "First choose a project under the box",
     "calculatePill": "Calculate",
     "calculateRemove": "Remove Calculate",
-    "placeholderCalculate": "What should be calculated? For example: the average price of item X"
+    "placeholderCalculate": "What should be calculated? For example: the average price of item X",
+    "placeholderIncognito": "Ask privately…",
+    "addToIncognito": "Add to this incognito chat",
+    "addToIncognitoHint": "Deleted from Polder when you leave"
   },
   "filePill": {
     "group": "Attached file",

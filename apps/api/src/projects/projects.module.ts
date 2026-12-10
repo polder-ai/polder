@@ -118,6 +118,8 @@ export function projectsAuthFactory(
     PROJECTS_CONFIG,
     ProjectsEnabledGuard,
     ProjectUploadLimitInterceptor,
+    // For IncognitoModule (ADR 0020): the size cap without ProjectsService.
+    PROJECT_MAX_FILE_SIZE_MB,
   ],
 })
 export class ProjectsModule {}

@@ -581,8 +581,26 @@ export class ProjectsAgentClient {
     maxBytes: number,
     options: ProjectsCallOptions = {},
   ): Promise<AgentStoredDocument> {
+    return this.putDocumentAt(
+      this.projectPath(projectId),
+      documentId,
+      extension,
+      bytes,
+      maxBytes,
+      options,
+    );
+  }
+
+  private async putDocumentAt(
+    base: string,
+    documentId: string,
+    extension: string,
+    bytes: Buffer,
+    maxBytes: number,
+    options: ProjectsCallOptions,
+  ): Promise<AgentStoredDocument> {
     const query = new URLSearchParams({ ext: extension, max_bytes: String(Math.floor(maxBytes)) });
-    const route = `${this.documentPath(projectId, documentId)}?${query.toString()}`;
+    const route = `${base}/documents/${encodeURIComponent(documentId)}?${query.toString()}`;
     const body = await this.call('PUT', route, { ...options, bytes });
     if (
       !isRecord(body) ||
@@ -591,7 +609,7 @@ export class ProjectsAgentClient {
       typeof body['sha256'] !== 'string' ||
       typeof body['sizeBytes'] !== 'number'
     ) {
-      throw new ProjectsAgentResponseError('PUT /projects/{pid}/documents/{did}');
+      throw new ProjectsAgentResponseError('PUT {base}/documents/{did}');
     }
     return {
       id: documentId,
@@ -606,7 +624,14 @@ export class ProjectsAgentClient {
     projectId: string,
     options: ProjectsCallOptions = {},
   ): Promise<AgentDocumentStatus[]> {
-    const body = await this.call('GET', `${this.projectPath(projectId)}/documents`, options);
+    return this.listDocumentsAt(this.projectPath(projectId), options);
+  }
+
+  private async listDocumentsAt(
+    base: string,
+    options: ProjectsCallOptions,
+  ): Promise<AgentDocumentStatus[]> {
+    const body = await this.call('GET', `${base}/documents`, options);
     const docs = isRecord(body) ? body['documents'] : undefined;
     if (!Array.isArray(docs)) {
       throw new ProjectsAgentResponseError('GET /projects/{pid}/documents');
@@ -660,7 +685,16 @@ export class ProjectsAgentClient {
     topK: number,
     options: ProjectsCallOptions = {},
   ): Promise<AgentProjectHit[]> {
-    const body = await this.call('POST', `${this.projectPath(projectId)}/search`, {
+    return this.searchAt(this.projectPath(projectId), query, topK, options);
+  }
+
+  private async searchAt(
+    base: string,
+    query: string,
+    topK: number,
+    options: ProjectsCallOptions,
+  ): Promise<AgentProjectHit[]> {
+    const body = await this.call('POST', `${base}/search`, {
       ...options,
       json: { query, topK },
     });
@@ -835,6 +869,85 @@ export class ProjectsAgentClient {
     }
     if (!res.body) throw new ProjectsAgentResponseError(CALCULATION_ROUTE);
     return calculationEvents(res.body, failure);
+  }
+
+  /* ---- incognito sessions (ADR 0020): the agent's /ephemeral routes ---------------------- */
+
+  /** `PUT /ephemeral/{sid}`: creates the session's directory; an upload never creates one. */
+  async createSession(sessionId: string, options: ProjectsCallOptions = {}): Promise<void> {
+    await this.call('PUT', this.sessionPath(sessionId), options);
+  }
+
+  /** `PUT /ephemeral/{sid}/documents/{did}?ext=&max_bytes=`: as putDocument, into the session. */
+  async putSessionDocument(
+    sessionId: string,
+    documentId: string,
+    extension: string,
+    bytes: Buffer,
+    maxBytes: number,
+    options: ProjectsCallOptions = {},
+  ): Promise<AgentStoredDocument> {
+    return this.putDocumentAt(
+      this.sessionPath(sessionId),
+      documentId,
+      extension,
+      bytes,
+      maxBytes,
+      options,
+    );
+  }
+
+  /** `GET /ephemeral/{sid}/documents`: the live status of each of the session's files. */
+  async listSessionDocuments(
+    sessionId: string,
+    options: ProjectsCallOptions = {},
+  ): Promise<AgentDocumentStatus[]> {
+    return this.listDocumentsAt(this.sessionPath(sessionId), options);
+  }
+
+  /** `DELETE /ephemeral/{sid}/documents/{did}`: false when the agent did not know it (404). */
+  async deleteSessionDocument(
+    sessionId: string,
+    documentId: string,
+    options: ProjectsCallOptions = {},
+  ): Promise<boolean> {
+    try {
+      await this.call(
+        'DELETE',
+        `${this.sessionPath(sessionId)}/documents/${encodeURIComponent(documentId)}`,
+        options,
+      );
+      return true;
+    } catch (err) {
+      if (err instanceof ProjectsAgentHttpError && err.status === 404) return false;
+      throw err;
+    }
+  }
+
+  /** `POST /ephemeral/{sid}/search`: the best `topK` chunks of the session's ready files. */
+  async searchSession(
+    sessionId: string,
+    query: string,
+    topK: number,
+    options: ProjectsCallOptions = {},
+  ): Promise<AgentProjectHit[]> {
+    return this.searchAt(this.sessionPath(sessionId), query, topK, options);
+  }
+
+  /** `DELETE /ephemeral/{sid}`: removes the session and all its files (idempotent). */
+  async deleteSession(sessionId: string, options: ProjectsCallOptions = {}): Promise<void> {
+    await this.call('DELETE', this.sessionPath(sessionId), options);
+  }
+
+  /** `DELETE /ephemeral`: removes every session; the agent's count of removed sessions. */
+  async deleteAllSessions(options: ProjectsCallOptions = {}): Promise<number> {
+    const body = await this.call('DELETE', '/ephemeral', options);
+    const count = isRecord(body) ? body['deletedSessions'] : undefined;
+    return typeof count === 'number' ? count : 0;
+  }
+
+  private sessionPath(sessionId: string): string {
+    return `/ephemeral/${encodeURIComponent(sessionId)}`;
   }
 
   private uploadPath(uploadId: string): string {

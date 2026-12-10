@@ -377,3 +377,18 @@ projects:
   maxSources: 16
   # Drop hits scoring below this before rerank; leave out to keep every hit.
   # scoreFloor: 0.2
+
+incognito:
+  # Offer incognito sessions (ADR 0020): questions and files that are deleted from Polder when
+  # the session ends. They need projects; projects.enabled: false turns them off too.
+  enabled: true
+  # Minutes without a question or upload before a session ends.
+  idleMinutes: 30
+  # Bytes of files one session may hold (100 MiB).
+  maxBytes: 104857600
+  # Sessions open at once, across all users.
+  maxSessions: 20
+  # How often the web app reports that the session is still open, in seconds.
+  heartbeatSeconds: 30
+  # A session without a heartbeat for this long ends (a closed tab); at least two heartbeats.
+  heartbeatGraceSeconds: 180

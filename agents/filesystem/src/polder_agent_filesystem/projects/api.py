@@ -78,7 +78,7 @@ from polder_agent_filesystem.projects.calculation.service import (
 from polder_agent_filesystem.projects.calculation.service import (
     UNAVAILABLE_DETAIL as CALCULATION_UNAVAILABLE_DETAIL,
 )
-from polder_agent_filesystem.projects.jobs import JobRunner, ProjectJobQueue
+from polder_agent_filesystem.projects.jobs import JobEnv, JobRunner, ProjectJobQueue
 from polder_agent_filesystem.projects.search import search_project
 from polder_agent_filesystem.projects.store import (
     InvalidIdError,
@@ -171,8 +171,20 @@ class ProjectsService:
     """State behind the /projects routes: the store, the job queue, per-project locks."""
 
     def __init__(
-        self, settings: Settings, token: str | None, *, runner: JobRunner | None = None
+        self,
+        settings: Settings,
+        token: str | None,
+        *,
+        runner: JobRunner | None = None,
+        ingest_args: tuple[str, ...] = (),
+        job_env: JobEnv | None = None,
+        report_state: bool = True,
+        kill_job_tree: bool = False,
     ) -> None:
+        """``report_state`` False leaves the log lines about the token to the main service.
+
+        ``kill_job_tree`` ends a killed ingest job's child processes too.
+        """
         self.settings = settings
         self.config = settings.projects
         self.store = ProjectStore(self.config)
@@ -185,10 +197,15 @@ class ProjectsService:
             timeout_s=self.config.job_timeout_s,
             job_size=self.pending_documents,
             after_job=self.after_job,
+            extra_args=ingest_args,
+            job_env=job_env,
+            kill_tree=kill_job_tree,
         )
         self._locks: dict[str, _ProjectLock] = {}
         self.calculation = CalculationService(settings)
-        if not self.config.enabled:
+        if not report_state:
+            pass
+        elif not self.config.enabled:
             logger.info("Projects are switched off (projects.enabled: false)")
         elif token is None:
             logger.warning(

@@ -140,6 +140,7 @@ def projects_settings(tmp_path):
     )
     settings.media = MediaConfig(dir=str(tmp_path / "data" / "media"))
     settings.projects.dir = str(tmp_path / "data" / "projects")
+    settings.projects.ephemeral_dir = str(tmp_path / "data" / "ephemeral")
     settings.logging.file = str(tmp_path / "logs" / "filesystem.log")
     return settings
 

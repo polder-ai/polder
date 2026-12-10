@@ -20,6 +20,10 @@
  * (UploadsService.capability, briefly cached); `personal` (the inbox) for any other user while
  * projects are available; null otherwise.
  *
+ * `incognito`: sent only together with `projects` (ADR 0020), absent while `incognito.enabled`
+ * is false; `available` while projects are available and the user has `localChat` (the
+ * `documents` feature is already part of projects' `available`).
+ *
  * `access`: the effective access of
  * THIS user — exactly what enforcement resolves for the session — and only
  * while access.enabled is true; without it the web app keeps its pre-RBAC
@@ -40,6 +44,7 @@ import { AdminSessionService } from '../admin/admin-session.service';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { ProjectsService } from '../projects/projects.service';
+import { IncognitoService } from '../incognito/incognito.service';
 import { UploadsService } from '../uploads/uploads.service';
 
 @Controller('api/config')
@@ -57,6 +62,8 @@ export class CapabilitiesController {
     @Optional() private readonly projects?: ProjectsService,
     /** Uploads into the documents folder; absent in specs that build the controller by hand. */
     @Optional() private readonly uploads?: UploadsService,
+    /** Incognito sessions; absent in specs that build the controller by hand. */
+    @Optional() private readonly incognito?: IncognitoService,
   ) {}
 
   @Get('capabilities')
@@ -66,7 +73,7 @@ export class CapabilitiesController {
       assistantName: readSetting(this.assistant).name,
     };
     if (this.adminSessions?.isAdmin(req)) response.admin = true;
-    if (!this.policy.enabled) return this.withProjects(req, response, true);
+    if (!this.policy.enabled) return this.withProjects(req, response, true, true);
 
     const access = await this.policy.forRequest(req);
     if (access.basis === 'none') {
@@ -77,18 +84,31 @@ export class CapabilitiesController {
       );
       throw AccessDeniedException.noAccessRole();
     }
-    return this.withProjects(req, { ...response, access }, access.features.documents === true);
+    return this.withProjects(
+      req,
+      { ...response, access },
+      access.features.documents === true,
+      access.features.localChat === true,
+    );
   }
 
-  /** `response` with the projects capability, and the uploads one next to it, when projects are turned on. */
+  /**
+   * `response` with the projects capability, and the uploads and incognito ones next to it,
+   * when projects are turned on. Incognito needs both `documents` and `localChat`.
+   */
   private async withProjects(
     req: Request,
     response: CapabilitiesResponse,
     documentsGranted: boolean,
+    chatGranted: boolean,
   ): Promise<CapabilitiesResponse> {
     const projects = await this.projects?.capability(documentsGranted);
     if (!projects) return response;
+    const out: CapabilitiesResponse = { ...response, projects };
     const uploads = await this.uploads?.capability(req, projects);
-    return uploads ? { ...response, projects, uploads } : { ...response, projects };
+    if (uploads) out.uploads = uploads;
+    const incognito = this.incognito?.capability(projects.available, chatGranted);
+    if (incognito) out.incognito = incognito;
+    return out;
   }
 }

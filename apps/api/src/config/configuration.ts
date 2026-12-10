@@ -4,7 +4,8 @@
  *
  * - The file is found like the Python SDK finds it (see platform-config.ts).
  * - The API owns these top-level sections: `api`, `agents`, `threads`, `identity`, `rateLimit`,
- *   `observability`, `persistence`, `media`, `access` and `projects`. In them an unknown key or an
+ *   `observability`, `persistence`, `media`, `access`, `projects` and `incognito`. In them an
+ *   unknown key or an
  *   invalid value stops the boot, so a typo never leaves a setting silently at its default.
  * - It also reads a few keys of sections other components own: `web` (the web app's port, for
  *   the sign-in redirects), and the address and shared limits of `fusion`, `rerank` and
@@ -363,6 +364,26 @@ export interface ProjectsConfig {
   calculateTimeoutMs?: number;
 }
 
+/**
+ * Incognito sessions (ADR 0020, #252): kept in the gateway's memory only; their files live in
+ * the filesystem agent's ephemeral directory until the session ends. They depend on projects
+ * (the agent's project machinery and token), so `projects.enabled: false` turns them off too.
+ */
+export interface IncognitoConfig {
+  /** false: every /api/incognito route answers 404 `incognito_disabled`, no capability. */
+  enabled: boolean;
+  /** Minutes without a question or upload before a session ends. */
+  idleMinutes: number;
+  /** Most bytes of files one session holds. */
+  maxBytes: number;
+  /** Most sessions open at once, across all users. */
+  maxSessions: number;
+  /** How often the web app sends a heartbeat while a session is open, in seconds. */
+  heartbeatSeconds: number;
+  /** A session without a heartbeat for this many seconds ends (a closed tab, a crash). */
+  heartbeatGraceSeconds: number;
+}
+
 /** The `settings` section: how the runtime settings and the single-user admin behave. */
 export interface SettingsConfig {
   /** true: GET /api/settings still answers, every PUT gets a 409 and the web form is read-only. */
@@ -446,6 +467,7 @@ export interface PolderConfig {
   media: MediaConfig;
   access: AccessConfig;
   projects: ProjectsConfig;
+  incognito: IncognitoConfig;
 }
 
 /* ---- schema: the keys the API knows, for unknown-key checks and env overrides ---------- */
@@ -544,6 +566,14 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     maxSources: 'number',
     scoreFloor: 'number',
     calculateTimeoutMs: 'number',
+  },
+  incognito: {
+    enabled: 'boolean',
+    idleMinutes: 'number',
+    maxBytes: 'number',
+    maxSessions: 'number',
+    heartbeatSeconds: 'number',
+    heartbeatGraceSeconds: 'number',
   },
   // Shared with fusion, which validates it the same way; listed here so the gateway rejects an
   // unknown key too.
@@ -1359,6 +1389,7 @@ export function validate(
 
   // ---- projects (the filesystem agent stores them; its address is agents.filesystem) ----
   const projects = validateProjects(new Section('projects', cfg['projects']));
+  const incognito = validateIncognito(new Section('incognito', cfg['incognito']));
 
   return {
     mode,
@@ -1383,6 +1414,30 @@ export function validate(
     // Roles and permissions: off unless the block says otherwise, see validateAccess.
     access: validateAccess(cfg['access']),
     projects,
+    incognito,
+  };
+}
+
+/** Default of incognito.maxBytes: 100 MiB. */
+export const DEFAULT_INCOGNITO_MAX_BYTES = 100 * 1024 * 1024;
+
+/**
+ * The `incognito` section: every key has a default. The heartbeat grace must leave room for
+ * at least two heartbeats, so one late timer in a background tab does not end a session.
+ */
+function validateIncognito(p: Section): IncognitoConfig {
+  const heartbeatSeconds = p.num('heartbeatSeconds', 30, POSITIVE_INT);
+  const heartbeatGraceSeconds = p.num('heartbeatGraceSeconds', 180, POSITIVE_INT);
+  if (heartbeatGraceSeconds < 2 * heartbeatSeconds) {
+    p.fail('heartbeatGraceSeconds', 'must be at least twice incognito.heartbeatSeconds');
+  }
+  return {
+    enabled: p.bool('enabled', true),
+    idleMinutes: p.num('idleMinutes', 30, POSITIVE),
+    maxBytes: p.num('maxBytes', DEFAULT_INCOGNITO_MAX_BYTES, POSITIVE_INT),
+    maxSessions: p.num('maxSessions', 20, POSITIVE_INT),
+    heartbeatSeconds,
+    heartbeatGraceSeconds,
   };
 }
 

@@ -362,6 +362,7 @@ projects:
   job_timeout_s: 600
   max_attempts: 3
   shard_cache_size: 8
+  ephemeral_dir: "data/ephemeral"
 ```
 
 | Key | Meaning |
@@ -374,6 +375,7 @@ projects:
 | `job_timeout_s` | Time limit per pending document of an ingest job, in seconds (default 600). A job over its limit is killed and counts as a failed attempt. |
 | `max_attempts` | Failed ingest attempts before a document ends as failed (default 3). |
 | `shard_cache_size` | Project indexes the agent keeps loaded, least recently used out first (default 8). |
+| `ephemeral_dir` | Where incognito sessions keep their files (see [Incognito sessions](#incognito-sessions)). Resolves like `dir`. The agent empties it at every start, so it must be a folder of its own: not the index directory or a parent of it, and not inside, or a parent of, `dir`, the media directory, `uploads.dir`, or an enabled source root. |
 
 **Token.** The `/projects` routes need `Authorization: Bearer <token>`, and the token comes from
 the `POLDER_FILESYSTEM_PROJECTS_TOKEN` environment variable. `tools/run-all.py` creates one per
@@ -598,6 +600,37 @@ uploads:
 Both keys have these defaults in the code; `config.example.yaml` does not list them. The
 routes use the projects token and answer 503 (`projects_unavailable`) whenever the `/projects`
 routes do. Logs carry upload ids, sizes and SHA-256 digests; the stored name only at debug level.
+
+## Incognito sessions
+
+An incognito session ([ADR 0020](../../docs/adr/0020-upload-targets-and-incognito-sessions.md),
+#252) is a short-lived set of files that only the API gateway's in-memory session refers to. The
+agent keeps each session in a folder of its own under `projects.ephemeral_dir`, laid out like a
+project, with the same upload checks, parse limits and ingest jobs. The `/ephemeral` routes use the
+projects token and answer 503 (`projects_unavailable`) whenever the `/projects` routes do.
+
+| Route | Purpose |
+|---|---|
+| `PUT /ephemeral/{sid}` | Create a session's folder; an upload never creates one |
+| `PUT /ephemeral/{sid}/documents/{did}?ext=&max_bytes=` | Store and index one file |
+| `GET /ephemeral/{sid}/documents` | The files' statuses |
+| `DELETE /ephemeral/{sid}/documents/{did}` | Delete one file |
+| `POST /ephemeral/{sid}/search` | Search the session's files |
+| `DELETE /ephemeral/{sid}` | Delete the session and everything in its folder |
+| `DELETE /ephemeral` | Delete every session; the gateway calls it when it starts |
+
+- **Deleted at every start.** Before it answers a request, the agent deletes everything in
+  `ephemeral_dir`, whether or not the token is set. Nothing in it is meant to survive a restart.
+- **Never through a link.** When `ephemeral_dir` itself is a symbolic link or a Windows junction,
+  the agent deletes nothing, logs a warning, and answers every `/ephemeral` route with 503
+  (`ephemeral_unavailable`) until an administrator replaces the link with a plain folder. Links
+  inside it are removed themselves; what they point to is never touched.
+- **Out of every other search.** The scan skips `ephemeral_dir`, and neither a domain question nor
+  a project question searches it.
+- **No stray copies.** An ingest job for a session runs with `TMPDIR`, `TEMP` and `TMP` inside the
+  session's folder, so a parser's temporary files go when the session goes.
+- **Logs** carry session ids, file ids, sizes and SHA-256 digests. The agent never sees a file name
+  or a question.
 
 ## Limitations
 

@@ -43,6 +43,13 @@
  * `calculation.reading` phase for the thinking indicator ("7 of 13 read"), and
  * a retry repeats the mode of the question it repeats.
  *
+ * Incognito (#252, ADR 0020): between `enterIncognito(sid)` and `leaveIncognito()`
+ * a question goes to the incognito session's own stream route with the question
+ * only (no thread, project, sources or mode), so nothing is saved as a thread and
+ * the thread list does not change. Nothing of such a conversation is written to
+ * the console. When the gateway no longer knows the session, the `onEnded`
+ * callback runs (the page then leaves the session and says it ended).
+ *
  * Texts for the user are translation keys (I18nText, under `errors.*`);
  * `error` keeps the technical reason for logs and tests.
  */
@@ -185,6 +192,12 @@ export class ChatService {
   private readonly _accessNotice = signal<AccessNotice | null>(null);
   private readonly _composerRestore = signal<ComposerText | null>(null);
   private readonly _selectedProjectId = signal<string | null>(null);
+  /** The incognito session questions go to, or null for a normal (saved) conversation. */
+  private readonly _incognitoSid = signal<string | null>(null);
+  /** An incognito session is being created: no question may go out until it exists. */
+  private readonly _incognitoPending = signal<boolean>(false);
+  /** Called once when the gateway answers that the incognito session has ended. */
+  private incognitoEnded: (() => void) | null = null;
 
   readonly messages = this._messages.asReadonly();
   /**
@@ -213,8 +226,13 @@ export class ChatService {
    * sources. Null as well while projects are unavailable, whatever was chosen.
    */
   readonly projectId = computed<string | null>(() =>
-    this.config.capabilities().projects?.available === true ? this._selectedProjectId() : null,
+    this.config.capabilities().projects?.available === true && this._incognitoSid() === null
+      ? this._selectedProjectId()
+      : null,
   );
+
+  /** True while the conversation on screen is an incognito one (#252). */
+  readonly incognito = computed<boolean>(() => this._incognitoSid() !== null);
 
   /** Why the composer is disabled (local chat not usable for this role), or null. */
   readonly askBlocked = computed<I18nText | null>(() => askBlockedText(this.access()));
@@ -243,11 +261,49 @@ export class ChatService {
    */
   submit(question: string, mode: AskMode = 'answer'): void {
     const trimmed = question.trim();
-    if (!trimmed || this.askBlocked()) {
+    if (!trimmed || this.askBlocked() || this._incognitoPending()) {
       return;
     }
     this.lastMode = mode;
     this.runLocalSubmit(trimmed, mode);
+  }
+
+  /**
+   * Starts a new, empty incognito conversation in session `sid`: the surface is
+   * cleared and no thread is active. `onEnded` runs when the gateway says the
+   * session is gone.
+   */
+  enterIncognito(sid: string, onEnded: () => void): void {
+    this._incognitoPending.set(false);
+    this.threads.selectThread(null);
+    this.clearForNewChat();
+    this.loadedThreadId = null;
+    this._incognitoSid.set(sid);
+    this.incognitoEnded = onEnded;
+  }
+
+  /**
+   * While `on`, `submit` sends nothing: an incognito session is being created, and a
+   * question sent now would be saved as a normal chat.
+   */
+  holdForIncognito(on: boolean): void {
+    this._incognitoPending.set(on);
+  }
+
+  /**
+   * Back to normal (saved) conversations: the incognito conversation leaves the surface,
+   * and so does the composer's draft, which was written for the incognito chat.
+   */
+  leaveIncognito(): void {
+    if (this._incognitoSid() === null) {
+      return;
+    }
+    this._composerRestore.set({ tick: nextComposerTick(), value: '' });
+    this.clearForNewChat();
+    this._errorState.set(null);
+    this._nonFatalAgents.set(new Set());
+    this._incognitoSid.set(null);
+    this.incognitoEnded = null;
   }
 
   /** Answers the next questions from project `id` only; null goes back to the normal sources. */
@@ -383,6 +439,7 @@ export class ChatService {
     this._phase.set(null);
     this._progress.set(null);
 
+    const incognitoSid = this._incognitoSid();
     const activeThread = this.threads.activeThreadId();
     const projectId = this.projectId();
     // `projectId` and `sources` exclude each other; this composer sends no `sources`.
@@ -395,11 +452,21 @@ export class ChatService {
     const ac = new AbortController();
     this.currentAbort = ac;
 
-    this.currentSub = this.api
-      .streamChat(req, ac.signal)
+    // Incognito: the question only, to the session's route (nothing is saved).
+    const events = incognitoSid
+      ? this.api.streamIncognitoChat(incognitoSid, { question }, ac.signal)
+      : this.api.streamChat(req, ac.signal);
+    this.currentSub = events
       .pipe(
         catchError((err: unknown) => {
-          if (err instanceof AccessDeniedError) {
+          if (
+            incognitoSid &&
+            err instanceof StreamHttpError &&
+            bodyCode(err.body) === 'incognito_session_not_found'
+          ) {
+            this.handleFatal(errorText(err), 'incognito session ended');
+            this.incognitoEnded?.();
+          } else if (err instanceof AccessDeniedError) {
             this.handleAccessDenied(err, question, [userMsg.id, assistantMsg.id]);
           } else {
             if (
@@ -445,7 +512,7 @@ export class ChatService {
           answerCode: evt.answerCode,
           uncited: evt.uncited === true,
         });
-        if (evt.thread) {
+        if (evt.thread && !this.incognito()) {
           // Persist-side effect: align active thread + refresh sidebar list.
           this.loadedThreadId = evt.thread.threadId;
           this.threads.onChatDoneWithThread(evt.thread.threadId);
@@ -455,7 +522,7 @@ export class ChatService {
         this.detectAllAgentsFailed();
         return;
       case 'error':
-        if (evt.threadId) {
+        if (evt.threadId && !this.incognito()) {
           // The stream ends without `done`, but the question was stored: bind to its thread
           // and refresh the list as `done` would, so the next question does not start another.
           this.loadedThreadId = evt.threadId;
@@ -557,7 +624,9 @@ export class ChatService {
    * clearError().
    */
   private trackAgentSkip(source: string, message: string): void {
-    console.warn(`[chat.stream] non-fatal ${source} error:`, message);
+    if (!this.incognito()) {
+      console.warn(`[chat.stream] non-fatal ${source} error:`, message);
+    }
     this._nonFatalAgents.update((set) => {
       const next = new Set(set);
       next.add(source);
@@ -611,7 +680,9 @@ export class ChatService {
    */
   private handleFusionUnavailable(message: string): void {
     if (this.keepPartialAnswer()) {
-      console.warn('[chat.stream] fusion failed mid-answer, keeping partial text:', message);
+      if (!this.incognito()) {
+        console.warn('[chat.stream] fusion failed mid-answer, keeping partial text:', message);
+      }
       this.abortInternal({ markCancelled: false });
       this.finalizeStream();
       return;

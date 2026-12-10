@@ -1,0 +1,283 @@
+/**
+ * IncognitoChatService — the answer to a question in an incognito session (ADR 0020, #252):
+ * the flow of ChatStreamService without any persistence.
+ *
+ *   1. `gateway.start`
+ *   2. fan out to the agents the caller may read (read-only) plus the session's own files
+ *      (`agent.incognito.*`, source `incognito`)
+ *   3. rerank, `fusion.start`, then either the `no_results` answer or the fusion stream, with
+ *      the session's in-memory history as the thread summary
+ *   4. a `done` without `thread`: nothing is stored, and a finished answer is kept only in the
+ *      session's memory for the next question (IncognitoService.recordTurn)
+ *
+ * It injects neither ThreadsService nor ProjectsService: no code path from here can store a
+ * thread, a message or a snippet. Cancellation works as in ChatStreamService: unsubscribing
+ * aborts the agent calls and the fusion stream; a cancelled or interrupted answer is not kept as
+ * history. Nothing is logged about the question or the answer beyond lengths and codes.
+ */
+
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Observable } from 'rxjs';
+import type {
+  AgentSource,
+  Citation,
+  DoneEvent,
+  IncognitoAskRequest,
+  RetrievalSource,
+  Snippet,
+  StreamEvent,
+} from '@polder-ai/shared-types';
+
+import { NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
+import {
+  answerText,
+  DEFAULT_LANGUAGE,
+  GATEWAY_LANGUAGE,
+  type Language,
+} from '../common/answer-texts';
+import { readSetting, type SettingSource } from '../common/setting-source';
+import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
+import { FusionService } from '../fusion/fusion.service';
+import { GatewayService } from '../gateway/gateway.service';
+import { RerankService } from '../rerank/rerank.service';
+
+import { IncognitoService } from './incognito.service';
+
+export interface IncognitoStreamContext {
+  /** The session (IncognitoService.sessionForQuestion checked that it is the caller's). */
+  sessionId: string;
+  /** The agents the caller may read: AccessPolicyService.resolveSources(). */
+  sources: AgentSource[] | undefined;
+}
+
+@Injectable()
+export class IncognitoChatService {
+  private readonly logger = new Logger(IncognitoChatService.name);
+
+  constructor(
+    private readonly gateway: GatewayService,
+    private readonly fusion: FusionService,
+    private readonly rerank: RerankService,
+    private readonly incognito: IncognitoService,
+    @Inject(GATEWAY_LANGUAGE) private readonly language: SettingSource<Language> = DEFAULT_LANGUAGE,
+  ) {}
+
+  stream(
+    req: IncognitoAskRequest,
+    requestId: string,
+    ctx: IncognitoStreamContext,
+  ): Observable<StreamEvent> {
+    return new Observable<StreamEvent>((subscriber) => {
+      const start = Date.now();
+      const controller = new AbortController();
+      const latencies: Partial<Record<RetrievalSource, number | null>> = {};
+      const errors: Partial<Record<RetrievalSource, string>> = {};
+      const snippets: Snippet[] = [];
+      const answer: string[] = [];
+      let cancelled = false;
+      let fusionSub: { unsubscribe(): void } | null = null;
+
+      const meta = (fusionLatencyMs: number): DoneEvent['meta'] => {
+        const out: DoneEvent['meta'] = {
+          requestId,
+          durationMs: Date.now() - start,
+          agentLatencies: latencies,
+          fusionLatencyMs,
+        };
+        if (Object.keys(errors).length > 0) out.agentErrors = errors;
+        return out;
+      };
+
+      subscriber.next({ type: 'phase', phase: 'gateway.start', meta: {} });
+
+      const fanOutSub = this.gateway
+        .fanOutObservable(req.question, {
+          sources: ctx.sources,
+          topK: req.topK,
+          requestId,
+          signal: controller.signal,
+          incognito: () =>
+            this.incognito.search(ctx.sessionId, req.question, req.topK, {
+              requestId,
+              signal: controller.signal,
+            }),
+        })
+        .subscribe({
+          next: (evt) => {
+            const m: Record<string, string | number> = {};
+            if (evt.phase.endsWith('.done')) {
+              if (evt.snippets) {
+                snippets.push(...evt.snippets);
+                m['snippetCount'] = evt.snippets.length;
+              }
+              if (typeof evt.latencyMs === 'number') {
+                latencies[evt.source] = evt.latencyMs;
+                m['latencyMs'] = evt.latencyMs;
+              }
+            } else if (evt.phase.endsWith('.skipped')) {
+              latencies[evt.source] = null;
+              if (evt.error) {
+                errors[evt.source] = evt.error;
+                m['reason'] = evt.error;
+              }
+              if (typeof evt.latencyMs === 'number') m['latencyMs'] = evt.latencyMs;
+            }
+            subscriber.next({ type: 'phase', phase: evt.phase, meta: m });
+          },
+          complete: () => {
+            if (cancelled) return;
+            void this.rerank
+              .rerank(req.question, snippets, { requestId, signal: controller.signal })
+              .then((outcome) => {
+                if (cancelled) return;
+                snippets.splice(0, snippets.length, ...outcome.snippets);
+                subscriber.next({
+                  type: 'phase',
+                  phase: 'fusion.start',
+                  meta: { snippetCount: snippets.length },
+                });
+                runFusion();
+              });
+          },
+          error: (err: unknown) => {
+            if (cancelled) return;
+            this.logger.error(`incognito fan-out failed: ${errorName(err)}`);
+            subscriber.next({
+              type: 'error',
+              source: 'fatal',
+              code: 'stream_failed',
+              message: 'The question could not be answered.',
+            });
+            subscriber.complete();
+          },
+        });
+
+      const runFusion = (): void => {
+        if (snippets.length === 0) {
+          subscriber.next({
+            type: 'error',
+            source: 'gateway',
+            code: 'no_sources_reached',
+            message: 'No sources reached: every agent failed or returned nothing.',
+          });
+          const text = answerText(NO_RESULTS_ANSWER_CODE, readSetting(this.language));
+          subscriber.next({ type: 'token', text });
+          this.incognito.recordTurn(ctx.sessionId, req.question, text);
+          subscriber.next({
+            type: 'done',
+            citations: [],
+            snippets: [],
+            meta: meta(0),
+            answerCode: NO_RESULTS_ANSWER_CODE,
+          });
+          subscriber.complete();
+          return;
+        }
+
+        let streaming = false;
+        let citations: Citation[] = [];
+        let invalidCitations: string[] | undefined;
+        let interrupted = false;
+        let uncited = false;
+        let failed = false;
+        const fusionStart = Date.now();
+
+        const finish = (): void => {
+          const done: DoneEvent = {
+            type: 'done',
+            citations,
+            snippets,
+            meta: meta(Date.now() - fusionStart),
+          };
+          if (invalidCitations && invalidCitations.length > 0) {
+            done.invalidCitations = invalidCitations;
+          }
+          if (interrupted) done.interrupted = true;
+          else {
+            if (uncited) done.uncited = true;
+            this.incognito.recordTurn(ctx.sessionId, req.question, answer.join(''));
+          }
+          subscriber.next(done);
+          subscriber.complete();
+        };
+
+        fusionSub = this.fusion
+          .synthesizeStream(
+            req.question,
+            snippets,
+            requestId,
+            this.incognito.historySummary(ctx.sessionId),
+            controller.signal,
+          )
+          .subscribe({
+            next: (chunk) => {
+              if (chunk.type === 'token') {
+                if (!streaming) {
+                  streaming = true;
+                  subscriber.next({ type: 'phase', phase: 'fusion.streaming', meta: {} });
+                }
+                if (typeof chunk.text === 'string' && chunk.text.length > 0) {
+                  answer.push(chunk.text);
+                  subscriber.next({ type: 'token', text: chunk.text });
+                }
+              } else if (chunk.type === 'done') {
+                citations = chunk.citations ?? [];
+                invalidCitations = chunk.invalidCitations;
+                uncited = chunk.uncited === true;
+              } else if (chunk.type === 'error') {
+                if (answer.length > 0) {
+                  interrupted = true;
+                } else {
+                  failed = true;
+                  const overflow = chunk.code === 'context_overflow';
+                  subscriber.next({
+                    type: 'error',
+                    source: 'fusion',
+                    code: overflow ? 'fusion_context_overflow' : 'fusion_error',
+                    message: overflow
+                      ? FUSION_CONTEXT_OVERFLOW_MESSAGE
+                      : (chunk.message ?? 'fusion service error'),
+                  });
+                }
+              }
+            },
+            error: (err: unknown) => {
+              if (cancelled) return;
+              if (answer.length > 0) {
+                interrupted = true;
+                finish();
+                return;
+              }
+              this.logger.warn(`incognito fusion stream failed: ${errorName(err)}`);
+              subscriber.next({
+                type: 'error',
+                source: 'fusion',
+                code: 'fusion_unavailable',
+                message: err instanceof Error ? err.message : String(err),
+              });
+              subscriber.complete();
+            },
+            complete: () => {
+              if (cancelled) return;
+              if (failed) {
+                subscriber.complete();
+                return;
+              }
+              finish();
+            },
+          });
+      };
+
+      return () => {
+        cancelled = true;
+        controller.abort();
+        fanOutSub.unsubscribe();
+        fusionSub?.unsubscribe();
+      };
+    });
+  }
+}
+
+function errorName(err: unknown): string {
+  return err instanceof Error ? err.name : typeof err;
+}

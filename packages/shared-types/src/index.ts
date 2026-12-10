@@ -2152,6 +2152,14 @@ export interface AccessAdminErrorBody {
  *   - `upload_file_too_small` (422): POST /api/uploads with a file below the
  *     filesystem agent's `parsers.min_file_size_bytes`, which the index run
  *     would skip; nothing was written;
+ *   - `incognito_disabled` (404): any /api/incognito route while
+ *     `incognito.enabled` or `projects.enabled` is false (ADR 0020);
+ *   - `incognito_session_not_found` (404): an unknown or ended incognito
+ *     session, or a session of another user;
+ *   - `incognito_session_limit_reached` (503): the gateway already holds
+ *     `incognito.maxSessions` sessions; try again later;
+ *   - `incognito_storage_limit_reached` (409): the upload would take the
+ *     session above `incognito.maxBytes`; nothing was stored;
  *   - `calculation_requires_project` (400): POST /api/chat/stream with
  *     `mode: 'calculate'` and no `projectId`; `field` is `mode`;
  *   - `calculation_unavailable` (409): POST /api/chat/stream with
@@ -2209,6 +2217,10 @@ export const API_ERROR_CODES = [
   'upload_target_unavailable',
   'upload_changed',
   'upload_file_too_small',
+  'incognito_disabled',
+  'incognito_session_not_found',
+  'incognito_session_limit_reached',
+  'incognito_storage_limit_reached',
   'calculation_requires_project',
   'calculation_unavailable',
   'calculation_busy',

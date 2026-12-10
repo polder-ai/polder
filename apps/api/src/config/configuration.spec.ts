@@ -338,6 +338,38 @@ describe('validate()', () => {
     });
   });
 
+  describe('incognito (ADR 0020)', () => {
+    it('defaults: on, 30 idle minutes, 100 MiB, 20 sessions, a 30 s heartbeat with 3 min grace', () => {
+      expect(validate(MINIMAL, 'dev', ROOT).incognito).toEqual({
+        enabled: true,
+        idleMinutes: 30,
+        maxBytes: 100 * 1024 * 1024,
+        maxSessions: 20,
+        heartbeatSeconds: 30,
+        heartbeatGraceSeconds: 180,
+      });
+    });
+
+    it('reads the keys and refuses a grace shorter than two heartbeats or an unknown key', () => {
+      const cfg = validate(
+        { ...MINIMAL, incognito: { enabled: false, idleMinutes: 5, maxSessions: 2 } },
+        'dev',
+        ROOT,
+      );
+      expect(cfg.incognito).toMatchObject({ enabled: false, idleMinutes: 5, maxSessions: 2 });
+      expect(() =>
+        validate(
+          { ...MINIMAL, incognito: { heartbeatSeconds: 60, heartbeatGraceSeconds: 90 } },
+          'dev',
+          ROOT,
+        ),
+      ).toThrow(/heartbeatGraceSeconds/);
+      expect(() => validate({ ...MINIMAL, incognito: { maxFiles: 3 } }, 'dev', ROOT)).toThrow(
+        /incognito\.maxFiles/,
+      );
+    });
+  });
+
   describe('projects', () => {
     it('defaults: on, 25 MB, every file type, the limits of ADR 0017, no score floor', () => {
       expect(validate(MINIMAL, 'dev', ROOT).projects).toEqual({
@@ -1174,7 +1206,7 @@ describe('environment overrides (POLDER_<SECTION>_<KEY>)', () => {
       ]),
     );
     expect(names.every((n) => /^POLDER_[A-Z0-9_]+$/.test(n))).toBe(true);
-    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(17);
+    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(18);
   });
 
   it('parses values by the type of the key and creates missing mappings', () => {
