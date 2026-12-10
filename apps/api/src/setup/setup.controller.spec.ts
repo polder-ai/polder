@@ -147,6 +147,7 @@ describe('setup HTTP API', () => {
       ['post', '/api/setup/folder', { path: ABSOLUTE }],
       ['post', '/api/setup/libreoffice/find', undefined],
       ['post', '/api/setup/libreoffice', { enabled: false }],
+      ['post', '/api/setup/benchmark', undefined],
       ['get', '/api/setup/jobs/j1', undefined],
       ['post', '/api/setup/jobs/j1/cancel', undefined],
       ['post', '/api/setup/finish', undefined],
@@ -370,6 +371,37 @@ describe('setup HTTP API', () => {
         { kind: 'import-pack', args: { profile: 'cpu-16gb', path: ABSOLUTE } },
         { kind: 'filesystem-root', args: { path: ABSOLUTE } },
       ]);
+    });
+
+    it('starts the Start menu shortcut job without arguments, whatever the body says', async () => {
+      channel.routes.set('POST /jobs', (req) => ({
+        status: 202,
+        body: { id: 'sm1', kind: (req.body as { kind: string }).kind, state: 'running' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/start-menu-shortcut')).send({
+        path: ABSOLUTE,
+      });
+      expect(res.status).toBe(202);
+      expect(res.body).toEqual({ id: 'sm1', kind: 'start-menu-shortcut', state: 'running' });
+      expect(authorized(channel).map((r) => r.body)).toEqual([
+        { kind: 'start-menu-shortcut', args: {} },
+      ]);
+    });
+
+    it('starts the computer test without arguments, whatever the body says (#313)', async () => {
+      channel.routes.set('POST /jobs', (req) => ({
+        status: 202,
+        body: { id: 'bm1', kind: (req.body as { kind: string }).kind, state: 'running' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/benchmark')).send({
+        profile: 'strix-halo-128gb',
+        path: ABSOLUTE,
+      });
+      expect(res.status).toBe(202);
+      expect(res.body).toEqual({ id: 'bm1', kind: 'benchmark', state: 'running' });
+      expect(authorized(channel).map((r) => r.body)).toEqual([{ kind: 'benchmark', args: {} }]);
     });
 
     it('answers a job in camelCase with its progress', async () => {
@@ -1228,6 +1260,26 @@ describe('setup HTTP API', () => {
       await start();
       const res = await asAdmin(request(server()).get('/api/setup/status'));
       expect(res.body.indexStarted).toBe(started);
+    });
+
+    it.each([true, false])('passes on start_menu_shortcut (%s)', async (offered) => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: { mode: 'setup', setup: { profile: null, start_menu_shortcut: offered } },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body.startMenuShortcut).toBe(offered);
+    });
+
+    it('leaves startMenuShortcut out when run-all does not say', async () => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: { mode: 'setup', setup: { profile: null, start_menu_shortcut: 'yes' } },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body).not.toHaveProperty('startMenuShortcut');
     });
 
     it.each([

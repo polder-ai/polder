@@ -116,7 +116,10 @@ def test_the_pipeline_always_passes_the_projects_dir_to_the_scan(projects_settin
     monkeypatch.setattr(orch_mod, "scan_all_roots", fake_scan)
     db = SimpleNamespace(get_files_index=dict)
     orch_mod.PipelineOrchestrator(projects_settings, db).partition(dry_run=True)  # type: ignore[arg-type]
-    assert seen["skip_dirs"] == [projects_settings.projects.dir]
+    assert seen["skip_dirs"] == [
+        projects_settings.projects.dir,
+        projects_settings.projects.ephemeral_dir,
+    ]
 
 
 # --- the shards --------------------------------------------------------------------------------

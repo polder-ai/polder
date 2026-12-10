@@ -36,6 +36,14 @@ it as one-off child processes under its own supervision. This module holds both 
                         ``{enabled: false}`` switches it off; the choice is a file next to the
                         filesystem agent's config (``polder_sdk.libreoffice``, issue #239), which
                         the runner's restart hook then makes the agent re-read
+  ``start-menu-shortcut`` add Polder to the user's own Start menu (``polder_launcher.shortcut``,
+                        #234); takes no arguments, so no path reaches it from the request. Only a
+                        Windows bundle offers it (``setup_status``'s ``start_menu_shortcut``)
+  ``benchmark``         "Test this computer" (#313, ``tools/setup_bench.py``): measure one serving
+                        profile whose models are on disk (the recorded one, or ``profile``) and
+                        recommend keeping it or a smaller or larger one; records the result in
+                        state.json, never the profile. Downloads nothing; limited by
+                        ``setup_jobs.benchmark.timeout_s``
 
   The profile is recorded, and the configs are created, only after every file is verified: a
   failed or cancelled download records nothing and leaves its ``.part`` files for the next try.
@@ -48,11 +56,11 @@ it as one-off child processes under its own supervision. This module holds both 
 
 * **Steps** (``python tools/setup_jobs.py <step>``): ``hardware``, ``configs`` (the data directory
   and the configs setup creates, with tools/setup.py's own helpers), ``check-pack``,
-  ``filesystem-root``, ``find-packs`` (:func:`find_packs`), ``find-libreoffice`` and
-  ``libreoffice`` (:mod:`polder_sdk.libreoffice`). Planning only reads the
-  request's text; what a path leads to (links and junctions followed, a share or not, whether it
-  exists) is checked by the job's own step, so a path on an unreachable host cannot block the
-  control channel.
+  ``filesystem-root``, ``find-packs`` (:func:`find_packs`), ``find-libreoffice``,
+  ``libreoffice`` (:mod:`polder_sdk.libreoffice`) and ``start-menu-shortcut``. Planning only
+  reads the request's text; what a path leads to (links and junctions followed, a share or not,
+  whether it exists) is checked by the job's own step, so a path on an unreachable host cannot
+  block the control channel.
 
 * **Derived status** (:func:`setup_status`): whether a profile is recorded, its models are there,
   the configs exist, and where the filesystem agent looks. Nothing of it is stored.
@@ -91,6 +99,7 @@ import yaml
 
 from control_channel import ENV_CONTROL_TOKEN, ENV_CONTROL_URL
 from polder_sdk import libreoffice, paths
+from polder_sdk.bundle import detect_bundle
 from polder_sdk.env import UnresolvedEnvVarError, resolve_env_refs
 from polder_sdk.profile import ProfileError, read_profile_state, state_file
 
@@ -104,9 +113,13 @@ KINDS = (
     "find-packs",
     "find-libreoffice",
     "libreoffice",
+    "start-menu-shortcut",
+    "benchmark",
 )
 #: The kinds that change the installation (models, the recorded profile): setup mode only.
 INSTALLING_KINDS = ("download-models", "import-pack")
+#: Changes nothing that is installed, but needs the memory a running Polder holds.
+SETUP_ONLY_KINDS = ("benchmark",)
 STATES = ("running", "succeeded", "failed", "cancelled")
 FILESYSTEM_EXAMPLE = Path("agents") / "filesystem" / "config.example.yaml"
 #: The config the filesystem agent's service names as its `requires_config` (tools/run-all.yaml).
@@ -146,6 +159,9 @@ LIBREOFFICE_RESTART_FAILED = (
 FIND_LIBREOFFICE_MAX = 4
 FIND_LIBREOFFICE_TIMEOUT_S = FIND_LIBREOFFICE_MAX * libreoffice.VERSION_TIMEOUT_S + 20.0
 SET_LIBREOFFICE_TIMEOUT_S = libreoffice.VERSION_TIMEOUT_S + 20.0
+#: Seconds the ``start-menu-shortcut`` step may run: PowerShell writes the shortcut, then reads
+#: it back (``polder_launcher.shortcut.POWERSHELL_TIMEOUT_S`` each), plus the interpreter start.
+SHORTCUT_TIMEOUT_S = 80.0
 
 
 class JobError(ValueError):
@@ -171,6 +187,8 @@ class JobContext:
     #: The installed llama-server, which hardware detection can ask for its devices.
     llama_server: Callable[[], Path | None] = lambda: None
     tools_dir: Path | None = None
+    #: ``sys.platform`` of this computer (tests set it); the Start menu shortcut is Windows only.
+    platform: str = sys.platform
 
     @property
     def tools(self) -> Path:
@@ -523,7 +541,41 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
             warnings=warnings,
             restart_services_for=FILESYSTEM_CONFIG.as_posix(),
         )
+    if kind == "start-menu-shortcut":
+        _args(args, set(), set())
+        if not start_menu_offered(ctx.root, ctx.platform):
+            raise JobError("a Start menu shortcut is made only for a Polder bundle on Windows")
+        step = Step(
+            "start-menu-shortcut",
+            (*py, jobs_script, "start-menu-shortcut"),
+            timeout_s=SHORTCUT_TIMEOUT_S,
+            timeout_error="the Start menu shortcut was not written in time",
+        )
+        return JobPlan(kind, (step,))
+    if kind == "benchmark":
+        checked = _args(args, {"profile"}, set())
+        argv = (*py, jobs_script, "benchmark")
+        if "profile" in checked:
+            argv += ("--profile", _profile(checked["profile"], ctx))
+        import setup_bench
+
+        try:
+            limit = setup_bench.load_bench_config(ctx.root).timeout_s
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            raise JobError(f"the test of this computer is not configured: {exc}") from None
+        step = Step(
+            "benchmark",
+            argv,
+            timeout_s=limit + setup_bench.RUNNER_GRACE_S,
+            timeout_error=f"the test of this computer did not finish within {limit:g} s",
+        )
+        return JobPlan(kind, (step,))
     raise JobError(f"unknown job kind {kind!r}")
+
+
+def start_menu_offered(root: Path, platform: str = sys.platform) -> bool:
+    """Whether this installation can add itself to the Start menu: a bundle on Windows (#234)."""
+    return platform == "win32" and detect_bundle(root, platform=platform).is_bundle
 
 
 # ---------------------------------------------------------------------------
@@ -821,13 +873,15 @@ def setup_status(
     *,
     tools_dir: Path | None = None,
     models_present: Callable[[str], bool] | None = None,
+    platform: str = sys.platform,
 ) -> dict[str, Any]:
     """What setup has done so far, derived from the files every time.
 
     ``state`` is the first thing missing: ``models-missing`` (no profile recorded, which happens
     only once its models are verified, or its files are gone), ``configs-missing``, or ``ready``.
     ``index_started`` says whether run-all ever started an index run here (its
-    ``index-state.json``). ``problem`` appears when something could not be read.
+    ``index-state.json``). ``start_menu_shortcut`` says whether the wizard may offer the
+    Start menu shortcut (a Windows bundle). ``problem`` appears when something could not be read.
     """
     tools = tools_dir or root / "tools"
     problems: list[str] = []
@@ -878,6 +932,7 @@ def setup_status(
         "configs": configs,
         "filesystem_root": filesystem_root,
         "index_started": _index_started(root, env, problems),
+        "start_menu_shortcut": start_menu_offered(root, platform),
     }
     if problems:
         status["problem"] = "; ".join(problems)
@@ -1512,7 +1567,7 @@ class JobRunner:
 
 
 # ---------------------------------------------------------------------------
-# Steps: python tools/setup_jobs.py hardware | configs | filesystem-root PATH | find-packs
+# Steps: python tools/setup_jobs.py hardware | configs | filesystem-root PATH | find-packs | ...
 # ---------------------------------------------------------------------------
 
 
@@ -1677,6 +1732,89 @@ def _step_filesystem_root(root: Path, folder: str) -> int:
     return 0
 
 
+def _step_benchmark(root: Path, profile_arg: str | None) -> int:
+    """Measure one serving profile whose models are on disk and recommend a profile (#313)."""
+    import setup_bench
+    from polder_sdk.hardware import detect_hardware
+    from polder_sdk.profile import (
+        load_all_profiles,
+        load_profile,
+        record_benchmark,
+        select_profile,
+        smaller_alternatives,
+    )
+
+    tools = root / "tools"
+    config = setup_bench.load_bench_config(root)
+    path = state_file()
+    state = read_profile_state(path)
+    profiles = load_all_profiles()
+    report = detect_hardware()
+    selection = select_profile(report, profiles, state=state, role="serving")
+    profile_id = profile_arg or (state.profile_id if state else None) or selection.profile_to_use
+    if not profile_id:
+        _emit("error", "choose a profile first: no profile is recorded or recommended")
+        return 1
+    profile = load_profile(profile_id)
+    if profile.role != "serving":
+        _emit("error", f"profile {profile_id} is not a serving profile")
+        return 1
+    if not installed_models_present(tools, profile_id):
+        _emit("error", f"the models of profile {profile_id} are not on this computer yet")
+        return 1
+    fitting = [c.profile_id for c in selection.candidates]
+    fitting += [c.profile_id for c in smaller_alternatives(report, profiles, exclude=fitting)]
+    ladder = setup_bench.profile_ladder(profiles, [*fitting, profile_id])
+    bench = _load_tool(tools, "bench-inference.py", "polder_bench_inference_for_jobs")
+    run_all = _load_tool(tools, "run-all.py", "polder_run_all_for_jobs")
+    spec = setup_bench.inference_spec(root, profile_id)
+    target = setup_bench.build_target(run_all, profile, spec, setup_bench.free_port())
+    model = target.model_file.name
+
+    def progress(phase: str) -> None:
+        print(json.dumps({"phase": phase, "model": model}), flush=True)
+
+    try:
+        measured, source = setup_bench.run_benchmark(
+            bench=bench,
+            config=config,
+            profile_id=profile_id,
+            command=target.command,
+            model_name=model,
+            running_url=bench.default_url(tools, profile_id),
+            progress=progress,
+            server_env=target.env,
+            key_env=target.key_env,
+        )
+    except (setup_bench.BenchStepError, bench.BenchError) as exc:
+        _emit("error", str(exc)[:ERROR_CAP])
+        return 1
+    advice = setup_bench.recommend(
+        measured.ttft_s, measured.generation_tok_s, config, profile_id, ladder
+    )
+    entry = setup_bench.result_entry(
+        measured, profile_id=profile_id, model=model, source=source, advice=advice, config=config
+    )
+    record_benchmark(entry, report, path=path)
+    _emit("result", {**entry, "state_file": str(path)})
+    return 0
+
+
+def _step_start_menu_shortcut(root: Path) -> int:
+    """Write the user's Start menu shortcut for this bundle, as ``Polder.cmd shortcut`` does."""
+    from polder_launcher import shortcut
+    from polder_launcher.layout import Installation, LauncherError
+
+    installation = Installation(root=root, env=dict(os.environ))
+    try:
+        made = shortcut.create(installation, platform=sys.platform, run=subprocess.run)
+    except LauncherError as exc:
+        _emit("error", str(exc)[:ERROR_CAP])
+        return 1
+    _emit("result", {"path": str(made.path), "icon": made.icon is not None})
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="One step of a setup job (run by run-all).")
     steps = parser.add_subparsers(dest="step", required=True)
@@ -1693,6 +1831,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     switch = office.add_mutually_exclusive_group(required=True)
     switch.add_argument("--on", metavar="PATH", default=None)
     switch.add_argument("--off", action="store_true")
+    steps.add_parser("start-menu-shortcut", help="add Polder to the user's Start menu (Windows)")
+    bench = steps.add_parser("benchmark", help="test this computer's inference speed (#313)")
+    bench.add_argument("--profile", default=None)
     args = parser.parse_args(argv)
     try:
         if args.step == "hardware":
@@ -1705,6 +1846,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _step_find_libreoffice(ROOT)
         if args.step == "libreoffice":
             return _step_libreoffice(ROOT, None if args.off else args.on)
+        if args.step == "start-menu-shortcut":
+            return _step_start_menu_shortcut(ROOT)
+        if args.step == "benchmark":
+            return _step_benchmark(ROOT, args.profile)
         if args.step == "check-pack":
             check_pack(args.pack)
             return 0

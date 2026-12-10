@@ -18,9 +18,13 @@
  *     the stored choice, read-only), stale after FIND_LIBREOFFICE_STALE_MS, also reused for
  *     FIND_LIBREOFFICE_REUSE_MS after it succeeded (dropped by setLibreOffice()); its result is
  *     checked field by field (toFindLibreOfficeResult).
- *   - downloadModels(), importPack(), setFolder(), setLibreOffice(): start a job (202
+ *   - downloadModels(), importPack(), setFolder(), setLibreOffice(), addStartMenuShortcut()
+ *     (no arguments, Windows bundle only, #234): start a job (202
  *     `{id, kind, state}`). A `libreoffice` job's result is cut down to what the contract names
  *     (toLibreOfficeResult).
+ *   - benchmark(): "Test this computer" (#313); no arguments, so nothing from the request reaches
+ *     run-all: it tests the recorded profile. Its result is checked field by field
+ *     (toBenchmarkResult).
  *   - job(), cancel(): poll and cancel any job by id. A cancel of a job that already finished
  *     (run-all's 409) answers the job as it is.
  *   - finish(): `POST /reload`, which run-all answers at once (202); its progress is in
@@ -41,6 +45,7 @@ import type {
   LibreOfficeChoice,
   LibreOfficeConfinement,
   LibreOfficeInstallation,
+  SetupBenchmarkResult,
   SetupFindLibreOfficeResult,
   SetupFindPacksResult,
   SetupFinishResponse,
@@ -214,6 +219,30 @@ export class SetupService {
     // What a search found is out of date from now on.
     this.reusableJobs.delete('find-libreoffice');
     this.logger.log(`setup: LibreOffice ${request.enabled ? 'on' : 'off'} started (job ${ref.id})`);
+    return ref;
+  }
+
+  /**
+   * Adds Polder to the user's Start menu (#234). The job takes no arguments: run-all runs the
+   * launcher's shortcut code for its own installation, so nothing from the request reaches it.
+   */
+  async addStartMenuShortcut(): Promise<SetupJobRef> {
+    const channel = this.requireChannel();
+    const ref = toRef(
+      await this.guard('start-menu-shortcut', () => channel.startJob('start-menu-shortcut', {})),
+    );
+    this.logger.log(`setup: Start menu shortcut started (job ${ref.id})`);
+    return ref;
+  }
+
+  /**
+   * "Test this computer" (#313): run-all measures the recorded profile's model, already on disk,
+   * and recommends a profile. The job takes no arguments; it never changes the profile.
+   */
+  async benchmark(): Promise<SetupJobRef> {
+    const channel = this.requireChannel();
+    const ref = toRef(await this.guard('benchmark', () => channel.startJob('benchmark', {})));
+    this.logger.log(`setup: computer test started (job ${ref.id})`);
     return ref;
   }
 
@@ -406,6 +435,9 @@ function toStatus(body: Record<string, unknown>): SetupStatus {
     if (problem) status.problem = problem;
     // Whether an index run ever started; an older run-all does not say, and then neither do we.
     if (typeof setup['index_started'] === 'boolean') status.indexStarted = setup['index_started'];
+    if (typeof setup['start_menu_shortcut'] === 'boolean') {
+      status.startMenuShortcut = setup['start_menu_shortcut'];
+    }
   }
   const reload = body['reload'];
   if (isRecord(reload)) {
@@ -474,6 +506,7 @@ function toJob(body: Record<string, unknown>): SetupJob {
     if (ref.kind === 'find-packs') mapped = toFindPacksResult(result);
     else if (ref.kind === 'find-libreoffice') mapped = toFindLibreOfficeResult(result);
     else if (ref.kind === 'libreoffice') mapped = toLibreOfficeResult(result);
+    else if (ref.kind === 'benchmark') mapped = toBenchmarkResult(result);
     else mapped = result as unknown as SetupJobResult;
   }
   return {
@@ -628,5 +661,53 @@ export function toLibreOfficeResult(
       .filter((name): name is string => typeof name === 'string')
       .slice(0, 16)
       .map((name) => capped(printable(name), 64)),
+  };
+}
+
+/** A finite number from 0 to `max`, else null. */
+function boundedNumber(value: unknown, max: number): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= max
+    ? value
+    : null;
+}
+
+/**
+ * The `benchmark` result (#313): the numbers, the verdict and the profile ids, each checked; the
+ * state file's path and the thresholds are left out. A result that does not hold up is dropped
+ * (null), never guessed.
+ */
+export function toBenchmarkResult(result: Record<string, unknown>): SetupBenchmarkResult | null {
+  const { profile, model, source, speed, verdict } = result;
+  const recommended = result['recommended_profile'];
+  const numbers = {
+    prompt_tokens: boundedNumber(result['prompt_tokens'], 1_000_000),
+    prompt_tok_s: boundedNumber(result['prompt_tok_s'], 1_000_000),
+    generation_tok_s: boundedNumber(result['generation_tok_s'], 1_000_000),
+    ttft_s: boundedNumber(result['ttft_s'], 86_400),
+  };
+  if (
+    typeof profile !== 'string' ||
+    !SETUP_PROFILE_ID_PATTERN.test(profile) ||
+    typeof recommended !== 'string' ||
+    !SETUP_PROFILE_ID_PATTERN.test(recommended) ||
+    typeof model !== 'string' ||
+    (source !== 'running' && source !== 'started') ||
+    (speed !== 'slow' && speed !== 'ok' && speed !== 'fast') ||
+    (verdict !== 'keep' && verdict !== 'smaller' && verdict !== 'larger') ||
+    Object.values(numbers).some((n) => n === null)
+  ) {
+    return null;
+  }
+  return {
+    profile,
+    model: capped(printable(model), 128),
+    source,
+    prompt_tokens: numbers.prompt_tokens as number,
+    prompt_tok_s: numbers.prompt_tok_s as number,
+    generation_tok_s: numbers.generation_tok_s as number,
+    ttft_s: numbers.ttft_s as number,
+    speed,
+    verdict,
+    recommended_profile: recommended,
   };
 }

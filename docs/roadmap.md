@@ -198,22 +198,23 @@ In detail:
 - [ ] Find and start Polder from the Windows Start menu and search
       ([#234](https://github.com/polder-ai/polder/issues/234)), and from Spotlight and Launchpad
       through a `Polder.app` in the macOS bundle
-      ([#235](https://github.com/polder-ai/polder/issues/235))
+      ([#235](https://github.com/polder-ai/polder/issues/235)). Both exist; the Mac app has not been
+      tried on a Mac yet, and an uploaded logo does not change the icon yet
 - [ ] A status icon in the Windows tray and the macOS menu bar, so closing the browser tab no longer
-      leaves Polder running unseen ([#236](https://github.com/polder-ai/polder/issues/236))
-- [ ] Upload from the chat input: into the selected project, into the shared documents folder for
+      leaves Polder running unseen ([#236](https://github.com/polder-ai/polder/issues/236)). The
+      Windows icon exists; the macOS menu bar does not yet
+- [x] Upload from the chat input: into the selected project, into the shared documents folder for
       administrators, and into a personal inbox for others
       ([#249](https://github.com/polder-ai/polder/issues/249),
       [#250](https://github.com/polder-ai/polder/issues/250),
       [#251](https://github.com/polder-ai/polder/issues/251); proposed design in
       [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md)); all three exist
       ([Add to the shared documents](shared-uploads.md),
-      [Your personal inbox](projects.md#your-personal-inbox)); the shared folder does not work on
-      Windows yet
-- [ ] A file that is already in a project is not added and indexed a second time
+      [Your personal inbox](projects.md#your-personal-inbox))
+- [x] A file that is already in a project is not added and indexed a second time
       ([#314](https://github.com/polder-ai/polder/issues/314))
-- [ ] Incognito chat: questions and files are removed from Polder when the session ends
-      ([#252](https://github.com/polder-ai/polder/issues/252); proposed design in
+- [x] [Incognito chat](incognito.md): questions and files are removed from Polder when the session
+      ends ([#252](https://github.com/polder-ai/polder/issues/252); proposed design in
       [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
 - [x] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
       `.xls` ([#239](https://github.com/polder-ai/polder/issues/239),
@@ -224,7 +225,7 @@ In detail:
       ([#244](https://github.com/polder-ai/polder/issues/244))
 - [x] Files indexed while the inference server is down are classified again instead of staying in
       the fallback domain ([#260](https://github.com/polder-ai/polder/issues/260))
-- [ ] Settings and setup wizard fixes: the product name in the wizard's sentences, a refused `{{`
+- [x] Settings and setup wizard fixes: the product name in the wizard's sentences, a refused `{{`
       or `}}` in a product name, putting a name back to its default, one error for an unreachable
       answer model, and the chat header on a narrow screen
       ([#269](https://github.com/polder-ai/polder/issues/269),
@@ -240,13 +241,14 @@ In detail:
       48 GB Macs is unverified ([#280](https://github.com/polder-ai/polder/issues/280))
 - [ ] Two checks left from beta.2: the macOS bundle in a clean standard account, and a Microsoft
       Defender scan of the Windows bundle ([#277](https://github.com/polder-ai/polder/issues/277), [#278](https://github.com/polder-ai/polder/issues/278))
-- [ ] Extracting the Windows download takes less time: it holds about 62,800 files
+- [x] Extracting the Windows download takes less time: it holds about 62,800 files
       ([#305](https://github.com/polder-ai/polder/issues/305))
 - [x] The maximum file size is set in the Administration pages and in setup, 25 MB by default
       ([#307](https://github.com/polder-ai/polder/issues/307))
 - [ ] A short test in the setup wizard recommends the profile that suits the computer best
-      ([#313](https://github.com/polder-ai/polder/issues/313))
-- [ ] Inference follow-ups: check a model file against its pin before the server starts, turn
+      ([#313](https://github.com/polder-ai/polder/issues/313)). A first version measures the current
+      profile; its thresholds still need calibration on more computers
+- [x] Inference follow-ups: check a model file against its pin before the server starts, turn
       thinking off with the current llama.cpp flag, and let the fusion evaluation recognize a
       declined answer ([#310](https://github.com/polder-ai/polder/issues/310),
       [#311](https://github.com/polder-ai/polder/issues/311),

@@ -39,6 +39,7 @@ import type { Thread } from '@polder-ai/shared-types';
 import { LanguageService } from '../../i18n/language.service';
 import { ChatService } from '../../services/chat.service';
 import { ClockService } from '../../services/clock.service';
+import { IncognitoService } from '../../services/incognito.service';
 import { ThreadsService } from '../../services/threads.service';
 import { BrandLogoComponent } from '../brand-logo.component';
 
@@ -98,6 +99,18 @@ function byTestId(testId: string): string {
         </svg>
       </button>
     </div>
+    <!-- Narrow screens only (#252): the header has no room for the incognito toggle. -->
+    @if (incognito.offered()) {
+      <button
+        type="button"
+        class="new-incognito"
+        data-testid="new-incognito-btn"
+        [disabled]="incognito.starting()"
+        (click)="incognito.start()"
+      >
+        {{ 'shell.incognito.newChat' | transloco }}
+      </button>
+    }
 
     @if (searchOpen()) {
       <!-- A plain value binding, like the rename field: no FormsModule (and
@@ -278,6 +291,27 @@ function byTestId(testId: string): string {
       }
       .new-chat:hover {
         background: var(--pl-hover);
+      }
+      /* Shown in the drawer layout only; wider, the header has the toggle. */
+      .new-incognito {
+        display: none;
+        align-items: center;
+        background: transparent;
+        border: 1px dashed var(--pl-border);
+        color: var(--pl-fg);
+        padding: 8px 12px;
+        border-radius: var(--pl-radius);
+        cursor: pointer;
+        font-size: 0.88rem;
+        text-align: left;
+      }
+      .new-incognito:hover {
+        background: var(--pl-hover);
+      }
+      @media (max-width: 800px) {
+        .new-incognito {
+          display: flex;
+        }
       }
       .icon {
         display: inline-flex;
@@ -474,6 +508,7 @@ function byTestId(testId: string): string {
 export class ThreadSidebarComponent {
   readonly threads = inject(ThreadsService);
   private readonly chat = inject(ChatService);
+  protected readonly incognito = inject(IncognitoService);
   private readonly host: ElementRef<HTMLElement> = inject(ElementRef);
   private readonly injector = inject(Injector);
   private readonly i18n = inject(TranslocoService);

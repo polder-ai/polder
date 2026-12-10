@@ -36,6 +36,7 @@ import {
 import type { AdminSessionService } from '../admin/admin-session.service';
 import { GATEWAY_ASSISTANT } from '../common/assistant';
 import type { ProjectsService } from '../projects/projects.service';
+import type { IncognitoService } from '../incognito/incognito.service';
 import type { UploadsService } from '../uploads/uploads.service';
 
 import { CapabilitiesController } from './capabilities.controller';
@@ -145,6 +146,33 @@ describe('CapabilitiesController', () => {
       ).capabilities(requestAs([]));
       expect(off).not.toHaveProperty('uploads');
       expect(uploads.capability).toHaveBeenCalledTimes(1);
+    });
+
+    it('incognito (ADR 0020): next to projects only, with what IncognitoService gives', async () => {
+      const incognito = {
+        capability: jest.fn(() => ({ available: true, idleMinutes: 30, maxBytes: 100 })),
+      } as unknown as IncognitoService & { capability: jest.Mock };
+      const res = await new CapabilitiesController(
+        flagOff(),
+        undefined,
+        undefined,
+        projects(CAPABILITY),
+        undefined,
+        incognito,
+      ).capabilities(requestAs([]));
+      expect(res.incognito).toEqual({ available: true, idleMinutes: 30, maxBytes: 100 });
+      expect(incognito.capability).toHaveBeenCalledWith(true, true);
+
+      const off = await new CapabilitiesController(
+        flagOff(),
+        undefined,
+        undefined,
+        projects(undefined),
+        undefined,
+        incognito,
+      ).capabilities(requestAs([]));
+      expect(off).not.toHaveProperty('incognito');
+      expect(incognito.capability).toHaveBeenCalledTimes(1);
     });
 
     it('access on: asks with the role’s documents feature', async () => {

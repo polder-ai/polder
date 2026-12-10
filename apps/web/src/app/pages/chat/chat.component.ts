@@ -24,6 +24,16 @@
  * in the composer menu (ChatSharedUploads): the first time, a confirmation that
  * names the folder (read from the admin-only index status) and says everyone
  * can see the file; then its chips next to the project ones.
+ *
+ * Incognito chat (#252, ADR 0020), only while `capabilities.incognito.available`:
+ * a labeled toggle in the header on wide screens ("New incognito chat" in the
+ * drawer on narrow ones) always starts a new conversation (IncognitoService).
+ * While it is on: a strip under the header with Leave, a dashed composer, the
+ * placeholder "Ask privately…", the page title "Incognito · <product>", files go
+ * to the session only (no PDF analysis, shared documents or calculation), and
+ * the project choice is replaced by the reason it is off. Leaving with a
+ * question or file asks first: the toggle, Leave, a thread or "New chat" in the
+ * sidebar, and navigating to another page (incognitoCanDeactivate).
  */
 
 import {
@@ -42,6 +52,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { Title } from '@angular/platform-browser';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import type { DocumentTool, Snippet } from '@polder-ai/shared-types';
 
@@ -92,6 +103,7 @@ import { ChatSharedUploads, type SharedFolder } from '../../services/chat-shared
 import { ChatService, type ComposerText, nextComposerTick } from '../../services/chat.service';
 import { ConnectivityService } from '../../services/connectivity.service';
 import { DocumentToolsError, DocumentToolsService } from '../../services/document-tools.service';
+import { IncognitoService } from '../../services/incognito.service';
 
 /**
  * Defense-in-depth file-size cap. The real cap lives in
@@ -228,6 +240,18 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           <pl-brand-logo class="header-logo" variant="compact" />
           <span class="header-title">{{ branding.name() }}</span>
           <div class="header-actions">
+            @if (incognito.offered() || incognito.active()) {
+              <button
+                type="button"
+                class="incognito-toggle"
+                data-testid="incognito-toggle"
+                [attr.aria-pressed]="incognito.active()"
+                [disabled]="incognito.starting()"
+                (click)="onIncognitoToggle()"
+              >
+                {{ 'shell.incognito.toggle' | transloco }}
+              </button>
+            }
             <pl-projects-entry-button />
             <pl-admin-entry-button />
             <pl-language-switch />
@@ -235,6 +259,33 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             <pl-auth-status />
           </div>
         </header>
+
+        @if (incognito.active()) {
+          <div class="incognito-strip" role="status" data-testid="incognito-strip">
+            <span class="incognito-strip-text">{{ 'shell.incognito.strip' | transloco }}</span>
+            <button
+              type="button"
+              class="pl-btn pl-btn--sm"
+              data-testid="incognito-leave"
+              (click)="onIncognitoLeave()"
+            >
+              {{ 'shell.incognito.leave' | transloco }}
+            </button>
+          </div>
+        }
+        @if (incognito.notice(); as notice) {
+          <div class="incognito-strip" role="alert" data-testid="incognito-notice">
+            <span class="incognito-strip-text">{{ notice | plText }}</span>
+            <button
+              type="button"
+              class="doc-tool-error-dismiss"
+              [attr.aria-label]="'common.actions.dismiss' | transloco"
+              (click)="incognito.dismissNotice()"
+            >
+              ✕
+            </button>
+          </div>
+        }
 
         <pl-message-list
           class="message-list"
@@ -279,9 +330,14 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           @if (docToolRunning()) {
             <pl-thinking-indicator [active]="true" [words]="docToolWords()" />
           }
-          @if (attachedFile() && documentsAllowed()) {
+          @if (attachedFile() && documentsAllowed() && !incognito.active()) {
             <pl-file-attach-pill [file]="attachedFile()" (remove)="clearAttachedFile()" />
           }
+          <pl-project-upload-chips
+            data-testid="incognito-upload-chips"
+            [uploads]="incognito.uploads()"
+            (remove)="onRemoveIncognitoUpload($event)"
+          />
           <pl-project-upload-chips
             [uploads]="projectUploads.uploads()"
             [refreshFailed]="projectUploads.refreshFailed()"
@@ -317,24 +373,26 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           @if (chat.askBlocked(); as reason) {
             <p class="composer-note" role="note" data-testid="ask-blocked">{{ reason | plText }}</p>
           }
+          <!-- Incognito: the only upload target is the session (the project item adds to it). -->
           <pl-chat-input
             [preset]="presetQuestion()"
-            [disabled]="docToolRunning() || chat.askBlocked() !== null"
+            [disabled]="docToolRunning() || chat.askBlocked() !== null || incognito.starting()"
             [streaming]="chat.streaming()"
-            [attachEnabled]="documentsAllowed()"
-            [projectUpload]="projectUploads.offered()"
+            [incognito]="incognito.active()"
+            [attachEnabled]="documentsAllowed() && !incognito.active()"
+            [projectUpload]="incognito.active() || projectUploads.offered()"
             [projectName]="projectUploads.target()?.name ?? null"
             [inboxUpload]="projectUploads.inboxDefault()"
             [projectAccept]="projectUploads.accept()"
-            [sharedUpload]="sharedUploads.offered()"
+            [sharedUpload]="sharedUploads.offered() && !incognito.active()"
             [sharedConfirmed]="sharedUploads.confirmed()"
             [sharedAccept]="sharedUploads.accept()"
-            [calculateEnabled]="calculateOffered()"
+            [calculateEnabled]="calculateOffered() && !incognito.active()"
             (submitQuestion)="onSubmitQuestion($event)"
             (submitCalculation)="onSubmitCalculation($event)"
             (stopAnswer)="chat.cancel()"
             (attach)="onAttachFile($event)"
-            (attachToProject)="projectUploads.add($event)"
+            (attachToProject)="onAttachToProject($event)"
             (attachToShared)="sharedUploads.add($event)"
             (sharedUploadConfirm)="onSharedUploadConfirm()"
           />
@@ -352,8 +410,24 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             (confirm)="onSharedUploadConfirmed()"
             (cancel)="sharedConfirmOpen.set(false)"
           />
-          <pl-project-picker />
-          @if (documentsAllowed()) {
+          @if (incognito.active()) {
+            <p class="composer-note" role="note" data-testid="incognito-projects-off">
+              {{ 'shell.incognito.projectsOff' | transloco }}
+            </p>
+          } @else {
+            <pl-project-picker />
+          }
+          <pl-confirm-dialog
+            data-testid="incognito-leave-confirm"
+            [open]="incognito.confirmOpen()"
+            [title]="'shell.incognito.confirmTitle' | transloco"
+            [message]="'shell.incognito.confirmMessage' | transloco"
+            [confirmLabel]="'shell.incognito.confirmOk' | transloco"
+            [danger]="true"
+            (confirm)="incognito.answerLeave(true)"
+            (cancel)="incognito.answerLeave(false)"
+          />
+          @if (documentsAllowed() && !incognito.active()) {
             <pl-document-tool-picker
               [open]="pickerOpen()"
               [tools]="availableTools()"
@@ -523,14 +597,18 @@ function mediaQuerySignal(query: string): Signal<boolean> {
       .main-panel-column {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-rows: auto minmax(0, 1fr) auto;
+        grid-template-rows: auto auto minmax(0, 1fr) auto;
         grid-template-areas:
           'header header'
+          'strip strip'
           'list panel'
           'composer panel';
       }
       .main-panel-column > .header {
         grid-area: header;
+      }
+      .main-panel-column > .incognito-strip {
+        grid-area: strip;
       }
       .main-panel-column > .message-list {
         grid-area: list;
@@ -548,6 +626,36 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         padding: 14px 24px;
         border-bottom: 1px solid var(--pl-border);
         gap: 12px;
+      }
+      /* A labeled ghost button; pressed while the incognito chat is on (#252). */
+      .incognito-toggle {
+        background: transparent;
+        border: 1px dashed var(--pl-border);
+        color: var(--pl-fg);
+        padding: 6px 12px;
+        border-radius: 999px;
+        cursor: pointer;
+        font-size: 0.88rem;
+      }
+      .incognito-toggle:hover {
+        background: var(--pl-hover);
+      }
+      .incognito-toggle[aria-pressed='true'] {
+        background: var(--pl-bg-muted);
+        border-color: var(--pl-fg-muted);
+      }
+      .incognito-strip {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 24px;
+        background: var(--pl-bg-muted);
+        border-bottom: 1px dashed var(--pl-border);
+        font-size: 0.88rem;
+        color: var(--pl-fg);
+      }
+      .incognito-strip-text {
+        flex: 1;
       }
       .header-title {
         min-width: 0;
@@ -670,6 +778,13 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         .header-actions {
           display: contents;
         }
+        /* Narrow: the drawer offers "New incognito chat" instead. */
+        .incognito-toggle {
+          display: none;
+        }
+        .incognito-strip {
+          padding: 8px;
+        }
         /* Closed: no shadow (it would bleed in at the left edge) and
            hidden once the slide-out ends, which also keeps its controls
            out of the tab order. Opening shows it at once. */
@@ -749,6 +864,8 @@ export class ChatPageComponent implements OnDestroy {
   readonly chat = inject(ChatService);
   protected readonly projectUploads = inject(ChatProjectUploads);
   protected readonly sharedUploads = inject(ChatSharedUploads);
+  protected readonly incognito = inject(IncognitoService);
+  private readonly title = inject(Title);
   /** The one-time confirmation for the shared documents folder is open. */
   protected readonly sharedConfirmOpen = signal<boolean>(false);
   /** The folder the confirmation names; null when it could not be read. */
@@ -911,10 +1028,102 @@ export class ChatPageComponent implements OnDestroy {
       const open = this.isMobile() && this._sidebarOpen();
       untracked(() => (open ? this.focusIntoDrawer() : this.focusOutOfDrawer()));
     });
+    // Entering or leaving an incognito chat drops a staged PDF: it belonged to the other chat.
+    let incognitoBefore = false;
+    effect(() => {
+      const on = this.chat.incognito();
+      if (on !== incognitoBefore) {
+        incognitoBefore = on;
+        untracked(() => {
+          this._attachedFile.set(null);
+          this._pickerOpen.set(false);
+        });
+      }
+    });
+    // The page title says when the chat is incognito, and returns to normal after it.
+    let wasIncognito = false;
+    effect(() => {
+      const on = this.incognito.active();
+      const product = this.branding.name();
+      this.language.lang();
+      if (!on && !wasIncognito) {
+        return;
+      }
+      wasIncognito = on;
+      const key = on ? 'shell.titles.incognito' : 'shell.titles.chat';
+      untracked(() => this.title.setTitle(this.i18n.translate(key, { product })));
+    });
+    // A thread or "New chat" in the sidebar leaves the incognito chat, asking first when it
+    // holds something. Captured before the sidebar's own handlers run.
+    const onSidebarCapture = (event: MouseEvent): void => this.onSidebarCapture(event);
+    this.host.nativeElement.addEventListener('click', onSidebarCapture, true);
+    inject(DestroyRef).onDestroy(() =>
+      this.host.nativeElement.removeEventListener('click', onSidebarCapture, true),
+    );
   }
 
   ngOnDestroy(): void {
     this.cancelDocumentJob();
+    // Leaving the page ends the incognito chat (incognitoCanDeactivate asked first).
+    this.incognito.leave();
+  }
+
+  /** The header toggle: on starts a new incognito chat, off leaves it (asking first). */
+  onIncognitoToggle(): void {
+    if (this.incognito.active()) {
+      void this.incognito.requestLeave();
+    } else {
+      void this.incognito.start();
+    }
+  }
+
+  /** Leave in the strip. */
+  onIncognitoLeave(): void {
+    void this.incognito.requestLeave();
+  }
+
+  /** The composer's file item: the incognito session while it is on, else the project. */
+  onAttachToProject(file: File): void {
+    if (this.incognito.active()) {
+      this.incognito.add(file);
+    } else {
+      this.projectUploads.add(file);
+    }
+  }
+
+  /** Takes an incognito file away (it is deleted from Polder) and hands focus to the composer. */
+  onRemoveIncognitoUpload(key: number): void {
+    this.incognito.remove(key);
+    this.host.nativeElement.querySelector<HTMLTextAreaElement>('textarea')?.focus();
+  }
+
+  /**
+   * Capturing click on the page: a thread or "New chat" in the sidebar while the incognito
+   * chat is on. Without content it leaves at once and the click goes on; with content the
+   * click waits for the answer to "leave?" and is repeated after yes.
+   */
+  private onSidebarCapture(event: MouseEvent): void {
+    if (!this.incognito.active()) {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    const control = target?.closest<HTMLElement>(
+      'pl-thread-sidebar .thread-main, pl-thread-sidebar [data-testid="new-chat-btn"]',
+    );
+    if (!control) {
+      return;
+    }
+    if (!this.incognito.hasContent()) {
+      this.incognito.leave();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    void this.incognito.requestLeave().then((ok) => {
+      if (ok) {
+        control.click();
+      }
+    });
   }
 
   /**
@@ -952,7 +1161,12 @@ export class ChatPageComponent implements OnDestroy {
     if (target.closest('[data-testid="new-chat-btn"]')) {
       this.cancelDocumentJob();
     }
-    if (this.isMobile() && target.closest('.thread-main, [data-testid="new-chat-btn"]')) {
+    if (
+      this.isMobile() &&
+      target.closest(
+        '.thread-main, [data-testid="new-chat-btn"], [data-testid="new-incognito-btn"]',
+      )
+    ) {
       this._sidebarOpen.set(false);
     }
   }
@@ -1085,7 +1299,7 @@ export class ChatPageComponent implements OnDestroy {
    * chat.submit path.
    */
   onSubmitQuestion(question: string): void {
-    if (this._attachedFile() && this.documentsAllowed()) {
+    if (this._attachedFile() && this.documentsAllowed() && !this.incognito.active()) {
       // The user pressed Enter / Send with a file attached. Open the
       // picker so they choose a tool. We ignore the typed question for v1 —
       // tools take a file, not a question.

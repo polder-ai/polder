@@ -19,6 +19,9 @@ A job is one run of ``polder-filesystem-project-ingest --project <id>`` in a sub
 
 The subprocess runs without the projects token in its environment. Its stdout and stderr go to
 the null device: it logs to the agent's log file itself, and nothing it prints is buffered here.
+A queue built with ``kill_tree`` starts each job in its own process group (POSIX session) and
+ends the whole tree on a kill: incognito sessions use it, so no parser child keeps a session
+file open after the session was deleted.
 """
 
 from __future__ import annotations
@@ -27,8 +30,12 @@ import asyncio
 import contextlib
 import logging
 import os
+import subprocess
 import sys
 from collections.abc import Awaitable, Callable, Mapping
+from typing import Any, cast
+
+from polder_sdk.libreoffice import end_process_tree, spawn_options
 
 logger = logging.getLogger("filesystem.projects.jobs")
 
@@ -43,6 +50,10 @@ AfterJob = Callable[[str, bool], Awaitable[None]]
 
 #: How many documents a job for this project has to work on (blocking; run in a thread).
 JobSize = Callable[[str], int]
+
+#: Extra environment of one job (blocking; run in a thread). Incognito sessions use it to put
+#: the job's temporary directory inside the session directory (ADR 0020).
+JobEnv = Callable[[str], Mapping[str, str]]
 
 #: How long cancel() waits for a job to end before it gives up waiting.
 CANCEL_WAIT_S = 30.0
@@ -79,9 +90,14 @@ class ProjectJobQueue:
         timeout_s: float | None = None,
         job_size: JobSize | None = None,
         after_job: AfterJob | None = None,
+        extra_args: tuple[str, ...] = (),
+        job_env: JobEnv | None = None,
+        kill_tree: bool = False,
     ) -> None:
         """``timeout_s`` limits the subprocess, per document when ``job_size`` is given.
 
+        ``extra_args`` go on every job's command line, ``job_env`` adds to its environment.
+        ``kill_tree`` ends a killed job's child processes too (see the module docstring).
         A ``runner`` (tests) runs without a limit: it cannot be killed.
         """
         self._max = max(1, max_concurrent)
@@ -91,6 +107,9 @@ class ProjectJobQueue:
         self._timeout_s = timeout_s
         self._job_size = job_size
         self._after_job = after_job
+        self._extra_args = extra_args
+        self._job_env = job_env
+        self._kill_tree = kill_tree
         self._stopping = False
         self._queue: asyncio.Queue[str] | None = None
         self._waiting: set[str] = set()
@@ -179,10 +198,18 @@ class ProjectJobQueue:
         proc = self._running.get(project_id)
         if proc is None or proc.returncode is not None:
             return
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
+        await self._end(proc)
         with contextlib.suppress(Exception):
             await proc.wait()
+
+    async def _end(self, proc: asyncio.subprocess.Process) -> None:
+        """Kill ``proc``, and with ``kill_tree`` everything it started."""
+        if self._kill_tree and proc.returncode is None:
+            # end_process_tree only uses .pid and .kill(), which asyncio's Process has too.
+            await asyncio.to_thread(end_process_tree, cast("subprocess.Popen[bytes]", proc))
+            return
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
 
     async def _worker(self) -> None:
         assert self._queue is not None
@@ -230,25 +257,28 @@ class ProjectJobQueue:
         limit = self._timeout_s
         if limit is not None and self._job_size is not None:
             limit *= max(1, await asyncio.to_thread(self._job_size, project_id))
-        cmd = ingest_command(project_id, self._config_path)
+        cmd = [*ingest_command(project_id, self._config_path), *self._extra_args]
+        env = child_environment(self._drop_env)
+        if self._job_env is not None:
+            env.update(await asyncio.to_thread(self._job_env, project_id))
+        group: dict[str, Any] = spawn_options() if self._kill_tree else {}
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
-            env=child_environment(self._drop_env),
+            env=env,
+            **group,
         )
         self._running[project_id] = proc
         if project_id in self._cancelled:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
+            await self._end(proc)
         try:
             await asyncio.wait_for(proc.wait(), limit)
         except TimeoutError:
             logger.warning(
                 "Project %s: ingest job ran longer than %ss and is killed", project_id, f"{limit:g}"
             )
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
+            await self._end(proc)
             await proc.wait()
         return proc.returncode if proc.returncode is not None else -1

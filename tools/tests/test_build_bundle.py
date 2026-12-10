@@ -14,9 +14,11 @@ import hashlib
 import importlib.util
 import json
 import os
+import plistlib
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -31,6 +33,7 @@ from polder_sdk.bundle import detect_bundle
 
 TOOLS_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = TOOLS_DIR.parent
+REPO_ICON = REPO_ROOT / "deploy" / "bundle" / "polder.ico"
 
 
 def _load(name: str, filename: str) -> Any:
@@ -483,6 +486,7 @@ def _fake_root(root: Path) -> Path:
         _write(root / name)
     _write(root / "deploy/bundle/Polder.cmd", "@echo off\r\n")
     _write(root / "deploy/bundle/Polder.command", "#!/bin/sh\n")
+    (root / bb.WINDOWS_ICON).write_bytes(REPO_ICON.read_bytes())
     for name in ("run-all.py", "setup.py", "admin-url.py"):
         _write(root / "tools" / name)
     for name in bb.TOOLS_DATA:
@@ -503,6 +507,34 @@ def _fake_root(root: Path) -> Path:
     return root
 
 
+def test_a_windows_bundle_ships_the_start_menu_icon(tmp_path: Path) -> None:
+    """``polder.ico`` sits next to Polder.cmd, where the shortcut looks for it (#234)."""
+    from polder_launcher.shortcut import ICON_NAME
+
+    root = _fake_root(tmp_path)
+    windows = [e.dest for e in bb.project_manifest(root, _target("windows-x86_64"), tracked=None)]
+    linux = bb.load_config(TOOLS_DIR / "bundle.yaml").targets["linux-x86_64"]
+    other = [e.dest for e in bb.project_manifest(root, linux, tracked=None)]
+    assert ICON_NAME in windows
+    assert ICON_NAME not in other
+
+
+def test_the_committed_icon_holds_png_images_from_16_px_up() -> None:
+    """An ICO header with PNG payloads (Windows Vista and later): no image library needed."""
+    data = REPO_ICON.read_bytes()
+    reserved, kind, count = struct.unpack_from("<HHH", data)
+    assert (reserved, kind) == (0, 1)
+    sizes = []
+    for index in range(count):
+        width, _h, _c, _r, _p, _b, size, offset = struct.unpack_from(
+            "<BBBBHHII", data, 6 + 16 * index
+        )
+        assert data[offset : offset + 8] == b"\x89PNG\r\n\x1a\n"
+        assert offset + size <= len(data)
+        sizes.append(width or 256)
+    assert {16, 32, 48} <= set(sizes)
+
+
 def test_project_manifest_leaves_out_local_and_private_files(tmp_path: Path) -> None:
     root = _fake_root(tmp_path)
     dests = [entry.dest for entry in bb.project_manifest(root, _target(), tracked=None)]
@@ -514,6 +546,7 @@ def test_project_manifest_leaves_out_local_and_private_files(tmp_path: Path) -> 
         "agents/filesystem/domains.example.yaml",
         "examples/corpus/a.md",
         "polder.example.yaml",
+        "polder.ico",
         "profiles/cpu-16gb.yaml",
         "tools/admin-url.py",
         "tools/llama.yaml",
@@ -638,6 +671,53 @@ def test_check_tree_leaves_a_windows_bundle_to_its_own_launcher(tmp_path: Path) 
     build = _tree_build(tmp_path, "windows-x86_64")
     _write(build.bundle / "notes.txt")
     build.check_tree()
+
+
+APP_FILES = [
+    "Polder.app/Contents/Info.plist",
+    "Polder.app/Contents/MacOS/Polder",
+    "Polder.app/Contents/Resources/Polder.icns",
+]
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [("macos-arm64", APP_FILES), ("windows-x86_64", []), ("linux-x86_64", [])],
+)
+def test_only_a_macos_bundle_ships_polder_app(key: str, expected: list[str]) -> None:
+    target = bb.load_config(TOOLS_DIR / "bundle.yaml").targets[key]
+    dests = [entry.dest for entry in bb.project_manifest(REPO_ROOT, target)]
+    assert [dest for dest in dests if dest.startswith("Polder.app/")] == expected
+
+
+def test_polder_app_in_a_macos_zip_has_its_keys_modes_and_launcher(tmp_path: Path) -> None:
+    config = bb.parse_config(_config())
+    build = bb.Build(REPO_ROOT, config, config.targets["macos-arm64"], "0", tmp_path)
+    build.bundle.mkdir(parents=True)
+    build.add_project_files()
+    archive, _checksum = build.write_archive()
+
+    with zipfile.ZipFile(archive) as zf:
+        modes = {entry.filename: stat.S_IMODE(entry.external_attr >> 16) for entry in zf.infolist()}
+        plist = plistlib.loads(zf.read("Polder.app/Contents/Info.plist"))
+        script = zf.read("Polder.app/Contents/MacOS/Polder")
+        icon = zf.read("Polder.app/Contents/Resources/Polder.icns")
+
+    assert plist["CFBundleName"] == "Polder"
+    assert plist["CFBundlePackageType"] == "APPL"
+    assert plist["CFBundleIdentifier"] == "io.github.polder-ai.polder"
+    assert plist["CFBundleExecutable"] == "Polder"
+    assert plist["CFBundleIconFile"] == "Polder.icns"
+    assert plist["LSArchitecturePriority"] == ["arm64"]
+    assert [modes[name] for name in APP_FILES] == [0o644, 0o755, 0o644]
+    assert modes["Polder.command"] == 0o755
+    assert icon.startswith(b"icns")
+    assert int.from_bytes(icon[4:8], "big") == len(icon)
+    # A CR would break the shebang line; the launcher is found from the script's own folder.
+    assert script.startswith(b"#!/bin/sh\n")
+    assert b"\r" not in script
+    assert b'cd -- "$here/../../.."' in script
+    assert b'command="$folder/Polder.command"' in script
 
 
 @pytest.mark.parametrize(

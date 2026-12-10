@@ -5,7 +5,8 @@
     "adminAudit": "Change log · Administration · {{ product }}",
     "adminSettings": "Settings · Administration · {{ product }}",
     "adminIndexing": "Indexing · Administration · {{ product }}",
-    "projects": "Projects · {{ product }}"
+    "projects": "Projects · {{ product }}",
+    "incognito": "Incognito · {{ product }}"
   },
   "skipToConversation": "Skip to conversation",
   "header": {
@@ -57,5 +58,15 @@
       "default": "Standard",
       "none": "none"
     }
+  },
+  "incognito": {
+    "toggle": "Incognito chat",
+    "newChat": "New incognito chat",
+    "strip": "Incognito: not saved. Files you add here are deleted when you leave, close this tab, or restart Polder.",
+    "leave": "Leave",
+    "confirmTitle": "Leave this incognito chat?",
+    "confirmMessage": "Its questions, answers, and files are deleted from Polder. You cannot open this chat again.",
+    "confirmOk": "Leave and delete",
+    "projectsOff": "An incognito chat answers from the shared sources and the files you add here. Projects are not available in it."
   }
 }

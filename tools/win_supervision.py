@@ -95,7 +95,7 @@ if IS_WINDOWS:
             ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
-    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
     _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     _kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
     _kernel32.SetInformationJobObject.restype = wintypes.BOOL
@@ -120,15 +120,15 @@ if IS_WINDOWS:
     _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _kernel32.CloseHandle.restype = wintypes.BOOL
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    _HandlerRoutine = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    _HandlerRoutine = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)  # type: ignore[attr-defined,unused-ignore]
     _kernel32.SetConsoleCtrlHandler.restype = wintypes.BOOL
     _kernel32.SetConsoleCtrlHandler.argtypes = [_HandlerRoutine, wintypes.BOOL]
     _kernel32.GenerateConsoleCtrlEvent.restype = wintypes.BOOL
     _kernel32.GenerateConsoleCtrlEvent.argtypes = [wintypes.DWORD, wintypes.DWORD]
 
     def _last_error() -> str:
-        code = ctypes.get_last_error()
-        return f"win32 error {code}: {ctypes.FormatError(code).strip()}"
+        code = ctypes.get_last_error()  # type: ignore[attr-defined,unused-ignore]
+        return f"win32 error {code}: {ctypes.FormatError(code).strip()}"  # type: ignore[attr-defined,unused-ignore]
 
 
 def create_kill_on_close_job() -> tuple[int | None, str]:

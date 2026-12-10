@@ -12,6 +12,11 @@ It parses the project's queued documents and brings its shard up to date (see
 ``projects/ingest.py``). Run it only while no job for the same project runs in the server.
 Exit code 0 also when documents failed: their status says why. 2 for an invalid id, 1 for an
 unexpected error.
+
+With ``--ephemeral`` the id names an incognito session under ``projects.ephemeral_dir``
+(ADR 0020) instead of a project. The server then also points ``TMPDIR``, ``TEMP`` and ``TMP``
+into the session directory, so no parser leaves a temporary copy in the system's temporary
+directory.
 """
 
 from __future__ import annotations
@@ -31,6 +36,11 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Parse and index one project's documents")
     parser.add_argument("--project", required=True, help="Project id (a lowercase UUIDv4)")
     parser.add_argument(
+        "--ephemeral",
+        action="store_true",
+        help="The id is an incognito session under projects.ephemeral_dir, not a project",
+    )
+    parser.add_argument(
         "--config",
         "-c",
         default=None,
@@ -49,11 +59,21 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(2)
 
     settings = load_config(args.config)
+    if args.ephemeral:
+        from polder_agent_filesystem.projects.ephemeral import session_settings
+
+        settings = session_settings(settings)
     setup_logging(settings.logging)
     try:
         ingest_project(settings, args.project)
-    except Exception:
-        logger.error("Project %s: ingest job failed", args.project, exc_info=True)
+    except Exception as exc:
+        if args.ephemeral:
+            # A parser's message can quote the document, which must not reach the log.
+            logger.error(
+                "Incognito session %s: ingest job failed (%s)", args.project, type(exc).__name__
+            )
+        else:
+            logger.error("Project %s: ingest job failed", args.project, exc_info=True)
         sys.exit(1)
 
 

@@ -127,8 +127,8 @@ characters.
     extracting the ZIP. Do not put your own files into it.
 
 The extracted folder is your **install folder**. It holds `Polder.cmd` (Windows) or
-`Polder.command` (macOS), a `runtime` folder with the Python, Node.js, and llama.cpp that come
-with Polder, and the application files.
+`Polder.command` and `Polder.app` (macOS), a `runtime` folder with the Python, Node.js, and
+llama.cpp that come with Polder, and the application files.
 
 On macOS, go on with the next section. On Windows, skip it and go to
 [Start Polder for the first time](#start-polder-for-the-first-time).
@@ -339,7 +339,9 @@ it opens the browser again and does not start a second copy.
 
 ## Windows: start Polder from the Start menu
 
-To find Polder with Windows search, add it to your Start menu. Run this in the install folder:
+To find Polder with Windows search, add it to your Start menu. The setup wizard offers this on its
+last step ("Add Polder to the Start menu", ticked by default). To add it later, or again, run this
+in the install folder:
 
 ```powershell
 .\Polder.cmd shortcut
@@ -349,6 +351,8 @@ This writes one shortcut, `Polder.lnk`, to your own Start menu folder
 (`%APPDATA%\Microsoft\Windows\Start Menu\Programs`). It needs no administrator rights and changes
 nothing for other users. Type "Polder" in Windows search and press Enter: Polder starts, as with a
 double-click on `Polder.cmd`. If it already runs, only the browser opens.
+The shortcut shows the Polder logo from `polder.ico` in the install folder. A logo uploaded under
+branding does not change it.
 
 To remove the shortcut, run `.\Polder.cmd shortcut --remove` in the install folder the shortcut
 starts. It deletes that one file and nothing else. A shortcut that starts Polder from another
@@ -358,6 +362,45 @@ first run `.\Polder.cmd shortcut` here to point the shortcut at this folder.
 The shortcut points at the install folder it was made from. After you move the folder or update to
 a new one, `Polder.cmd doctor` warns that the shortcut starts Polder from another folder; run
 `.\Polder.cmd shortcut` in the new folder to point it there.
+
+## Windows: the status icon
+
+To see at a glance whether Polder runs, start its icon in the notification area of the taskbar:
+
+```powershell
+.\Polder.cmd tray
+```
+
+The icon is the Polder mark with a colored dot: green when Polder runs, amber while it starts or
+stops, red when a service is down or setup is not finished. When Polder is stopped, the mark is
+grey. The tooltip says the same in words. Right-click the icon for Open Polder, Start, Stop, Index
+the documents, Show the log, Run doctor, and Quit; double-click opens Polder in the browser. Quit
+asks whether Polder stops as well. The icon stays when you close the browser tab, and also when
+Polder stops, so you can start it again from there.
+
+The icon starts with Windows only when you choose "Start the tray with Windows" in its menu, or
+run `.\Polder.cmd tray --autostart on`. That adds one value for your user account only;
+`.\Polder.cmd tray --autostart off`, or the same menu item, removes it again.
+
+## macOS: start Polder from Spotlight
+
+The install folder holds `Polder.app`, with the Polder icon. Opening it does the same as
+double-clicking `Polder.command`: Terminal opens and starts Polder, or only opens the browser when
+Polder already runs. Press Command-Space, type `Polder`, and press Return. `Polder.app` has not
+been tried on a Mac yet; if it does not work, use `Polder.command`.
+
+Remove the quarantine mark first (see [macOS: Gatekeeper and
+quarantine](#macos-gatekeeper-and-quarantine)). The command there covers `Polder.app` too. While
+the mark is still on it, macOS can refuse to open the app, or run it from a temporary copy; in
+that case the app says so and does not start Polder.
+
+You can keep the install folder where it is, or move the **whole folder** to `Applications`, which
+also lists Polder in Launchpad. Stop Polder before you move it. Do not move `Polder.app` out of
+the folder on its own: it starts the `Polder.command` next to it, and says so when there is none.
+To keep it at hand, drag `Polder.app` to the Dock, which leaves the file where it is.
+
+Spotlight can take a few minutes to find a new app. After an update, it can show both the old and
+the new Polder until you delete the old install folder.
 
 ## Update
 

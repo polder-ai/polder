@@ -380,6 +380,10 @@ projects:
   job_timeout_s: 600                      # per document a job works on; a job running longer is killed
   max_attempts: 3                         # failed jobs a document may take part in before it ends failed
   shard_cache_size: 8                     # project indexes kept in memory (least recently searched out)
+  # Incognito sessions (ADR 0020): emptied at every start, never scanned or searched otherwise.
+  # Polder marks the folder with .polder-ephemeral and never empties a non-empty folder without it;
+  # it may not be or hold the data folder root, the database, logs, or any other folder above.
+  ephemeral_dir: "data/ephemeral"         # moves to <data>/index/filesystem/ephemeral with a data directory
   # Calculations over a project's documents (#319, ADR 0023): average, total, lowest, highest,
   # change, computed in code. A first version, on by default (false switches it off); needs
   # research.qa_inference_url on loopback.

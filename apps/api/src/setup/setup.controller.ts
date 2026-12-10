@@ -18,6 +18,8 @@
  *   - POST /api/setup/libreoffice       {enabled: true, path} or {enabled: false}: switches the
  *                                       installed LibreOffice for .doc and .xls on or off (202;
  *                                       ADR 0021)
+ *   - POST /api/setup/benchmark         "Test this computer" (#313): measures the recorded
+ *                                       profile's model; takes no body (202)
  *   - GET  /api/setup/jobs/:id          a job's state, progress and result
  *   - POST /api/setup/jobs/:id/cancel   cancels it; answers the job as it is now
  *   - POST /api/setup/finish            run-all reloads (202; follow it in the status)
@@ -128,6 +130,22 @@ export class SetupController {
   @Header('Cache-Control', 'no-store')
   libreOffice(@Body() body: unknown): Promise<SetupJobRef> {
     return this.setup.setLibreOffice(parseLibreOfficeRequest(body));
+  }
+
+  /** Adds Polder to the user's Windows Start menu (#234); takes no body. */
+  @Post('start-menu-shortcut')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Header('Cache-Control', 'no-store')
+  startMenuShortcut(): Promise<SetupJobRef> {
+    return this.setup.addStartMenuShortcut();
+  }
+
+  /** "Test this computer" (#313); takes no body, so nothing from the request reaches run-all. */
+  @Post('benchmark')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Header('Cache-Control', 'no-store')
+  benchmark(): Promise<SetupJobRef> {
+    return this.setup.benchmark();
   }
 
   @Get('jobs/:id')

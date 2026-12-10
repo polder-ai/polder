@@ -39,7 +39,13 @@ import {
 import { NgTemplateOutlet } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { TranslocoPipe } from '@jsverse/transloco';
-import type { FoundPack, SetupJob, SetupJobRef, SetupStatus } from '@polder-ai/shared-types';
+import type {
+  FoundPack,
+  SetupBenchmarkResult,
+  SetupJob,
+  SetupJobRef,
+  SetupStatus,
+} from '@polder-ai/shared-types';
 
 import { IndexStatusComponent } from '../../components/index-status/index-status.component';
 import { LanguageSwitchComponent } from '../../components/language-switch.component';
@@ -96,6 +102,11 @@ interface ActionError {
   code: string | null;
   fieldErrors: Readonly<Record<string, string>>;
 }
+
+/** How often the finish step asks for the Start menu shortcut job before it gives up waiting. */
+const SHORTCUT_MAX_POLLS = 200;
+/** How often the finish step asks for the computer test (#313); run-all ends it within minutes. */
+const BENCHMARK_MAX_POLLS = 600;
 
 function isAbort(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
@@ -613,12 +624,84 @@ function restartedServices(job: SetupJob): string[] {
                     }
                   </dd>
                 </dl>
+                <section class="benchmark" data-testid="benchmark">
+                  <p>{{ 'setup.steps.finish.benchmark.body' | transloco }}</p>
+                  @if (benchJob(); as bj) {
+                    @if (bj.state !== 'succeeded') {
+                      <pl-setup-job
+                        [job]="bj"
+                        [cancellable]="bj.state === 'running'"
+                        (cancel)="cancelBenchmark()"
+                      />
+                    }
+                  }
+                  @if (benchResult(); as r) {
+                    <p data-testid="benchmark-numbers">
+                      {{
+                        'setup.steps.finish.benchmark.numbers'
+                          | transloco
+                            : { ttft: r.ttft_s, speed: r.generation_tok_s, tokens: r.prompt_tokens }
+                      }}
+                    </p>
+                    <p data-testid="benchmark-advice" [attr.data-verdict]="r.verdict">
+                      @switch (r.verdict) {
+                        @case ('smaller') {
+                          {{
+                            'setup.steps.finish.benchmark.smaller'
+                              | transloco: { profile: r.recommended_profile }
+                          }}
+                        }
+                        @case ('larger') {
+                          {{
+                            'setup.steps.finish.benchmark.larger'
+                              | transloco: { profile: r.recommended_profile }
+                          }}
+                        }
+                        @default {
+                          {{ 'setup.steps.finish.benchmark.keep' | transloco: { profile: r.profile } }}
+                        }
+                      }
+                    </p>
+                  }
+                  @if (benchError(); as error) {
+                    <div class="banner error" role="alert" data-testid="benchmark-failed">
+                      {{ 'setup.steps.finish.benchmark.failed' | transloco }}
+                      <span class="server-text">{{ error }}</span>
+                    </div>
+                  }
+                  <button
+                    class="pl-btn"
+                    type="button"
+                    data-testid="benchmark-start"
+                    [disabled]="acting() || benchRunning()"
+                    (click)="testComputer()"
+                  >
+                    {{ 'setup.steps.finish.benchmark.start' | transloco }}
+                  </button>
+                </section>
+                @if (status()?.startMenuShortcut && !shortcutDone()) {
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      data-testid="start-menu-shortcut"
+                      [checked]="shortcutWanted()"
+                      (change)="shortcutWanted.set($any($event.target).checked)"
+                    />
+                    <span>{{ 'setup.steps.finish.startMenu' | transloco: params() }}</span>
+                  </label>
+                }
+                @if (shortcutError(); as error) {
+                  <div class="banner error" role="alert" data-testid="start-menu-failed">
+                    {{ 'setup.steps.finish.startMenuFailed' | transloco: params() }}
+                    <span class="server-text">{{ error }}</span>
+                  </div>
+                }
                 <div class="actions">
                   <button
                     type="button"
                     class="pl-btn pl-btn--primary"
                     data-testid="finish"
-                    [disabled]="acting()"
+                    [disabled]="acting() || benchRunning()"
                     (click)="finish()"
                   >
                     {{
@@ -1132,6 +1215,23 @@ export class SetupPageComponent {
   protected readonly folderPath = signal('');
   protected readonly folderProblem = signal<I18nText | null>(null);
   protected readonly folderChangedAfterSetup = signal(false);
+  /** The finish step's "add to the Start menu" checkbox (#234), on by default. */
+  protected readonly shortcutWanted = signal(true);
+  /** The shortcut was written in this visit: the checkbox is not offered again. */
+  protected readonly shortcutDone = signal(false);
+  /** The "Test this computer" job of this visit (#313); optional, never needed to finish. */
+  protected readonly benchJob = signal<SetupJob | null>(null);
+  /** Why the computer test failed or was cancelled (run-all's text). */
+  protected readonly benchError = signal<string | null>(null);
+  protected readonly benchRunning = computed(() => this.benchJob()?.state === 'running');
+  protected readonly benchResult = computed<SetupBenchmarkResult | null>(() => {
+    const job = this.benchJob();
+    return job?.state === 'succeeded' && job.kind === 'benchmark' && job.result
+      ? (job.result as SetupBenchmarkResult)
+      : null;
+  });
+  /** Why the Start menu shortcut job failed (run-all's text); setup is not finished then. */
+  protected readonly shortcutError = signal<string | null>(null);
   /** run-all restarted the documents agent after the folder change: it reads the new folder. */
   protected readonly agentRestarted = signal(false);
   /** The folder changed but the agent still reads the previous one: indexing waits (#224). */
@@ -1590,9 +1690,65 @@ export class SetupPageComponent {
 
   protected async finish(): Promise<void> {
     await this.act(async () => {
+      if (!(await this.addStartMenuShortcut())) return;
       await this.api.finish(this.abort.signal);
       this.memory.update((m) => ({ ...m, finishRequested: true }));
     });
+  }
+
+  /**
+   * Runs the Start menu shortcut job when run-all offers it and the box is ticked, and waits for
+   * it: run-all runs one job at a time, so the reload would be refused while it runs. False when
+   * it failed; the reason is shown and the admin may untick the box and finish without it.
+   */
+  private async addStartMenuShortcut(): Promise<boolean> {
+    this.shortcutError.set(null);
+    if (!this.status()?.startMenuShortcut || !this.shortcutWanted() || this.shortcutDone()) {
+      return true;
+    }
+    const ref = await this.api.startMenuShortcut(this.abort.signal);
+    let job = await this.api.job(ref.id, this.abort.signal);
+    for (let polls = 0; job.state === 'running' && polls < SHORTCUT_MAX_POLLS; polls++) {
+      await new Promise((resolve) => setTimeout(resolve, this.intervals.job));
+      job = await this.api.job(ref.id, this.abort.signal);
+    }
+    if (job.state === 'succeeded') {
+      this.shortcutDone.set(true);
+      return true;
+    }
+    this.shortcutError.set(job.error ?? job.state);
+    return false;
+  }
+
+  /**
+   * Starts "Test this computer" (#313) and follows it until it ends. Run-all bounds the job's
+   * time itself; the finish button waits meanwhile, because run-all runs one job at a time.
+   */
+  protected async testComputer(): Promise<void> {
+    this.benchError.set(null);
+    this.benchJob.set(null);
+    try {
+      const ref = await this.api.benchmark(this.abort.signal);
+      let job = await this.api.job(ref.id, this.abort.signal);
+      this.benchJob.set(job);
+      for (let polls = 0; job.state === 'running' && polls < BENCHMARK_MAX_POLLS; polls++) {
+        await new Promise((resolve) => setTimeout(resolve, this.intervals.job));
+        job = await this.api.job(ref.id, this.abort.signal);
+        this.benchJob.set(job);
+      }
+      if (job.state === 'failed' || job.state === 'cancelled') {
+        this.benchError.set(job.error ?? job.state);
+      }
+    } catch (err) {
+      if (isAbort(err)) return;
+      this.benchJob.set(null);
+      this.benchError.set(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  protected cancelBenchmark(): void {
+    const id = this.benchJob()?.id;
+    if (id) this.api.cancel(id, this.abort.signal).catch(() => undefined);
   }
 
   protected skipWait(): void {

@@ -61,6 +61,37 @@ describe('ProjectsAgentClient', () => {
     return { url, init };
   }
 
+  it('reaches the incognito sessions under /ephemeral with the same token (ADR 0020)', async () => {
+    const c = client();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: PID }));
+    await c.createSession(PID);
+    expect(lastCall().url).toBe(`http://127.0.0.1:7777/ephemeral/${PID}`);
+    expect(lastCall().init.method).toBe('PUT');
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ id: DID, status: 'queued', sha256: 'ab'.repeat(32), sizeBytes: 3 }, 202),
+    );
+    await c.putSessionDocument(PID, DID, 'txt', Buffer.from('abc'), 1024);
+    expect(lastCall().url).toBe(
+      `http://127.0.0.1:7777/ephemeral/${PID}/documents/${DID}?ext=txt&max_bytes=1024`,
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ hits: [{ documentId: DID, chunkId: 0, text: 't', score: 1 }] }),
+    );
+    expect(await c.searchSession(PID, 'q', 3)).toHaveLength(1);
+    expect(lastCall().url).toBe(`http://127.0.0.1:7777/ephemeral/${PID}/search`);
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'not_found' }, 404));
+    expect(await c.deleteSessionDocument(PID, DID)).toBe(false);
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ deletedSessions: 2 }));
+    expect(await c.deleteAllSessions()).toBe(2);
+    expect(lastCall().url).toBe('http://127.0.0.1:7777/ephemeral');
+    expect(lastCall().init.method).toBe('DELETE');
+    expect(lastCall().init.headers).toMatchObject({ Authorization: `Bearer ${FAKE_TOKEN}` });
+  });
+
   it('sends the bearer token, refuses redirects, and forwards the request id', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ projects: [PID] }));
     expect(await client().listProjects({ requestId: 'req-1' })).toEqual([PID]);

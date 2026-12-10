@@ -24,6 +24,13 @@ export const uploadTargetUnavailable = (): HttpException =>
     'The shared documents folder cannot take files right now.',
   );
 
+export const uploadFileTooSmall = (): HttpException =>
+  projectError(
+    422,
+    'upload_file_too_small',
+    'The file is too small to be indexed, so it was not added to the shared documents folder.',
+  );
+
 export const uploadChanged = (): HttpException =>
   projectError(
     409,

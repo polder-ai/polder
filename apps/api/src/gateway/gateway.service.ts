@@ -18,6 +18,10 @@
  * source `project`, with `agent.project.*` events and the same failure
  * isolation. The search comes from the caller (ProjectsService.searchProject),
  * so this module does not depend on the projects module.
+ *
+ * A question in an incognito session (ADR 0020) passes the session's search as
+ * `options.incognito`: one more retrieval of source `incognito`, next to the
+ * agents (not instead of them), with `agent.incognito.*` events.
  */
 
 import { Injectable, Logger } from '@nestjs/common';
@@ -46,6 +50,11 @@ interface FanOutOptions {
    * the message becomes the skipped reason and `errors.project`.
    */
   project?: () => Promise<Snippet[]>;
+  /**
+   * An incognito session's search: an extra retrieval of source `incognito`, next to the
+   * agents. The same rules as `project` for its signal and its rejection message.
+   */
+  incognito?: () => Promise<Snippet[]>;
 }
 
 /** Single transition event emitted by `fanOutObservable`. */
@@ -122,6 +131,9 @@ export class GatewayService {
     const tasks: AgentTask[] = [];
     if (options.project) {
       tasks.push({ source: 'project', invoke: options.project });
+    }
+    if (options.incognito) {
+      tasks.push({ source: 'incognito', invoke: options.incognito });
     }
     if (sourcesSet.has('confluence')) {
       tasks.push({

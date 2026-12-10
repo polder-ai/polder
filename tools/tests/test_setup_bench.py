@@ -1,0 +1,460 @@
+"""The setup wizard's "Test this computer" job (#313): config, recommendation, server lifecycle.
+
+Offline: a fake llama-server (a small Python HTTP server on 127.0.0.1, written by the test)
+answers /health, /props, /tokenize and /v1/chat/completions with fixed timings. No model is read.
+
+    uv run pytest tools/tests/test_setup_bench.py -q
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import setup_bench
+import setup_jobs
+from polder_sdk.hardware import HardwareReport
+from polder_sdk.profile import STATE_KEY, record_benchmark
+from setup_jobs import JobContext, JobError
+
+TOOLS = Path(__file__).resolve().parent.parent
+PY = ("/usr/bin/python3",)
+
+CONFIG = setup_bench.BenchConfig(
+    prompt_tokens=400,
+    output_tokens=16,
+    timeout_s=60.0,
+    slow_ttft_s=20.0,
+    slow_generation_tok_s=8.0,
+    fast_ttft_s=4.0,
+    fast_generation_tok_s=40.0,
+)
+
+FAKE_SERVER = r"""
+import json, os, socketserver, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+args = sys.argv[1:]
+host = args[args.index("--host") + 1]
+port = int(args[args.index("--port") + 1])
+mode = args[args.index("--mode") + 1] if "--mode" in args else "ok"
+key = os.environ.get("LLAMA_API_KEY", "")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, status, body):
+        raw = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _authorized(self):
+        return not key or self.headers.get("Authorization") == f"Bearer {key}"
+
+    def do_GET(self):
+        if not self._authorized():
+            return self._send(401, {"error": "no key"})
+        if self.path == "/health":
+            if mode == "loading":
+                return self._send(503, {"error": {"message": "Loading model"}})
+            return self._send(200, {"status": "ok"})
+        if self.path == "/props":
+            return self._send(200, {"model_path": "models/fake-model.gguf",
+                                    "default_generation_settings": {"n_ctx": 8192}})
+        self._send(404, {})
+
+    def do_POST(self):
+        if not self._authorized():
+            return self._send(401, {"error": "no key"})
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/tokenize":
+            return self._send(200, {"tokens": [0] * len(body["content"].split())})
+        if self.path == "/v1/chat/completions":
+            if mode == "fail":
+                return self._send(500, {"error": {"message": "boom"}})
+            words = sum(len(m["content"].split()) for m in body["messages"])
+            return self._send(200, {"timings": {
+                "prompt_n": words, "prompt_ms": 2000.0, "prompt_per_second": words / 2.0,
+                "predicted_n": body["max_tokens"], "predicted_per_token_ms": 50.0,
+                "predicted_per_second": 20.0, "cache_n": 0}})
+        self._send(404, {})
+
+
+class Server(HTTPServer):
+    def server_bind(self):
+        # HTTPServer looks the host name up here, which takes tens of seconds on macOS runners.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+Server((host, port), Handler).serve_forever()
+"""
+
+
+@pytest.fixture(scope="module")
+def bench() -> Any:
+    spec = importlib.util.spec_from_file_location("bench_inference_t", TOOLS / "bench-inference.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["bench_inference_t"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def fake(tmp_path: Path) -> Path:
+    script = tmp_path / "fake_llama_server.py"
+    script.write_text(FAKE_SERVER, encoding="utf-8")
+    return script
+
+
+class Recorder:
+    """``subprocess.Popen`` that remembers what it started."""
+
+    def __init__(self) -> None:
+        self.procs: list[subprocess.Popen[bytes]] = []
+
+    def __call__(self, *args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        proc: subprocess.Popen[bytes] = subprocess.Popen(*args, **kwargs)
+        self.procs.append(proc)
+        return proc
+
+
+def _command(fake: Path, *extra: str, host: str = "127.0.0.1") -> list[str]:
+    port = setup_bench.free_port()
+    return [sys.executable, str(fake), "--host", host, "--port", str(port), *extra]
+
+
+# --- config and recommendation -------------------------------------------------------------------
+
+
+def test_the_shipped_config_is_valid():
+    config = setup_bench.load_bench_config(TOOLS.parent)
+    assert config.timeout_s <= 300
+    assert config.fast_ttft_s <= config.slow_ttft_s
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"timeout_s": 5000}, {"prompt_tokens": True}, {"extra": 1}, {"fast_ttft_s": 30}],
+)
+def test_a_bad_config_is_refused(change):
+    raw: dict[str, Any] = {
+        "prompt_tokens": 4000,
+        "output_tokens": 64,
+        "timeout_s": 240,
+        "slow_ttft_s": 20,
+        "slow_generation_tok_s": 8,
+        "fast_ttft_s": 4,
+        "fast_generation_tok_s": 40,
+        **change,
+    }
+    with pytest.raises(ValueError, match=r"setup_jobs\.benchmark"):
+        setup_bench.parse_bench_config(raw)
+
+
+LADDER = ["small", "medium", "large"]
+
+
+@pytest.mark.parametrize(
+    ("ttft", "gen", "current", "expected"),
+    [
+        (30.0, 50.0, "medium", ("slow", "smaller", "small")),
+        (5.0, 5.0, "medium", ("slow", "smaller", "small")),
+        (30.0, 50.0, "small", ("slow", "keep", "small")),
+        (2.0, 60.0, "medium", ("fast", "larger", "large")),
+        (2.0, 60.0, "large", ("fast", "keep", "large")),
+        (8.0, 30.0, "medium", ("ok", "keep", "medium")),
+    ],
+)
+def test_recommend(ttft, gen, current, expected):
+    advice = setup_bench.recommend(ttft, gen, CONFIG, current, LADDER)
+    assert (advice["speed"], advice["verdict"], advice["profile"]) == expected
+
+
+# --- the server lifecycle ------------------------------------------------------------------------
+
+
+def test_a_started_server_is_measured_and_stopped(bench, fake):
+    popen = Recorder()
+    phases: list[str] = []
+    measured, source = setup_bench.run_benchmark(
+        bench=bench,
+        config=CONFIG,
+        profile_id="small",
+        command=_command(fake),
+        model_name="fake-model.gguf",
+        running_url=None,
+        progress=phases.append,
+        popen=popen,
+    )
+    assert source == "started"
+    assert phases == ["loading", "measuring"]
+    assert measured.generation_tok_s == 20.0
+    assert measured.ttft_s == pytest.approx(2.05)
+    assert measured.prompt_tokens > 300
+    (proc,) = popen.procs
+    assert proc.poll() is not None, "the server must be stopped after the test"
+
+
+def test_a_failing_server_is_stopped_too(bench, fake):
+    popen = Recorder()
+    with pytest.raises(bench.BenchError):
+        setup_bench.run_benchmark(
+            bench=bench,
+            config=CONFIG,
+            profile_id="small",
+            command=_command(fake, "--mode", "fail"),
+            model_name="fake-model.gguf",
+            running_url=None,
+            progress=lambda phase: None,
+            popen=popen,
+        )
+    (proc,) = popen.procs
+    assert proc.poll() is not None
+
+
+def test_a_server_that_never_gets_ready_is_stopped(bench, tmp_path, monkeypatch):
+    sleeper = tmp_path / "sleeper.py"
+    sleeper.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    popen = Recorder()
+    monkeypatch.setattr(setup_bench, "HEALTH_POLL_S", 0.05)
+    quick = setup_bench.BenchConfig(**{**CONFIG.__dict__, "timeout_s": 1.0})
+    with pytest.raises(setup_bench.BenchStepError, match="did not get ready"):
+        setup_bench.run_benchmark(
+            bench=bench,
+            config=quick,
+            profile_id="small",
+            command=_command(sleeper),
+            model_name="fake-model.gguf",
+            running_url=None,
+            progress=lambda phase: None,
+            popen=popen,
+        )
+    (proc,) = popen.procs
+    assert proc.poll() is not None
+
+
+def test_a_running_server_with_the_model_is_measured_instead(bench, fake, monkeypatch):
+    monkeypatch.delenv("POLDER_LLAMA_API_KEY", raising=False)
+    monkeypatch.setenv("POLDER_DATA_DIR", str(fake.parent / "data"))
+    command = _command(fake)
+    env = {k: v for k, v in os.environ.items() if k != "LLAMA_API_KEY"}
+    running = subprocess.Popen(command, env=env)
+    try:
+        url = f"http://127.0.0.1:{command[command.index('--port') + 1]}"
+        setup_bench.wait_ready(bench, bench.LlamaServer(url, 10.0), time.monotonic() + 10)
+        popen = Recorder()
+        measured, source = setup_bench.run_benchmark(
+            bench=bench,
+            config=CONFIG,
+            profile_id="small",
+            command=None,
+            model_name="fake-model.gguf",
+            running_url=url,
+            progress=lambda phase: None,
+            popen=popen,
+        )
+        assert source == "running"
+        assert popen.procs == []
+        assert measured.generation_tok_s == 20.0
+        with pytest.raises(setup_bench.BenchStepError, match="another model"):
+            setup_bench.run_benchmark(
+                bench=bench,
+                config=CONFIG,
+                profile_id="large",
+                command=_command(fake),
+                model_name="other-model.gguf",
+                running_url=url,
+                progress=lambda phase: None,
+                popen=popen,
+            )
+        assert popen.procs == []
+    finally:
+        running.kill()
+        running.wait(10)
+
+
+def _wait_listening(url: str) -> None:
+    deadline = time.monotonic() + 10
+    while not setup_bench.port_in_use(url):
+        assert time.monotonic() < deadline, "the fake server did not start"
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize(
+    ("extra", "env_key"),
+    [(("--mode", "loading"), None), ((), "a-key-this-test-does-not-send")],
+    ids=["503-loading", "401-other-key"],
+)
+def test_an_unchecked_server_on_the_inference_port_blocks_a_second_model(
+    bench, fake, monkeypatch, extra, env_key
+):
+    monkeypatch.delenv("POLDER_LLAMA_API_KEY", raising=False)
+    monkeypatch.setenv("POLDER_DATA_DIR", str(fake.parent / "data"))
+    command = _command(fake, *extra)
+    env = {k: v for k, v in os.environ.items() if k != "LLAMA_API_KEY"}
+    if env_key:
+        env["LLAMA_API_KEY"] = env_key
+    running = subprocess.Popen(command, env=env)
+    try:
+        url = f"http://127.0.0.1:{command[command.index('--port') + 1]}"
+        _wait_listening(url)
+        popen = Recorder()
+        with pytest.raises(setup_bench.BenchStepError, match="could not be checked"):
+            setup_bench.run_benchmark(
+                bench=bench,
+                config=CONFIG,
+                profile_id="small",
+                command=_command(fake),
+                model_name="fake-model.gguf",
+                running_url=url,
+                progress=lambda phase: None,
+                popen=popen,
+            )
+        assert popen.procs == [], "no second model may start next to an unchecked server"
+    finally:
+        running.kill()
+        running.wait(10)
+
+
+def test_a_free_inference_port_lets_the_test_start_its_own_server(bench, fake):
+    popen = Recorder()
+    free = f"http://127.0.0.1:{setup_bench.free_port()}"
+    _measured, source = setup_bench.run_benchmark(
+        bench=bench,
+        config=CONFIG,
+        profile_id="small",
+        command=_command(fake),
+        model_name="fake-model.gguf",
+        running_url=free,
+        progress=lambda phase: None,
+        server_env={"HF_HUB_OFFLINE": "1"},
+        key_env="LLAMA_API_KEY",
+        popen=popen,
+    )
+    assert source == "started"
+    (proc,) = popen.procs
+    assert proc.poll() is not None
+
+
+def test_a_server_that_exits_while_loading_fails_at_once(bench, tmp_path):
+    quitter = tmp_path / "quitter.py"
+    quitter.write_text("raise SystemExit(3)\n", encoding="utf-8")
+    popen = Recorder()
+    started = time.monotonic()
+    with pytest.raises(setup_bench.BenchStepError, match="exit code 3"):
+        setup_bench.run_benchmark(
+            bench=bench,
+            config=CONFIG,
+            profile_id="small",
+            command=_command(quitter),
+            model_name="fake-model.gguf",
+            running_url=None,
+            progress=lambda phase: None,
+            popen=popen,
+        )
+    assert time.monotonic() - started < 15, "it must not wait for the time limit"
+
+
+@pytest.mark.parametrize("fails", ["create", "assign"])
+def test_without_a_kill_on_close_job_the_server_is_stopped_and_the_test_refused(
+    fake, monkeypatch, fails
+):
+    closed: list[int] = []
+    if fails == "create":
+        monkeypatch.setattr(
+            setup_bench.win_supervision, "create_kill_on_close_job", lambda: (None, "denied")
+        )
+    else:
+        monkeypatch.setattr(
+            setup_bench.win_supervision, "create_kill_on_close_job", lambda: (42, "")
+        )
+        monkeypatch.setattr(
+            setup_bench.win_supervision, "assign_pid_to_job", lambda handle, pid: (False, "denied")
+        )
+    monkeypatch.setattr(setup_bench.win_supervision, "close_handle", closed.append)
+    popen = Recorder()
+    with (
+        pytest.raises(setup_bench.BenchStepError, match="denied"),
+        setup_bench.started_server(_command(fake), dict(os.environ), popen=popen, platform="win32"),
+    ):
+        pytest.fail("the test must not run without the job object")
+    (proc,) = popen.procs
+    assert proc.poll() is not None, "the server must be stopped"
+    assert closed == ([42] if fails == "assign" else [])
+
+
+def test_a_request_never_waits_past_the_deadline(bench):
+    server = bench.LlamaServer("http://127.0.0.1:9", 60.0, deadline=time.monotonic() - 1)
+    with pytest.raises(bench.BenchError, match="time limit"):
+        server.health()
+
+
+def test_a_server_not_on_loopback_is_never_started(fake):
+    popen = Recorder()
+    command = _command(fake, host="0.0.0.0")
+    with (
+        pytest.raises(setup_bench.BenchStepError, match=r"127\.0\.0\.1"),
+        setup_bench.started_server(command, {}, popen=popen),
+    ):
+        pass
+    assert popen.procs == []
+
+
+# --- the job and state.json ----------------------------------------------------------------------
+
+
+def _ctx(root: Path) -> JobContext:
+    return JobContext(root=root, python=PY, profiles=lambda: ["small", "big-ingest"], role=_role)
+
+
+def _role(profile: str) -> str:
+    return "ingest" if profile == "big-ingest" else "serving"
+
+
+def test_the_benchmark_job_is_planned_with_a_time_limit():
+    plan = setup_jobs.plan_job("benchmark", {}, _ctx(TOOLS.parent))
+    (step,) = plan.steps
+    assert step.argv == (*PY, str(TOOLS / "setup_jobs.py"), "benchmark")
+    config = setup_bench.load_bench_config(TOOLS.parent)
+    assert step.timeout_s == config.timeout_s + setup_bench.RUNNER_GRACE_S
+    assert "benchmark" not in setup_jobs.INSTALLING_KINDS
+    assert "benchmark" in setup_jobs.SETUP_ONLY_KINDS
+    plan = setup_jobs.plan_job("benchmark", {"profile": "small"}, _ctx(TOOLS.parent))
+    assert plan.steps[0].argv[-2:] == ("--profile", "small")
+
+
+@pytest.mark.parametrize("args", [{"profile": "big-ingest"}, {"profile": "x;y"}, {"other": 1}])
+def test_the_benchmark_job_refuses_bad_arguments(args):
+    with pytest.raises(JobError):
+        setup_jobs.plan_job("benchmark", args, _ctx(TOOLS.parent))
+
+
+def test_the_result_is_recorded_next_to_the_profile(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({STATE_KEY: {"id": "small"}, "ports": {"x": 1}}), encoding="utf-8")
+    record_benchmark(
+        {"profile": "small", "ttft_s": 2.0, "verdict": "keep"},
+        HardwareReport(os="linux", platform="Linux"),
+        path=path,
+    )
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert document[STATE_KEY] == {"id": "small"}
+    assert document["ports"] == {"x": 1}
+    assert document["benchmark"]["verdict"] == "keep"
+    assert document["benchmark"]["hardware_fingerprint"].startswith("sha256:")

@@ -107,7 +107,8 @@ only_bundle_files() {
     case $name in .DS_Store | ._?*) [ -f "$entry" ] && [ ! -L "$entry" ] || return 1 ;; esac
     case $name in ._?*) name=${name#._} ;; esac
     case $name in
-      Polder.command | bundle.json | runtime | apps | tools | profiles | examples | agents \
+      Polder.command | Polder.app | bundle.json | runtime | apps | tools | profiles | examples \
+        | agents \
         | LICENSE | NOTICE | THIRD-PARTY-LICENSES.md | polder.example.yaml | .DS_Store) ;;
       *) return 1 ;;
     esac

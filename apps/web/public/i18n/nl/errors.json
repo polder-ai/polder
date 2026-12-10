@@ -43,6 +43,11 @@
     "upload_target_forbidden": "Alleen beheerders kunnen bestanden toevoegen aan de gedeelde documenten.",
     "upload_target_unavailable": "De map met gedeelde documenten kan nu geen bestanden aannemen. Controleer in Beheer of de eerste map van de index bereikbaar en beschrijfbaar is.",
     "upload_changed": "Het bestand in de map met gedeelde documenten is na de upload gewijzigd en is daarom niet verwijderd.",
+    "upload_file_too_small": "Dit bestand is te klein om te indexeren en is daarom niet toegevoegd aan de gedeelde documenten.",
+    "incognito_disabled": "Incognitogesprekken zijn niet beschikbaar in deze Polder.",
+    "incognito_session_not_found": "Dit incognitogesprek is beëindigd. De vragen en bestanden zijn uit Polder verwijderd.",
+    "incognito_session_limit_reached": "Er zijn nu te veel incognitogesprekken open. Probeer het later opnieuw.",
+    "incognito_storage_limit_reached": "Dit incognitogesprek kan geen bestanden meer bevatten. Verwijder eerst een bestand.",
     "calculation_requires_project": "Kies eerst een project: een berekening leest de documenten van één project.",
     "calculation_busy": "Er loopt al een berekening. Probeer het opnieuw als die klaar is.",
     "calculation_unavailable": "Berekeningen zijn nu niet beschikbaar. Probeer het later opnieuw of vraag het je beheerder."
