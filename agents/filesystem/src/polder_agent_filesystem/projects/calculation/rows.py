@@ -35,13 +35,18 @@ A line is a **candidate** when it names the item:
 A unit the measure names (``kg`` in "price per kg") may also come from the row itself (a
 ``Unit`` column holding ``kg``).
 
+A title above a value can state the unit or currency of the figures ("All prices in EUR per
+kg", :func:`title_statement`): a prose line or a one-text row that speaks about prices or
+amounts, or holds nothing but the unit and currency. It applies to a value whose header and
+line state none; "Prices per supplier" states nothing.
+
 The document's outcome (:meth:`RowMatcher.extract_blocks`):
 
 - ``not_found``: no candidate;
 - ``ambiguous``: candidates that disagree, a candidate with two values (two measure columns,
   two numbers on a line), or more than ``max_matches`` candidates. Never the first hit;
-- ``ambiguous_number``: the one value reads as two numbers (``1.234``) and the document's
-  notation does not decide, or its sign is unclear (``- 500``);
+- ``ambiguous_number``: the one value reads as two numbers (``1.234``) and no other amount
+  (with a currency, or in its column) decides, or its sign is unclear (``- 500``);
 - ``scaled``: the value is given in thousands or millions ("x 1.000", "'000", "kEUR", "\u20acm",
   "mln", a number format such as ``#,##0,``), so it cannot be added to plain figures. The
   table header and the value's own row or line are checked for any such word
@@ -51,6 +56,11 @@ The document's outcome (:meth:`RowMatcher.extract_blocks`):
   ("All amounts x 1.000") or is nothing but the scale ("in thousands of euro",
   :func:`is_scale_note`). Other text in the document is not checked;
 - ``unreadable``: the value would come from a formula without a saved result;
+- ``unit_unknown``: the header, line or a title above gives a price for another quantity than
+  one ("per 100 kg", :func:`~.numbers.price_bases`, or "100 kg" in a unit column or, for a
+  value without a unit of its own, anywhere in its row), a title contradicts the unit of the header
+  or row, or the titles name two units and neither header nor row says which;
+- ``currency_unknown``: the same two cases for the currency;
 - ``used``: one value, with its currency and unit.
 
 Candidates that agree exactly (a value repeated on two pages) count as one. Text in a document
@@ -70,10 +80,17 @@ from typing import Final
 from polder_agent_filesystem.projects.calculation.numbers import (
     MILLIONS_MARK,
     NumberToken,
+    amount_marks,
     cell_number,
     currencies_in,
     decimal_mark,
     find_numbers,
+    has_quantity,
+    is_quantity,
+    marked_units,
+    number_marks,
+    price_bases,
+    states_value,
     units_in,
     with_decimals,
 )
@@ -82,8 +99,12 @@ from polder_agent_filesystem.projects.calculation.vocabulary import (
     CURRENCY_WORDS,
     MONETARY_WORDS,
     PERIOD_WORDS,
+    SLASH_ABBREVIATIONS,
     STOP_WORDS,
     SYNONYM_GROUPS,
+    TIME_SPAN_WORDS,
+    UNIT_COLUMN_FILLER,
+    UNIT_COLUMN_WORDS,
     UNIT_WORDS,
 )
 
@@ -94,6 +115,8 @@ AMBIGUOUS: Final = "ambiguous"
 AMBIGUOUS_NUMBER: Final = "ambiguous_number"
 SCALED: Final = "scaled"
 UNREADABLE: Final = "unreadable"
+UNIT_UNKNOWN: Final = "unit_unknown"
+CURRENCY_UNKNOWN: Final = "currency_unknown"
 
 #: The longest excerpt a row carries.
 EXCERPT_CHARS: Final = 200
@@ -243,6 +266,83 @@ def is_scale_note(text: str) -> bool:
     return all(w in filler for w in words(line))
 
 
+#: Further words by which a title speaks about the prices below it.
+_PRICE_LIST_WORDS = re.compile(
+    r"(?<![^\W_])(?:pricelist|prijslijst|rates?|tarief|tarieven)(?![^\W_])", re.IGNORECASE
+)
+#: A currency a title gives its figures in: "in EUR", "(\u20ac)", "EUR per", "\u20ac/".
+_TITLE_CURRENCY = re.compile(
+    rf"(?:(?<![^\W_])in\s+(?:us\s+)?|[(\[]\s*){_CUR}(?![^\W\d_])"
+    rf"|(?<![^\W\d_]){_CUR}\s*(?:/|per(?![^\W_])|[)\]])",
+    re.IGNORECASE,
+)
+_SLASH_ABBREVIATION = re.compile(
+    rf"(?<![^\W_])(?:{'|'.join(SLASH_ABBREVIATIONS)})(?![^\W_])", re.IGNORECASE
+)
+_TIME_SPAN_NEXT = re.compile(rf"\s*(?:{'|'.join(TIME_SPAN_WORDS)})(?![^\W_])", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class TitleStatement:
+    """What titles say about the figures below them: units, currencies, a price basis."""
+
+    units: frozenset[str] = frozenset()
+    currencies: frozenset[str] = frozenset()
+    basis: bool = False
+
+    def __or__(self, other: TitleStatement) -> TitleStatement:
+        return TitleStatement(
+            self.units | other.units,
+            self.currencies | other.currencies,
+            self.basis or other.basis,
+        )
+
+
+def title_statement(text: str) -> TitleStatement:
+    """The unit, currency and price basis a title states for the figures below it.
+
+    Only a line that speaks about prices or amounts ("All prices in EUR per kg"), or that
+    holds nothing but units and currencies ("(EUR/ton)"), states anything; a line with a
+    figure of its own ("Delivery \u20ac 15 per ton") is about that figure. A unit counts only
+    after ``per`` or ``/`` or in parentheses.
+    """
+    text = _SLASH_ABBREVIATION.sub(" ", text)
+    found = words(text)
+    named = [w for w in found if w in _UNIT_KEYS or w in CURRENCY_WORDS]
+    bare = bool(named or currencies_in(text)) and all(
+        w in _NOTE_FILLER or w in _QUALIFIER_WORDS or w.isdigit() for w in found
+    )
+    about = _FIGURE_WORDS.search(text) or _PRICE_LIST_WORDS.search(text)
+    if not (bare or about) or states_value(text):
+        return TitleStatement()
+    if bare:
+        currencies = currencies_in(text)
+    else:
+        currencies = {
+            code for m in _TITLE_CURRENCY.finditer(text) for code in currencies_in(m.group())
+        }
+    basis = any(not _TIME_SPAN_NEXT.match(text, end) for _, end in price_bases(text))
+    return TitleStatement(frozenset(marked_units(text)), frozenset(currencies), basis)
+
+
+def _under_title(
+    chosen: str | None, stated: frozenset[str], titled: frozenset[str]
+) -> tuple[str | None, bool]:
+    """A value's unit or currency under the titles above it, and whether that is unknown.
+
+    ``stated`` is what its header and line name, ``chosen`` the one taken from them. A title
+    only fills in when they name nothing; one that contradicts them, or two to choose from,
+    leaves it unknown.
+    """
+    if not titled:
+        return chosen, False
+    if stated:
+        return chosen, not stated & titled
+    if len(titled) == 1:
+        return next(iter(titled)), False
+    return None, True
+
+
 #: Words that may stand on a prose line next to the item and its value.
 _LABEL_WORDS: Final = frozenset(
     STOP_WORDS
@@ -326,6 +426,37 @@ def _is_unit_or_currency(text: str) -> bool:
     return bool(text.strip()) and all(w in _QUALIFIER_WORDS for w in rest.split())
 
 
+def _is_only_basis(text: str) -> bool:
+    """True when ``text`` gives a price basis and no other number: a cell "per 100 kg".
+
+    A cell with a price of its own ("24 per 100 kg") is about that price, not its neighbors.
+    """
+    bases = price_bases(text)
+    for start, end in reversed(bases):
+        text = text[:start] + " " + text[end:]
+    return bool(bases) and not _DIGITS.search(text)
+
+
+def _is_unit_column(label: str) -> bool:
+    """True when a column header says the column holds the unit of the price."""
+    found = set(words(label))
+    allowed = UNIT_COLUMN_WORDS | UNIT_COLUMN_FILLER | _UNIT_KEYS
+    return bool(found & UNIT_COLUMN_WORDS) and found <= allowed
+
+
+def _prices_a_quantity(text: str, column_label: str, *, labeled: bool) -> bool:
+    """True when a cell next to a value says it is the price of another quantity than one.
+
+    ``labeled``: the value's own header or cell names its unit ("Price per kg"). A unit column
+    saying "100 kg" then still counts, but a pack size ("Bag 25 kg", or "25 kg" in a pack or
+    content column) does not. A value without a unit of its own is taken to be the price of a
+    quantity that stands alone in its row, or anywhere in its unit column.
+    """
+    if _is_unit_column(column_label):
+        return is_quantity(text) or (not labeled and has_quantity(text))
+    return not labeled and is_quantity(text)
+
+
 def _excerpt(text: str) -> str:
     return " ".join(text.split())[:EXCERPT_CHARS]
 
@@ -341,6 +472,7 @@ class Cell:
     ``number.value`` is None for an ambiguous number. ``decimals`` is how many decimals a
     spreadsheet's number format shows (None for text). ``scaled``: the number format shows the
     value in thousands or millions. ``uncached``: a formula without a saved result.
+    ``typed``: a spreadsheet's number cell, whose text shows no notation of the document.
     """
 
     text: str
@@ -348,6 +480,7 @@ class Cell:
     decimals: int | None = None
     scaled: bool = False
     uncached: bool = False
+    typed: bool = False
 
 
 #: A line of a block: a table row, or a line of prose.
@@ -376,6 +509,24 @@ class _Candidate:
     scaled: bool = False  # in thousands or millions
     unreadable: bool = False  # a formula without a saved result
     headerless: bool = False  # a table row without a header of its own
+    units: frozenset[str] = frozenset()  # every unit its header and line name
+    currencies: frozenset[str] = frozenset()  # likewise every currency
+    unit_unknown: bool = False  # a price basis, or a title that disagrees
+    currency_unknown: bool = False
+
+    def under(self, titles: TitleStatement) -> _Candidate:
+        """This candidate with what the titles above it say (a percentage has no unit)."""
+        if "%" in self.units:
+            return self
+        unit, unit_unknown = _under_title(self.unit, self.units, titles.units)
+        currency, currency_unknown = _under_title(self.currency, self.currencies, titles.currencies)
+        return replace(
+            self,
+            unit=unit,
+            currency=currency,
+            unit_unknown=self.unit_unknown or unit_unknown or titles.basis,
+            currency_unknown=currency_unknown,
+        )
 
     def key(self) -> tuple[object, ...]:
         return (
@@ -386,6 +537,8 @@ class _Candidate:
             self.value is None,
             self.scaled,
             self.unreadable,
+            self.unit_unknown,
+            self.currency_unknown,
         )
 
 
@@ -404,14 +557,14 @@ def _split_cells(line: str) -> list[str] | None:
     return None
 
 
-def text_blocks(text: str) -> tuple[list[Block], str | None]:
-    """A document's extracted text as blocks, and its notation (see :func:`decimal_mark`).
+def text_blocks(text: str) -> tuple[list[Block], frozenset[str]]:
+    """A document's extracted text as blocks, and the decimal marks its amounts show.
 
     Blank lines and ``[page n]`` or ``[sheet: name]`` markers end a block; a Markdown table
     rule (``|---|---|``) is skipped.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    mark = decimal_mark(lines)
+    texts: list[str] = []  # every cell and line of prose, for the amounts' notation
     blocks: list[Block] = []
     current: Block = []
     for raw in lines:
@@ -429,11 +582,13 @@ def text_blocks(text: str) -> tuple[list[Block], str | None]:
         cells = _split_cells(line)
         if cells is None or len(cells) < 2:
             current.append(line)
+            texts.append(line)
         else:
-            current.append(tuple(Cell(c, cell_number(c, mark) if c else None) for c in cells))
+            current.append(tuple(Cell(c, cell_number(c, None) if c else None) for c in cells))
+            texts.extend(cells)
     if current:
         blocks.append(current)
-    return blocks, mark
+    return blocks, amount_marks(texts)
 
 
 @dataclass(frozen=True)
@@ -458,6 +613,7 @@ class RowMatcher:
         self.quantity_words = [w for w in all_words if w not in _UNIT_KEYS]
         self.has_measure = bool(all_words)
         self._positional = False
+        self._marks: frozenset[str] = frozenset()  # of the document's amounts
         item_words = self.item.split()
         self._item_pattern = re.compile(
             r"(?<![^\W_])" + r"\s+".join(re.escape(w) for w in item_words) + r"(?![^\W_])"
@@ -520,9 +676,9 @@ class RowMatcher:
         return bool(cell.text) and normalize(cell.text) == self.item
 
     @staticmethod
-    def _has_values(line: Line, mark: str | None) -> bool:
+    def _has_values(line: Line) -> bool:
         if isinstance(line, str):
-            return any(not t.label for t in find_numbers(line, mark))
+            return any(not t.label for t in find_numbers(line, None))
         return any(cell.number is not None or cell.uncached for cell in line)
 
     @staticmethod
@@ -531,16 +687,16 @@ class RowMatcher:
         texts = [cell.text for cell in row if cell.text]
         return len(texts) >= 2 and len(set(texts)) == 1
 
-    def _header(self, block: Block, index: int, mark: str | None) -> _Header:
+    def _header(self, block: Block, index: int) -> _Header:
         """The header of the row at ``index``: the nearest text-only rows above it."""
         position = index - 1
-        while position >= 0 and self._has_values(block[position], mark):
+        while position >= 0 and self._has_values(block[position]):
             position -= 1
         rows: list[tuple[Cell, ...]] = []
         titles: list[str] = []
         while position >= 0 and len(rows) < MAX_HEADER_ROWS:
             line = block[position]
-            if isinstance(line, str) or self._has_values(line, mark):
+            if isinstance(line, str) or self._has_values(line):
                 break
             if self._is_title(line):
                 titles.append(" ".join(cell.text for cell in line if cell.text))
@@ -566,6 +722,24 @@ class RowMatcher:
                 return True
         return False
 
+    def _column_texts(self, block: Block, start: int, column: int, width: int) -> list[str]:
+        """The text numbers in ``column`` of the table whose rows begin at ``start``.
+
+        The table ends at a line of prose or at the next header row. Without positions, only
+        rows as wide as the value's own (``width``) line up.
+        """
+        found: list[str] = []
+        for line in block[start:]:
+            if isinstance(line, str):
+                break
+            if not self._has_values(line) and len({c.text for c in line if c.text}) > 1:
+                break
+            if not self._positional and len(line) != width:
+                continue
+            if column < len(line) and line[column].number is not None and not line[column].typed:
+                found.append(line[column].text)
+        return found
+
     @staticmethod
     def _names_a_quantity(label: str) -> bool:
         return any(
@@ -573,9 +747,7 @@ class RowMatcher:
             for w in words(label)
         ) or bool(currencies_in(label))
 
-    def _from_row(
-        self, block: Block, index: int, row: tuple[Cell, ...], mark: str | None
-    ) -> _Candidate | None:
+    def _from_row(self, block: Block, index: int, row: tuple[Cell, ...]) -> _Candidate | None:
         item_columns = {c for c, cell in enumerate(row) if self._is_item_cell(cell)}
         excerpt = _excerpt(" | ".join(cell.text for cell in row))
         unreadable = _Candidate(None, None, None, excerpt, unreadable=True)
@@ -583,10 +755,13 @@ class RowMatcher:
         numbers = [
             c for c, cell in enumerate(row) if c not in item_columns and cell.number is not None
         ]
+        # A quantity cell ("100 kg") names the row's unit, though it reads as a number.
         row_text = " ".join(
-            cell.text for c, cell in enumerate(row) if c not in item_columns and not cell.number
+            cell.text
+            for c, cell in enumerate(row)
+            if c not in item_columns and (not cell.number or is_quantity(cell.text))
         )
-        header = self._header(block, index, mark)
+        header = self._header(block, index)
         labels = {c: label for c, label in header.labels.items() if c not in item_columns}
         # Spreadsheet cells sit at their columns; text cells only by count.
         misaligned = not self._positional and any(width != len(row) for width in header.widths)
@@ -644,11 +819,21 @@ class RowMatcher:
         number = cell.number
         if number is None:  # pragma: no cover - checked above
             return None
+        if not cell.typed:
+            # Only the document's amounts and this column say what "1.234" means.
+            column_texts = self._column_texts(block, header.first_data, column, len(row))
+            mark = decimal_mark(self._marks | number_marks(column_texts))
+            number = cell_number(cell.text, mark) or number
         label = labels.get(column, "")
         currency = (
             number.currency or _single(currencies_in(label)) or _single(currencies_in(row_text))
         )
-        unit = number.unit or _single(units_in(label)) or self._row_unit(row, item_columns)
+        row_unit = self._row_unit(row, item_columns)
+        unit = number.unit or _single(units_in(label)) or row_unit
+        units = units_in(label) | {u for u in (number.unit, row_unit) if u}
+        currencies = currencies_in(label) | currencies_in(row_text)
+        if number.currency:
+            currencies.add(number.currency)
         value = with_decimals(number.value, cell.decimals) if number.value is not None else None
         own_row = [
             other.text
@@ -658,8 +843,26 @@ class RowMatcher:
         scaled = cell.scaled or any(
             is_scaled(text) for text in (label, header.titles, *header.shared, *own_row)
         )
+        labeled = bool(number.unit or units_in(label))
+        other_quantity = any(
+            _prices_a_quantity(other.text, labels.get(c, ""), labeled=labeled)
+            for c, other in enumerate(row)
+            if c not in item_columns and c != column
+        )
         return _Candidate(
-            value, currency, unit, excerpt, scaled=scaled, headerless=not header.widths
+            value,
+            currency,
+            unit,
+            excerpt,
+            scaled=scaled,
+            headerless=not header.widths,
+            units=frozenset(units),
+            currencies=frozenset(currencies),
+            unit_unknown=other_quantity
+            or bool(price_bases(label) or price_bases(cell.text))
+            or any(
+                _is_only_basis(other.text) for c, other in enumerate(row) if c not in item_columns
+            ),
         )
 
     @staticmethod
@@ -683,28 +886,30 @@ class RowMatcher:
             for m in self._item_pattern.finditer(folded)
         ]
 
-    def _prose_header(self, block: Block, index: int, mark: str | None) -> str | None:
+    def _prose_header(self, block: Block, index: int) -> str | None:
         """The nearest prose line above ``index`` without values, if it is prose."""
         position = index - 1
         while position >= 0:
             line = block[position]
             if not isinstance(line, str):
                 return None
-            if not self._has_values(line, mark):
+            if not self._has_values(line):
                 return line
             position -= 1
         return None
 
-    def _from_prose(
-        self, block: Block, index: int, line: str, mark: str | None
-    ) -> _Candidate | None:
+    def _from_prose(self, block: Block, index: int, line: str) -> _Candidate | None:
         spans = self._item_spans(line)
         if not spans:
             return None
         rest = line
         for start, end in reversed(spans):
             rest = rest[:start] + " | " + rest[end:]
-        tokens = find_numbers(rest, mark)
+        # The 100 of "per 100 kg" is not a second value: it says what the value is a price of.
+        bases = price_bases(rest)
+        for start, end in bases:
+            rest = rest[:start] + " " * (end - start) + rest[end:]
+        tokens = find_numbers(rest, decimal_mark(self._marks))
         values = [t for t in tokens if not t.label]
         without_numbers = rest
         for token in reversed(tokens):
@@ -731,7 +936,7 @@ class RowMatcher:
                 if not self._measure_named(own, own, priced=priced):
                     return None
             else:
-                found = self._prose_header(block, index, mark)
+                found = self._prose_header(block, index)
                 if (
                     found is None
                     or not self._measure_named(found, own)
@@ -749,7 +954,22 @@ class RowMatcher:
         )
         unit = token.unit or _single(units_in(without_numbers)) or _single(units_in(header))
         scaled = is_scaled(line) or is_scaled(header)
-        return _Candidate(token.value, currency, unit, excerpt, scaled=scaled)
+        units = units_in(without_numbers) | units_in(header)
+        if token.unit:
+            units.add(token.unit)
+        currencies = currencies_in(without_numbers) | currencies_in(header)
+        if token.currency:
+            currencies.add(token.currency)
+        return _Candidate(
+            token.value,
+            currency,
+            unit,
+            excerpt,
+            scaled=scaled,
+            units=frozenset(units),
+            currencies=frozenset(currencies),
+            unit_unknown=bool(bases or price_bases(header)),
+        )
 
     # --- the document ---------------------------------------------------------------------
 
@@ -769,49 +989,66 @@ class RowMatcher:
         texts = {cell.text for cell in line if cell.text}
         return len(texts) == 1 and is_scale_note(next(iter(texts)))
 
-    def _is_scale_header(self, line: Line, mark: str | None) -> bool:
-        """A header row (two texts or more, no values) that says thousands or millions."""
-        if isinstance(line, str) or self._has_values(line, mark):
-            return False
+    def _header_texts(self, line: Line) -> set[str]:
+        """The texts of a header row (two texts or more, no values); empty for other lines."""
+        if isinstance(line, str) or self._has_values(line):
+            return set()
         texts = {cell.text for cell in line if cell.text}
-        return len(texts) > 1 and any(is_scaled(t) for t in texts)
+        return texts if len(texts) > 1 else set()
+
+    @staticmethod
+    def _title_of(line: Line) -> TitleStatement:
+        """What a line of prose, or a one-text row, states as a title."""
+        if isinstance(line, str):
+            return title_statement(line)
+        texts = {cell.text for cell in line if cell.text}
+        return title_statement(next(iter(texts))) if len(texts) == 1 else TitleStatement()
 
     def extract_text(self, text: str) -> Extraction:
         """The item's value in a document's extracted text (pdf, docx, txt, md)."""
-        blocks, mark = text_blocks(text)
-        return self.extract_blocks(blocks, mark)
+        blocks, marks = text_blocks(text)
+        return self.extract_blocks(blocks, marks)
 
     def extract_blocks(
-        self, blocks: Sequence[Block], mark: str | None, *, positional: bool = False
+        self, blocks: Sequence[Block], marks: frozenset[str], *, positional: bool = False
     ) -> Extraction:
         """The item's value in a document given as blocks (see the module docstring).
 
+        ``marks``: the decimal marks the document's amounts show.
         ``positional``: every row holds a cell per column, empty ones included (a spreadsheet),
         so a row and its header always align.
         """
         self._positional = positional
+        self._marks = marks
         candidates: list[_Candidate] = []
         # What the lines above say: a title scales every figure below it, a table header
         # also the rows below it that have none of their own (a table continued on a page).
-        title_scaled = header_scaled = False
+        title_scaled = header_scaled = header_based = False
+        titles = TitleStatement()
         # A note about the amounts scales them wherever it stands, below the table too.
         noted = any(self._is_scale_note_line(line) for block in blocks for line in block)
         for block in blocks:
-            heading_only = not any(self._has_values(line, mark) for line in block)
+            heading_only = not any(self._has_values(line) for line in block)
             for index, line in enumerate(block):
-                above = title_scaled, header_scaled
+                above = title_scaled, header_scaled, header_based, titles
                 title_scaled = title_scaled or self._is_scale_title(line, heading_only)
-                header_scaled = header_scaled or self._is_scale_header(line, mark)
+                headings = self._header_texts(line)
+                header_scaled = header_scaled or any(is_scaled(t) for t in headings)
+                header_based = header_based or any(price_bases(t) for t in headings)
+                titles = titles | self._title_of(line)
                 if isinstance(line, str):
-                    candidate = self._from_prose(block, index, line, mark)
+                    candidate = self._from_prose(block, index, line)
                 elif any(self._is_item_cell(cell) for cell in line):
-                    candidate = self._from_row(block, index, line, mark)
+                    candidate = self._from_row(block, index, line)
                 else:
                     continue
                 if candidate is None:
                     continue
                 if noted or above[0] or (candidate.headerless and above[1]):
                     candidate = replace(candidate, scaled=True)
+                if candidate.headerless and above[2]:
+                    candidate = replace(candidate, unit_unknown=True)
+                candidate = candidate.under(above[3])
                 candidates.append(candidate)
                 if len(candidates) > self.max_matches:
                     return Extraction(AMBIGUOUS)
@@ -832,4 +1069,8 @@ class RowMatcher:
             return Extraction(AMBIGUOUS_NUMBER)
         if only.scaled:
             return Extraction(SCALED)
+        if only.unit_unknown:
+            return Extraction(UNIT_UNKNOWN)
+        if only.currency_unknown:
+            return Extraction(CURRENCY_UNKNOWN)
         return Extraction(USED, only.value, only.currency, only.unit, only.excerpt)

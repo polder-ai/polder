@@ -19,8 +19,10 @@ from polder_agent_filesystem.config import ParserExtensionConfig
 from polder_agent_filesystem.projects.calculation.rows import (
     AMBIGUOUS,
     AMBIGUOUS_NUMBER,
+    CURRENCY_UNKNOWN,
     NOT_FOUND,
     SCALED,
+    UNIT_UNKNOWN,
     UNREADABLE,
     USED,
     RowMatcher,
@@ -172,13 +174,172 @@ def test_more_candidates_than_allowed_are_ambiguous():
 
 def test_an_ambiguous_number_needs_the_document_notation():
     assert _found("Example grain A: € 1.234 per kg").status == AMBIGUOUS_NUMBER
-    dutch = "Example grain A: € 1.234 per kg\nTotaal 0,5"
+    dutch = "Example grain A: € 1.234 per kg\nTotaal € 0,50"
     assert _found(dutch).value == Decimal(1234)
-    english = "Example grain A: € 1.234 per kg\nTotal 0.5"
+    english = "Example grain A: € 1.234 per kg\nTotal € 0.50"
     assert _found(english).value == Decimal("1.234")
-    # Numbers that disagree leave the notation undecided.
-    mixed = "Example grain A: € 1.234 per kg\nTotaal 0,5\nTotal 0.5"
+    # Amounts that disagree leave the notation undecided.
+    mixed = "Example grain A: € 1.234 per kg\nTotaal € 0,50\nTotal € 0.50"
     assert _found(mixed).status == AMBIGUOUS_NUMBER
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Item | Price\n{item} | € 1.250\n\nOpen from 8.30 to 17.00",
+        "Price list version 2.1\n\nItem | Price\n{item} | € 1.250",
+        "Item | Size | Price\n{item} | 1.5 m | € 1.250",
+        "Item\tSize\tPrice\n{item}\t1.5\t€ 1.250",
+        "Item | Price\n{item} | € 1.250\n\nOpening hours | From\nMonday | 8.30",
+        "Item | Price\n{item} | € 1.250\nDay | From\nMonday | 8.30",
+    ],
+)
+def test_a_time_a_version_or_a_size_does_not_decide_a_price(text):
+    assert _found(text.format(item=ITEM), "price").status == AMBIGUOUS_NUMBER
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Item | Price\n{item} | € 1.250,-\n\nOpen from 8.30 to 17.00",
+        "Item | Price\n{item} | € 1.250\nExample grain B | € 12,50",
+        "Item | Price\n{item} | 1.250\nExample grain B | 980,50",
+        "Item | Price\n{item} | € 1.250\n\nDelivery 45,- per order",
+        "{item} price: € 1.250\nDelivery: € 12,50",
+    ],
+)
+def test_another_amount_proves_the_decimal_comma(text):
+    found = _found(text.format(item=ITEM), "price")
+    assert (found.status, found.value) == (USED, Decimal(1250))
+
+
+def test_a_column_and_an_amount_that_disagree_leave_a_price_undecided():
+    text = f"Item | Price\n{ITEM} | 1.250\nExample grain B | 9.50\n\nDelivery € 12,50"
+    assert _found(text, "price").status == AMBIGUOUS_NUMBER
+
+
+# --- a price basis, and units and currencies in titles ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Item | Price per 100 kg\n{item} | € 25,40",
+        "Item | Price per 1.000 stuks\n{item} | € 42,50",
+        "Item | Price (€/100 kg)\n{item} | 25,40",
+        "Item | Unit | Price\n{item} | per 100 kg | 25,40",
+        "{item} price: € 25,40 per 100 kg",
+        "{item}: € 2,54 price/100 g",
+        "Price per 100 kg\n{item} € 25,40",
+        "All prices per 100 kg\n\nItem | Price\n{item} | 25,40",
+        "All prices per 100 kg\n\nItem | Price per kg\n{item} | 25,40",
+        "Item | Price per 100 kg\nExample grain B | 3\n[page 2]\n{item} | 4",
+    ],
+)
+def test_a_price_per_hundred_or_thousand_is_never_a_price_per_unit(text):
+    measure = None if "[page 2]" in text else "price"
+    found = _found(text.format(item=ITEM), measure)
+    assert (found.status, found.value) == (UNIT_UNKNOWN, None)
+
+
+@pytest.mark.parametrize("other", ["24", "24 per 100 kg"])
+def test_the_column_per_one_unit_is_read_next_to_a_column_per_hundred(other):
+    table = f"Item | Price per kg | Price per 100 kg\n{ITEM} | 0,25 | {other}"
+    assert _found(table).value == Decimal("0.25")
+
+
+@pytest.mark.parametrize(
+    ("title", "currency", "unit"),
+    [
+        ("All prices in EUR per kg", "EUR", "kg"),
+        ("Alle prijzen per ton", None, "t"),
+        ("Prijslijst (€/ton)", "EUR", "t"),
+        ("(in EUR per kg)", "EUR", "kg"),
+        ("All amounts in euro", "EUR", None),
+        ("Price list 2026: all prices per kg", None, "kg"),
+        ("All prices per kg, valid t/m 31 December", None, "kg"),
+    ],
+)
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+def test_a_title_gives_the_unit_and_currency_the_table_does_not(title, currency, unit, gap):
+    found = _found(f"{title}{gap}Item | Price\n{ITEM} | 254,00", "price")
+    assert (found.status, found.currency, found.unit) == (USED, currency, unit)
+
+
+def test_a_title_applies_to_a_line_of_prose_too():
+    found = _found(f"All prices in EUR per ton\n\n{ITEM} price: 254", "price")
+    assert (found.status, found.currency, found.unit) == (USED, "EUR", "t")
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Price list, period 03",
+        "Prices per supplier",
+        "Prices per 15 March 2026",
+        "Prijzen per 1 januari",
+        "Delivery is charged per km",
+        "Prices exclude delivery at € 15 per ton",
+        "We pack per 25 kg",
+        "Prices valid t/m 31 December",
+        "Prices are revised per 3 months",
+        "Example grain B price per ton 250",
+        "Example grain B price 250 per ton",
+    ],
+)
+def test_an_ordinary_title_sets_nothing_and_excludes_nothing(title):
+    found = _found(f"{title}\n\nItem | Price\n{ITEM} | 0,21", "price")
+    assert (found.status, found.currency, found.unit) == (USED, None, None)
+    found = _found(f"{title}\n\nItem | Price per kg (EUR)\n{ITEM} | 0,21", "price")
+    assert (found.status, found.currency, found.unit) == (USED, "EUR", "kg")
+
+
+@pytest.mark.parametrize(
+    ("title", "header", "status"),
+    [
+        ("All prices per ton", "Price per kg", UNIT_UNKNOWN),
+        ("All prices in USD", "Price (EUR)", CURRENCY_UNKNOWN),
+        ("Prices per kg or per ton", "Price", UNIT_UNKNOWN),
+    ],
+)
+def test_a_title_that_contradicts_the_header_leaves_the_document_out(title, header, status):
+    found = _found(f"{title}\n\nItem | {header}\n{ITEM} | 0,21", "price")
+    assert (found.status, found.value) == (status, None)
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_a_title_of_a_workbook_gives_its_unit_and_currency(tmp_path, merged):
+    def build(sheet):
+        sheet.append(["All prices in euro per ton"])
+        if merged:
+            sheet.merge_cells("A1:B1")
+        else:
+            sheet.append([])
+        sheet.append(["Item", "Price"])
+        sheet.append([ITEM, 254])
+
+    outcome = _outcome(_workbook(tmp_path, build))
+    assert outcome[:4] == (USED, "254", "EUR", "t")
+
+
+def test_a_workbook_price_per_hundred_is_left_out(tmp_path):
+    def build(sheet):
+        sheet.append(["Item", "Price per 100 kg"])
+        sheet.append([ITEM, 25.4])
+
+    assert _outcome(_workbook(tmp_path, build))[0] == UNIT_UNKNOWN
+
+
+@pytest.mark.parametrize("other", [8.5, "Open 8.30 - 17.00"])
+def test_a_workbook_text_price_is_not_decided_by_a_number_cell_or_a_time(tmp_path, other):
+    def build(sheet):
+        sheet.append(["Item", "Price"])
+        sheet.append([ITEM, "€ 1.250"])
+        sheet.append(["Example grain B", other])
+        sheet.append([])
+        sheet.append(["Open 8.30 - 17.00"])
+
+    assert _outcome(_workbook(tmp_path, build))[0] == AMBIGUOUS_NUMBER
 
 
 def test_no_line_with_the_item_is_not_found():
@@ -298,10 +459,9 @@ def test_an_m_next_to_a_currency_is_millions_never_meters(value):
         ("Price per m (EUR)", "m"),
         ("Price per m EUR", "m"),
         ("Price (\u20ac/m)", "m"),
-        ("Price per 1000 kg", "kg"),
     ],
 )
-def test_meters_and_a_price_basis_are_no_scale(header, unit):
+def test_meters_are_no_scale(header, unit):
     found = _found(f"Item | {header}\n{ITEM} | 0,21", "price")
     assert (found.status, found.value, found.unit) == (USED, Decimal("0.21"), unit)
 
@@ -674,3 +834,52 @@ def test_a_note_below_the_table_of_a_workbook_is_a_scale(tmp_path):
         sheet.append(["All amounts x 1.000"])
 
     assert _outcome(_workbook(tmp_path, build))[0] == SCALED
+
+
+@pytest.mark.parametrize(
+    ("header", "cells", "measure"),
+    [
+        ("Unit | Price", "100 kg | 25,40", "price"),
+        ("Eenheid | Prijs per kg", "100 kg | 25,40", "prijs"),
+        ("Eenheid | Prijs per kg", "100 kg | 25,40", "prijs per kg"),
+        ("Eenheid | Prijs", "100 kg | 25,40", "prijs per kg"),
+        ("Unit | Price", "1.000 stuks | 42,50", "price"),
+        ("Price unit | Price (EUR)", "500g | 2,54", "price"),
+        ("Unit | Price", "Bag 25 kg | 12,50", "price"),
+        ("Pack | Price", "25 kg | 12,50", "price"),
+        ("Remarks | Price", "per 100 kg | 25,40", "price"),
+    ],
+)
+def test_a_cell_that_prices_another_quantity_than_one_leaves_the_document_out(
+    header, cells, measure
+):
+    found = _found(f"Item | {header}\n{ITEM} | {cells}", measure)
+    assert (found.status, found.value) == (UNIT_UNKNOWN, None)
+
+
+@pytest.mark.parametrize(
+    ("header", "cells"),
+    [
+        ("Pack | Price per kg", "Zak 25 kg | 0,25"),
+        ("Pack | Price per kg", "25 kg | 0,25"),
+        ("Content | Price per kg", "25 kg | 0,25"),
+        ("Content per unit | Price per kg", "25 kg | 0,25"),
+        ("Unit | Price per kg", "Zak 25 kg | 0,25"),
+        ("Unit | Price per kg", "1 kg | 0,25"),
+        ("Unit | Price per kg", "kg | 0,25"),
+        ("Description | Price", "Bag of 25 kg | 0,25"),
+    ],
+)
+def test_a_pack_size_next_to_a_price_is_not_the_unit_of_the_price(header, cells):
+    found = _found(f"Item | {header}\n{ITEM} | {cells}", "price")
+    assert (found.status, found.value) == (USED, Decimal("0.25"))
+
+
+@pytest.mark.parametrize("header", ["Prijs", "Prijs per kg"])
+def test_a_workbook_unit_column_with_a_quantity_leaves_the_document_out(tmp_path, header):
+    def build(sheet):
+        sheet.append(["Item", "Eenheid", header])
+        sheet.append([ITEM, "100 kg", 25.4])
+        sheet.append(["Example grain B", "kg", 0.25])
+
+    assert _outcome(_workbook(tmp_path, build), "prijs")[0] == UNIT_UNKNOWN

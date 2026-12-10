@@ -6,6 +6,8 @@
  *      naming where the lowest and highest value are and "from X to Y" for the change. A model
  *      can confuse an average with a highest value or a rise with a fall even when every
  *      number in its text is one of the figures, so its text never stands in for this list.
+ *      Directly under it, in bold, when some documents gave no value: "This result is
+ *      incomplete: 1 of 13 documents is not counted (see below)."
  *   2. The agent's explanation, when it sent one (`projects.calculation.explain`, off by
  *      default): only an addition after the list, with its placeholders (`{lowest_document}`,
  *      `{highest_document}`, `{first_document}`, `{last_document}`) replaced by display names,
@@ -19,6 +21,8 @@
  *
  * A refusal (mixed currencies, no values, an unclear question …) is one sentence instead, with
  * no figures and no table.
+ *
+ * Every answer, a refusal too, ends with an italic note that calculations are a first version.
  *
  * Everything from a document or a model is data: display names, the item, units, currencies,
  * the agent's `display` strings and its explanation are escaped for Markdown (see markdownText),
@@ -280,7 +284,8 @@ export function buildCalculationAnswer(
 
   if (result.refusal !== null) {
     summary.refusal = result.refusal;
-    const text = fillText(texts.refusals[result.refusal], { item, total: String(total) });
+    const refusal = fillText(texts.refusals[result.refusal], { item, total: String(total) });
+    const text = `${refusal}\n\n${firstVersionNote(language)}`;
     return { text, snippets: [], citations: [], summary };
   }
 
@@ -311,6 +316,8 @@ export function buildCalculationAnswer(
       ? filledExplanation(result.explanation, result, names, language)
       : null;
   const parts = [templateExplanation(item, result, names, language)];
+  const notCounted = total - used.length;
+  if (notCounted > 0) parts.push(incompleteLine(notCounted, total, language));
   if (filled !== null && filled.length > 0) parts.push(filled);
   const notes = result.notes.map((note) => texts.notes[note]);
   if (notes.length > 0) parts.push(notes.join(' '));
@@ -324,6 +331,7 @@ export function buildCalculationAnswer(
     );
   }
   parts.push(coverageLine(rows, names, used.length, total, language));
+  parts.push(firstVersionNote(language));
   const text = parts.join('\n\n');
 
   const citations: Citation[] = snippets.map((s) => ({
@@ -331,6 +339,21 @@ export function buildCalculationAnswer(
     positions: positionsOf(text, `[${s.id}]`),
   }));
   return { text, snippets, citations, summary };
+}
+
+/** The bold warning that `notCounted` of the `total` documents are not in the figures. */
+function incompleteLine(notCounted: number, total: number, language: Language): string {
+  const { one, many } = CALCULATION_TEXTS[language].incomplete;
+  const line = fillText(notCounted === 1 ? one : many, {
+    n: String(notCounted),
+    total: String(total),
+  });
+  return `**${line}**`;
+}
+
+/** The italic note that ends every calculation answer. */
+function firstVersionNote(language: Language): string {
+  return `*${CALCULATION_TEXTS[language].firstVersion}*`;
 }
 
 /** "Used 12 of 13 documents. Not used: name (reason)." */

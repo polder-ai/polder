@@ -33,7 +33,7 @@ import {
   projectsOn,
   threadsOn,
 } from '../ask/project-retrieval.test-utils';
-import type { Language } from '../common/answer-texts';
+import { CALCULATION_TEXTS, type Language } from '../common/answer-texts';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
 import { UserEntity } from '../persistence/entities/user.entity';
@@ -380,7 +380,8 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
     const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
     expect(text).toContain('| period-1.xlsx | € 0.20 / kg | [prj-0-0] |');
     expect(text).toContain('| period-10.xlsx | € 0.22 / kg | [prj-2-0] |');
-    expect(text.endsWith('Used 3 of 3 documents.')).toBe(true);
+    expect(text).toContain(`Used 3 of 3 documents.\n\n*${CALCULATION_TEXTS.en.firstVersion}*`);
+    expect(text.endsWith(`*${CALCULATION_TEXTS.en.firstVersion}*`)).toBe(true);
 
     const done = lastEvent(events) as Extract<StreamEvent, { type: 'done' }>;
     expect(done.type).toBe('done');
@@ -426,7 +427,10 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
     const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
     expect(text).toContain('| Document | Waarde | Bron |');
     expect(
-      text.endsWith('1 van 2 documenten gebruikt. Niet gebruikt: b.xlsx (geen waarde gevonden).'),
+      text.endsWith(
+        '1 van 2 documenten gebruikt. Niet gebruikt: b.xlsx (geen waarde gevonden).' +
+          `\n\n*${CALCULATION_TEXTS.nl.firstVersion}*`,
+      ),
     ).toBe(true);
     const done = lastEvent(events) as Extract<StreamEvent, { type: 'done' }>;
     expect(done.calculation?.rows).toEqual([

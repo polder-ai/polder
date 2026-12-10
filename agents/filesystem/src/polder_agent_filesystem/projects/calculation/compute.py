@@ -31,17 +31,17 @@ from decimal import Context, Decimal, localcontext
 from typing import Final
 
 from polder_agent_filesystem.projects.calculation.numbers import decimals_of, display
-from polder_agent_filesystem.projects.calculation.rows import USED
+from polder_agent_filesystem.projects.calculation.rows import (
+    CURRENCY_UNKNOWN,
+    UNIT_UNKNOWN,
+    USED,
+)
 
 #: The operations a request may ask for, in the contract's spelling.
 OPERATIONS: Final = ("average", "sum", "min", "max", "change")
 
 #: Significant digits of a quotient (an average, a percentage).
 PRECISION: Final = 50
-
-#: Document statuses this step gives.
-CURRENCY_UNKNOWN: Final = "currency_unknown"
-UNIT_UNKNOWN: Final = "unit_unknown"
 
 #: Refusal codes of the contract.
 REFUSAL_MIXED_CURRENCY: Final = "mixed_currency"

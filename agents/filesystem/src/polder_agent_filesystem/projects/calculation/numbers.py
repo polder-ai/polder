@@ -9,12 +9,16 @@ Text notation, per document::
     1234   0,214   0.214   12,5   1234,567           one reading from the shape alone
     1.234,56   1,234.56   1.234.567                  both marks, or a repeated one: grouping
     1 234,56                                         a no-break space (U+00A0, U+202F) groups
-    1.234   1,234                                    ambiguous: the document's notation decides
+    1.234   1,234                                    ambiguous: other amounts decide
+    1.234,-                                          a whole amount: the comma is the decimal mark
 
-The notation of a document (:func:`decimal_mark`) is the decimal mark its unambiguous numbers
-show. When they disagree, or none shows one, the notation stays undecided and an ambiguous
-number has no value: the row matcher then excludes the document (``ambiguous_number``) rather
-than guess between 1.234 and 1234.
+Only other amounts decide an ambiguous number (:func:`decimal_mark`): the numbers of the
+document that carry a currency or end in ``,-`` (:func:`amount_marks`), and the numbers in the
+column the value comes from (:func:`number_marks`). Opening hours ("8.30"), a version ("2.1")
+or a size ("1.5 m") elsewhere say nothing about prices. When the amounts disagree, or none
+shows a mark, the notation stays undecided and an ambiguous number has no value: the row
+matcher then excludes the document (``ambiguous_number``) rather than guess between 1.234 and
+1234.
 
 A spreadsheet's number cells are not text: their value is the number itself, always with a
 dot (:func:`from_cell`), and the number format adds the currency, the decimals shown, and a
@@ -36,12 +40,16 @@ negative. A number next to a parenthesis that is never closed or opened
 
 An ``M`` right next to a currency (``€m``, ``M€``, ``EUR m``, ``€ 12m``) means millions
 (:data:`MILLIONS_MARK`) and is never read as meters; ``(m)``, ``per m`` and ``€/m`` are meters.
+
+A number other than 1 after ``per`` or ``/`` ("per 100 kg", "€/1.000") is a price basis
+(:func:`price_bases`): the figure is not the price of one unit. A date ("per 15 March") is not.
 """
 
 from __future__ import annotations
 
 import re
 from bisect import bisect_left
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
 from typing import Final
@@ -49,6 +57,8 @@ from typing import Final
 from polder_agent_filesystem.projects.calculation.vocabulary import (
     CURRENCY_SYMBOLS,
     CURRENCY_WORDS,
+    MONETARY_WORDS,
+    MONTH_WORDS,
     PERIOD_WORDS,
     SHORT_UNITS,
     UNIT_WORDS,
@@ -81,6 +91,10 @@ _UNIT_AFTER = re.compile(
     re.IGNORECASE,
 )
 _PERCENT_AFTER = re.compile(r"^\s*%")
+#: The ",-" of a whole amount ("1.250,-"), which shows that the comma is the decimal mark.
+_WHOLE_AMOUNT = re.compile(r",(?:-{1,2}|[\u2013\u2014])(?!\w)")
+#: A number right after a currency: the currency is that number's ("1.5 € 20").
+_AMOUNT_NEXT = re.compile(r"\.?\s*[(\-\u2212]?\s*\d")
 #: "M" (or "MM") for millions: right after a currency, with or without an amount between
 #: ("€m", "EUR 12 M"), or right before one ("M€", "12m EUR"). Not after "per" or "/".
 MILLIONS_MARK: Final = re.compile(
@@ -93,6 +107,34 @@ MILLIONS_MARK: Final = re.compile(
 _UNIT_MARKED = re.compile(rf"(?:/\s*|(?<![^\W_])per\s+|\(\s*)({_UNITS})(?![^\W_])", re.IGNORECASE)
 _UNIT_WORD = re.compile(rf"(?<![^\W_])({_UNITS})(?![^\W_])", re.IGNORECASE)
 _LABEL_BEFORE = re.compile(r"([^\W\d_]+)\.?\s*[:#]?\s*$")
+#: A number after "per" or "/": "per 100", "/ 1.000", "per € 100".
+_BASIS = re.compile(
+    rf"(?:(?<![^\W_])per(?![^\W\d_])|(?P<slash>/))\s*"
+    rf"(?:(?:[{_SYMBOLS}]|(?:{_CURRENCY_WORDS})(?![^\W\d_]))\s*)?"
+    r"(?P<number>\d{1,3}(?:[.,\u00a0\u202f ]\d{3}(?!\d))+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)",
+    re.IGNORECASE,
+)
+_ONE = re.compile(r"0*1(?:[.,]0{1,2})?")
+#: A quantity with its unit: "100 kg", "500g", "1.000 stuks".
+_QUANTITY = re.compile(
+    r"(?<![\w.,])"
+    r"(?P<number>\d{1,3}(?:[.,\u00a0\u202f ]\d{3}(?!\d))+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
+    rf"\s*(?:{_UNITS})(?![^\W_])",
+    re.IGNORECASE,
+)
+_QUANTITY_PREFIX = re.compile(r"(?:per(?![^\W\d_])|/)?\s*", re.IGNORECASE)
+_YEAR = re.compile(r"(?:19|20)\d\d")
+_DATE_REST = re.compile(r"[.\-/]\d")
+_MONTH_REST = re.compile(rf"\s*(?:{'|'.join(MONTH_WORDS)})(?![^\W\d_])", re.IGNORECASE)
+_UNIT_NEXT = re.compile(rf"\s*(?:{_UNITS})(?![^\W_])", re.IGNORECASE)
+#: "per ton" or "/kg" right after a number, which makes it a value: "250 per ton".
+_PER_UNIT_NEXT = re.compile(rf"\s*(?:/|per(?![^\W_]))\s*(?:{_UNITS})(?![^\W_])", re.IGNORECASE)
+#: What stands before the "/" of a price basis without a unit: "€/100", "Prijs/100".
+_PRICE_BEFORE = re.compile(
+    rf"(?:[{_SYMBOLS}]|(?<![^\W_])(?:{_CURRENCY_WORDS}|{_UNITS}|{'|'.join(MONETARY_WORDS)}))"
+    r"\s*\)?\s*$",
+    re.IGNORECASE,
+)
 #: What may stand around the one number of a cell that is "a number": currencies, units, signs.
 _CELL_DECORATION = re.compile(
     rf"[{_SYMBOLS}%()/\s]|(?<![^\W_])(?:{_CURRENCY_WORDS}|{_UNITS}|per)(?![^\W_])",
@@ -241,22 +283,79 @@ def notation_of(body: str) -> str | None:
     return None
 
 
-def decimal_mark(texts: list[str]) -> str | None:
-    """The decimal mark every unambiguous number in ``texts`` shows; None when they disagree.
+def number_marks(texts: Iterable[str]) -> frozenset[str]:
+    """The decimal marks the unambiguous numbers in ``texts`` show.
 
-    None also when no number shows a mark. Unanimity, not a majority: a document in which one
-    number reads Dutch and another English has no notation, so an ambiguous number in it is
-    read neither way.
+    For texts whose numbers are all amounts like the one to read: the column it comes from.
+    """
+    found = (notation_of(m.group(2)) for text in texts for m in _NUMBER.finditer(text))
+    return frozenset(mark for mark in found if mark is not None)
+
+
+def _is_whole_amount(text: str, match: re.Match[str]) -> bool:
+    """True for a number written as a whole amount, ``1.250,-``."""
+    return COMMA not in match.group(2) and _WHOLE_AMOUNT.match(text, match.end()) is not None
+
+
+def _has_own_currency(text: str, match: re.Match[str]) -> bool:
+    """True when a currency stands before the number, or after it and before no other number."""
+    start, end = match.span()
+    before = re.sub(r"[\s(\-\u2212]+$", "", text[max(0, start - _WINDOW) : start])
+    if _CURRENCY_BEFORE.search(before):
+        return True
+    after = text[end : end + _WINDOW]
+    found = _CURRENCY_AFTER.match(after)
+    return found is not None and _AMOUNT_NEXT.match(after, found.end()) is None
+
+
+def amount_marks(texts: Iterable[str]) -> frozenset[str]:
+    """The decimal marks the amounts in ``texts`` show: ``€ 12,50``, ``1.250,-``.
+
+    Each text is one cell or line. A number without a currency (a time, a version, a size)
+    is no amount and shows nothing.
     """
     seen: set[str] = set()
     for text in texts:
         for match in _NUMBER.finditer(text):
+            if _is_whole_amount(text, match):
+                seen.add(COMMA)
+                continue
             mark = notation_of(match.group(2))
-            if mark is not None:
+            if mark is not None and _has_own_currency(text, match):
                 seen.add(mark)
-                if len(seen) > 1:
-                    return None
-    return next(iter(seen)) if seen else None
+    return frozenset(seen)
+
+
+def decimal_mark(marks: frozenset[str]) -> str | None:
+    """The one decimal mark in ``marks``; None when there is none, or both.
+
+    Unanimity, not a majority: when one amount reads Dutch and another English, an ambiguous
+    number is read neither way.
+    """
+    return next(iter(marks)) if len(marks) == 1 else None
+
+
+def price_bases(text: str) -> list[tuple[int, int]]:
+    """Where ``text`` gives a price basis: the numbers other than 1 after ``per`` or ``/``.
+
+    "per 100 kg", "per 1.000 stuks", "€/100". Not a date ("per 15 March", "per 01-03-2026",
+    "per 2026"), an ordinal, or a "/" inside a code ("KS/200").
+    """
+    found: list[tuple[int, int]] = []
+    for match in _BASIS.finditer(text):
+        number, end = match.group("number"), match.end("number")
+        if _ONE.fullmatch(number) or _DATE_REST.match(text, end):
+            continue
+        if not _UNIT_NEXT.match(text, end):
+            if text[end : end + 1].isalpha() or _MONTH_REST.match(text, end):
+                continue
+            if _YEAR.fullmatch(number):
+                continue
+            before = text[max(0, match.start() - _WINDOW) : match.start()]
+            if match.group("slash") and not _PRICE_BEFORE.search(before):
+                continue
+        found.append(match.span("number"))
+    return found
 
 
 def _currency_code(symbol: str | None, word: str | None) -> str | None:
@@ -291,15 +390,16 @@ def _without_millions(text: str) -> str:
     return "".join(chars)
 
 
+def marked_units(text: str) -> set[str]:
+    """The units ``text`` gives something in: after ``/`` or ``per``, or in parentheses."""
+    matches = _UNIT_MARKED.finditer(_without_millions(text))
+    return {code for m in matches if (code := _unit_code(m.group(1)))}
+
+
 def units_in(text: str) -> set[str]:
     """The units a label names: after ``/`` or ``per``, in parentheses, or as a longer word."""
-    text = _without_millions(text)
-    found: set[str] = set()
-    for match in _UNIT_MARKED.finditer(text):
-        code = _unit_code(match.group(1))
-        if code:
-            found.add(code)
-    for match in _UNIT_WORD.finditer(text):
+    found = marked_units(text)
+    for match in _UNIT_WORD.finditer(_without_millions(text)):
         word = match.group(1)
         if word.lower() in SHORT_UNITS:
             continue
@@ -430,14 +530,15 @@ def _sign(text: str, match: re.Match[str], unpaired: tuple[list[int], list[int]]
 def find_numbers(text: str, mark: str | None) -> list[NumberToken]:
     """Every number in ``text`` (a line, or one cell), in order; ``mark`` is the notation.
 
-    A number whose sign is unclear (see the module docstring) has no value, like an ambiguous
-    one.
+    A whole amount (``1.250,-``) shows its own notation. A number whose sign is unclear (see
+    the module docstring) has no value, like an ambiguous one.
     """
     tokens: list[NumberToken] = []
     unpaired = _unpaired_parentheses(text)
     unit_text = _without_millions(text)
     for match in _NUMBER.finditer(text):
-        read = read_digits(match.group(2), mark)
+        own = COMMA if _is_whole_amount(text, match) else mark
+        read = read_digits(match.group(2), own)
         if read is None:
             continue
         value: Decimal | None = None
@@ -447,6 +548,38 @@ def find_numbers(text: str, mark: str | None) -> list[NumberToken]:
                 value = -read if sign < 0 else read
         tokens.append(_token(text, unit_text, match.start(), match.end(), value))
     return tokens
+
+
+def has_quantity(text: str) -> bool:
+    """True when ``text`` names a quantity other than 1 with a unit: "Bag 25 kg"."""
+    return any(not _ONE.fullmatch(m.group("number")) for m in _QUANTITY.finditer(text))
+
+
+def is_quantity(text: str) -> bool:
+    """True when ``text`` is such a quantity and nothing else: "100 kg", "per 500 g"."""
+    text = text.strip().rstrip(".")
+    prefix = _QUANTITY_PREFIX.match(text)
+    found = _QUANTITY.fullmatch(text, prefix.end() if prefix else 0)
+    return found is not None and not _ONE.fullmatch(found.group("number"))
+
+
+def states_value(text: str) -> bool:
+    """True when a line gives a figure of its own, so it is no title.
+
+    A number with a currency, at the end of the line ("price per ton 250"), or before a unit
+    ("250 per ton"). Not a year, a period number, or the number after ``per``.
+    """
+    if any(_has_own_currency(text, m) for m in _NUMBER.finditer(text)):
+        return True
+    after_per = {m.start("number") for m in _BASIS.finditer(text)}
+    for token in find_numbers(text, None):
+        if token.label or token.start in after_per:
+            continue
+        if _YEAR.fullmatch(text[token.start : token.end]):
+            continue
+        if not text[token.end :].strip(" .;:)") or _PER_UNIT_NEXT.match(text, token.end):
+            return True
+    return False
 
 
 def cell_number(text: str, mark: str | None) -> NumberToken | None:

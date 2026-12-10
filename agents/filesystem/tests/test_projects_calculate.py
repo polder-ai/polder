@@ -13,6 +13,7 @@ import io
 import json
 import logging
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -197,7 +198,7 @@ def model(httpx_mock: HTTPXMock) -> FakeModel:
 
 @pytest.fixture
 def settings(projects_settings):
-    """Calculations on, with the model's explanation (both are off by default)."""
+    """Calculations on, with the model's explanation (which is off by default)."""
     projects_settings.projects.calculation.enabled = True
     projects_settings.projects.calculation.explain = True
     return projects_settings
@@ -345,7 +346,7 @@ def test_english_text_documents_and_a_markdown_table(settings, client, model):
 
 def test_a_number_whose_notation_the_document_does_not_decide_is_excluded(settings, client, model):
     add_document(settings, doc_id(1), "Example grain A: € 1.234 per kg", ext="txt")
-    add_document(settings, doc_id(2), "Example grain A: € 1.234 per kg\nOther: 0,5", ext="txt")
+    add_document(settings, doc_id(2), "Example grain A: € 1.234 per kg\nOther: € 0,50", ext="txt")
     result = _result(_events(_post(client, ids=IDS[:2])))
     assert [r["status"] for r in result["rows"]] == ["ambiguous_number", "used"]
     assert result["rows"][1]["value"] == "1234"
@@ -764,8 +765,8 @@ def test_a_malformed_body_is_422(settings, client, httpx_mock, body):
     assert (response.status_code, response.json()) == (422, {"detail": "invalid_request"})
 
 
-def test_off_by_default_it_is_409_and_the_status_says_so(projects_settings, httpx_mock):
-    assert projects_settings.projects.calculation.enabled is False
+def test_switched_off_it_is_409_and_the_status_says_so(projects_settings, httpx_mock):
+    projects_settings.projects.calculation.enabled = False
     add_document(projects_settings, doc_id(1), text_list("0,205"), ext="pdf")
     with _client(projects_settings) as client:
         response = _post(client, ids=IDS[:1])
@@ -818,7 +819,7 @@ def _load(tmp_path, calculation: str):
 
 def test_the_calculation_section_has_defaults_and_can_be_set(tmp_path):
     defaults = _load(tmp_path, "").calculation
-    assert (defaults.enabled, defaults.max_documents, defaults.time_limit_s) == (False, 50, 120.0)
+    assert (defaults.enabled, defaults.max_documents, defaults.time_limit_s) == (True, 50, 120.0)
     assert (defaults.max_concurrent, defaults.display_decimals) == (1, 2)
     # The model's text is an addition the maintainer turns on, not the default.
     assert defaults.explain is False
@@ -829,6 +830,17 @@ def test_the_calculation_section_has_defaults_and_can_be_set(tmp_path):
     assert (set_.calculation.enabled, set_.calculation.max_documents) == (True, 13)
     assert set_.calculation.time_limit_s == 30.0
     assert set_.max_concurrent_jobs == 1  # the rest of the section still loads
+
+
+def test_calculations_can_be_switched_off_in_the_config_file(tmp_path):
+    assert _load(tmp_path, "  calculation:\n    enabled: false\n").calculation.enabled is False
+
+
+def test_the_example_config_has_calculations_on():
+    from polder_agent_filesystem.config import load_config
+
+    example = Path(__file__).resolve().parents[1] / "config.example.yaml"
+    assert load_config(example).projects.calculation.enabled is True
 
 
 @pytest.mark.parametrize(
