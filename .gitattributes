@@ -9,6 +9,7 @@
 *.jpg binary
 *.webp binary
 *.ico binary
+*.icns binary
 *.woff2 binary
 
 # Generated lockfiles: collapse in diffs

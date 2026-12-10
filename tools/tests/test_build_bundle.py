@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import plistlib
 import re
 import shutil
 import stat
@@ -638,6 +639,53 @@ def test_check_tree_leaves_a_windows_bundle_to_its_own_launcher(tmp_path: Path) 
     build = _tree_build(tmp_path, "windows-x86_64")
     _write(build.bundle / "notes.txt")
     build.check_tree()
+
+
+APP_FILES = [
+    "Polder.app/Contents/Info.plist",
+    "Polder.app/Contents/MacOS/Polder",
+    "Polder.app/Contents/Resources/Polder.icns",
+]
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [("macos-arm64", APP_FILES), ("windows-x86_64", []), ("linux-x86_64", [])],
+)
+def test_only_a_macos_bundle_ships_polder_app(key: str, expected: list[str]) -> None:
+    target = bb.load_config(TOOLS_DIR / "bundle.yaml").targets[key]
+    dests = [entry.dest for entry in bb.project_manifest(REPO_ROOT, target)]
+    assert [dest for dest in dests if dest.startswith("Polder.app/")] == expected
+
+
+def test_polder_app_in_a_macos_zip_has_its_keys_modes_and_launcher(tmp_path: Path) -> None:
+    config = bb.parse_config(_config())
+    build = bb.Build(REPO_ROOT, config, config.targets["macos-arm64"], "0", tmp_path)
+    build.bundle.mkdir(parents=True)
+    build.add_project_files()
+    archive, _checksum = build.write_archive()
+
+    with zipfile.ZipFile(archive) as zf:
+        modes = {entry.filename: stat.S_IMODE(entry.external_attr >> 16) for entry in zf.infolist()}
+        plist = plistlib.loads(zf.read("Polder.app/Contents/Info.plist"))
+        script = zf.read("Polder.app/Contents/MacOS/Polder")
+        icon = zf.read("Polder.app/Contents/Resources/Polder.icns")
+
+    assert plist["CFBundleName"] == "Polder"
+    assert plist["CFBundlePackageType"] == "APPL"
+    assert plist["CFBundleIdentifier"] == "io.github.polder-ai.polder"
+    assert plist["CFBundleExecutable"] == "Polder"
+    assert plist["CFBundleIconFile"] == "Polder.icns"
+    assert plist["LSArchitecturePriority"] == ["arm64"]
+    assert [modes[name] for name in APP_FILES] == [0o644, 0o755, 0o644]
+    assert modes["Polder.command"] == 0o755
+    assert icon.startswith(b"icns")
+    assert int.from_bytes(icon[4:8], "big") == len(icon)
+    # A CR would break the shebang line; the launcher is found from the script's own folder.
+    assert script.startswith(b"#!/bin/sh\n")
+    assert b"\r" not in script
+    assert b'cd -- "$here/../../.."' in script
+    assert b'command="$folder/Polder.command"' in script
 
 
 @pytest.mark.parametrize(
