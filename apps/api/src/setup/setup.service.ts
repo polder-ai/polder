@@ -39,6 +39,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type {
   FoundPack,
   LibreOfficeChoice,
+  LibreOfficeConfinement,
   LibreOfficeInstallation,
   SetupFindLibreOfficeResult,
   SetupFindPacksResult,
@@ -532,6 +533,23 @@ function versionText(value: unknown): string | null {
   return typeof value === 'string' && /^\d+(?:\.\d+){1,3}$/.test(value) ? value : null;
 }
 
+/** How a network block may be named (`sandbox-exec`, `bwrap`, `none`): short, lower case. */
+const CONFINEMENT_METHOD = /^[a-z][a-z0-9-]{0,31}$/;
+
+/**
+ * Whether LibreOffice can run without network (ADR 0022), as run-all reports it, else
+ * undefined (an older run-all). Anything but a boolean `enforced` is no answer; a block that is
+ * not enforced always carries a reason.
+ */
+function toConfinement(value: unknown): LibreOfficeConfinement | undefined {
+  if (!isRecord(value) || typeof value['enforced'] !== 'boolean') return undefined;
+  const raw = value['method'];
+  const method = typeof raw === 'string' && CONFINEMENT_METHOD.test(raw) ? raw : 'unknown';
+  if (value['enforced']) return { enforced: true, method };
+  const problem = capped(printable(String(value['problem'] ?? '')), MAX_LIBREOFFICE_TEXT).trim();
+  return { enforced: false, method, problem: problem || 'the network block did not work' };
+}
+
 /** A LibreOffice choice as the job stores it, else null. */
 function toChoice(value: unknown): LibreOfficeChoice | null {
   if (!isRecord(value) || typeof value['enabled'] !== 'boolean') return null;
@@ -587,6 +605,8 @@ export function toFindLibreOfficeResult(
   if (typeof problem === 'string' && problem.trim()) {
     found.problem = capped(printable(problem), MAX_LIBREOFFICE_TEXT).trim();
   }
+  const confinement = toConfinement(result['confinement']);
+  if (confinement !== undefined) found.confinement = confinement;
   return found;
 }
 

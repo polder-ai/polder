@@ -243,9 +243,18 @@ falls back to the built-in reader. Uploads to a project never use LibreOffice.
 Every LibreOffice run is hardened: its profile turns macros off, never updates links, and never
 recalculates formulas on load; it gets only an allowlisted environment (no proxy variables, no
 tokens); conversions pass `--headless --norestore --nolockcheck --nodefault --nologo`, stop after
-120 s, and the whole process tree is ended on a timeout. The profile key names have not been
-checked against a live LibreOffice and no network monitor has watched a conversion yet: that
-manual test is still to do (see ADR 0021).
+120 s, and the whole process tree is ended on a timeout.
+
+**LibreOffice runs without network.** A document can link to an image or a style sheet on a
+server, and LibreOffice would fetch it. So Polder starts LibreOffice only behind a network block
+from the operating system: `sandbox-exec` on macOS (which also blocks host-name lookups), and
+`bwrap --unshare-net` on Linux (install `bubblewrap` from your distribution's packages). Each
+parse process checks once that the block works. Where it doesn't (Windows, Linux without
+bubblewrap), LibreOffice can't be switched on, and a switch that is already on is ignored: the
+built-in readers run after one warning. Only a real Word 97 or Excel file reaches LibreOffice, as
+a private copy with an explicit import filter. RTF or HTML saved as `.doc` goes to the built-in
+reader. The profile also points every proxy at a closed local port. See
+[ADR 0022](../../docs/adr/0022-libreoffice-runs-without-network.md).
 
 **Switching it on without editing `config.yaml`.** An installed LibreOffice can be found, checked,
 and switched on with a command; Polder never installs it:

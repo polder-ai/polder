@@ -1,7 +1,13 @@
 # 0021. An installed LibreOffice as an opt-in
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by [0022](0022-libreoffice-runs-without-network.md)
 - **Date:** 2026-12-09
+
+> **Amended:** a live test showed that the profile settings alone don't stop LibreOffice from
+> fetching what a document links to. LibreOffice now runs only behind an operating-system network
+> block, and only for real Word 97 and Excel files; where Polder can't set up the block (Windows,
+> Linux without bubblewrap), LibreOffice isn't used. See
+> [ADR 0022](0022-libreoffice-runs-without-network.md).
 
 ## Context
 
@@ -93,7 +99,8 @@ per-process profile.**
   monitor has watched a conversion of a document that links to a remote resource. **Still to do by
   hand before the opt-in is called safe:** convert a `.doc` with a macro, a `.xls` with an external
   link and a remote image, with a network monitor on the machine, and confirm that no connection
-  is opened and no macro runs.
+  is opened and no macro runs. The network part is answered by
+  [ADR 0022](0022-libreoffice-runs-without-network.md), which was verified live.
 
 ## Alternatives considered
 

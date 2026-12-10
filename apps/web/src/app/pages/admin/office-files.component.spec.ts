@@ -500,10 +500,64 @@ describe('OfficeFilesComponent', () => {
     expect(q(el, 'office-off')).not.toBeNull();
   });
 
+  const NO_BLOCK = {
+    enforced: false,
+    method: 'bwrap',
+    problem: 'bubblewrap (bwrap) is not installed',
+  };
+
+  it('cannot switch on where Polder cannot block LibreOffice\'s network access', async () => {
+    const { el, fixture } = await setup(found({ confinement: NO_BLOCK }));
+
+    expect(text(el, 'office-no-network-block')).toContain(
+      "Polder cannot block LibreOffice's network access on this computer, so it cannot be switched on. Older Office files are read with the built-in readers.",
+    );
+    expect(text(el, 'office-no-network-block')).toContain('bubblewrap (bwrap) is not installed');
+    expect(q<HTMLButtonElement>(el, 'office-use').disabled).toBe(true);
+    expect(q<HTMLButtonElement>(el, 'office-on').disabled).toBe(true);
+    expect(q<HTMLInputElement>(el, 'office-path').disabled).toBe(true);
+    expect(text(el, 'office-state')).toContain('Off.');
+
+    // Even a submitted form sends nothing.
+    q<HTMLInputElement>(el, 'office-path').form!.requestSubmit();
+    await settle(fixture);
+    expect(posts().map((c) => c.path)).toEqual(['/api/setup/libreoffice/find']);
+  });
+
+  it('says a switched-on LibreOffice is not used where its network cannot be blocked', async () => {
+    const { el } = await setup(
+      found({
+        current: { enabled: true, path: PROGRAM, version: '24.8.2.1' },
+        confinement: NO_BLOCK,
+      }),
+    );
+
+    expect(text(el, 'office-not-used')).toContain('currently not used');
+    expect(text(el, 'office-state')).not.toContain('On. Polder reads');
+    expect(q<HTMLButtonElement>(el, 'office-off').disabled).toBe(false);
+  });
+
+  it('keeps the switch usable where the network is blocked, or an older gateway does not say', async () => {
+    for (const over of [{ confinement: { enforced: true, method: 'sandbox-exec' } }, {}]) {
+      TestBed.resetTestingModule();
+      const { el } = await setup(found(over));
+      expect(q(el, 'office-no-network-block')).toBeNull();
+      expect(q<HTMLButtonElement>(el, 'office-use').disabled).toBe(false);
+      expect(q<HTMLButtonElement>(el, 'office-on').disabled).toBe(false);
+    }
+  });
+
   it('has Dutch texts', async () => {
     const { el } = await setup(found(), 'nl');
     expect(text(el, 'office')).toContain('Oudere Office-bestanden');
     expect(text(el, 'office')).toContain('levert LibreOffice nooit mee');
+  });
+
+  it('says in Dutch why LibreOffice cannot be switched on', async () => {
+    const { el } = await setup(found({ confinement: NO_BLOCK }), 'nl');
+    expect(text(el, 'office-no-network-block')).toContain(
+      'Polder kan de netwerktoegang van LibreOffice op deze computer niet blokkeren',
+    );
   });
 });
 

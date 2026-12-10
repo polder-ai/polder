@@ -23,7 +23,12 @@ from polder_agent_filesystem.config import (
     load_config,
 )
 from polder_agent_filesystem.processor import parser_registry
-from polder_agent_filesystem.processor.parser_registry import extract_document
+from polder_agent_filesystem.processor.parser_registry import (
+    OversizedError,
+    ParseError,
+    UnsupportedFormatError,
+    extract_document,
+)
 from polder_agent_filesystem.projects.ingest import project_parsers
 from polder_sdk import libreoffice
 
@@ -243,3 +248,157 @@ def test_a_conversion_that_times_out_falls_back_to_the_built_in_reader(tmp_path,
     monkeypatch.setattr(parser_registry.libreoffice, "run_tree", run)
     doc = b.build_doc(tmp_path / "a.doc", "Built-in text")
     assert extract_document(str(doc), "doc", _parsers(str(program))).text == "Built-in text"
+
+
+# ---------------------------------------------------------------------------
+# No network (ADR 0022): the input gate, the block and the import filter
+# ---------------------------------------------------------------------------
+
+#: A recognizable block: what the agent must put in front of soffice.
+WRAPPED = libreoffice.Confinement(True, "sandbox-exec", None, ("/usr/bin/sandbox-exec", "-p", "P"))
+
+
+def _docx_bytes(tmp_path: Path) -> bytes:
+    import docx
+
+    document = docx.Document()
+    document.add_paragraph("Really a docx")
+    target = tmp_path / "made.docx"
+    document.save(str(target))
+    return target.read_bytes()
+
+
+def _xlsx_bytes(tmp_path: Path) -> bytes:
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.active.append(["really", "xlsx"])
+    target = tmp_path / "made.xlsx"
+    book.save(str(target))
+    return target.read_bytes()
+
+
+def _foreign(tmp_path: Path) -> dict[str, tuple[str, bytes]]:
+    """Files under a legacy name that LibreOffice would open as something else."""
+    return {
+        "html.doc": ("doc", b'<html><head><link rel="stylesheet" href="http://192.0.2.1/a.css">'),
+        "rtf.doc": ("doc", b"{\\rtf1\\ansi {\\field{\\*\\fldinst INCLUDEPICTURE x}}}"),
+        "flat-odt.doc": ("doc", b'<?xml version="1.0"?><office:document xmlns:office="x"/>'),
+        "docx.doc": ("doc", _docx_bytes(tmp_path)),
+        "sheet.doc": ("doc", b.cfb_bytes({"Workbook": b"\x09\x08" + b"\x00" * 30})),
+        "html.xls": ("xls", b"<table><tr><td>=WEBSERVICE(1)</td></tr></table>"),
+        "xlsx.xls": ("xls", _xlsx_bytes(tmp_path)),
+        "word.xls": ("xls", (b.build_doc(tmp_path / "w.doc", "x")).read_bytes()),
+    }
+
+
+def test_a_file_that_is_not_a_legacy_compound_file_never_reaches_libreoffice(tmp_path, monkeypatch):
+    _must_not_run(monkeypatch)
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: WRAPPED)
+    program = _soffice(tmp_path / "lo")
+    for name, (kind, data) in _foreign(tmp_path).items():
+        path = tmp_path / name
+        path.write_bytes(data)
+        parsers = ParsersConfig(
+            extensions={kind: ParserExtensionConfig(enabled=True, method="libreoffice")},
+            libreoffice_path=str(program),
+        )
+        with pytest.raises(ParseError, match="not handed to LibreOffice"):
+            parser_registry.parse_legacy_office(path, parsers.extensions[kind], parsers)
+
+
+def test_html_and_rtf_named_doc_get_the_built_in_answer_with_libreoffice_on(tmp_path, monkeypatch):
+    _must_not_run(monkeypatch)
+    program = _soffice(tmp_path / "lo")
+    for name, reason in (("html.doc", "html"), ("rtf.doc", "rtf")):
+        kind, data = _foreign(tmp_path)[name]
+        path = tmp_path / name
+        path.write_bytes(data)
+        with pytest.raises(UnsupportedFormatError) as excinfo:
+            extract_document(str(path), kind, _parsers(str(program)))
+        assert excinfo.value.reason == reason
+
+
+@pytest.mark.parametrize(("kind", "infilter"), [("doc", "MS Word 97"), ("xls", "MS Excel 97")])
+def test_a_conversion_runs_behind_the_block_with_an_explicit_import_filter(
+    tmp_path, monkeypatch, kind, infilter
+):
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: WRAPPED)
+    program = _soffice(tmp_path / "lo")
+    seen: list[list[str]] = []
+    monkeypatch.setattr(
+        parser_registry.libreoffice, "run_tree", lambda cmd, **_k: seen.append(cmd) or _Failed()
+    )
+    if kind == "doc":
+        original = b.build_doc(tmp_path / "Report Q3.doc", "Text")
+    else:
+        original = b.build_xls(tmp_path / "Report Q3.xls", {"S": [["cell"]]})
+    parsers = ParsersConfig(
+        extensions={kind: ParserExtensionConfig(enabled=True, method="libreoffice")},
+        libreoffice_path=str(program),
+    )
+    extract_document(str(original), kind, parsers)
+
+    (cmd,) = seen
+    assert tuple(cmd[:3]) == WRAPPED.prefix  # the block comes first
+    assert cmd[3] == os.path.realpath(program)
+    assert f"--infilter={infilter}" in cmd
+    handed = Path(cmd[-1])
+    assert handed.name == f"document.{kind}"  # a private copy, never the original path
+    assert str(tmp_path) not in str(handed)
+    assert Path(cmd[cmd.index("--outdir") + 1]) != handed.parent
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        libreoffice.Confinement(False, "bwrap", "bubblewrap (bwrap) is not installed"),
+        libreoffice.self_test("win32"),
+    ],
+    ids=["linux-without-bwrap", "windows"],
+)
+def test_without_a_network_block_the_built_in_reader_answers_and_nothing_starts(
+    tmp_path, monkeypatch, caplog, status
+):
+    _must_not_run(monkeypatch)
+    monkeypatch.setattr(parser_registry, "_LO_MISSING_LOGGED", False)
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: status)
+    program = _soffice(tmp_path / "lo")
+    doc = b.build_doc(tmp_path / "a.doc", "Built-in text")
+    with caplog.at_level(logging.WARNING, logger="filesystem.parser"):
+        for _ in range(3):
+            assert extract_document(str(doc), "doc", _parsers(str(program))).text == (
+                "Built-in text"
+            )
+    warnings = [r.getMessage() for r in caplog.records if "network access" in r.getMessage()]
+    assert len(warnings) == 1  # once per process, not once per file
+    assert str(tmp_path) not in warnings[0]
+    with pytest.raises(ParseError, match="network access"):
+        parser_registry.parse_legacy_office(
+            doc, _parsers(str(program)).extensions["doc"], _parsers(str(program))
+        )
+
+
+@pytest.mark.parametrize("cap", ["extension", "sources"])
+def test_the_copy_for_libreoffice_stops_at_the_size_cap(tmp_path, monkeypatch, cap):
+    """The cap holds for the bytes copied, even when the file grew after it was checked."""
+    _must_not_run(monkeypatch)
+    program = _soffice(tmp_path / "lo")
+    doc = b.build_doc(tmp_path / "a.doc", "Text")
+    extension = ParserExtensionConfig(
+        enabled=True, method="libreoffice", max_bytes_mb=1 if cap == "extension" else 0
+    )
+    parsers = ParsersConfig(extensions={"doc": extension}, libreoffice_path=str(program))
+    # Passes the check on the original, then grows to 2 MB before the copy.
+    monkeypatch.setattr(parser_registry, "_check_byte_cap", lambda *_a: None)
+    with doc.open("ab") as grow:
+        grow.write(b"\0" * (2 * 1024 * 1024))
+    copies: list[Path] = []
+    monkeypatch.setattr(
+        parser_registry, "_check_legacy_input", lambda copy, kind: copies.append(copy)
+    )
+    with pytest.raises(OversizedError, match="while copying"):
+        parser_registry.parse_legacy_office(
+            doc, extension, parsers, max_file_size_mb=1 if cap == "sources" else None
+        )
+    assert copies == []  # never checked, never handed over
