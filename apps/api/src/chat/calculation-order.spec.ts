@@ -41,12 +41,12 @@ describe('orderByPeriod', () => {
     });
   });
 
-  it('orders a single number of each name, with 13 period files', () => {
-    const names = Array.from({ length: 13 }, (_, i) => `price-list-${13 - i}.xlsx`);
+  it('orders 13 period files', () => {
+    const names = Array.from({ length: 13 }, (_, i) => `price-list-period-${13 - i}.xlsx`);
     const result = order(names);
     expect(result.ordered).toBe(true);
-    expect(result.names[0]).toBe('price-list-1.xlsx');
-    expect(result.names[12]).toBe('price-list-13.xlsx');
+    expect(result.names[0]).toBe('price-list-period-1.xlsx');
+    expect(result.names[12]).toBe('price-list-period-13.xlsx');
   });
 
   it.each([
@@ -56,6 +56,12 @@ describe('orderByPeriod', () => {
     ['some names with a year, some without', ['2026 P1.xlsx', 'P2.xlsx']],
     ['a date next to a period', ['2026-01-05.xlsx', 'P2.xlsx']],
     ['several numbers in a name', ['list 1 part 2.xlsx', 'list 3 part 1.xlsx']],
+    [
+      'numbers that count suppliers, not periods',
+      ['Supplier 1.xlsx', 'Supplier 2.xlsx', 'Supplier 3.xlsx'],
+    ],
+    ['numbers without a period word', ['price-list-2.xlsx', 'price-list-10.xlsx']],
+    ['a date whose day and month could be swapped', ['list 03-04-2026.pdf', 'list 15-04-2026.pdf']],
     ['no names at all', []],
   ])('is not ordered with %s, and keeps natural order', (_what, names) => {
     const result = order(names);
@@ -65,8 +71,11 @@ describe('orderByPeriod', () => {
     );
   });
 
-  it('reads no period from an invalid date', () => {
+  it('reads no period from an invalid or ambiguous date, or a bare number', () => {
     expect(periodKey('list 2026-13-01.xlsx')).toBeNull();
+    expect(periodKey('list 03-04-2026.xlsx')).toBeNull();
+    expect(periodKey('list 04-04-2026.xlsx')).toEqual({ kind: 'date', parts: [2026, 4, 4] });
+    expect(periodKey('Supplier 3.xlsx')).toBeNull();
     expect(periodKey('notes.txt')).toBeNull();
   });
 });

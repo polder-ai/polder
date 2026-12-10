@@ -388,7 +388,7 @@ projects:
     time_limit_s: 120                     # the whole calculation; the gateway waits a little longer
     max_concurrent: 1                     # one more answers 429 calculation_busy
     max_columns_per_sheet: 200            # .xlsx columns read (rows: parsers.extensions.xlsx)
-    explain: true                         # false: the gateway's template writes the sentence
+    explain: false                        # true: a model text follows the figures (never replaces them)
 
 logging:
   level: "INFO"

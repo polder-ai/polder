@@ -68,9 +68,9 @@ from polder_agent_filesystem.projects.calculation.model import (
     parse_request,
 )
 from polder_agent_filesystem.projects.calculation.numbers import display, exact
-from polder_agent_filesystem.projects.calculation.rows import USED, RowMatcher
+from polder_agent_filesystem.projects.calculation.rows import UNREADABLE, USED, RowMatcher
 from polder_agent_filesystem.projects.calculation.xlsx import (
-    UNREADABLE,
+    TRUNCATED,
     XlsxOutcome,
     XlsxTask,
     read_xlsx_value,
@@ -208,8 +208,9 @@ class _Reader:
             with open_project_db(self._paths.db_path, create=False) as db:
                 document = db.get_document(document_id)
                 extension = str(document["extension"]) if document else ""
+                # One character more than read: a longer text is not read in part.
                 text = (
-                    db.full_text(document_id, cap)
+                    db.full_text(document_id, cap + 1)
                     if document
                     and document["status"] == STATUS_READY
                     and extension in TEXT_EXTENSIONS
@@ -229,6 +230,8 @@ class _Reader:
             return Row(document_id, UNSUPPORTED_TYPE)
         if not text.strip():
             return Row(document_id, UNREADABLE)
+        if len(text) > cap:
+            return Row(document_id, TRUNCATED)
         found = self._matcher.extract_text(text)
         return Row(
             document_id,
@@ -450,7 +453,7 @@ class CalculationService:
                 total,
                 counts,
                 outcome.refusal,
-                "model" if explanation is not None else "template",
+                "model" if explanation is not None else "none",
             )
             yield result_event(
                 request=request,

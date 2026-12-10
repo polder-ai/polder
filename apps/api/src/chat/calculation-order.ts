@@ -4,12 +4,14 @@
  *
  * Each name is read for one key, the first of these that it holds:
  *
- *   1. a date: `2026-01-28`, `28-01-2026` (also with `.`, `_` or `/`), `2026-01`, or a month
- *      name with a year (`January 2026`, `jan 2026`, `maart 2026`);
+ *   1. a date: `2026-01-28` (also with `.`, `_` or `/`), `28-01-2026`, `2026-01`, or a month
+ *      name with a year (`January 2026`, `jan 2026`, `maart 2026`). A date with the day first
+ *      whose day and month could be swapped (`03-04-2026`: 3 April or 4 March) gives no key;
  *   2. a period word with a number, and a year when the name holds one: `P3`, `periode 03`,
- *      `week 12`, `Q2 2026`;
- *   3. otherwise one number of at most three digits on its own (`Price list 07`), with a year
- *      when the name holds one.
+ *      `week 12`, `Q2 2026`.
+ *
+ * A number without a period word (`Supplier 3`, `price-list-07`) is no period: it may count
+ * suppliers or versions as well as periods.
  *
  * The order is **unambiguous** only when every name gives a key, all keys are of the same kind
  * (all dates, all weeks, all with a year or all without), and no two keys are equal. Then the
@@ -91,7 +93,6 @@ const MONTH_YEAR = /(?<![a-z])([a-z]{3,9})\.?[\s_-]*((?:19|20)\d{2})(?!\d)/;
 const YEAR = /(?<!\d)((?:19|20)\d{2})(?!\d)/;
 const PERIOD =
   /(?<![a-z\d])(periode|period|per|kwartaal|quarter|kw|week|wk|maand|month|p|w|q|m)[\s_.-]*(\d{1,3})(?!\d)/;
-const LONE_NUMBER = /(?<![a-z\d.,])(\d{1,3})(?![\d.,]?\d)(?![a-z])/g;
 
 interface Key {
   kind: string;
@@ -121,6 +122,8 @@ export function periodKey(name: string): Key | null {
   match = DMY.exec(text);
   if (match) {
     const [d, m, y] = [Number(match[1]), Number(match[2]), Number(match[3])];
+    // Day first or month first: only a day above 12, or day and month equal, settles it.
+    if (d <= 12 && d !== m) return null;
     return validDate(m, d) ? { kind: 'date', parts: [y, m, d] } : null;
   }
   match = YM.exec(text);
@@ -139,10 +142,6 @@ export function periodKey(name: string): Key | null {
   if (match) {
     const word = PERIOD_WORDS[match[1]];
     return { kind: `${word}:${year ? 'year' : 'none'}`, parts: [yearValue, Number(match[2])] };
-  }
-  const lone = [...withoutYear.matchAll(LONE_NUMBER)];
-  if (lone.length === 1) {
-    return { kind: `number:${year ? 'year' : 'none'}`, parts: [yearValue, Number(lone[0][1])] };
   }
   return null;
 }

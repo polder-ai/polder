@@ -163,8 +163,10 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
       ambiguous_number: 'the number can be read in two ways',
       currency_unknown: 'no currency, where the others have one',
       unit_unknown: 'no unit, where the others have one',
+      scaled: 'the value is in thousands or millions',
       unsupported_type: 'this file type is not read for calculations yet',
       unreadable: 'could not be read',
+      truncated: 'too large to read in full',
       not_ready: 'not processed yet',
     },
     notes: {
@@ -217,8 +219,10 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
       ambiguous_number: 'het getal is op twee manieren te lezen',
       currency_unknown: 'geen valuta, waar de andere er een hebben',
       unit_unknown: 'geen eenheid, waar de andere er een hebben',
+      scaled: 'de waarde staat in duizenden of miljoenen',
       unsupported_type: 'dit bestandstype wordt nog niet gelezen voor berekeningen',
       unreadable: 'kon niet worden gelezen',
+      truncated: 'te groot om helemaal te lezen',
       not_ready: 'nog niet verwerkt',
     },
     notes: {

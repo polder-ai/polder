@@ -13,17 +13,25 @@ from pathlib import Path
 
 import pytest
 from openpyxl import Workbook
+from openpyxl.styles import Font
 
+from polder_agent_filesystem.config import ParserExtensionConfig
 from polder_agent_filesystem.projects.calculation.rows import (
     AMBIGUOUS,
     AMBIGUOUS_NUMBER,
     NOT_FOUND,
+    SCALED,
+    UNREADABLE,
     USED,
     RowMatcher,
     contains_phrase,
     normalize,
 )
-from polder_agent_filesystem.projects.calculation.xlsx import workbook_blocks
+from polder_agent_filesystem.projects.calculation.xlsx import (
+    TRUNCATED,
+    read_xlsx_value,
+    workbook_blocks,
+)
 
 ITEM = "Example grain A"
 
@@ -178,6 +186,279 @@ def test_no_line_with_the_item_is_not_found():
     assert _found("").status == NOT_FOUND
 
 
+# --- negatives, columns chosen by header, scaled figures --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [
+        ("(500)", Decimal(-500)),
+        ("(1.234,50)", Decimal("-1234.50")),
+        ("-\u20ac 500", Decimal(-500)),
+        ("\u20ac -500", Decimal(-500)),
+        ("500-", Decimal(-500)),
+        ("\u20ac (500)", Decimal(-500)),
+        ("- 500", None),  # a dash or a sign
+        ("-(500)", None),  # two signs
+    ],
+)
+def test_accounting_negatives_are_negative_or_ambiguous_never_positive(cell, expected):
+    found = _found(f"Item | Result\n{ITEM} | {cell}\nExample grain B | 1,5", "result")
+    if expected is None:
+        assert found.status == AMBIGUOUS_NUMBER
+    else:
+        assert (found.status, found.value) == (USED, expected)
+
+
+def test_a_negative_in_prose_is_negative():
+    found = _found(f"{ITEM}: \u20ac (500)", "price")
+    assert (found.status, found.value, found.currency) == (USED, Decimal(-500), "EUR")
+
+
+def test_an_empty_cell_under_the_measure_gives_no_neighbor_value():
+    # "Actual price" is empty: the budget price next to it must not stand in.
+    table = f"Item | Budget | Actual price\n{ITEM} | 0,20 | \n"
+    assert _found(table, "actual price").status == NOT_FOUND
+
+
+def test_two_headers_that_name_the_measure_are_ambiguous_even_with_one_empty():
+    table = f"Item | Budget price | Actual price\n{ITEM} | 0,20 | \n"
+    assert _found(table, "price").status == AMBIGUOUS
+
+
+def test_a_row_with_a_dropped_cell_cannot_be_aligned():
+    table = f"Item | Qty | Price\n{ITEM} | 0,21"
+    assert _found(table, "qty").status == AMBIGUOUS
+    assert _found(table, None).status == AMBIGUOUS
+
+
+def test_without_a_measure_the_header_must_give_one_value_column():
+    two = f"Item | Qty | Price\n{ITEM} | 12 | "
+    assert _found(two, None).status == AMBIGUOUS
+    one = f"Item | Unit | Price | Remarks\n{ITEM} | kg | 0,21 | "
+    assert (_found(one, None).status, _found(one, None).value) == (USED, Decimal("0.21"))
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "Item | Revenue (x 1,000 EUR)\n{item} | 1,234.5",
+        "Item | Omzet (x \u20ac 1.000)\n{item} | 1.234,5",
+        "Item | Revenue (kEUR)\n{item} | 1,234.5",
+        "Item | Revenue (EUR mln)\n{item} | 12.5",
+        "Revenue in thousands of euros\n\nItem | Revenue\n{item} | 1,234.5",
+        "Item | Revenue (\u20ac 000)\n{item} | 1,234.5",
+    ],
+)
+def test_figures_in_thousands_or_millions_are_excluded(table):
+    assert _found(table.format(item=ITEM), "revenue").status == SCALED
+
+
+def test_a_pack_size_is_no_scale():
+    table = f"Item | Pack | Price\n{ITEM} | 2 x 1.000 g | 0,21"
+    assert _found(table, "price").status == USED
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Revenue (EUR '000)",
+        "Revenue ('000)",
+        "Revenue (\u20ac\u2019000)",
+        "Revenue (in 1.000 euro)",
+        "Revenue (k)",
+        "Revenue (k EUR)",
+        "Revenue (\u20acm)",
+        "Revenue ($M)",
+        "Revenue (M\u20ac)",
+        "Revenue (EUR m)",
+        "Revenue (MEUR)",
+        "Omzet (* 1.000)",
+        "Revenue (M)",
+        "Revenue EUR 000s",
+        "Revenue (in 000)",
+    ],
+)
+def test_every_way_a_header_says_thousands_or_millions(header):
+    found = _found(f"Item | {header}\n{ITEM} | 1.234,5", "revenue")
+    assert found.status == SCALED
+
+
+@pytest.mark.parametrize("value", ["\u20ac 12m", "\u20ac12 M", "12 M\u20ac", "EUR 12m"])
+def test_an_m_next_to_a_currency_is_millions_never_meters(value):
+    assert _found(f"Item | Revenue\n{ITEM} | {value}", "revenue").status == SCALED
+    assert _found(f"{ITEM} revenue: {value}", "revenue").status == SCALED
+
+
+@pytest.mark.parametrize(
+    ("header", "unit"),
+    [
+        ("Price (m)", "m"),
+        ("Price per m", "m"),
+        ("Price per m (EUR)", "m"),
+        ("Price per m EUR", "m"),
+        ("Price (\u20ac/m)", "m"),
+        ("Price per 1000 kg", "kg"),
+    ],
+)
+def test_meters_and_a_price_basis_are_no_scale(header, unit):
+    found = _found(f"Item | {header}\n{ITEM} | 0,21", "price")
+    assert (found.status, found.value, found.unit) == (USED, Decimal("0.21"), unit)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Contact: Mn. Jansen\nItem | Price\n{item} | 0,21",
+        "Mrd. de Vries\n\nItem | Price\n{item} | 0,21",
+        "Minimum order 1 k\u20ac\n\nItem | Price\n{item} | 0,21",
+        "Item | Price\n{item} | 0,21\nExample grain B | 0,30\nNote: min. order 1 k\u20ac",
+        "Item | Price\n{item} | 0,21\n\nOur BN number is on the invoice.",
+    ],
+)
+def test_prose_around_a_table_is_no_scale(text):
+    found = _found(text.format(item=ITEM), "price")
+    assert (found.status, found.value) == (USED, Decimal("0.21"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "All amounts x 1.000\n\nItem | Price\n{item} | 0,21",
+        "Amounts in k\u20ac\nItem | Price\n{item} | 0,21",
+        "Price list (EUR mln)\n\nItem | Price\n{item} | 0,21",
+        "Figures in millions\n\nItem | Price\n{item} | 0,21",
+        "Amounts in \u20acm\n\n{item} price: 0,21",
+        # A table continued on the next page, without a header of its own.
+        "Item | Price (kEUR)\nExample grain B | 3\n[page 2]\n{item} | 4",
+    ],
+)
+def test_a_title_or_header_above_says_thousands_or_millions(text):
+    measure = None if "[page 2]" in text else "price"
+    assert _found(text.format(item=ITEM), measure).status == SCALED
+
+
+@pytest.mark.parametrize("measure", ["price", None])
+def test_a_trailing_empty_cell_of_a_tab_separated_row_is_kept(measure):
+    table = f"Item\tPrice\tNote\n{ITEM}\t0,21\t"
+    found = _found(table, measure)
+    assert (found.status, found.value) == (USED, Decimal("0.21"))
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        "Price | Price change",
+        "Price | Price date",
+        "Price (EUR) | Price change",
+        "Price change | Price [\u20ac/kg]",
+    ],
+)
+def test_the_header_that_is_exactly_the_measure_wins(headers):
+    first = headers.split(" | ")[0]
+    exact_first = first != "Price change"
+    cells = "0,21 | 0,01" if exact_first else "0,01 | 0,21"
+    found = _found(f"Item | {headers}\n{ITEM} | {cells}", "price")
+    assert (found.status, found.value) == (USED, Decimal("0.21"))
+    # An empty cell under it gives no value, never the other column's.
+    cells = " | 0,01" if exact_first else "0,01 | "
+    assert _found(f"Item | {headers}\n{ITEM} | {cells}", "price").status == NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        "Budget price | Actual price",
+        "Price excl. VAT | Price incl. VAT",
+        "Price (EUR) | Price (USD)",
+        "Price (2025) | Price (2026)",
+    ],
+)
+def test_two_headers_that_both_name_the_measure_stay_ambiguous(headers):
+    for cells in ("0,20 | 0,22", "0,20 | ", " | 0,22"):
+        assert _found(f"Item | {headers}\n{ITEM} | {cells}", "price").status == AMBIGUOUS
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "All amounts x 1.000",
+        "Bedragen x EURO 1.000",
+        "in thousands of euro",
+        "(x EURO 1.000)",
+        "* All amounts are in thousands of euro.",
+        "Note: all prices in EURO m",
+        "All amounts x 1,000 unless stated otherwise",
+        "Alle bedragen in duizenden euro's.",
+    ],
+)
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+def test_a_note_below_the_table_about_the_amounts_is_a_scale(note, gap):
+    note = note.replace("EURO ", "EUROSIGN ").replace("EUROSIGN", "\u20ac")
+    text = f"Item | Price\n{ITEM} | 0,21{gap}{note}"
+    assert _found(text, "price").status == SCALED
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Contact: Mn. Jansen",
+        "We serve 1 million customers.",
+        "Our prices reach 1 million customers.",
+        "Pallet 1 x 1000 kg",
+        "Prices hold for orders in 1000 kg lots.",
+        "Our turnover passed a million euro this year.",
+    ],
+)
+def test_other_text_below_the_table_is_no_scale(note):
+    found = _found(f"Item | Price\n{ITEM} | 0,21\n\n{note}", "price")
+    assert (found.status, found.value) == (USED, Decimal("0.21"))
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Price change",
+        "Price date",
+        "Price difference",
+        "Price delta",
+        "\u0394 price",
+        "Prijs verschil",
+        "Prijs wijziging",
+        "Prijs mutatie",
+        "Prijs datum",
+        "Price %",
+        "Price (%)",
+        "Price +/-",
+    ],
+)
+def test_a_header_about_a_change_or_a_date_is_not_the_measure(header):
+    assert _found(f"Item | {header}\n{ITEM} | 5", "price").status == NOT_FOUND
+    # Also not when the row itself names the measure, or in a line of prose.
+    assert _found(f"Item | Kind | {header}\n{ITEM} | price | 5", "price").status == NOT_FOUND
+    assert _found(f"Product {header}\n{ITEM} 5", "price").status == NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    ("header", "measure"),
+    [
+        ("Price change", "price change"),
+        ("Prijs datum", "prijs datum"),
+        ("Margin (%)", "margin"),
+        ("Price incl. 21% VAT", "price"),
+    ],
+)
+def test_a_measure_that_asks_for_the_change_gets_it(header, measure):
+    found = _found(f"Item | {header}\n{ITEM} | 5", measure)
+    assert (found.status, found.value) == (USED, Decimal(5))
+
+
+@pytest.mark.parametrize("cell", ["500)", "(500", "\u20ac 500)", "(\u20ac 500", "((500)"])
+def test_an_unbalanced_parenthesis_is_an_ambiguous_number(cell):
+    found = _found(f"Item | Result\n{ITEM} | {cell}", "result")
+    assert found.status == AMBIGUOUS_NUMBER
+
+
 # --- workbooks ------------------------------------------------------------------------------------
 
 
@@ -191,7 +472,7 @@ def _workbook(tmp_path: Path, build) -> Path:
 
 def _from_workbook(path: Path, measure: str | None = "price per kg"):
     blocks, mark = workbook_blocks(path, 2000, 200)
-    return _matcher(measure).extract_blocks(blocks, mark)
+    return _matcher(measure).extract_blocks(blocks, mark, positional=True)
 
 
 def test_an_empty_cell_before_the_price_keeps_its_column(tmp_path):
@@ -267,3 +548,129 @@ def test_a_cell_that_is_not_a_number_gives_no_value(tmp_path, value):
         sheet.append(["Example grain A", value])
 
     assert _from_workbook(_workbook(tmp_path, build)).status == NOT_FOUND
+
+
+def _outcome(path: Path, measure: str | None = "price", max_rows: int = 2000):
+    cfg = ParserExtensionConfig(max_rows_per_sheet=max_rows)
+    return read_xlsx_value((str(path), ITEM, measure, 20), cfg, 100, 200)
+
+
+def test_hidden_sheets_rows_and_columns_are_not_read(tmp_path):
+    def hidden_column(sheet):
+        sheet.append(["Item", "Old price", "Price"])
+        sheet.append([ITEM, 0.30, None])
+        sheet.column_dimensions["B"].hidden = True
+
+    assert _outcome(_workbook(tmp_path, hidden_column))[0] == NOT_FOUND
+
+    def hidden_row(sheet):
+        sheet.append(["Item", "Price"])
+        sheet.append([ITEM, 0.99])
+        sheet.row_dimensions[2].hidden = True
+
+    assert _outcome(_workbook(tmp_path, hidden_row))[0] == NOT_FOUND
+
+    book = Workbook()
+    book.active.append(["Item", "Price"])
+    book.active.append(["Example grain B", 0.5])
+    old = book.create_sheet("old")
+    old.append(["Item", "Price"])
+    old.append([ITEM, 0.99])
+    old.sheet_state = "hidden"
+    path = tmp_path / "hidden-sheet.xlsx"
+    book.save(path)
+    assert _outcome(path)[0] == NOT_FOUND
+
+
+@pytest.mark.parametrize("measure", ["total", None])
+def test_a_formula_without_a_saved_result_makes_the_document_unreadable(tmp_path, measure):
+    def build(sheet):
+        sheet.append(["Item", "Qty", "Total"])
+        sheet.append([ITEM, 100, "=B2*0.21"])  # openpyxl saves no result
+
+    assert _outcome(_workbook(tmp_path, build), measure)[0] == UNREADABLE
+
+
+@pytest.mark.parametrize("number_format", ["#,##0,", '0.0,,"M"', '0.0"k"'])
+def test_a_number_format_in_thousands_is_excluded(tmp_path, number_format):
+    def build(sheet):
+        sheet.append(["Item", "Revenue"])
+        sheet.append([ITEM, 1234567])
+        sheet["B2"].number_format = number_format
+
+    assert _outcome(_workbook(tmp_path, build), "revenue")[0] == SCALED
+
+
+def test_a_sheet_larger_than_the_limits_is_truncated_not_read_in_part(tmp_path):
+    def build(sheet):
+        sheet.append(["Item", "Price"])
+        sheet.append([ITEM, 0.21])
+        for n in range(10):
+            sheet.append([f"Example grain {n}", 0.3])
+
+    assert _outcome(_workbook(tmp_path, build), max_rows=5)[0] == TRUNCATED
+    assert _outcome(_workbook(tmp_path, build), max_rows=50)[:2] == (USED, "0.21")
+
+
+def test_styled_but_empty_cells_do_not_make_a_sheet_truncated(tmp_path):
+    def build(sheet):
+        sheet.append(["Item", "Price"])
+        sheet.append([ITEM, 0.21])
+        sheet.cell(row=1, column=250).font = Font(bold=True)
+        for row in range(3, 2002):
+            sheet.cell(row=row, column=2).font = Font(bold=True)
+
+    assert _outcome(_workbook(tmp_path, build))[:2] == (USED, "0.21")
+
+
+@pytest.mark.parametrize(("row", "column"), [(2, 250), (2001, 1)])
+def test_a_value_past_the_limits_makes_the_sheet_truncated(tmp_path, row, column):
+    def build(sheet):
+        sheet.append(["Item", "Price"])
+        sheet.append([ITEM, 0.21])
+        sheet.cell(row=row, column=column).value = "more"
+
+    assert _outcome(_workbook(tmp_path, build))[0] == TRUNCATED
+
+
+def test_a_formula_without_a_result_in_another_column_does_not_matter(tmp_path):
+    def build(sheet):
+        sheet.append(["Item", "Price", "Qty", "Total"])
+        sheet.append([ITEM, 0.21, 100, "=B2*C2"])  # openpyxl saves no result
+
+    path = _workbook(tmp_path, build)
+    assert _outcome(path, "price")[:2] == (USED, "0.21")
+    assert _outcome(path, "total")[0] == UNREADABLE
+    assert _outcome(path, None)[0] == UNREADABLE
+
+
+def test_a_note_above_the_header_of_a_workbook_is_no_scale(tmp_path):
+    def build(sheet):
+        sheet.append(["Contact: Mn. Jansen"])
+        sheet.append(["Item", "Price"])
+        sheet.append([ITEM, 0.21])
+
+    assert _outcome(_workbook(tmp_path, build))[:2] == (USED, "0.21")
+
+
+@pytest.mark.parametrize("title", ["All amounts x 1.000", "Amounts in \u20acm"])
+@pytest.mark.parametrize("gap", [True, False])
+def test_a_title_above_the_header_of_a_workbook_is_a_scale(tmp_path, title, gap):
+    def build(sheet):
+        sheet.append([title])
+        if gap:
+            sheet.append([])
+        sheet.append(["Item", "Price"])
+        sheet.append([ITEM, 0.21])
+
+    assert _outcome(_workbook(tmp_path, build))[0] == SCALED
+
+
+def test_a_note_below_the_table_of_a_workbook_is_a_scale(tmp_path):
+    def build(sheet):
+        sheet.append(["Item", "Price"])
+        sheet.append([ITEM, 0.21])
+        sheet.append([])
+        sheet.append(["All amounts x 1.000"])
+
+    assert _outcome(_workbook(tmp_path, build))[0] == SCALED

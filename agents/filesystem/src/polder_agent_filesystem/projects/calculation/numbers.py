@@ -23,11 +23,25 @@ percent sign (:func:`format_currency`, :func:`format_decimals`, :func:`format_is
 A number is not read inside a word (``A2``, ``P3``) or a date (``28-01-2010``, ``28.01.2010``).
 Numbers right after a period word ("period 3", "week 12") are labels
 (:attr:`NumberToken.label`), never values.
+
+Negative numbers (:func:`find_numbers`): a minus attached to the number or to its currency
+(``-500``, ``-€ 500``, ``€ -500``), a trailing minus (``500-``, accounting) and parentheses
+(``(500)``, ``(1.234,50)``, ``€ (500)``) make a number negative. A minus set apart by a space
+(``- 500``) at the start of a cell or line could be a dash or a sign, and two signs together
+(``-(500)``) contradict each other: such a number is ambiguous (no value), never positive.
+After a word, ``Wheat - 500`` is a dash between label and value. A minus set apart after the
+value (``500 -``, ``500 EUR -``) is ambiguous too. The Dutch ``12,-`` is a whole amount, not a
+negative. A number next to a parenthesis that is never closed or opened
+(``500)``, ``(500``) may have lost half of a negative: it is ambiguous too.
+
+An ``M`` right next to a currency (``€m``, ``M€``, ``EUR m``, ``€ 12m``) means millions
+(:data:`MILLIONS_MARK`) and is never read as meters; ``(m)``, ``per m`` and ``€/m`` are meters.
 """
 
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
 from typing import Final
@@ -46,7 +60,7 @@ _NUMBER = re.compile(
     r"(?<![\w.,/\-\u2212+])"  # not inside a word, a date, a path
     r"([-+\u2212]?)"  # the sign
     r"(\d(?:[\d.,\u00a0\u202f]*\d)?)"  # digits and separators
-    r"(?!\d|[.,/\-]\d)"  # not the start of a date or a version string
+    r"(?!\d|[.,/\-\u2212]\d)"  # not the start of a date or a version string
 )
 _SPACE_GROUPED = re.compile(r"\d{1,3}(?:[\u00a0\u202f]\d{3})+(?:[.,]\d+)?")
 
@@ -67,6 +81,15 @@ _UNIT_AFTER = re.compile(
     re.IGNORECASE,
 )
 _PERCENT_AFTER = re.compile(r"^\s*%")
+#: "M" (or "MM") for millions: right after a currency, with or without an amount between
+#: ("€m", "EUR 12 M"), or right before one ("M€", "12m EUR"). Not after "per" or "/".
+MILLIONS_MARK: Final = re.compile(
+    rf"(?:[{_SYMBOLS}]|(?<![^\W\d_])(?:{_CURRENCY_WORDS}))"
+    r"\s?(?:[-\u2212]?\d[\d.,\u00a0\u202f]*\s?)?(?P<after>mm?)(?![^\W_])"
+    r"|(?<![^\W\d_])(?<!/)(?<!/ )(?<!per )(?P<before>mm?)"
+    rf"\s?(?:[{_SYMBOLS}]|(?:{_CURRENCY_WORDS})(?![^\W_]))",
+    re.IGNORECASE,
+)
 _UNIT_MARKED = re.compile(rf"(?:/\s*|(?<![^\W_])per\s+|\(\s*)({_UNITS})(?![^\W_])", re.IGNORECASE)
 _UNIT_WORD = re.compile(rf"(?<![^\W_])({_UNITS})(?![^\W_])", re.IGNORECASE)
 _LABEL_BEFORE = re.compile(r"([^\W\d_]+)\.?\s*[:#]?\s*$")
@@ -81,6 +104,28 @@ _FORMAT_LOCALE_CURRENCY = re.compile(r"\[\$([^\]-]*)(?:-[0-9A-Fa-f]+)?\]")
 _FORMAT_QUOTED = re.compile(r'"([^"]*)"')
 _FORMAT_DECIMALS = re.compile(r"\.([0#?]+)")
 _ISO_CODE = re.compile(r"[A-Z]{3}")
+
+#: Minus signs.
+_MINUS: Final = "-\u2212"
+#: Text between a sign or parenthesis and its number: white space and a currency.
+_CURRENCY_GAP = re.compile(
+    rf"\s*(?:(?:[{_SYMBOLS}]|(?<![^\W\d_])(?:{_CURRENCY_WORDS})(?![^\W_]))\.?\s*)?",
+    re.IGNORECASE,
+)
+_GAP_BEFORE = re.compile(
+    rf"\s*(?:(?:[{_SYMBOLS}]|(?<![^\W\d_])(?:{_CURRENCY_WORDS})(?![^\W_]))\.?\s*)?$",
+    re.IGNORECASE,
+)
+
+#: A minus set apart after a value: "500 -", "500 EUR -", "500 EUR-".
+_DECORATION_AFTER = rf"(?:[{_SYMBOLS}%/]|(?:{_CURRENCY_WORDS}|{_UNITS}|per)(?![^\W_]))"
+_DETACHED_MINUS = re.compile(
+    rf"(?:(?:\s*{_DECORATION_AFTER})+\s*|\s+)"
+    r"[-\u2212\u2013\u2014]\s*(?=$|[);|])",
+    re.IGNORECASE,
+)
+#: Characters before a number in which its sign can stand (a run of white space counts as one).
+_SIGN_WINDOW: Final = 32
 
 #: Turns English grouping and decimal marks into Dutch ones.
 _SWAP_MARKS: Final = str.maketrans(",.", ".,")
@@ -236,8 +281,19 @@ def currencies_in(text: str) -> set[str]:
     return found
 
 
+def _without_millions(text: str) -> str:
+    """``text`` with every "M" that means millions blanked out, at the same length."""
+    chars = list(text)
+    for match in MILLIONS_MARK.finditer(text):
+        group = "after" if match.group("after") else "before"
+        for index in range(*match.span(group)):
+            chars[index] = "\0"
+    return "".join(chars)
+
+
 def units_in(text: str) -> set[str]:
     """The units a label names: after ``/`` or ``per``, in parentheses, or as a longer word."""
+    text = _without_millions(text)
     found: set[str] = set()
     for match in _UNIT_MARKED.finditer(text):
         code = _unit_code(match.group(1))
@@ -253,8 +309,10 @@ def units_in(text: str) -> set[str]:
     return found
 
 
-def _token(text: str, start: int, end: int, value: Decimal | None) -> NumberToken:
-    before = text[max(0, start - _WINDOW) : start]
+def _token(text: str, unit_text: str, start: int, end: int, value: Decimal | None) -> NumberToken:
+    """The token at ``start:end``; ``unit_text`` is ``text`` without its millions marks."""
+    # A sign or an opening parenthesis between the currency and the number: "€ (500)".
+    before = re.sub(r"[\s(\-\u2212]+$", "", text[max(0, start - _WINDOW) : start])
     after = text[end : end + _WINDOW]
     currency = None
     found = _CURRENCY_BEFORE.search(before)
@@ -268,7 +326,7 @@ def _token(text: str, start: int, end: int, value: Decimal | None) -> NumberToke
     if _PERCENT_AFTER.match(after):
         unit = "%"
     else:
-        found = _UNIT_AFTER.match(after)
+        found = _UNIT_AFTER.match(unit_text[end : end + _WINDOW])
         if found:
             unit = _unit_code(found.group(1))
     label_match = _LABEL_BEFORE.search(text[max(0, start - 24) : start])
@@ -276,17 +334,118 @@ def _token(text: str, start: int, end: int, value: Decimal | None) -> NumberToke
     return NumberToken(start, end, value, currency, unit, label)
 
 
+def _unpaired_parentheses(text: str) -> tuple[list[int], list[int]]:
+    """The positions of every "(" never closed, and of every ")" never opened, in order."""
+    opened: list[int] = []
+    unopened: list[int] = []
+    for index, char in enumerate(text):
+        if char == "(":
+            opened.append(index)
+        elif char == ")":
+            if opened:
+                opened.pop()
+            else:
+                unopened.append(index)
+    return opened, unopened
+
+
+def _unbalanced(text: str, match: re.Match[str], unpaired: tuple[list[int], list[int]]) -> bool:
+    """True when the number stands next to a parenthesis without a partner.
+
+    That is an unclosed "(" before it, or an unopened ")" after it, with no other digit
+    between: "(500", "500)", "(\u20ac 500".
+    """
+    opened, unopened = unpaired
+    before = bisect_left(opened, match.start()) - 1
+    if before >= 0:
+        position = match.start() - 1
+        while position > opened[before] and not text[position].isdigit():
+            position -= 1
+        if position == opened[before]:
+            return True
+    after = bisect_left(unopened, match.end())
+    if after < len(unopened):
+        position = match.end()
+        while position < unopened[after] and not text[position].isdigit():
+            position += 1
+        return position == unopened[after]
+    return False
+
+
+def _before(text: str, end: int) -> str:
+    """The last :data:`_SIGN_WINDOW` characters before ``end``, runs of white space as one.
+
+    Looking no further back keeps reading a long line linear.
+    """
+    found: list[str] = []
+    position = end - 1
+    while position >= 0 and len(found) < _SIGN_WINDOW:
+        if not text[position].isspace():
+            found.append(text[position])
+        elif not found or found[-1] != " ":
+            found.append(" ")
+        position -= 1
+    return "".join(reversed(found))
+
+
+def _sign(text: str, match: re.Match[str], unpaired: tuple[list[int], list[int]]) -> int | None:
+    """-1 or 1 for the number ``match`` in ``text``; None when the sign is unclear.
+
+    See the module docstring: an attached minus, a minus before the currency, a trailing
+    minus and parentheses are negative; a minus set apart by a space (before or after), two
+    signs, or half a pair of parentheses, unclear.
+    """
+    if _unbalanced(text, match, unpaired):
+        return None
+    negative = 0
+    unclear = _DETACHED_MINUS.match(text, match.end()) is not None  # "500 -"
+    if match.group(1) and match.group(1) in _MINUS:
+        negative += 1
+    end = match.end()
+    if text[end : end + 1] in tuple(_MINUS) and not text[end + 1 : end + 2].isalnum():
+        negative += 1  # "500-"
+
+    def strip_gap(before: str) -> tuple[str, str]:
+        gap = _GAP_BEFORE.search(before)
+        return (before[: gap.start()], before[gap.start() :]) if gap else (before, "")
+
+    rest, between = strip_gap(_before(text, match.start()))
+    gap = _CURRENCY_GAP.match(text, end)
+    if rest.endswith("(") and text.startswith(")", gap.end() if gap else end):
+        negative += 1  # "(500)", "€ (500)", "(€ 500)"
+        rest, between = strip_gap(rest[:-1])
+    if rest.endswith(tuple(_MINUS)):
+        word_before = rest[:-1].rstrip()
+        if not between or not between[0].isspace():
+            negative += 1  # "-500", "-€ 500", "-(500)"
+        elif word_before and (word_before[-1].isalnum() or word_before[-1] in ")%"):
+            pass  # "Wheat - 500": a dash between a label and its value
+        else:
+            unclear = True  # "- 500": a dash or a sign
+    if unclear or negative > 1:
+        return None
+    return -1 if negative else 1
+
+
 def find_numbers(text: str, mark: str | None) -> list[NumberToken]:
-    """Every number in ``text`` (a line, or one cell), in order; ``mark`` is the notation."""
+    """Every number in ``text`` (a line, or one cell), in order; ``mark`` is the notation.
+
+    A number whose sign is unclear (see the module docstring) has no value, like an ambiguous
+    one.
+    """
     tokens: list[NumberToken] = []
+    unpaired = _unpaired_parentheses(text)
+    unit_text = _without_millions(text)
     for match in _NUMBER.finditer(text):
         read = read_digits(match.group(2), mark)
         if read is None:
             continue
         value: Decimal | None = None
         if isinstance(read, Decimal):
-            value = -read if match.group(1) in ("-", "\u2212") else read
-        tokens.append(_token(text, match.start(), match.end(), value))
+            sign = _sign(text, match, unpaired)
+            if sign is not None:
+                value = -read if sign < 0 else read
+        tokens.append(_token(text, unit_text, match.start(), match.end(), value))
     return tokens
 
 
@@ -353,6 +512,25 @@ def format_decimals(number_format: str) -> int | None:
         return None
     match = _FORMAT_DECIMALS.search(section)
     return len(match.group(1)) if match else 0
+
+
+#: Literal text in a number format that shows thousands or millions: ``0.0"k"``.
+_FORMAT_SCALE_WORDS: Final = frozenset(
+    {"k", "m", "mn", "mln", "mio", "bn", "mrd", "t", "thousand", "duizend", "million", "miljoen"}
+)
+#: Commas after the last digit placeholder divide by 1,000 each: ``#,##0,`` and ``0.0,,``.
+_FORMAT_SCALE_COMMAS = re.compile(r"[0#?](?:\.[0#?]*)?,+(?![0#?,])")
+
+
+def format_is_scaled(number_format: str) -> bool:
+    """True when a number format shows the value in thousands or millions (see above)."""
+    section = _positive_section(number_format)
+    for match in _FORMAT_QUOTED.finditer(section):
+        if match.group(1).strip().lower().strip(".") in _FORMAT_SCALE_WORDS:
+            return True
+    plain = re.sub(r"\[[^\]]*\]", "", _FORMAT_QUOTED.sub("", section))
+    plain = re.sub(r"\\.", "", plain)
+    return bool(_FORMAT_SCALE_COMMAS.search(plain))
 
 
 def format_is_percent(number_format: str) -> bool:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from decimal import Decimal
 
 import pytest
@@ -19,6 +20,7 @@ from polder_agent_filesystem.projects.calculation.numbers import (
     format_currency,
     format_decimals,
     format_is_percent,
+    format_is_scaled,
     from_cell,
     read_digits,
     with_decimals,
@@ -183,3 +185,96 @@ def test_exact_strings_and_decimals():
     assert exact(Decimal("0.2140")) == "0.2140"
     assert decimals_of(Decimal("0.214")) == 3
     assert decimals_of(Decimal("12")) == 0
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("(500)", Decimal(-500)),
+        ("(1.234,50)", Decimal("-1234.50")),
+        ("-\u20ac 500", Decimal(-500)),
+        ("\u2212\u20ac 3", Decimal(-3)),
+        ("EUR -12,50", Decimal("-12.50")),
+        ("500-", Decimal(-500)),
+        ("\u20ac (500)", Decimal(-500)),
+        ("(\u20ac 500)", Decimal(-500)),
+        ("- 500", None),
+        ("Wheat: - 500", None),
+        ("-(500)", None),
+        ("(-500)", None),
+        ("Wheat - 500", Decimal(500)),  # a dash after a label
+        ("\u20ac 12,-", Decimal(12)),  # a Dutch whole amount
+        ("500-ton", Decimal(500)),
+    ],
+)
+def test_negative_numbers_in_every_accounting_form(text, expected):
+    tokens = find_numbers(text, ",")
+    assert len(tokens) == 1
+    assert tokens[0].value == expected
+
+
+def test_currency_is_found_around_a_parenthesis():
+    (token,) = find_numbers("\u20ac (500)", ",")
+    assert token.currency == "EUR"
+
+
+@pytest.mark.parametrize(
+    ("number_format", "scaled"),
+    [
+        ("#,##0,", True),
+        ("#,##0.0,,", True),
+        ('0.0,,"M"', True),
+        ('0.0"k"', True),
+        ('#,##0 "mln"', True),
+        ("#,##0", False),
+        ("#,##0.00", False),
+        ('"\u20ac" #,##0.00', False),
+        ("0.0%", False),
+        ("General", False),
+    ],
+)
+def test_a_number_format_in_thousands_or_millions(number_format, scaled):
+    assert format_is_scaled(number_format) is scaled
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "EURO500 -",
+        "500 EUR -",
+        "500 -",
+        "EURO 500 EURO -",
+        "500 EUR-",
+        "500 per kg -",
+        "Wheat: 500 \u2212",
+    ],
+)
+def test_a_minus_set_apart_after_a_value_is_ambiguous(text):
+    (token,) = find_numbers(text.replace("EURO", "\u20ac"), ",")
+    assert token.value is None
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("\u20ac 12,-", [12]),
+        ("\u20ac 12,- per kg", [12]),
+        ("500 - 600", [500, 600]),  # a range
+        ("500 - net", [500]),
+    ],
+)
+def test_a_dash_that_is_no_trailing_minus_stays_positive(text, values):
+    assert [t.value for t in find_numbers(text, ",")] == [Decimal(v) for v in values]
+
+
+def test_a_sign_far_from_its_number_by_white_space_is_still_seen():
+    gap = " " * 200
+    assert find_numbers(f"-{gap}500", ",")[0].value is None
+    assert find_numbers(f"({gap}500{gap})", ",")[0].value == Decimal(-500)
+
+
+def test_a_long_line_with_many_numbers_is_read_in_linear_time():
+    text = "\u20ac 3 " * 20_000
+    started = time.perf_counter()
+    assert len(find_numbers(text, ",")) == 20_000
+    assert time.perf_counter() - started < 5  # quadratic work takes minutes

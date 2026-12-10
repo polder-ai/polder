@@ -2,17 +2,20 @@
  * The Markdown answer of a calculation over a project's documents (#319, ADR 0023), built from
  * the agent's result without a model: the gateway writes every figure and every name itself.
  *
- *   1. The explanation: the agent's (a short text around the figures, already checked against
- *      them by the agent), with its placeholders (`{lowest_document}`, `{highest_document}`,
- *      `{first_document}`, `{last_document}`) replaced by display names, which the agent never
- *      knows (ADR 0017); else a heading with a list of the computed figures, naming where the
- *      lowest and highest value are and "from X to Y" for the change. Then a sentence per
- *      operation left out (the change without a clear order of periods).
- *   2. A table `| Document | Value | Source |`: one row per document that gave a value, in the
+ *   1. The figures, always written here from the computed values: a heading with a list,
+ *      naming where the lowest and highest value are and "from X to Y" for the change. A model
+ *      can confuse an average with a highest value or a rise with a fall even when every
+ *      number in its text is one of the figures, so its text never stands in for this list.
+ *   2. The agent's explanation, when it sent one (`projects.calculation.explain`, off by
+ *      default): only an addition after the list, with its placeholders (`{lowest_document}`,
+ *      `{highest_document}`, `{first_document}`, `{last_document}`) replaced by display names,
+ *      which the agent never knows (ADR 0017). Left out when a placeholder does not fit.
+ *      Then a sentence per operation left out (the change without a clear order of periods).
+ *   3. A table `| Document | Value | Source |`: one row per document that gave a value, in the
  *      order of the documents' display names, with a citation marker in the project-snippet form
  *      (`[prj-<n>-0]`) whose snippet holds the excerpt the value was read from. The excerpt is
  *      only in the snippet, never in the table.
- *   3. "Used 12 of 13 documents. Not used: name (reason)."
+ *   4. "Used 12 of 13 documents. Not used: name (reason)."
  *
  * A refusal (mixed currencies, no values, an unclear question …) is one sentence instead, with
  * no figures and no table.
@@ -211,7 +214,7 @@ function templateExplanation(
 
 /**
  * The agent's explanation with its placeholders replaced by escaped display names; null when
- * a placeholder stands for no document of the result (the template is used then).
+ * a placeholder stands for no document of the result (the answer then has no explanation).
  */
 function filledExplanation(
   raw: string,
@@ -307,12 +310,8 @@ export function buildCalculationAnswer(
     result.explanation !== null
       ? filledExplanation(result.explanation, result, names, language)
       : null;
-  const explanation =
-    filled !== null && filled.length > 0
-      ? filled
-      : templateExplanation(item, result, names, language);
-
-  const parts = [explanation];
+  const parts = [templateExplanation(item, result, names, language)];
+  if (filled !== null && filled.length > 0) parts.push(filled);
   const notes = result.notes.map((note) => texts.notes[note]);
   if (notes.length > 0) parts.push(notes.join(' '));
   if (tableRows.length > 0) {

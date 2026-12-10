@@ -155,7 +155,7 @@ export interface AgentCalculationResult {
   documentsUsed: number;
   documentsTotal: number;
   /**
-   * A short text around the figures (checked by the agent), or null for the template. It may
+   * A short text to add after the figures (checked by the agent), or null for none. It may
    * hold `{lowest_document}`, `{highest_document}`, `{first_document}` and `{last_document}`,
    * which the gateway replaces by display names: the agent never knows them.
    */

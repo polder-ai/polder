@@ -197,8 +197,9 @@ def model(httpx_mock: HTTPXMock) -> FakeModel:
 
 @pytest.fixture
 def settings(projects_settings):
-    """Calculations on (they are off by default)."""
+    """Calculations on, with the model's explanation (both are off by default)."""
     projects_settings.projects.calculation.enabled = True
+    projects_settings.projects.calculation.explain = True
     return projects_settings
 
 
@@ -497,10 +498,27 @@ def test_a_valid_request_is_cleaned_up():
     assert validate_request(answer, QUESTION) == CalculationRequest(
         "example GRAIN a", "price per kg", ("average", "max")
     )
-    # A measure the question does not name is dropped, not trusted.
-    assert validate_request({**REQUEST, "measure": "weight"}, QUESTION) == CalculationRequest(
+    # No measure, or an empty one, is a request without a measure.
+    assert validate_request({**REQUEST, "measure": None}, QUESTION) == CalculationRequest(
         "Example grain A", None, ("average", "min", "max", "change")
     )
+    assert validate_request({**REQUEST, "measure": "  "}, QUESTION) == CalculationRequest(
+        "Example grain A", None, ("average", "min", "max", "change")
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "measure"),
+    [
+        (QUESTION, "weight"),  # not named in the question
+        ("Wat is de gemiddelde kiloprijs van Example grain A?", "prijs per kg"),  # paraphrased
+        (QUESTION, "per"),  # no word that identifies a value
+        (QUESTION, 12),  # not text
+    ],
+)
+def test_a_measure_that_does_not_hold_up_is_refused_never_dropped(question, measure):
+    # Dropping it would read whatever single number a row holds, perhaps another measure.
+    assert validate_request({**REQUEST, "measure": measure}, question) == "request_unclear"
 
 
 def test_an_unclear_question_is_refused_before_any_document_is_read(settings, client, model):
@@ -582,6 +600,28 @@ def test_with_explain_off_the_model_is_asked_once(settings, client, model):
     result = _result(_events(_post(client, ids=IDS[:1], language="nl")))
     assert result["explanation"] is None
     assert len(model.bodies) == 1
+
+
+def test_a_text_longer_than_the_limit_is_truncated_not_read_in_part(settings, client, model):
+    settings.projects.calculation.max_text_chars_per_document = 200
+    short = text_list("0,205")
+    assert len(short) < 200
+    add_document(settings, doc_id(1), short, ext="pdf")
+    # The value is at the start; a second one past the limit would never be seen.
+    add_document(settings, doc_id(2), text_list("0,215") + "\n" + "x" * 300, ext="pdf")
+    result = _result(_events(_post(client, ids=IDS[:2])))
+    assert [r["status"] for r in result["rows"]] == ["used", "truncated"]
+    assert result["documentsUsed"] == 1
+
+
+def test_a_document_in_thousands_is_not_averaged_with_plain_figures(settings, client, model):
+    add_document(settings, doc_id(1), text_list("0,205"), ext="pdf")
+    scaled = text_list("0,215").replace("Prijs per kg", "Prijs per kg (x \u20ac 1.000)")
+    assert scaled != text_list("0,215")
+    add_document(settings, doc_id(2), scaled, ext="pdf")
+    result = _result(_events(_post(client, ids=IDS[:2])))
+    assert [r["status"] for r in result["rows"]] == ["used", "scaled"]
+    assert _figures(result)["average"]["value"] == "0.205"
 
 
 # --- errors, limits, cancel --------------------------------------------------------------------
@@ -780,6 +820,8 @@ def test_the_calculation_section_has_defaults_and_can_be_set(tmp_path):
     defaults = _load(tmp_path, "").calculation
     assert (defaults.enabled, defaults.max_documents, defaults.time_limit_s) == (False, 50, 120.0)
     assert (defaults.max_concurrent, defaults.display_decimals) == (1, 2)
+    # The model's text is an addition the maintainer turns on, not the default.
+    assert defaults.explain is False
     set_ = _load(
         tmp_path,
         "  calculation:\n    enabled: true\n    max_documents: 13\n    time_limit_s: 30\n",

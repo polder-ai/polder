@@ -620,9 +620,9 @@ export interface DoneEvent {
 
 /**
  * What a calculation computes. `change` goes from the first to the last
- * document with a value, in the order of the period number or date in the
- * documents' display names; when that order is not unambiguous it is left
- * out (`change_order_unclear`).
+ * document with a value, in the order of the period (a period word with a
+ * number, or a date) in the documents' display names; when that order is not
+ * unambiguous it is left out (`change_order_unclear`).
  */
 export const CALCULATION_OPERATIONS = ['average', 'sum', 'min', 'max', 'change'] as const;
 export type CalculationOperation = (typeof CALCULATION_OPERATIONS)[number];
@@ -642,8 +642,14 @@ export function isCalculationOperation(value: unknown): value is CalculationOper
  *     document's notation does not tell which;
  *   - `currency_unknown`, `unit_unknown`: the value names no currency (unit)
  *     where the other documents name one, so it is not counted;
+ *   - `scaled`: the value is given in thousands or millions ("x 1.000",
+ *     "kEUR", "mln", a scaled number format), so it is not added to plain
+ *     figures;
  *   - `unsupported_type`: this file type is not read for calculations yet;
- *   - `unreadable`: the document failed, has no text, or could not be opened;
+ *   - `unreadable`: the document failed, has no text, could not be opened, or
+ *     the item's row holds a formula without a saved result;
+ *   - `truncated`: the document is larger than one calculation reads (text or
+ *     sheet size), so a value in the part not read could be missed;
  *   - `not_ready`: the document is still being read or indexed.
  */
 export const CALCULATION_ROW_STATUSES = [
@@ -653,8 +659,10 @@ export const CALCULATION_ROW_STATUSES = [
   'ambiguous_number',
   'currency_unknown',
   'unit_unknown',
+  'scaled',
   'unsupported_type',
   'unreadable',
+  'truncated',
   'not_ready',
 ] as const;
 export type CalculationRowStatus = (typeof CALCULATION_ROW_STATUSES)[number];

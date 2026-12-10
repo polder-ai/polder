@@ -202,15 +202,19 @@ again, unless you choose **Calculate** once more.
 
 Polder can calculate the average, the total, the lowest and the highest value (with the
 documents it is in), and the change from the first to the last period. The order of the periods
-comes from the period number or date in the documents' names, such as `Price list P3.xlsx`,
-`periode 03.pdf`, `week 12.docx`, `2026-01.xlsx` or `prices January 2026.pdf`. When the names do
-not give one clear order (a name without a period, two documents with the same period, or a mix
-such as weeks and dates), Polder does not calculate the change and says so.
+comes from the period or date in the documents' names, such as `Price list P3.xlsx`,
+`periode 03.pdf`, `week 12.docx`, `2026-01.xlsx` or `prices January 2026.pdf`. A number without
+a period word (`Supplier 3`) is not a period. When the names do not give one clear order (a name
+without a period, two documents with the same period, a mix such as weeks and dates, or a date
+such as `03-04-2026` that could be 3 April or 4 March), Polder does not calculate the change and
+says so.
 
 Polder reads `.xlsx`, `.pdf`, `.docx`, `.txt` and `.md` documents. In an `.xlsx`, it reads the
 cell itself, with its number format and currency, so an empty column or a merged header does not
-shift the values. In text, Dutch notation (`0,214`, `1.234,5`) and English notation (`0.214`,
-`1,234.5`) are both read; each document's other numbers tell which one it uses.
+shift the values; hidden sheets, rows and columns are not read. In text, Dutch notation (`0,214`,
+`1.234,5`) and English notation (`0.214`, `1,234.5`) are both read; each document's other numbers
+tell which one it uses. Negative amounts such as `-500`, `500-` and `(500)` are read as
+negative.
 
 The answer has three parts:
 
@@ -223,13 +227,19 @@ Polder would rather leave a document out than count a value it is not sure of. A
 used, and the answer says why, when:
 
 - no value is found in it;
-- it holds more than one value that could be meant, such as the item in two rows, or a second
-  line that names the item;
+- it holds more than one value that could be meant, such as the item in two rows, two columns
+  for the same measure (such as "Budget price" and "Actual price"), or a second line that names
+  the item;
 - a number in it can be read in two ways, such as `12,345` in a document that does not show
-  whether it writes Dutch or English numbers;
+  whether it writes Dutch or English numbers, or `- 500`, where the dash may or may not be a
+  minus;
 - its value has no currency (or unit) where the other documents have one;
+- its column headers, the value's row, a title above them, or a note such as "All amounts
+  x 1.000" say the figures are in thousands or millions ("x 1.000", "kEUR", "mln");
 - its file type is not read for calculations yet (`.doc`, `.xls`, `.html`);
-- it could not be read, or is still being processed.
+- it is larger than one calculation reads;
+- it could not be read (for example a spreadsheet formula without a saved result), or is still
+  being processed.
 
 Polder gives no result, and says why, when:
 
@@ -242,10 +252,11 @@ Polder gives no result, and says why, when:
 - the project holds more documents than one calculation reads (50 by default).
 
 How it works: the filesystem agent reads the values from the documents without a language model,
-and computes the figures with exact decimals. The model reads only your question, to learn what to
-calculate, and writes the explanation from the computed figures; it never sees a document or its
-name, and the agent checks that it did not change any figure. Text in a document can therefore not
-change the calculation. A reloaded chat shows the answer and its citations.
+and computes the figures with exact decimals; the figures in the answer are always written by
+code. The model reads only your question, to learn what to calculate. An administrator can also
+let it add a short explanation after the figures (`projects.calculation.explain`, off by
+default); it never sees a document or its name. Text in a document can therefore not change the
+calculation. A reloaded chat shows the answer and its citations.
 
 One calculation runs at a time: while one runs, another is refused with "Another calculation is
 running". A calculation stops after 2 minutes.

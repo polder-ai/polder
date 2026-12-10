@@ -184,7 +184,7 @@ describe('buildCalculationAnswer', () => {
     ).toBe(true);
   });
 
-  it("uses the agent's explanation instead of the template, without citation markers or HTML", () => {
+  it("adds the agent's explanation after the figures, without citation markers or HTML", () => {
     const { targets } = thirteen();
     const answer = buildCalculationAnswer(
       result({
@@ -195,12 +195,42 @@ describe('buildCalculationAnswer', () => {
       PID,
       'en',
     );
-    const explanation = answer.text.split('\n\n')[0];
+    const [figures, explanation] = answer.text.split('\n\n');
+    expect(figures.split('\n')[1]).toBe('- Average: **€ 0.2065 / kg**');
     expect(explanation).toBe(
       'The average price was **€ 0.2065**   &lt;img src=x onerror=alert(1)> [note].',
     );
     // Only the table cites: one position per snippet.
     expect(answer.citations.every((c) => c.positions.length === 1)).toBe(true);
+  });
+
+  it('keeps the figures written by code when the explanation swaps them', () => {
+    const { targets } = thirteen();
+    const answer = buildCalculationAnswer(
+      result({
+        request: { item: 'Example grain A', measure: null, operations: ['average', 'min', 'max'] },
+        results: [
+          { operation: 'average', value: '0.25', display: '0.25' },
+          { operation: 'min', value: '0.20', display: '0.20', documentIds: [doc(1)] },
+          { operation: 'max', value: '0.30', display: '0.30', documentIds: [doc(2)] },
+        ],
+        // Every number is one of the figures, but average and highest are swapped.
+        explanation: 'The average was 0.30, the lowest 0.20 and the highest 0.25.',
+      }),
+      targets,
+      PID,
+      'en',
+    );
+    const [figures, explanation] = answer.text.split('\n\n');
+    expect(figures).toBe(
+      [
+        'Calculated for Example grain A:',
+        '- Average: **€ 0.25 / kg**',
+        '- Lowest: **€ 0.20 / kg** (period-01.xlsx)',
+        '- Highest: **€ 0.30 / kg** (period-02.xlsx)',
+      ].join('\n'),
+    );
+    expect(explanation).toBe('The average was 0.30, the lowest 0.20 and the highest 0.25.');
   });
 
   it('escapes display names, units and currencies, so a name can neither break the table nor cite', () => {
@@ -343,7 +373,9 @@ describe('buildCalculationAnswer', () => {
       PID,
       'en',
     );
-    expect(answer.text.split('\n\n')[0]).toBe(
+    const [figures, explanation] = answer.text.split('\n\n');
+    expect(figures.startsWith('Calculated for Example grain A:')).toBe(true);
+    expect(explanation).toBe(
       'The price rose by **€ 0.011** from P1 \\*draft\\* \\[prj-5-0\\].xlsx to period-12.xlsx.',
     );
     expect(answer.citations.every((c) => c.positions.length === 1)).toBe(true);
@@ -352,9 +384,10 @@ describe('buildCalculationAnswer', () => {
   it.each([
     ['a placeholder without its figure', 'The lowest was in {lowest_document}.'],
     ['an unknown placeholder', 'The value of {document_name} was used.'],
-  ])('uses the template for %s', (_what, explanation) => {
+  ])('leaves the explanation out for %s', (_what, explanation) => {
     const { targets } = thirteen();
     const answer = buildCalculationAnswer(result({ explanation }), targets, PID, 'en');
+    expect(answer.text).toBe(buildCalculationAnswer(result(), targets, PID, 'en').text);
     const [heading, first] = answer.text.split('\n');
     expect([heading, first.slice(0, 10)]).toEqual([
       'Calculated for Example grain A:',
@@ -384,8 +417,10 @@ describe('buildCalculationAnswer', () => {
       'ambiguous_number',
       'currency_unknown',
       'unit_unknown',
+      'scaled',
       'unsupported_type',
       'unreadable',
+      'truncated',
       'not_ready',
     ] as const;
     const changed: AgentCalculationRow[] = rows.map((row, i) =>

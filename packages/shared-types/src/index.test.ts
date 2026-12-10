@@ -570,8 +570,10 @@ describe('calculations over a project (#319, ADR 0023)', () => {
       'ambiguous_number',
       'currency_unknown',
       'unit_unknown',
+      'scaled',
       'unsupported_type',
       'unreadable',
+      'truncated',
       'not_ready',
     ]);
     expect([...CALCULATION_REFUSALS]).toEqual([

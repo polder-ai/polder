@@ -2,8 +2,8 @@
 
 Extract, compute in code, then explain. A model turns the question into a request (the
 question only), code reads one value per document from its extracted text and computes with
-``Decimal``, and a model writes the sentences around the computed figures (the figures only,
-checked, with a template fallback). No document text ever reaches a model.
+``Decimal``; the gateway writes the figures, and with ``explain`` on a model adds a few
+sentences after them (from the figures only, checked). No document text ever reaches a model.
 
 Modules:
     vocabulary  English and Dutch words for measures, currencies, units and periods

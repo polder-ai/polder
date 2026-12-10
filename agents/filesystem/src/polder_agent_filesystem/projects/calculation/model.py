@@ -14,8 +14,8 @@ is no opt-in for a remote server here. Neither call ever carries document text:
   document's name, the gateway fills them in. The answer is checked
   (:func:`check_explanation`): every number in it must be one of the figures or a count, read
   in the answer language's notation; braces only as those placeholders; no links or markdown;
-  at most ``explain_max_chars``. Anything else, or ``explain: false``, gives None, and the
-  gateway writes its own template around the figures.
+  at most ``explain_max_chars``. Anything else, or ``explain: false`` (the default), gives
+  None. The gateway always writes the figures itself; a text only follows them.
 
 ``chat_template_kwargs: {"enable_thinking": false}`` keeps hybrid-reasoning models from
 spending the token budget on thinking. Logs carry no question, item, or figure.
@@ -190,15 +190,20 @@ def validate_request(data: dict[str, Any] | None, question: str) -> CalculationR
         return REFUSAL_REQUEST_UNCLEAR
     if data.get("period_filter") is True:
         return REFUSAL_PERIOD_UNSUPPORTED
+    # A measure the model gave must hold up: dropping it would read whatever single number a
+    # row holds, which may be another measure than the one asked for.
     clean_measure: str | None = None
+    if measure is not None and not isinstance(measure, str):
+        return REFUSAL_REQUEST_UNCLEAR
     if isinstance(measure, str):
         measure = " ".join(measure.split())
-        if (
-            measure
-            and len(measure) <= MAX_PHRASE_CHARS
-            and measure_words(measure)
-            and _measure_in_question(measure, question)
-        ):
+        if measure:
+            if (
+                len(measure) > MAX_PHRASE_CHARS
+                or not measure_words(measure)
+                or not _measure_in_question(measure, question)
+            ):
+                return REFUSAL_REQUEST_UNCLEAR
             clean_measure = measure
     return CalculationRequest(item, clean_measure, tuple(dict.fromkeys(operations)))
 
@@ -299,7 +304,7 @@ def check_explanation(
     language: str,
     max_chars: int,
 ) -> str | None:
-    """``text`` (one line) when it may be shown; None when the gateway's template must be used.
+    """``text`` (one line) when it may follow the figures; None when it must be left out.
 
     Every number in it, read in the notation of ``language`` (``0,214`` in Dutch, ``0.214`` in
     English; a shape that only one notation allows, such as ``0.214`` in Dutch, by that shape),
@@ -368,7 +373,7 @@ async def explain(
 ) -> str | None:
     """A short text around the figures, checked (:func:`check_explanation`); None otherwise.
 
-    None (the gateway writes its template) with ``explain: false``, without a model, when the
+    None (the answer has the figures only) with ``explain: false``, without a model, when the
     model fails, or when its text fails the check. The model sees the item, the measure and the
     computed figures, never document text or names: it refers to a document only with a
     placeholder. Never raises for the model.
@@ -396,9 +401,9 @@ async def explain(
             client=client,
         )
     except ModelUnavailable as exc:
-        logger.info("Calculation explanation: model unavailable (%s), template used", exc)
+        logger.info("Calculation explanation: model unavailable (%s), left out", exc)
         return None
     checked = check_explanation(text, request, outcome, total, language, config.explain_max_chars)
     if checked is None:
-        logger.info("Calculation explanation: model answer failed the check, template used")
+        logger.info("Calculation explanation: model answer failed the check, left out")
     return checked

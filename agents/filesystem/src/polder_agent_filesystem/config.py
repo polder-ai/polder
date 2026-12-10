@@ -538,9 +538,10 @@ class ProjectsCalculationConfig:
     """Calculations over a project's documents (``POST /projects/{pid}/calculate``, #319).
 
     Off by default. The model (``research.qa_inference_url``, loopback only) turns the question
-    into a request and writes the sentences around the computed figures; it never sees document
-    text or names. Values are read by code (an ``.xlsx`` from its stored file in a parse
-    process, other types from their extracted text) and computed with ``Decimal``.
+    into a request and, with ``explain``, writes a short text that the answer adds after the
+    figures; it never sees document text or names. Values are read by code (an ``.xlsx`` from
+    its stored file in a parse process, other types from their extracted text) and computed
+    with ``Decimal``.
     """
 
     enabled: bool = False
@@ -555,7 +556,8 @@ class ProjectsCalculationConfig:
     display_decimals: int = 2  # at least this many decimals on display (more when a value has)
     percent_decimals: int = 1  # decimals of the percentage of a change
     request_max_tokens: int = 200  # the call that turns the question into a request
-    explain: bool = True  # false: the gateway's template always writes the explanation
+    # true: the model adds a short text after the figures the gateway writes; off by default
+    explain: bool = False
     explain_max_tokens: int = 200
     explain_max_chars: int = 600  # a longer model explanation is replaced by the template
     model_timeout_s: float = 60.0  # per model call
