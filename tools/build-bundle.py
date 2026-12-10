@@ -6,8 +6,8 @@ A bundle (ADR 0006) carries its own runtimes and the built apps; the layout and 
 
     Polder.cmd | Polder.command   start Polder (deploy/bundle/), the file a user opens
     polder.ico                    (Windows) the Start menu shortcut's icon (deploy/bundle/)
-    Polder.app/                   macOS only: opens Polder.command, so Spotlight and
-                                  Launchpad find Polder
+    Polder.app/                   macOS only: opens Polder.command, so Spotlight and Apps
+                                  (Launchpad before macOS 26) find Polder
     bundle.json                   the marker: runtimes and node apps, relative paths
     runtime/python/               python-build-standalone (install_only) with every Polder
                                   package installed into it from uv.lock, with hashes;
@@ -183,8 +183,8 @@ LAUNCHERS = {"win32": "deploy/bundle/Polder.cmd"}
 #: #234): the brand mark as PNG images in an ICO header, generated once and committed.
 WINDOWS_ICON = "deploy/bundle/polder.ico"
 POSIX_LAUNCHER = "deploy/bundle/Polder.command"
-#: macOS only: the app that lets Spotlight and Launchpad find Polder. It opens the
-#: Polder.command next to it.
+#: macOS only: the app that lets Spotlight and Apps (Launchpad before macOS 26) find Polder. It
+#: opens the Polder.command next to it.
 MACOS_APP = "deploy/bundle/Polder.app"
 MACOS_APP_EXECUTABLE = "Contents/MacOS/Polder"
 MACOS_APP_FILES = ("Contents/Info.plist", MACOS_APP_EXECUTABLE, "Contents/Resources/Polder.icns")

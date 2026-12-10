@@ -142,7 +142,8 @@ Polder reads `.doc` and `.xls` files with its own readers, which extract text an
 installed LibreOffice reads more of them (images, some Word 6.0/95 files). **Administration >
 Settings > Older Office files** switches it on or off. Polder never ships or downloads
 LibreOffice, and the section never installs anything: you install LibreOffice yourself, and you
-keep it up to date. Project uploads never use it.
+keep it up to date. Uploads to projects and to [incognito chats](../incognito.md) never use it:
+the built-in readers always read them.
 
 - The section shows the current state: **Off** (the built-in readers), or **On** with the version
   and the path of the program.

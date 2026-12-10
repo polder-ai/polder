@@ -183,7 +183,7 @@ Only the ticked items below exist yet.
 
 Coming in short:
 
-- **Easier to start.** Find Polder in the Windows Start menu, or with Spotlight and Launchpad on a
+- **Easier to start.** Find Polder in the Windows Start menu, or with Spotlight and in Apps on a
   Mac. A small icon shows whether Polder is running and lets you start or stop it, on Windows
   first. The setup steps use your own product name and say why a folder is refused.
 - **Upload and chat.** Add a file to your project straight from the chat and see when it is ready.
@@ -196,10 +196,10 @@ Coming in short:
 In detail:
 
 - [ ] Find and start Polder from the Windows Start menu and search
-      ([#234](https://github.com/polder-ai/polder/issues/234)), and from Spotlight and Launchpad
-      through a `Polder.app` in the macOS bundle
-      ([#235](https://github.com/polder-ai/polder/issues/235)). Both exist; the Mac app has not been
-      tried on a Mac yet, and an uploaded logo does not change the icon yet
+      ([#234](https://github.com/polder-ai/polder/issues/234)), and from Spotlight and Apps
+      (Launchpad before macOS 26) through a `Polder.app` in the macOS bundle
+      ([#235](https://github.com/polder-ai/polder/issues/235)). Both exist; an uploaded logo does not
+      change the icon yet
 - [ ] A status icon in the Windows tray and the macOS menu bar, so closing the browser tab no longer
       leaves Polder running unseen ([#236](https://github.com/polder-ai/polder/issues/236)). The
       Windows icon exists; the macOS menu bar does not yet

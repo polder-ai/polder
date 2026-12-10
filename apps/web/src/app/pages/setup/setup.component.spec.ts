@@ -1538,6 +1538,44 @@ describe('SetupPageComponent', () => {
     await until(() => gateway.calls.some((c) => c.path === '/api/setup/finish'), 'the finish');
   });
 
+  it('shows no error after the computer test is cancelled and offers it again (#378)', async () => {
+    gateway.status(ready({ folder: { state: 'set', path: '/docs' } }));
+    let cancelled = false;
+    const job = () => ({
+      id: 'bm3',
+      kind: 'benchmark',
+      state: cancelled ? 'cancelled' : 'running',
+      progress: null,
+      result: null,
+      error: cancelled ? 'cancelled' : null,
+      startedAt: null,
+      endedAt: null,
+    });
+    gateway.on('POST /api/setup/benchmark', () =>
+      ok({ id: 'bm3', kind: 'benchmark', state: 'running' }, 202),
+    );
+    gateway.on('GET /api/setup/jobs/bm3', () => ok(job()));
+    gateway.on('POST /api/setup/jobs/bm3/cancel', () => {
+      cancelled = true;
+      return ok(job());
+    });
+    render();
+    await until(() => step() === 'finish', 'the finish step');
+    await click('benchmark-start');
+    await click('job-cancel');
+    await until(
+      () => q('job-benchmark')?.getAttribute('data-state') === 'cancelled',
+      'the cancelled job',
+    );
+    // The loop sets an error, if any, right after the last poll.
+    await sleep(20);
+    fixture!.detectChanges();
+    expect(q('benchmark-failed')).toBeNull();
+    expect(q('job-cancel')).toBeNull();
+    expect(q<HTMLButtonElement>('benchmark-start')!.disabled).toBe(false);
+    expect(q<HTMLButtonElement>('finish')!.disabled).toBe(false);
+  });
+
   it('offers no Start menu shortcut outside a Windows bundle', async () => {
     gateway.status(ready({ folder: { state: 'set', path: '/docs' } }));
     render();

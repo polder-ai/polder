@@ -1,7 +1,7 @@
 #!/bin/sh
-# Polder.app (macOS bundle): lets Spotlight and Launchpad find Polder. It opens Polder.command of
-# the folder this app is in, in Terminal, as a double-click on that file does. Polder.command
-# does everything else, the quarantine check included.
+# Polder.app (macOS bundle): lets Spotlight and Apps (Launchpad before macOS 26) find Polder. It
+# opens Polder.command of the folder this app is in, in Terminal, as a double-click on that file
+# does. Polder.command does everything else, the quarantine check included.
 
 # The system's programs. The tests of this script run a copy in which these lines name fakes.
 open=/usr/bin/open

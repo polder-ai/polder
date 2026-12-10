@@ -140,20 +140,23 @@ This section is for macOS. It is required there. On Windows, skip it.
 When you extract the ZIP, macOS marks every extracted file as downloaded (a *quarantine*
 attribute, `com.apple.quarantine`). Polder's beta builds are unsigned, and the install folder
 holds many native programs and libraries that are unsigned or only ad-hoc signed. With the mark
-still on them, macOS refuses to run them. `Polder.command` checks for the mark before it runs the
-Python, for every command except `stop`. If the mark is there, it does not start the Python: the
-window begins with "Polder did not start:", explains the mark, and shows the command below for
-your install folder. When you double-click `Polder.command` (or start it with only options), the
-window then waits for you to press Return. A command you type in Terminal, such as
-`./Polder.command status` or `./Polder.command start`, prints the message and returns at once.
+still on them, macOS refuses to run them.
+
+The first time you open `Polder.command` or `Polder.app` while the mark is still on it, macOS 27
+does not run it at all. You see only a dialog from macOS, with **Done** and **Move to Trash**, and
+nothing from Polder. Choose **Done**, not **Move to Trash**, and remove the mark as described
+below. If the file did go to the Trash, put it back (Finder → Trash → right-click → **Put Back**)
+or extract the ZIP again.
+
+Polder's own explanation appears only when macOS lets the file run, for example after you click
+**Open Anyway** in **System Settings > Privacy & Security**. `Polder.command` checks for the mark
+before it runs the Python, for every command except `stop`. If the mark is there, it does not
+start the Python: the window begins with "Polder did not start:", explains the mark, and shows the
+command below for your install folder. When you double-click `Polder.command` (or start it with
+only options), the window then waits for you to press Return. A command you type in Terminal, such
+as `./Polder.command status` or `./Polder.command start`, prints the message and returns at once.
 If the window says instead "Polder stopped unexpectedly (signal 9).", the mark is still the
 cause. In both cases, follow this section.
-
-If you double-click `Polder.command` while the mark is still on it, macOS 27 does not run it at
-all. It shows its own dialog that says the file was not opened, and offers to move it to the
-Trash. Choose **Done**, not **Move to Trash**, and remove the mark as described below. If the file
-did go to the Trash, put it back (Finder → Trash → right-click → **Put Back**) or extract the ZIP
-again.
 
 **Open Anyway** in System Settings is not enough for this bundle. It approves one file only. On
 macOS 27, the Python runs after you allow it, and then macOS blocks each native library with its
@@ -386,17 +389,19 @@ run `.\Polder.cmd tray --autostart on`. That adds one value for your user accoun
 
 The install folder holds `Polder.app`, with the Polder icon. Opening it does the same as
 double-clicking `Polder.command`: Terminal opens and starts Polder, or only opens the browser when
-Polder already runs. Press Command-Space, type `Polder`, and press Return. `Polder.app` has not
-been tried on a Mac yet; if it does not work, use `Polder.command`.
+Polder already runs. Press Command-Space, type `Polder`, and press Return.
 
 Remove the quarantine mark first (see [macOS: Gatekeeper and
-quarantine](#macos-gatekeeper-and-quarantine)). The command there covers `Polder.app` too. While
-the mark is still on it, macOS can refuse to open the app, or run it from a temporary copy; in
-that case the app says so and does not start Polder.
+quarantine](#macos-gatekeeper-and-quarantine)). The command there covers `Polder.app` too: after
+you run it, opening the app starts Polder. While the mark is still on the app, opening it the first
+time shows only a macOS dialog with **Done** and **Move to Trash**: choose **Done**. Polder's own
+"Polder did not start" window appears only if you then allow the app with **System Settings >
+Privacy & Security > Open Anyway**, and Polder still does not start.
 
 You can keep the install folder where it is, or move the **whole folder** to `Applications`, which
-also lists Polder in Launchpad. Stop Polder before you move it. Do not move `Polder.app` out of
-the folder on its own: it starts the `Polder.command` next to it, and says so when there is none.
+also lists Polder in Apps (Launchpad before macOS 26). Stop Polder before you move it. Do not
+move `Polder.app` out of the folder on its own: it starts the `Polder.command` next to it, and says
+so when there is none.
 To keep it at hand, drag `Polder.app` to the Dock, which leaves the file where it is.
 
 Spotlight can take a few minutes to find a new app. After an update, it can show both the old and

@@ -337,7 +337,7 @@
   },
   "libreoffice": {
     "title": "Oudere Office-bestanden",
-    "intro": "Polder leest oudere Word- en Excel-bestanden (.doc en .xls) met eigen lezers, die tekst en getallen lezen. LibreOffice leest er meer van, zoals bestanden met afbeeldingen of uit Word 6 en 95. Polder levert LibreOffice nooit mee en downloadt het nooit. Je kunt een kopie aanzetten die al op deze computer is geïnstalleerd; Polder controleert die eerst en gebruikt hem in een eigen, beveiligd profiel. Je houdt die kopie zelf up-to-date.",
+    "intro": "Polder leest oudere Word- en Excel-bestanden (.doc en .xls) met eigen lezers, die tekst en getallen lezen. LibreOffice leest er meer van, zoals bestanden met afbeeldingen of uit Word 6 en 95. Polder levert LibreOffice nooit mee en downloadt het nooit. Je kunt een kopie aanzetten die al op deze computer is geïnstalleerd; Polder controleert die eerst en gebruikt hem in een eigen, beveiligd profiel. Je houdt die kopie zelf up-to-date. Bestanden die je naar een project uploadt of aan een incognitogesprek toevoegt, worden altijd met de ingebouwde lezers gelezen.",
     "notHere": "Deze instelling is alleen beschikbaar bij installaties voor één gebruiker. Een installatie met inloggen wordt door de beheerders ingesteld.",
     "stateUnknown": "De huidige instelling wordt opgezocht…",
     "stateUnreadable": "De huidige instelling is niet bekend. Zoek opnieuw om hem te lezen.",
