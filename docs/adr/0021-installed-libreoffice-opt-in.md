@@ -80,6 +80,8 @@ per-process profile.**
   again. **Administration > Settings > Older Office files** lists what the search found, turns
   the choice on or off, and says whether the agent restarted; a failed restart fails the job
   (`progress.step: restart`) while the choice is saved. Under sign-in the section is not shown.
+  The setup wizard's documents step only points to that section in one line; it neither
+  searches nor switches.
 
 ## Consequences
 
@@ -90,9 +92,8 @@ per-process profile.**
   the check does not read access control lists.
 - Not done yet: a minimum version, reading the version without starting the program (the doctor
   check), re-parsing the `.doc` and `.xls` files that earlier runs stored (the parser version does
-  not depend on the reader), the optional line in the setup wizard's documents step (the
-  Administration screen exists), and sweeping stale
-  `fsagent-lo-profile-*` folders that a killed worker leaves in the temporary folder (the agent
+  not depend on the reader), and sweeping stale `fsagent-lo-profile-*` folders that a killed
+  worker leaves in the temporary folder (the agent
   has no start-up hook that knows no other worker is still using one).
 - The registry key names in the profile settings come from the documented LibreOffice
   configuration schema and were not verified against a live LibreOffice run, and no network

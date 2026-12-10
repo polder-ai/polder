@@ -83,6 +83,7 @@ const PRODUCT_KEYS = [
   'setup.steps.finished.restartFirst',
   'setup.steps.finished.title',
   'setup.steps.folder.body',
+  'setup.steps.folder.office',
   'setup.steps.hardware.body',
   'setup.steps.index.body',
   'setup.steps.loading.body',

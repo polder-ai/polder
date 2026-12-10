@@ -46,6 +46,12 @@ and choose **Copy “name” as Pathname**; on Linux, open the folder in the fil
 Ctrl+L, and copy the path. Quotes around a pasted path, as Windows adds them, are removed in this
 step and in the model pack field.
 
+Below the field, one line says that older `.doc` and `.xls` files are read by the built-in
+readers, and that an installed LibreOffice can be switched on for them later under
+**Administration > Settings > Older Office files**
+([Settings](settings.md#older-office-files-an-installed-libreoffice)), on macOS and on Linux with
+bubblewrap, not on Windows. The wizard itself neither searches for LibreOffice nor switches it on.
+
 #### Why there is no Browse button
 
 A browser cannot hand a web page the absolute path of a folder, so the wizard would have to ask

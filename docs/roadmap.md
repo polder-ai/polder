@@ -214,11 +214,11 @@ In detail:
 - [ ] Incognito chat: questions and files are removed from Polder when the session ends
       ([#252](https://github.com/polder-ai/polder/issues/252); proposed design in
       [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
-- [ ] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
-      `.xls` ([#239](https://github.com/polder-ai/polder/issues/239)); detection, validation, the
-      setup jobs, a command line and the Administration screen exist
-      ([ADR 0021](adr/0021-installed-libreoffice-opt-in.md)), the line in the setup wizard does
-      not yet
+- [x] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
+      `.xls` ([#239](https://github.com/polder-ai/polder/issues/239),
+      [ADR 0021](adr/0021-installed-libreoffice-opt-in.md)); the setup wizard points to it. What is
+      left, such as reading files again after switching, is in
+      [#356](https://github.com/polder-ai/polder/issues/356)
 - [x] A hard time and memory limit per parse, and no retry of unchanged failed files
       ([#244](https://github.com/polder-ai/polder/issues/244))
 - [x] Files indexed while the inference server is down are classified again instead of staying in
@@ -275,6 +275,8 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [ ] Errors from a setup job are shown in the page language. Job step names and the reason for a
       refused folder path are translated since beta.4
       ([#261](https://github.com/polder-ai/polder/issues/261))
+- [ ] Questions about a Mermaid diagram get an answer, and the chat draws Mermaid blocks
+      ([#362](https://github.com/polder-ai/polder/issues/362))
 
 ## 0.1.0: final release
 
