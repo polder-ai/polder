@@ -53,6 +53,21 @@ def config(tmp_path, monkeypatch) -> Path:
     return path
 
 
+#: A network block that adds nothing: the steps start a fake soffice script (ADR 0022).
+PASS_THROUGH = libreoffice.Confinement(True, "test", None, ())
+
+
+@pytest.fixture(autouse=True)
+def _confined(monkeypatch):
+    """A working network block, whatever this machine has; tests that need none set their own."""
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: PASS_THROUGH)
+
+
+def _unconfined(monkeypatch) -> None:
+    status = libreoffice.Confinement(False, "none", "Windows offers no way to block it")
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: status)
+
+
 def _result(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
     return [line["result"] for line in lines if "result" in line][-1]
@@ -187,6 +202,39 @@ def test_find_libreoffice_reports_a_damaged_choice_instead_of_failing(config, ca
     assert result["installations"] == []
     assert result["current"] is None
     assert "not a valid LibreOffice choice" in result["problem"]
+
+
+def test_find_libreoffice_reports_whether_the_network_can_be_blocked(config, capsys, monkeypatch):
+    monkeypatch.setattr(libreoffice, "detect", lambda *a, **k: [])
+    assert setup_jobs.main(["find-libreoffice"]) == 0
+    assert _result(capsys)["confinement"] == {"enforced": True, "method": "test"}
+    _unconfined(monkeypatch)
+    assert setup_jobs.main(["find-libreoffice"]) == 0
+    assert _result(capsys)["confinement"] == {
+        "enforced": False,
+        "method": "none",
+        "problem": "Windows offers no way to block it",
+    }
+
+
+@posix_only
+def test_without_a_network_block_nothing_is_started_or_stored(config, capsys, monkeypatch):
+    _unconfined(monkeypatch)
+    marker = config.parent / "ran"
+    program = _soffice(config.parent.parent / "lo")
+    program.write_text(
+        f'#!/bin/sh\ntouch {marker}\necho "LibreOffice 24.8.2.1 480(Build:1)"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(libreoffice, "detect", lambda *a, **k: [str(program)])
+    assert setup_jobs.main(["find-libreoffice"]) == 0
+    (found,) = _result(capsys)["installations"]
+    assert found["version"] is None
+    assert "cannot block LibreOffice's network access" in found["error"]
+    assert setup_jobs.main(["libreoffice", "--on", str(program)]) == 1
+    assert "cannot be switched on" in capsys.readouterr().out
+    assert not marker.exists()
+    assert not (config.parent / "libreoffice.json").exists()
 
 
 def test_the_choice_does_not_make_the_filesystem_config_look_edited(config, tmp_path):

@@ -158,6 +158,13 @@ keep it up to date. Project uploads never use it.
   Linux) and runs `soffice --version` once. A path that fails shows its reason, and nothing is
   saved.
 - **Turn off** makes the built-in readers apply again.
+- **No network for LibreOffice.** Polder starts LibreOffice only behind a network block from the
+  operating system, so a document can't make it contact a server: `sandbox-exec` on macOS, and
+  `bwrap` on Linux (install `bubblewrap` from your distribution's packages). Where that isn't
+  possible, on Windows or on Linux without bubblewrap, the section says so and can't switch
+  LibreOffice on. A switch that is already on is then not used, and the built-in readers read
+  the files. Only real Word 97 and Excel files reach LibreOffice. See
+  [ADR 0022](../adr/0022-libreoffice-runs-without-network.md).
 - The page then says whether Polder restarted its documents agent, which reads the setting when it
   starts. If the restart failed, the setting is saved and you restart Polder to apply it.
 

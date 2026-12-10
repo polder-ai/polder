@@ -217,6 +217,20 @@ export interface LibreOfficeChoice {
 }
 
 /**
+ * Whether the computer Polder runs on can start LibreOffice without network (ADR 0022), as a
+ * self-test found it. Only when `enforced` is true is LibreOffice ever started; otherwise it
+ * cannot be switched on, and a choice that is on is not used (the built-in readers read the
+ * files).
+ */
+export interface LibreOfficeConfinement {
+  enforced: boolean;
+  /** How the network is blocked: `sandbox-exec` (macOS), `bwrap` (Linux), or `none`. */
+  method: string;
+  /** Why the block is not enforced, in English; absent when it is. */
+  problem?: string;
+}
+
+/**
  * `result` of a succeeded `find-libreoffice` job: the installations found (at most
  * SETUP_MAX_FOUND_LIBREOFFICE) and the stored choice (null when none was ever made). `problem`
  * says why the choice could not be read (a damaged file), in English. Read-only: nothing is
@@ -226,6 +240,11 @@ export interface SetupFindLibreOfficeResult {
   installations: LibreOfficeInstallation[];
   current: LibreOfficeChoice | null;
   problem?: string;
+  /**
+   * Whether LibreOffice can run without network here. Absent from an older run-all, which does
+   * not report it.
+   */
+  confinement?: LibreOfficeConfinement;
   /**
    * True when the stored choice is switched on but names no program the install route takes, so
    * `current` is null although it is not "off". Absent otherwise (and from an older gateway).

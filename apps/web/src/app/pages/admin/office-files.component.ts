@@ -19,6 +19,10 @@
  *     without a result the state says the setting is not known; a setting the gateway could not
  *     read is shown as such, never as "Off".
  *   - "Turn off": the built-in readers apply again.
+ *   - When the search says Polder cannot block LibreOffice's network access on this computer
+ *     (`confinement.enforced` false, ADR 0022), it cannot be switched on: the turn-on controls
+ *     are disabled and a note says why; a choice that is on is said to be unused. "Turn off"
+ *     stays available.
  *   - The outcome says whether the documents agent restarted. When the restart failed, the
  *     setting is saved and Polder must restart; the job's own error text is shown as plain text.
  *     When a change ends, focus moves to its outcome or error.
@@ -131,6 +135,9 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
             }}
           } @else if (unreadable()) {
             {{ 'admin.libreoffice.stateDamaged' | transloco }}
+          } @else if (c?.enabled && noNetworkBlock()) {
+            <span data-testid="office-not-used">{{ 'admin.libreoffice.notUsed' | transloco }}</span>
+            <code data-testid="office-current-path">{{ c?.path }}</code>
           } @else if (c?.enabled) {
             {{ 'admin.libreoffice.stateOn' | transloco: { version: c?.version || '?' } }}
             <code data-testid="office-current-path">{{ c?.path }}</code>
@@ -138,6 +145,14 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
             {{ 'admin.libreoffice.stateOff' | transloco }}
           }
         </p>
+        @if (noNetworkBlock(); as block) {
+          <p class="note" data-testid="office-no-network-block">
+            {{ 'admin.libreoffice.noNetworkBlock' | transloco }}
+            @if (block.problem) {
+              <span class="muted server-text">({{ block.problem }})</span>
+            }
+          </p>
+        }
         @if (problem(); as p) {
           <p class="error" role="alert" data-testid="office-problem">
             {{ 'admin.libreoffice.problem' | transloco }}
@@ -215,7 +230,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
                       class="pl-btn"
                       data-testid="office-use"
                       [attr.aria-describedby]="'office-found-path-' + i"
-                      [disabled]="busy() !== null"
+                      [disabled]="busy() !== null || noNetworkBlock() !== null"
                       (click)="turnOn(item)"
                     >
                       {{ 'admin.libreoffice.useThis' | transloco }}
@@ -242,7 +257,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
               "
               [attr.aria-invalid]="pathError() ? 'true' : null"
               [value]="typed()"
-              [disabled]="busy() === 'change'"
+              [disabled]="busy() === 'change' || noNetworkBlock() !== null"
               (input)="typePath($event)"
             />
             <small class="hint" id="office-path-hint">{{
@@ -258,7 +273,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
             type="submit"
             class="pl-btn pl-btn--primary"
             data-testid="office-on"
-            [disabled]="busy() !== null"
+            [disabled]="busy() !== null || noNetworkBlock() !== null"
           >
             {{ 'admin.libreoffice.turnOn' | transloco }}
           </button>
@@ -301,7 +316,8 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
       .muted {
         color: var(--pl-fg-muted);
       }
-      .state {
+      .state,
+      .note {
         font-weight: 500;
       }
       code {
@@ -396,6 +412,16 @@ export class OfficeFilesComponent {
   /** The setup routes do not exist here: sign-in is on. */
   protected readonly notHere = signal(false);
 
+  /**
+   * The last search's answer when this computer cannot run LibreOffice without network, else
+   * null (blocked, or not known: an older gateway leaves it out and the switch stays usable;
+   * run-all refuses to switch on without a block anyway).
+   */
+  protected readonly noNetworkBlock = computed(() => {
+    const block = this.found()?.confinement;
+    return block !== undefined && block.enforced === false ? block : null;
+  });
+
   protected readonly problem = computed(() =>
     this.unreadable() ? (this.found()?.problem ?? null) : null,
   );
@@ -441,6 +467,7 @@ export class OfficeFilesComponent {
   }
 
   protected async turnOnTyped(): Promise<void> {
+    if (this.noNetworkBlock() !== null) return;
     const path = pastedPath(this.typed());
     const problem = officePathProblem(path);
     if (problem !== null) {
@@ -569,6 +596,7 @@ export class OfficeFilesComponent {
           installations: Array.isArray(found.installations) ? found.installations : [],
           current: found.current ?? null,
           ...(found.problem ? { problem: found.problem } : {}),
+          ...(found.confinement ? { confinement: found.confinement } : {}),
         });
         this.current.set(found.current ?? null);
         this.unreadable.set(Boolean(found.problem || found.currentUnreadable));

@@ -816,6 +816,43 @@ describe('setup HTTP API', () => {
       expect(res.body.result.problem).toBe('the choice file is damaged (x)');
     });
 
+    it('passes on whether LibreOffice can run without network, checked field by field', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: null,
+        confinement: { enforced: true, method: 'sandbox-exec', problem: 'ignored', extra: 1 },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result.confinement).toEqual({ enforced: true, method: 'sandbox-exec' });
+    });
+
+    it('passes on why LibreOffice cannot run without network, as plain capped text', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: null,
+        confinement: { enforced: false, method: '<b>x</b>', problem: 'no bwrap\n(here)' },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result.confinement).toEqual({
+        enforced: false,
+        method: 'unknown',
+        problem: 'no bwrap (here)',
+      });
+    });
+
+    it('leaves the network block out when run-all does not report it or reports nonsense', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: null,
+        confinement: { enforced: 'yes' },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result).not.toHaveProperty('confinement');
+    });
+
     it('shows a version that is no version, and a choice that names no program, as unusable', async () => {
       answerJobs('find-libreoffice', 'succeeded', {
         installations: [found({ version: '<b>24</b>', error: null })],

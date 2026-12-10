@@ -2,7 +2,10 @@
 
 Offline: ``soffice`` is a small script the test writes into a temporary folder (POSIX only for
 the tests that run it), and the machine is described by an injected environment, home folder
-and directory listing. Nothing here needs LibreOffice.
+and directory listing. Nothing here needs LibreOffice. Where this machine can block a program's
+network (macOS ``sandbox-exec``, Linux ``bwrap``), the scripts run behind that block, as
+LibreOffice would; elsewhere the tests inject a block that adds nothing (``_confined``), and the
+network tests say why they skip.
 
     uv run pytest packages/sdk/tests/test_libreoffice.py -q
 """
@@ -12,7 +15,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 from xml.etree import ElementTree
@@ -37,6 +42,24 @@ def _script(folder: Path, body: str, name: str = "soffice", mode: int = 0o755) -
 
 def _good(folder: Path, name: str = "soffice") -> Path:
     return _script(folder, f'echo "{ANSWER}"\n', name)
+
+
+#: :func:`libreoffice.confinement_status` itself, before ``_confined`` may replace it.
+REAL_STATUS = libreoffice.confinement_status
+#: A block that adds nothing, for machines without a working one (the tests' own stand-in).
+PASS_THROUGH = libreoffice.Confinement(True, "test", None, ())
+
+
+@pytest.fixture(autouse=True)
+def _confined(monkeypatch):
+    """The real network block where it works on this machine, else :data:`PASS_THROUGH`."""
+    if not libreoffice.confinement_status().enforced:
+        monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: PASS_THROUGH)
+
+
+def _unconfined(monkeypatch, problem: str = "bwrap is missing") -> None:
+    status = libreoffice.Confinement(False, "bwrap", problem)
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: status)
 
 
 # ---------------------------------------------------------------------------
@@ -358,7 +381,7 @@ def test_the_profile_settings_turn_macros_links_and_recalculation_off(tmp_path):
             xml,
         )
     )
-    assert settings == {
+    assert {
         ("Office.Common/Security/Scripting", "MacroSecurityLevel", "3"),
         ("Office.Common/Security/Scripting", "DisableMacrosExecution", "true"),
         ("Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"),
@@ -366,6 +389,26 @@ def test_the_profile_settings_turn_macros_links_and_recalculation_off(tmp_path):
         ("Office.Calc/Content/Update", "Link", "2"),
         ("Office.Calc/Formula/Load", "OOXMLRecalcMode", "1"),
         ("Office.Calc/Formula/Load", "ODFRecalcMode", "1"),
+    } <= settings
+
+
+def test_the_profile_sends_every_proxied_request_to_a_closed_local_port(tmp_path):
+    xml = libreoffice.write_profile_settings(tmp_path / "profile").read_text(encoding="utf-8")
+    root = ElementTree.fromstring(xml)
+    oor = "{http://openoffice.org/2001/registry}"
+    inet = {
+        prop.get(f"{oor}name"): (prop.findtext("value"), prop.get(f"{oor}op"))
+        for item in root
+        if item.get(f"{oor}path") == "/org.openoffice.Inet/Settings"
+        for prop in item
+    }
+    assert inet == {
+        "ooInetProxyType": ("1", "fuse"),  # manual
+        "ooInetHTTPProxyName": ("127.0.0.1", "fuse"),
+        "ooInetHTTPProxyPort": ("9", "fuse"),
+        "ooInetHTTPSProxyName": ("127.0.0.1", "fuse"),
+        "ooInetHTTPSProxyPort": ("9", "fuse"),
+        "ooInetNoProxy": ("", "fuse"),  # empty: no host bypasses the proxy
     }
 
 
@@ -457,6 +500,214 @@ def test_validate_checks_before_it_runs(tmp_path):
     assert libreoffice.validate(str(good)) == libreoffice.Validated(
         os.path.realpath(good), "24.8.2.1"
     )
+
+
+# ---------------------------------------------------------------------------
+# No network (ADR 0022)
+# ---------------------------------------------------------------------------
+
+
+@posix_only
+def test_read_version_starts_the_program_behind_the_network_block(tmp_path, monkeypatch):
+    record = tmp_path / "record"
+    marker = libreoffice.Confinement(
+        True, "test", None, ("/bin/sh", "-c", 'echo "$@" > "$0"; exec "$@"', str(record))
+    )
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: marker)
+    program = _good(tmp_path / "program")
+    assert libreoffice.read_version(program) == "24.8.2.1"
+    seen = record.read_text(encoding="utf-8").split()
+    assert seen[0] == str(program)  # the block ran the program, and nothing else first
+    assert "--version" in seen
+
+
+def test_without_a_network_block_nothing_is_started(tmp_path, monkeypatch):
+    _unconfined(monkeypatch)
+
+    def no_start(*_a, **_k):
+        raise AssertionError("LibreOffice must not start without a network block")
+
+    monkeypatch.setattr(libreoffice.subprocess, "Popen", no_start)
+    with pytest.raises(LibreOfficeError, match="cannot block LibreOffice's network access"):
+        libreoffice.read_version(Path(sys.executable))
+    with pytest.raises(LibreOfficeError, match="bwrap is missing"):
+        libreoffice.confine(["/opt/lo/program/soffice", "--version"])
+
+
+@posix_only
+def test_switching_on_is_refused_without_a_network_block(tmp_path, monkeypatch):
+    _unconfined(monkeypatch)
+    marker = tmp_path / "ran"
+    program = _script(tmp_path / "program", f'touch {marker}\necho "{ANSWER}"\n')
+    file = tmp_path / "libreoffice.json"
+    with pytest.raises(LibreOfficeError, match="so it cannot be switched on"):
+        libreoffice.enable(file, str(program))
+    assert not marker.exists()
+    assert not file.exists()
+
+
+def test_windows_has_no_network_block():
+    status = libreoffice.self_test("win32")
+    assert (status.enforced, status.method) == (False, "none")
+    assert "Windows" in (status.problem or "")
+    with pytest.raises(LibreOfficeError, match="Windows"):
+        libreoffice.wrapper("win32")
+
+
+def test_linux_runs_bwrap_with_a_new_network_namespace_and_no_new_session(monkeypatch):
+    monkeypatch.setattr(libreoffice, "_trusted_tool", lambda candidates: candidates[0])
+    method, prefix = libreoffice.wrapper("linux")
+    assert method == "bwrap"
+    assert prefix[0] == "/usr/bin/bwrap"
+    assert "--unshare-net" in prefix
+    assert "--die-with-parent" in prefix
+    assert "--new-session" not in prefix  # the process group must stay killable
+    assert prefix[prefix.index("--tmpfs") + 1] == "/run"
+
+
+def test_linux_without_bwrap_fails_closed(monkeypatch):
+    monkeypatch.setattr(libreoffice, "_trusted_tool", lambda _candidates: None)
+    status = libreoffice.self_test("linux")
+    assert (status.enforced, status.method) == (False, "bwrap")
+    assert "bwrap" in (status.problem or "")
+
+
+def test_macos_denies_the_network_and_the_name_resolver(monkeypatch):
+    monkeypatch.setattr(libreoffice, "_trusted_tool", lambda candidates: candidates[0])
+    method, prefix = libreoffice.wrapper("darwin")
+    assert (method, prefix[:2]) == ("sandbox-exec", ("/usr/bin/sandbox-exec", "-p"))
+    profile = prefix[2]
+    assert "(deny network*)" in profile
+    assert '(path-literal "/private/var/run/mDNSResponder")' in profile
+    assert '(global-name "com.apple.dnssd.service")' in profile
+    # The last matching rule wins: the resolver is denied after unix sockets are allowed.
+    assert profile.index("mDNSResponder") > profile.index("(allow network* (remote unix-socket))")
+
+
+def test_macos_denies_starting_programs_outside_the_sandbox(monkeypatch):
+    """``open``/LSOpen and Apple events would start a program that has network."""
+    monkeypatch.setattr(libreoffice, "_trusted_tool", lambda candidates: candidates[0])
+    profile = libreoffice.wrapper("darwin")[1][2]
+    assert "(deny lsopen)" in profile
+    assert "(deny appleevent-send)" in profile
+    assert "launchservicesd" not in profile  # LibreOffice aborts without that lookup
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS sandbox rules")
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "(deny lsopen)",
+        "(deny appleevent-send)",
+        '(deny mach-lookup (global-name "com.apple.dnssd.service"))',
+        '(deny network* (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
+    ],
+)
+def test_the_self_test_notices_each_missing_macos_rule(monkeypatch, rule):
+    status = libreoffice.self_test()
+    if not status.enforced:
+        pytest.skip(f"no network block on this machine: {status.problem}")
+    monkeypatch.setattr(libreoffice, "MACOS_PROFILE", libreoffice.MACOS_PROFILE.replace(rule, ""))
+    weakened = libreoffice.self_test()
+    assert not weakened.enforced
+    assert "still had network" in (weakened.problem or "")
+
+
+def test_a_wrapper_that_does_not_run_the_check_is_not_enforced(monkeypatch):
+    monkeypatch.setattr(
+        libreoffice, "wrapper", lambda _platform=None: ("bwrap", (sys.executable, "-c", "exit(3)"))
+    )
+    status = libreoffice.self_test("linux")
+    assert not status.enforced
+    assert "status 3" in (status.problem or "")
+
+
+def test_a_wrapper_that_leaves_the_network_open_is_not_enforced(monkeypatch):
+    # No block at all: the probe reaches the listener.
+    monkeypatch.setattr(libreoffice, "wrapper", lambda _platform=None: ("bwrap", ()))
+    status = libreoffice.self_test("linux")
+    assert not status.enforced
+    assert "still had network" in (status.problem or "")
+
+
+def test_the_self_test_runs_once_per_process(monkeypatch):
+    calls: list[int] = []
+    monkeypatch.setattr(libreoffice, "_STATUS", None)
+    monkeypatch.setattr(libreoffice, "self_test", lambda: calls.append(1) or PASS_THROUGH)
+    assert REAL_STATUS() is REAL_STATUS() is PASS_THROUGH
+    assert len(calls) == 1
+    REAL_STATUS(refresh=True)
+    assert len(calls) == 2
+
+
+def test_the_confinement_reported_to_setup_has_the_contract_fields():
+    assert libreoffice.Confinement(True, "sandbox-exec").to_dict() == {
+        "enforced": True,
+        "method": "sandbox-exec",
+    }
+    assert libreoffice.Confinement(False, "none", "no block").to_dict() == {
+        "enforced": False,
+        "method": "none",
+        "problem": "no block",
+    }
+
+
+def test_this_machine_blocks_the_network_of_a_confined_program(tmp_path):
+    """The real block, with Python as the confined program; skips where there is none."""
+    status = libreoffice.self_test()
+    if not status.enforced:
+        pytest.skip(f"no network block on this machine: {status.problem}")
+    assert status.method in ("sandbox-exec", "bwrap")
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        probe = (
+            "import socket, sys\n"
+            "try:\n"
+            f"    socket.create_connection(('127.0.0.1', {port}), timeout=5)\n"
+            "except OSError as error:\n"
+            "    print('refused', type(error).__name__)\n"
+            "else:\n"
+            "    print('connected')\n"
+        )
+        result = libreoffice.run_tree(
+            [*status.prefix, sys.executable, "-I", "-c", probe],
+            cwd=tmp_path,
+            env=libreoffice.conversion_env(),
+            timeout_s=30,
+        )
+        listener.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            listener.accept()
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.decode().startswith("refused")
+
+
+@posix_only
+def test_a_confined_program_that_hangs_is_stopped_with_everything_it_started(tmp_path):
+    """The block execs in place (macOS) or stays in the group (bwrap): the tree kill still works."""
+    status = libreoffice.self_test()
+    if not status.enforced:
+        pytest.skip(f"no network block on this machine: {status.problem}")
+    pid_file = tmp_path / "child.pid"
+    with pytest.raises(subprocess.TimeoutExpired):
+        libreoffice.run_tree(
+            [*status.prefix, "/bin/sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"],
+            cwd=tmp_path,
+            env=libreoffice.conversion_env(),
+            timeout_s=2,
+        )
+    child = int(pid_file.read_text(encoding="utf-8").strip())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(child, 9)
+        pytest.fail("the process the confined program started was left running")
 
 
 # ---------------------------------------------------------------------------

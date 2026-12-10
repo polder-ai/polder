@@ -20,9 +20,18 @@ filesystem agent reads it. Standard library plus :mod:`polder_sdk.paths` and
   never starts the program.
 * **Hardening** (:func:`write_profile_settings`, :func:`conversion_env`, :func:`run_tree`, ADR
   0021): every profile LibreOffice runs with gets a ``registrymodifications.xcu`` that turns
-  macros, link updates and formula recalculation off; the program gets an allowlisted
-  environment (no proxy variables, no tokens); a conversion runs in its own process group and its
-  whole tree is ended on a timeout.
+  macros, link updates and formula recalculation off and points every proxy at a closed port on
+  this computer; the program gets an allowlisted environment (no proxy variables, no tokens); a
+  conversion runs in its own process group and its whole tree is ended on a timeout.
+* **No network** (:func:`confine`, :func:`confinement_status`, ADR 0022): LibreOffice is never
+  started without an operating-system block on its network access, so a document cannot make it
+  fetch a linked image, a style sheet or a host name. macOS runs it under ``sandbox-exec`` with a
+  profile that denies all network access except local unix sockets (and denies the
+  mDNSResponder socket and service, so no host name is looked up, and denies ``open`` and Apple
+  events, which would start a program outside the sandbox); Linux runs it under
+  ``bwrap --unshare-net``; Windows has no such block, so LibreOffice is not used there. Whether
+  the block works is tested once per process with Python as the confined program
+  (:func:`confinement_status`); without a working block nothing is started (fail closed).
 * **The choice** (:class:`Choice`, :func:`read_choice`, :func:`write_choice`) is a small JSON file
   next to the filesystem agent's ``config.yaml`` (:func:`choice_file`). It is not part of
   ``config.yaml`` on purpose: setup recognizes an untouched config by its bytes (``tools/
@@ -51,12 +60,14 @@ import os
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -329,10 +340,19 @@ def _xcu_item(path: str, name: str, value: str) -> str:
     )
 
 
+#: Where the profile sends every proxied request: a port on this computer that nothing serves
+#: (the discard port). Defense in depth only; :func:`confine` is what blocks the network.
+PROXY_SINK_HOST = "127.0.0.1"
+PROXY_SINK_PORT = "9"
+
 #: (registry path, property, value) written into every profile. Key names come from the
 #: documented LibreOffice configuration schema and were NOT verified against a live LibreOffice
 #: run (none is available to the tests); the manual check in ADR 0021 still has to confirm them.
 #: Link modes: 0 always, 1 on request, 2 never. Recalculation modes: 0 always, 1 never, 2 prompt.
+#: ``Inet/Settings`` (ADR 0022): proxy type 1 is "manual"; HTTP and HTTPS go to the closed port
+#: above and no host is exempt. The names and types (``xs:int`` for the type and the ports,
+#: ``xs:string`` for the rest) match the schema in LibreOffice 26.8's ``main.xcd``, and a live
+#: run of 26.8.3 on macOS sent a linked image's and a style sheet's requests to this proxy.
 PROFILE_SETTINGS: tuple[tuple[str, str, str], ...] = (
     ("Office.Common/Security/Scripting", "MacroSecurityLevel", "3"),  # very high
     ("Office.Common/Security/Scripting", "DisableMacrosExecution", "true"),
@@ -341,6 +361,12 @@ PROFILE_SETTINGS: tuple[tuple[str, str, str], ...] = (
     ("Office.Calc/Content/Update", "Link", "2"),  # never update links
     ("Office.Calc/Formula/Load", "OOXMLRecalcMode", "1"),  # never recalculate on load
     ("Office.Calc/Formula/Load", "ODFRecalcMode", "1"),
+    ("Inet/Settings", "ooInetProxyType", "1"),  # manual
+    ("Inet/Settings", "ooInetHTTPProxyName", PROXY_SINK_HOST),
+    ("Inet/Settings", "ooInetHTTPProxyPort", PROXY_SINK_PORT),
+    ("Inet/Settings", "ooInetHTTPSProxyName", PROXY_SINK_HOST),
+    ("Inet/Settings", "ooInetHTTPSProxyPort", PROXY_SINK_PORT),
+    ("Inet/Settings", "ooInetNoProxy", ""),  # no host bypasses the proxy
 )
 
 
@@ -359,8 +385,9 @@ def profile_settings_xml() -> str:
 def write_profile_settings(profile: Path) -> Path:
     """Write the hardening settings into ``<profile>/user/registrymodifications.xcu``.
 
-    Call it before LibreOffice first uses ``profile``: it turns macros off, never updates links
-    and never recalculates formulas on load, whatever a document asks for. Returns the file.
+    Call it before LibreOffice first uses ``profile``: it turns macros off, never updates links,
+    never recalculates formulas on load, whatever a document asks for, and sends every proxied
+    request to a closed port on this computer. Returns the file.
     """
     folder = profile / "user"
     folder.mkdir(parents=True, exist_ok=True)
@@ -442,10 +469,261 @@ def run_tree(
     return ProcessResult(process.returncode, out, err)
 
 
+# ---------------------------------------------------------------------------
+# No network (ADR 0022)
+# ---------------------------------------------------------------------------
+
+#: What every refusal for lack of a network block starts with; the Administration page shows its
+#: own translated text (``confinement`` in the ``find-libreoffice`` result).
+NO_CONFINEMENT = "Polder cannot block LibreOffice's network access on this computer"
+#: macOS: the sandbox tool that ships with the system.
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+#: The socket and the service macOS resolves host names through: a lookup would carry a name from
+#: the document to the DNS server, so both are denied.
+MDNS_SOCKET = "/private/var/run/mDNSResponder"
+MDNS_SERVICE = "com.apple.dnssd.service"
+#: The sandbox profile (SBPL; the last matching rule wins): everything else stays allowed, the
+#: network is denied, local unix sockets (LibreOffice's own single-instance pipe) are allowed
+#: again, and the name resolver is denied once more. Opening documents or apps through Launch
+#: Services (``open``, ``LSOpen``) and sending Apple events are denied too: either would start a
+#: program outside the sandbox, which could reach the network. The ``launchservicesd`` lookup
+#: itself stays allowed: LibreOffice aborts without it.
+MACOS_PROFILE = (
+    "(version 1)\n"
+    "(allow default)\n"
+    "(deny network*)\n"
+    "(allow network* (local unix-socket))\n"
+    "(allow network* (remote unix-socket))\n"
+    f'(deny network* (remote unix-socket (path-literal "{MDNS_SOCKET}")))\n'
+    f'(deny mach-lookup (global-name "{MDNS_SERVICE}"))\n'
+    "(deny lsopen)\n"
+    "(deny appleevent-send)\n"
+)
+#: Linux: where bubblewrap may be (a distribution package; Polder never installs it).
+BWRAP_PATHS: tuple[str, ...] = ("/usr/bin/bwrap", "/bin/bwrap")
+#: A new, empty network namespace; the whole file system as it is, a private /dev, and an empty
+#: /run (the system resolver and D-Bus sockets live there). No ``--new-session``: the program
+#: stays in the process group :func:`end_process_tree` ends.
+BWRAP_ARGS: tuple[str, ...] = (
+    "--unshare-net",
+    "--die-with-parent",
+    "--bind",
+    "/",
+    "/",
+    "--dev",
+    "/dev",
+    "--tmpfs",
+    "/run",
+)
+#: Seconds the self-test of the block may take.
+SELF_TEST_TIMEOUT_S = 15.0
+#: The program the self-test confines. It tries the loopback port it is given; on macOS
+#: (``darwin`` and the resolver socket as further arguments) it also tries the resolver socket
+#: and a DNS-SD connection (no query is sent), and asks the sandbox whether the resolver service,
+#: ``lsopen`` and ``appleevent-send`` are denied (``sandbox_check``: a policy question, so
+#: nothing is launched or registered). It prints ``blocked`` only when every check is refused.
+_PROBE = (
+    "import socket, sys\n"
+    "s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+    "s.settimeout(5)\n"
+    "try:\n"
+    "    s.connect(('127.0.0.1', int(sys.argv[1])))\n"
+    "except OSError:\n"
+    "    pass\n"
+    "else:\n"
+    "    print('open tcp')\n"
+    "    sys.exit(0)\n"
+    "if len(sys.argv) > 3 and sys.argv[2] == 'darwin':\n"
+    "    import ctypes, os\n"
+    "    u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+    "    u.settimeout(5)\n"
+    "    try:\n"
+    "        u.connect(sys.argv[3])\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "    else:\n"
+    "        print('open dns socket')\n"
+    "        sys.exit(0)\n"
+    "    try:\n"
+    "        system = ctypes.CDLL('/usr/lib/libSystem.B.dylib')\n"
+    "        box = ctypes.CDLL('/usr/lib/system/libsystem_sandbox.dylib')\n"
+    "    except OSError:\n"
+    "        print('unchecked')\n"
+    "        sys.exit(0)\n"
+    "    ref = ctypes.c_void_p()\n"
+    "    if system.DNSServiceCreateConnection(ctypes.byref(ref)) == 0:\n"
+    "        system.DNSServiceRefDeallocate(ref)\n"
+    "        print('open dns-sd')\n"
+    "        sys.exit(0)\n"
+    "    box.sandbox_check.restype = ctypes.c_int\n"
+    "    box.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]\n"
+    "    no_report, global_name = 0x40000000, 2\n"
+    "    pid = os.getpid()\n"
+    "    service = ctypes.c_char_p(b'com.apple.dnssd.service')\n"
+    "    if box.sandbox_check(pid, b'mach-lookup', no_report | global_name, service) != 1:\n"
+    "        print('open dns service')\n"
+    "        sys.exit(0)\n"
+    "    for operation in (b'lsopen', b'appleevent-send'):\n"
+    "        if box.sandbox_check(pid, operation, no_report) != 1:\n"
+    "            print('open ' + operation.decode())\n"
+    "            sys.exit(0)\n"
+    "print('blocked')\n"
+)
+
+
+@dataclass(frozen=True)
+class Confinement:
+    """Whether LibreOffice can run without network on this computer, and how.
+
+    ``method`` is ``sandbox-exec`` (macOS), ``bwrap`` (Linux) or ``none``; ``problem`` says, in
+    English, why the block is not enforced. ``prefix`` is what :func:`confine` puts in front of
+    the command line.
+    """
+
+    enforced: bool
+    method: str
+    problem: str | None = None
+    prefix: tuple[str, ...] = field(default=(), repr=False)
+
+    def to_dict(self) -> dict[str, Any]:
+        """``{enforced, method, problem?}``: the ``confinement`` field of ``find-libreoffice``."""
+        out: dict[str, Any] = {"enforced": self.enforced, "method": self.method}
+        if self.problem:
+            out["problem"] = self.problem
+        return out
+
+
+_STATUS: Confinement | None = None
+_STATUS_LOCK = threading.Lock()
+
+
+def _trusted_tool(candidates: Sequence[str]) -> str | None:
+    """The first of ``candidates`` that is a regular, executable file only root can change."""
+    for candidate in candidates:
+        try:
+            info = os.stat(candidate)
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or not os.access(candidate, os.X_OK):
+            continue
+        if info.st_uid != 0 or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            continue
+        return candidate
+    return None
+
+
+def wrapper(platform: str | None = None) -> tuple[str, tuple[str, ...]]:
+    """``(method, prefix)`` that runs a program without network here; raises otherwise.
+
+    Raises :class:`LibreOfficeError` when this system has no such block (Windows, another
+    system) or its tool is missing. Whether the block really works is :func:`confinement_status`.
+    """
+    platform = platform or sys.platform
+    if platform == "darwin":
+        tool = _trusted_tool((SANDBOX_EXEC,))
+        if tool is None:
+            raise LibreOfficeError(f"{SANDBOX_EXEC} is not available")
+        return "sandbox-exec", (tool, "-p", MACOS_PROFILE)
+    if platform.startswith("linux"):
+        tool = _trusted_tool(BWRAP_PATHS)
+        if tool is None:
+            raise LibreOfficeError("bubblewrap (bwrap) is not installed from the system's packages")
+        return "bwrap", (tool, *BWRAP_ARGS)
+    if platform == "win32":
+        raise LibreOfficeError("Windows offers no way to start a program without network")
+    raise LibreOfficeError(f"no way to start a program without network on {platform}")
+
+
+def _method_for(platform: str) -> str:
+    if platform == "darwin":
+        return "sandbox-exec"
+    if platform.startswith("linux"):
+        return "bwrap"
+    return "none"
+
+
+def self_test(platform: str | None = None) -> Confinement:
+    """Run Python under :func:`wrapper` and check that it reaches no loopback listener.
+
+    The parent opens a listener on 127.0.0.1; the confined Python tries to connect to it (and, on
+    macOS, to the resolver socket). The block counts as enforced only when the program ran,
+    said ``blocked``, and the listener has no connection waiting. Never raises.
+    """
+    platform = platform or sys.platform
+    try:
+        method, prefix = wrapper(platform)
+    except LibreOfficeError as exc:
+        return Confinement(False, _method_for(platform), str(exc))
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        argv = [*prefix, sys.executable, "-I", "-c", _PROBE, str(port)]
+        if method == "sandbox-exec":
+            argv += ["darwin", MDNS_SOCKET]
+        with tempfile.TemporaryDirectory(
+            prefix="polder-lo-net-", ignore_cleanup_errors=True
+        ) as tmp:
+            result = run_tree(argv, cwd=tmp, env=conversion_env(), timeout_s=SELF_TEST_TIMEOUT_S)
+        listener.setblocking(False)
+        try:
+            connection, _ = listener.accept()
+        except BlockingIOError:
+            reached = False
+        else:
+            connection.close()
+            reached = True
+    except (OSError, subprocess.SubprocessError) as exc:
+        return Confinement(False, method, f"the {method} check could not run: {exc}")
+    finally:
+        listener.close()
+    answer = result.stdout[:_OUTPUT_CAP].decode("utf-8", errors="replace").strip()
+    if result.returncode == 0 and answer == "blocked" and not reached:
+        return Confinement(True, method, None, prefix)
+    if reached or answer.startswith("open"):
+        what = answer.removeprefix("open").strip() or "tcp"
+        return Confinement(
+            False, method, f"a program started through {method} still had network ({what})"
+        )
+    detail = result.stderr[:_OUTPUT_CAP].decode("utf-8", errors="replace").strip()
+    first = detail.splitlines()[0][:200] if detail else "no output"
+    return Confinement(
+        False, method, f"{method} did not run the check (status {result.returncode}: {first})"
+    )
+
+
+def confinement_status(*, refresh: bool = False) -> Confinement:
+    """:func:`self_test`, run once per process (``refresh`` runs it again)."""
+    global _STATUS
+    with _STATUS_LOCK:
+        if _STATUS is None or refresh:
+            _STATUS = self_test()
+        return _STATUS
+
+
+def unconfined_message(status: Confinement) -> str:
+    """The refusal for ``status`` (not enforced), safe to show to an administrator."""
+    return f"{NO_CONFINEMENT} ({status.problem or 'unknown reason'})"
+
+
+def confine(argv: Sequence[str]) -> list[str]:
+    """``argv`` behind the network block; raises :class:`LibreOfficeError` without one.
+
+    Every start of LibreOffice goes through here (the version check, every conversion). Fail
+    closed: when :func:`confinement_status` is not enforced, nothing may be started.
+    """
+    status = confinement_status()
+    if not status.enforced:
+        raise LibreOfficeError(unconfined_message(status) + ", so LibreOffice is not started")
+    return [*status.prefix, *argv]
+
+
 def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
     """Run ``<binary> --version`` and return the version; raises :class:`LibreOfficeError`.
 
-    Call :func:`check_binary` first. The program runs from an empty temporary folder with a
+    Call :func:`check_binary` first. The program runs without network (:func:`confine`; without
+    a working block nothing is started), from an empty temporary folder with a
     private, throwaway profile (``-env:UserInstallation``) that carries the hardening settings,
     as an argument list, with an allowlisted environment and its output captured and capped.
     After ``timeout_s`` the whole process tree is ended (a new session on POSIX,
@@ -459,12 +737,14 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
             write_profile_settings(profile)
         except OSError as exc:
             raise LibreOfficeError(f"the check profile could not be written: {exc}") from None
-        argv = [
-            str(binary),
-            f"-env:UserInstallation={profile.as_uri()}",
-            "--headless",
-            "--version",
-        ]
+        argv = confine(
+            [
+                str(binary),
+                f"-env:UserInstallation={profile.as_uri()}",
+                "--headless",
+                "--version",
+            ]
+        )
         try:
             process = subprocess.Popen(
                 argv,
@@ -507,8 +787,15 @@ class Validated:
 def validate(
     raw: str, *, timeout_s: float = VERSION_TIMEOUT_S, allow_bare: bool = False
 ) -> Validated:
-    """:func:`check_binary`, then :func:`read_version`; raises :class:`LibreOfficeError`."""
+    """:func:`check_binary`, the network block, then :func:`read_version`.
+
+    Raises :class:`LibreOfficeError`; without a working network block (:func:`confinement_status`)
+    LibreOffice cannot be switched on and is not started.
+    """
     real = check_binary(raw, allow_bare=allow_bare)
+    status = confinement_status()
+    if not status.enforced:
+        raise LibreOfficeError(unconfined_message(status) + ", so it cannot be switched on")
     return Validated(str(real), read_version(real, timeout_s=timeout_s))
 
 
@@ -667,7 +954,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 + (f"LibreOffice {e['version']}" if e["version"] else str(e["error"]))
                 for e in installs
             ]
-            _show({"installations": installs}, args.json, "\n".join(lines) or "none found")
+            status = confinement_status()
+            if not status.enforced:
+                lines.append(unconfined_message(status) + ": the built-in readers are used")
+            _show(
+                {"installations": installs, "confinement": status.to_dict()},
+                args.json,
+                "\n".join(lines) or "none found",
+            )
         elif args.step == "status":
             current = read_choice(file)
             _show(current.to_dict() if current else None, args.json, _describe(current))

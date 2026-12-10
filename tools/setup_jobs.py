@@ -28,8 +28,11 @@ it as one-off child processes under its own supervision. This module holds both 
                         read-only listing of the places in ``setup_jobs.find_packs`` of
                         ``tools/run-all.yaml``, for the wizard to choose from
   ``find-libreoffice``  list the installed LibreOffice programs (standard places per OS, each
-                        checked with ``soffice --version``) and the stored choice; read-only
-  ``libreoffice``       ``{enabled: true, path}`` validates that program and stores the choice, or
+                        checked with ``soffice --version``, without network), the stored choice,
+                        and ``confinement`` (can LibreOffice run without network here, ADR
+                        0022); read-only
+  ``libreoffice``       ``{enabled: true, path}`` validates that program and stores the choice
+                        (refused where LibreOffice cannot run without network), or
                         ``{enabled: false}`` switches it off; the choice is a file next to the
                         filesystem agent's config (``polder_sdk.libreoffice``, issue #239), which
                         the runner's restart hook then makes the agent re-read
@@ -1585,7 +1588,13 @@ def _choice_file(root: Path) -> Path:
 
 
 def _step_find_libreoffice(root: Path) -> int:
-    """List the installed LibreOffice programs (read-only) and the stored choice."""
+    """List the installed LibreOffice programs (read-only), the stored choice, and whether this
+    computer can run LibreOffice without network (``confinement``, ADR 0022).
+
+    Without a working network block no program is started: each installation then reports the
+    reason instead of its version, and the Administration page keeps the switch off.
+    """
+    confinement = libreoffice.confinement_status()
     installations: list[dict[str, str | None]] = []
     for found in libreoffice.detect()[:FIND_LIBREOFFICE_MAX]:
         entry: dict[str, str | None] = {"path": found, "version": None, "error": None}
@@ -1594,7 +1603,11 @@ def _step_find_libreoffice(root: Path) -> int:
         except libreoffice.LibreOfficeError as exc:
             entry["error"] = str(exc)
         installations.append(entry)
-    result: dict[str, Any] = {"installations": installations, "current": None}
+    result: dict[str, Any] = {
+        "installations": installations,
+        "current": None,
+        "confinement": confinement.to_dict(),
+    }
     try:
         current = libreoffice.read_choice(_choice_file(root))
     except libreoffice.LibreOfficeError as exc:
