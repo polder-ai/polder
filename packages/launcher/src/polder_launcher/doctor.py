@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from polder_launcher import shortcut
 from polder_launcher.client import ChannelError, ControlClient, SupervisorState, find_supervisor
 from polder_launcher.layout import (
     BUNDLE_COMMAND_POSIX,
@@ -686,7 +687,29 @@ def run_checks(
         checks += _service_health(installation, info, status or _ask_status, platform)
     result = preflight(installation, run_all_args, run)
     checks += _services(result, info is not None, installation.polder_command("stop"), entry)
+    checks += _start_menu(installation, run, sys.platform if platform is None else platform)
     return checks
+
+
+def _start_menu(installation: Installation, run: Runner, platform: str) -> list[Check]:
+    """A Windows bundle's Start menu shortcut that starts another folder (#234).
+
+    No shortcut is no finding: it is optional. A shortcut that points at another folder means the
+    bundle was moved or replaced, so Windows search would start the old one, or nothing.
+    """
+    if platform != "win32" or not installation.bundle.is_bundle:
+        return []
+    path = shortcut.shortcut_path(installation.env)
+    if path is None or not path.is_file():
+        return []
+    fix = f"run `{installation.polder_command('shortcut', windows=True)}` in {installation.root}"
+    target = shortcut.read_target(path, installation.env, run)
+    if target is None:
+        return [Check(WARN, f"the Start menu shortcut could not be read: {path}", fix)]
+    if not shortcut.points_here(target, installation):
+        text = f"the Start menu shortcut starts Polder from another folder: {target}"
+        return [Check(WARN, text, fix)]
+    return [Check(OK, f"Start menu shortcut: {path}")]
 
 
 def render(checks: Sequence[Check]) -> tuple[list[str], int]:
