@@ -1,0 +1,38 @@
+#!/bin/sh
+# Polder.app (macOS bundle): lets Spotlight and Launchpad find Polder. It opens Polder.command of
+# the folder this app is in, in Terminal, as a double-click on that file does. Polder.command
+# does everything else, the quarantine check included.
+
+# The system's programs. The tests of this script run a copy in which these lines name fakes.
+open=/usr/bin/open
+osascript=/usr/bin/osascript
+
+# Shows $1 in a dialog: an app has no window, so a printed message would be lost. The text goes
+# to AppleScript as an argument, never as part of the script.
+fail() {
+  printf '%s\n' "$1" >&2
+  "$osascript" -e 'on run argv' \
+    -e 'display alert "Polder did not start" message (item 1 of argv) as critical' \
+    -e 'end run' "$1" >/dev/null 2>&1
+  exit 1
+}
+
+# This script is <folder>/Polder.app/Contents/MacOS/Polder.
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+
+# App Translocation: macOS runs a downloaded app from a read-only temporary copy that holds the
+# app alone, so the folder around it is not Polder's.
+case $here in
+  */AppTranslocation/*)
+    fail "macOS is running Polder.app from a temporary copy, because it still carries the quarantine mark macOS puts on downloads. Remove the mark from the Polder folder (install guide, \"macOS: Gatekeeper and quarantine\"), then open Polder again."
+    ;;
+esac
+
+folder=$(CDPATH='' cd -- "$here/../../.." && pwd -P) || exit 1
+command="$folder/Polder.command"
+if [ ! -f "$command" ]; then
+  fail "Polder.app only works inside the Polder folder, next to Polder.command. Move it back there. To have Polder in Applications, move the whole Polder folder."
+fi
+
+"$open" -a Terminal "$command" ||
+  fail "Terminal could not be opened. Double-click Polder.command in the Polder folder instead."
