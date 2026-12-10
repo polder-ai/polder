@@ -11,6 +11,8 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type { StreamPhase } from '@polder-ai/shared-types';
 
+import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
+import { LanguageService } from '../i18n/language.service';
 import { ThinkingIndicatorComponent } from './thinking-indicator.component';
 
 describe('ThinkingIndicatorComponent', () => {
@@ -51,6 +53,50 @@ describe('ThinkingIndicatorComponent', () => {
       const label = fixture.nativeElement.querySelector('.label-rotating') as HTMLElement;
       expect(label.textContent, phase).toContain(text);
     }
+  });
+
+  describe('calculations (#319)', () => {
+    afterEach(() => localStorage.removeItem(LANG_STORAGE_KEY));
+
+    function label(): string {
+      return (
+        fixture.nativeElement.querySelector('.label-rotating') as HTMLElement
+      ).textContent!.trim();
+    }
+
+    it('has a label for each calculation phase, and counts the documents read', () => {
+      fixture.componentRef.setInput('active', true);
+      const expected: [StreamPhase, string][] = [
+        ['calculation.start', 'Understanding the calculation...'],
+        ['calculation.reading', 'Reading the documents...'],
+        ['calculation.explaining', 'Calculating...'],
+      ];
+      for (const [phase, text] of expected) {
+        fixture.componentRef.setInput('phase', phase);
+        fixture.detectChanges();
+        expect(label(), phase).toBe(text);
+      }
+      fixture.componentRef.setInput('phase', 'calculation.reading');
+      fixture.componentRef.setInput('progress', { done: 7, total: 13 });
+      fixture.detectChanges();
+      expect(label()).toBe('7 of 13 read');
+      // The count belongs to the reading phase only.
+      fixture.componentRef.setInput('phase', 'calculation.explaining');
+      fixture.detectChanges();
+      expect(label()).toBe('Calculating...');
+    });
+
+    it('counts in Dutch: "7 van 13 gelezen"', async () => {
+      TestBed.inject(LanguageService).set('nl');
+      await fixture.whenStable();
+      fixture.componentRef.setInput('active', true);
+      fixture.componentRef.setInput('phase', 'calculation.reading');
+      fixture.componentRef.setInput('progress', { done: 7, total: 13 });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(label()).toBe('7 van 13 gelezen');
+    });
   });
 
   it('updates the label when the phase changes', () => {

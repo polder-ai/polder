@@ -36,6 +36,13 @@
  * `openSharedFilePicker()` from inside the click on its confirm button (some
  * browsers open a file picker only within a user gesture).
  *
+ * With `calculateEnabled` (the agent calculates, #319) the menu also offers
+ * "Calculate", with a short hint. Without a selected project (`projectName`
+ * null) it is shown unavailable, saying to choose one first. Picking it puts a
+ * removable "Calculate" pill in the composer: the next question is sent as a
+ * calculation (`submitCalculation` instead of `submitQuestion`), once; the
+ * pill goes after that question, and when the project or the offer goes.
+ *
  * Autosize grows the textarea between MIN_ROWS and MAX_ROWS (8) by toggling
  * `height: auto` then snapping to `scrollHeight`, after every render that
  * changed the text. No external libs.
@@ -83,6 +90,8 @@ const ANALYZE_PDF: ChatInputMenuItem = {
 
 const ADD_TO_PROJECT_ID = 'add-to-project';
 
+const CALCULATE_ID = 'calculate';
+
 const ADD_TO_SHARED: ChatInputMenuItem = {
   id: 'add-to-shared',
   labelKey: 'chat.input.addToShared',
@@ -106,6 +115,34 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
       <label for="pl-chat-input-textarea" class="visually-hidden">
         {{ 'chat.input.label' | transloco }}
       </label>
+
+      @if (calculateMode()) {
+        <div class="mode-pill" data-testid="composer-calculate-pill">
+          <span>{{ 'chat.input.calculatePill' | transloco }}</span>
+          <button
+            type="button"
+            class="mode-pill-remove"
+            data-testid="composer-calculate-remove"
+            [attr.aria-label]="'chat.input.calculateRemove' | transloco"
+            [attr.title]="'chat.input.calculateRemove' | transloco"
+            (click)="removeCalculate()"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              width="14"
+              height="14"
+              aria-hidden="true"
+            >
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+      }
 
       <textarea
         #textarea
@@ -228,6 +265,35 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
         border-radius: 16px;
         background: var(--pl-bg-muted);
       }
+      .mode-pill {
+        display: inline-flex;
+        align-items: center;
+        align-self: flex-start;
+        gap: 4px;
+        padding: 2px 4px 2px 10px;
+        border-radius: 999px;
+        background: var(--pl-hover);
+        color: var(--pl-fg);
+        font-size: 0.85rem;
+        font-weight: 500;
+      }
+      .mode-pill-remove {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--pl-fg-muted);
+        cursor: pointer;
+      }
+      .mode-pill-remove:hover,
+      .mode-pill-remove:focus-visible {
+        color: var(--pl-fg);
+      }
       .composer-dragover {
         border-style: dashed;
         border-color: var(--pl-accent);
@@ -333,9 +399,12 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
 })
 export class ChatInputComponent {
   protected readonly assistantName = inject(ASSISTANT_NAME);
-  protected readonly placeholderKey = computed(() =>
-    this.assistantName() ? 'chat.input.placeholderNamed' : 'chat.input.placeholder',
-  );
+  protected readonly placeholderKey = computed(() => {
+    if (this.calculateMode()) {
+      return 'chat.input.placeholderCalculate';
+    }
+    return this.assistantName() ? 'chat.input.placeholderNamed' : 'chat.input.placeholder';
+  });
 
   readonly disabled = input<boolean>(false);
   /** An answer is streaming: the action button is Stop and Enter does not submit. */
@@ -361,7 +430,11 @@ export class ChatInputComponent {
   readonly sharedConfirmed = input<boolean>(false);
   /** `accept` of the shared file input; null accepts any. */
   readonly sharedAccept = input<string | null>(null);
+  /** The menu offers "Calculate" (projects available and the agent calculates, #319). */
+  readonly calculateEnabled = input<boolean>(false);
   readonly submitQuestion = output<string>();
+  /** Fires instead of `submitQuestion` for the question sent with the "Calculate" pill. */
+  readonly submitCalculation = output<string>();
   /** Fires when the user picks (or drops) a file in the composer. */
   readonly attach = output<File>();
   /** Fires when the user picks a file to add to the selected project. */
@@ -399,10 +472,35 @@ export class ChatInputComponent {
             },
       );
     }
+    if (this.calculateEnabled()) {
+      const none = this.projectName() === null;
+      items.push({
+        id: CALCULATE_ID,
+        labelKey: 'chat.input.calculate',
+        hintKey: none ? 'chat.input.calculateNone' : 'chat.input.calculateHint',
+        icon: 'calculate',
+        disabled: none,
+        testId: 'composer-calculate',
+      });
+    }
     if (this.sharedUpload()) {
       items.push(ADD_TO_SHARED);
     }
     return items;
+  });
+
+  /** A calculation can be asked now: it is offered and a project is selected. */
+  private readonly calculateAvailable = computed<boolean>(
+    () => this.calculateEnabled() && this.projectName() !== null,
+  );
+
+  /**
+   * The "Calculate" pill is on: the next question is a calculation. Starts off
+   * again whenever a calculation stops being available (no project, no offer).
+   */
+  readonly calculateMode = linkedSignal<boolean, boolean>({
+    source: this.calculateAvailable,
+    computation: () => false,
   });
 
   /**
@@ -526,6 +624,12 @@ export class ChatInputComponent {
       case ADD_TO_PROJECT_ID:
         this.onProjectAttachClick();
         break;
+      case CALCULATE_ID:
+        if (!this.disabled() && this.calculateAvailable()) {
+          this.calculateMode.set(true);
+          this.textarea()?.nativeElement.focus();
+        }
+        break;
       case ADD_TO_SHARED.id:
         if (this.sharedConfirmed()) {
           this.openSharedFilePicker();
@@ -534,6 +638,12 @@ export class ChatInputComponent {
         }
         break;
     }
+  }
+
+  /** Takes the "Calculate" pill away: the next question is an ordinary one. */
+  removeCalculate(): void {
+    this.calculateMode.set(false);
+    this.textarea()?.nativeElement.focus();
   }
 
   /** Opens the shared file input; call it from inside a user gesture (see the file comment). */
@@ -674,7 +784,13 @@ export class ChatInputComponent {
       return;
     }
     const text = this.value().trim();
-    this.submitQuestion.emit(text);
+    if (this.calculateMode() && this.calculateAvailable()) {
+      // One question per pick: the pill goes with it.
+      this.calculateMode.set(false);
+      this.submitCalculation.emit(text);
+    } else {
+      this.submitQuestion.emit(text);
+    }
     this.value.set('');
   }
 

@@ -211,6 +211,10 @@ In detail:
       does not yet
 - [ ] A file that is already in a project is not added and indexed a second time
       ([#314](https://github.com/polder-ai/polder/issues/314))
+- [ ] Calculations over a project's documents: the average, total, lowest, highest and change of a
+      value across every document, computed in code, with a cited value per document
+      ([#319](https://github.com/polder-ai/polder/issues/319); proposed design in
+      [ADR 0023](adr/0023-calculations-over-project-documents.md))
 - [ ] Incognito chat: questions and files are removed from Polder when the session ends
       ([#252](https://github.com/polder-ai/polder/issues/252); proposed design in
       [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))

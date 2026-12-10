@@ -527,6 +527,80 @@ describe('ChatService (streaming)', () => {
       expect(svc.projectId()).toBeNull();
     });
 
+    describe('calculations (#319)', () => {
+      const CALC_ON: CapabilitiesResponse = {
+        projects: { ...PROJECTS_ON.projects!, calculate: true },
+      };
+
+      it("sends mode 'calculate' with the project, and only for that question", async () => {
+        const svc = await serviceWith(CALC_ON);
+        svc.selectProject(PROJECT_ID);
+        svc.submit('average price?', 'calculate');
+        expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({
+          question: 'average price?',
+          projectId: PROJECT_ID,
+          mode: 'calculate',
+        });
+        svc.submit('and the notes?');
+        expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({
+          question: 'and the notes?',
+          projectId: PROJECT_ID,
+        });
+      });
+
+      it('keeps the reading progress of the calculation, and clears it when the answer ends', async () => {
+        const svc = await serviceWith(CALC_ON);
+        svc.selectProject(PROJECT_ID);
+        svc.submit('average price?', 'calculate');
+        const stream = pending[0]!.subject;
+        stream.next({ type: 'phase', phase: 'calculation.start', meta: {} });
+        expect(svc.progress()).toBeNull();
+        stream.next({ type: 'phase', phase: 'calculation.reading', meta: { done: 7, total: 13 } });
+        expect(svc.phase()).toBe('calculation.reading');
+        expect(svc.progress()).toEqual({ done: 7, total: 13 });
+        stream.next({ type: 'phase', phase: 'calculation.reading', meta: { done: 'x' } });
+        expect(svc.progress()).toBeNull();
+        stream.next({
+          type: 'done',
+          citations: [],
+          snippets: [],
+          meta: { requestId: 'r', durationMs: 1, agentLatencies: {}, fusionLatencyMs: 0 },
+        });
+        stream.complete();
+        expect(svc.progress()).toBeNull();
+      });
+
+      it('retries a failed calculation as a calculation', async () => {
+        const svc = await serviceWith(CALC_ON);
+        svc.selectProject(PROJECT_ID);
+        svc.submit('average price?', 'calculate');
+        pending[0]!.subject.next({
+          type: 'error',
+          source: 'fatal',
+          code: 'calculation_busy',
+          message: 'busy',
+        });
+        expect(svc.errorState()?.text).toEqual({ key: 'errors.stream.calculation_busy' });
+        svc.retryLast();
+        expect(apiSpy.streamChat.mock.lastCall![0]).toMatchObject({ mode: 'calculate' });
+      });
+
+      it.each([
+        [429, 'calculation_busy'],
+        [409, 'calculation_unavailable'],
+      ])('shows the refusal %i %s that comes before the stream', async (status, code) => {
+        apiSpy.streamChat.mockReturnValue(
+          throwError(() => new StreamHttpError(status, { statusCode: status, code })),
+        );
+        const svc = await serviceWith(CALC_ON);
+        svc.selectProject(PROJECT_ID);
+        svc.submit('average price?', 'calculate');
+        expect(svc.errorState()?.text).toEqual({ key: `errors.api.${code}` });
+        // The project stays chosen: only a missing project drops it.
+        expect(svc.projectId()).toBe(PROJECT_ID);
+      });
+    });
+
     it('shows a skipped project by its own name', async () => {
       const svc = await serviceWith(PROJECTS_ON);
       svc.selectProject(PROJECT_ID);

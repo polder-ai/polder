@@ -1,0 +1,483 @@
+"""Run one calculation over a project's documents and stream its events.
+
+The steps, all within ``projects.calculation.time_limit_s`` from the start:
+
+1. turn the question into a request (:func:`model.parse_request`; the question only);
+2. read each document, one at a time, with a ``progress`` event after each (no model):
+
+   - only a ``ready`` document counts: one still in work is ``not_ready``, a failed one
+     ``unreadable``;
+   - an ``.xlsx`` is read from its stored file in a parse process (:mod:`.xlsx`), with the
+     cells' columns and number formats;
+   - a ``pdf``, ``docx``, ``txt`` or ``md`` is read from its extracted text (:mod:`.rows`);
+   - any other type is ``unsupported_type`` in this version;
+
+3. compute (:func:`compute.compute`);
+4. explain (:func:`model.explain`; the figures only, with placeholders for documents).
+
+Reading runs in one worker thread per calculation, which also owns the parse process (the
+parse processes are used from one thread only). Between documents the run checks whether the
+client went away and stops reading when it did.
+
+At most ``max_concurrent`` calculations run at a time per agent: :meth:`reserve` takes a slot
+before the response starts (none free: the route answers 429), and the slot is given back when
+the response ends, however it ends.
+
+Logs carry the project id, counts, operation names and codes; never the question, the item, a
+value, or document text.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sqlite3
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from decimal import Decimal
+from functools import partial
+from typing import Any, Final
+
+import httpx
+
+from polder_agent_filesystem.config import (
+    PROJECT_MAX_FILE_SIZE_MB_CEILING,
+    ParserExtensionConfig,
+    Settings,
+)
+from polder_agent_filesystem.processor.isolation import (
+    ParseLimits,
+    ParseProcessError,
+    ParseProcesses,
+    Stopped,
+)
+from polder_agent_filesystem.projects import PENDING_STATUSES, STATUS_READY
+from polder_agent_filesystem.projects.calculation.compute import (
+    Outcome,
+    Row,
+    common_decimals,
+    compute,
+)
+from polder_agent_filesystem.projects.calculation.model import (
+    CalculationRequest,
+    ModelUnavailable,
+    explain,
+    model_url,
+    parse_request,
+)
+from polder_agent_filesystem.projects.calculation.numbers import display, exact
+from polder_agent_filesystem.projects.calculation.rows import UNREADABLE, USED, RowMatcher
+from polder_agent_filesystem.projects.calculation.xlsx import (
+    TRUNCATED,
+    XlsxOutcome,
+    XlsxTask,
+    read_xlsx_value,
+)
+from polder_agent_filesystem.projects.store import (
+    InvalidIdError,
+    ProjectPaths,
+    open_project_db,
+)
+
+logger = logging.getLogger("filesystem.projects.calculation")
+
+#: Row statuses the service adds to the matcher's and compute's.
+NOT_READY: Final = "not_ready"
+UNSUPPORTED_TYPE: Final = "unsupported_type"
+
+#: Types read from their extracted text; ``xlsx`` is read from its file.
+TEXT_EXTENSIONS: Final = frozenset({"pdf", "docx", "txt", "md"})
+XLSX: Final = "xlsx"
+
+REFUSAL_TOO_MANY_DOCUMENTS: Final = "too_many_documents"
+ERROR_TIME_LIMIT: Final = "time_limit"
+ERROR_MODEL_UNAVAILABLE: Final = "model_unavailable"
+ERROR_INTERNAL: Final = "internal"
+
+#: Details of the answers before the stream: every slot taken (429), calculations off (409).
+BUSY_DETAIL: Final = "calculation_busy"
+UNAVAILABLE_DETAIL: Final = "calculation_unavailable"
+
+Event = dict[str, Any]
+Disconnected = Callable[[], Awaitable[bool]]
+
+
+class _TimeLimit(Exception):
+    """The calculation ran out of ``time_limit_s``."""
+
+
+class Slot:
+    """One reserved calculation slot; :meth:`release` gives it back (only the first call counts)."""
+
+    def __init__(self, owner: CalculationService) -> None:
+        self._owner = owner
+        self._held = True
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._owner._running -= 1
+
+
+class _Reader:
+    """Reads documents' rows; every method runs in the calculation's one worker thread."""
+
+    def __init__(
+        self,
+        service: CalculationService,
+        paths: ProjectPaths,
+        request: CalculationRequest,
+    ) -> None:
+        self._service = service
+        self._paths = paths
+        self._request = request
+        config = service.config
+        self._matcher = RowMatcher(
+            request.item, request.measure, max_matches=config.max_matches_per_document
+        )
+        self._runner: ParseProcesses[XlsxTask, XlsxOutcome] | None = None
+
+    def _xlsx_runner(self) -> ParseProcesses[XlsxTask, XlsxOutcome]:
+        if self._runner is None:
+            settings = self._service.settings
+            base = settings.parsers.extensions.get(XLSX) or ParserExtensionConfig()
+            cfg = replace(
+                base,
+                enabled=True,
+                method="native",
+                include_globs=[],
+                max_bytes_mb=PROJECT_MAX_FILE_SIZE_MB_CEILING,
+            )
+            limits = ParseLimits(
+                timeout_s=min(settings.parsers.file_timeout_s, self._service.config.time_limit_s),
+                memory_mb=settings.parsers.file_memory_limit_mb,
+                log_level=settings.logging.level,
+            )
+            worker = partial(
+                read_xlsx_value,
+                cfg=cfg,
+                max_file_size_mb=PROJECT_MAX_FILE_SIZE_MB_CEILING,
+                max_columns=self._service.config.max_columns_per_sheet,
+            )
+            self._runner = ParseProcesses(worker, limits)
+        return self._runner
+
+    def close(self) -> None:
+        if self._runner is not None:
+            self._runner.close()
+            self._runner = None
+
+    def _xlsx(self, document_id: str) -> Row:
+        try:
+            path = self._paths.file_path(document_id, XLSX)
+        except InvalidIdError:
+            return Row(document_id, UNREADABLE)
+        if not path.is_file():
+            return Row(document_id, UNREADABLE)
+        request = self._request
+        task: XlsxTask = (
+            str(path),
+            request.item,
+            request.measure,
+            self._service.config.max_matches_per_document,
+        )
+        try:
+            outcome = self._xlsx_runner().run(task)
+        except ParseProcessError:
+            logger.warning("Project %s: no parse process for a calculation", self._paths.project_id)
+            return Row(document_id, UNREADABLE)
+        if isinstance(outcome, Stopped):
+            logger.info(
+                "Project %s: document %s: calculation read stopped (%s)",
+                self._paths.project_id,
+                document_id,
+                outcome.kind,
+            )
+            return Row(document_id, UNREADABLE)
+        status, value, currency, unit, excerpt = outcome
+        if status != USED or value is None:
+            return Row(document_id, status)
+        return Row(document_id, USED, Decimal(value), currency, unit, excerpt)
+
+    def read(self, document_id: str) -> Row:
+        """One document's row: its status, and the value found in it."""
+        cap = self._service.config.max_text_chars_per_document
+        try:
+            with open_project_db(self._paths.db_path, create=False) as db:
+                document = db.get_document(document_id)
+                extension = str(document["extension"]) if document else ""
+                # One character more than read: a longer text is not read in part.
+                text = (
+                    db.full_text(document_id, cap + 1)
+                    if document
+                    and document["status"] == STATUS_READY
+                    and extension in TEXT_EXTENSIONS
+                    else ""
+                )
+        except sqlite3.Error:
+            return Row(document_id, UNREADABLE)
+        if document is None:
+            return Row(document_id, UNREADABLE)
+        if document["status"] in PENDING_STATUSES:
+            return Row(document_id, NOT_READY)
+        if document["status"] != STATUS_READY:
+            return Row(document_id, UNREADABLE)
+        if extension == XLSX:
+            return self._xlsx(document_id)
+        if extension not in TEXT_EXTENSIONS:
+            return Row(document_id, UNSUPPORTED_TYPE)
+        if not text.strip():
+            return Row(document_id, UNREADABLE)
+        if len(text) > cap:
+            return Row(document_id, TRUNCATED)
+        found = self._matcher.extract_text(text)
+        return Row(
+            document_id,
+            found.status,
+            found.value,
+            found.currency,
+            found.unit,
+            found.excerpt,
+        )
+
+
+def result_event(
+    *,
+    request: CalculationRequest | None,
+    outcome: Outcome | None,
+    total: int,
+    refusal: str | None,
+    explanation: str | None,
+    language: str,
+    display_decimals: int,
+) -> Event:
+    """The ``result`` event (see the route's contract)."""
+    rows = outcome.rows if outcome is not None else []
+    decimals = (
+        outcome.decimals
+        if outcome is not None and outcome.decimals
+        else common_decimals([r.value for r in rows if r.value is not None], display_decimals)
+    )
+    return {
+        "type": "result",
+        "request": request.to_json() if request is not None else None,
+        "rows": [
+            {
+                "documentId": row.document_id,
+                "status": row.status,
+                "value": exact(row.value) if row.value is not None else None,
+                "display": display(row.value, decimals, language)
+                if row.value is not None
+                else None,
+                "unit": row.unit,
+                "currency": row.currency,
+                "excerpt": row.excerpt if row.status == USED else None,
+            }
+            for row in rows
+        ],
+        "results": [
+            {
+                "operation": figure.operation,
+                "value": exact(figure.value),
+                "display": figure.display,
+                "documentIds": list(figure.document_ids),
+                "fromDocumentId": figure.from_document_id,
+                "toDocumentId": figure.to_document_id,
+                "percent": exact(figure.percent) if figure.percent is not None else None,
+                "percentDisplay": figure.percent_display,
+            }
+            for figure in (outcome.results if outcome is not None else [])
+        ],
+        "currency": outcome.currency if outcome is not None else None,
+        "unit": outcome.unit if outcome is not None else None,
+        "notes": list(outcome.notes) if outcome is not None else [],
+        "documentsUsed": outcome.used if outcome is not None and refusal is None else 0,
+        "documentsTotal": total,
+        "explanation": explanation,
+        "refusal": refusal,
+    }
+
+
+class CalculationService:
+    """Calculations of one agent: the configuration, the slots, and the run itself."""
+
+    def __init__(self, settings: Settings, *, client: httpx.AsyncClient | None = None) -> None:
+        self.settings = settings
+        self.config = settings.projects.calculation
+        self._client = client  # tests inject one; None builds a client per model call
+        self._running = 0
+
+    @property
+    def available(self) -> bool:
+        """True when calculations are on and the model URL is a loopback http(s) URL."""
+        return self.config.enabled and model_url(self.settings.research) is not None
+
+    def reserve(self) -> Slot | None:
+        """Take a slot; None when ``max_concurrent`` calculations already run."""
+        if self._running >= self.config.max_concurrent:
+            return None
+        self._running += 1
+        return Slot(self)
+
+    def too_many(self, document_ids: Sequence[str]) -> Event | None:
+        """The immediate refusal for more than ``max_documents`` documents; None otherwise."""
+        if len(document_ids) <= self.config.max_documents:
+            return None
+        return result_event(
+            request=None,
+            outcome=None,
+            total=len(document_ids),
+            refusal=REFUSAL_TOO_MANY_DOCUMENTS,
+            explanation=None,
+            language="en",
+            display_decimals=self.config.display_decimals,
+        )
+
+    async def run(
+        self,
+        paths: ProjectPaths,
+        question: str,
+        language: str,
+        document_ids: Sequence[str],
+        is_disconnected: Disconnected,
+        *,
+        ordered: bool = False,
+    ) -> AsyncIterator[Event]:
+        """The events of one calculation (see the module docstring).
+
+        ``ordered`` says the documents come in the order of their periods, so ``change`` can
+        go from the first to the last.
+        """
+        started = time.monotonic()
+        deadline = started + self.config.time_limit_s
+        project_id = paths.project_id
+        total = len(document_ids)
+
+        def remaining() -> float:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise _TimeLimit
+            return left
+
+        executor: ThreadPoolExecutor | None = None
+        reader: _Reader | None = None
+        try:
+            try:
+                async with asyncio.timeout(remaining()):
+                    parsed = await parse_request(
+                        question, self.settings.research, self.config, client=self._client
+                    )
+            except TimeoutError:
+                raise _TimeLimit from None
+            except ModelUnavailable as exc:
+                logger.warning("Project %s: calculation: model unavailable (%s)", project_id, exc)
+                yield {"type": "error", "code": ERROR_MODEL_UNAVAILABLE}
+                return
+            if isinstance(parsed, str):
+                logger.info("Project %s: calculation refused: %s", project_id, parsed)
+                yield result_event(
+                    request=None,
+                    outcome=None,
+                    total=total,
+                    refusal=parsed,
+                    explanation=None,
+                    language=language,
+                    display_decimals=self.config.display_decimals,
+                )
+                return
+            request = parsed
+            logger.info(
+                "Project %s: calculation of %s over %d document(s)",
+                project_id,
+                ", ".join(request.operations),
+                total,
+            )
+            yield {"type": "request", "request": request.to_json()}
+
+            loop = asyncio.get_running_loop()
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="polder-calculation")
+            reader = _Reader(self, paths, request)
+            rows: list[Row] = []
+            for done, document_id in enumerate(document_ids, start=1):
+                if await is_disconnected():
+                    logger.info(
+                        "Project %s: calculation stopped: client gone after %d of %d document(s)",
+                        project_id,
+                        done - 1,
+                        total,
+                    )
+                    return
+                try:
+                    async with asyncio.timeout(remaining()):
+                        row = await loop.run_in_executor(executor, reader.read, document_id)
+                except TimeoutError:
+                    raise _TimeLimit from None
+                rows.append(row)
+                yield {"type": "progress", "done": done, "total": total}
+            remaining()
+
+            outcome = compute(
+                rows,
+                request.operations,
+                ordered=ordered,
+                display_decimals=self.config.display_decimals,
+                percent_decimals=self.config.percent_decimals,
+                language=language,
+            )
+            explanation: str | None = None
+            if outcome.refusal is None:
+                try:
+                    async with asyncio.timeout(remaining()):
+                        explanation = await explain(
+                            request,
+                            outcome,
+                            total,
+                            language,
+                            self.settings.research,
+                            self.config,
+                            client=self._client,
+                        )
+                except (TimeoutError, _TimeLimit):
+                    explanation = None
+            counts: dict[str, int] = {}
+            for row in outcome.rows:
+                counts[row.status] = counts.get(row.status, 0) + 1
+            logger.info(
+                "Project %s: calculation done in %.1f s: %d of %d document(s) used, rows %s, "
+                "refusal %s, explanation %s",
+                project_id,
+                time.monotonic() - started,
+                outcome.used if outcome.refusal is None else 0,
+                total,
+                counts,
+                outcome.refusal,
+                "model" if explanation is not None else "none",
+            )
+            yield result_event(
+                request=request,
+                outcome=outcome,
+                total=total,
+                refusal=outcome.refusal,
+                explanation=explanation,
+                language=language,
+                display_decimals=self.config.display_decimals,
+            )
+        except _TimeLimit:
+            logger.warning(
+                "Project %s: calculation over its time limit (%.0f s)",
+                project_id,
+                self.config.time_limit_s,
+            )
+            yield {"type": "error", "code": ERROR_TIME_LIMIT}
+        except Exception as exc:
+            logger.error("Project %s: calculation failed (%s)", project_id, type(exc).__name__)
+            yield {"type": "error", "code": ERROR_INTERNAL}
+        finally:
+            if executor is not None:
+                if reader is not None:
+                    # In the worker thread, after a read still running (its parse process
+                    # has its own time limit); the thread ends after that.
+                    executor.submit(reader.close)
+                executor.shutdown(wait=False)

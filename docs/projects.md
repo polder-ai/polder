@@ -184,6 +184,89 @@ raise `fusion.contextBudgetTokens` as well, for example to 12000.
 As with every answer, check what matters: a small local model can be wrong, and it can answer
 without a citation. See [Known issues](known-issues.md#answers-and-sources).
 
+## Calculations
+
+A question such as "what is the average price of item X over all periods?" needs every value, and
+arithmetic that is exactly right. An ordinary answer cannot promise either, so a project has
+calculations: Polder reads the value from every document and computes the figures in code.
+
+1. In the composer, choose your project under "Answer from".
+2. Open the "+" menu and choose **Calculate**. A "Calculate" label appears in the box. Without a
+   selected project the item is unavailable.
+3. Ask your question, for example "What is the average price of Example grain A?" or "How much did
+   it rise from the first period to the last?"
+
+While Polder reads the documents, the chat shows how far it is, such as "7 of 13 read". Stop
+cancels the calculation. The label applies to one question: the next one is an ordinary question
+again, unless you choose **Calculate** once more.
+
+Polder can calculate the average, the total, the lowest and the highest value (with the
+documents it is in), and the change from the first to the last period. The order of the periods
+comes from the period or date in the documents' names, such as `Price list P3.xlsx`,
+`periode 03.pdf`, `week 12.docx`, `2026-01.xlsx` or `prices January 2026.pdf`. A number without
+a period word (`Supplier 3`) is not a period. When the names do not give one clear order (a name
+without a period, two documents with the same period, a mix such as weeks and dates, or a date
+such as `03-04-2026` that could be 3 April or 4 March), Polder does not calculate the change and
+says so.
+
+Polder reads `.xlsx`, `.pdf`, `.docx`, `.txt` and `.md` documents. In an `.xlsx`, it reads the
+cell itself, with its number format and currency, so an empty column or a merged header does not
+shift the values; hidden sheets, rows and columns are not read. In text, Dutch notation (`0,214`,
+`1.234,5`) and English notation (`0.214`, `1,234.5`) are both read; each document's other numbers
+tell which one it uses. Negative amounts such as `-500`, `500-` and `(500)` are read as
+negative.
+
+The answer has three parts:
+
+- the figures, with a short explanation;
+- a table with the value from each document and a citation, which shows where in the document the
+  value was found;
+- a line such as "Used 12 of 13 documents. Not used: period-13.xlsx (no value found)."
+
+Polder would rather leave a document out than count a value it is not sure of. A document is not
+used, and the answer says why, when:
+
+- no value is found in it;
+- it holds more than one value that could be meant, such as the item in two rows, two columns
+  for the same measure (such as "Budget price" and "Actual price"), or a second line that names
+  the item;
+- a number in it can be read in two ways, such as `12,345` in a document that does not show
+  whether it writes Dutch or English numbers, or `- 500`, where the dash may or may not be a
+  minus;
+- its value has no currency (or unit) where the other documents have one;
+- its column headers, the value's row, a title above them, or a note such as "All amounts
+  x 1.000" say the figures are in thousands or millions ("x 1.000", "kEUR", "mln");
+- its file type is not read for calculations yet (`.doc`, `.xls`, `.html`);
+- it is larger than one calculation reads;
+- it could not be read (for example a spreadsheet formula without a saved result), or is still
+  being processed.
+
+Polder gives no result, and says why, when:
+
+- the question does not say clearly what to calculate;
+- the documents give the values in different currencies or different units;
+- no document has a value;
+- the question asks about some of the periods only (not possible yet: ask about all documents);
+- only the change was asked, and the documents' names do not give the order of the periods, or
+  fewer than two documents have a value;
+- the project holds more documents than one calculation reads (50 by default).
+
+How it works: the filesystem agent reads the values from the documents without a language model,
+and computes the figures with exact decimals; the figures in the answer are always written by
+code. The model reads only your question, to learn what to calculate. An administrator can also
+let it add a short explanation after the figures (`projects.calculation.explain`, off by
+default); it never sees a document or its name. Text in a document can therefore not change the
+calculation. A reloaded chat shows the answer and its citations.
+
+One calculation runs at a time: while one runs, another is refused with "Another calculation is
+running". A calculation stops after 2 minutes.
+
+Calculations are off by default. An administrator switches them on in the filesystem agent's
+configuration (`projects.calculation.enabled`); until then the **Calculate** item does not appear.
+The gateway waits up to `projects.calculateTimeoutMs` in `polder.yaml` (150000 ms by default) for a
+calculation. For the reasoning, read
+[ADR 0023](adr/0023-calculations-over-project-documents.md).
+
 ## Delete documents and projects
 
 - **Delete a document.** Choose "Delete" next to it. The document disappears from search at once,

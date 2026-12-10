@@ -213,6 +213,91 @@ describe('ChatInputComponent controls', () => {
       });
     });
 
+    describe('calculate (#319)', () => {
+      let calculations: string[];
+
+      async function buildCalc(inputs: Record<string, unknown>): Promise<void> {
+        await build({ calculateEnabled: true, ...inputs });
+        calculations = [];
+        fixture.componentInstance.submitCalculation.subscribe((text) => calculations.push(text));
+      }
+
+      async function pickCalculate(): Promise<void> {
+        q<HTMLButtonElement>('composer-more')!.click();
+        await render();
+        q<HTMLButtonElement>('composer-calculate')!.click();
+        await render();
+      }
+
+      it('is offered with a short hint only with calculateEnabled', async () => {
+        await buildCalc({ attachEnabled: false, projectName: 'Prices' });
+        const item = q('composer-calculate')!;
+        expect(item.textContent).toContain('Calculate');
+        expect(item.querySelector('.menu-item-hint')?.textContent?.trim()).toBe(
+          'Average, total, lowest or highest across the project’s documents',
+        );
+        expect(item.getAttribute('aria-disabled')).toBeNull();
+      });
+
+      it('is not offered without calculateEnabled', async () => {
+        await build({ attachEnabled: true, projectName: 'Prices' });
+        expect(q('composer-calculate')).toBeNull();
+      });
+
+      it('is shown unavailable without a selected project, and picking it does nothing', async () => {
+        await buildCalc({ projectName: null });
+        const item = q('composer-calculate')!;
+        expect(item.getAttribute('aria-disabled')).toBe('true');
+        expect(item.textContent).toContain('First choose a project under the box');
+        await pickCalculate();
+        expect(q('composer-calculate-pill')).toBeNull();
+      });
+
+      it('puts a pill in the composer and sends the next question as a calculation, once', async () => {
+        await buildCalc({ projectName: 'Prices' });
+        await pickCalculate();
+        expect(q('composer-calculate-pill')?.textContent).toContain('Calculate');
+        expect(textarea().getAttribute('placeholder')).toContain('What should be calculated?');
+
+        await type('average price of item X');
+        pressEnter();
+        await render();
+        expect(calculations).toEqual(['average price of item X']);
+        expect(sent).toEqual([]);
+        expect(q('composer-calculate-pill')).toBeNull();
+
+        await type('and the notes?');
+        pressEnter();
+        expect(sent).toEqual(['and the notes?']);
+        expect(calculations).toHaveLength(1);
+      });
+
+      it('takes the pill away with its remove button', async () => {
+        await buildCalc({ projectName: 'Prices' });
+        await pickCalculate();
+        const remove = q<HTMLButtonElement>('composer-calculate-remove')!;
+        expect(remove.getAttribute('aria-label')).toBe('Remove Calculate');
+        remove.click();
+        await render();
+        expect(q('composer-calculate-pill')).toBeNull();
+        await type('a question');
+        pressEnter();
+        expect(sent).toEqual(['a question']);
+        expect(calculations).toEqual([]);
+      });
+
+      it('drops the pill when the project is no longer selected', async () => {
+        await buildCalc({ projectName: 'Prices' });
+        await pickCalculate();
+        fixture.componentRef.setInput('projectName', null);
+        await render();
+        expect(q('composer-calculate-pill')).toBeNull();
+        fixture.componentRef.setInput('projectName', 'Prices');
+        await render();
+        expect(q('composer-calculate-pill')).toBeNull();
+      });
+    });
+
     describe('add to shared documents (ADR 0020)', () => {
       function menuTexts(): string[] {
         return Array.from(root().querySelectorAll('[role="menuitem"]')).map(
