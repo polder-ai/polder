@@ -1684,3 +1684,84 @@ def test_written_pins_never_put_a_file_name_and_its_hash_on_one_line(tmp_path):
         for line in text.splitlines():
             if re.search(r"[0-9a-f]{64}", line):
                 assert re.match(r"^\s*(-\s+)?sha256: \"[0-9a-f]{64}\"$", line), line
+
+
+# ---------------------------------------------------------------------------
+# Free disk space before the download (#279)
+# ---------------------------------------------------------------------------
+
+
+def _usage(free):
+    return lambda _path: type("Usage", (), {"total": free * 2, "used": free, "free": free})()
+
+
+def test_a_download_that_does_not_fit_stops_before_anything_is_fetched(
+    tmp_path, monkeypatch, capsys
+):
+    entry = _gguf(tmp_path, size=5_000_000_000)
+
+    def must_not_run(*_args, **_kwargs):
+        raise AssertionError("nothing may be downloaded without the space for it")
+
+    monkeypatch.setattr(dm, "download_gguf", must_not_run)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(1_000_000_000))
+    rc = dm.cmd_download([entry], accepted=[], allow_unpinned=False)
+
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "not enough free disk space" in err
+    assert "5.0 GB" in err
+    assert "1.0 GB are free" in err
+
+
+def test_the_space_check_counts_only_what_is_still_missing(tmp_path, monkeypatch):
+    present = _gguf(tmp_path, name="present", target_path="models/present.gguf", size=8)
+    present.target_path.parent.mkdir(parents=True)
+    present.target_path.write_bytes(b"12345678")
+    resumed = _gguf(tmp_path, name="resumed", target_path="models/resumed.gguf", size=100)
+    _part(resumed).write_bytes(b"x" * 60)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(40))
+
+    assert dm.space_problems([present, resumed]) == []
+
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(39))
+    assert len(dm.space_problems([present, resumed])) == 1
+
+
+def test_the_space_check_skips_entries_without_a_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(0))
+
+    assert dm.space_problems([_gguf(tmp_path)]) == []
+
+
+def test_the_space_check_counts_a_pinned_right_size_file_as_present(tmp_path, monkeypatch):
+    entry = _gguf(tmp_path, size=100)
+    entry.target_path.parent.mkdir(parents=True)
+    entry.target_path.write_bytes(b"x" * 100)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(0))
+
+    assert dm.space_problems([entry]) == []
+
+
+@pytest.mark.parametrize(("pin", "on_disk"), [(None, 100), (PAYLOAD_SHA, 30)])
+def test_the_space_check_counts_an_unpinned_or_wrong_size_file_in_full(
+    tmp_path, monkeypatch, pin, on_disk
+):
+    entry = _gguf(tmp_path, size=100, sha256=pin)
+    entry.target_path.parent.mkdir(parents=True)
+    entry.target_path.write_bytes(b"x" * on_disk)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(100))
+    assert dm.space_problems([entry]) == []
+
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(99))
+    assert len(dm.space_problems([entry])) == 1
+
+
+def test_an_existing_file_survives_a_failed_fetch(tmp_path, monkeypatch):
+    entry = _gguf(tmp_path, size=len(PAYLOAD))
+    entry.target_path.parent.mkdir(parents=True)
+    entry.target_path.write_bytes(b"x" * len(PAYLOAD))
+    monkeypatch.setattr(dm, "fetch_verified", lambda *_args, **_kwargs: None)
+
+    assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dm.Downloader())
+    assert entry.target_path.read_bytes() == b"x" * len(PAYLOAD)

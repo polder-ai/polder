@@ -57,6 +57,7 @@
       "recommended": "Recommended profile:",
       "recommendedTag": "(recommended)",
       "notRecommendedTag": "(not recommended for this computer)",
+      "download": "download {{ download }}, about {{ disk }} free advised, about {{ minutes }} min at {{ speed }} Mbit/s",
       "choose": "Profile to use",
       "confirm": "Use this profile",
       "none": "No hardware profile fits this computer. Try again, or see the documentation for the hardware profiles."
@@ -73,7 +74,8 @@
         "body": "Downloading connects, over HTTPS and only for this download, to:",
         "cdn": "a fixed list of Hugging Face download servers that huggingface.co sends the files from (the documentation lists them under \"Model downloads\")",
         "nothingElse": "{{ product }} sends no documents and no questions. After setup it makes no connections outside this computer.",
-        "sizes": "Known limitation: the size of the download is not shown before it starts. The sizes appear in the progress once each file starts.",
+        "size": "The download is about {{ download }} (about {{ minutes }} min at {{ speed }} Mbit/s); about {{ disk }} free in the models folder leaves room to spare. Before it starts, setup checks that the download itself fits and stops when it does not.",
+        "sizeUnknown": "Before it starts, setup checks that the download fits in the models folder and stops when it does not. The sizes appear in the progress once each file starts.",
         "confirm": "Yes, download now"
       },
       "pack": "Import a model pack",

@@ -24,6 +24,7 @@ import {
   type StatusView,
   type WizardMemory,
   deriveStep,
+  downloadFigures,
   pollFailure,
   folderWarnings,
   formatBytes,
@@ -377,6 +378,29 @@ describe('profileChoices and hardwareResult', () => {
     expect(notRecommended(withSmaller, 'cpu-4gb')).toBe(true);
     expect(notRecommended(withSmaller, 'cpu-16gb')).toBe(false);
     expect(notRecommended(withSmaller, 'unknown')).toBe(false);
+  });
+
+  it('gives the download figures of a profile from the hardware result', () => {
+    const withSizes = {
+      ...result,
+      downloads: { 'cpu-16gb': { download_bytes: 23_800_000_000, disk_bytes: 29_750_000_000 } },
+      download_mbit_s: 100,
+    } as SetupHardwareResult;
+
+    expect(downloadFigures(withSizes, 'cpu-16gb', 'en')).toEqual({
+      download: '23.8 GB',
+      disk: '29.8 GB',
+      minutes: 32,
+      speed: 100,
+    });
+    expect(downloadFigures(withSizes, 'cpu-16gb', 'nl')?.download).toBe('23,8 GB');
+    expect(downloadFigures(withSizes, 'gpu-24gb', 'en')).toBeNull();
+    expect(downloadFigures(result, 'cpu-16gb', 'en')).toBeNull();
+    expect(downloadFigures(withSizes, null, 'en')).toBeNull();
+    const empty = { download_bytes: 0, disk_bytes: 0 };
+    const odd = { download_bytes: Number.NaN, disk_bytes: 1 };
+    expect(downloadFigures({ ...withSizes, downloads: { x: empty } }, 'x', 'en')).toBeNull();
+    expect(downloadFigures({ ...withSizes, downloads: { x: odd } }, 'x', 'en')).toBeNull();
   });
 
   it('reads the result of a succeeded hardware job only', () => {

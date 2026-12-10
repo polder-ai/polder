@@ -1554,8 +1554,48 @@ def _step_hardware(with_llama: Path | None) -> int:
             )
         ),
     ]
+    result.update(profile_downloads(ROOT / "tools" / "models.yaml", profile_ids(result)))
     _emit("result", {**result, "state_file": str(path), "hardware": report.to_dict()})
     return 0
+
+
+def profile_ids(result: Mapping[str, Any]) -> list[str]:
+    """Every profile the wizard can offer from a hardware result, as ``profileChoices`` does."""
+    ids = [result.get("profile_to_use"), result.get("profile_id")]
+    ids += [c.get("profile_id") for c in result.get("candidates", []) if isinstance(c, dict)]
+    return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))
+
+
+def profile_downloads(models_yaml: Path, ids: Sequence[str]) -> dict[str, Any]:
+    """Download size and disk space per profile, from ``tools/models.yaml`` (#279).
+
+    ``downloads`` maps each id to ``download_bytes`` (the ``size`` of its ``kind: gguf``
+    entries) and ``disk_bytes`` (that plus ``download_estimate.headroom_fraction``);
+    ``download_mbit_s`` is the speed the wizard states a rough time for. Empty when the file
+    or its ``download_estimate`` block cannot be read: the wizard then shows no figures.
+    """
+    from polder_sdk.model_fit import load_inventory
+
+    try:
+        raw = yaml.safe_load(models_yaml.read_text(encoding="utf-8")) or {}
+        estimate = raw.get("download_estimate") if isinstance(raw, dict) else None
+        if not isinstance(estimate, dict):
+            return {}
+        headroom = float(estimate["headroom_fraction"])
+        speed = float(estimate["reference_mbit_s"])
+        models = load_inventory(models_yaml).models
+    except (OSError, ValueError, TypeError, KeyError, ProfileError, yaml.YAMLError):
+        return {}
+    if not (0 <= headroom <= 10 and 0 < speed <= 1e6):
+        return {}
+    downloads = {}
+    for profile_id in ids:
+        size = sum(m.size_bytes for m in models if m.wanted_by(profile_id))
+        downloads[profile_id] = {
+            "download_bytes": size,
+            "disk_bytes": int(size * (1 + headroom)),
+        }
+    return {"downloads": downloads, "download_mbit_s": speed}
 
 
 def _step_configs(root: Path) -> int:

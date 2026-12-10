@@ -166,8 +166,19 @@ text field only.
 To copy the path of a pack: on macOS, hold Option, right-click the file, and choose **Copy as
 Pathname**. On Windows, hold Shift, right-click the file, and choose **Copy as path**.
 
-Known limitation: the wizard does not show the total size of a download before it starts. The
-size of each file appears in the progress once that file starts.
+Each profile in the hardware step shows its download size, the free disk space advised for it,
+and a rough download time at a stated connection speed; the download confirmation names the size
+and the space again. The figures come from the `size` fields in `tools/models.yaml`: the sum of
+the profile's GGUF files, with `download_estimate.headroom_fraction` on top for the advised space
+and `download_estimate.reference_mbit_s` for the time. Hugging Face snapshots (the bge-m3
+tokenizer and the reranker, about 0.5 GB together) have no size there and are not counted. The
+largest Apple Silicon profiles show about 23.3 GB of GGUF files and advise about 29.1 GB free.
+
+Before anything downloads, `tools/download-models.py` checks that the GGUF files still to fetch
+fit in the free space of the models folder, with no margin: a file that is already there counts
+as free space, because the download keeps it when it verifies and deletes it first when it does
+not. When the space is short it stops with a message that names the space needed and the space
+free.
 
 None of the current models needs a license to be accepted before the download.
 

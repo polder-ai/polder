@@ -498,6 +498,42 @@ describe('SetupPageComponent', () => {
     expect(q('models-profile')!.textContent).toBe('cpu-4gb');
   });
 
+  it('shows the download and disk space of every choice and names them before the download', async () => {
+    gateway.status(status());
+    gateway.on(
+      'POST /api/setup/hardware',
+      ok(
+        job({
+          state: 'succeeded',
+          result: {
+            ...HARDWARE,
+            downloads: {
+              'cpu-16gb': { download_bytes: 3_900_000_000, disk_bytes: 4_875_000_000 },
+              'cpu-8gb': { download_bytes: 1_200_000_000, disk_bytes: 1_500_000_000 },
+            },
+            download_mbit_s: 100,
+          },
+        }),
+        202,
+      ),
+    );
+    render();
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    expect(q('profile-download-cpu-16gb')!.textContent).toContain('download 3.9 GB');
+    expect(q('profile-download-cpu-16gb')!.textContent).toContain('about 4.9 GB free advised');
+    expect(q('profile-download-cpu-16gb')!.textContent).toContain('6 min at 100 Mbit/s');
+    expect(q('profile-download-cpu-8gb')!.textContent).toContain('download 1.2 GB');
+
+    await click('confirm-profile');
+    await until(() => step() === 'models', 'the models step');
+    await click('download');
+    const note = q('size-note')!.textContent!;
+    expect(note).toContain('about 3.9 GB');
+    expect(note).toContain('about 4.9 GB free');
+    expect(note).not.toContain('Known limitation');
+  });
+
   it('moves the focus to the heading of a new step', async () => {
     gateway.status(status());
     await throughHardware();

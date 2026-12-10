@@ -74,6 +74,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import ssl
 import stat
 import sys
@@ -1786,6 +1787,57 @@ def cmd_list(entries: Sequence[ModelEntry]) -> int:
     return 0
 
 
+def _existing_folder(path: Path) -> Path:
+    """The nearest folder of ``path`` that exists, for the free-space figure of its volume."""
+    for candidate in path.parents:
+        if candidate.is_dir():
+            return candidate
+    return Path(path.anchor or ".")
+
+
+def space_problems(entries: Sequence[ModelEntry]) -> list[str]:
+    """Volumes that lack room for the GGUF files the download still has to fetch (#279).
+
+    Counts each ``kind: gguf`` entry with a ``size``, less the bytes its ``.part`` file holds.
+    A pinned entry whose target already has that size counts as present. A same-size file
+    with the wrong hash is then downloaded again without being counted; that rare case is
+    accepted rather than hashing every file here. An existing file is never subtracted: the
+    download keeps it until the new one verifies. No margin: this checks that the download
+    fits, nothing more. Hugging Face snapshots have no size in ``models.yaml`` and are not
+    counted. Checked before anything downloads.
+    """
+    needed: dict[int, tuple[Path, int]] = {}
+    for entry in entries:
+        if entry.kind != "gguf" or not entry.size or entry.target_path is None:
+            continue
+        target = entry.target_path
+        kept = 0
+        with contextlib.suppress(OSError):
+            if entry.sha256 and target.is_file() and target.stat().st_size == entry.size:
+                continue
+            part = target.with_name(target.name + ".part")
+            if part.is_file():
+                kept = min(part.stat().st_size, entry.size)
+        folder = _existing_folder(target)
+        try:
+            device = folder.stat().st_dev
+        except OSError:
+            continue
+        anchor, total = needed.get(device, (folder, 0))
+        needed[device] = (anchor, total + entry.size - kept)
+    problems = []
+    for anchor, total in needed.values():
+        try:
+            free = shutil.disk_usage(anchor).free
+        except OSError:
+            continue
+        if total > free:
+            problems.append(
+                f"{anchor}: the models need {total / 1e9:.1f} GB, {free / 1e9:.1f} GB are free"
+            )
+    return problems
+
+
 def cmd_download(
     entries: Sequence[ModelEntry],
     *,
@@ -1802,6 +1854,16 @@ def cmd_download(
         for entry in refused:
             print(f"[license] REFUSED: {license_refusal_message(entry)}", file=sys.stderr)
         print("[download] nothing was downloaded.", file=sys.stderr)
+        return 2
+    space = space_problems(entries)
+    if space:
+        for line in space:
+            print(f"[download] REFUSED, not enough free disk space: {line}", file=sys.stderr)
+        print(
+            "[download] nothing was downloaded. Free up space, or move the models folder "
+            "(paths.modelsDir in polder.yaml) to a disk with more room.",
+            file=sys.stderr,
+        )
         return 2
 
     rc = 0

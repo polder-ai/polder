@@ -57,6 +57,7 @@
       "recommended": "Aanbevolen profiel:",
       "recommendedTag": "(aanbevolen)",
       "notRecommendedTag": "(niet aanbevolen voor deze computer)",
+      "download": "download {{ download }}, ongeveer {{ disk }} vrij aangeraden, ongeveer {{ minutes }} min bij {{ speed }} Mbit/s",
       "choose": "Te gebruiken profiel",
       "confirm": "Dit profiel gebruiken",
       "none": "Geen hardwareprofiel past bij deze computer. Probeer het opnieuw, of kijk in de documentatie welke hardwareprofielen er zijn."
@@ -73,7 +74,8 @@
         "body": "Downloaden maakt via HTTPS, en alleen voor deze download, verbinding met:",
         "cdn": "een vaste lijst downloadservers van Hugging Face waar huggingface.co de bestanden vandaan laat komen (de documentatie noemt ze onder \"Model downloads\")",
         "nothingElse": "{{ product }} stuurt geen documenten en geen vragen mee. Na de installatie maakt het geen verbindingen buiten deze computer.",
-        "sizes": "Bekende beperking: de grootte van de download staat er niet bij voordat die begint. De groottes verschijnen in de voortgang zodra een bestand begint.",
+        "size": "De download is ongeveer {{ download }} (ongeveer {{ minutes }} min bij {{ speed }} Mbit/s); met ongeveer {{ disk }} vrij in de modellenmap is er ruimte over. Voordat de download begint, kijkt de installatie of die past, en stopt als dat niet zo is.",
+        "sizeUnknown": "Voordat de download begint, kijkt de installatie of die in de modellenmap past, en stopt als dat niet zo is. De groottes verschijnen in de voortgang zodra een bestand begint.",
         "confirm": "Ja, nu downloaden"
       },
       "pack": "Een modelpakket importeren",

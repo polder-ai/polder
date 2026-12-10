@@ -142,9 +142,21 @@ export interface ProfileRecommendation {
   state_file: string;
 }
 
+/** What one profile downloads, from the `size` fields in `tools/models.yaml`. */
+export interface ProfileDownload {
+  /** The profile's GGUF files, in bytes (Hugging Face snapshots are not counted). */
+  download_bytes: number;
+  /** The free space the wizard asks for: the download plus headroom. */
+  disk_bytes: number;
+}
+
 /** `result` of a succeeded `hardware` job: the recommendation and the report it is based on. */
 export interface SetupHardwareResult extends ProfileRecommendation {
   hardware: HardwareReport;
+  /** Per profile the wizard offers; absent when `tools/models.yaml` gives no estimate. */
+  downloads?: Record<string, ProfileDownload>;
+  /** The connection speed the rough download time is stated for, in Mbit/s. */
+  download_mbit_s?: number;
 }
 
 /** `result` of a succeeded `download-models` or `import-pack` job. */
