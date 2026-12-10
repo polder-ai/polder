@@ -188,6 +188,33 @@ free.
 
 None of the current models needs a license to be accepted before the download.
 
+## Test this computer (design, #313)
+
+An optional check on the last step ("Test this computer"), never needed to finish setup; while
+it runs, the finish button waits, and the test can be cancelled. The wizard calls
+`POST /api/setup/benchmark` (no body, the same guards as the other setup routes), and the gateway
+asks run-all for the `benchmark` setup job, which runs in Polder's supervisor, not in the
+gateway. It downloads nothing: it measures only the recorded profile, and only when its models
+are already on disk (run-all's job also takes a `profile`, which the gateway never sends).
+run-all runs it only during setup, because a running Polder's own models hold the memory the
+test needs. The
+prompt is synthetic and RAG-sized (`tools/bench-inference.py`'s method: temperature 0,
+prompt cache off, the server's own timings); no document is read.
+
+- **Which server.** When Polder's own inference server runs and holds the profile's model, the
+  test measures that server. When it holds another model, the test refuses rather than load a
+  second model next to it. Otherwise it starts llama-server as run-all would (same build, model,
+  context, and pin check) on 127.0.0.1 and a free port, with a random API key, and always stops
+  it: after the test, on a failure, and on a cancel or timeout (the job's process group on Linux
+  and macOS, a kill-on-close job object on Windows).
+- **Time limit.** `setup_jobs.benchmark.timeout_s` in `tools/run-all.yaml` (240 s), model load
+  included; the job runner kills the step 30 s later as a backstop.
+- **Result.** Time to first token and generation speed, compared with the thresholds in the same
+  block: slower than `slow_ttft_s` or `slow_generation_tok_s` recommends the next smaller profile
+  that runs here, at least as fast as both `fast_*` values the next larger one (ordered by memory
+  floor), otherwise keeping the profile. The job never changes the profile; the admin chooses. The
+  last result is recorded in `state.json` under `benchmark`, with the hardware fingerprint.
+
 ## Network use
 
 The download in the models step is the only part of setup that uses the network, and only after

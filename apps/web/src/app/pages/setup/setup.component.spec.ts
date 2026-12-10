@@ -1462,6 +1462,82 @@ describe('SetupPageComponent', () => {
     expect(gateway.calls.some((c) => c.path === '/api/setup/start-menu-shortcut')).toBe(false);
   });
 
+  it('tests this computer on request and shows the numbers and the advice (#313)', async () => {
+    gateway.status(ready({ folder: { state: 'set', path: '/docs' } }));
+    let polls = 0;
+    gateway.on('POST /api/setup/benchmark', () =>
+      ok({ id: 'bm1', kind: 'benchmark', state: 'running' }, 202),
+    );
+    gateway.on('GET /api/setup/jobs/bm1', () => {
+      polls++;
+      const done = polls > 1;
+      return ok({
+        id: 'bm1',
+        kind: 'benchmark',
+        state: done ? 'succeeded' : 'running',
+        progress: done
+          ? null
+          : { step: 'benchmark', step_index: 1, steps: 1, phase: 'loading', model: 'm.gguf' },
+        result: done
+          ? {
+              profile: 'cpu-16gb',
+              model: 'm.gguf',
+              source: 'started',
+              prompt_tokens: 3990,
+              prompt_tok_s: 200,
+              generation_tok_s: 61.5,
+              ttft_s: 2.4,
+              speed: 'fast',
+              verdict: 'larger',
+              recommended_profile: 'apple-silicon-32gb',
+            }
+          : null,
+        error: null,
+        startedAt: null,
+        endedAt: null,
+      });
+    });
+    render();
+    await until(() => step() === 'finish', 'the finish step');
+    expect(q('benchmark-numbers')).toBeNull();
+    await click('benchmark-start');
+    await until(() => q('benchmark-advice') !== null, 'the advice');
+    expect(q('benchmark-numbers')!.textContent).toContain('2.4');
+    expect(q('benchmark-numbers')!.textContent).toContain('61.5');
+    expect(q('benchmark-advice')!.getAttribute('data-verdict')).toBe('larger');
+    expect(q('benchmark-advice')!.textContent).toContain('apple-silicon-32gb');
+    // The test only recommends: nothing else was asked of the gateway.
+    const posts = gateway.calls.filter((c) => c.method === 'POST').map((c) => c.path);
+    expect(posts).toEqual(['/api/setup/benchmark']);
+  });
+
+  it('shows why the computer test failed and still lets setup finish (#313)', async () => {
+    gateway.status(ready({ folder: { state: 'set', path: '/docs' } }));
+    gateway.on('POST /api/setup/benchmark', () =>
+      ok({ id: 'bm2', kind: 'benchmark', state: 'running' }, 202),
+    );
+    gateway.on('GET /api/setup/jobs/bm2', () =>
+      ok({
+        id: 'bm2',
+        kind: 'benchmark',
+        state: 'failed',
+        progress: null,
+        result: null,
+        error: HTML,
+        startedAt: null,
+        endedAt: null,
+      }),
+    );
+    gateway.on('POST /api/setup/finish', ok({ reload: 'started' }, 202));
+    render();
+    await until(() => step() === 'finish', 'the finish step');
+    await click('benchmark-start');
+    await until(() => q('benchmark-failed') !== null, 'the failure');
+    expect(q('benchmark-failed')!.textContent).toContain(HTML);
+    await click('finish');
+    await until(() => gateway.calls.some((c) => c.path === '/api/setup/finish'), 'the finish');
+  });
+
   it('offers no Start menu shortcut outside a Windows bundle', async () => {
     gateway.status(ready({ folder: { state: 'set', path: '/docs' } }));
     render();

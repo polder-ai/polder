@@ -127,7 +127,16 @@
       "failures": "Een dienst start niet. `Polder.cmd doctor` (Windows), `./Polder.command doctor` (macOS) of `polder doctor` zegt waarom; het logboek toont `logs` op dezelfde manier.",
       "skipWait": "Toch verdergaan",
       "startMenu": "{{ product }} aan het Startmenu toevoegen, zodat Windows Zoeken het vindt",
-      "startMenuFailed": "{{ product }} kon niet aan het Startmenu worden toegevoegd. Haal het vinkje weg om zonder af te ronden:"
+      "startMenuFailed": "{{ product }} kon niet aan het Startmenu worden toegevoegd. Haal het vinkje weg om zonder af te ronden:",
+      "benchmark": {
+        "body": "Optioneel: test hoe snel deze computer het taalmodel van het profiel draait. Dit duurt hooguit vijf minuten, gebruikt alleen de modellen die al op deze computer staan en verandert niets.",
+        "start": "Deze computer testen",
+        "numbers": "Eerste woorden na {{ ttft }} s, daarna {{ speed }} tokens per seconde, bij een vraag met {{ tokens }} tokens aan bronnen.",
+        "keep": "Advies: houd het profiel {{ profile }}.",
+        "smaller": "Advies: deze computer antwoordt traag met dit profiel. Het kleinere profiel {{ profile }} past beter; kies het door de installatie opnieuw te doorlopen als je wilt.",
+        "larger": "Advies: deze computer heeft snelheid over. Het grotere profiel {{ profile }} draait hier ook; kies het door de installatie opnieuw te doorlopen als je wilt.",
+        "failed": "De test is niet afgerond. De installatie kan zonder verder:"
+      }
     },
     "index": {
       "title": "Je documenten indexeren",
@@ -187,7 +196,8 @@
       "configs": "De configuratie aanmaken.",
       "record": "Het hardwareprofiel opslaan.",
       "filesystem-root": "De documentenmap opslaan.",
-      "restart": "De diensten opnieuw starten."
+      "restart": "De diensten opnieuw starten.",
+      "benchmark": "Deze computer testen (hooguit enkele minuten)."
     }
   },
   "path": {

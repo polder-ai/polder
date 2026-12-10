@@ -1014,6 +1014,41 @@ def record_profile_state(
     return path
 
 
+BENCHMARK_KEY = "benchmark"
+
+
+def record_benchmark(
+    entry: Mapping[str, Any],
+    report: HardwareReport,
+    *,
+    path: Path | None = None,
+    now: datetime | None = None,
+) -> Path:
+    """Write the last "Test this computer" result into ``state.json`` under ``benchmark`` (#313).
+
+    ``entry`` holds numbers and profile ids only (``tools/setup_bench.py``), never a prompt.
+    The hardware fingerprint tells a later reader whether the result is for this hardware. The
+    ``profile`` entry and every other entry are kept: a result never changes the profile. The
+    write is atomic, as in :func:`record_profile_state`.
+
+    Raises:
+        ProfileError: the existing file is not valid JSON (it is left untouched).
+        OSError: the file cannot be written.
+    """
+    path = path or state_file()
+    document = _read_state_document(path)
+    document[BENCHMARK_KEY] = {
+        **dict(entry),
+        "measured_at": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
+        "hardware_fingerprint": hardware_fingerprint(report),
+    }
+    paths.ensure_private_dir(path.parent)
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+    return path
+
+
 def hardware_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
     """Plain-English differences between two :func:`hardware_summary` results."""
     labels = {

@@ -121,6 +121,14 @@ export class SetupApiService {
     return this.json<SetupJobRef>('POST', '/start-menu-shortcut', undefined, signal);
   }
 
+  /**
+   * "Test this computer" (#313): run-all measures the recorded profile's model, already on disk,
+   * and recommends a profile. Optional: setup never needs it. Takes no body.
+   */
+  benchmark(signal?: AbortSignal): Promise<SetupJobRef> {
+    return this.json<SetupJobRef>('POST', '/benchmark', undefined, signal);
+  }
+
   job(id: string, signal?: AbortSignal): Promise<SetupJob> {
     return this.json<SetupJob>('GET', `/jobs/${encodeURIComponent(id)}`, undefined, signal);
   }
