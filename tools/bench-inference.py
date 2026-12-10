@@ -53,7 +53,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path, PurePath, PureWindowsPath
@@ -446,10 +446,16 @@ class LlamaServer:
         base_url: str,
         timeout_s: float,
         opener: urllib.request.OpenerDirector | None = None,
+        *,
+        deadline: float | None = None,
+        environ: Mapping[str, str] | None = None,
     ) -> None:
+        """``deadline`` (``time.monotonic()``): no request waits past it (the setup test, #313).
+        ``environ`` is where the API key is looked up (default: the process environment)."""
         self._base_url = base_url.rstrip("/")
         self._timeout_s = timeout_s
-        self._auth = llama_auth_headers(self._base_url)
+        self._deadline = deadline
+        self._auth = llama_auth_headers(self._base_url, environ)
         if opener is None:
             opener = direct_opener()
             opener.add_handler(_RefuseRedirect())
@@ -519,6 +525,11 @@ class LlamaServer:
         self, method: str, path: str, body: dict[str, Any] | None = None, timeout_s: float = 0.0
     ) -> dict[str, Any]:
         timeout_s = timeout_s or self._timeout_s
+        if self._deadline is not None:
+            left = self._deadline - time.monotonic()
+            if left <= 0:
+                raise BenchError(f"{path}: the time limit was reached", exit_code=EXIT_FAILED)
+            timeout_s = min(timeout_s, left)
         data = json.dumps(body).encode("utf-8") if body is not None else None
         request = urllib.request.Request(f"{self._base_url}{path}", data=data, method=method)
         if data is not None:

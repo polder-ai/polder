@@ -3382,6 +3382,9 @@ class SupervisorControl:
                     "error": "Polder is set up already; to change the profile or the models, see "
                     "docs/operations/setup-wizard.md"
                 }
+            if kind in setup_jobs.SETUP_ONLY_KINDS and self.mode != "setup":
+                # A running Polder's own models hold the memory the test would measure with.
+                return 409, {"error": "The computer test runs only during setup"}
         return self.jobs.submit(kind, args)
 
     def job(self, job_id: str) -> tuple[int, dict[str, Any]]:

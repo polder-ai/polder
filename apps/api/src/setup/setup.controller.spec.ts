@@ -147,6 +147,7 @@ describe('setup HTTP API', () => {
       ['post', '/api/setup/folder', { path: ABSOLUTE }],
       ['post', '/api/setup/libreoffice/find', undefined],
       ['post', '/api/setup/libreoffice', { enabled: false }],
+      ['post', '/api/setup/benchmark', undefined],
       ['get', '/api/setup/jobs/j1', undefined],
       ['post', '/api/setup/jobs/j1/cancel', undefined],
       ['post', '/api/setup/finish', undefined],
@@ -386,6 +387,21 @@ describe('setup HTTP API', () => {
       expect(authorized(channel).map((r) => r.body)).toEqual([
         { kind: 'start-menu-shortcut', args: {} },
       ]);
+    });
+
+    it('starts the computer test without arguments, whatever the body says (#313)', async () => {
+      channel.routes.set('POST /jobs', (req) => ({
+        status: 202,
+        body: { id: 'bm1', kind: (req.body as { kind: string }).kind, state: 'running' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/benchmark')).send({
+        profile: 'strix-halo-128gb',
+        path: ABSOLUTE,
+      });
+      expect(res.status).toBe(202);
+      expect(res.body).toEqual({ id: 'bm1', kind: 'benchmark', state: 'running' });
+      expect(authorized(channel).map((r) => r.body)).toEqual([{ kind: 'benchmark', args: {} }]);
     });
 
     it('answers a job in camelCase with its progress', async () => {

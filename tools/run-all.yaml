@@ -208,6 +208,21 @@ setup_jobs:
     max_results: 20
     max_scanned_per_folder: 5000
     timeout_s: 20
+  # "Test this computer" in the setup wizard (#313, tools/setup_bench.py): one synthetic
+  # prompt of prompt_tokens (about a RAG answer's sources) against a model already on disk,
+  # output_tokens generated. The whole test, model load included, ends within timeout_s.
+  # Slower than slow_ttft_s (time to first token) or slow_generation_tok_s: a smaller
+  # profile is recommended; at least as fast as both fast_* values: a larger one.
+  # Calibrated against #280 (one Mac, 7,400 tokens): Qwen3.5-4B 3.6 s / 72 tok/s,
+  # Qwen3.5-9B 6.4 s / 45 tok/s.
+  benchmark:
+    prompt_tokens: 4000
+    output_tokens: 64
+    timeout_s: 240
+    slow_ttft_s: 20
+    slow_generation_tok_s: 8
+    fast_ttft_s: 4
+    fast_generation_tok_s: 40
 
 services:
   # --- Ollama: vision OCR, and the file classifier with `classifier.backend: ollama` ------

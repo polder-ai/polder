@@ -332,6 +332,7 @@ export const SETUP_STEP_IDS: readonly string[] = [
   'find-libreoffice',
   'libreoffice',
   'start-menu-shortcut',
+  'benchmark',
   'download',
   'check',
   'import',
