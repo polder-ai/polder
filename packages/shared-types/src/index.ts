@@ -2149,6 +2149,9 @@ export interface AccessAdminErrorBody {
  *     writing the file there failed (disk full, no permission);
  *   - `upload_changed` (409): DELETE /api/uploads/:id while the file in the
  *     documents folder no longer has the uploaded content; it is not deleted;
+ *   - `upload_file_too_small` (422): POST /api/uploads with a file below the
+ *     filesystem agent's `parsers.min_file_size_bytes`, which the index run
+ *     would skip; nothing was written;
  *   - `calculation_requires_project` (400): POST /api/chat/stream with
  *     `mode: 'calculate'` and no `projectId`; `field` is `mode`;
  *   - `calculation_unavailable` (409): POST /api/chat/stream with
@@ -2205,6 +2208,7 @@ export const API_ERROR_CODES = [
   'upload_target_forbidden',
   'upload_target_unavailable',
   'upload_changed',
+  'upload_file_too_small',
   'calculation_requires_project',
   'calculation_unavailable',
   'calculation_busy',
