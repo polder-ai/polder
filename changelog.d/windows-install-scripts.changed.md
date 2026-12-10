@@ -1,0 +1,1 @@
+- The installation guide shows a faster way to extract the Windows bundle, with `tar`.

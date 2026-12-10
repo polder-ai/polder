@@ -282,7 +282,8 @@ sudo systemctl enable --now polder-inference@strict polder-inference@general
 model verification and then `llama-server` on loopback. By default the tasks start at boot with
 the S4U logon type (no stored password, no network credentials), and the script adds a Windows
 Firewall rule that blocks outbound traffic for `llama-server.exe`; loopback traffic is not
-filtered, so local consumers still connect.
+filtered, so local consumers still connect. Like the systemd unit, the tasks pass `--no-slots`,
+`--no-webui`, and `--no-cors-credentials`, as `tools/run-all.py` does.
 
 ```powershell
 uv sync --all-packages

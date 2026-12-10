@@ -99,6 +99,21 @@ characters.
     right-click the ZIP, choose **Properties**, tick **Unblock** at the bottom if it is there, and
     click **OK**. Do this only after you checked the checksum.
 
+    **Faster: with tar.** The ZIP holds tens of thousands of files, and Explorer can take a long
+    time to extract them. On one Windows 11 machine with real-time endpoint protection, about
+    38,500 files took 11 minutes 44 seconds with Explorer and 53 seconds with `tar`, which comes
+    with Windows. Check the checksum first. Then, in PowerShell in the folder that holds the
+    download, run these commands. They use the same short path, on your system drive. Replace
+    `<release>` with the release in the name of your ZIP first:
+
+    ```powershell
+    mkdir $env:SystemDrive\Polder\polder-<release>
+    tar -xf .\polder-<release>-windows-x86_64.zip -C $env:SystemDrive\Polder\polder-<release>
+    ```
+
+    `tar` does not pass the ZIP's "downloaded from the internet" mark (Mark-of-the-Web) on to the
+    extracted files, so you do not need the **Unblock** step on this route.
+
 === "macOS"
 
     1. Move the ZIP to a short folder in your home folder, for example `~/Polder`.

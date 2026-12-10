@@ -3,7 +3,8 @@
 ``tools/run-all.yaml`` (quickstart), ``deploy/systemd`` (Linux) and
 ``deploy/windows/install-as-task.ps1`` (Windows) each spell the command out themselves. A flag
 changed in one and not the others would silently turn thinking back on (Qwen3.x templates think
-unless told otherwise) or let the prompt cache grow past its cap on one platform only.
+unless told otherwise), let the prompt cache grow past its cap, or drop a hardening flag on one
+platform only. The quickstart's hardening flags live in ``tools/run-all.py``.
 
 Offline: reads the files in the repository, starts nothing.
 
@@ -12,6 +13,7 @@ Offline: reads the files in the repository, starts nothing.
 
 from __future__ import annotations
 
+import ast
 import re
 import shlex
 from pathlib import Path
@@ -20,12 +22,22 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RUN_ALL_YAML = REPO_ROOT / "tools" / "run-all.yaml"
+RUN_ALL_PY = REPO_ROOT / "tools" / "run-all.py"
 SYSTEMD_DIR = REPO_ROOT / "deploy" / "systemd"
 WINDOWS_TASK = REPO_ROOT / "deploy" / "windows" / "install-as-task.ps1"
 
 # Flags every path must pass with the same value. Host, port, model, context, and threads differ
 # on purpose (ports per tier, the quickstart takes model and context from the profile).
-SHARED_FLAGS = ("--n-predict", "--cache-ram", "--log-disable", "--jinja", "--reasoning")
+SHARED_FLAGS = (
+    "--n-predict",
+    "--cache-ram",
+    "--log-disable",
+    "--jinja",
+    "--reasoning",
+    "--no-slots",
+    "--no-webui",
+    "--no-cors-credentials",
+)
 
 # The old way to turn thinking off; llama.cpp b11803 deprecates it.
 DEPRECATED_FLAGS = ("--chat-template-kwargs",)
@@ -44,7 +56,12 @@ def _flags(argv: list[str]) -> dict[str, str]:
 
 def _run_all_flags() -> dict[str, str]:
     services = yaml.safe_load(RUN_ALL_YAML.read_text(encoding="utf-8"))["services"]
-    return _flags([str(a) for a in services["inference"]["extra_args"]])
+    source = RUN_ALL_PY.read_text(encoding="utf-8")
+    hardening = re.search(r"^LLAMA_SERVER_HARDENING_ARGS = (\(.*?\))", source, re.M | re.S)
+    assert hardening, "no LLAMA_SERVER_HARDENING_ARGS in run-all.py"
+    # Same order as run-all's argv: the hardening flags, then extra_args.
+    argv = [*ast.literal_eval(hardening.group(1)), *services["inference"]["extra_args"]]
+    return _flags([str(a) for a in argv])
 
 
 def _env_file(path: Path) -> dict[str, str]:

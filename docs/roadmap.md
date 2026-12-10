@@ -211,10 +211,6 @@ In detail:
       does not yet
 - [ ] A file that is already in a project is not added and indexed a second time
       ([#314](https://github.com/polder-ai/polder/issues/314))
-- [ ] Calculations over a project's documents: the average, total, lowest, highest and change of a
-      value across every document, computed in code, with a cited value per document
-      ([#319](https://github.com/polder-ai/polder/issues/319); proposed design in
-      [ADR 0023](adr/0023-calculations-over-project-documents.md))
 - [ ] Incognito chat: questions and files are removed from Polder when the session ends
       ([#252](https://github.com/polder-ai/polder/issues/252); proposed design in
       [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
@@ -227,11 +223,10 @@ In detail:
       ([#244](https://github.com/polder-ai/polder/issues/244))
 - [x] Files indexed while the inference server is down are classified again instead of staying in
       the fallback domain ([#260](https://github.com/polder-ai/polder/issues/260))
-- [ ] Settings and setup wizard fixes: translated job step names and a reason for a refused folder
-      path, the product name in the wizard's sentences, a refused `{{` or `}}` in a product name,
-      putting a name back to its default, one error for an unreachable answer model, and the chat
-      header on a narrow screen ([#261](https://github.com/polder-ai/polder/issues/261),
-      [#269](https://github.com/polder-ai/polder/issues/269),
+- [ ] Settings and setup wizard fixes: the product name in the wizard's sentences, a refused `{{`
+      or `}}` in a product name, putting a name back to its default, one error for an unreachable
+      answer model, and the chat header on a narrow screen
+      ([#269](https://github.com/polder-ai/polder/issues/269),
       [#268](https://github.com/polder-ai/polder/issues/268),
       [#271](https://github.com/polder-ai/polder/issues/271),
       [#272](https://github.com/polder-ai/polder/issues/272),
@@ -272,6 +267,14 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [ ] Evaluation sets per agent (synthetic corpus and questions) and an end-to-end citation check ([#282](https://github.com/polder-ai/polder/issues/282))
 - [ ] Documentation for non-developers that assumes no terminal. The unsigned-build steps are in the
       [install guide](install.md) ([#283](https://github.com/polder-ai/polder/issues/283))
+- [ ] Calculations over a project's documents: the average, total, lowest, highest and change of a
+      value across every document, computed in code, with a cited value per document. A first
+      version is in beta.4; a question that does not name the figure still gets a misleading answer
+      ([#319](https://github.com/polder-ai/polder/issues/319); proposed design in
+      [ADR 0023](adr/0023-calculations-over-project-documents.md))
+- [ ] Errors from a setup job are shown in the page language. Job step names and the reason for a
+      refused folder path are translated since beta.4
+      ([#261](https://github.com/polder-ai/polder/issues/261))
 
 ## 0.1.0: final release
 
