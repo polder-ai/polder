@@ -12,8 +12,10 @@ zip/docx is rejected rather than mis-parsed).
 Legacy .doc (Word 97+) and .xls are read by the built-in readers in
 processor/legacy_office.py: no LibreOffice, text and numbers only, no images.
 LibreOffice pre-conversion (which does harvest images) runs only when
-``parsers.<ext>.method`` is ``"libreoffice"`` and ``parsers.libreoffice_path`` passes the checks
-of :func:`polder_sdk.libreoffice.check_binary`; a failed conversion falls back to the built-in
+``parsers.<ext>.method`` is ``"libreoffice"``, ``parsers.libreoffice_path`` passes the checks
+of :func:`polder_sdk.libreoffice.check_binary`, and this computer can block LibreOffice's
+network access (:func:`polder_sdk.libreoffice.confine`, ADR 0022); only a private copy that is
+a real Word 97 or Excel compound file reaches it. A failed conversion falls back to the built-in
 reader.
 
 PyMuPDF (``fitz``) is an OPTIONAL dependency: it is AGPL-licensed and only
@@ -95,6 +97,12 @@ _FITZ_MISSING_LOGGED = False
 
 # Set once the "method is libreoffice but soffice was not found" warning has been logged.
 _LO_MISSING_LOGGED = False
+
+# The import filter LibreOffice must use for a legacy file, so it never guesses the type from
+# the content (an HTML file named .doc would otherwise load as a web page, with its links).
+_LO_INFILTERS = {"doc": "MS Word 97", "xls": "MS Excel 97"}
+# The compound-file streams a file must hold before LibreOffice sees it.
+_LO_REQUIRED_STREAMS = {"doc": ("WordDocument",), "xls": ("Workbook", "Book")}
 
 # --- Embedded image harvesting (markers + filters) ---------------------------
 
@@ -1744,17 +1752,22 @@ def _libreoffice_binary(parsers: ParsersConfig) -> tuple[str | None, str]:
 
 
 def _libreoffice_available(parsers: ParsersConfig, ext: str) -> bool:
-    """True when ``parsers.libreoffice_path`` names a program that passes the checks.
+    """True when ``parsers.libreoffice_path`` names a program that passes the checks and this
+    computer can run it without network.
 
     Called only for an extension whose ``method`` is ``"libreoffice"``. When the path is
-    empty or refused (not found, not named soffice, writable by others, ...), the built-in
-    reader takes over and ONE warning per process says why: a parse worker is a separate
-    process, so each worker reports once rather than once per file.
+    empty or refused (not found, not named soffice, writable by others, ...), or the network
+    block does not work here (:func:`polder_sdk.libreoffice.confinement_status`: Windows, no
+    bwrap, ...), the built-in reader takes over and ONE warning per process says why: a parse
+    worker is a separate process, so each worker reports once rather than once per file.
     """
     global _LO_MISSING_LOGGED
     binary, problem = _libreoffice_binary(parsers)
     if binary is not None:
-        return True
+        status = libreoffice.confinement_status()
+        if status.enforced:
+            return True
+        problem = libreoffice.unconfined_message(status)
     if not _LO_MISSING_LOGGED:
         _LO_MISSING_LOGGED = True
         logger.warning(
@@ -1840,6 +1853,39 @@ def parse_xls(
         raise _legacy_failure(".xls", e) from e
 
 
+def _copy_capped(source: Path, target: Path, cap_bytes: int | None) -> None:
+    """Copy ``source`` to ``target``, refusing more than ``cap_bytes`` (None: no cap).
+
+    The cap applies to what is copied, not to the size seen earlier: a file that grows between
+    the check and the copy still cannot fill the temporary folder.
+    """
+    copied = 0
+    with source.open("rb") as reader, target.open("wb") as writer:
+        while chunk := reader.read(1024 * 1024):
+            copied += len(chunk)
+            if cap_bytes is not None and copied > cap_bytes:
+                raise OversizedError(
+                    f"oversized: more than {cap_bytes / 1024 / 1024:.1f} MB while copying "
+                    "for LibreOffice"
+                )
+            writer.write(chunk)
+
+
+def _check_legacy_input(copy: Path, kind: str) -> None:
+    """Refuse a file LibreOffice must not see: anything but a Word 97 or Excel compound file.
+
+    ``copy`` is the private copy that will be converted, so what is checked is what LibreOffice
+    reads. A text format under a legacy name (HTML, RTF, flat XML), an OOXML package, or a
+    compound file without the main stream raises ParseError: the built-in reader then reads
+    the original, or names why it cannot.
+    """
+    reason = legacy_office.foreign_format(copy, kind)
+    if reason is not None:
+        raise ParseError(f"not handed to LibreOffice: {reason} under a .{kind} name")
+    if not legacy_office.ole_streams(copy, _LO_REQUIRED_STREAMS[kind]):
+        raise ParseError(f"not handed to LibreOffice: not a .{kind} compound file")
+
+
 def parse_legacy_office(
     path: Path,
     cfg: ParserExtensionConfig,
@@ -1853,6 +1899,12 @@ def parse_legacy_office(
     Used only when the extension's ``method`` is ``"libreoffice"`` (see
     :func:`extract_document`). Converts to the OOXML equivalent in a temp dir, then
     delegates to the native parser. Requires parsers.libreoffice_path in config.
+
+    LibreOffice never reaches the network (ADR 0022): it runs behind
+    :func:`polder_sdk.libreoffice.confine`, and without a working block it is not started.
+    It sees only a private copy of the file that is a Word 97 or Excel compound file
+    (:func:`_check_legacy_input`), named ``document.doc``/``document.xls``, opened with an
+    explicit import filter (``--infilter``), so it never guesses another format.
 
     soffice runs with an allowlisted environment (no PYTHONHOME/PYTHONPATH, no
     proxy variables, no tokens), with macros, link updates and formula
@@ -1873,19 +1925,37 @@ def parse_legacy_office(
     binary, problem = _libreoffice_binary(parsers)
     if binary is None:
         raise ParseError(f"LibreOffice cannot be used: {problem}")
-    target_ext = "docx" if path.suffix.lower() == ".doc" else "xlsx"
+    kind = "doc" if path.suffix.lower() == ".doc" else "xls"
+    target_ext = "docx" if kind == "doc" else "xlsx"
+    _check_byte_cap(path, cfg)
     with tempfile.TemporaryDirectory(prefix="fsagent-lo-") as tmp:
+        source_dir = Path(tmp) / "in"
+        out_dir = Path(tmp) / "out"
+        source_dir.mkdir()
+        out_dir.mkdir()
+        source = source_dir / f"document.{kind}"
+        cap_mb = cfg.max_bytes_mb or max_file_size_mb
+        try:
+            _copy_capped(path, source, cap_mb * 1024 * 1024 if cap_mb else None)
+        except OSError as e:
+            raise ParseError(f"the file could not be copied for LibreOffice: {e}") from e
+        _check_legacy_input(source, kind)
         cmd = [
             binary,
             f"-env:UserInstallation={_libreoffice_profile_uri()}",
             "--headless",
             *libreoffice.CONVERT_FLAGS,
+            f"--infilter={_LO_INFILTERS[kind]}",
             "--convert-to",
             target_ext,
             "--outdir",
-            tmp,
-            str(path),
+            str(out_dir),
+            str(source),
         ]
+        try:
+            cmd = libreoffice.confine(cmd)
+        except libreoffice.LibreOfficeError as e:
+            raise ParseError(f"LibreOffice cannot be used: {e}") from e
         # An allowlist (PATH, HOME, TEMP, locale, ...): no proxy variables, no
         # tokens, no PYTHONHOME/PYTHONPATH. The process runs in its own group and
         # its whole tree is ended on a timeout.
@@ -1907,7 +1977,7 @@ def parse_legacy_office(
                 or "no output on stdout/stderr"
             )
             raise ParseError(f"LibreOffice exit {proc.returncode}: {detail[:300]}")
-        converted = Path(tmp) / (path.stem + "." + target_ext)
+        converted = out_dir / (source.stem + "." + target_ext)
         if not converted.exists():
             raise ParseError("LibreOffice produced no output file")
         if target_ext == "docx":
