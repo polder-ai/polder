@@ -136,8 +136,12 @@ export interface CalculationTexts {
   reasons: Readonly<Record<Exclude<CalculationRowStatus, 'used'>, string>>;
   /** Why an operation was left out, under the figures. */
   notes: Readonly<Record<CalculationNote, string>>;
-  /** Why the calculation gave no result; the whole answer then. */
+  /** Why the calculation gave no result; the whole answer then, before `firstVersion`. */
   refusals: Readonly<Record<CalculationRefusal, string>>;
+  /** Under the figures when `{n}` of the `{total}` documents gave no value; `one` for n = 1. */
+  incomplete: Readonly<{ one: string; many: string }>;
+  /** The note that ends every calculation answer, refusals included. */
+  firstVersion: string;
   /** `item` when the request named none. */
   unnamedItem: string;
 }
@@ -197,6 +201,14 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
       change_needs_two_values:
         'Fewer than two documents give a value for {item}, so there is no change to calculate.',
     },
+    incomplete: {
+      one: 'This result is incomplete: {n} of {total} documents is not counted (see below).',
+      many: 'This result is incomplete: {n} of {total} documents are not counted (see below).',
+    },
+    firstVersion:
+      'Calculations are a first version and the result can be incomplete: not every layout can ' +
+      'be read yet (for example PDF tables with several numbers on a line), and calculating ' +
+      'over only some of the periods is not possible. Check the figures against the sources.',
     unnamedItem: 'the item',
   },
   nl: {
@@ -255,6 +267,15 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
         'Minder dan twee documenten geven een waarde voor {item}, dus er is geen verandering ' +
         'te berekenen.',
     },
+    incomplete: {
+      one: 'Deze uitkomst is onvolledig: {n} van de {total} documenten telt niet mee (zie hieronder).',
+      many: 'Deze uitkomst is onvolledig: {n} van de {total} documenten tellen niet mee (zie hieronder).',
+    },
+    firstVersion:
+      'Rekenen is een eerste versie en de uitkomst kan onvolledig zijn: nog niet elke opmaak ' +
+      'kan worden gelezen (bijvoorbeeld pdf-tabellen met meerdere getallen op een regel) en ' +
+      'rekenen over alleen een deel van de periodes kan nog niet. Controleer de getallen in de ' +
+      'bronnen.',
     unnamedItem: 'het artikel',
   },
 };

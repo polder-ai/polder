@@ -416,7 +416,8 @@ with 1 for an unexpected error.
 `POST /projects/{pid}/calculate` computes the average, sum, lowest, highest value, or change of one
 item over a project's documents, for example the average price per kg of one product over 13
 price lists. The API gateway calls it with the same bearer token as the other `/projects`
-routes. Calculations are **off by default** (`projects.calculation.enabled`); see
+routes. Calculations are a first version and **on by default**; set
+`projects.calculation.enabled: false` to switch them off. See
 [ADR 0023](../../docs/adr/0023-calculations-over-project-documents.md). It works in three steps:
 
 1. **Request.** The local inference server (`research.qa_inference_url`, loopback only) turns the
@@ -520,7 +521,7 @@ counts, operation names, and refusal codes only: never the question, the item, o
 ```yaml
 projects:
   calculation:
-    enabled: false                 # off by default
+    enabled: true                  # false switches calculations off
     max_documents: 50              # more is refused at once (too_many_documents)
     time_limit_s: 120              # the whole calculation, model calls included
     max_concurrent: 1              # one more answers 429 calculation_busy

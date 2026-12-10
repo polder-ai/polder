@@ -103,12 +103,14 @@ out with a reason; when the figures cannot be certain, there is no result.**
   explanation, if any, with its placeholders replaced by escaped display names, a sentence per
   operation left out, a
   table `Document | Value | Source` with one citation per used document, and "Used 12 of 13
-  documents. Not used: name (reason)", in English or Dutch. The citations are ordinary project
+  documents. Not used: name (reason)", in English or Dutch. When some documents are not counted, a
+  bold line directly under the figures says that the result is incomplete, and every answer ends
+  with an italic note that calculations are a first version. The citations are ordinary project
   snippets (`prj-<n>-0`, source `project`, metadata `projectId` and `documentId`) whose text is
   the excerpt where the value was found, so a reloaded thread shows them, and deleting the
   document or the project removes them. Names, units, currencies and the explanation are escaped
   for Markdown; the excerpt appears only in the snippet. A refusal is one sentence in the user's
-  language, without a table.
+  language, without a table, followed by the same note.
 - **Progress and Stop.** The gateway turns the agent's lines into the stream phases
   `calculation.start`, `calculation.reading` (meta `done`, `total`: "7 of 13 read") and
   `calculation.explaining`. Stop closes the SSE connection, which aborts the request to the agent,
@@ -126,8 +128,9 @@ out with a reason; when the figures cannot be certain, there is no result.**
   columns per sheet, a time limit of 120 s on the agent, and one calculation at a time per agent.
   The gateway waits `projects.calculateTimeoutMs` (150 s by default), so the agent reports its own
   limit first, well within Node's request timeout of 300 s. All of these come from configuration.
-- **Release.** v1 ships in 0.1.0-beta.4 behind `projects.calculation.enabled` in the agent's
-  configuration, **off by default**.
+- **Release.** v1 ships in 0.1.0-beta.4 **on by default**, openly labeled as a first version in
+  the "+" menu and under every answer. `projects.calculation.enabled: false` in the agent's
+  configuration switches it off.
 
 ## Consequences
 

@@ -190,6 +190,10 @@ A question such as "what is the average price of item X over all periods?" needs
 arithmetic that is exactly right. An ordinary answer cannot promise either, so a project has
 calculations: Polder reads the value from every document and computes the figures in code.
 
+Calculations are a first version, and a result can be incomplete: not every layout can be read yet
+(for example PDF tables with several numbers on a line), and calculating over only some of the
+periods is not possible. Check the figures against the sources.
+
 1. In the composer, choose your project under "Answer from".
 2. Open the "+" menu and choose **Calculate**. A "Calculate" label appears in the box. Without a
    selected project the item is unavailable.
@@ -222,6 +226,10 @@ The answer has three parts:
 - a table with the value from each document and a citation, which shows where in the document the
   value was found;
 - a line such as "Used 12 of 13 documents. Not used: period-13.xlsx (no value found)."
+
+When some documents are not counted, a bold line directly under the figures says so: "This result
+is incomplete: 1 of 13 documents is not counted (see below)." Every calculation answer, also one
+without a result, ends with a short note that calculations are a first version.
 
 Polder would rather leave a document out than count a value it is not sure of. A document is not
 used, and the answer says why, when:
@@ -261,8 +269,8 @@ calculation. A reloaded chat shows the answer and its citations.
 One calculation runs at a time: while one runs, another is refused with "Another calculation is
 running". A calculation stops after 2 minutes.
 
-Calculations are off by default. An administrator switches them on in the filesystem agent's
-configuration (`projects.calculation.enabled`); until then the **Calculate** item does not appear.
+Calculations are on by default. An administrator can switch them off in the filesystem agent's
+configuration (`projects.calculation.enabled: false`); the **Calculate** item then does not appear.
 The gateway waits up to `projects.calculateTimeoutMs` in `polder.yaml` (150000 ms by default) for a
 calculation. For the reasoning, read
 [ADR 0023](adr/0023-calculations-over-project-documents.md).

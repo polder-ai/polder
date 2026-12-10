@@ -15,7 +15,7 @@
     "addToShared": "Add to shared documents (everyone can see it)",
     "sharedFileInput": "Choose a file to add to the shared documents",
     "calculate": "Calculate",
-    "calculateHint": "Average, total, lowest or highest across the project’s documents",
+    "calculateHint": "First version: average, total, lowest or highest across the project’s documents",
     "calculateNone": "First choose a project under the box",
     "calculatePill": "Calculate",
     "calculateRemove": "Remove Calculate",
