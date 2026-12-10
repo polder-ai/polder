@@ -132,3 +132,17 @@ these points. The decision stays: the runtimes are bundled and nothing is frozen
 - **Unsigned.** The beta.1 bundles are not signed or notarized, as
   [ADR 0014](0014-signing-and-distribution.md) decides. The installation guide
   ([Install Polder](../install.md)) shows the Windows and macOS warnings.
+
+## Amendment (2026-12): a Python tray icon on Windows first
+
+The tray or menu-bar icon from the decision ships before the Tauri shell, on Windows only (#236).
+It is a small Python process in the bundle, `polder_launcher.tray_win32`, that draws the icon with
+`Shell_NotifyIconW` through `ctypes` and a hidden window: no new dependency and no new runtime. It
+reads the supervisor's control channel the way `polder status` does, runs the `polder` commands for
+its menu, and opens no port. `polder tray` starts it outside the console and the job of run-all, so
+it outlives both, and one named mutex keeps it to one icon per user and installation. Starting it
+with Windows is opt-in, per user, and reversible (a value under the user's `Run` key).
+
+The Tauri shell stays the decision for the desktop app. It replaces this tray when it lands; the
+state mapping in `polder_launcher.tray` has no Win32 in it, so the shell can reuse the same rules.
+macOS gets its menu-bar icon in a follow-up issue.

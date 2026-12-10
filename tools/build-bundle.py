@@ -4,8 +4,10 @@
 A bundle (ADR 0006) carries its own runtimes and the built apps; the layout and the
 ``bundle.json`` marker are the contract in ``polder_sdk.bundle``::
 
-    Polder.cmd | Polder.command   start Polder (deploy/bundle/), the only file a user opens
+    Polder.cmd | Polder.command   start Polder (deploy/bundle/), the file a user opens
     polder.ico                    (Windows) the Start menu shortcut's icon (deploy/bundle/)
+    Polder.app/                   macOS only: opens Polder.command, so Spotlight and
+                                  Launchpad find Polder
     bundle.json                   the marker: runtimes and node apps, relative paths
     runtime/python/               python-build-standalone (install_only) with every Polder
                                   package installed into it from uv.lock, with hashes;
@@ -91,7 +93,7 @@ Why each step is the way it is:
   does not strip types below ``node_modules``, so the bundle gets its compiled JavaScript.
 - The ZIP is deterministic: sorted entries, one timestamp (``SOURCE_DATE_EPOCH``, else the
   time of the last commit), and fixed modes (``0o755`` for executables, ``Polder.command``
-  included, ``0o644`` for the rest).
+  and the program of ``Polder.app`` included, ``0o644`` for the rest).
 
 Standard library plus PyYAML (from the workspace environment); uv and pnpm run as
 subprocesses.
@@ -181,6 +183,11 @@ LAUNCHERS = {"win32": "deploy/bundle/Polder.cmd"}
 #: #234): the brand mark as PNG images in an ICO header, generated once and committed.
 WINDOWS_ICON = "deploy/bundle/polder.ico"
 POSIX_LAUNCHER = "deploy/bundle/Polder.command"
+#: macOS only: the app that lets Spotlight and Launchpad find Polder. It opens the
+#: Polder.command next to it.
+MACOS_APP = "deploy/bundle/Polder.app"
+MACOS_APP_EXECUTABLE = "Contents/MacOS/Polder"
+MACOS_APP_FILES = ("Contents/Info.plist", MACOS_APP_EXECUTABLE, "Contents/Resources/Polder.icns")
 
 #: Windows: a path may hold 259 characters. This many are left for the folder the user unpacks
 #: into (%USERPROFILE%/Downloads/polder-<release>-windows-x86_64/ and some slack), so no path
@@ -1123,6 +1130,16 @@ def launcher_for(target: Target) -> str:
     return LAUNCHERS.get(target.os, POSIX_LAUNCHER)
 
 
+def executables_for(target: Target) -> tuple[str, ...]:
+    """Polder's own files that must be executable in a target's bundle (bundle-relative)."""
+    if target.is_windows:
+        return ()
+    launcher = PurePosixPath(launcher_for(target)).name
+    if target.os != "darwin":
+        return (launcher,)
+    return (launcher, f"{PurePosixPath(MACOS_APP).name}/{MACOS_APP_EXECUTABLE}")
+
+
 def launcher_allowlist(script: str) -> frozenset[str]:
     """The names ``only_bundle_files`` in Polder.command accepts at the top of its folder.
 
@@ -1161,7 +1178,8 @@ _ASK_GIT: Any = object()
 def project_manifest(
     root: Path, target: Target, tracked: set[str] | None = _ASK_GIT
 ) -> list[ManifestEntry]:
-    """Polder's own files in a bundle: launcher, tools, profiles, examples, configs, licenses.
+    """Polder's own files in a bundle: launcher (and on macOS Polder.app), tools, profiles,
+    examples, configs, licenses.
 
     Sorted by destination. Only files git tracks ship (``tracked``, default: asked from git),
     so nothing a developer left in ``examples/corpus/`` or ``profiles/`` can end up in a
@@ -1190,6 +1208,9 @@ def project_manifest(
     add(launcher, launcher.name)
     if target.is_windows:
         add(root / WINDOWS_ICON, Path(WINDOWS_ICON).name)
+    if target.os == "darwin":
+        for name in MACOS_APP_FILES:
+            add(root / MACOS_APP / name, f"{PurePosixPath(MACOS_APP).name}/{name}")
     for name in PROJECT_FILES:
         add(root / name, name)
     tools = root / "tools"
@@ -2253,8 +2274,8 @@ class Build:
     def add_project_files(self) -> None:
         for entry in project_manifest(self.root, self.target):
             copy_file(entry.source, self.bundle / entry.dest)
-        if not self.target.is_windows:
-            (self.bundle / Path(POSIX_LAUNCHER).name).chmod(0o755)
+        for relative in executables_for(self.target):
+            (self.bundle / relative).chmod(0o755)
 
     def write_marker(self) -> None:
         write_json(self.bundle / MARKER_NAME, bundle_marker(self.release, self.target))
@@ -2320,10 +2341,11 @@ class Build:
         info(f"longest path in the bundle: {len(longest)} characters ({longest})")
 
     def write_archive(self) -> tuple[Path, Path]:
-        launcher = Path(launcher_for(self.target)).name
-        executables = () if self.target.is_windows else (launcher,)
         count = write_zip(
-            self.bundle, self.archive, epoch=source_date_epoch(self.root), executables=executables
+            self.bundle,
+            self.archive,
+            epoch=source_date_epoch(self.root),
+            executables=executables_for(self.target),
         )
         checksum = write_checksum(self.archive)
         info(f"{self.archive.name}: {count} files, {self.archive.stat().st_size:,} bytes")

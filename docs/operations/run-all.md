@@ -73,6 +73,20 @@ setup again before you double-click. When Windows refuses to run `polder.ps1` be
 the internet, allow it once with `Unblock-File .\polder.ps1`, or for one PowerShell window with
 `Set-ExecutionPolicy -Scope Process RemoteSigned`; do not turn the execution policy off.
 
+### Windows status icon
+
+`polder tray` (`Polder.cmd tray` in a bundle) starts `polder_launcher.tray_win32` with the
+windowless `pythonw.exe` when there is one, in its own process outside the caller's console and
+job, so closing the terminal or stopping run-all does not end it. A named mutex per user and
+installation keeps it to one icon. Every few seconds it reads the run file and `GET /status` over
+the control channel, as `polder status` does, and maps the answer to running, starting, stopping,
+stopped, or problem (a service that restarts or stays down, setup mode, or no answer). Its menu runs
+`polder start`, `stop`, `index`, and `doctor` without a window (the doctor's report is written to
+`doctor-report.txt` next to the logs and opened), opens the newest log, and opens the gateway
+address only when it is a loopback address. It opens no port of its own.
+`polder tray --autostart on|off` writes or removes the value `Polder tray` under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; nothing writes it without that request.
+
 ## Start the platform
 
 Run `tools/setup.py` once first. For a first run, follow the
