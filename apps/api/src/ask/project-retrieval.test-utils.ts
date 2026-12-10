@@ -33,6 +33,8 @@ export interface FakeProjectsAgent {
   deleteDocument: jest.Mock;
   deleteProject: jest.Mock;
   search: jest.Mock;
+  /** `GET /projects/status`: projects served, calculations off (#319). */
+  features: jest.Mock;
 }
 
 export function fakeProjectsAgent(): FakeProjectsAgent {
@@ -50,6 +52,7 @@ export function fakeProjectsAgent(): FakeProjectsAgent {
     deleteDocument: jest.fn().mockResolvedValue(true),
     deleteProject: jest.fn().mockResolvedValue(0),
     search: jest.fn().mockResolvedValue([]),
+    features: jest.fn().mockResolvedValue({ available: true, calculate: false }),
   };
 }
 

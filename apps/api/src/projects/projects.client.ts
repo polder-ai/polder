@@ -1,6 +1,7 @@
 /**
  * HTTP client of the filesystem agent's /projects routes (ADR 0017): status, list, store,
- * list documents, delete a document or a project, and search; and of its /uploads routes
+ * list documents, delete a document or a project, search, and calculate (#319, ADR 0023: a
+ * streamed NDJSON answer, read line by line); and of its /uploads routes
  * (ADR 0020): write one file into the shared documents folder, its status, and its deletion,
  * behind the same token. The base URL is
  * `agents.filesystem.endpoint`, the timeout `projects.timeoutMs`. Project and document ids are
@@ -13,7 +14,9 @@
  * the header never follows one elsewhere.
  *
  * Errors:
- *   - connection refused, timeout, abort, or HTTP 503: ProjectsAgentUnavailableError;
+ *   - connection refused, timeout, abort, or HTTP 503: ProjectsAgentUnavailableError (for
+ *     startCalculation: 429 `calculation_busy` is ProjectsCalculationBusyError, its time limit
+ *     ProjectsCalculationTimeoutError, and an abort by the caller is rethrown as it is);
  *   - any other non-2xx: ProjectsAgentHttpError with the status and the agent's `detail`;
  *   - a 2xx body that does not have the contract's shape: ProjectsAgentResponseError.
  * Nothing here logs a document's bytes, text, or name: ids, sizes and status codes only.
@@ -21,11 +24,20 @@
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
+  type CalculationNote,
+  type CalculationOperation,
+  type CalculationRefusal,
+  type CalculationResult,
+  type CalculationRowStatus,
   type IndexPhase,
   type IndexStatus,
   type ProjectDocumentErrorCode,
   type ProjectDocumentStatus,
   type UploadStatus,
+  isCalculationNote,
+  isCalculationOperation,
+  isCalculationRefusal,
+  isCalculationRowStatus,
   isProjectDocumentErrorCode,
   isProjectDocumentStatus,
   isUploadStatus,
@@ -35,6 +47,7 @@ import { combineSignals } from '../common/abort-signals';
 import { withRequestId } from '../common/request-context';
 import {
   type AgentEndpointConfig,
+  DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS,
   type ProjectsConfig,
   isLoopbackHost,
 } from '../config/configuration';
@@ -75,6 +88,93 @@ export class ProjectsAgentResponseError extends Error {
     super(`filesystem agent projects: unexpected answer of ${route}`);
     this.name = 'ProjectsAgentResponseError';
   }
+}
+
+/** The agent runs another calculation (HTTP 429 `calculation_busy`): one at a time. */
+export class ProjectsCalculationBusyError extends Error {
+  constructor() {
+    super('filesystem agent projects: another calculation is running');
+    this.name = 'ProjectsCalculationBusyError';
+  }
+}
+
+/** The calculation took longer than `projects.calculateTimeoutMs`. */
+export class ProjectsCalculationTimeoutError extends Error {
+  constructor() {
+    super('filesystem agent projects: the calculation took longer than its time limit');
+    this.name = 'ProjectsCalculationTimeoutError';
+  }
+}
+
+/** Body of `POST /projects/{pid}/calculate`. */
+export interface AgentCalculationBody {
+  /** The user's question: the agent's model reads it to know what to calculate. */
+  question: string;
+  language: 'en' | 'nl';
+  /** The project's documents, in the order the rows come back (see calculation-order.ts). */
+  documentIds: string[];
+  /** `documentIds` are in the order of their periods: `change` may go from first to last. */
+  ordered: boolean;
+}
+
+/** What the agent understood the question to ask. */
+export interface AgentCalculationRequest {
+  item: string;
+  measure: string | null;
+  operations: CalculationOperation[];
+}
+
+/** One row of the agent's result: what one document gave. Text fields are document data. */
+export interface AgentCalculationRow {
+  documentId: string;
+  status: CalculationRowStatus;
+  /** The exact decimal ("0.214"), for a `used` row; else null. */
+  value: string | null;
+  unit: string | null;
+  currency: string | null;
+  /** Where the value was found (at most 200 characters), or null. */
+  excerpt: string | null;
+}
+
+/** One figure of the agent's result: the contract's, plus the rounded percentage to show. */
+export interface AgentCalculationFigure extends CalculationResult {
+  /** For `change`: the percentage rounded, signed, in the answer's notation ("+3,4"). */
+  percentDisplay?: string;
+}
+
+/** The agent's `result` line. */
+export interface AgentCalculationResult {
+  request: AgentCalculationRequest | null;
+  /** In the order of AgentCalculationBody.documentIds. */
+  rows: AgentCalculationRow[];
+  results: AgentCalculationFigure[];
+  /** Operations left out, and why. */
+  notes: CalculationNote[];
+  currency: string | null;
+  unit: string | null;
+  documentsUsed: number;
+  documentsTotal: number;
+  /**
+   * A short text around the figures (checked by the agent), or null for the template. It may
+   * hold `{lowest_document}`, `{highest_document}`, `{first_document}` and `{last_document}`,
+   * which the gateway replaces by display names: the agent never knows them.
+   */
+  explanation: string | null;
+  refusal: CalculationRefusal | null;
+}
+
+/** One line of the agent's NDJSON answer to `POST /projects/{pid}/calculate`. */
+export type AgentCalculationEvent =
+  | { type: 'request'; request: AgentCalculationRequest }
+  | { type: 'progress'; done: number; total: number }
+  | { type: 'result'; result: AgentCalculationResult }
+  | { type: 'error'; code: string };
+
+/** Answer of `GET /projects/status`, as far as the gateway uses it. */
+export interface AgentProjectsStatus {
+  available: boolean;
+  /** The agent has calculations turned on (`projects.calculation.enabled`). */
+  calculate: boolean;
 }
 
 /** Answer of `PUT /projects/{pid}/documents/{did}`. */
@@ -163,6 +263,249 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Longest NDJSON line of a calculation, in characters: a result of 50 rows is far below. */
+const MAX_CALCULATION_LINE = 1_000_000;
+
+/** Longest text field the gateway keeps from a calculation line (item, unit, explanation …). */
+const MAX_CALCULATION_TEXT = 4_000;
+
+/**
+ * An exact decimal as the agent writes it: optional minus, digits, optional fraction. An
+ * average carries up to 50 significant digits, so the bound is well above that.
+ */
+const DECIMAL = /^-?[0-9]{1,80}(?:\.[0-9]{1,80})?$/;
+
+/** A rounded figure as the agent shows it: digits with `.` and `,`, an optional sign. */
+const DISPLAY = /^[+-]?[0-9][0-9.,]{0,60}$/;
+
+const CALCULATION_ROUTE = 'POST /projects/{pid}/calculate';
+
+function textOrNull(value: unknown): string | null | undefined {
+  if (value === null || value === undefined) return null;
+  return typeof value === 'string' && value.length <= MAX_CALCULATION_TEXT ? value : undefined;
+}
+
+function countOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function parseCalculationRequest(raw: unknown): AgentCalculationRequest | null | undefined {
+  if (raw === null || raw === undefined) return null;
+  if (!isRecord(raw)) return undefined;
+  const item = raw['item'];
+  const measure = textOrNull(raw['measure']);
+  const operations = raw['operations'];
+  if (
+    typeof item !== 'string' ||
+    item.length > MAX_CALCULATION_TEXT ||
+    measure === undefined ||
+    !Array.isArray(operations) ||
+    !operations.every(isCalculationOperation)
+  ) {
+    return undefined;
+  }
+  return { item, measure, operations: [...operations] };
+}
+
+function parseCalculationRow(raw: unknown): AgentCalculationRow | undefined {
+  if (!isRecord(raw)) return undefined;
+  const documentId = raw['documentId'];
+  const status = raw['status'];
+  const value = raw['value'] ?? null;
+  const unit = textOrNull(raw['unit']);
+  const currency = textOrNull(raw['currency']);
+  const excerpt = textOrNull(raw['excerpt']);
+  if (
+    typeof documentId !== 'string' ||
+    !isCalculationRowStatus(status) ||
+    (value !== null && (typeof value !== 'string' || !DECIMAL.test(value))) ||
+    (status === 'used' && value === null) ||
+    unit === undefined ||
+    currency === undefined ||
+    excerpt === undefined
+  ) {
+    return undefined;
+  }
+  return { documentId, status, value, unit, currency, excerpt };
+}
+
+function idOrNull(value: unknown): string | null | undefined {
+  if (value === null || value === undefined) return null;
+  return typeof value === 'string' && value.length <= 64 ? value : undefined;
+}
+
+function parseCalculationResultFigure(raw: unknown): AgentCalculationFigure | undefined {
+  if (!isRecord(raw)) return undefined;
+  const operation = raw['operation'];
+  const value = raw['value'];
+  const display = raw['display'];
+  const percent = raw['percent'] ?? null;
+  const percentDisplay = raw['percentDisplay'] ?? null;
+  const documentIds = raw['documentIds'] ?? [];
+  const from = idOrNull(raw['fromDocumentId']);
+  const to = idOrNull(raw['toDocumentId']);
+  if (
+    !isCalculationOperation(operation) ||
+    typeof value !== 'string' ||
+    !DECIMAL.test(value) ||
+    typeof display !== 'string' ||
+    !DISPLAY.test(display) ||
+    (percent !== null && (typeof percent !== 'string' || !DECIMAL.test(percent))) ||
+    (percentDisplay !== null &&
+      (typeof percentDisplay !== 'string' || !DISPLAY.test(percentDisplay))) ||
+    !Array.isArray(documentIds) ||
+    documentIds.length > 1000 ||
+    !documentIds.every((id) => typeof id === 'string' && id.length <= 64) ||
+    from === undefined ||
+    to === undefined
+  ) {
+    return undefined;
+  }
+  const figure: AgentCalculationFigure = { operation, value, display };
+  if (documentIds.length > 0) figure.documentIds = [...(documentIds as string[])];
+  if (from !== null) figure.fromDocumentId = from;
+  if (to !== null) figure.toDocumentId = to;
+  if (percent !== null) figure.percent = percent as string;
+  if (percentDisplay !== null) figure.percentDisplay = percentDisplay as string;
+  return figure;
+}
+
+function parseCalculationResult(raw: Record<string, unknown>): AgentCalculationResult | undefined {
+  const request = parseCalculationRequest(raw['request']);
+  const rows = Array.isArray(raw['rows']) ? raw['rows'].map(parseCalculationRow) : undefined;
+  const results = Array.isArray(raw['results'])
+    ? raw['results'].map(parseCalculationResultFigure)
+    : undefined;
+  const currency = textOrNull(raw['currency']);
+  const unit = textOrNull(raw['unit']);
+  const explanation = textOrNull(raw['explanation']);
+  const refusal = raw['refusal'] ?? null;
+  const notes = raw['notes'] ?? [];
+  const documentsUsed = countOf(raw['documentsUsed']);
+  const documentsTotal = countOf(raw['documentsTotal']);
+  if (
+    request === undefined ||
+    rows === undefined ||
+    rows.some((r) => r === undefined) ||
+    results === undefined ||
+    results.some((r) => r === undefined) ||
+    currency === undefined ||
+    unit === undefined ||
+    explanation === undefined ||
+    (refusal !== null && !isCalculationRefusal(refusal)) ||
+    !Array.isArray(notes) ||
+    !notes.every(isCalculationNote) ||
+    documentsUsed === undefined ||
+    documentsTotal === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    request,
+    rows: rows as AgentCalculationRow[],
+    results: results as AgentCalculationFigure[],
+    notes: [...(notes as CalculationNote[])],
+    currency,
+    unit,
+    documentsUsed,
+    documentsTotal,
+    explanation,
+    refusal: refusal as CalculationRefusal | null,
+  };
+}
+
+/**
+ * One NDJSON line of a calculation as an event; null for a line of a type this gateway does not
+ * know (a newer agent), which is skipped. Throws ProjectsAgentResponseError for a line that is
+ * not JSON or breaks the contract.
+ */
+export function parseCalculationLine(line: string): AgentCalculationEvent | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    throw new ProjectsAgentResponseError(CALCULATION_ROUTE);
+  }
+  if (!isRecord(raw)) throw new ProjectsAgentResponseError(CALCULATION_ROUTE);
+  switch (raw['type']) {
+    case 'request': {
+      const request = parseCalculationRequest(raw['request']);
+      if (!request) throw new ProjectsAgentResponseError(CALCULATION_ROUTE);
+      return { type: 'request', request };
+    }
+    case 'progress': {
+      const done = countOf(raw['done']);
+      const total = countOf(raw['total']);
+      if (done === undefined || total === undefined || done > total) {
+        throw new ProjectsAgentResponseError(CALCULATION_ROUTE);
+      }
+      return { type: 'progress', done, total };
+    }
+    case 'result': {
+      const result = parseCalculationResult(raw);
+      if (!result) throw new ProjectsAgentResponseError(CALCULATION_ROUTE);
+      return { type: 'result', result };
+    }
+    case 'error': {
+      const code = raw['code'];
+      if (typeof code !== 'string') throw new ProjectsAgentResponseError(CALCULATION_ROUTE);
+      return { type: 'error', code: code.slice(0, 64) };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * The lines of an NDJSON body, decoded as UTF-8 across chunk boundaries: a line split over two
+ * chunks (or a character split inside one) comes out whole. Blank lines are skipped, a trailing
+ * `\r` is dropped, and a last line without a newline still counts. A line longer than
+ * MAX_CALCULATION_LINE throws ProjectsAgentResponseError.
+ */
+export async function* ndjsonLines(
+  body: ReadableStream<Uint8Array>,
+  route = CALCULATION_ROUTE,
+): AsyncGenerator<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let newline = buffer.indexOf('\n');
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline).replace(/\r$/, '');
+        buffer = buffer.slice(newline + 1);
+        if (line.trim().length > 0) yield line;
+        newline = buffer.indexOf('\n');
+      }
+      if (buffer.length > MAX_CALCULATION_LINE) throw new ProjectsAgentResponseError(route);
+      if (done) break;
+    }
+    const last = buffer.replace(/\r$/, '');
+    if (last.trim().length > 0) yield last;
+  } finally {
+    // Stops the body when the reader leaves early (abort, error, or a consumer that stopped).
+    reader.cancel().catch(() => undefined);
+  }
+}
+
+/** The events of a calculation's NDJSON body; errors pass through `failure` first. */
+async function* calculationEvents(
+  body: ReadableStream<Uint8Array>,
+  failure: (err: unknown) => unknown,
+): AsyncGenerator<AgentCalculationEvent> {
+  try {
+    for await (const line of ndjsonLines(body)) {
+      const event = parseCalculationLine(line);
+      if (event) yield event;
+    }
+  } catch (err) {
+    throw failure(err);
+  }
+}
+
 @Injectable()
 export class ProjectsAgentClient {
   private readonly logger = new Logger(ProjectsAgentClient.name);
@@ -195,13 +538,22 @@ export class ProjectsAgentClient {
 
   /** `GET /projects/status`: true when the agent serves projects. Never throws. */
   async status(): Promise<boolean> {
+    return (await this.features()).available;
+  }
+
+  /**
+   * `GET /projects/status`: whether the agent serves projects, and whether it calculates
+   * (`calculate: true`, only while it serves projects). Never throws: a failure is neither.
+   */
+  async features(): Promise<AgentProjectsStatus> {
     try {
       const body = await this.call('GET', '/projects/status', {
         timeoutMs: Math.min(this.cfg.timeoutMs, STATUS_TIMEOUT_CAP_MS),
       });
-      return isRecord(body) && body['available'] === true;
+      const available = isRecord(body) && body['available'] === true;
+      return { available, calculate: available && body['calculate'] === true };
     } catch {
-      return false;
+      return { available: false, calculate: false };
     }
   }
 
@@ -418,6 +770,73 @@ export class ProjectsAgentClient {
     }
   }
 
+  /**
+   * `POST /projects/{pid}/calculate`: starts the calculation and resolves once the agent
+   * accepted it (its answer's status is in), so a refusal (busy, off) arrives before the
+   * caller has sent anything to its own client. The result iterates the agent's NDJSON
+   * answer, one event per line, as it arrives; lines of an unknown type are skipped.
+   *
+   * The whole call, reading included, has `projects.calculateTimeoutMs`; aborting
+   * `options.signal` (the user pressed Stop) aborts the request to the agent, and so does a
+   * consumer that stops iterating.
+   *
+   * Throws (starting): ProjectsCalculationBusyError (429 `calculation_busy`),
+   * ProjectsAgentUnavailableError (unreachable, 503), ProjectsAgentHttpError (e.g. 404, or 409
+   * `calculation_unavailable`), the caller's abort reason as it is. Throws (reading):
+   * ProjectsCalculationTimeoutError (the time limit), ProjectsAgentUnavailableError,
+   * ProjectsAgentResponseError (a line that breaks the contract), the caller's abort reason.
+   */
+  async startCalculation(
+    projectId: string,
+    body: AgentCalculationBody,
+    options: ProjectsCallOptions = {},
+  ): Promise<AsyncGenerator<AgentCalculationEvent>> {
+    if (this.auth === null) {
+      throw new ProjectsAgentUnavailableError('no projects token');
+    }
+    const timeout = AbortSignal.timeout(
+      this.cfg.calculateTimeoutMs ?? DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS,
+    );
+    const signal = combineSignals(timeout, options.signal);
+    const failure = (err: unknown): unknown => {
+      if (options.signal?.aborted) return options.signal.reason ?? err;
+      if (timeout.aborted) return new ProjectsCalculationTimeoutError();
+      if (isNetworkError(err)) return new ProjectsAgentUnavailableError('unreachable', err);
+      return err;
+    };
+    const headers: Record<string, string> = withRequestId(
+      {
+        accept: 'application/x-ndjson',
+        'content-type': 'application/json',
+        Authorization: this.auth.header(),
+      },
+      options.requestId,
+    );
+    let res: Response;
+    try {
+      res = await fetch(`${this.agent.endpoint}${this.projectPath(projectId)}/calculate`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal,
+        redirect: 'error',
+      });
+    } catch (err) {
+      throw failure(err);
+    }
+    if (!res.ok) {
+      const detail = await detailOf(res);
+      if (res.status === 429 && detail === 'calculation_busy') {
+        throw new ProjectsCalculationBusyError();
+      }
+      if (res.status === 503) throw new ProjectsAgentUnavailableError('HTTP 503');
+      this.warnRefused(res.status);
+      throw new ProjectsAgentHttpError(res.status, detail);
+    }
+    if (!res.body) throw new ProjectsAgentResponseError(CALCULATION_ROUTE);
+    return calculationEvents(res.body, failure);
+  }
+
   private uploadPath(uploadId: string): string {
     return `/uploads/${encodeURIComponent(uploadId)}`;
   }
@@ -428,6 +847,18 @@ export class ProjectsAgentClient {
 
   private documentPath(projectId: string, documentId: string): string {
     return `${this.projectPath(projectId)}/documents/${encodeURIComponent(documentId)}`;
+  }
+
+  /** Warns once per process when the agent refuses the token (401, 403). */
+  private warnRefused(status: number): void {
+    if ((status === 401 || status === 403) && !this.refusalWarned) {
+      this.refusalWarned = true;
+      this.logger.warn(
+        `the filesystem agent refused the gateway's projects token (HTTP ${status}). ` +
+          'The agent and the gateway were not started with the same ' +
+          'POLDER_FILESYSTEM_PROJECTS_TOKEN; start both from the same run-all run.',
+      );
+    }
   }
 
   /** One call; the parsed JSON body of a 2xx answer, else one of the errors above. */
@@ -480,14 +911,7 @@ export class ProjectsAgentClient {
       throw new ProjectsAgentUnavailableError('HTTP 503');
     }
     if (!res.ok) {
-      if ((res.status === 401 || res.status === 403) && !this.refusalWarned) {
-        this.refusalWarned = true;
-        this.logger.warn(
-          `the filesystem agent refused the gateway's projects token (HTTP ${res.status}). ` +
-            'The agent and the gateway were not started with the same ' +
-            'POLDER_FILESYSTEM_PROJECTS_TOKEN; start both from the same run-all run.',
-        );
-      }
+      this.warnRefused(res.status);
       throw new ProjectsAgentHttpError(res.status, await detailOf(res));
     }
     try {

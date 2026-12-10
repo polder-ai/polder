@@ -380,6 +380,15 @@ projects:
   job_timeout_s: 600                      # per document a job works on; a job running longer is killed
   max_attempts: 3                         # failed jobs a document may take part in before it ends failed
   shard_cache_size: 8                     # project indexes kept in memory (least recently searched out)
+  # Calculations over a project's documents (#319, ADR 0023): average, total, lowest, highest,
+  # change, computed in code. Off until you turn it on; needs research.qa_inference_url on loopback.
+  calculation:
+    enabled: false
+    max_documents: 50                     # more is refused at once (too_many_documents)
+    time_limit_s: 120                     # the whole calculation; the gateway waits a little longer
+    max_concurrent: 1                     # one more answers 429 calculation_busy
+    max_columns_per_sheet: 200            # .xlsx columns read (rows: parsers.extensions.xlsx)
+    explain: true                         # false: the gateway's template writes the sentence
 
 logging:
   level: "INFO"

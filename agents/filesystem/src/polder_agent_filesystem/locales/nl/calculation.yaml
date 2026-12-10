@@ -1,0 +1,11 @@
+# Dutch text of calculations over a project's documents. Prompts to the model stay English
+# (see en/calculation.yaml); only the answer language and the operation names are Dutch.
+calculation:
+  explain:
+    language_instruction: "Write in Dutch, with a decimal comma (0,214)."
+  operation:
+    average: "gemiddelde"
+    sum: "totaal"
+    min: "laagste"
+    max: "hoogste"
+    change: "verandering"

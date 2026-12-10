@@ -1,0 +1,383 @@
+/**
+ * The Markdown answer of a calculation over a project's documents (#319, ADR 0023), built from
+ * the agent's result without a model: the gateway writes every figure and every name itself.
+ *
+ *   1. The explanation: the agent's (a short text around the figures, already checked against
+ *      them by the agent), with its placeholders (`{lowest_document}`, `{highest_document}`,
+ *      `{first_document}`, `{last_document}`) replaced by display names, which the agent never
+ *      knows (ADR 0017); else a heading with a list of the computed figures, naming where the
+ *      lowest and highest value are and "from X to Y" for the change. Then a sentence per
+ *      operation left out (the change without a clear order of periods).
+ *   2. A table `| Document | Value | Source |`: one row per document that gave a value, in the
+ *      order of the documents' display names, with a citation marker in the project-snippet form
+ *      (`[prj-<n>-0]`) whose snippet holds the excerpt the value was read from. The excerpt is
+ *      only in the snippet, never in the table.
+ *   3. "Used 12 of 13 documents. Not used: name (reason)."
+ *
+ * A refusal (mixed currencies, no values, an unclear question …) is one sentence instead, with
+ * no figures and no table.
+ *
+ * Everything from a document or a model is data: display names, the item, units, currencies,
+ * the agent's `display` strings and its explanation are escaped for Markdown (see markdownText),
+ * so a name like `a|b [prj-0-0]` can neither break the table nor fake a citation, and the
+ * explanation loses anything shaped like a citation marker and any raw HTML.
+ */
+
+import {
+  type CalculationOperation,
+  type CalculationResult,
+  type CalculationRow,
+  type CalculationSummary,
+  type Citation,
+  type Snippet,
+  isSnippetId,
+} from '@polder-ai/shared-types';
+
+import { CALCULATION_TEXTS, fillText, type Language } from '../common/answer-texts';
+import type {
+  AgentCalculationFigure,
+  AgentCalculationResult,
+  AgentCalculationRow,
+} from '../projects/projects.client';
+import type { CalculationTarget } from '../projects/projects.service';
+
+/** Longest explanation kept from the agent, in characters. */
+const MAX_EXPLANATION = 2_000;
+
+/** Longest item, unit or currency shown, in characters. */
+const MAX_LABEL = 120;
+
+/** Currency codes shown as their sign. Others are shown as written. */
+const CURRENCY_SIGNS: Readonly<Record<string, string>> = { EUR: '€', USD: '$', GBP: '£' };
+
+/** Display names a line names at most; the rest is "and N more". */
+const MAX_NAMES = 3;
+
+/** The explanation's placeholders, and the figure whose documents each stands for. */
+const PLACEHOLDERS: ReadonlyArray<
+  [string, CalculationOperation, (f: AgentCalculationFigure) => string[]]
+> = [
+  ['{lowest_document}', 'min', (f) => f.documentIds ?? []],
+  ['{highest_document}', 'max', (f) => f.documentIds ?? []],
+  ['{first_document}', 'change', (f) => (f.fromDocumentId ? [f.fromDocumentId] : [])],
+  ['{last_document}', 'change', (f) => (f.toDocumentId ? [f.toDocumentId] : [])],
+];
+
+/** What buildCalculationAnswer gives: the answer and what the done event and the thread need. */
+export interface CalculationAnswer {
+  /** The Markdown answer. */
+  text: string;
+  /** One `project` snippet per used row, cited in the table. */
+  snippets: Snippet[];
+  citations: Citation[];
+  summary: CalculationSummary;
+}
+
+/**
+ * `text` as literal Markdown inline text on one line: control characters and line breaks become
+ * spaces, the characters that start Markdown syntax are backslash-escaped (`\ | [ ] ` * _ ~`),
+ * `<` and `&` become entities (no raw HTML, no entity tricks), and `://` and `www.` lose their
+ * autolink. Long text is cut to `max` characters first.
+ */
+export function markdownText(text: string, max = MAX_LABEL): string {
+  const flat = text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
+    .replace(/[\u202a-\u202e\u2066-\u2069]/g, '')
+    .trim();
+  const cut = flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  return cut
+    .replace(/[\\`*_~[\]|]/g, (ch) => `\\${ch}`)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/:\/\//g, '\\://')
+    .replace(/\bwww\./gi, (m) => `${m.slice(0, 3)}\\.`);
+}
+
+/**
+ * The agent's explanation as Markdown the answer can carry: emphasis stays, but raw HTML is
+ * escaped, anything shaped like a citation marker (`[prj-0-0]`, `[3]`) is removed, so only the
+ * table cites, control characters go, and it is cut to MAX_EXPLANATION characters.
+ */
+export function explanationText(text: string): string {
+  return text
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/\[([^[\]\s]{1,200})\]/g, (marker, token: string) =>
+      isSnippetId(token) || /^\d+$/.test(token) ? '' : marker,
+    )
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, MAX_EXPLANATION);
+}
+
+/**
+ * An exact decimal string ("1234.5", "-0.205") with the language's separators: en `1,234.5`,
+ * nl `1.234,5`. Digits are never changed, so the figure stays exact.
+ */
+export function formatDecimal(value: string, language: Language): string {
+  const negative = value.startsWith('-');
+  const [whole, fraction] = (negative ? value.slice(1) : value).split('.');
+  const group = language === 'nl' ? '.' : ',';
+  const point = language === 'nl' ? ',' : '.';
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, group);
+  return `${negative ? '-' : ''}${grouped}${fraction === undefined ? '' : `${point}${fraction}`}`;
+}
+
+/**
+ * A row's value as the table shows it: "€ 0.205", "€ 0.205 / kg", "12.5 kg". With `markdown`
+ * false the currency and unit stay as written (for a snippet's plain text).
+ */
+export function formatRowValue(
+  row: AgentCalculationRow,
+  language: Language,
+  markdown = true,
+): string {
+  const label = (text: string): string =>
+    markdown ? markdownText(text) : text.slice(0, MAX_LABEL);
+  const number = formatDecimal(row.value ?? '', language);
+  const currency = row.currency ? (CURRENCY_SIGNS[row.currency.toUpperCase()] ?? row.currency) : '';
+  const unit = row.unit ?? '';
+  const amount = currency ? `${label(currency)} ${number}` : number;
+  if (!unit) return amount;
+  return currency ? `${amount} / ${label(unit)}` : `${amount} ${label(unit)}`;
+}
+
+/** Currency, sign, unit around a shown number: "€ 0.214 / kg", "+€ 0.007", "12.5 kg". */
+function formatAmount(shown: string, currency: string | null, unit: string | null): string {
+  const sign = /^[+-]/.test(shown) ? shown[0] : '';
+  const digits = markdownText(sign ? shown.slice(1) : shown);
+  const symbol = currency ? markdownText(CURRENCY_SIGNS[currency.toUpperCase()] ?? currency) : '';
+  const amount = symbol ? `${sign}${symbol} ${digits}` : `${sign}${digits}`;
+  if (!unit) return amount;
+  if (unit === '%') return `${amount}%`;
+  return currency ? `${amount} / ${markdownText(unit)}` : `${amount} ${markdownText(unit)}`;
+}
+
+/** Display names of `ids`, escaped, at most MAX_NAMES and then "and N more". */
+function namesOf(
+  ids: readonly string[],
+  names: ReadonlyMap<string, string>,
+  language: Language,
+): string {
+  const shown = ids.slice(0, MAX_NAMES).map((id) => markdownText(names.get(id) ?? '', 255));
+  const list = shown.join(', ');
+  if (ids.length <= MAX_NAMES) return list;
+  return fillText(CALCULATION_TEXTS[language].moreDocuments, {
+    list,
+    count: String(ids.length - MAX_NAMES),
+  });
+}
+
+/** One line of the template list: "- Lowest: **€ 0.198 / kg** (period 3.xlsx)". */
+function figureLine(
+  figure: AgentCalculationFigure,
+  result: AgentCalculationResult,
+  names: ReadonlyMap<string, string>,
+  language: Language,
+): string {
+  const texts = CALCULATION_TEXTS[language];
+  const amount = `**${formatAmount(figure.display, result.currency, result.unit)}**`;
+  if (figure.operation === 'change') {
+    const label =
+      figure.fromDocumentId && figure.toDocumentId
+        ? fillText(texts.changeBetween, {
+            from: namesOf([figure.fromDocumentId], names, language),
+            to: namesOf([figure.toDocumentId], names, language),
+          })
+        : texts.operations.change;
+    const percent = figure.percentDisplay ? ` (${markdownText(figure.percentDisplay)}%)` : '';
+    return `- ${label}: ${amount}${percent}`;
+  }
+  const where = figure.documentIds?.length
+    ? ` (${namesOf(figure.documentIds, names, language)})`
+    : '';
+  return `- ${texts.operations[figure.operation]}: ${amount}${where}`;
+}
+
+/** The heading and the list of figures, for an answer without the agent's explanation. */
+function templateExplanation(
+  item: string,
+  result: AgentCalculationResult,
+  names: ReadonlyMap<string, string>,
+  language: Language,
+): string {
+  const texts = CALCULATION_TEXTS[language];
+  const lines = result.results.map((figure) => figureLine(figure, result, names, language));
+  // A list may interrupt a paragraph (CommonMark), so the heading needs no blank line after it.
+  return [fillText(texts.heading, { item }), ...lines].join('\n');
+}
+
+/**
+ * The agent's explanation with its placeholders replaced by escaped display names; null when
+ * a placeholder stands for no document of the result (the template is used then).
+ */
+function filledExplanation(
+  raw: string,
+  result: AgentCalculationResult,
+  names: ReadonlyMap<string, string>,
+  language: Language,
+): string | null {
+  let text = explanationText(raw);
+  for (const [placeholder, operation, idsOf] of PLACEHOLDERS) {
+    if (!text.includes(placeholder)) continue;
+    const figure = result.results.find((f) => f.operation === operation);
+    const ids = figure ? idsOf(figure) : [];
+    if (ids.length === 0) return null;
+    text = text.split(placeholder).join(namesOf(ids, names, language));
+  }
+  return /\{\w+\}/.test(text) ? null : text;
+}
+
+/**
+ * The answer to `result` for the documents `targets` (the order the agent was given). A row the
+ * agent left out counts as `unreadable`; a row for a document the gateway did not send is
+ * ignored. `projectId` goes into each snippet's metadata, so deleting the document or the
+ * project later removes the snippet from the stored thread (ProjectsService.persistLiveSnippets,
+ * ThreadsService.purgeProjectSnippets).
+ */
+export function buildCalculationAnswer(
+  result: AgentCalculationResult,
+  targets: readonly CalculationTarget[],
+  projectId: string,
+  language: Language,
+): CalculationAnswer {
+  const texts = CALCULATION_TEXTS[language];
+  const byId = new Map(result.rows.map((row) => [row.documentId, row]));
+  const rows: AgentCalculationRow[] = targets.map(
+    (t) =>
+      byId.get(t.id) ?? {
+        documentId: t.id,
+        status: 'unreadable',
+        value: null,
+        unit: null,
+        currency: null,
+        excerpt: null,
+      },
+  );
+  const names = new Map(targets.map((t) => [t.id, t.name]));
+  const used = rows.filter((row) => row.status === 'used' && row.value !== null);
+  const total = targets.length;
+  const rawItem = result.request?.item?.trim();
+  const item = rawItem ? markdownText(rawItem) : texts.unnamedItem;
+  const operations: CalculationOperation[] = result.request?.operations ?? [];
+
+  const summary: CalculationSummary = {
+    item: rawItem ? rawItem : null,
+    operations,
+    results: result.refusal === null ? result.results.map(summaryResult) : [],
+    currency: result.currency,
+    unit: result.unit,
+    documentsUsed: result.refusal === null ? used.length : 0,
+    documentsTotal: total,
+    rows: rows.map((row) => summaryRow(row)),
+    notes: [...result.notes],
+  };
+
+  if (result.refusal !== null) {
+    summary.refusal = result.refusal;
+    const text = fillText(texts.refusals[result.refusal], { item, total: String(total) });
+    return { text, snippets: [], citations: [], summary };
+  }
+
+  const snippets: Snippet[] = [];
+  const tableRows: string[] = [];
+  for (const row of used) {
+    const id = `prj-${snippets.length}-0`;
+    const name = names.get(row.documentId) ?? '';
+    const value = formatRowValue(row, language);
+    snippets.push({
+      id,
+      source: 'project',
+      title: name,
+      url: '',
+      score: 1,
+      // The excerpt is document text: it goes to the snippet only, which the web app shows as
+      // text. Without one, the snippet shows the value.
+      text: row.excerpt ?? formatRowValue(row, language, false),
+      metadata: { projectId, documentId: row.documentId },
+    });
+    const summaryEntry = summary.rows.find((r) => r.documentId === row.documentId);
+    if (summaryEntry) summaryEntry.snippetId = id;
+    tableRows.push(`| ${markdownText(name, 255)} | ${value} | [${id}] |`);
+  }
+
+  const filled =
+    result.explanation !== null
+      ? filledExplanation(result.explanation, result, names, language)
+      : null;
+  const explanation =
+    filled !== null && filled.length > 0
+      ? filled
+      : templateExplanation(item, result, names, language);
+
+  const parts = [explanation];
+  const notes = result.notes.map((note) => texts.notes[note]);
+  if (notes.length > 0) parts.push(notes.join(' '));
+  if (tableRows.length > 0) {
+    parts.push(
+      [
+        `| ${texts.table.document} | ${texts.table.value} | ${texts.table.source} |`,
+        '|---|---|---|',
+        ...tableRows,
+      ].join('\n'),
+    );
+  }
+  parts.push(coverageLine(rows, names, used.length, total, language));
+  const text = parts.join('\n\n');
+
+  const citations: Citation[] = snippets.map((s) => ({
+    snippetId: s.id,
+    positions: positionsOf(text, `[${s.id}]`),
+  }));
+  return { text, snippets, citations, summary };
+}
+
+/** "Used 12 of 13 documents. Not used: name (reason)." */
+function coverageLine(
+  rows: readonly AgentCalculationRow[],
+  names: ReadonlyMap<string, string>,
+  used: number,
+  total: number,
+  language: Language,
+): string {
+  const texts = CALCULATION_TEXTS[language];
+  const coverage = fillText(texts.coverage, { used: String(used), total: String(total) });
+  const notUsed = rows
+    .filter((row) => !(row.status === 'used' && row.value !== null))
+    .map((row) => {
+      const reason = row.status === 'used' ? texts.reasons.unreadable : texts.reasons[row.status];
+      return `${markdownText(names.get(row.documentId) ?? '', 255)} (${reason})`;
+    });
+  if (notUsed.length === 0) return coverage;
+  return `${coverage} ${fillText(texts.notUsed, { list: notUsed.join(', ') })}`;
+}
+
+function summaryResult(figure: AgentCalculationFigure): CalculationResult {
+  const out: CalculationResult = {
+    operation: figure.operation,
+    value: figure.value,
+    display: figure.display,
+  };
+  if (figure.documentIds) out.documentIds = [...figure.documentIds];
+  if (figure.fromDocumentId) out.fromDocumentId = figure.fromDocumentId;
+  if (figure.toDocumentId) out.toDocumentId = figure.toDocumentId;
+  if (figure.percent !== undefined) out.percent = figure.percent;
+  return out;
+}
+
+function summaryRow(row: AgentCalculationRow): CalculationRow {
+  const out: CalculationRow = { documentId: row.documentId, status: row.status };
+  if (row.status === 'used' && row.value !== null) out.value = row.value;
+  return out;
+}
+
+/** Every offset of `needle` in `text`. */
+function positionsOf(text: string, needle: string): number[] {
+  const out: number[] = [];
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
+    out.push(at);
+  }
+  return out;
+}

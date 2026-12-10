@@ -117,6 +117,29 @@ export const MEDIA_VARIANT_WIDTHS = [256, 512] as const;
 
 export type MediaVariantWidth = (typeof MEDIA_VARIANT_WIDTHS)[number];
 
+/**
+ * How the gateway answers an AskRequest:
+ *   - `answer` (the default when `mode` is omitted): retrieval, rerank and
+ *     fusion, as always;
+ *   - `calculate` (#319, ADR 0023): a calculation over every document of the
+ *     project `projectId` (average, sum, min, max, change). The filesystem
+ *     agent reads the values and computes the figures in code; the answer is
+ *     Markdown with the figures, a table of the value per document with a
+ *     citation per row, and which documents were not used. Needs `projectId`:
+ *     without one the gateway answers 400 `calculation_requires_project`, while
+ *     the agent does not calculate 409 `calculation_unavailable`, and while
+ *     another calculation runs 429 `calculation_busy`, all before any SSE
+ *     header. Only POST /api/chat/stream takes it; POST /api/ask answers 400
+ *     `invalid_request` (`field` `mode`), never an ordinary answer.
+ */
+export const ASK_MODES = ['answer', 'calculate'] as const;
+export type AskMode = (typeof ASK_MODES)[number];
+
+/** True when `value` is an AskMode. */
+export function isAskMode(value: unknown): value is AskMode {
+  return typeof value === 'string' && (ASK_MODES as readonly string[]).includes(value);
+}
+
 export interface AskRequest {
   question: string;
   /** Per-agent top-K override; defaults from the configuration when omitted. */
@@ -133,6 +156,8 @@ export interface AskRequest {
    * is a 404 `project_not_found`. Both are answered before any SSE header.
    */
   projectId?: string;
+  /** See AskMode; `answer` when omitted. `calculate` needs `projectId`. */
+  mode?: AskMode;
 }
 
 export interface Citation {
@@ -246,6 +271,15 @@ export interface ProjectsCapability {
    * a subset of PROJECT_DOCUMENT_EXTENSIONS (default all of them).
    */
   allowedExtensions: ProjectDocumentExtension[];
+  /**
+   * True when a project question can be a calculation (AskMode `calculate`):
+   * `available` is true and the filesystem agent reports `calculate: true` in
+   * its `GET /projects/status` (`projects.calculation.enabled` on, a local
+   * model configured). Absent otherwise, and from a gateway that predates
+   * calculations; the web app then does not offer "Calculate", and the
+   * gateway refuses the mode with 409 `calculation_unavailable`.
+   */
+  calculate?: boolean;
 }
 
 /**
@@ -496,6 +530,11 @@ export interface FusionResponse {
  * a projectId the gateway emits `agent.project.*` instead of the agent phases.
  * On POST /api/incognito/sessions/:sid/chat/stream (ADR 0020) it emits
  * `agent.incognito.*` for the session's files next to the agent phases.
+ *
+ * A calculation (AskRequest.mode `calculate`, ADR 0023) emits only the
+ * `calculation.*` phases: `calculation.start` once, `calculation.reading`
+ * per document read with meta `{done, total}` (numbers), and
+ * `calculation.explaining` once every document is read.
  */
 export type StreamPhase =
   | 'gateway.start'
@@ -515,12 +554,19 @@ export type StreamPhase =
   | 'agent.incognito.done'
   | 'agent.incognito.skipped'
   | 'fusion.start'
-  | 'fusion.streaming';
+  | 'fusion.streaming'
+  | 'calculation.start'
+  | 'calculation.reading'
+  | 'calculation.explaining';
 
 export interface PhaseEvent {
   type: 'phase';
   phase: StreamPhase;
-  /** Free-form metadata: snippet counts, latency, error reason for `*.skipped`. */
+  /**
+   * Free-form metadata: snippet counts, latency, error reason for `*.skipped`;
+   * `done` and `total` (documents read so far, of how many) for
+   * `calculation.reading`.
+   */
   meta?: Record<string, string | number>;
 }
 
@@ -560,6 +606,153 @@ export interface DoneEvent {
    * abstain answer and for fixed gateway answers (`answerCode`).
    */
   uncited?: boolean;
+  /**
+   * The figures of a calculation (AskRequest.mode `calculate`), next to the
+   * Markdown answer the tokens carry. Not stored with the thread in v1: a
+   * reloaded thread has the Markdown answer only.
+   */
+  calculation?: CalculationSummary;
+}
+
+/* ------------------------------------------------------------------ */
+/* Calculations over a project's documents (#319, ADR 0023)            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What a calculation computes. `change` goes from the first to the last
+ * document with a value, in the order of the period number or date in the
+ * documents' display names; when that order is not unambiguous it is left
+ * out (`change_order_unclear`).
+ */
+export const CALCULATION_OPERATIONS = ['average', 'sum', 'min', 'max', 'change'] as const;
+export type CalculationOperation = (typeof CALCULATION_OPERATIONS)[number];
+
+/** True when `value` is a CalculationOperation. */
+export function isCalculationOperation(value: unknown): value is CalculationOperation {
+  return typeof value === 'string' && (CALCULATION_OPERATIONS as readonly string[]).includes(value);
+}
+
+/**
+ * What became of one document:
+ *   - `used`: exactly one value was found and counted;
+ *   - `not_found`: no row or line names the item with a value for the measure;
+ *   - `ambiguous`: more than one candidate value (two rows, two columns, two
+ *     numbers), so none was counted;
+ *   - `ambiguous_number`: the value reads as two numbers (`1.234`) and the
+ *     document's notation does not tell which;
+ *   - `currency_unknown`, `unit_unknown`: the value names no currency (unit)
+ *     where the other documents name one, so it is not counted;
+ *   - `unsupported_type`: this file type is not read for calculations yet;
+ *   - `unreadable`: the document failed, has no text, or could not be opened;
+ *   - `not_ready`: the document is still being read or indexed.
+ */
+export const CALCULATION_ROW_STATUSES = [
+  'used',
+  'not_found',
+  'ambiguous',
+  'ambiguous_number',
+  'currency_unknown',
+  'unit_unknown',
+  'unsupported_type',
+  'unreadable',
+  'not_ready',
+] as const;
+export type CalculationRowStatus = (typeof CALCULATION_ROW_STATUSES)[number];
+
+/** True when `value` is a CalculationRowStatus. */
+export function isCalculationRowStatus(value: unknown): value is CalculationRowStatus {
+  return (
+    typeof value === 'string' && (CALCULATION_ROW_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * Why `change` was left out of a calculation (CalculationSummary.notes):
+ *   - `change_order_unclear`: the documents' names do not put them in one
+ *     order of periods or dates;
+ *   - `change_needs_two_values`: fewer than two documents gave a value.
+ */
+export const CALCULATION_NOTES = ['change_order_unclear', 'change_needs_two_values'] as const;
+export type CalculationNote = (typeof CALCULATION_NOTES)[number];
+
+/** True when `value` is a CalculationNote. */
+export function isCalculationNote(value: unknown): value is CalculationNote {
+  return typeof value === 'string' && (CALCULATION_NOTES as readonly string[]).includes(value);
+}
+
+/**
+ * Why a calculation gave no result:
+ *   - `request_unclear`: the question did not say clearly what to calculate;
+ *   - `mixed_currency`, `mixed_unit`: the values are in different currencies
+ *     or units, which are never mixed;
+ *   - `no_values`: no document had a value for the item;
+ *   - `period_unsupported`: the question limits the calculation to some
+ *     periods, which v1 does not do;
+ *   - `too_many_documents`: the project holds more documents than one
+ *     calculation reads (the agent's limit);
+ *   - `change_order_unclear`, `change_needs_two_values`: only `change` was
+ *     asked, and it could not be computed (see CALCULATION_NOTES).
+ */
+export const CALCULATION_REFUSALS = [
+  'request_unclear',
+  'mixed_currency',
+  'mixed_unit',
+  'no_values',
+  'period_unsupported',
+  'too_many_documents',
+  'change_order_unclear',
+  'change_needs_two_values',
+] as const;
+export type CalculationRefusal = (typeof CALCULATION_REFUSALS)[number];
+
+/** True when `value` is a CalculationRefusal. */
+export function isCalculationRefusal(value: unknown): value is CalculationRefusal {
+  return typeof value === 'string' && (CALCULATION_REFUSALS as readonly string[]).includes(value);
+}
+
+/** One computed figure. */
+export interface CalculationResult {
+  operation: CalculationOperation;
+  /** The exact decimal, as a string ("0.214"): never rounded by a float. */
+  value: string;
+  /** The value rounded for display, in the answer's notation ("0,214"), without currency. */
+  display: string;
+  /** For `min` and `max`: every document with that value, in order. */
+  documentIds?: string[];
+  /** For `change`: the first and the last document with a value. */
+  fromDocumentId?: string;
+  toDocumentId?: string;
+  /** For `change`: the change in percent of the first value, as a decimal string ("3.4"). */
+  percent?: string;
+}
+
+/** What one document contributed. Rows keep the order the documents were read in. */
+export interface CalculationRow {
+  /** A ProjectDocument.id of the project. */
+  documentId: string;
+  status: CalculationRowStatus;
+  /** The exact decimal the document gave, for a `used` row. */
+  value?: string;
+  /** The Snippet.id that cites this row's excerpt in the answer, for a `used` row. */
+  snippetId?: string;
+}
+
+/** DoneEvent.calculation: the figures behind a calculation answer. */
+export interface CalculationSummary {
+  /** What was calculated over, as the question named it; null when the request was unclear. */
+  item: string | null;
+  operations: CalculationOperation[];
+  /** Empty with a `refusal`. */
+  results: CalculationResult[];
+  currency: string | null;
+  unit: string | null;
+  documentsUsed: number;
+  documentsTotal: number;
+  rows: CalculationRow[];
+  /** Operations left out, and why. */
+  notes: CalculationNote[];
+  /** Set when the calculation gave no result; the answer says why. */
+  refusal?: CalculationRefusal;
 }
 
 /**
@@ -575,7 +768,15 @@ export interface DoneEvent {
  *     snippets (fusion's `context_overflow`, #318); asking about fewer
  *     documents, or a larger context, helps, trying again does not;
  *   - `stream_failed` (source `fatal`, ends the stream): setup or the agent
- *     fan-out failed.
+ *     fan-out failed;
+ *   - `calculation_busy` (source `fatal`, ends the stream): the filesystem
+ *     agent was already running a calculation (the gateway's own check before
+ *     the stream answers 429 instead; this is the agent's);
+ *   - `calculation_time_limit` (source `fatal`, ends the stream): the
+ *     calculation took longer than its time limit (120 s by default);
+ *   - `calculation_unavailable` (source `fatal`, ends the stream): the agent
+ *     could not calculate after all: its model did not answer, calculations
+ *     were turned off meanwhile, or the agent cannot be reached.
  */
 export const STREAM_ERROR_CODES = [
   'no_sources_reached',
@@ -583,6 +784,9 @@ export const STREAM_ERROR_CODES = [
   'fusion_unavailable',
   'fusion_context_overflow',
   'stream_failed',
+  'calculation_busy',
+  'calculation_time_limit',
+  'calculation_unavailable',
 ] as const;
 export type StreamErrorCode = (typeof STREAM_ERROR_CODES)[number];
 
@@ -1932,7 +2136,15 @@ export interface AccessAdminErrorBody {
  *     `uploads.subfolder` is a link, outside the root, or read-only), or
  *     writing the file there failed (disk full, no permission);
  *   - `upload_changed` (409): DELETE /api/uploads/:id while the file in the
- *     documents folder no longer has the uploaded content; it is not deleted.
+ *     documents folder no longer has the uploaded content; it is not deleted;
+ *   - `calculation_requires_project` (400): POST /api/chat/stream with
+ *     `mode: 'calculate'` and no `projectId`; `field` is `mode`;
+ *   - `calculation_unavailable` (409): POST /api/chat/stream with
+ *     `mode: 'calculate'` while the filesystem agent does not calculate
+ *     (`projects.calculation.enabled` off, no local model, or the agent not
+ *     reachable); never answered as an ordinary question instead;
+ *   - `calculation_busy` (429): POST /api/chat/stream with `mode: 'calculate'`
+ *     while another calculation runs (one at a time); try again later.
  *     The file checks of POST /api/uploads answer with the `project_file_*`,
  *     `project_type_not_allowed`, `project_content_mismatch` and
  *     `project_agent_*` codes, as on /api/projects.
@@ -1980,6 +2192,9 @@ export const API_ERROR_CODES = [
   'upload_target_forbidden',
   'upload_target_unavailable',
   'upload_changed',
+  'calculation_requires_project',
+  'calculation_unavailable',
+  'calculation_busy',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 

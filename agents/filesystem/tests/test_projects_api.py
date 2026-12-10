@@ -185,6 +185,7 @@ def test_status_reports_the_agent_limits(client, projects_settings):
         "available": True,
         "maxFileSizeMb": 25,
         "allowedExtensions": ["pdf", "docx", "xlsx", "txt", "md", "html", "doc", "xls"],
+        "calculate": False,  # projects.calculation.enabled is off by default (#319)
     }
 
 

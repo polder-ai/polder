@@ -351,6 +351,7 @@ describe('validate()', () => {
         topK: 8,
         maxSources: 16,
         scoreFloor: null,
+        calculateTimeoutMs: 150_000,
       });
     });
 
@@ -373,6 +374,7 @@ describe('validate()', () => {
             topK: 50,
             maxSources: 12,
             scoreFloor: 0.25,
+            calculateTimeoutMs: 60_000,
           },
         },
         'dev',
@@ -389,6 +391,7 @@ describe('validate()', () => {
         topK: 50,
         maxSources: 12,
         scoreFloor: 0.25,
+        calculateTimeoutMs: 60_000,
       });
     });
 

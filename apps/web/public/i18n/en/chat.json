@@ -13,7 +13,13 @@
     "stop": "Stop answer",
     "dropOverlay": "Drop a PDF to upload",
     "addToShared": "Add to shared documents (everyone can see it)",
-    "sharedFileInput": "Choose a file to add to the shared documents"
+    "sharedFileInput": "Choose a file to add to the shared documents",
+    "calculate": "Calculate",
+    "calculateHint": "Average, total, lowest or highest across the project’s documents",
+    "calculateNone": "First choose a project under the box",
+    "calculatePill": "Calculate",
+    "calculateRemove": "Remove Calculate",
+    "placeholderCalculate": "What should be calculated? For example: the average price of item X"
   },
   "filePill": {
     "group": "Attached file",
@@ -81,7 +87,11 @@
       "incognitoDone": "Incognito files read",
       "incognitoSkipped": "Incognito files skipped",
       "fusionStart": "Combining answers...",
-      "fusionStreaming": "Composing answer..."
+      "fusionStreaming": "Composing answer...",
+      "calculationStart": "Understanding the calculation...",
+      "calculationReading": "Reading the documents...",
+      "calculationReadingProgress": "{{ done }} of {{ total }} read",
+      "calculationExplaining": "Calculating..."
     }
   },
   "documents": {

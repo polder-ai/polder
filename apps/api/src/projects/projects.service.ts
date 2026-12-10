@@ -35,8 +35,10 @@
  * in the background; skipped when the gateway has no projects at all or when more than half of
  * the agent's projects would go; see cleanupOrphans).
  *
- * For the chat and ask integration: `requireProject` (the 404 checks, before any SSE header)
- * and `searchProject` (the project's best chunks as Snippets).
+ * For the chat and ask integration: `requireProject` (the 404 checks, before any SSE header),
+ * `searchProject` (the project's best chunks as Snippets), and for a calculation (#319, ADR
+ * 0023) `calculationAvailable` (the agent says it calculates) and `calculationTargets` (every
+ * document of the project).
  */
 
 import { createHash, randomUUID } from 'node:crypto';
@@ -100,6 +102,18 @@ export interface ProjectUpload {
   originalName: string;
   buffer: Buffer;
 }
+
+/** A document a calculation reads: its id, and the display name the answer shows. */
+export interface CalculationTarget {
+  id: string;
+  name: string;
+}
+
+/**
+ * Natural order of display names: digits compare as numbers ("period 2" before "period 10"),
+ * case and accents do not count. A fixed locale, so every machine sorts the same.
+ */
+const NATURAL_ORDER = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 
 /** How long the agent's `GET /projects/status` answer is reused for the capability. */
 export const PROJECTS_STATUS_CACHE_MS = 15_000;
@@ -206,7 +220,10 @@ export class ProjectsService implements OnApplicationBootstrap {
   /** Documents whose bytes are on their way to the agent: `queued` until it lists them. */
   private readonly storing = new Set<string>();
 
-  private statusCache: { at: number; ready: Promise<boolean> } | null = null;
+  private statusCache: {
+    at: number;
+    ready: Promise<{ available: boolean; calculate: boolean }>;
+  } | null = null;
 
   constructor(
     @Inject(PROJECTS_CONFIG) private readonly cfg: ProjectsConfig,
@@ -707,6 +724,24 @@ export class ProjectsService implements OnApplicationBootstrap {
   }
 
   /**
+   * Every document of the caller's project, whatever its status (the agent reports the ones
+   * that are not ready), sorted by display name in natural order ("period 2" before "period
+   * 10"; then by upload time, then id, so equal names keep a fixed order). The calculation
+   * puts them in period order when their names allow it (chat/calculation-order.ts). Throws
+   * the 404s of requireProject.
+   */
+  async calculationTargets(userId: string, projectId: string): Promise<CalculationTarget[]> {
+    await this.owned(userId, projectId);
+    const rows = await this.documents.find({
+      where: { projectId },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+    return rows
+      .map((row) => ({ id: row.id, name: row.displayName }))
+      .sort((a, b) => NATURAL_ORDER.compare(a.name, b.name));
+  }
+
+  /**
    * The documents of `projectId`, whatever their status. The base of "this answer uses N of M
    * documents": a document that is still being read or failed counts too, so the note never
    * suggests that the answer saw everything while some of it is missing.
@@ -797,7 +832,8 @@ export class ProjectsService implements OnApplicationBootstrap {
   /**
    * CapabilitiesResponse.projects for a user: absent while projects are turned off; else
    * available when the user has the `documents` feature, the gateway holds the agent's token,
-   * and the agent says it serves projects (cached for PROJECTS_STATUS_CACHE_MS).
+   * and the agent says it serves projects (cached for PROJECTS_STATUS_CACHE_MS). `calculate:
+   * true` is added while available and the agent says it calculates (#319).
    */
   async capability(documentsGranted: boolean): Promise<ProjectsCapability | undefined> {
     if (!this.cfg.enabled) return undefined;
@@ -805,16 +841,30 @@ export class ProjectsService implements OnApplicationBootstrap {
       maxFileSizeMb: this.maxFileSizeMb(),
       allowedExtensions: [...this.cfg.allowedExtensions],
     };
-    const available = documentsGranted && this.agent.configured && (await this.agentReady());
-    return { available, ...limits };
+    if (!documentsGranted || !this.agent.configured) return { available: false, ...limits };
+    const agent = await this.agentReady();
+    return agent.available && agent.calculate
+      ? { available: true, ...limits, calculate: true }
+      : { available: agent.available, ...limits };
   }
 
-  private agentReady(): Promise<boolean> {
+  /**
+   * True while a calculation can be asked: projects on, the gateway holds the agent's token,
+   * and the agent reports `calculate: true` in `GET /projects/status` (cached for
+   * PROJECTS_STATUS_CACHE_MS). False is a 409 `calculation_unavailable` before any SSE header.
+   */
+  async calculationAvailable(): Promise<boolean> {
+    if (!this.cfg.enabled || !this.agent.configured) return false;
+    const agent = await this.agentReady();
+    return agent.available && agent.calculate;
+  }
+
+  private agentReady(): Promise<{ available: boolean; calculate: boolean }> {
     const now = Date.now();
     if (this.statusCache && now - this.statusCache.at < PROJECTS_STATUS_CACHE_MS) {
       return this.statusCache.ready;
     }
-    const ready = this.agent.status();
+    const ready = this.agent.features();
     this.statusCache = { at: now, ready };
     return ready;
   }

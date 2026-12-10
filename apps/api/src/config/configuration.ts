@@ -353,6 +353,14 @@ export interface ProjectsConfig {
   maxSources: number;
   /** Hits scoring below this are dropped before rerank; null keeps every hit. */
   scoreFloor: number | null;
+  /**
+   * Timeout of one calculation over a project's documents (#319, ADR 0023), in ms: the whole
+   * streamed call to the agent's `POST /projects/{pid}/calculate`. Above the agent's own time
+   * limit (120 s by default), so the agent reports `time_limit` itself, and below Node's
+   * request timeout (300 s). validateProjects always sets it; absent only in configurations
+   * that specs build by hand, which then get DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS.
+   */
+  calculateTimeoutMs?: number;
 }
 
 /** The `settings` section: how the runtime settings and the single-user admin behave. */
@@ -535,6 +543,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     topK: 'number',
     maxSources: 'number',
     scoreFloor: 'number',
+    calculateTimeoutMs: 'number',
   },
   // Shared with fusion, which validates it the same way; listed here so the gateway rejects an
   // unknown key too.
@@ -1384,6 +1393,12 @@ export function validate(
  */
 export const PROJECT_MAX_FILE_SIZE_MB_CEILING = 100;
 
+/**
+ * Default of projects.calculateTimeoutMs: 150 s, 30 s above the agent's own limit (120 s) and
+ * well below Node's request timeout (300 s).
+ */
+export const DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS = 150_000;
+
 /** Default of projects.maxBytesPerUser: 1 GiB. */
 export const DEFAULT_PROJECT_MAX_BYTES_PER_USER = 1024 * 1024 * 1024;
 
@@ -1459,6 +1474,11 @@ function validateProjects(p: Section): ProjectsConfig {
     topK: p.num('topK', 8, AGENT_TOP_K),
     maxSources: p.num('maxSources', 16, AGENT_TOP_K),
     scoreFloor: p.has('scoreFloor') ? p.num('scoreFloor', 0) : null,
+    calculateTimeoutMs: p.num(
+      'calculateTimeoutMs',
+      DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS,
+      POSITIVE_INT,
+    ),
   };
 }
 

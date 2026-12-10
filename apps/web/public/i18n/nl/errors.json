@@ -41,7 +41,10 @@
     "upload_not_found": "Deze upload bestaat niet meer.",
     "upload_target_forbidden": "Alleen beheerders kunnen bestanden toevoegen aan de gedeelde documenten.",
     "upload_target_unavailable": "De map met gedeelde documenten kan nu geen bestanden aannemen. Controleer in Beheer of de eerste map van de index bereikbaar en beschrijfbaar is.",
-    "upload_changed": "Het bestand in de map met gedeelde documenten is na de upload gewijzigd en is daarom niet verwijderd."
+    "upload_changed": "Het bestand in de map met gedeelde documenten is na de upload gewijzigd en is daarom niet verwijderd.",
+    "calculation_requires_project": "Kies eerst een project: een berekening leest de documenten van één project.",
+    "calculation_busy": "Er loopt al een berekening. Probeer het opnieuw als die klaar is.",
+    "calculation_unavailable": "Berekeningen zijn nu niet beschikbaar. Probeer het later opnieuw of vraag het je beheerder."
   },
   "access": {
     "no_access_role": "Je hebt geen toegang meer.",
@@ -95,7 +98,10 @@
     "fusion_error": "Het antwoordmodel meldde een fout.",
     "fusion_unavailable": "Het lokale antwoordmodel is niet beschikbaar.",
     "fusion_context_overflow": "Voor deze vraag is meer tekst nodig dan het antwoordmodel in één keer kan lezen. Een beheerder kan het model een grotere context geven.",
-    "stream_failed": "Er ging iets mis bij het antwoorden. Probeer het opnieuw."
+    "stream_failed": "Er ging iets mis bij het antwoorden. Probeer het opnieuw.",
+    "calculation_busy": "Er loopt al een berekening. Probeer het opnieuw als die klaar is.",
+    "calculation_time_limit": "De berekening duurde te lang en is gestopt. Probeer het opnieuw met minder documenten.",
+    "calculation_unavailable": "Berekeningen zijn nu niet beschikbaar. Probeer het later opnieuw of vraag het je beheerder."
   },
   "answer": {
     "no_results": "In de gekoppelde bronnen is geen relevante informatie gevonden. Probeer je vraag anders te formuleren.",

@@ -58,6 +58,7 @@ function baseConfig(over: Partial<ProjectsConfig> = {}): ProjectsConfig {
 type FakeAgent = {
   configured: boolean;
   status: jest.Mock;
+  features: jest.Mock;
   listProjects: jest.Mock;
   putDocument: jest.Mock;
   listDocuments: jest.Mock;
@@ -70,6 +71,7 @@ function fakeAgent(): FakeAgent {
   return {
     configured: true,
     status: jest.fn().mockResolvedValue(true),
+    features: jest.fn().mockResolvedValue({ available: true, calculate: false }),
     listProjects: jest.fn().mockResolvedValue([]),
     putDocument: jest.fn(
       async (_pid: string, did: string, _ext: string, bytes: Buffer) =>
@@ -1402,15 +1404,82 @@ describe('ProjectsService', () => {
         allowedExtensions: ['pdf'],
       });
       await svc.capability(true);
-      expect(agent.status).toHaveBeenCalledTimes(1);
+      expect(agent.features).toHaveBeenCalledTimes(1);
       expect((await svc.capability(false))?.available).toBe(false);
 
       const down = service();
-      agent.status.mockResolvedValueOnce(false);
+      agent.features.mockResolvedValueOnce({ available: false, calculate: false });
       expect((await down.capability(true))?.available).toBe(false);
 
       agent.configured = false;
       expect((await service().capability(true))?.available).toBe(false);
+    });
+
+    it('offers calculate only while available and the agent calculates (#319)', async () => {
+      agent.features.mockResolvedValue({ available: true, calculate: true });
+      expect(await service({ allowedExtensions: ['xlsx'] }).capability(true)).toEqual({
+        available: true,
+        maxFileSizeMb: 1,
+        allowedExtensions: ['xlsx'],
+        calculate: true,
+      });
+      // Without the documents feature the agent is not even asked.
+      agent.features.mockClear();
+      expect(await service().capability(false)).not.toHaveProperty('calculate');
+      expect(agent.features).not.toHaveBeenCalled();
+
+      agent.features.mockResolvedValue({ available: false, calculate: true });
+      expect(await service().capability(true)).not.toHaveProperty('calculate');
+      agent.features.mockResolvedValue({ available: true, calculate: false });
+      expect(await service().capability(true)).not.toHaveProperty('calculate');
+    });
+
+    it('calculationAvailable: only while projects are on and the agent calculates (#319)', async () => {
+      agent.features.mockResolvedValue({ available: true, calculate: true });
+      expect(await service().calculationAvailable()).toBe(true);
+      expect(await service({ enabled: false }).calculationAvailable()).toBe(false);
+      agent.features.mockResolvedValue({ available: true, calculate: false });
+      expect(await service().calculationAvailable()).toBe(false);
+      agent.features.mockResolvedValue({ available: false, calculate: true });
+      expect(await service().calculationAvailable()).toBe(false);
+      agent.features.mockResolvedValue({ available: true, calculate: true });
+      agent.configured = false;
+      expect(await service().calculationAvailable()).toBe(false);
+    });
+  });
+
+  describe('calculationTargets (#319)', () => {
+    it('lists every document of the project by display name, in natural order', async () => {
+      const svc = service({ maxDocumentsPerProject: 10, allowedExtensions: ['xlsx', 'txt'] });
+      const p = await svc.create('user-a', 'Prices');
+      const names = ['period-10.xlsx', 'Period-2.xlsx', 'period-1.xlsx', 'notes.txt'];
+      const ids = new Map<string, string>();
+      for (const [i, name] of names.entries()) {
+        const ext = name.endsWith('.txt') ? 'txt' : 'xlsx';
+        const added = await svc.upload('user-a', p.id, upload(name, syntheticFile(ext, i)));
+        ids.set(name, added.document.id);
+      }
+      agent.listDocuments.mockClear();
+
+      const targets = await svc.calculationTargets('user-a', p.id);
+
+      expect(targets).toEqual([
+        { id: ids.get('notes.txt'), name: 'notes.txt' },
+        { id: ids.get('period-1.xlsx'), name: 'period-1.xlsx' },
+        { id: ids.get('Period-2.xlsx'), name: 'Period-2.xlsx' },
+        { id: ids.get('period-10.xlsx'), name: 'period-10.xlsx' },
+      ]);
+      // The agent is not asked: a document that is not ready yet is still a target.
+      expect(agent.listDocuments).not.toHaveBeenCalled();
+    });
+
+    it('answers 404 for a project of another user and an empty list for an empty project', async () => {
+      const svc = service();
+      const p = await svc.create('user-a', 'Empty');
+      expect(await svc.calculationTargets('user-a', p.id)).toEqual([]);
+      expect((await errorOf(svc.calculationTargets('user-b', p.id))).code).toBe(
+        'project_not_found',
+      );
     });
   });
 

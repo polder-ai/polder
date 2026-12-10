@@ -534,6 +534,35 @@ _SHIPPED_PROJECT_EXTENSIONS_BETA_2: tuple[str, ...] = ("pdf", "docx", "xlsx", "t
 
 
 @dataclass
+class ProjectsCalculationConfig:
+    """Calculations over a project's documents (``POST /projects/{pid}/calculate``, #319).
+
+    Off by default. The model (``research.qa_inference_url``, loopback only) turns the question
+    into a request and writes the sentences around the computed figures; it never sees document
+    text or names. Values are read by code (an ``.xlsx`` from its stored file in a parse
+    process, other types from their extracted text) and computed with ``Decimal``.
+    """
+
+    enabled: bool = False
+    max_documents: int = 50  # documents per calculation; more is refused (too_many_documents)
+    # The whole calculation, model calls included; below the gateway's own limit
+    # (projects.calculateTimeoutMs) and Node's request timeout.
+    time_limit_s: float = 120.0
+    max_concurrent: int = 1  # calculations at the same time; one more answers 429
+    max_text_chars_per_document: int = 2_000_000  # extracted text read per document
+    max_matches_per_document: int = 20  # candidate lines per document; more is ambiguous
+    max_columns_per_sheet: int = 200  # columns of an .xlsx sheet read (rows: parsers.extensions)
+    display_decimals: int = 2  # at least this many decimals on display (more when a value has)
+    percent_decimals: int = 1  # decimals of the percentage of a change
+    request_max_tokens: int = 200  # the call that turns the question into a request
+    explain: bool = True  # false: the gateway's template always writes the explanation
+    explain_max_tokens: int = 200
+    explain_max_chars: int = 600  # a longer model explanation is replaced by the template
+    model_timeout_s: float = 60.0  # per model call
+    structured_output: bool = True  # json_schema response_format; false: json_object
+
+
+@dataclass
 class ProjectsConfig:
     """Projects: private document collections uploaded through the API gateway (ADR 0017).
 
@@ -554,6 +583,7 @@ class ProjectsConfig:
     job_timeout_s: int = 600  # per pending document; an ingest job running longer is killed
     max_attempts: int = 3  # failed jobs a document may take part in before it ends failed
     shard_cache_size: int = 8  # project shards the server keeps in memory (least recent out)
+    calculation: ProjectsCalculationConfig = field(default_factory=ProjectsCalculationConfig)
 
 
 @dataclass
@@ -839,6 +869,40 @@ def _inside(path: Path, ancestor: Path) -> bool:
     return path == ancestor or ancestor in path.parents
 
 
+def _build_calculation(data: Any) -> ProjectsCalculationConfig:
+    """Validate ``projects.calculation``; a missing or empty section gives the defaults."""
+    calc = _build_dataclass(ProjectsCalculationConfig, data if isinstance(data, dict) else None)
+    for name in ("enabled", "explain", "structured_output"):
+        value = getattr(calc, name)
+        if not isinstance(value, bool):
+            raise ValueError(f"projects.calculation.{name} must be true or false")
+    for name in (
+        "max_documents",
+        "max_concurrent",
+        "max_text_chars_per_document",
+        "max_matches_per_document",
+        "max_columns_per_sheet",
+        "request_max_tokens",
+        "explain_max_tokens",
+        "explain_max_chars",
+    ):
+        value = int(getattr(calc, name))
+        if value < 1:
+            raise ValueError(f"projects.calculation.{name} must be at least 1")
+        setattr(calc, name, value)
+    for name in ("display_decimals", "percent_decimals"):
+        value = int(getattr(calc, name))
+        if not 0 <= value <= 10:
+            raise ValueError(f"projects.calculation.{name} must be between 0 and 10")
+        setattr(calc, name, value)
+    for name in ("time_limit_s", "model_timeout_s"):
+        seconds = float(getattr(calc, name))
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError(f"projects.calculation.{name} must be a number above 0")
+        setattr(calc, name, seconds)
+    return calc
+
+
 def _build_projects(
     data: Any, state: Callable[[str], str], media_dir: str, index_dir: str
 ) -> ProjectsConfig:
@@ -847,7 +911,10 @@ def _build_projects(
     The directory must be a place of its own: never the media store (whose ``GET /media`` route
     is unauthenticated) and never the domain index directory itself, nor a parent of either.
     """
-    projects = _build_dataclass(ProjectsConfig, data if isinstance(data, dict) else None)
+    section = dict(data) if isinstance(data, dict) else {}
+    calculation = _build_calculation(section.pop("calculation", None))
+    projects = _build_dataclass(ProjectsConfig, section)
+    projects.calculation = calculation
     extensions = [str(ext).strip().lower().lstrip(".") for ext in projects.allowed_extensions]
     if tuple(extensions) == _SHIPPED_PROJECT_EXTENSIONS_BETA_2:
         extensions = list(PROJECT_EXTENSIONS)

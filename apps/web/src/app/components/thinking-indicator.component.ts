@@ -10,6 +10,9 @@
  *     inside an `aria-live="polite"` region so screen readers announce one
  *     stable phrase instead of every rotating token.
  *
+ * A calculation (#319) has its own phases; while documents are read, the label
+ * counts them from `progress` ("7 of 13 read").
+ *
  * If `phase` doesn't change for 5s while `active`, a subtle dot-rotation
  * variant of the current label is cycled (".", "..", "...") to convey
  * liveness without hard flicker.
@@ -41,7 +44,13 @@ const PHASE_LABEL: Record<StreamPhase, string> = {
   'agent.incognito.skipped': 'chat.thinking.phase.incognitoSkipped',
   'fusion.start': 'chat.thinking.phase.fusionStart',
   'fusion.streaming': 'chat.thinking.phase.fusionStreaming',
+  'calculation.start': 'chat.thinking.phase.calculationStart',
+  'calculation.reading': 'chat.thinking.phase.calculationReading',
+  'calculation.explaining': 'chat.thinking.phase.calculationExplaining',
 };
+
+/** The label of `calculation.reading` when the count is known. */
+const READING_PROGRESS_LABEL = 'chat.thinking.phase.calculationReadingProgress';
 
 const FALLBACK_INITIAL_LABEL_KEY = 'chat.thinking.phase.gatewayStart';
 const STALL_TIMEOUT_MS = 5000;
@@ -158,6 +167,11 @@ const WORDS_ROTATION_INTERVAL_MS = 1400;
 export class ThinkingIndicatorComponent {
   /** Current StreamPhase from the gateway. `null` -> use fallback initial label. */
   readonly phase = input<StreamPhase | null>(null);
+  /**
+   * Documents a calculation has read so far (ChatService.progress), shown with
+   * the `calculation.reading` phase; null shows the phase's plain label.
+   */
+  readonly progress = input<{ done: number; total: number } | null>(null);
   /** Whether this indicator should render at all (typically chat.streaming()). */
   readonly active = input<boolean>(false);
   /**
@@ -175,7 +189,7 @@ export class ThinkingIndicatorComponent {
    * phase, and every fresh activation, starts again without dots.
    */
   private readonly dotVariant = linkedSignal({
-    source: () => [this.phase(), this.active()],
+    source: () => [this.phase(), this.active(), this.progress()],
     computation: () => 0,
   });
   /**
@@ -202,6 +216,13 @@ export class ThinkingIndicatorComponent {
       return w[i] ?? fallback;
     }
     const p = this.phase();
+    const progress = this.progress();
+    if (p === 'calculation.reading' && progress) {
+      return this.i18n.translate(READING_PROGRESS_LABEL, {
+        done: progress.done,
+        total: progress.total,
+      });
+    }
     if (p && PHASE_LABEL[p]) {
       return this.i18n.translate(PHASE_LABEL[p]);
     }

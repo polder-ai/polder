@@ -73,6 +73,7 @@ nav:
       - adr/0020-upload-targets-and-incognito-sessions.md
       - adr/0021-installed-libreoffice-opt-in.md
       - adr/0022-libreoffice-runs-without-network.md
+      - adr/0023-calculations-over-project-documents.md
 
 markdown_extensions:
   - admonition

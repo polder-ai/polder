@@ -1,0 +1,404 @@
+"""The two model calls of a calculation: question to request, and figures to sentences.
+
+Both go to ``research.qa_inference_url`` through the shared
+:class:`polder_sdk.inference_client.AsyncInferenceClient`, and only on a loopback host: there
+is no opt-in for a remote server here. Neither call ever carries document text:
+
+* :func:`parse_request` sends the question only. With ``structured_output`` the
+  ``response_format`` is a ``json_schema`` that pins the operations to the contract's enum (the
+  pattern of ``classifier.openai_backend``); without it, ``json_object``. Code checks every
+  field afterwards: the item must occur in the question, the operations must be known, and a
+  period filter is refused (``period_unsupported``) because v1 computes over every document.
+* :func:`explain` sends the request and the computed figures, with placeholders such as
+  ``{lowest_document}`` where a figure belongs to a document: the agent never knows a
+  document's name, the gateway fills them in. The answer is checked
+  (:func:`check_explanation`): every number in it must be one of the figures or a count, read
+  in the answer language's notation; braces only as those placeholders; no links or markdown;
+  at most ``explain_max_chars``. Anything else, or ``explain: false``, gives None, and the
+  gateway writes its own template around the figures.
+
+``chat_template_kwargs: {"enable_thinking": false}`` keeps hybrid-reasoning models from
+spending the token budget on thinking. Logs carry no question, item, or figure.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Final
+from urllib.parse import urlparse
+
+import httpx
+
+from polder_agent_filesystem.config import ProjectsCalculationConfig, ResearchConfig
+from polder_agent_filesystem.projects.calculation.compute import OPERATIONS, Outcome
+from polder_agent_filesystem.projects.calculation.numbers import COMMA, DOT, find_numbers
+from polder_agent_filesystem.projects.calculation.rows import (
+    contains_phrase,
+    measure_words,
+    words,
+)
+from polder_agent_filesystem.projects.calculation.vocabulary import SYNONYM_GROUPS
+from polder_sdk.inference_client import AsyncInferenceClient, InferenceError
+from polder_sdk.locale import Catalog, load_catalog
+from polder_sdk.net import is_loopback
+
+logger = logging.getLogger("filesystem.projects.calculation.model")
+
+_PACKAGE = "polder_agent_filesystem"
+#: Name of the schema in ``response_format``; OpenAI requires one, llama-server ignores it.
+SCHEMA_NAME: Final = "calculation_request"
+#: The longest item or measure a request may name.
+MAX_PHRASE_CHARS: Final = 200
+#: Temperature of both calls: the request must be reproducible, the sentences plain.
+_TEMPERATURE: Final = 0.0
+
+REFUSAL_REQUEST_UNCLEAR: Final = "request_unclear"
+REFUSAL_PERIOD_UNSUPPORTED: Final = "period_unsupported"
+
+#: Characters and strings an explanation may not contain: links, markdown, markup.
+_FORBIDDEN: Final = ("[", "]", "<", ">", "`", "*", "|", "#", "://", "www.")
+_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+
+#: The JSON schema of the request call.
+REQUEST_SCHEMA: Final[dict[str, Any]] = {
+    "type": "object",
+    "properties": {
+        "item": {"type": "string", "maxLength": MAX_PHRASE_CHARS},
+        "measure": {"type": "string", "maxLength": MAX_PHRASE_CHARS},
+        "operations": {
+            "type": "array",
+            "items": {"type": "string", "enum": list(OPERATIONS)},
+            "minItems": 1,
+            "maxItems": len(OPERATIONS),
+        },
+        "period_filter": {"type": "boolean"},
+        "clear": {"type": "boolean"},
+    },
+    "required": ["item", "measure", "operations", "period_filter", "clear"],
+    "additionalProperties": False,
+}
+
+
+class ModelUnavailable(Exception):
+    """The inference server is not configured, not on loopback, or did not answer."""
+
+
+@dataclass(frozen=True)
+class CalculationRequest:
+    """What to compute: the item, its measure (or None), and the operations in order."""
+
+    item: str
+    measure: str | None
+    operations: tuple[str, ...]
+
+    def to_json(self) -> dict[str, Any]:
+        return {"item": self.item, "measure": self.measure, "operations": list(self.operations)}
+
+
+@functools.cache
+def catalog(language: str) -> Catalog:
+    """The message catalog of ``language`` (English for a key it lacks), loaded once."""
+    return load_catalog(_PACKAGE, language)
+
+
+class _BodyClient(AsyncInferenceClient):
+    """The shared async inference client, plus fixed extra fields in every request body."""
+
+    def __init__(self, *args: Any, extra_body: dict[str, Any], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._extra_body = extra_body
+
+    def _named(self, body: dict[str, Any]) -> dict[str, Any]:
+        return {**super()._named(body), **self._extra_body}
+
+
+def model_url(research: ResearchConfig) -> str | None:
+    """``research.qa_inference_url`` when it is an http(s) URL on a loopback host, else None."""
+    url = (research.qa_inference_url or "").strip()
+    if not url:
+        return None
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not is_loopback(parsed.hostname):
+        return None
+    return url
+
+
+async def _chat(
+    url: str,
+    config: ProjectsCalculationConfig,
+    messages: list[dict[str, str]],
+    *,
+    max_tokens: int,
+    extra_body: dict[str, Any],
+    client: httpx.AsyncClient | None,
+) -> str:
+    inference = _BodyClient(
+        url,
+        timeout=config.model_timeout_s,
+        client=client,
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}, **extra_body},
+    )
+    try:
+        return await inference.chat_completion(
+            messages, max_tokens=max_tokens, temperature=_TEMPERATURE
+        )
+    except (httpx.HTTPError, InferenceError) as exc:
+        raise ModelUnavailable(type(exc).__name__) from None
+    finally:
+        await inference.aclose()
+
+
+def _json_object(text: str) -> dict[str, Any] | None:
+    raw = _FENCE.sub("", text.strip())
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        value = json.loads(raw[start : end + 1])
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _measure_in_question(measure: str, question: str) -> bool:
+    question_words = set(words(question))
+    return all(
+        w in question_words
+        or any(w in group and not group.isdisjoint(question_words) for group in SYNONYM_GROUPS)
+        for w in measure_words(measure)
+    )
+
+
+def validate_request(data: dict[str, Any] | None, question: str) -> CalculationRequest | str:
+    """The request in ``data`` (the model's answer), or the refusal code it amounts to."""
+    if data is None:
+        return REFUSAL_REQUEST_UNCLEAR
+    item, measure, operations = data.get("item"), data.get("measure"), data.get("operations")
+    if data.get("clear") is False:
+        return REFUSAL_REQUEST_UNCLEAR
+    if not isinstance(item, str) or not isinstance(operations, list):
+        return REFUSAL_REQUEST_UNCLEAR
+    item = " ".join(item.split())
+    if not item or len(item) > MAX_PHRASE_CHARS or not contains_phrase(question, item):
+        return REFUSAL_REQUEST_UNCLEAR
+    if not operations or not all(isinstance(op, str) and op in OPERATIONS for op in operations):
+        return REFUSAL_REQUEST_UNCLEAR
+    if data.get("period_filter") is True:
+        return REFUSAL_PERIOD_UNSUPPORTED
+    clean_measure: str | None = None
+    if isinstance(measure, str):
+        measure = " ".join(measure.split())
+        if (
+            measure
+            and len(measure) <= MAX_PHRASE_CHARS
+            and measure_words(measure)
+            and _measure_in_question(measure, question)
+        ):
+            clean_measure = measure
+    return CalculationRequest(item, clean_measure, tuple(dict.fromkeys(operations)))
+
+
+async def parse_request(
+    question: str,
+    research: ResearchConfig,
+    config: ProjectsCalculationConfig,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> CalculationRequest | str:
+    """Turn ``question`` into a request (one model call, the question only).
+
+    Returns the request or a refusal code (``request_unclear``, ``period_unsupported``).
+
+    Raises:
+        ModelUnavailable: no loopback model URL, or the server did not answer.
+    """
+    url = model_url(research)
+    if url is None:
+        raise ModelUnavailable("no loopback research.qa_inference_url")
+    messages = catalog("en")
+    response_format: dict[str, Any] = (
+        {"type": "json_schema", "json_schema": {"name": SCHEMA_NAME, "schema": REQUEST_SCHEMA}}
+        if config.structured_output
+        else {"type": "json_object"}
+    )
+    text = await _chat(
+        url,
+        config,
+        [
+            {"role": "system", "content": messages.get("calculation.parse.system_prompt")},
+            {
+                "role": "user",
+                "content": messages.get("calculation.parse.user_message", question=question),
+            },
+        ],
+        max_tokens=config.request_max_tokens,
+        extra_body={"response_format": response_format},
+        client=client,
+    )
+    return validate_request(_json_object(text), question)
+
+
+# --- explanation -----------------------------------------------------------------------------
+
+#: Placeholders the explanation may use for documents; the gateway puts the names in. The
+#: agent never knows a document's name (ADR 0017).
+PLACEHOLDER_LOWEST: Final = "{lowest_document}"
+PLACEHOLDER_HIGHEST: Final = "{highest_document}"
+PLACEHOLDER_FIRST: Final = "{first_document}"
+PLACEHOLDER_LAST: Final = "{last_document}"
+
+
+def _placeholders(outcome: Outcome) -> list[str]:
+    """The placeholders that stand for a document in ``outcome``'s figures."""
+    out: list[str] = []
+    for figure in outcome.results:
+        if figure.operation == "min":
+            out.append(PLACEHOLDER_LOWEST)
+        elif figure.operation == "max":
+            out.append(PLACEHOLDER_HIGHEST)
+        elif figure.operation == "change":
+            out += [PLACEHOLDER_FIRST, PLACEHOLDER_LAST]
+    return out
+
+
+def _mark(language: str) -> str:
+    return COMMA if language == "nl" else DOT
+
+
+def allowed_numbers(
+    request: CalculationRequest, outcome: Outcome, total: int, language: str
+) -> set[Decimal]:
+    """Every number an explanation may contain: the figures as shown and exact, and the counts."""
+    mark = _mark(language)
+    allowed = {Decimal(outcome.used), Decimal(total)}
+    for figure in outcome.results:
+        allowed.add(abs(figure.value))
+        if figure.percent is not None:
+            allowed.add(abs(figure.percent))
+        for text in (figure.display, figure.percent_display or ""):
+            for token in find_numbers(text, mark):
+                if token.value is not None:
+                    allowed.add(abs(token.value))
+    for text in (request.item, request.measure or ""):
+        for token in find_numbers(text, None):
+            if token.value is not None:
+                allowed.add(abs(token.value))
+    return allowed
+
+
+def check_explanation(
+    text: str,
+    request: CalculationRequest,
+    outcome: Outcome,
+    total: int,
+    language: str,
+    max_chars: int,
+) -> str | None:
+    """``text`` (one line) when it may be shown; None when the gateway's template must be used.
+
+    Every number in it, read in the notation of ``language`` (``0,214`` in Dutch, ``0.214`` in
+    English; a shape that only one notation allows, such as ``0.214`` in Dutch, by that shape),
+    must be one of :func:`allowed_numbers`. Braces only as the placeholders of these figures;
+    no links, markdown or markup.
+    """
+    answer = " ".join(text.split())
+    if not answer or len(answer) > max_chars:
+        return None
+    if any(sign in answer.lower() for sign in _FORBIDDEN):
+        return None
+    bare = answer
+    for placeholder in _placeholders(outcome):
+        bare = bare.replace(placeholder, " ")
+    if "{" in bare or "}" in bare:
+        return None
+    allowed = allowed_numbers(request, outcome, total, language)
+    for token in find_numbers(bare, _mark(language)):
+        if token.value is None or abs(token.value) not in allowed:
+            return None
+    return answer
+
+
+def _figures_message(
+    request: CalculationRequest, outcome: Outcome, total: int, language: str
+) -> str:
+    messages = catalog(language)
+    english = catalog("en")
+    lines = [f"{english.get('calculation.explain.item_label')}: {request.item}"]
+    if request.measure:
+        lines.append(f"{english.get('calculation.explain.measure_label')}: {request.measure}")
+    if outcome.currency:
+        lines.append(f"{english.get('calculation.explain.currency_label')}: {outcome.currency}")
+    if outcome.unit:
+        lines.append(f"{english.get('calculation.explain.unit_label')}: {outcome.unit}")
+    documents = english.get("calculation.explain.documents_value", used=outcome.used, total=total)
+    lines.append(f"{english.get('calculation.explain.documents_label')}: {documents}")
+    for figure in outcome.results:
+        name = messages.get(f"calculation.operation.{figure.operation}")
+        line = f"{name}: {figure.display}"
+        if figure.operation == "min":
+            line += f" ({PLACEHOLDER_LOWEST})"
+        elif figure.operation == "max":
+            line += f" ({PLACEHOLDER_HIGHEST})"
+        elif figure.operation == "change":
+            if figure.percent_display is not None:
+                line += f" ({figure.percent_display}%)"
+            line += " " + english.get(
+                "calculation.explain.change_between",
+                first=PLACEHOLDER_FIRST,
+                last=PLACEHOLDER_LAST,
+            )
+        lines.append(line)
+    return "\n".join(lines)
+
+
+async def explain(
+    request: CalculationRequest,
+    outcome: Outcome,
+    total: int,
+    language: str,
+    research: ResearchConfig,
+    config: ProjectsCalculationConfig,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> str | None:
+    """A short text around the figures, checked (:func:`check_explanation`); None otherwise.
+
+    None (the gateway writes its template) with ``explain: false``, without a model, when the
+    model fails, or when its text fails the check. The model sees the item, the measure and the
+    computed figures, never document text or names: it refers to a document only with a
+    placeholder. Never raises for the model.
+    """
+    url = model_url(research)
+    if not config.explain or url is None or not outcome.results:
+        return None
+    messages = catalog(language)
+    system = " ".join(
+        (
+            messages.get("calculation.explain.system_prompt"),
+            messages.get("calculation.explain.language_instruction"),
+        )
+    )
+    try:
+        text = await _chat(
+            url,
+            config,
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": _figures_message(request, outcome, total, language)},
+            ],
+            max_tokens=config.explain_max_tokens,
+            extra_body={},
+            client=client,
+        )
+    except ModelUnavailable as exc:
+        logger.info("Calculation explanation: model unavailable (%s), template used", exc)
+        return None
+    checked = check_explanation(text, request, outcome, total, language, config.explain_max_chars)
+    if checked is None:
+        logger.info("Calculation explanation: model answer failed the check, template used")
+    return checked

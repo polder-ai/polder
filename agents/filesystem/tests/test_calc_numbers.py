@@ -1,0 +1,185 @@
+"""Numbers in document text for calculations (#319): notation, currencies, units, display."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+
+from polder_agent_filesystem.projects.calculation.numbers import (
+    AMBIGUOUS,
+    COMMA,
+    DOT,
+    cell_number,
+    decimal_mark,
+    decimals_of,
+    display,
+    exact,
+    find_numbers,
+    format_currency,
+    format_decimals,
+    format_is_percent,
+    from_cell,
+    read_digits,
+    with_decimals,
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "mark", "expected"),
+    [
+        ("1234", None, Decimal("1234")),
+        ("1.234,56", None, Decimal("1234.56")),  # Dutch
+        ("1,234.56", None, Decimal("1234.56")),  # English
+        ("12,5", None, Decimal("12.5")),
+        ("12.5", None, Decimal("12.5")),
+        ("0,214", None, Decimal("0.214")),  # a leading 0 is never a group
+        ("0.214", None, Decimal("0.214")),
+        ("1234,567", None, Decimal("1234.567")),  # four digits before: no grouping
+        ("1.234.567", None, Decimal("1234567")),  # a repeated mark groups
+        ("1,234,567", None, Decimal("1234567")),
+        ("1.234.567,89", None, Decimal("1234567.89")),
+        ("1\u00a0234,56", None, Decimal("1234.56")),  # no-break space groups
+        ("1\u202f234.56", None, Decimal("1234.56")),
+        ("1.234", None, AMBIGUOUS),
+        ("1,234", None, AMBIGUOUS),
+        ("1.234", COMMA, Decimal("1234")),  # a Dutch document: grouping
+        ("1.234", DOT, Decimal("1.234")),  # an English document: decimals
+        ("1,234", COMMA, Decimal("1.234")),
+        ("1,234", DOT, Decimal("1234")),
+        ("1.2.3", None, None),  # a version, not a number
+        ("12,34,5", None, None),
+        ("1.23,4", None, None),
+        ("1,234.5.6", None, None),
+    ],
+)
+def test_digits_read_as_decimal(body, mark, expected):
+    value = read_digits(body, mark)
+    if expected is AMBIGUOUS:
+        assert value is AMBIGUOUS
+    else:
+        assert value == expected
+
+
+def test_no_float_ever_sneaks_in():
+    for token in find_numbers("€ 0,1 | 0.2 | 1.234,5 | 7", COMMA):
+        assert type(token.value) is Decimal
+    assert exact(read_digits("0,1", None) + read_digits("0,2", None)) == "0.3"  # type: ignore[operator]
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("28-01-2010", []),  # a date
+        ("28.01.2010", []),
+        ("2010/01/28", []),
+        ("Example grain A2 and P3", []),  # inside words
+        ("v1.2.3", []),
+        ("-5 and \u22123", [Decimal(-5), Decimal(-3)]),
+        ("0.214kg", [Decimal("0.214")]),
+        ("ends with 0,214.", [Decimal("0.214")]),
+    ],
+)
+def test_what_counts_as_a_number(text, values):
+    assert [t.value for t in find_numbers(text, None)] == values
+
+
+def test_currencies_and_units_next_to_a_number():
+    (token,) = find_numbers("€ 0,214 per kg", None)
+    assert (token.value, token.currency, token.unit) == (Decimal("0.214"), "EUR", "kg")
+    (token,) = find_numbers("USD 1,234.50", None)
+    assert (token.currency, token.value) == ("USD", Decimal("1234.50"))
+    (token,) = find_numbers("12,5 euro/l", None)
+    assert (token.currency, token.unit) == ("EUR", "l")
+    (token,) = find_numbers("12%", None)
+    assert token.unit == "%"
+    (token,) = find_numbers("0.30 $", None)
+    assert token.currency == "USD"
+
+
+def test_a_number_after_a_period_word_is_a_label():
+    tokens = find_numbers("Period 3: 12 kg, week 7, jaar 2010", None)
+    assert [(t.value, t.label) for t in tokens] == [
+        (Decimal(3), True),
+        (Decimal(12), False),
+        (Decimal(7), True),
+        (Decimal(2010), True),
+    ]
+
+
+def test_the_unambiguous_numbers_decide_the_decimal_mark_only_when_they_agree():
+    dutch = ["Prijs | € 0,214", "Totaal | 1.234,56", "Ander | 12,5"]
+    english = ["Price | 0.214", "Total | 1,234.56"]
+    assert decimal_mark(dutch) == COMMA
+    assert decimal_mark(english) == DOT
+    assert decimal_mark(["1.234", "1,234"]) is None  # nothing unambiguous
+    assert decimal_mark(["12,5", "12,5", "12,5", "12.5"]) is None  # no majority vote
+    # A date or a version is no number, so it shows no mark.
+    assert decimal_mark(["28.01.2010", "v1.2.3", "0,5"]) == COMMA
+
+
+def test_a_cell_is_a_number_only_with_nothing_else_around_it():
+    for text, value, currency, unit in [
+        ("€ 0,214", Decimal("0.214"), "EUR", None),
+        ("0,214 / kg", Decimal("0.214"), None, "kg"),
+        ("EUR 12", Decimal(12), "EUR", None),
+        ("12 %", Decimal(12), None, "%"),
+    ]:
+        token = cell_number(text, COMMA)
+        assert token is not None, text
+        assert (token.value, token.currency, token.unit) == (value, currency, unit)
+    for text in ("Period 3", "2 x 0,5", "Example grain A2", "about 12", "12 and 13"):
+        assert cell_number(text, COMMA) is None, text
+    ambiguous = cell_number("1.234", None)
+    assert ambiguous is not None
+    assert ambiguous.value is None
+
+
+def test_a_spreadsheet_number_is_the_decimal_its_float_stands_for():
+    assert from_cell(0.214) == Decimal("0.214")
+    assert from_cell(1234.5) == Decimal("1234.5")
+    assert from_cell(0.1 + 0.2) == Decimal("0.3")  # a formula's float artifact
+    assert from_cell(12) == Decimal(12)
+    assert from_cell(1e20) == Decimal("1E+20")
+    assert exact(from_cell(1e20)) == "100000000000000000000"
+    assert with_decimals(Decimal("0.21"), 3) == Decimal("0.210")
+    assert str(with_decimals(Decimal("0.21"), 3)) == "0.210"
+    assert str(with_decimals(Decimal("0.2145"), 2)) == "0.2145"  # never rounded away
+
+
+@pytest.mark.parametrize(
+    ("number_format", "currency", "decimals", "percent"),
+    [
+        ("General", None, None, False),
+        ("0.000", None, 3, False),
+        ("#,##0", None, 0, False),
+        ('"€" #,##0.000', "EUR", 3, False),
+        ("[$€-413] #,##0.00", "EUR", 2, False),
+        ("#,##0.00 [$EUR]", "EUR", 2, False),
+        ('"$"#,##0.00;[Red]-"$"#,##0.00', "USD", 2, False),
+        ("[$CHF] #,##0.00", "CHF", 2, False),
+        ("0.0%", None, 1, True),
+        ('"€" 0.00 "$"', None, 2, False),  # two currencies: none
+    ],
+)
+def test_number_formats(number_format, currency, decimals, percent):
+    assert format_currency(number_format) == currency
+    assert format_decimals(number_format) == decimals
+    assert format_is_percent(number_format) is percent
+
+
+def test_display_rounds_half_up_in_the_language_notation():
+    assert display(Decimal("1234.565"), 2, "en") == "1,234.57"
+    assert display(Decimal("1234.565"), 2, "nl") == "1.234,57"
+    assert display(Decimal("0.2145"), 3, "en") == "0.215"  # half-up, not half-even
+    assert display(Decimal("0.2125"), 3, "en") == "0.213"
+    assert display(Decimal("-0.001"), 2, "en") == "0.00"  # no negative zero
+    assert display(Decimal("0.007"), 3, "en", signed=True) == "+0.007"
+    assert display(Decimal("-0.007"), 3, "nl", signed=True) == "-0,007"
+
+
+def test_exact_strings_and_decimals():
+    assert exact(Decimal("1E+1")) == "10"
+    assert exact(Decimal("0.2140")) == "0.2140"
+    assert decimals_of(Decimal("0.214")) == 3
+    assert decimals_of(Decimal("12")) == 0
