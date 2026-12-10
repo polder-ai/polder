@@ -205,27 +205,35 @@ In detail:
       administrators, and into a personal inbox for others
       ([#249](https://github.com/polder-ai/polder/issues/249),
       [#250](https://github.com/polder-ai/polder/issues/250),
-      [#251](https://github.com/polder-ai/polder/issues/251))
+      [#251](https://github.com/polder-ai/polder/issues/251); proposed design in
+      [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md)); all three exist
+      ([Add to the shared documents](shared-uploads.md),
+      [Your personal inbox](projects.md#your-personal-inbox)); the shared folder does not work on
+      Windows yet
 - [ ] A file that is already in a project is not added and indexed a second time
       ([#314](https://github.com/polder-ai/polder/issues/314))
 - [ ] Incognito chat: questions and files are removed from Polder when the session ends
-      ([#252](https://github.com/polder-ai/polder/issues/252))
-- [ ] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
-      `.xls` ([#239](https://github.com/polder-ai/polder/issues/239))
-- [ ] A hard time and memory limit per parse, and no retry of unchanged failed files
+      ([#252](https://github.com/polder-ai/polder/issues/252); proposed design in
+      [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
+- [x] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
+      `.xls` ([#239](https://github.com/polder-ai/polder/issues/239),
+      [ADR 0021](adr/0021-installed-libreoffice-opt-in.md)); the setup wizard points to it. What is
+      left, such as reading files again after switching, is in
+      [#356](https://github.com/polder-ai/polder/issues/356)
+- [x] A hard time and memory limit per parse, and no retry of unchanged failed files
       ([#244](https://github.com/polder-ai/polder/issues/244))
-- [ ] Files indexed while the inference server is down are classified again instead of staying in
+- [x] Files indexed while the inference server is down are classified again instead of staying in
       the fallback domain ([#260](https://github.com/polder-ai/polder/issues/260))
-- [ ] Settings and setup wizard fixes: translated job step names and a reason for a refused folder
-      path, the product name in the wizard's sentences, a refused `{{` or `}}` in a product name,
-      putting a name back to its default, one error for an unreachable answer model, and the chat
-      header on a narrow screen ([#261](https://github.com/polder-ai/polder/issues/261),
-      [#269](https://github.com/polder-ai/polder/issues/269),
+- [ ] Settings and setup wizard fixes: the product name in the wizard's sentences, a refused `{{`
+      or `}}` in a product name, putting a name back to its default, one error for an unreachable
+      answer model, and the chat header on a narrow screen
+      ([#269](https://github.com/polder-ai/polder/issues/269),
       [#268](https://github.com/polder-ai/polder/issues/268),
       [#271](https://github.com/polder-ai/polder/issues/271),
       [#272](https://github.com/polder-ai/polder/issues/272),
       [#274](https://github.com/polder-ai/polder/issues/274))
-- [ ] The setup wizard also offers smaller profiles than the recommended one
+- [x] The setup wizard also offers smaller profiles than the recommended one, with the download
+      size and disk space of each
       ([#279](https://github.com/polder-ai/polder/issues/279))
 - [x] Apple Silicon serving profiles per memory class: a larger model for 32 to 36 GB, and new
       profiles for 48 GB and for 64 GB or more. Measured on one 64 GB Mac; speed on 16, 32, and
@@ -234,7 +242,7 @@ In detail:
       Defender scan of the Windows bundle ([#277](https://github.com/polder-ai/polder/issues/277), [#278](https://github.com/polder-ai/polder/issues/278))
 - [ ] Extracting the Windows download takes less time: it holds about 62,800 files
       ([#305](https://github.com/polder-ai/polder/issues/305))
-- [ ] The maximum file size is set in the Administration pages and in setup, 25 MB by default
+- [x] The maximum file size is set in the Administration pages and in setup, 25 MB by default
       ([#307](https://github.com/polder-ai/polder/issues/307))
 - [ ] A short test in the setup wizard recommends the profile that suits the computer best
       ([#313](https://github.com/polder-ai/polder/issues/313))
@@ -243,7 +251,7 @@ In detail:
       declined answer ([#310](https://github.com/polder-ai/polder/issues/310),
       [#311](https://github.com/polder-ai/polder/issues/311),
       [#312](https://github.com/polder-ai/polder/issues/312))
-- [ ] `cpu-16gb` no longer says the model runs on the processor on Apple Silicon
+- [x] `cpu-16gb` no longer says the model runs on the processor on Apple Silicon
       ([#263](https://github.com/polder-ai/polder/issues/263))
 - [ ] Project housekeeping: the OpenSSF Best Practices badge
       ([#217](https://github.com/polder-ai/polder/issues/217)) and three test fixes
@@ -261,6 +269,16 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [ ] Evaluation sets per agent (synthetic corpus and questions) and an end-to-end citation check ([#282](https://github.com/polder-ai/polder/issues/282))
 - [ ] Documentation for non-developers that assumes no terminal. The unsigned-build steps are in the
       [install guide](install.md) ([#283](https://github.com/polder-ai/polder/issues/283))
+- [ ] Calculations over a project's documents: the average, total, lowest, highest and change of a
+      value across every document, computed in code, with a cited value per document. A first
+      version is in beta.4; a question that does not name the figure still gets a misleading answer
+      ([#319](https://github.com/polder-ai/polder/issues/319); proposed design in
+      [ADR 0023](adr/0023-calculations-over-project-documents.md))
+- [ ] Errors from a setup job are shown in the page language. Job step names and the reason for a
+      refused folder path are translated since beta.4
+      ([#261](https://github.com/polder-ai/polder/issues/261))
+- [ ] Questions about a Mermaid diagram get an answer, and the chat draws Mermaid blocks
+      ([#362](https://github.com/polder-ai/polder/issues/362))
 
 ## 0.1.0: final release
 

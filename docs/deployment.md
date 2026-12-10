@@ -127,6 +127,14 @@ uv run python tools/setup-ollama.py --profile cpu-16gb              # optional: 
 
 - `gguf` files are fetched at a pinned repository revision and checked against their SHA256 pin;
   a mismatch deletes the download. The inference units run `verify` before every start.
+  `tools/run-all.py` (macOS, the bundle, and `polder start`) checks the pin too, and refuses to
+  start a llama-server whose model does not match, whose entry has no pin, or when
+  `tools/models.yaml` cannot be read. A model that no entry covers (your own file) starts with a
+  warning. To keep large models fast, run-all hashes a file once and then keeps a stamp beside it
+  (`.<file>.verified.json`: pin, size, modification and change time, inode, device); it hashes
+  again when the stamp is missing or differs. The stamp is a speed-up, not a signature: whoever
+  can write the models folder can write the stamp. The check also runs only when a server is
+  started by run-all, not again when the restart policy brings a crashed server back.
 - `hf` snapshots go into the Hugging Face cache at a pinned revision, file by file, each checked
   against the SHA256 its `files:` list pins. Downloads contact only an allow-list of Hugging
   Face hosts and resume after an interruption; a machine without internet imports an offline
@@ -211,7 +219,8 @@ Tick these off on every machine that runs the tiers.
 - [ ] `--ctx-size` and `--n-predict` are set (8192 and 2048 by default), so no request can
       expand the context or generate without bound.
 - [ ] Consumers bound their prompts: `top_k` and `chunk_char_limit` in the agents,
-      `tokenBudgetPerSource` and `maxTokens` in fusion.
+      `tokenBudgetPerSource`, `contextBudgetTokens` and `maxTokens` in fusion, and `projects.topK` and
+      `projects.maxSources` in the gateway.
 
 **Logging hygiene**
 
@@ -273,7 +282,8 @@ sudo systemctl enable --now polder-inference@strict polder-inference@general
 model verification and then `llama-server` on loopback. By default the tasks start at boot with
 the S4U logon type (no stored password, no network credentials), and the script adds a Windows
 Firewall rule that blocks outbound traffic for `llama-server.exe`; loopback traffic is not
-filtered, so local consumers still connect.
+filtered, so local consumers still connect. Like the systemd unit, the tasks pass `--no-slots`,
+`--no-webui`, and `--no-cors-credentials`, as `tools/run-all.py` does.
 
 ```powershell
 uv sync --all-packages

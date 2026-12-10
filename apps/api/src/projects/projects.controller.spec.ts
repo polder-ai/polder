@@ -2,7 +2,8 @@
  * /api/projects over HTTP: the real controller, guards, FileInterceptor and ProjectsService
  * (in-memory database, fake agent client). Pins the guard order (projects_disabled, then the
  * documents feature, then ownership, all before multer buffers an upload), the status codes,
- * the multipart limits, UTF-8 file names, and multer's 413 carrying a code.
+ * the multipart limits, UTF-8 file names, multer's 413 carrying a code, and multer's size cap
+ * following the runtime setting `projects.maxFileSizeMb` (#307).
  */
 
 import {
@@ -33,11 +34,14 @@ import { ThreadEntity } from '../persistence/entities/thread.entity';
 import { ThreadsService } from '../threads/threads.service';
 
 import type { ProjectsAgentClient } from './projects.client';
-import { PROJECT_UPLOAD_MULTIPART_LIMITS, ProjectsController } from './projects.controller';
+import { ProjectsController } from './projects.controller';
 import {
+  PROJECT_UPLOAD_MULTIPART_LIMITS,
   ProjectOwnerGuard,
   ProjectsEnabledGuard,
+  ProjectUploadLimitInterceptor,
   ProjectUploadTooLargeFilter,
+  projectUploadLimits,
 } from './projects.guards';
 import { ProjectsService } from './projects.service';
 import { syntheticFile } from './projects.test-utils';
@@ -72,6 +76,8 @@ describe('/api/projects over HTTP', () => {
     search: jest.Mock;
   };
   let svc: ProjectsService;
+  /** The runtime setting `projects.maxFileSizeMb` as the service reads it, per upload. */
+  let maxFileSizeMb: number;
 
   beforeAll(() => {
     for (const level of ['log', 'warn', 'error', 'debug'] as const) {
@@ -85,6 +91,7 @@ describe('/api/projects over HTTP', () => {
     access: { enabled: boolean } = { enabled: false },
   ): Promise<void> {
     h = await accessHarness(testSettings({ access }));
+    maxFileSizeMb = over.maxFileSizeMb ?? 1;
     if (access.enabled) await h.policy.createRole(customRole({ groupName: FINANCE }), ACTOR);
     agent = {
       configured: true,
@@ -116,6 +123,7 @@ describe('/api/projects over HTTP', () => {
         maxBytesPerUser: 10_000_000,
         timeoutMs: 1000,
         topK: 8,
+        maxSources: 16,
         scoreFloor: null,
         ...over,
       },
@@ -123,6 +131,7 @@ describe('/api/projects over HTTP', () => {
       h.ds.getRepository(ProjectDocumentEntity),
       agent as unknown as ProjectsAgentClient,
       threads,
+      () => maxFileSizeMb,
     );
     const moduleRef = await Test.createTestingModule({
       controllers: [ProjectsController],
@@ -130,6 +139,7 @@ describe('/api/projects over HTTP', () => {
         { provide: ProjectsService, useValue: svc },
         ProjectsEnabledGuard,
         ProjectOwnerGuard,
+        ProjectUploadLimitInterceptor,
         { provide: AccessPolicyService, useValue: h.policy },
       ],
     }).compile();
@@ -162,6 +172,39 @@ describe('/api/projects over HTTP', () => {
 
   describe('enabled, access off', () => {
     beforeEach(() => boot());
+
+    it('POST /inbox: 201 then 200 with the same project, one per owner, rename 409', async () => {
+      const [first, second] = await Promise.all([
+        http().post('/api/projects/inbox'),
+        http().post('/api/projects/inbox'),
+      ]);
+      expect([first.status, second.status].sort()).toEqual([200, 201]);
+      expect(first.body.project.id).toBe(second.body.project.id);
+      expect(first.body.project).toMatchObject({ inbox: true, documentCount: 0 });
+      const pid = first.body.project.id as string;
+
+      const other = await http().post('/api/projects/inbox').set('x-test-user', 'user-b');
+      expect(other.status).toBe(201);
+      expect(other.body.project.id).not.toBe(pid);
+      expect((await http().get(`/api/projects/${pid}`).set('x-test-user', 'user-b')).status).toBe(
+        404,
+      );
+
+      const renamed = await http().patch(`/api/projects/${pid}`).send({ name: 'Other' });
+      expect(renamed.status).toBe(409);
+      expect(renamed.body.code).toBe('project_inbox_rename_refused');
+
+      const up = await http()
+        .post(`/api/projects/${pid}/documents`)
+        .attach('file', syntheticFile('pdf'), 'Synthetic.pdf');
+      expect(up.status).toBe(202);
+      expect(up.body.project).toMatchObject({ id: pid, inbox: true, documentCount: 1 });
+
+      expect((await http().delete(`/api/projects/${pid}`)).status).toBe(200);
+      const again = await http().post('/api/projects/inbox');
+      expect(again.status).toBe(201);
+      expect(again.body.project.id).not.toBe(pid);
+    });
 
     it('create 201, list, detail, rename, upload 202, delete document, delete project', async () => {
       const pid = await createProject();
@@ -197,6 +240,57 @@ describe('/api/projects over HTTP', () => {
       expect((await http().get(`/api/projects/${pid}`)).body.code).toBe('project_not_found');
     });
 
+    it('duplicates (#314): 200 for content already there, 409 for a name conflict, then the choice', async () => {
+      const pid = await createProject();
+      const url = `/api/projects/${pid}/documents`;
+      const first = await http().post(url).attach('file', syntheticFile('pdf', 1), 'a.pdf');
+      expect(first.status).toBe(202);
+      expect(first.body.outcome).toBe('added');
+      const did = first.body.document.id as string;
+      agent.listDocuments.mockResolvedValue([{ id: did, status: 'ready', errorCode: null }]);
+
+      const same = await http().post(url).attach('file', syntheticFile('pdf', 1), 'copy.pdf');
+      expect(same.status).toBe(200);
+      expect(same.body).toMatchObject({
+        outcome: 'duplicate',
+        document: { id: did, name: 'a.pdf', createdAt: first.body.document.createdAt },
+      });
+
+      const conflict = await http().post(url).attach('file', syntheticFile('pdf', 2), 'a.pdf');
+      expect(conflict.status).toBe(409);
+      expect(conflict.body).toMatchObject({
+        statusCode: 409,
+        code: 'project_document_name_conflict',
+        field: 'onNameConflict',
+        conflictingDocumentIds: [did],
+      });
+
+      const badIds = await http()
+        .post(`${url}?onNameConflict=replace&replaceIds=nope`)
+        .attach('file', syntheticFile('pdf', 2), 'a.pdf');
+      expect(badIds.status).toBe(400);
+      expect(badIds.body).toMatchObject({ code: 'invalid_request', field: 'replaceIds' });
+
+      const bad = await http()
+        .post(`${url}?onNameConflict=overwrite`)
+        .attach('file', syntheticFile('pdf', 2), 'a.pdf');
+      expect(bad.status).toBe(400);
+      expect(bad.body).toMatchObject({ code: 'invalid_request', field: 'onNameConflict' });
+
+      const replaced = await http()
+        .post(`${url}?onNameConflict=replace&replaceIds=${did}`)
+        .attach('file', syntheticFile('pdf', 2), 'a.pdf');
+      expect(replaced.status).toBe(202);
+      expect(replaced.body).toMatchObject({ outcome: 'replaced', replacedDocumentIds: [did] });
+      expect(agent.deleteDocument).toHaveBeenCalledWith(pid, did, expect.anything());
+
+      const kept = await http()
+        .post(`${url}?onNameConflict=keep`)
+        .attach('file', syntheticFile('pdf', 3), 'a.pdf');
+      expect(kept.status).toBe(202);
+      expect(kept.body).toMatchObject({ outcome: 'added', project: { documentCount: 2 } });
+    });
+
     it('400 project_name_invalid for a missing or bad name', async () => {
       for (const body of [{}, { name: 42 }, { name: '' }, 'text']) {
         const res = await http().post('/api/projects').send(body);
@@ -228,6 +322,40 @@ describe('/api/projects over HTTP', () => {
       }
       expect(agent.deleteProject).not.toHaveBeenCalled();
       expect(agent.putDocument).not.toHaveBeenCalled();
+    });
+
+    it('404 for a duplicate or a same-name upload to another user’s project, with no ids (#314)', async () => {
+      const pid = await createProject('Theirs', 'user-b');
+      const theirs = await http()
+        .post(`/api/projects/${pid}/documents`)
+        .set('x-test-user', 'user-b')
+        .attach('file', syntheticFile('pdf', 1), 'a.pdf');
+      expect(theirs.status).toBe(202);
+      const did = theirs.body.document.id as string;
+      agent.listDocuments.mockResolvedValue([{ id: did, status: 'ready', errorCode: null }]);
+      agent.putDocument.mockClear();
+      const url = `/api/projects/${pid}/documents`;
+      const as = (r: request.Test) => r.set('x-test-user', 'user-a');
+      for (const res of [
+        // The same content: would be a duplicate.
+        await as(http().post(url).attach('file', syntheticFile('pdf', 1), 'copy.pdf')),
+        // The same name, other content: would be a name conflict.
+        await as(http().post(url).attach('file', syntheticFile('pdf', 2), 'a.pdf')),
+        await as(
+          http()
+            .post(`${url}?onNameConflict=replace&replaceIds=${did}`)
+            .attach('file', syntheticFile('pdf', 2), 'a.pdf'),
+        ),
+      ]) {
+        expect(res.status).toBe(404);
+        expect(res.body).toEqual({
+          statusCode: 404,
+          code: 'project_not_found',
+          message: 'Project not found.',
+        });
+      }
+      expect(agent.putDocument).not.toHaveBeenCalled();
+      expect(agent.deleteDocument).not.toHaveBeenCalled();
     });
 
     it('refuses the upload to another user’s project in the guard, before the handler runs', async () => {
@@ -276,6 +404,39 @@ describe('/api/projects over HTTP', () => {
       const content = await post(syntheticFile('docx'), 'a.pdf');
       expect(content.status).toBe(415);
       expect(content.body.code).toBe('project_content_mismatch');
+    });
+
+    it('multer stops at the size setting that applies now, and the agent gets it (#307)', async () => {
+      const pid = await createProject();
+      const upload = jest.spyOn(svc, 'upload');
+      const post = (bytes: number) =>
+        http()
+          .post(`/api/projects/${pid}/documents`)
+          .attach('file', Buffer.alloc(bytes, 0x41), 'a.txt');
+      const mib = 1024 * 1024;
+
+      const refused = await post(mib + 1);
+      expect(refused.status).toBe(413);
+      expect(refused.body.code).toBe('project_file_too_large');
+      // multer refused it: the handler never ran (a cap fixed at module load would be 25 MB).
+      expect(upload).not.toHaveBeenCalled();
+
+      maxFileSizeMb = 2;
+      const accepted = await post(mib + 1);
+      expect(accepted.status).toBe(202);
+      expect(agent.putDocument).toHaveBeenCalledWith(
+        pid,
+        expect.any(String),
+        'txt',
+        expect.any(Buffer),
+        2 * mib,
+        expect.anything(),
+      );
+
+      maxFileSizeMb = 1;
+      upload.mockClear();
+      expect((await post(mib + 2)).status).toBe(413);
+      expect(upload).not.toHaveBeenCalled();
     });
 
     it('503 project_agent_unavailable while the gateway has no token', async () => {
@@ -330,6 +491,20 @@ describe('/api/projects over HTTP', () => {
         200,
       );
     });
+  });
+});
+
+describe('projectUploadLimits', () => {
+  it('takes the cap the interceptor left on the request, else the default, never none', () => {
+    const svc = { maxFileSizeBytes: () => 7 * 1024 * 1024 } as unknown as ProjectsService;
+    const req = {} as Request;
+    const ctx = { switchToHttp: () => ({ getRequest: () => req }) } as never;
+    new ProjectUploadLimitInterceptor(svc).intercept(ctx, { handle: () => ({}) as never });
+    expect(projectUploadLimits(req)).toEqual({
+      ...PROJECT_UPLOAD_MULTIPART_LIMITS,
+      fileSize: 7 * 1024 * 1024,
+    });
+    expect(projectUploadLimits({} as Request).fileSize).toBe(25 * 1024 * 1024);
   });
 });
 

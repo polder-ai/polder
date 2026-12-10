@@ -219,11 +219,50 @@ def _unreachable_failures() -> list[Exception]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", TRANSPORTS)
 @pytest.mark.parametrize("error", _model_failures(), ids=lambda e: type(e).__name__)
-async def test_generate_returns_empty_answer_when_the_model_fails(
-    transport: str, error: Exception
-) -> None:
-    """The model was there but produced nothing usable: an empty answer."""
-    assert await _generate(transport, _FailingClient(error)) == ""
+async def test_generate_raises_when_the_model_fails(transport: str, error: Exception) -> None:
+    """#318: the model was there but produced nothing usable. The endpoint reports it; as an
+    empty answer the gateway would store it as the assistant's reply."""
+    with pytest.raises(type(error)):
+        await _generate(transport, _FailingClient(error))
+
+
+def _llama_overflow(prompt_tokens: int = 9417, n_ctx: int = 8192) -> InferenceError:
+    """The error the SDK raises for llama-server's reply to a prompt larger than its context."""
+    body = (
+        f'{{"error":{{"code":400,"message":"request ({prompt_tokens} tokens) exceeds the '
+        f'available context size ({n_ctx} tokens), try increasing it",'
+        f'"type":"exceed_context_size_error","n_prompt_tokens":{prompt_tokens},"n_ctx":{n_ctx}}}}}'
+    )
+    return InferenceError(f"inference 400: {body}", status=400)
+
+
+def test_context_overflow_reads_llama_servers_counts() -> None:
+    overflow = llm_mod.context_overflow(_llama_overflow(13201, 8192))
+    assert overflow == llm_mod.ContextOverflow(prompt_tokens=13201, context_tokens=8192)
+
+
+def test_context_overflow_without_counts() -> None:
+    old_build = InferenceError(
+        'inference 400: {"error":{"code":400,"message":"the request exceeds the available '
+        'context size, try increasing it","type":"exceed_context_size_error"}}',
+        status=400,
+    )
+    assert llm_mod.context_overflow(old_build) == llm_mod.ContextOverflow()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        InferenceError("inference 500: boom", status=500),
+        InferenceError('inference 400: {"error":{"message":"invalid grammar"}}', status=400),
+        # The phrase alone, with another status, is not an overflow.
+        InferenceError("inference 500: exceed_context_size_error", status=500),
+        httpx.ReadTimeout("timed out"),
+    ],
+    ids=["500", "other-400", "500-with-phrase", "timeout"],
+)
+def test_context_overflow_ignores_other_errors(error: Exception) -> None:
+    assert llm_mod.context_overflow(error) is None
 
 
 @pytest.mark.asyncio

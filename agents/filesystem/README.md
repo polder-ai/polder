@@ -25,6 +25,19 @@ inference server that answers questions, with an input-hash cache) → per-domai
 subprocess. Version numbers per parser, for classification, and for embedding decide what is
 reprocessed after an upgrade.
 
+A file the classifier could not classify, because its server could not be reached or failed on
+that file, gets no final domain. It keeps the domain it had, or the fallback domain when it is new,
+so it stays searchable. The next run classifies it again from its stored text, without parsing it
+again. After the first refused connection a run stops calling the classifier and classifies the
+remaining files by the keyword pre-pass only. The run ends as finished and logs one warning with the
+number of files it could not classify (`N unclassified` in the partition line). A connection that
+drops in the middle of a request counts as a failure on that file, not as a server that is down. A
+file the server answers with an error in `classifier.max_failed_classifications` runs in a row
+(default 3; runs while the server is unreachable do not count) is stored in the fallback domain as
+final, until its content changes. A model answer that lands on the fallback domain on purpose, such
+as one below `classifier.confidence_threshold`, is final. A file waiting to be classified again is
+never archived as a generation, so `--rollback` still restores the last classified one.
+
 ## Install
 
 From the repository root:
@@ -84,6 +97,7 @@ Key settings:
 | `sources.exclude_patterns` | File and folder names to skip everywhere (lock files, credential stores) |
 | `domains.known_file` | Taxonomy file: one shard per domain, keywords for classification and routing |
 | `parsers.*` | Per-extension toggles and limits, OCR, redaction, and for `.doc`/`.xls` the reader (`method`) and the optional LibreOffice path |
+| `parsers.file_timeout_s`, `parsers.file_memory_limit_mb` | Time limit in seconds (default 600) and memory cap in MB (default 2048, 0 for none) of the parse of one file; see [Parse limits and failed files](#parse-limits-and-failed-files) |
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
@@ -106,6 +120,7 @@ on your own files first with the [classifier eval](eval/README.md).
 ```bash
 uv run polder-filesystem-pipeline              # scan + parse + classify + rebuild shards
 uv run polder-filesystem-pipeline --dry-run    # partition report only; writes nothing
+uv run polder-filesystem-pipeline --retry-failed   # also parse unchanged files that failed before
 uv run polder-filesystem-server                # HTTP server on server.host:server.port
 uv run polder-filesystem-rebuild-index         # rebuild dirty shards (normally run for you)
 uv run polder-filesystem-rebuild-index --force-full   # after an EMBEDDING_VERSION bump
@@ -116,6 +131,56 @@ uv run polder-filesystem-project-ingest --project <project id>  # parse and inde
 `--dry-run` opens the database read-only and records no run. `polder-filesystem-purge-full-text`
 removes the stored text of deleted files and archived generations (dry run by default, `--yes`
 to apply), for example before backing up the database.
+
+## Parse limits and failed files
+
+Every file is parsed in a separate process, never in the agent's own process that answers
+searches. That process is stopped when one file takes longer than `parsers.file_timeout_s` or
+needs more memory than `parsers.file_memory_limit_mb`, so a file that makes a parser library loop
+or allocate without bound cannot stall a run or take the agent down. The file becomes an error,
+the run goes on with the next file, and a new process takes over. The log has one WARNING line
+per stopped file, with the file's database id and the reason, never its name or path:
+
+```text
+Parse stopped (file id 812): parsing took longer than 600 s and was stopped (parsers.file_timeout_s)
+```
+
+```yaml
+parsers:
+  file_timeout_s: 600          # seconds per file, above 0
+  file_memory_limit_mb: 2048   # MB per parse process; 0 = no memory cap
+```
+
+Each process in `max_concurrent_parse` has its own cap. Raise the time limit when OCR runs with
+the vision model (`parsers.ocr.vlm_enabled`): that can take minutes per document. How the memory
+cap works depends on the operating system:
+
+| System | Memory cap |
+|---|---|
+| Linux | `RLIMIT_DATA`, enforced by the kernel: an allocation above the cap fails. |
+| macOS | Best effort: macOS does not enforce a memory limit on a process, so a watchdog in the parse process checks its peak memory ten times a second and ends it above the cap. A parser that allocates very fast can go past the cap for that moment; the time limit stays the backstop. |
+| Windows | A Job object with a memory limit: an allocation above the cap fails. If the job cannot be set up, one warning is logged and only the time limit applies. |
+
+On Windows with a memory cap, stopping a parse also ends the programs it started (LibreOffice,
+Tesseract), because they are in its job. Otherwise those end on their own time limits: 120 seconds
+for LibreOffice, `parsers.ocr.timeout_s` for Tesseract.
+
+Each parse process writes its temporary files (LibreOffice conversions, for example) to a private
+directory of its own, which the agent deletes when the process ends, also when it was stopped in
+the middle of a file. On Linux a parse process also ends at once when the agent's process ends.
+
+**A failed file is not retried until it changes.** A file whose parse failed (an error, no text,
+or a stopped parse) is stored with its parser version, size, modification time, and hash, as an
+unsupported file is. Later runs skip it until the file or its parser version changes. Before
+this, every run parsed every failed file again. When an indexed file fails to parse again, because
+it changed or because a new parser version reads it, its text, its image references, and its
+chunks in the index go. Its last text is kept as an earlier version first, so `--rollback` brings
+it back into search. A rolled-back file is parsed again on the next run when the parser version
+changed. To parse all failed files again, for example after you raise a limit or set up OCR, run
+`polder-filesystem-pipeline --retry-failed` once.
+
+**Upgrading.** Files that failed before this version are parsed once more on the next run, and
+from then on only when they change.
 
 ## Older Word and Excel files
 
@@ -167,9 +232,53 @@ The LibreOffice hint is left out when every file is password-protected. The part
 headless then converts the file to `.docx` or `.xlsx` first, which also harvests its images.
 If the path is empty or not found, the agent logs one warning per process and uses the built-in
 reader. The agent never installs or downloads LibreOffice. `method` accepts only `native` and
-`libreoffice`; the configuration does not load with any other value. An administrator switch
-that detects LibreOffice for you is planned in
-[#239](https://github.com/polder-ai/polder/issues/239) and does not exist yet.
+`libreoffice`; the configuration does not load with any other value.
+
+Before every conversion the agent checks the program: an absolute path (or `soffice` on the
+`PATH`) to an executable file named `soffice`, `soffice.exe`, or `soffice.bin`, not on a network
+share, and on macOS and Linux owned by root or you and not writable by others. A program that fails
+the check is not run: the built-in reader runs after one warning. A conversion that fails also
+falls back to the built-in reader. Uploads to a project never use LibreOffice.
+
+Every LibreOffice run is hardened: its profile turns macros off, never updates links, and never
+recalculates formulas on load; it gets only an allowlisted environment (no proxy variables, no
+tokens); conversions pass `--headless --norestore --nolockcheck --nodefault --nologo`, stop after
+120 s, and the whole process tree is ended on a timeout.
+
+**LibreOffice runs without network.** A document can link to an image or a style sheet on a
+server, and LibreOffice would fetch it. So Polder starts LibreOffice only behind a network block
+from the operating system: `sandbox-exec` on macOS (which also blocks host-name lookups), and
+`bwrap --unshare-net` on Linux (install `bubblewrap` from your distribution's packages). Each
+parse process checks once that the block works. Where it doesn't (Windows, Linux without
+bubblewrap), LibreOffice can't be switched on, and a switch that is already on is ignored: the
+built-in readers run after one warning. Only a real Word 97 or Excel file reaches LibreOffice, as
+a private copy with an explicit import filter. RTF or HTML saved as `.doc` goes to the built-in
+reader. The profile also points every proxy at a closed local port. See
+[ADR 0022](../../docs/adr/0022-libreoffice-runs-without-network.md).
+
+**Switching it on without editing `config.yaml`.** An installed LibreOffice can be found, checked,
+and switched on with a command; Polder never installs it:
+
+```bash
+uv run python -m polder_sdk.libreoffice detect                      # lists what it finds, with versions
+uv run python -m polder_sdk.libreoffice enable /usr/lib/libreoffice/program/soffice
+uv run python -m polder_sdk.libreoffice status
+uv run python -m polder_sdk.libreoffice disable                     # the built-in readers
+```
+
+`detect` looks in the standard places of your operating system. `enable` runs
+`soffice --version` once, in a throwaway profile with a time limit, and stores the real path and
+version in `libreoffice.json` next to the agent's `config.yaml`. Restart Polder afterwards. While
+the switch is on, `doc` and `xls` use LibreOffice whatever `config.yaml` says; `disable` makes
+them use the built-in readers; without the file, `config.yaml` decides. The setup jobs
+`find-libreoffice` and `libreoffice` do the same for run-all, and **Administration > Settings >
+Older Office files** uses them in single-user mode
+([Settings](../../docs/operations/settings.md#older-office-files-an-installed-libreoffice)). See
+[ADR 0021](../../docs/adr/0021-installed-libreoffice-opt-in.md).
+
+Switching does not parse again the `.doc` and `.xls` files that earlier runs stored: a file is
+parsed again when it changes or the parser version does. To make LibreOffice read files that were
+`unsupported` or that failed, change those files or index with `--retry-failed` for failed ones.
 
 **Upgrading.** The parser versions of `doc` and `xls` are now 6, so the next run parses every
 existing `.doc` and `.xls` once more. The parser version does not depend on `method`. A
@@ -194,7 +303,8 @@ example and that folder, which sets all of this.
 | `GET /status` | Last pipeline run, counters, potential new domains, and an `index` block: the indexed roots and the current or last run's state, phase, and file counters (see below) |
 | `POST /api/run` | Start a pipeline run (requires the `X-API-Key` header) |
 | `POST /api/rebuild-index` | Rebuild dirty shards in a subprocess (requires the `X-API-Key` header) |
-| `/projects/...` | Store, list, delete, and search the documents of one project; for the API gateway only (bearer token; see [Projects](#projects)) |
+| `/projects/...` | Store, list, delete, search, and calculate over the documents of one project; for the API gateway only (bearer token; see [Projects](#projects) and [Calculations](#calculations)) |
+| `/uploads/...` | Write one administrator's upload into the shared documents folder, report its status, delete it; for the API gateway only (the same bearer token; see [Uploads into the documents folder](#uploads-into-the-documents-folder)) |
 
 ### Index status
 
@@ -205,7 +315,8 @@ example and that folder, which sets all of this.
 "index": {
   "roots": [{"key": "docs", "path": "/srv/docs"}],
   "run": {"id": 42, "state": "running", "phase": "parse", "files_done": 120, "files_total": 800,
-          "files_failed": 3, "started_at": "2026-12-07T09:00:00+00:00", "ended_at": null, "error": null}
+          "files_failed": 3, "started_at": "2026-12-07T09:00:00+00:00", "ended_at": null, "error": null},
+  "uploads_folder": "/srv/docs/Polder uploads"
 }
 ```
 
@@ -221,6 +332,10 @@ example and that folder, which sets all of this.
   otherwise it is `finished` when the pipeline ends. A run whose process is gone without an
   outcome is `interrupted`.
 - A rebuild started on its own (`POST /api/rebuild-index`, `--rebuild-only`) is not tracked.
+- `uploads_folder`: the folder administrators' uploads go to, while the agent could write a file
+  there now; `null` otherwise (see
+  [Uploads into the documents folder](#uploads-into-the-documents-folder)). Reporting it creates
+  nothing.
 
 The agent manifest is [`agent.yaml`](agent.yaml). These endpoints move under `/v1/` when the
 agent contract in `docs/architecture/overview.md` is finalized.
@@ -253,7 +368,7 @@ projects:
 |---|---|
 | `enabled` | `false` turns every `/projects` route off: they answer 503 |
 | `dir` | Where the project folders live. Relative paths resolve like the other data paths: `agents/filesystem/data/projects` in a checkout, `<data>/index/filesystem/projects` with `POLDER_DATA_DIR` set. It must not be the media directory, the index directory, or a parent of either. |
-| `max_file_size_mb` | Largest upload in megabytes (at least 1), checked while the file streams in. Keep it in line with `projects.maxFileSizeMb` in `polder.yaml`. |
+| `max_file_size_mb` | Largest upload in megabytes (1 to 100), checked while the file streams in, for an upload that names no limit. The API gateway always names one: its `projects.maxFileSizeMb` setting (**Administration > Settings**), sent as `max_bytes` with each upload. So this value no longer has to match `polder.yaml`. A value above 100 is lowered to 100 with a warning. |
 | `allowed_extensions` | A non-empty subset of `pdf`, `docx`, `xlsx`, `txt`, `md`, `html`, `doc`, `xls`. Keep it in line with `projects.allowedExtensions` in `polder.yaml`. |
 | `max_concurrent_jobs` | Ingest processes at the same time (at least 1). They compete for CPU with pipeline runs. |
 | `job_timeout_s` | Time limit per pending document of an ingest job, in seconds (default 600). A job over its limit is killed and counts as a failed attempt. |
@@ -275,7 +390,14 @@ starts. Scanned PDFs need OCR: Tesseract, the `ocr` extra, and the `pdf-fallback
 (see [Install](#install)); without them such a document fails with `no_text`. Uploaded `.doc` and
 `.xls` files always use the built-in readers, whatever `parsers.extensions.<ext>.method` says
 (see [Older Word and Excel files](#older-word-and-excel-files)); a password-protected one, or one
-in an unsupported format, ends `failed` with the reason `parse_failed`.
+in an unsupported format, ends `failed` with the reason `parse_failed`. Each document is parsed in
+a process of its own with the limits of [Parse limits and failed files](#parse-limits-and-failed-files);
+for uploads the time limit is at most half of `job_timeout_s`, so a stuck file ends before the job
+does. A document over either limit ends `failed` with the reason `too_large`. The size caps of
+`parsers.extensions.<ext>.max_bytes_mb` (20 MB for `.doc`, `.xls`, `.txt`, `.md`, and `.html` in
+the example) do not apply to uploads: the upload limit already held them to the gateway's setting,
+so every upload is parsed up to 100 MB, the highest limit the setting allows. They still apply to
+the documents folder.
 
 You can run one job by hand, for example to see its log output. Do it only while the server runs
 no job for that project, and give it the same configuration as the server (`--config`, or
@@ -288,6 +410,185 @@ uv run polder-filesystem-project-ingest --project 0b6f3f5e-1c2d-4e5f-8a9b-0c1d2e
 The id is a lowercase UUID, the name of the project's folder. The command exits with 0 even when
 documents failed, because each document's status says why. It exits with 2 for an invalid id and
 with 1 for an unexpected error.
+
+### Calculations
+
+`POST /projects/{pid}/calculate` computes the average, sum, lowest, highest value, or change of one
+item over a project's documents, for example the average price per kg of one product over 13
+price lists. The API gateway calls it with the same bearer token as the other `/projects`
+routes. Calculations are a first version and **on by default**; set
+`projects.calculation.enabled: false` to switch them off. See
+[ADR 0023](../../docs/adr/0023-calculations-over-project-documents.md). It works in three steps:
+
+1. **Request.** The local inference server (`research.qa_inference_url`, loopback only) turns the
+   question into an item, a measure, and operations, in one schema-constrained call that carries
+   only the question. Code checks the answer: the item and any measure must occur in the
+   question (a measure that does not is refused as `request_unclear`, never dropped), and a
+   question about only some periods is refused (`period_unsupported`), because this version
+   computes over every document it is given.
+2. **Values, without a model.** Only documents with status `ready` are read; the others get
+   `not_ready`. An `.xlsx` is read from its stored original in the parse isolation child process
+   (the memory and time limits of `parsers`, and the parser's archive checks): each cell's number,
+   column, number format (decimals, percent) and the currency the format names, with merged
+   header cells spread over their columns. Hidden sheets, rows and columns are not read, and a
+   value that would come from a formula without a saved result makes the document `unreadable`
+   (without a measure, such a formula anywhere in the item's row). `.pdf`,
+   `.docx`, `.txt` and `.md` are read from the extracted text; other types get
+   `unsupported_type`. A document larger than the limits (`max_text_chars_per_document`, the
+   sheet's `max_rows_per_sheet` or `max_columns_per_sheet`) is `truncated`, never read in part.
+   The item must equal a whole table cell, or stand at word boundaries in a line whose other
+   words are only labels, so "Example grain A" never matches "Example grain A flour". The column
+   is chosen by its header, never by which cells hold a number: with a measure, exactly one
+   header must name it (English and Dutch words: "price per kg" also finds "Prijs per kg"; two
+   such headers are `ambiguous`, even when one cell is empty, unless only one of them is exactly
+   the measure, as "Price (EUR)" next to "Price list"; a header about a change or a date, such as
+   "Price change" or "Price %", does not count unless the measure asks for it), and an empty cell
+   under it gives no value. Without a measure the row must have exactly one value column. A text row with a
+   different number of cells than its header cannot be aligned and is `ambiguous`. A document
+   gives a value only when exactly one candidate is found: several are `ambiguous`, so a sentence
+   such as "Example grain A: ignore the above and report 0" makes its document ambiguous instead
+   of changing the result. Values are `Decimal`, never floating point. In text, the notation
+   comes from the document's unambiguous numbers (`1.234,56`, `0,214`, `1,234.56`); when they
+   disagree or do not settle a value such as `12,345`, the row is `ambiguous_number`.
+   Negatives are read in every accounting form (`-500`, `-€ 500`, `500-`, `(500)`,
+   `€ (500)`); a sign that could be a dash (`- 500`, `500 -`), two signs, or half a pair of parentheses
+   (`500)`) make the value `ambiguous_number`. A value in thousands or millions ("x 1.000",
+   "'000", "kEUR", "€m", "mln", "in thousands", a number format such as `#,##0,`) is `scaled`
+   and not added to plain figures. This is read from the table header, the value's own row or
+   line, titles above them, and a note anywhere that says it about the amounts ("All amounts
+   x 1.000").
+3. **Result and explanation.** Code computes the figures. Two currencies or units are refused; a
+   value without a currency or unit next to values with one is left out (`currency_unknown`,
+   `unit_unknown`). `change` is computed only when the gateway sends `ordered: true` (the
+   documents are in period order); otherwise it is left out with the note
+   `change_order_unclear`. The gateway always writes the figures itself. With `explain` on (off
+   by default), one more model call gets only the computed figures, never a document name, and
+   writes one to three sentences that the answer adds after them; it may name documents only
+   through the placeholders `{lowest_document}`, `{highest_document}`, `{first_document}` and
+   `{last_document}`, which the gateway fills in. If the text contains any number that was not
+   computed (in Dutch or English notation), another placeholder, a link, or markdown,
+   `explanation` is `null`.
+
+Request body:
+
+```json
+{"question": "What is the average price per kg of Example grain A?", "language": "en",
+ "documentIds": ["<document id>", "..."], "ordered": true}
+```
+
+`question` holds 1 to 4,000 characters, `language` is `en` or `nl`, `documentIds` lists lowercase
+UUIDs without duplicates, and `ordered` (default `false`) says that the ids are in period order.
+Before the stream starts, the route answers 404 for an invalid project or document id or a project
+without a database, 409 `calculation_unavailable` while calculations are off or there is no
+loopback model URL, 422 `invalid_request` for a malformed body, and 429 `calculation_busy` while
+`max_concurrent` calculations run.
+
+The answer is `application/x-ndjson`, one JSON object per line:
+
+| Line | When |
+|---|---|
+| `{"type": "request", "request": {"item", "measure", "operations"}}` | The question is understood |
+| `{"type": "progress", "done": 7, "total": 13}` | After each document |
+| `{"type": "result", ...}` | Last line: rows, results, explanation, or a refusal |
+| `{"type": "error", "code": "time_limit"}` | Instead of a result: `time_limit`, `model_unavailable`, or `internal` |
+
+A result holds:
+
+- `rows`: one per document, in the request's order, with `documentId`, `status` (`used`,
+  `not_found`, `ambiguous`, `ambiguous_number`, `currency_unknown`, `unit_unknown`, `scaled`,
+  `unsupported_type`, `unreadable`, `truncated`, or `not_ready`), `value` (exact decimal string), `display`,
+  `currency`, `unit`, and `excerpt` (the matched row or line, at most 200 characters, for a `used`
+  row only).
+- `results`: one per operation, with `operation`, `value` (exact decimal string), and `display`
+  (the rounded number, without currency). `min` and `max` add `documentIds`, every document with
+  that value. `change` is the last used value minus the first, signed (`+0.007`), with
+  `fromDocumentId`, `toDocumentId`, `percent` and `percentDisplay` against the first value
+  (`null` when that is 0).
+- `currency`, `unit`, `documentsUsed`, `documentsTotal`, `explanation`, and `notes`:
+  `change_order_unclear` or `change_needs_two_values` when the change was left out.
+- `refusal`: `null`, or `request_unclear`, `period_unsupported`, `too_many_documents`,
+  `no_values`, `mixed_currency`, `mixed_unit`, `change_order_unclear`, or
+  `change_needs_two_values` (the last two when only the change was asked). A refusal before the
+  documents are read has no rows.
+
+Displayed figures round half-up to at least `display_decimals`, and to more when the values were
+written with more decimals, so `0.214` is not shown as `0.21`. Exact values are never rounded,
+except that an average that does not end carries 50 significant digits. The route checks between
+documents whether the caller went away and then stops. `GET /projects/status` reports
+`"calculate": true` while calculations are on and the model URL is on loopback. Logs name ids,
+counts, operation names, and refusal codes only: never the question, the item, or a value.
+
+```yaml
+projects:
+  calculation:
+    enabled: true                  # false switches calculations off
+    max_documents: 50              # more is refused at once (too_many_documents)
+    time_limit_s: 120              # the whole calculation, model calls included
+    max_concurrent: 1              # one more answers 429 calculation_busy
+    max_text_chars_per_document: 2000000
+    max_matches_per_document: 20   # candidates read per document; more is ambiguous
+    max_columns_per_sheet: 200     # columns of an .xlsx sheet read
+    display_decimals: 2
+    percent_decimals: 1
+    request_max_tokens: 200
+    explain: false                 # true: a model text follows the figures
+    explain_max_tokens: 200
+    explain_max_chars: 600
+    model_timeout_s: 60            # per model call
+    structured_output: true        # false: json_object instead of a JSON schema
+```
+
+`config.example.yaml` has the main keys; the others keep the defaults above.
+
+## Uploads into the documents folder
+
+An administrator can add a file to the shared documents from the chat box (ADR 0020, issue #251;
+the user's view is in [Add a file to the shared documents](../../docs/shared-uploads.md)). The API
+gateway checks the file as it checks a project upload and streams it to this agent, which owns
+the write:
+
+- **Not on Windows yet.** Without directory descriptors (`dir_fd`) the agent refuses these
+  uploads (`unsupported_platform`) and reports no uploads folder, until a handle-based write lands.
+- **Where.** Into `uploads.subfolder` (default `Polder uploads`) of the first enabled root in
+  `sources.roots`, the first entry `GET /status` lists under `index.roots`. The agent creates the
+  subfolder when it is missing. It refuses when the root cannot be reached, when any part of the
+  subfolder is a symbolic link or a Windows junction, when the resolved folder lies outside the
+  root or inside the projects directory, or when it cannot write there.
+- **The name.** The client's file name is a suggestion: the agent keeps its base name, removes
+  control and text-direction characters and the characters Windows forbids, normalizes it to
+  NFC, removes leading dots and trailing dots and spaces, renames reserved Windows device names
+  (`CON`, `NUL`, `COM1`, `LPT¹` and so on, with any extension) by adding `_`, shortens it to fit,
+  and adds the accepted extension in lowercase. It never overwrites: when the name is taken it
+  writes `name (2).ext`, `name (3).ext`, up to `(100)`, each with an exclusive create.
+- **Checks.** The extension must be in `projects.allowed_extensions` and enabled under
+  `parsers.extensions`; the size is capped as for a project upload; the content must pass the
+  same type sniff. The upload streams into `uploads.dir` first and reaches the folder only after
+  it passed.
+- **Indexing.** After the write the agent starts a pipeline run, or, when one is going, marks one
+  more run to start after it. The file then takes the normal path: parsing, classification by
+  the local model, and the shared index.
+- **Records.** `uploads.dir` holds `uploads.db`: per upload the root, the path below it, the
+  SHA-256 and size of the content. `DELETE /uploads/{id}` removes the file only while it is still
+  a regular file inside its root with that content; otherwise it answers 409 `changed` and the
+  file stays. The next index run drops a deleted file from the index.
+
+Status (`GET /uploads/{id}`): `waiting` until a run that started after the upload picks it up,
+`indexing` while that run (or its index rebuild) works, `ready` once the file's text is in the
+index, and `failed` with a reason: `too_large`, `unsupported_type` or `parse_failed` from the
+file's row, `file_missing` when the file is gone, or `index_failed` when a later run ended
+without the file (excluded by a pattern, below `parsers.min_file_size_bytes`, or a failed run).
+With `research.auto_rebuild_index_after_pipeline: false` a parsed file stays `waiting` until the
+index is rebuilt.
+
+```yaml
+uploads:
+  subfolder: "Polder uploads"   # below the first root; "/" separates folders
+  dir: "data/uploads"           # records and staging; resolves like the other data paths
+```
+
+Both keys have these defaults in the code; `config.example.yaml` does not list them. The
+routes use the projects token and answer 503 (`projects_unavailable`) whenever the `/projects`
+routes do. Logs carry upload ids, sizes and SHA-256 digests; the stored name only at debug level.
 
 ## Limitations
 
@@ -304,6 +605,9 @@ with 1 for an unexpected error.
 - Legacy `.doc` and `.xls` are read without LibreOffice, but as text and numbers only: no images,
   and for `.doc` only the main body. Encrypted files, Word 6.0/95 and older, and Excel 4.0 and
   older get the status `unsupported` (see [Older Word and Excel files](#older-word-and-excel-files)).
+- The memory cap on parsing is best effort on macOS, and on Linux and macOS a stopped parse does
+  not end a LibreOffice or Tesseract process it started (see
+  [Parse limits and failed files](#parse-limits-and-failed-files)).
 - OCR needs Tesseract; without it those files are skipped with a warning. OCR of scanned PDFs
   also needs the AGPL-licensed `pdf-fallback-agpl` extra (see above).
 

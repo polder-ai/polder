@@ -14,12 +14,36 @@
  * `stopAnswer`; Enter while streaming does nothing and the text stays. When
  * the answer ends and the button had focus, focus moves to the textarea.
  *
- * With `attachEnabled` the menu offers "Analyze a PDF", which opens the
- * hidden file input; selecting (or dropping onto the composer) a PDF emits an
- * `attach` event with the `File`. The parent owns the attached-file state
- * (it also renders the file-pill above the composer and runs the tool-
- * picker on submit). With `attachEnabled` false (the user's role grants no
- * document analysis) the menu, the file input and the drop-zone are gone.
+ * With `attachEnabled` the menu offers "Use in this chat only (not saved)",
+ * which opens the hidden file input; selecting (or dropping onto the
+ * composer) a PDF emits an `attach` event with the `File`. The parent owns the
+ * attached-file state (it also renders the file-pill above the composer and
+ * runs the tool-picker on submit). With `attachEnabled` false (the user's role
+ * grants no document analysis) that item, its file input and the drop-zone are
+ * gone.
+ *
+ * With `projectUpload` the menu also offers "Add to project <name> (only
+ * you)", which opens a second hidden file input (limited to `projectAccept`)
+ * and emits `attachToProject` with the `File`. Without a selected project
+ * (`projectName` null) the item is shown unavailable, saying to choose one
+ * under the box first, unless `inboxUpload` (ADR 0020): then it offers "Add to
+ * my inbox (only you)" and emits `attachToProject` the same way. The parent
+ * owns the upload and its chips.
+ *
+ * With `sharedUpload` (an administrator, ADR 0020) the menu also offers "Add
+ * to shared documents (everyone can see it)", which opens a third hidden file
+ * input (`sharedAccept`) and emits `attachToShared` with the `File`. Until
+ * `sharedConfirmed` is true, picking it emits `sharedUploadConfirm` instead:
+ * the parent asks once, naming the folder, and on yes calls
+ * `openSharedFilePicker()` from inside the click on its confirm button (some
+ * browsers open a file picker only within a user gesture).
+ *
+ * With `calculateEnabled` (the agent calculates, #319) the menu also offers
+ * "Calculate", with a short hint. Without a selected project (`projectName`
+ * null) it is shown unavailable, saying to choose one first. Picking it puts a
+ * removable "Calculate" pill in the composer: the next question is sent as a
+ * calculation (`submitCalculation` instead of `submitQuestion`), once; the
+ * pill goes after that question, and when the project or the offer goes.
  *
  * Autosize grows the textarea between MIN_ROWS and MAX_ROWS (8) by toggling
  * `height: auto` then snapping to `scrollHeight`, after every render that
@@ -61,9 +85,20 @@ const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
 
 const ANALYZE_PDF: ChatInputMenuItem = {
   id: 'analyze-pdf',
-  labelKey: 'chat.input.analyzePdf',
+  labelKey: 'chat.input.chatOnly',
   icon: 'document',
   testId: 'composer-attach',
+};
+
+const ADD_TO_PROJECT_ID = 'add-to-project';
+
+const CALCULATE_ID = 'calculate';
+
+const ADD_TO_SHARED: ChatInputMenuItem = {
+  id: 'add-to-shared',
+  labelKey: 'chat.input.addToShared',
+  icon: 'shared',
+  testId: 'composer-add-to-shared',
 };
 
 @Component({
@@ -82,6 +117,34 @@ const ANALYZE_PDF: ChatInputMenuItem = {
       <label for="pl-chat-input-textarea" class="visually-hidden">
         {{ 'chat.input.label' | transloco }}
       </label>
+
+      @if (calculateMode()) {
+        <div class="mode-pill" data-testid="composer-calculate-pill">
+          <span>{{ 'chat.input.calculatePill' | transloco }}</span>
+          <button
+            type="button"
+            class="mode-pill-remove"
+            data-testid="composer-calculate-remove"
+            [attr.aria-label]="'chat.input.calculateRemove' | transloco"
+            [attr.title]="'chat.input.calculateRemove' | transloco"
+            (click)="removeCalculate()"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              width="14"
+              height="14"
+              aria-hidden="true"
+            >
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+      }
 
       <textarea
         #textarea
@@ -116,6 +179,30 @@ const ANALYZE_PDF: ChatInputMenuItem = {
             [attr.aria-label]="'chat.input.fileInput' | transloco"
             accept="application/pdf"
             (change)="onFileChange($event)"
+          />
+        }
+        @if (projectUpload()) {
+          <input
+            #projectFileInput
+            type="file"
+            class="visually-hidden"
+            tabindex="-1"
+            data-testid="composer-project-file-input"
+            [attr.aria-label]="'chat.input.projectFileInput' | transloco"
+            [attr.accept]="projectAccept()"
+            (change)="onProjectFileChange($event)"
+          />
+        }
+        @if (sharedUpload()) {
+          <input
+            #sharedFileInput
+            type="file"
+            class="visually-hidden"
+            tabindex="-1"
+            data-testid="composer-shared-file-input"
+            [attr.aria-label]="'chat.input.sharedFileInput' | transloco"
+            [attr.accept]="sharedAccept()"
+            (change)="onSharedFileChange($event)"
           />
         }
         <button
@@ -179,6 +266,35 @@ const ANALYZE_PDF: ChatInputMenuItem = {
         border: 1px solid var(--pl-border);
         border-radius: 16px;
         background: var(--pl-bg-muted);
+      }
+      .mode-pill {
+        display: inline-flex;
+        align-items: center;
+        align-self: flex-start;
+        gap: 4px;
+        padding: 2px 4px 2px 10px;
+        border-radius: 999px;
+        background: var(--pl-hover);
+        color: var(--pl-fg);
+        font-size: 0.85rem;
+        font-weight: 500;
+      }
+      .mode-pill-remove {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--pl-fg-muted);
+        cursor: pointer;
+      }
+      .mode-pill-remove:hover,
+      .mode-pill-remove:focus-visible {
+        color: var(--pl-fg);
       }
       .composer-dragover {
         border-style: dashed;
@@ -285,9 +401,12 @@ const ANALYZE_PDF: ChatInputMenuItem = {
 })
 export class ChatInputComponent {
   protected readonly assistantName = inject(ASSISTANT_NAME);
-  protected readonly placeholderKey = computed(() =>
-    this.assistantName() ? 'chat.input.placeholderNamed' : 'chat.input.placeholder',
-  );
+  protected readonly placeholderKey = computed(() => {
+    if (this.calculateMode()) {
+      return 'chat.input.placeholderCalculate';
+    }
+    return this.assistantName() ? 'chat.input.placeholderNamed' : 'chat.input.placeholder';
+  });
 
   readonly disabled = input<boolean>(false);
   /** An answer is streaming: the action button is Stop and Enter does not submit. */
@@ -301,16 +420,99 @@ export class ChatInputComponent {
    * tick 0 is the parent's initial "no preset yet" state.
    */
   readonly preset = input<ComposerPreset | null>(null);
+  /** The menu offers "Add to project" (projects are available for this user). */
+  readonly projectUpload = input<boolean>(false);
+  /** Name of the project the files would go to (the one "Answer from" shows), or null. */
+  readonly projectName = input<string | null>(null);
+  /** Without a project, the upload goes to the user's personal inbox (ADR 0020). */
+  readonly inboxUpload = input<boolean>(false);
+  /** `accept` of the project file input: the extensions a project takes; null accepts any. */
+  readonly projectAccept = input<string | null>(null);
+  /** The menu offers "Add to shared documents" (an administrator, ADR 0020). */
+  readonly sharedUpload = input<boolean>(false);
+  /** The one-time confirmation for the shared folder was given. */
+  readonly sharedConfirmed = input<boolean>(false);
+  /** `accept` of the shared file input; null accepts any. */
+  readonly sharedAccept = input<string | null>(null);
+  /** The menu offers "Calculate" (projects available and the agent calculates, #319). */
+  readonly calculateEnabled = input<boolean>(false);
   readonly submitQuestion = output<string>();
+  /** Fires instead of `submitQuestion` for the question sent with the "Calculate" pill. */
+  readonly submitCalculation = output<string>();
   /** Fires when the user picks (or drops) a file in the composer. */
   readonly attach = output<File>();
+  /** Fires when the user picks a file to add to the selected project. */
+  readonly attachToProject = output<File>();
+  /** Fires when the user picks a file to add to the shared documents folder. */
+  readonly attachToShared = output<File>();
+  /** Fires when the user picks "Add to shared documents" before confirming it once. */
+  readonly sharedUploadConfirm = output<void>();
   /** Fires when the user presses Stop while an answer streams. */
   readonly stopAnswer = output<void>();
 
   /** Entries of the "+" menu; the menu is gone when there are none. */
-  readonly menuItems = computed<readonly ChatInputMenuItem[]>(() =>
-    this.attachEnabled() ? [ANALYZE_PDF] : [],
+  readonly menuItems = computed<readonly ChatInputMenuItem[]>(() => {
+    const items: ChatInputMenuItem[] = [];
+    if (this.attachEnabled()) {
+      items.push(ANALYZE_PDF);
+    }
+    if (this.projectUpload()) {
+      const name = this.projectName();
+      items.push(
+        name === null && this.inboxUpload()
+          ? {
+              id: ADD_TO_PROJECT_ID,
+              labelKey: 'chat.input.addToInbox',
+              icon: 'project',
+              testId: 'composer-add-to-project',
+            }
+          : name === null
+            ? {
+                id: ADD_TO_PROJECT_ID,
+                labelKey: 'chat.input.addToProjectNone',
+                icon: 'project',
+                disabled: true,
+                testId: 'composer-add-to-project',
+              }
+            : {
+                id: ADD_TO_PROJECT_ID,
+                labelKey: 'chat.input.addToProject',
+                labelParams: { name },
+                icon: 'project',
+                testId: 'composer-add-to-project',
+              },
+      );
+    }
+    if (this.calculateEnabled()) {
+      const none = this.projectName() === null;
+      items.push({
+        id: CALCULATE_ID,
+        labelKey: 'chat.input.calculate',
+        hintKey: none ? 'chat.input.calculateNone' : 'chat.input.calculateHint',
+        icon: 'calculate',
+        disabled: none,
+        testId: 'composer-calculate',
+      });
+    }
+    if (this.sharedUpload()) {
+      items.push(ADD_TO_SHARED);
+    }
+    return items;
+  });
+
+  /** A calculation can be asked now: it is offered and a project is selected. */
+  private readonly calculateAvailable = computed<boolean>(
+    () => this.calculateEnabled() && this.projectName() !== null,
   );
+
+  /**
+   * The "Calculate" pill is on: the next question is a calculation. Starts off
+   * again whenever a calculation stops being available (no project, no offer).
+   */
+  readonly calculateMode = linkedSignal<boolean, boolean>({
+    source: this.calculateAvailable,
+    computation: () => false,
+  });
 
   /**
    * Composer text: typing writes it locally, and every new `preset` resets
@@ -324,6 +526,8 @@ export class ChatInputComponent {
   readonly dragOver = signal<boolean>(false);
   readonly textarea = viewChild<ElementRef<HTMLTextAreaElement>>('textarea');
   readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
+  readonly projectFileInput = viewChild<ElementRef<HTMLInputElement>>('projectFileInput');
+  readonly sharedFileInput = viewChild<ElementRef<HTMLInputElement>>('sharedFileInput');
   private readonly action = viewChild<ElementRef<HTMLButtonElement>>('action');
 
   private wasStreaming = false;
@@ -428,6 +632,49 @@ export class ChatInputComponent {
       case ANALYZE_PDF.id:
         this.onAttachClick();
         break;
+      case ADD_TO_PROJECT_ID:
+        this.onProjectAttachClick();
+        break;
+      case CALCULATE_ID:
+        if (!this.disabled() && this.calculateAvailable()) {
+          this.calculateMode.set(true);
+          this.textarea()?.nativeElement.focus();
+        }
+        break;
+      case ADD_TO_SHARED.id:
+        if (this.sharedConfirmed()) {
+          this.openSharedFilePicker();
+        } else if (!this.disabled() && this.sharedUpload()) {
+          this.sharedUploadConfirm.emit();
+        }
+        break;
+    }
+  }
+
+  /** Takes the "Calculate" pill away: the next question is an ordinary one. */
+  removeCalculate(): void {
+    this.calculateMode.set(false);
+    this.textarea()?.nativeElement.focus();
+  }
+
+  /** Opens the shared file input; call it from inside a user gesture (see the file comment). */
+  openSharedFilePicker(): void {
+    if (this.disabled() || !this.sharedUpload()) {
+      return;
+    }
+    const input = this.sharedFileInput()?.nativeElement;
+    if (!input) {
+      return;
+    }
+    input.value = '';
+    input.click();
+  }
+
+  onSharedFileChange(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (file) {
+      this.attachToShared.emit(file);
     }
   }
 
@@ -444,6 +691,27 @@ export class ChatInputComponent {
     // Reset so picking the same file again still fires `change`.
     input.value = '';
     input.click();
+  }
+
+  onProjectAttachClick(): void {
+    const target = this.projectName() !== null || this.inboxUpload();
+    if (this.disabled() || !this.projectUpload() || !target) {
+      return;
+    }
+    const input = this.projectFileInput()?.nativeElement;
+    if (!input) {
+      return;
+    }
+    input.value = '';
+    input.click();
+  }
+
+  onProjectFileChange(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (file) {
+      this.attachToProject.emit(file);
+    }
   }
 
   onFileChange(event: Event): void {
@@ -528,7 +796,13 @@ export class ChatInputComponent {
       return;
     }
     const text = this.value().trim();
-    this.submitQuestion.emit(text);
+    if (this.calculateMode() && this.calculateAvailable()) {
+      // One question per pick: the pill goes with it.
+      this.calculateMode.set(false);
+      this.submitCalculation.emit(text);
+    } else {
+      this.submitQuestion.emit(text);
+    }
     this.value.set('');
   }
 

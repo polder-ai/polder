@@ -48,7 +48,8 @@ from typing import Any
 
 import yaml
 
-from polder_sdk import paths
+from polder_agent_filesystem.uploads.names import is_reserved_device_name
+from polder_sdk import libreoffice, paths
 from polder_sdk.env import resolve_env_refs
 from polder_sdk.locale import Catalog, load_catalog
 from polder_sdk.net import require_loopback
@@ -358,6 +359,12 @@ class ParsersConfig:
     libreoffice_path: str = ""
     min_file_size_bytes: int = 128
     max_concurrent_parse: int = 1  # >1 = hash/parse/OCR in parallel worker processes
+    # Every file is parsed in a child process (processor/isolation.py) that is ended when it
+    # runs longer than file_timeout_s or uses more memory than file_memory_limit_mb (0 = no
+    # memory cap). The file then becomes an error row that is not parsed again until it or its
+    # parser version changes (or `polder-filesystem-pipeline --retry-failed`).
+    file_timeout_s: float = 600.0
+    file_memory_limit_mb: int = 2048
     ocr: OcrConfig = field(default_factory=OcrConfig)
     redaction: RedactionConfig = field(default_factory=RedactionConfig)
 
@@ -387,6 +394,10 @@ class ClassifierConfig:
     max_tokens: int = 256
     confidence_threshold: float = 0.6
     max_concurrent_classify: int = 3
+    # Runs in a row in which the classifier may fail on one file (a server that answers with an
+    # error; an unreachable server does not count) before that file is stored in the fallback
+    # domain as final, until its content changes. Until then each run tries it again.
+    max_failed_classifications: int = 3
     excerpt_chars: int = 3000
     keyword_pre_pass: bool = True
     # Explicit context window per call. Without it Ollama allocates the model's
@@ -507,10 +518,50 @@ class ServerConfig:
 #: legacy .doc/.xls are read by the built-in readers; project uploads never run LibreOffice.
 PROJECT_EXTENSIONS: tuple[str, ...] = ("pdf", "docx", "xlsx", "txt", "md", "html", "doc", "xls")
 
+#: The largest project upload any setting can allow, in MB (shared-types
+#: PROJECT_MAX_FILE_SIZE_MB_CEILING). The API gateway sends the cap that applies with each upload
+#: (the ``projects.maxFileSizeMb`` setting); ``projects.max_file_size_mb`` below is only the cap
+#: of an upload that names none. The parsers apply this ceiling, not ``parsers.extensions``'
+#: ``max_bytes_mb``, to project documents, so every upload the cap let in is also parsed; the
+#: per-parse time and memory limits (``parsers.file_timeout_s``, ``file_memory_limit_mb``) still
+#: apply.
+PROJECT_MAX_FILE_SIZE_MB_CEILING = 100
+
 #: ``projects.allowed_extensions`` as config.example.yaml shipped it in 0.1.0-beta.1 and beta.2.
 #: First setup copied that file and updates keep it, so this exact list (same entries, same
 #: order, after normalization) counts as never edited and gets the current default.
 _SHIPPED_PROJECT_EXTENSIONS_BETA_2: tuple[str, ...] = ("pdf", "docx", "xlsx", "txt", "md", "html")
+
+
+@dataclass
+class ProjectsCalculationConfig:
+    """Calculations over a project's documents (``POST /projects/{pid}/calculate``, #319).
+
+    On by default, as a first version; ``enabled: false`` switches it off. The model
+    (``research.qa_inference_url``, loopback only) turns the question into a request and, with
+    ``explain``, writes a short text that the answer adds after the figures; it never sees
+    document text or names. Values are read by code (an ``.xlsx`` from its stored file in a
+    parse process, other types from their extracted text) and computed with ``Decimal``.
+    """
+
+    enabled: bool = True
+    max_documents: int = 50  # documents per calculation; more is refused (too_many_documents)
+    # The whole calculation, model calls included; below the gateway's own limit
+    # (projects.calculateTimeoutMs) and Node's request timeout.
+    time_limit_s: float = 120.0
+    max_concurrent: int = 1  # calculations at the same time; one more answers 429
+    max_text_chars_per_document: int = 2_000_000  # extracted text read per document
+    max_matches_per_document: int = 20  # candidate lines per document; more is ambiguous
+    max_columns_per_sheet: int = 200  # columns of an .xlsx sheet read (rows: parsers.extensions)
+    display_decimals: int = 2  # at least this many decimals on display (more when a value has)
+    percent_decimals: int = 1  # decimals of the percentage of a change
+    request_max_tokens: int = 200  # the call that turns the question into a request
+    # true: the model adds a short text after the figures the gateway writes; off by default
+    explain: bool = False
+    explain_max_tokens: int = 200
+    explain_max_chars: int = 600  # a longer model explanation is replaced by the template
+    model_timeout_s: float = 60.0  # per model call
+    structured_output: bool = True  # json_schema response_format; false: json_object
 
 
 @dataclass
@@ -526,12 +577,89 @@ class ProjectsConfig:
 
     enabled: bool = True
     dir: str = "data/projects"  # relative paths resolve like the other data paths
-    max_file_size_mb: int = 25  # the largest upload, enforced while the body streams
+    # The largest upload of a request that names no cap (the gateway always sends its setting),
+    # enforced while the body streams; at most PROJECT_MAX_FILE_SIZE_MB_CEILING.
+    max_file_size_mb: int = 25
     allowed_extensions: list[str] = field(default_factory=lambda: list(PROJECT_EXTENSIONS))
     max_concurrent_jobs: int = 1  # ingest subprocesses running at the same time
     job_timeout_s: int = 600  # per pending document; an ingest job running longer is killed
     max_attempts: int = 3  # failed jobs a document may take part in before it ends failed
     shard_cache_size: int = 8  # project shards the server keeps in memory (least recent out)
+    calculation: ProjectsCalculationConfig = field(default_factory=ProjectsCalculationConfig)
+
+
+@dataclass
+class UploadsConfig:
+    """Uploads into the shared documents folder from the chat input (ADR 0020, #251).
+
+    The API gateway streams an administrator's upload to ``PUT /uploads/{id}`` (the projects
+    bearer token, so uploads are off whenever projects are). The agent writes it into
+    ``subfolder`` of the first enabled source root under a name it generates, and queues a normal
+    pipeline run. ``dir`` holds the agent's record of what it wrote and the staging area of an
+    upload in progress; it resolves like the other data paths.
+
+    Not in config.example.yaml: the code defaults apply until an administrator adds the section.
+    """
+
+    subfolder: str = "Polder uploads"
+    dir: str = "data/uploads"
+
+
+#: Characters Windows forbids in a path component, checked in ``uploads.subfolder``.
+_WINDOWS_FORBIDDEN = frozenset('<>:"|?*')
+
+
+def _build_uploads(
+    data: Any,
+    state: Callable[[str], str],
+    projects_dir: str,
+    roots: list[SourceRootConfig],
+) -> UploadsConfig:
+    """Validate the ``uploads:`` section; ``subfolder`` must stay below the first root.
+
+    ``subfolder`` is one or more folder names separated by ``/`` (or ``\\``): no absolute path,
+    no drive, no ``.`` or ``..``, no character Windows forbids, no control character, and no
+    name that ends in a dot or a space. ``dir`` must not be the projects directory or lie in it,
+    and must neither lie in nor contain an enabled source root: the scan would otherwise index
+    the records and the staging files.
+    """
+    uploads = _build_dataclass(UploadsConfig, data if isinstance(data, dict) else None)
+    raw = str(uploads.subfolder if uploads.subfolder is not None else "").strip()
+    parts = raw.replace("\\", "/").split("/")
+    problem = None
+    if not raw:
+        problem = "is empty"
+    elif raw.startswith(("/", "\\")) or (len(raw) > 1 and raw[1] == ":"):
+        problem = "is an absolute path"
+    else:
+        for part in parts:
+            if part in ("", ".", ".."):
+                problem = "has an empty, '.' or '..' folder name"
+            elif any(c in _WINDOWS_FORBIDDEN or ord(c) < 32 or ord(c) == 127 for c in part):
+                problem = "has a character Windows does not allow in a folder name"
+            elif part != part.rstrip(". "):
+                problem = "has a folder name that ends in a dot or a space"
+            elif is_reserved_device_name(part):
+                problem = "has a folder name Windows reserves for a device (such as CON or COM1)"
+            if problem:
+                break
+    if problem:
+        raise ValueError(f"uploads.subfolder {problem}: name a folder below the first root")
+    uploads.subfolder = "/".join(parts)
+    uploads.dir = state(str(uploads.dir or UploadsConfig.dir))
+    own = Path(uploads.dir).resolve()
+    if _inside(own, Path(projects_dir).resolve()):
+        raise ValueError("uploads.dir must not be the projects directory or lie inside it")
+    for position, root in enumerate(roots, start=1):
+        if not (root.enabled and root.path):
+            continue
+        root_path = Path(root.path).resolve()
+        if _inside(own, root_path) or _inside(root_path, own):
+            raise ValueError(
+                f"uploads.dir must not lie inside, or contain, the source root "
+                f"{root.key or f'root-{position}'}: move it out of the indexed folders"
+            )
+    return uploads
 
 
 @dataclass
@@ -563,6 +691,7 @@ class Settings:
     links: LinksConfig = field(default_factory=LinksConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
     projects: ProjectsConfig = field(default_factory=ProjectsConfig)
+    uploads: UploadsConfig = field(default_factory=UploadsConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     # File these settings were loaded from; set by load_config(), never read from YAML.
     # Subprocesses (the index rebuild) receive it so they load the same configuration.
@@ -653,6 +782,34 @@ def _build_dataclass(cls: Any, data: dict[str, Any] | None) -> Any:
     return cls(**filtered)
 
 
+#: The extensions the administrator's LibreOffice switch decides.
+LEGACY_OFFICE_EXTENSIONS: tuple[str, ...] = ("doc", "xls")
+
+
+def apply_libreoffice_choice(parsers: ParsersConfig, config_path: Path) -> None:
+    """Apply the administrator's LibreOffice switch (``libreoffice.json`` next to the config).
+
+    On: ``parsers.libreoffice_path`` is the stored program and ``doc``/``xls`` use
+    ``method: libreoffice`` (the program is checked again before every conversion, see
+    ``parser_registry``). Off: ``doc``/``xls`` use the built-in readers whatever ``config.yaml``
+    says. No file: ``config.yaml`` decides. A damaged file is ignored with a warning, so the
+    built-in readers or ``config.yaml`` stay in charge. See :mod:`polder_sdk.libreoffice`.
+    """
+    try:
+        choice = libreoffice.read_choice(libreoffice.choice_file(config_path))
+    except libreoffice.LibreOfficeError as exc:
+        logger.warning("Ignoring the LibreOffice switch: %s", exc)
+        return
+    if choice is None:
+        return
+    if choice.enabled:
+        parsers.libreoffice_path = choice.path
+    for ext in LEGACY_OFFICE_EXTENSIONS:
+        cfg = parsers.extensions.get(ext)
+        if cfg is not None:
+            cfg.method = "libreoffice" if choice.enabled else "native"
+
+
 def _build_extension(ext: str, data: dict[str, Any] | None) -> ParserExtensionConfig:
     """One ``parsers.extensions.<ext>`` entry, with ``method`` checked and normalized."""
     cfg: ParserExtensionConfig = _build_dataclass(ParserExtensionConfig, data)
@@ -664,6 +821,30 @@ def _build_extension(ext: str, data: dict[str, Any] | None) -> ParserExtensionCo
         )
     cfg.method = method
     return cfg
+
+
+def _parse_timeout(value: Any) -> float:
+    """``parsers.file_timeout_s``: a finite number of seconds above 0 (default when absent)."""
+    if value is None:
+        return ParsersConfig.file_timeout_s
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        seconds = math.nan
+    if isinstance(value, bool) or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"parsers.file_timeout_s must be a number above 0, got {value!r}")
+    return seconds
+
+
+def _parse_memory_limit(value: Any) -> int:
+    """``parsers.file_memory_limit_mb``: a whole number of megabytes, 0 for no cap."""
+    if value is None:
+        return ParsersConfig.file_memory_limit_mb
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(
+            f"parsers.file_memory_limit_mb must be a whole number of 0 or more, got {value!r}"
+        )
+    return value
 
 
 def _anchor(value: str, base: Path) -> str:
@@ -690,6 +871,40 @@ def _inside(path: Path, ancestor: Path) -> bool:
     return path == ancestor or ancestor in path.parents
 
 
+def _build_calculation(data: Any) -> ProjectsCalculationConfig:
+    """Validate ``projects.calculation``; a missing or empty section gives the defaults."""
+    calc = _build_dataclass(ProjectsCalculationConfig, data if isinstance(data, dict) else None)
+    for name in ("enabled", "explain", "structured_output"):
+        value = getattr(calc, name)
+        if not isinstance(value, bool):
+            raise ValueError(f"projects.calculation.{name} must be true or false")
+    for name in (
+        "max_documents",
+        "max_concurrent",
+        "max_text_chars_per_document",
+        "max_matches_per_document",
+        "max_columns_per_sheet",
+        "request_max_tokens",
+        "explain_max_tokens",
+        "explain_max_chars",
+    ):
+        value = int(getattr(calc, name))
+        if value < 1:
+            raise ValueError(f"projects.calculation.{name} must be at least 1")
+        setattr(calc, name, value)
+    for name in ("display_decimals", "percent_decimals"):
+        value = int(getattr(calc, name))
+        if not 0 <= value <= 10:
+            raise ValueError(f"projects.calculation.{name} must be between 0 and 10")
+        setattr(calc, name, value)
+    for name in ("time_limit_s", "model_timeout_s"):
+        seconds = float(getattr(calc, name))
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError(f"projects.calculation.{name} must be a number above 0")
+        setattr(calc, name, seconds)
+    return calc
+
+
 def _build_projects(
     data: Any, state: Callable[[str], str], media_dir: str, index_dir: str
 ) -> ProjectsConfig:
@@ -698,7 +913,10 @@ def _build_projects(
     The directory must be a place of its own: never the media store (whose ``GET /media`` route
     is unauthenticated) and never the domain index directory itself, nor a parent of either.
     """
-    projects = _build_dataclass(ProjectsConfig, data if isinstance(data, dict) else None)
+    section = dict(data) if isinstance(data, dict) else {}
+    calculation = _build_calculation(section.pop("calculation", None))
+    projects = _build_dataclass(ProjectsConfig, section)
+    projects.calculation = calculation
     extensions = [str(ext).strip().lower().lstrip(".") for ext in projects.allowed_extensions]
     if tuple(extensions) == _SHIPPED_PROJECT_EXTENSIONS_BETA_2:
         extensions = list(PROJECT_EXTENSIONS)
@@ -724,6 +942,13 @@ def _build_projects(
             raise ValueError(f"projects.{name} must be at least 1")
         setattr(projects, name, value)
     projects.max_file_size_mb = int(projects.max_file_size_mb)
+    if projects.max_file_size_mb > PROJECT_MAX_FILE_SIZE_MB_CEILING:
+        logger.warning(
+            "projects.max_file_size_mb is above %d: using %d MB, the most a project file can have.",
+            PROJECT_MAX_FILE_SIZE_MB_CEILING,
+            PROJECT_MAX_FILE_SIZE_MB_CEILING,
+        )
+        projects.max_file_size_mb = PROJECT_MAX_FILE_SIZE_MB_CEILING
     projects.dir = state(str(projects.dir or ProjectsConfig.dir))
 
     own = Path(projects.dir).resolve()
@@ -822,9 +1047,12 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         libreoffice_path=parsers_data.get("libreoffice_path", ""),
         min_file_size_bytes=parsers_data.get("min_file_size_bytes", 128),
         max_concurrent_parse=parsers_data.get("max_concurrent_parse", 1),
+        file_timeout_s=_parse_timeout(parsers_data.get("file_timeout_s")),
+        file_memory_limit_mb=_parse_memory_limit(parsers_data.get("file_memory_limit_mb")),
         ocr=_build_dataclass(OcrConfig, parsers_data.get("ocr")),
         redaction=_build_dataclass(RedactionConfig, parsers_data.get("redaction")),
     )
+    apply_libreoffice_choice(parsers, path)
 
     # The media store is written by pipeline workers and read by the server: two
     # entrypoints that may run with different working directories.
@@ -863,6 +1091,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     server.host = require_loopback(str(server.host), SERVICE_NAME)
 
     projects = _build_projects(raw.get("projects"), state, media.dir, embeddings.index_dir)
+    uploads = _build_uploads(raw.get("uploads"), state, projects.dir, sources.roots)
 
     pipeline = _build_dataclass(PipelineConfig, raw.get("pipeline"))
     pipeline.progress_interval_s = float(pipeline.progress_interval_s)
@@ -887,6 +1116,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         links=links,
         server=server,
         projects=projects,
+        uploads=uploads,
         logging=logging_cfg,
         source_path=str(path.resolve()),
     )

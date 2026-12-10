@@ -9,6 +9,7 @@
  */
 
 import {
+  BadGatewayException,
   BadRequestException,
   HttpException,
   Logger,
@@ -28,7 +29,7 @@ import {
   requestAs,
   testSettings,
 } from '../access/access.test-utils';
-import { FusionUnavailableError } from '../fusion/fusion.client';
+import { FusionFailedError, FusionUnavailableError } from '../fusion/fusion.client';
 import type { FusionService } from '../fusion/fusion.service';
 import type { FanOutResult, GatewayService } from '../gateway/gateway.service';
 import type { ProjectsService } from '../projects/projects.service';
@@ -281,6 +282,30 @@ describe('AskController — fusion cannot answer yet', () => {
       expect(body).not.toContain(leak);
     }
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('is not reachable'));
+  });
+
+  it.each([
+    [
+      'context_overflow' as const,
+      'fusion_context_overflow',
+      'This question needs more text than the answer model can read at once. An administrator can give the model a larger context.',
+    ],
+    [
+      'inference_failed' as const,
+      'fusion_failed',
+      'The answer model could not answer this question. Try again.',
+    ],
+  ])('answers 502 for a model that gave no answer (%s), never an empty answer', async (reason, code, message) => {
+    const failed = new FusionFailedError(`fusion /synthesize returned HTTP 502 (${reason})`, reason);
+    const controller = await controllerWith(jest.fn().mockRejectedValue(failed));
+
+    const err = await controller.post({ question: 'q' }, req()).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(BadGatewayException);
+    const bad = err as BadGatewayException;
+    expect(bad.getStatus()).toBe(502);
+    expect(bad.getResponse()).toEqual({ statusCode: 502, code, message });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 502'));
   });
 
   it('passes any other fusion failure on as it was', async () => {

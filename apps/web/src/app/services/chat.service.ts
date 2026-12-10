@@ -20,7 +20,8 @@
  * with the persisted history of a thread (and cancels any in-flight stream),
  * or empties the surface when the active thread is cleared elsewhere.
  * `clearForNewChat()` resets the surface for a fresh question. A question
- * carries the active `threadId`; a `done` event with a `thread` payload
+ * carries the active `threadId`; a `done` event with a `thread` payload, or
+ * an `error` event with a `threadId` (the stream then ends without `done`),
  * makes that thread the active one and refreshes the list.
  *
  * Roles and permissions, inert while the capabilities carry no `access`:
@@ -36,6 +37,12 @@
  * sources. The choice only counts while the capabilities say projects are
  * available, and is dropped when the gateway no longer knows the project.
  *
+ * Calculations (#319): `submit(question, 'calculate')` sends the question with
+ * `mode: 'calculate'` (it needs the selected project; the gateway refuses it
+ * without one). `progress` holds the `{done, total}` of the latest
+ * `calculation.reading` phase for the thinking indicator ("7 of 13 read"), and
+ * a retry repeats the mode of the question it repeats.
+ *
  * Texts for the user are translation keys (I18nText, under `errors.*`);
  * `error` keeps the technical reason for logs and tests.
  */
@@ -46,6 +53,7 @@ import type { Observable, Subscription } from 'rxjs';
 import { catchError, finalize, of, tap } from 'rxjs';
 import type {
   AccessDeniedCode,
+  AskMode,
   AskRequest,
   ErrorEvent,
   StreamEvent,
@@ -76,6 +84,23 @@ let composerTick = 0;
 /** A composer tick no earlier text has used (ticks start at 1; 0 means "none yet"). */
 export function nextComposerTick(): number {
   return ++composerTick;
+}
+
+/** How far a calculation has read: `done` of `total` documents. */
+export interface ReadingProgress {
+  done: number;
+  total: number;
+}
+
+/** The `{done, total}` of a `calculation.reading` phase's meta, or null when it has none. */
+function readingProgress(
+  meta: Record<string, string | number> | undefined,
+): ReadingProgress | null {
+  const done = meta?.['done'];
+  const total = meta?.['total'];
+  return typeof done === 'number' && typeof total === 'number' && done >= 0 && total > 0
+    ? { done: Math.min(done, total), total }
+    : null;
 }
 
 /** A policy 403 on a question, shown inline above the composer. */
@@ -153,6 +178,7 @@ export class ChatService {
   private readonly _loading = signal<boolean>(false);
   private readonly _streaming = signal<boolean>(false);
   private readonly _phase = signal<StreamPhase | null>(null);
+  private readonly _progress = signal<ReadingProgress | null>(null);
   private readonly _error = signal<string | null>(null);
   private readonly _errorState = signal<ChatErrorState | null>(null);
   private readonly _nonFatalAgents = signal<Set<string>>(new Set());
@@ -171,6 +197,8 @@ export class ChatService {
   );
   readonly streaming = this._streaming.asReadonly();
   readonly phase = this._phase.asReadonly();
+  /** Documents read so far by a running calculation, or null (see ReadingProgress). */
+  readonly progress = this._progress.asReadonly();
   /** Technical reason of the last failure (server message or transport error). */
   readonly error = this._error.asReadonly();
   /** Structured error state for distinct visual treatment. */
@@ -205,17 +233,21 @@ export class ChatService {
   private currentAbort: AbortController | null = null;
   private currentSub: Subscription | null = null;
   private currentAssistantId: string | null = null;
+  /** The mode of the last question, for retryLast. */
+  private lastMode: AskMode = 'answer';
 
   /**
-   * Submit a user question. If a stream is in flight, abort it and start a
-   * new one (abort-and-replace; we never queue).
+   * Submit a user question; `calculate` asks for a calculation over the
+   * selected project's documents. If a stream is in flight, abort it and start
+   * a new one (abort-and-replace; we never queue).
    */
-  submit(question: string): void {
+  submit(question: string, mode: AskMode = 'answer'): void {
     const trimmed = question.trim();
     if (!trimmed || this.askBlocked()) {
       return;
     }
-    this.runLocalSubmit(trimmed);
+    this.lastMode = mode;
+    this.runLocalSubmit(trimmed, mode);
   }
 
   /** Answers the next questions from project `id` only; null goes back to the normal sources. */
@@ -257,7 +289,7 @@ export class ChatService {
       return;
     }
     this.clearError();
-    this.submit(lastUser.content);
+    this.submit(lastUser.content, this.lastMode);
   }
 
   /**
@@ -291,6 +323,7 @@ export class ChatService {
     }
     this._messages.set([]);
     this._phase.set(null);
+    this._progress.set(null);
     this._error.set(null);
     this._accessNotice.set(null);
     this.currentAssistantId = null;
@@ -333,7 +366,7 @@ export class ChatService {
     );
   }
 
-  private runLocalSubmit(question: string): void {
+  private runLocalSubmit(question: string, mode: AskMode): void {
     if (this._streaming()) {
       this.abortInternal({ markCancelled: true });
     }
@@ -348,6 +381,7 @@ export class ChatService {
     this._loading.set(true);
     this._streaming.set(true);
     this._phase.set(null);
+    this._progress.set(null);
 
     const activeThread = this.threads.activeThreadId();
     const projectId = this.projectId();
@@ -356,6 +390,7 @@ export class ChatService {
       question,
       ...(activeThread ? { threadId: activeThread } : {}),
       ...(projectId ? { projectId } : {}),
+      ...(mode === 'calculate' ? { mode } : {}),
     };
     const ac = new AbortController();
     this.currentAbort = ac;
@@ -395,6 +430,9 @@ export class ChatService {
     switch (evt.type) {
       case 'phase':
         this._phase.set(evt.phase);
+        if (evt.phase === 'calculation.reading') {
+          this._progress.set(readingProgress(evt.meta));
+        }
         return;
       case 'token':
         this.appendToken(evt.text);
@@ -417,6 +455,12 @@ export class ChatService {
         this.detectAllAgentsFailed();
         return;
       case 'error':
+        if (evt.threadId) {
+          // The stream ends without `done`, but the question was stored: bind to its thread
+          // and refresh the list as `done` would, so the next question does not start another.
+          this.loadedThreadId = evt.threadId;
+          this.threads.onChatDoneWithThread(evt.threadId);
+        }
         this.handleErrorEvent(evt);
         return;
     }
@@ -436,10 +480,13 @@ export class ChatService {
    * A stream `error` event: fusion failures get their own state, `fatal`
    * ends the answer, the gateway's `no_sources_reached` is left to the
    * `no_results` answer that follows it, and anything else is a non-fatal
-   * agent warning the stream survives.
+   * agent warning the stream survives. A context overflow is not an
+   * unavailable model: it ends the answer with its own text (#318).
    */
   private handleErrorEvent(evt: ErrorEvent): void {
-    if (evt.source === 'fusion') {
+    if (evt.source === 'fusion' && evt.code === 'fusion_context_overflow') {
+      this.handleFatal(streamErrorText(evt.code), evt.message);
+    } else if (evt.source === 'fusion') {
       // The fusion model is required for any answer.
       this.handleFusionUnavailable(evt.message);
     } else if (evt.source === 'fatal') {
@@ -553,8 +600,9 @@ export class ChatService {
   }
 
   /**
-   * The fusion model is unavailable: replace the placeholder with a
-   * dedicated inline error block (retry, a hint for administrators).
+   * The fusion model is unavailable: drop the placeholder and show only the
+   * dedicated inline error block (retry, a hint for administrators). An
+   * error bubble in its place would repeat the same title and retry (#272).
    *
    * When tokens already arrived the model was demonstrably available, so
    * that block would be wrong: keep the partial answer marked as
@@ -576,7 +624,7 @@ export class ChatService {
       detail: message,
     });
     if (id) {
-      this.replaceWithError(id, 'errors.stream.fusion_unavailable', message);
+      this._messages.update((msgs) => msgs.filter((m) => m.id !== id));
     }
     this.abortInternal({ markCancelled: false });
     this.finalizeStream();
@@ -598,30 +646,20 @@ export class ChatService {
   }
 
   private handleFatal(text: I18nText, message: string): void {
-    // Replace the in-flight assistant placeholder with an error message,
-    // keeping prior conversation history intact. Text that already streamed
-    // in (e.g. the connection dropped mid-answer) stays as a partial answer;
-    // the error block below it still offers a retry.
+    // Drop the in-flight assistant placeholder and show only the inline error
+    // block, keeping prior conversation history intact: an error bubble would
+    // repeat its text and retry (#272). Text that already streamed in (e.g.
+    // the connection dropped mid-answer) stays as a partial answer; the error
+    // block below it still offers a retry.
     const id = this.currentAssistantId;
     const keptPartial = this.keepPartialAnswer();
     this._error.set(message);
     this._errorState.set({ kind: 'fatal', text, detail: message });
     if (id && !keptPartial) {
-      this.replaceWithError(id, text.key, message);
+      this._messages.update((msgs) => msgs.filter((m) => m.id !== id));
     }
     this.abortInternal({ markCancelled: false });
     this.finalizeStream();
-  }
-
-  /** Turns the message `id` into an error bubble showing `errorKey`. */
-  private replaceWithError(id: string, errorKey: string, detail: string): void {
-    this._messages.update((msgs) =>
-      msgs.map((m) =>
-        m.id === id
-          ? { id: m.id, role: 'error' as const, content: detail, errorKey, createdAt: m.createdAt }
-          : m,
-      ),
-    );
   }
 
   private abortInternal(opts: { markCancelled: boolean }): void {
@@ -650,6 +688,7 @@ export class ChatService {
     this._loading.set(false);
     this._streaming.set(false);
     this._phase.set(null);
+    this._progress.set(null);
   }
 
   private newId(): string {

@@ -66,8 +66,11 @@ describe('migration 000012 projects', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function fresh(entities: (typeof ProjectEntity | typeof ProjectDocumentEntity)[] = []) {
-    const ds = source(join(dir, 'fresh.db'), THROUGH, entities);
+  async function fresh(
+    entities: (typeof ProjectEntity | typeof ProjectDocumentEntity)[] = [],
+    migrations: MigrationClass[] = THROUGH,
+  ) {
+    const ds = source(join(dir, 'fresh.db'), migrations, entities);
     await ds.initialize();
     await ds.runMigrations({ transaction: 'each' });
     return ds;
@@ -129,7 +132,8 @@ describe('migration 000012 projects', () => {
   });
 
   it('the entities read and write the tables; a document goes with its project', async () => {
-    const ds = await fresh([ProjectEntity, ProjectDocumentEntity]);
+    // The whole chain: the entities follow the latest schema (000014 adds `projects.inbox`).
+    const ds = await fresh([ProjectEntity, ProjectDocumentEntity], ALL);
     try {
       await ds.getRepository(ProjectEntity).insert({
         id: PID,

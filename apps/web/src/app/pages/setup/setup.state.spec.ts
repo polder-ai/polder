@@ -24,6 +24,7 @@ import {
   type StatusView,
   type WizardMemory,
   deriveStep,
+  downloadFigures,
   pollFailure,
   folderWarnings,
   formatBytes,
@@ -34,9 +35,11 @@ import {
   hardwareResult,
   initialMemory,
   modelProfile,
+  notRecommended,
   packSearchFailure,
   pastedPath,
   pathProblem,
+  pathReason,
   percentDone,
   profileChoices,
   readJobId,
@@ -362,6 +365,44 @@ describe('profileChoices and hardwareResult', () => {
     ]);
   });
 
+  it('lists a smaller serving profile after the candidates and tells it is not recommended', () => {
+    const withSmaller = {
+      ...result,
+      candidates: [
+        ...result.candidates,
+        { profile_id: 'cpu-4gb', score: 1, matched: [], recommended: false },
+      ],
+    } as SetupHardwareResult;
+
+    expect(profileChoices(withSmaller)).toEqual(['cpu-16gb', 'gpu-24gb', 'cpu-4gb']);
+    expect(notRecommended(withSmaller, 'cpu-4gb')).toBe(true);
+    expect(notRecommended(withSmaller, 'cpu-16gb')).toBe(false);
+    expect(notRecommended(withSmaller, 'unknown')).toBe(false);
+  });
+
+  it('gives the download figures of a profile from the hardware result', () => {
+    const withSizes = {
+      ...result,
+      downloads: { 'cpu-16gb': { download_bytes: 23_800_000_000, disk_bytes: 29_750_000_000 } },
+      download_mbit_s: 100,
+    } as SetupHardwareResult;
+
+    expect(downloadFigures(withSizes, 'cpu-16gb', 'en')).toEqual({
+      download: '23.8 GB',
+      disk: '29.8 GB',
+      minutes: 32,
+      speed: 100,
+    });
+    expect(downloadFigures(withSizes, 'cpu-16gb', 'nl')?.download).toBe('23,8 GB');
+    expect(downloadFigures(withSizes, 'gpu-24gb', 'en')).toBeNull();
+    expect(downloadFigures(result, 'cpu-16gb', 'en')).toBeNull();
+    expect(downloadFigures(withSizes, null, 'en')).toBeNull();
+    const empty = { download_bytes: 0, disk_bytes: 0 };
+    const odd = { download_bytes: Number.NaN, disk_bytes: 1 };
+    expect(downloadFigures({ ...withSizes, downloads: { x: empty } }, 'x', 'en')).toBeNull();
+    expect(downloadFigures({ ...withSizes, downloads: { x: odd } }, 'x', 'en')).toBeNull();
+  });
+
   it('reads the result of a succeeded hardware job only', () => {
     const job = {
       id: 'j1',
@@ -411,6 +452,25 @@ describe('pathProblem', () => {
   });
 });
 
+describe('pathReason', () => {
+  it.each([
+    ['must be a non-empty string', 'setup.path.empty'],
+    ['must be at most 1024 characters', 'setup.path.tooLong'],
+    ['must not contain control characters', 'setup.path.control'],
+    ['must not start or end with white space', 'setup.path.whitespace'],
+    ['must be an absolute path', 'setup.path.absolute'],
+  ])('translates the gateway reason %j', (reason, key) => {
+    expect(pathReason(reason)).toEqual({ key });
+  });
+
+  it.each(['', 'something new the gateway says', 'must be an absolute path, please'])(
+    'falls back to the generic text for %j',
+    (reason) => {
+      expect(pathReason(reason)).toEqual({ key: 'setup.path.refused' });
+    },
+  );
+});
+
 describe('pastedPath', () => {
   it.each([
     ['"\\\\nas.example.test\\Documents"', '\\\\nas.example.test\\Documents'],
@@ -425,6 +485,12 @@ describe('pastedPath', () => {
     ['"', '"'],
     ['""', ''],
     ['', ''],
+    ["'/Users/Shared/My Documents'", '/Users/Shared/My Documents'],
+    ["'/Users/example/Sam's docs'\n", "/Users/example/Sam's docs"],
+    ["'/Users/Shared/Documents", "'/Users/Shared/Documents"],
+    ["/Users/Shared/Documents'", "/Users/Shared/Documents'"],
+    ["'relative/folder'", "'relative/folder'"],
+    ["'", "'"],
   ] as const)('turns %j into %j', (text, expected) => {
     expect(pastedPath(text)).toBe(expected);
   });

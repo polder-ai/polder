@@ -18,6 +18,12 @@
  *   - a policy 403 on a question: the inline notice above the composer, and
  *     the question back in the composer (ChatService.composerRestore);
  *   - no access at all: the blocking overlay.
+ *
+ * An administrator whose documents folder can take files
+ * (`capabilities.uploads.autoTarget`, ADR 0020) gets "Add to shared documents"
+ * in the composer menu (ChatSharedUploads): the first time, a confirmation that
+ * names the folder (read from the admin-only index status) and says everyone
+ * can see the file; then its chips next to the project ones.
  */
 
 import {
@@ -34,6 +40,7 @@ import {
   linkedSignal,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import type { DocumentTool, Snippet } from '@polder-ai/shared-types';
@@ -44,6 +51,7 @@ import { AuthStatusComponent } from '../../components/auth-status.component';
 import { BrandLogoComponent } from '../../components/brand-logo.component';
 import { ChatInputComponent } from '../../components/chat-input.component';
 import { CitationPanelComponent } from '../../components/citation-panel.component';
+import { ConfirmDialogComponent } from '../../components/confirm-dialog.component';
 import {
   currentFocus,
   focusableWithin,
@@ -62,6 +70,7 @@ import { LanguageSwitchComponent } from '../../components/language-switch.compon
 import { MessageListComponent } from '../../components/message-list.component';
 import type { CitationRef } from '../../components/message.component';
 import { ProjectPickerComponent } from '../../components/project-picker/project-picker.component';
+import { ProjectUploadChipsComponent } from '../../components/project-upload-chips/project-upload-chips.component';
 import { ProjectsEntryButtonComponent } from '../../components/projects-entry-button.component';
 import { ThemeToggleComponent } from '../../components/theme-toggle.component';
 import { ThinkingIndicatorComponent } from '../../components/thinking-indicator.component';
@@ -78,6 +87,8 @@ import {
   documentsOffered,
 } from '../../services/access.util';
 import { BrandingService } from '../../services/branding.service';
+import { ChatProjectUploads } from '../../services/chat-project-uploads.service';
+import { ChatSharedUploads, type SharedFolder } from '../../services/chat-shared-uploads.service';
 import { ChatService, type ComposerText, nextComposerTick } from '../../services/chat.service';
 import { ConnectivityService } from '../../services/connectivity.service';
 import { DocumentToolsError, DocumentToolsService } from '../../services/document-tools.service';
@@ -133,8 +144,10 @@ function mediaQuerySignal(query: string): Signal<boolean> {
 @Component({
   selector: 'pl-chat-page',
   host: { '(document:keydown)': 'onDocumentKeydown($event)' },
+  providers: [ChatProjectUploads, ChatSharedUploads],
   imports: [
     AccessBlockedOverlayComponent,
+    ConfirmDialogComponent,
     AdminEntryButtonComponent,
     AuthStatusComponent,
     BrandLogoComponent,
@@ -142,6 +155,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
     MessageListComponent,
     ChatInputComponent,
     ProjectPickerComponent,
+    ProjectUploadChipsComponent,
     ProjectsEntryButtonComponent,
     CitationPanelComponent,
     ErrorBannerComponent,
@@ -268,6 +282,38 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           @if (attachedFile() && documentsAllowed()) {
             <pl-file-attach-pill [file]="attachedFile()" (remove)="clearAttachedFile()" />
           }
+          <pl-project-upload-chips
+            [uploads]="projectUploads.uploads()"
+            [refreshFailed]="projectUploads.refreshFailed()"
+            (retry)="projectUploads.retry($event)"
+            (remove)="onRemoveProjectUpload($event)"
+            (resolve)="projectUploads.resolveConflict($event.key, $event.choice)"
+          />
+          <!-- The one polite live region of the project uploads: started, ready. -->
+          <p
+            class="visually-hidden"
+            role="status"
+            aria-live="polite"
+            data-testid="project-upload-announcer"
+          >
+            {{ projectUploads.announcement() }}
+          </p>
+          <pl-project-upload-chips
+            data-testid="shared-upload-chips"
+            [uploads]="sharedUploads.uploads()"
+            [refreshFailed]="sharedUploads.refreshFailed()"
+            (retry)="sharedUploads.retry($event)"
+            (remove)="onRemoveSharedUpload($event)"
+          />
+          <!-- The polite live region of the shared-folder uploads (ADR 0020). -->
+          <p
+            class="visually-hidden"
+            role="status"
+            aria-live="polite"
+            data-testid="shared-upload-announcer"
+          >
+            {{ sharedUploads.announcement() }}
+          </p>
           @if (chat.askBlocked(); as reason) {
             <p class="composer-note" role="note" data-testid="ask-blocked">{{ reason | plText }}</p>
           }
@@ -276,9 +322,35 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             [disabled]="docToolRunning() || chat.askBlocked() !== null"
             [streaming]="chat.streaming()"
             [attachEnabled]="documentsAllowed()"
+            [projectUpload]="projectUploads.offered()"
+            [projectName]="projectUploads.target()?.name ?? null"
+            [inboxUpload]="projectUploads.inboxDefault()"
+            [projectAccept]="projectUploads.accept()"
+            [sharedUpload]="sharedUploads.offered()"
+            [sharedConfirmed]="sharedUploads.confirmed()"
+            [sharedAccept]="sharedUploads.accept()"
+            [calculateEnabled]="calculateOffered()"
             (submitQuestion)="onSubmitQuestion($event)"
+            (submitCalculation)="onSubmitCalculation($event)"
             (stopAnswer)="chat.cancel()"
             (attach)="onAttachFile($event)"
+            (attachToProject)="projectUploads.add($event)"
+            (attachToShared)="sharedUploads.add($event)"
+            (sharedUploadConfirm)="onSharedUploadConfirm()"
+          />
+          <pl-confirm-dialog
+            data-testid="shared-upload-confirm"
+            [open]="sharedConfirmOpen()"
+            [title]="'chat.sharedUpload.confirm.title' | transloco"
+            [message]="
+              sharedFolder()
+                ? ('chat.sharedUpload.confirm.message'
+                  | transloco: { folder: sharedFolder()?.path ?? '' })
+                : ('chat.sharedUpload.confirm.messageNoFolder' | transloco)
+            "
+            [confirmLabel]="'chat.sharedUpload.confirm.ok' | transloco"
+            (confirm)="onSharedUploadConfirmed()"
+            (cancel)="sharedConfirmOpen.set(false)"
           />
           <pl-project-picker />
           @if (documentsAllowed()) {
@@ -540,6 +612,17 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         background: var(--pl-hover);
         color: var(--pl-fg);
       }
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
       /* A standing explanation (nothing to ask for this role): muted, but
          readable at full size. */
       .composer-note {
@@ -562,14 +645,21 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         /* Compact header: menu, logo (in place of the title) and
            the icon-only admin/language/theme/auth controls in one row. */
         .header {
-          flex-wrap: wrap;
+          flex-wrap: nowrap;
           justify-content: flex-start;
-          gap: 8px 0;
+          gap: 0;
           padding: 8px;
         }
+        .hamburger-btn {
+          flex: none;
+        }
+        /* The logo gives way to the controls (a long name is cut with an
+           ellipsis) so the row does not wrap down to 360 px and the header keeps
+           its height. */
         .header-logo {
           display: flex;
-          flex-shrink: 0;
+          flex: 0 1 auto;
+          min-width: 76px;
           margin: 0 auto 0 4px;
         }
         .header-title {
@@ -629,6 +719,19 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           min-height: 44px;
         }
       }
+      /* Below 360 px one row cannot hold all the controls (WCAG 1.4.10, reflow at
+         320 px): the header wraps again instead of overflowing sideways. */
+      @media (max-width: 359px) {
+        .header {
+          flex-wrap: wrap;
+          row-gap: 8px;
+        }
+        /* The line breaks on the logo's smallest width, so only controls that
+           cannot fit even beside a squeezed logo move to a second row. */
+        .header-logo {
+          flex: 1 1 76px;
+        }
+      }
       /* Reduced motion: the drawer opens and closes at once (no slide, no
          shadow fade; closing also hides it at once), and the skip link
          appears without sliding in. */
@@ -644,6 +747,13 @@ function mediaQuerySignal(query: string): Signal<boolean> {
 })
 export class ChatPageComponent implements OnDestroy {
   readonly chat = inject(ChatService);
+  protected readonly projectUploads = inject(ChatProjectUploads);
+  protected readonly sharedUploads = inject(ChatSharedUploads);
+  /** The one-time confirmation for the shared documents folder is open. */
+  protected readonly sharedConfirmOpen = signal<boolean>(false);
+  /** The folder the confirmation names; null when it could not be read. */
+  protected readonly sharedFolder = signal<SharedFolder>(null);
+  private readonly chatInput = viewChild(ChatInputComponent);
   protected readonly branding = inject(BrandingService);
   private readonly documentTools = inject(DocumentToolsService);
   private readonly i18n = inject(TranslocoService);
@@ -660,6 +770,11 @@ export class ChatPageComponent implements OnDestroy {
    * grants it together with a usable chat mode (never on a disabled composer).
    */
   readonly documentsAllowed = computed<boolean>(() => documentsOffered(this.access()));
+  /** The composer offers "Calculate" (#319): projects are available and the agent calculates. */
+  readonly calculateOffered = computed<boolean>(() => {
+    const projects = this.chat.capabilities().projects;
+    return projects?.available === true && projects.calculate === true;
+  });
 
   // Document-tools state.
   private readonly _attachedFile = signal<File | null>(null);
@@ -929,6 +1044,31 @@ export class ChatPageComponent implements OnDestroy {
     void this.ensureToolsLoaded();
   }
 
+  /** Asks once, naming the folder, before the first file goes to the shared documents. */
+  async onSharedUploadConfirm(): Promise<void> {
+    this.sharedFolder.set(await this.sharedUploads.folder());
+    this.sharedConfirmOpen.set(true);
+  }
+
+  /** Yes: remembered, and the file picker opens within this click (a user gesture). */
+  onSharedUploadConfirmed(): void {
+    this.sharedConfirmOpen.set(false);
+    this.sharedUploads.confirm();
+    this.chatInput()?.openSharedFilePicker();
+  }
+
+  /** Takes a shared upload's chip away (the file stays) and hands focus to the composer. */
+  onRemoveSharedUpload(key: number): void {
+    this.sharedUploads.remove(key);
+    this.host.nativeElement.querySelector<HTMLTextAreaElement>('textarea')?.focus();
+  }
+
+  /** Takes a project upload's chip away and hands focus to the composer, so it is not lost. */
+  onRemoveProjectUpload(key: number): void {
+    this.projectUploads.remove(key);
+    this.host.nativeElement.querySelector<HTMLTextAreaElement>('textarea')?.focus();
+  }
+
   clearAttachedFile(): void {
     this._attachedFile.set(null);
   }
@@ -953,6 +1093,14 @@ export class ChatPageComponent implements OnDestroy {
       return;
     }
     this.chat.submit(question);
+  }
+
+  /**
+   * A question sent with the composer's "Calculate" pill: a calculation over
+   * the selected project's documents. An attached PDF plays no part in it.
+   */
+  onSubmitCalculation(question: string): void {
+    this.chat.submit(question, 'calculate');
   }
 
   closePicker(): void {

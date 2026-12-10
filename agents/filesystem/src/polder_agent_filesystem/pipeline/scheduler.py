@@ -82,6 +82,8 @@ class PipelineScheduler:
         self.scheduler = AsyncIOScheduler()
         self._orchestrator = PipelineOrchestrator(settings, db)
         self._running = False
+        # Set by request_run() while a run is going: one more run starts when it ends.
+        self._follow_up = False
         # Strong references to fire-and-forget tasks: the event loop only keeps
         # weak ones, so an unreferenced task can be garbage-collected mid-run.
         self._background: set[asyncio.Task[None]] = set()
@@ -96,6 +98,25 @@ class PipelineScheduler:
     @property
     def is_running(self) -> bool:
         return self._running
+
+    @property
+    def follow_up_pending(self) -> bool:
+        """True while a run is marked to start after the current one (request_run)."""
+        return self._follow_up
+
+    def request_run(self) -> str:
+        """Start a pipeline run now, or mark one more to start after the current one.
+
+        For an upload into the documents folder (ADR 0020): a run that is already going may
+        have scanned past the new file, so the follow-up run picks it up instead of the next
+        scheduled one. Several requests during one run make one follow-up run. Returns
+        ``"started"`` or ``"follow-up"``.
+        """
+        if self._running:
+            self._follow_up = True
+            return "follow-up"
+        self.spawn(self.run_pipeline_job())
+        return "started"
 
     async def run_pipeline_job(self) -> None:
         """Run the pipeline off-thread, then rebuild dirty shards in a subprocess."""
@@ -115,6 +136,10 @@ class PipelineScheduler:
             logger.error("Scheduled pipeline run failed", exc_info=True)
         finally:
             self._running = False
+            if self._follow_up:
+                self._follow_up = False
+                logger.info("Starting the follow-up pipeline run an upload asked for")
+                self.spawn(self.run_pipeline_job())
 
     async def _rebuild_index_in_subprocess(self, run_id: int | None = None) -> None:
         """Rebuild dirty shards in a subprocess.

@@ -1,9 +1,9 @@
 # Settings and the admin token
 
 Some settings can be changed in the web app, under **Administration > Settings**, without a
-restart: the product name, the logo, the four brand colors, the assistant's name and gender, and
-the language of the answers the gateway writes itself and of the instructions for the answer
-model. This page explains who may change them, where the admin token of a single-user
+restart: the product name, the logo, the four brand colors, the assistant's name and gender, the
+language of the answers the gateway writes itself and of the instructions for the answer model,
+and the largest file people can add to a project. This page explains who may change them, where the admin token of a single-user
 installation lives, and how to lock the settings.
 
 ## Where a value comes from
@@ -11,7 +11,8 @@ installation lives, and how to lock the settings.
 Each setting has three sources. The first one that has a value wins:
 
 1. a value saved in the web app (stored in the gateway's database, `data/threads.db` by default);
-2. `polder.yaml`: the `branding` section, the `assistant` section, and the top-level `language`;
+2. `polder.yaml`: the `branding` section, the `assistant` section, the top-level `language`, and
+   `projects.maxFileSizeMb`;
 3. the built-in default (product name "Polder AI", assistant "Berta").
 
 Saving a field in the web app overrides the file for that field only. The gateway uses a saved
@@ -122,6 +123,67 @@ browser's local storage (`polder.branding`; the logo as its id, never as an addr
 visit it applies them before anything is painted, so a rebranded app never shows the default
 name, colors, favicon, or start-up image first. Without local storage (blocked or in a private
 window) the defaults show until the gateway answers.
+
+## Files: the largest upload
+
+**Largest file (MB)** is the largest file people can add to a project: a whole number from 1 to
+100, 25 by default (`projects.maxFileSizeMb` in `polder.yaml`). The gateway checks uploads against
+it and sends it to the filesystem agent with each file, so the agent's own `config.yaml` value no
+longer has to match. A larger file needs much more memory to read than its size. The documents
+folder and document analysis of a PDF in the chat keep their own limits. See
+[The largest file](../projects.md#the-largest-file) for the details.
+
+`PUT /api/settings` takes the value as a string of digits, like every other key, and answers 400
+`invalid` with `must be a whole number of megabytes from 1 to 100` for anything else.
+
+## Older Office files: an installed LibreOffice
+
+Polder reads `.doc` and `.xls` files with its own readers, which extract text and numbers. An
+installed LibreOffice reads more of them (images, some Word 6.0/95 files). **Administration >
+Settings > Older Office files** switches it on or off. Polder never ships or downloads
+LibreOffice, and the section never installs anything: you install LibreOffice yourself, and you
+keep it up to date. Project uploads never use it.
+
+- The section shows the current state: **Off** (the built-in readers), or **On** with the version
+  and the path of the program.
+- **Search for LibreOffice** looks in the standard places of your operating system (`Program
+  Files` on Windows, `/Applications` and `~/Applications` on macOS, `PATH`, `/usr/lib/libreoffice`,
+  and `/opt/libreoffice*` on Linux) and lists each program with its version, or with the reason it
+  cannot be used. **Turn on with this one** switches on a program from the list. The search runs
+  when the page opens, and **Search again** repeats it.
+- **Path of the LibreOffice program** takes the full path of `soffice`, `soffice.exe`, or
+  `soffice.bin`, for a LibreOffice that is not in a standard place. The browser and the gateway
+  check the file name and that the path is absolute; the setup job then checks what the path leads
+  to (a regular, executable file, not on a network share, not writable by other users on macOS and
+  Linux) and runs `soffice --version` once. A path that fails shows its reason, and nothing is
+  saved.
+- **Turn off** makes the built-in readers apply again.
+- **No network for LibreOffice.** Polder starts LibreOffice only behind a network block from the
+  operating system, so a document can't make it contact a server: `sandbox-exec` on macOS, and
+  `bwrap` on Linux (install `bubblewrap` from your distribution's packages). Where that isn't
+  possible, on Windows or on Linux without bubblewrap, the section says so and can't switch
+  LibreOffice on. A switch that is already on is then not used, and the built-in readers read
+  the files. Only real Word 97 and Excel files reach LibreOffice. See
+  [ADR 0022](../adr/0022-libreoffice-runs-without-network.md).
+- The page then says whether Polder restarted its documents agent, which reads the setting when it
+  starts. If the restart failed, the setting is saved and you restart Polder to apply it.
+
+A change applies to files read from now on. Files that earlier index runs stored, or could not
+read, are not read again until they change (or, for failed files, until you index with
+`--retry-failed`); see the
+[filesystem agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#older-word-and-excel-files).
+When LibreOffice cannot read a file, the built-in reader tries it.
+
+The section runs setup jobs through the gateway: `POST /api/setup/libreoffice/find` (read-only; the
+installations found and the stored choice) and `POST /api/setup/libreoffice` with `{"enabled":
+true, "path": "..."}` or `{"enabled": false}`. Like every setup route, they exist in
+**single-user mode only**: with sign-in through an identity provider they answer 404, the section
+is not shown, and the operator uses `python -m polder_sdk.libreoffice` instead. They need the
+admin cookie, and they need Polder to have been started by `polder start` (otherwise 503). The
+path is validated again by the gateway and by the job. A search that succeeded in the last five
+minutes is answered again until the setting changes. See
+[ADR 0021](../adr/0021-installed-libreoffice-opt-in.md) for the checks and for how every
+conversion is hardened.
 
 ## Who is an admin
 

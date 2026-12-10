@@ -7,7 +7,8 @@
  * the nearest passing tone, and Save refuses (with the reason) while a theme
  * whose colours changed fails. The logo upload is embedded: an upload applies
  * the new logo at once without touching unsaved edits, and its palette
- * proposal fills the colour fields for Save. Texts are asserted in English
+ * proposal fills the colour fields for Save. The largest file size (#307) is
+ * sent as a string and resets like a name. Texts are asserted in English
  * unless a test switches to Dutch; the API is a plain stub (and `fetch` for
  * the logo route); runs zoneless.
  */
@@ -17,6 +18,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { TranslocoService } from '@jsverse/transloco';
 import {
+  type AppSettingKey,
   type AppSettings,
   type AppSettingsResponse,
   type AppSettingsUpdate,
@@ -47,6 +49,7 @@ const SETTINGS: AppSettings = {
   },
   assistant: { name: 'Berta', gender: 'female' },
   language: 'en',
+  projects: { maxFileSizeMb: 25 },
 };
 
 const LOGO_ID = 'abcdef0123456789abcdef0123456789';
@@ -168,11 +171,54 @@ describe('changedThemes', () => {
 describe('changedSettings / flatSettings', () => {
   it('names only the keys that differ', () => {
     const saved = flatSettings(SETTINGS);
-    expect(changedSettings(saved, saved)).toEqual({});
-    expect(changedSettings(saved, { ...saved, language: 'nl', 'assistant.name': 'Fien' })).toEqual({
+    expect(changedSettings(saved, saved, [])).toEqual({});
+    expect(
+      changedSettings(saved, { ...saved, language: 'nl', 'assistant.name': 'Fien' }, []),
+    ).toEqual({
       'assistant.name': 'Fien',
       language: 'nl',
     });
+  });
+
+  it('sends null for an emptied name with a stored override, never for another key', () => {
+    const saved = flatSettings(SETTINGS);
+    const overridden: AppSettingKey[] = ['branding.productName', 'assistant.name'];
+    expect(
+      changedSettings(
+        saved,
+        { ...saved, 'branding.productName': ' ', 'assistant.name': '' },
+        overridden,
+      ),
+    ).toEqual({ 'branding.productName': null, 'assistant.name': null });
+    expect(
+      changedSettings(saved, { ...saved, 'branding.colors.dark.accent': '' }, overridden),
+    ).toEqual({ 'branding.colors.dark.accent': '' });
+  });
+
+  it('sends the file size trimmed, null when emptied with an override, nothing without one', () => {
+    const saved = flatSettings(SETTINGS);
+    expect(saved['projects.maxFileSizeMb']).toBe('25');
+    expect(changedSettings(saved, { ...saved, 'projects.maxFileSizeMb': ' 40 ' }, [])).toEqual({
+      'projects.maxFileSizeMb': '40',
+    });
+    expect(
+      changedSettings(saved, { ...saved, 'projects.maxFileSizeMb': '' }, [
+        'projects.maxFileSizeMb',
+      ]),
+    ).toEqual({ 'projects.maxFileSizeMb': null });
+    expect(changedSettings(saved, { ...saved, 'projects.maxFileSizeMb': '' }, [])).toEqual({});
+  });
+
+  it('leaves an emptied name without a stored override out: nothing to reset', () => {
+    const saved = flatSettings(SETTINGS);
+    expect(
+      changedSettings(saved, { ...saved, 'branding.productName': ' ', 'assistant.name': '' }, []),
+    ).toEqual({});
+    expect(
+      changedSettings(saved, { ...saved, 'branding.productName': '', 'assistant.name': 'Fien' }, [
+        'assistant.name',
+      ]),
+    ).toEqual({ 'assistant.name': 'Fien' });
   });
 });
 
@@ -283,19 +329,150 @@ describe('SettingsPageComponent', () => {
     });
   });
 
-  it('shows the API’s reason under a rejected field', async () => {
+  it('shows the API’s reason under a rejected field, in the language of the page', async () => {
     const { fixture, el } = await setup(undefined, async () => {
       throw new AppSettingsError(400, i18nText('errors.settings.invalid'), 'invalid', {
-        'assistant.name': 'must be 1 to 24 characters, got 30',
+        'assistant.name': 'must be 1 to 24 characters, got 30: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"',
+        'branding.productName': 'must not contain {{ or }}',
       });
     });
     type(q<HTMLInputElement>(el, 'assistantName'), 'x'.repeat(30));
+    type(q<HTMLInputElement>(el, 'productName'), 'A {{ b }}');
     fixture.detectChanges();
     q<HTMLButtonElement>(el, 'settings-save').click();
     await settle(fixture);
 
+    const errors = () =>
+      Array.from(el.querySelectorAll('.field-error')).map((e) => e.textContent?.trim());
     expect(q(el, 'settings-save-error').textContent).toContain('Some values are not valid');
-    expect(el.querySelector('.field-error')?.textContent).toContain('must be 1 to 24 characters');
+    expect(errors()).toEqual(['Do not use { or } twice in a row.', 'Use 1 to 24 characters.']);
+
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await settle(fixture);
+    expect(errors()).toEqual([
+      'Gebruik { of } niet twee keer achter elkaar.',
+      '1 tot en met 24 tekens',
+    ]);
+  });
+
+  describe('the largest file size (#307)', () => {
+    it('shows the value that applies with the bound and the memory note, and saves a new one', async () => {
+      const saved = response({ overridden: ['projects.maxFileSizeMb'] });
+      saved.settings.projects.maxFileSizeMb = 40;
+      const { fixture, el, sent, reloads } = await setup(undefined, async () => saved);
+      const input = q<HTMLInputElement>(el, 'maxFileSizeMb');
+      expect(input.value).toBe('25');
+      expect(input.type).toBe('number');
+      expect(input.getAttribute('max')).toBe('100');
+      const hint = el.querySelector(`#${input.getAttribute('aria-describedby')}`)?.textContent;
+      expect(hint).toContain('1 to 100');
+      expect(hint).toContain('memory');
+
+      type(input, '40');
+      fixture.detectChanges();
+      q<HTMLButtonElement>(el, 'settings-save').click();
+      await settle(fixture);
+      expect(sent).toEqual([{ 'projects.maxFileSizeMb': '40' }]);
+      expect(input.value).toBe('40');
+      // The projects page reads the limit from the capabilities.
+      expect(reloads()).toBe(1);
+    });
+
+    it('shows the gateway’s reason for a value out of range, in both languages', async () => {
+      const { fixture, el } = await setup(undefined, async () => {
+        throw new AppSettingsError(400, i18nText('errors.settings.invalid'), 'invalid', {
+          'projects.maxFileSizeMb': 'must be a whole number of megabytes from 1 to 100',
+        });
+      });
+      type(q<HTMLInputElement>(el, 'maxFileSizeMb'), '500');
+      fixture.detectChanges();
+      q<HTMLButtonElement>(el, 'settings-save').click();
+      await settle(fixture);
+      const error = () => el.querySelector('.field-error')?.textContent?.trim();
+      expect(error()).toBe('Use a whole number from 1 to 100.');
+      TestBed.inject(TranslocoService).setActiveLang('nl');
+      await settle(fixture);
+      expect(error()).toBe('Gebruik een heel getal van 1 tot en met 100.');
+    });
+
+    it('shows the value that applies again when emptied without an override', async () => {
+      const { fixture, el } = await setup();
+      const input = q<HTMLInputElement>(el, 'maxFileSizeMb');
+      type(input, '');
+      fixture.detectChanges();
+      expect(q<HTMLButtonElement>(el, 'settings-save').disabled).toBe(true);
+      input.dispatchEvent(new Event('blur'));
+      fixture.detectChanges();
+      expect(input.value).toBe('25');
+    });
+  });
+
+  it('falls back to a generic text for a reason it does not know', async () => {
+    const { fixture, el } = await setup(undefined, async () => {
+      throw new AppSettingsError(400, i18nText('errors.settings.invalid'), 'invalid', {
+        'assistant.name': 'is a surprise',
+      });
+    });
+    type(q<HTMLInputElement>(el, 'assistantName'), 'Fien');
+    fixture.detectChanges();
+    q<HTMLButtonElement>(el, 'settings-save').click();
+    await settle(fixture);
+    expect(el.querySelector('.field-error')?.textContent?.trim()).toBe('This value is not valid.');
+  });
+
+  it('sends null for an emptied name, and shows the default the gateway returns', async () => {
+    const saved = response({ overridden: ['branding.productName', 'assistant.name'] });
+    saved.settings.branding.productName = 'Acme Docs';
+    saved.settings.assistant.name = 'Fien';
+    const { fixture, el, sent } = await setup(
+      async () => saved,
+      async () => response(),
+    );
+    expect(q<HTMLInputElement>(el, 'productName').value).toBe('Acme Docs');
+
+    type(q<HTMLInputElement>(el, 'productName'), '');
+    type(q<HTMLInputElement>(el, 'assistantName'), '   ');
+    fixture.detectChanges();
+    expect(q<HTMLButtonElement>(el, 'settings-save').disabled).toBe(false);
+    q<HTMLButtonElement>(el, 'settings-save').click();
+    await settle(fixture);
+
+    expect(sent).toEqual([{ 'branding.productName': null, 'assistant.name': null }]);
+    expect(q<HTMLInputElement>(el, 'productName').value).toBe('Polder AI');
+    expect(q<HTMLInputElement>(el, 'assistantName').value).toBe('Berta');
+    expect(el.querySelector('.field-error')).toBeNull();
+  });
+
+  it('does not send or mark dirty a blank name without an override, and shows the name again on blur', async () => {
+    const { fixture, el, sent } = await setup();
+    const productName = q<HTMLInputElement>(el, 'productName');
+
+    type(productName, '');
+    fixture.detectChanges();
+    expect(q<HTMLButtonElement>(el, 'settings-save').disabled).toBe(true);
+
+    productName.dispatchEvent(new Event('blur'));
+    fixture.detectChanges();
+    expect(productName.value).toBe('Polder AI');
+
+    // Another edit saves; the blank name is left out of the body.
+    type(q<HTMLInputElement>(el, 'assistantName'), '  ');
+    type(q<HTMLSelectElement>(el, 'language'), 'nl', 'change');
+    fixture.detectChanges();
+    q<HTMLButtonElement>(el, 'settings-save').click();
+    await settle(fixture);
+    expect(sent).toEqual([{ language: 'nl' }]);
+    expect(q<HTMLInputElement>(el, 'assistantName').value).toBe('Berta');
+  });
+
+  it('keeps a blank name with an override blank on blur until Save resets it', async () => {
+    const { fixture, el } = await setup(async () => response({ overridden: ['assistant.name'] }));
+    const input = q<HTMLInputElement>(el, 'assistantName');
+    type(input, '');
+    input.dispatchEvent(new Event('blur'));
+    fixture.detectChanges();
+    expect(input.value).toBe('');
+    expect(q<HTMLButtonElement>(el, 'settings-save').disabled).toBe(false);
   });
 
   it('is read-only with a note when the settings are locked', async () => {
@@ -332,6 +509,15 @@ describe('SettingsPageComponent', () => {
     expect(reloads()).toBe(1);
     expect(navigate).toHaveBeenCalledWith('/');
   });
+  it('shows "Older Office files" only to the single-user admin (the setup routes exist only there)', async () => {
+    expect(q((await setup()).el, 'office')).toBeNull();
+    TestBed.resetTestingModule();
+
+    const { el } = await setup(undefined, undefined, true);
+    expect(q(el, 'office')).not.toBeNull();
+    expect(q(el, 'office').textContent).toContain('Older Office files');
+  });
+
   describe('the contrast gate', () => {
     it('lists each colour’s checks with ratios; the default palette passes', async () => {
       const { el } = await setup();

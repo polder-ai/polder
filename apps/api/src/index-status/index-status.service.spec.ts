@@ -118,6 +118,24 @@ describe('IndexStatusService', () => {
       expect(headers['X-Request-ID'] ?? headers['x-request-id']).toBe('req-1');
     });
 
+    it('passes on the uploads folder (ADR 0020), cleaned, and leaves it out when absent', async () => {
+      answer(
+        agentStatus({ roots: ROOTS, run: null, uploads_folder: '/srv/docs/Polder\u202euploads' }),
+      );
+      expect((await service.status()).status?.uploadsFolder).toBe('/srv/docs/Polder\uFFFDuploads');
+
+      answer(agentStatus({ roots: ROOTS, run: run(), uploads_folder: null }));
+      expect((await service.status()).status).toHaveProperty('uploadsFolder', null);
+
+      answer(agentStatus({ roots: ROOTS, run: null }));
+      expect((await service.status()).status).not.toHaveProperty('uploadsFolder');
+
+      for (const folder of ['', 42, ['/srv']]) {
+        answer(agentStatus({ roots: ROOTS, run: null, uploads_folder: folder }));
+        expect(await service.status()).toStrictEqual({ agent: 'error', status: null });
+      }
+    });
+
     it('keeps null counters of a phase without them (embed)', async () => {
       answer(
         agentStatus({

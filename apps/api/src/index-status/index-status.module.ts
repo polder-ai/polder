@@ -3,7 +3,7 @@
  *
  *   - INDEX_STATUS_AGENT_CONFIG: `agents.filesystem`, the agent whose `GET /status` holds the
  *     index block;
- *   - IndexStatusClient, IndexStatusService, IndexStatusController.
+ *   - IndexStatusClient (exported for UploadsModule), IndexStatusService, IndexStatusController.
  *
  * AdminSessionService (the mode and the admin cookie, for RoleGuard) comes from the global
  * SettingsModule, as for SetupModule.
@@ -36,5 +36,7 @@ import { IndexStatusService } from './index-status.service';
     JsonBodyGuard,
     RoleGuard,
   ],
+  // For UploadsModule: whether the agent reports a writable documents folder (ADR 0020).
+  exports: [IndexStatusClient],
 })
 export class IndexStatusModule {}

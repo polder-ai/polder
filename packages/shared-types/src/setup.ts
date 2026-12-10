@@ -105,11 +105,17 @@ export interface HardwareReport {
 
 /* ---- profile recommendation (polder_sdk.profile select --json) ----- */
 
-/** A profile whose match rules all hold, with how specific it is. */
+/**
+ * A profile whose match rules all hold, with how specific it is. The hardware job also lists the
+ * smaller serving profiles that can run on this computer (every rule holds except the memory
+ * maximum) after these, with `recommended: false`; `profile select --json` never sets it.
+ */
 export interface ProfileCandidate {
   profile_id: string;
   score: number;
   matched: string[];
+  /** `false` for a profile that can run here but is not recommended for this computer. */
+  recommended?: boolean;
 }
 
 /**
@@ -136,9 +142,21 @@ export interface ProfileRecommendation {
   state_file: string;
 }
 
+/** What one profile downloads, from the `size` fields in `tools/models.yaml`. */
+export interface ProfileDownload {
+  /** The profile's GGUF files, in bytes (Hugging Face snapshots are not counted). */
+  download_bytes: number;
+  /** The free space the wizard asks for: the download plus headroom. */
+  disk_bytes: number;
+}
+
 /** `result` of a succeeded `hardware` job: the recommendation and the report it is based on. */
 export interface SetupHardwareResult extends ProfileRecommendation {
   hardware: HardwareReport;
+  /** Per profile the wizard offers; absent when `tools/models.yaml` gives no estimate. */
+  downloads?: Record<string, ProfileDownload>;
+  /** The connection speed the rough download time is stated for, in Mbit/s. */
+  download_mbit_s?: number;
 }
 
 /** `result` of a succeeded `download-models` or `import-pack` job. */
@@ -188,9 +206,85 @@ export interface SetupFindPacksResult {
   packs: FoundPack[];
 }
 
+/**
+ * One LibreOffice program the `find-libreoffice` job found in the standard places of the
+ * operating system (ADR 0021). `version` is what `soffice --version` answered (read once, in a
+ * throwaway profile); null when the program did not pass the checks, and then `error` says why.
+ */
+export interface LibreOfficeInstallation {
+  /** Absolute path of the program on the computer Polder runs on. */
+  path: string;
+  version: string | null;
+  /** Why this program cannot be used, in English; null when it can. */
+  error: string | null;
+}
+
+/** The stored choice (`libreoffice.json` next to the filesystem agent's config). */
+export interface LibreOfficeChoice {
+  enabled: boolean;
+  /** The validated program; empty while `enabled` is false. */
+  path: string;
+  /** Its version when it was switched on; empty while `enabled` is false. */
+  version: string;
+}
+
+/**
+ * Whether the computer Polder runs on can start LibreOffice without network (ADR 0022), as a
+ * self-test found it. Only when `enforced` is true is LibreOffice ever started; otherwise it
+ * cannot be switched on, and a choice that is on is not used (the built-in readers read the
+ * files).
+ */
+export interface LibreOfficeConfinement {
+  enforced: boolean;
+  /** How the network is blocked: `sandbox-exec` (macOS), `bwrap` (Linux), or `none`. */
+  method: string;
+  /** Why the block is not enforced, in English; absent when it is. */
+  problem?: string;
+}
+
+/**
+ * `result` of a succeeded `find-libreoffice` job: the installations found (at most
+ * SETUP_MAX_FOUND_LIBREOFFICE) and the stored choice (null when none was ever made). `problem`
+ * says why the choice could not be read (a damaged file), in English. Read-only: nothing is
+ * stored and Polder never downloads LibreOffice.
+ */
+export interface SetupFindLibreOfficeResult {
+  installations: LibreOfficeInstallation[];
+  current: LibreOfficeChoice | null;
+  problem?: string;
+  /**
+   * Whether LibreOffice can run without network here. Absent from an older run-all, which does
+   * not report it.
+   */
+  confinement?: LibreOfficeConfinement;
+  /**
+   * True when the stored choice is switched on but names no program the install route takes, so
+   * `current` is null although it is not "off". Absent otherwise (and from an older gateway).
+   */
+  currentUnreadable?: boolean;
+}
+
+/**
+ * `result` of a succeeded `libreoffice` job: what is stored now. A restart of the documents
+ * agent that failed fails the job instead (`state: 'failed'`, `progress.step: 'restart'`,
+ * `error` says the setting is saved and Polder must restart), with no result.
+ */
+export interface SetupLibreOfficeResult extends LibreOfficeChoice {
+  /**
+   * The services run-all restarted so the agent reads the setting; empty when none ran (setup
+   * mode). Absent from an older run-all, which restarts nothing.
+   */
+  restarted?: string[];
+}
+
 /** What a job's `result` holds once it succeeded, by kind. */
 export type SetupJobResult =
-  SetupHardwareResult | SetupModelsResult | SetupFolderResult | SetupFindPacksResult;
+  | SetupHardwareResult
+  | SetupModelsResult
+  | SetupFolderResult
+  | SetupFindPacksResult
+  | SetupFindLibreOfficeResult
+  | SetupLibreOfficeResult;
 
 /* ---- job progress (run-all; download fields of download-models.py) -- */
 
@@ -223,11 +317,19 @@ export interface SetupJobProgress {
 /* ---- jobs ----------------------------------------------------------- */
 
 /**
- * What a setup job does. `find-packs` only lists model packs on this computer (read-only); an
- * older run-all does not know it and refuses it (400 `invalid`).
+ * What a setup job does. `find-packs` only lists model packs on this computer (read-only), and
+ * so does `find-libreoffice` (the installed LibreOffice programs and the stored choice);
+ * `libreoffice` switches the installed LibreOffice on or off for `.doc` and `.xls` (ADR 0021).
+ * An older run-all does not know the newer kinds and refuses them (400 `invalid`).
  */
 export type SetupJobKind =
-  'hardware' | 'download-models' | 'import-pack' | 'filesystem-root' | 'find-packs';
+  | 'hardware'
+  | 'download-models'
+  | 'import-pack'
+  | 'filesystem-root'
+  | 'find-packs'
+  | 'find-libreoffice'
+  | 'libreoffice';
 
 export type SetupJobState = 'running' | 'succeeded' | 'failed' | 'cancelled';
 
@@ -239,8 +341,8 @@ export interface SetupJobRef {
 }
 
 /**
- * Answer of GET /api/setup/jobs/:id, POST /api/setup/hardware, POST /api/setup/models/find-packs
- * and of a cancel.
+ * Answer of GET /api/setup/jobs/:id, POST /api/setup/hardware, POST /api/setup/models/find-packs,
+ * POST /api/setup/libreoffice/find and of a cancel.
  */
 export interface SetupJob extends SetupJobRef {
   /** The latest progress, else null. */
@@ -248,7 +350,9 @@ export interface SetupJob extends SetupJobRef {
   /**
    * The job's result once it succeeded, else null: `SetupHardwareResult` for `hardware`,
    * `SetupModelsResult` for `download-models` and `import-pack`, `SetupFolderResult` for
-   * `filesystem-root`, `SetupFindPacksResult` for `find-packs`.
+   * `filesystem-root`, `SetupFindPacksResult` for `find-packs`,
+   * `SetupFindLibreOfficeResult` for `find-libreoffice`, `SetupLibreOfficeResult` for
+   * `libreoffice`.
    */
   result: SetupJobResult | null;
   /** Why the job failed, in English; null otherwise. */
@@ -348,6 +452,22 @@ export interface SetupFolderRequest {
   /** Absolute path of the folder on this machine, at most 1024 characters. */
   path: string;
 }
+
+/**
+ * Body of POST /api/setup/libreoffice: switch the installed LibreOffice on (`enabled: true` with
+ * the `path` of its program, which the job validates and runs once) or off (no `path`).
+ * Polder never ships or downloads LibreOffice.
+ */
+export type SetupLibreOfficeRequest =
+  | {
+      enabled: true;
+      /**
+       * Absolute path of `soffice`, `soffice.exe` or `soffice.bin` on this machine, at most
+       * 1024 characters.
+       */
+      path: string;
+    }
+  | { enabled: false; path?: undefined };
 
 /**
  * Answer of POST /api/setup/finish (202): run-all started its reload; follow it in

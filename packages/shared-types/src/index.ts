@@ -19,12 +19,13 @@ export const AGENT_SOURCES = ['confluence', 'jira', 'filesystem'] as const;
 export type AgentSource = (typeof AGENT_SOURCES)[number];
 
 /**
- * Where a snippet came from: an agent source, or `project` for a user's own
- * project documents (see "Projects" below). Deliberately not part of
- * AGENT_SOURCES: a project is not something a role grants, so role forms,
- * the access import/export and EffectiveAccess keep using AgentSource.
+ * Where a snippet came from: an agent source, `project` for a user's own
+ * project documents (see "Projects" below), or `incognito` for the files of
+ * the caller's incognito session (ADR 0020). Deliberately not part of
+ * AGENT_SOURCES: neither is something a role grants, so role forms, the
+ * access import/export and EffectiveAccess keep using AgentSource.
  */
-export type RetrievalSource = AgentSource | 'project';
+export type RetrievalSource = AgentSource | 'project' | 'incognito';
 
 /**
  * Agent ids are lowercase: a letter, then letters, digits, and hyphens. Same
@@ -52,13 +53,19 @@ export function isSnippetId(token: string): boolean {
 export interface Snippet {
   /**
    * Synthetic id assigned by the gateway, e.g. "conf-1", "jira-PROJ-12-0",
-   * "fs-2-19", "prj-1-4". Always matches SNIPPET_ID_PATTERN.
+   * "fs-2-19", "prj-1-4", "inc-1-4". Always matches SNIPPET_ID_PATTERN.
    */
   id: string;
   source: RetrievalSource;
-  /** For `project`: the document's display name (ProjectDocument.name). */
+  /**
+   * For `project`: the document's display name (ProjectDocument.name). For
+   * `incognito`: the upload's display name (Upload.name).
+   */
   title: string;
-  /** For `project`: '' (no link to the original in beta.1; never a local path). */
+  /**
+   * For `project` and `incognito`: '' (no link to the original in beta.1;
+   * never a local path).
+   */
   url: string;
   /** Relevance score as returned by the source agent (not normalized across sources). */
   score: number;
@@ -66,7 +73,7 @@ export interface Snippet {
   text: string;
   /**
    * Source-specific extras: issue_key for jira, page_id+space_key for
-   * confluence, projectId+documentId for project.
+   * confluence, projectId+documentId for project, uploadId for incognito.
    */
   metadata: Record<string, string | number | null>;
   /** Images that belong to this evidence chunk, served via the API media proxy. Absent for text-only snippets and for pre-existing persisted messages. */
@@ -110,6 +117,29 @@ export const MEDIA_VARIANT_WIDTHS = [256, 512] as const;
 
 export type MediaVariantWidth = (typeof MEDIA_VARIANT_WIDTHS)[number];
 
+/**
+ * How the gateway answers an AskRequest:
+ *   - `answer` (the default when `mode` is omitted): retrieval, rerank and
+ *     fusion, as always;
+ *   - `calculate` (#319, ADR 0023): a calculation over every document of the
+ *     project `projectId` (average, sum, min, max, change). The filesystem
+ *     agent reads the values and computes the figures in code; the answer is
+ *     Markdown with the figures, a table of the value per document with a
+ *     citation per row, and which documents were not used. Needs `projectId`:
+ *     without one the gateway answers 400 `calculation_requires_project`, while
+ *     the agent does not calculate 409 `calculation_unavailable`, and while
+ *     another calculation runs 429 `calculation_busy`, all before any SSE
+ *     header. Only POST /api/chat/stream takes it; POST /api/ask answers 400
+ *     `invalid_request` (`field` `mode`), never an ordinary answer.
+ */
+export const ASK_MODES = ['answer', 'calculate'] as const;
+export type AskMode = (typeof ASK_MODES)[number];
+
+/** True when `value` is an AskMode. */
+export function isAskMode(value: unknown): value is AskMode {
+  return typeof value === 'string' && (ASK_MODES as readonly string[]).includes(value);
+}
+
 export interface AskRequest {
   question: string;
   /** Per-agent top-K override; defaults from the configuration when omitted. */
@@ -126,6 +156,8 @@ export interface AskRequest {
    * is a 404 `project_not_found`. Both are answered before any SSE header.
    */
   projectId?: string;
+  /** See AskMode; `answer` when omitted. `calculate` needs `projectId`. */
+  mode?: AskMode;
 }
 
 export interface Citation {
@@ -209,18 +241,80 @@ export interface CapabilitiesResponse {
    * app then hides the project picker. A UX hint: the gateway's guards decide.
    */
   projects?: ProjectsCapability;
+  /**
+   * Uploads from the chat input outside a chosen project (ADR 0020) for THIS
+   * user. Sent only together with `projects`, whose `maxFileSizeMb` and
+   * `allowedExtensions` apply to every upload target; absent from a gateway
+   * that predates them. A UX hint: the gateway's guards decide.
+   */
+  uploads?: UploadsCapability;
+  /**
+   * Incognito sessions (ADR 0020) for THIS user. Sent only together with
+   * `projects`, whose upload limits apply to a session's files too. Absent
+   * when `incognito.enabled` is false in polder.yaml, or from a gateway that
+   * predates them; the web app then offers no incognito chat.
+   */
+  incognito?: IncognitoCapability;
 }
 
 /** CapabilitiesResponse.projects: whether projects can be used, and the upload limits. */
 export interface ProjectsCapability {
   available: boolean;
-  /** `projects.maxFileSizeMb` in polder.yaml (default PROJECT_DEFAULT_MAX_FILE_SIZE_MB). */
+  /**
+   * The largest upload in MiB: the runtime setting `projects.maxFileSizeMb`
+   * (AppSettings.projects), else polder.yaml, else
+   * PROJECT_DEFAULT_MAX_FILE_SIZE_MB; at most PROJECT_MAX_FILE_SIZE_MB_CEILING.
+   */
   maxFileSizeMb: number;
   /**
    * `projects.allowedExtensions` in polder.yaml: lowercase, without the dot,
    * a subset of PROJECT_DOCUMENT_EXTENSIONS (default all of them).
    */
   allowedExtensions: ProjectDocumentExtension[];
+  /**
+   * True when a project question can be a calculation (AskMode `calculate`):
+   * `available` is true and the filesystem agent reports `calculate: true` in
+   * its `GET /projects/status` (`projects.calculation.enabled` on, a local
+   * model configured). Absent otherwise, and from a gateway that predates
+   * calculations; the web app then does not offer "Calculate", and the
+   * gateway refuses the mode with 409 `calculation_unavailable`.
+   */
+  calculate?: boolean;
+}
+
+/**
+ * Where a file from the chat input goes when the user chose no project
+ * (ADR 0020):
+ *   - `documents-folder`: the shared documents folder, so everyone can ask
+ *     about it, through POST /api/uploads; only for an administrator
+ *     (single-user admin or OIDC admin) while the filesystem agent can write
+ *     to its first root; the folder's path is in IndexStatus.uploadsFolder;
+ *   - `personal`: the caller's personal inbox project (Project.inbox), found
+ *     or created with POST /api/projects/inbox; only the caller can ask about
+ *     it; for other users while projects are available;
+ *   - null: neither, e.g. an administrator whose documents folder is read-only.
+ */
+export type UploadAutoTarget = 'documents-folder' | 'personal' | null;
+
+/**
+ * CapabilitiesResponse.uploads. Size and type limits are those of
+ * CapabilitiesResponse.projects, which is always present next to it.
+ */
+export interface UploadsCapability {
+  autoTarget: UploadAutoTarget;
+}
+
+/** CapabilitiesResponse.incognito: whether incognito sessions can be used, and their limits. */
+export interface IncognitoCapability {
+  /**
+   * False while the user lacks the access an incognito session needs or the
+   * filesystem agent cannot hold one; the web app then hides the toggle.
+   */
+  available: boolean;
+  /** `incognito.idleMinutes` in polder.yaml: a session without a question or upload for this long ends. */
+  idleMinutes: number;
+  /** `incognito.maxBytes` in polder.yaml: the most bytes of files one session holds. */
+  maxBytes: number;
 }
 
 export interface HealthResponse {
@@ -309,7 +403,11 @@ export type AuthCallbackError = (typeof AUTH_CALLBACK_ERRORS)[number];
  *     permissions switched on, or access.sessionsNotBefore); with autoLogin
  *     the web app may sign in again by itself.
  */
-export const SESSION_ERROR_CODES = ['session_missing', 'session_invalid', 'session_outdated'] as const;
+export const SESSION_ERROR_CODES = [
+  'session_missing',
+  'session_invalid',
+  'session_outdated',
+] as const;
 export type SessionErrorCode = (typeof SESSION_ERROR_CODES)[number];
 
 /**
@@ -430,6 +528,13 @@ export interface FusionResponse {
  * Stable phase identifiers emitted by the gateway during a streaming
  * /api/chat/stream call. `agent.<source>.*` follows the RetrievalSource: with
  * a projectId the gateway emits `agent.project.*` instead of the agent phases.
+ * On POST /api/incognito/sessions/:sid/chat/stream (ADR 0020) it emits
+ * `agent.incognito.*` for the session's files next to the agent phases.
+ *
+ * A calculation (AskRequest.mode `calculate`, ADR 0023) emits only the
+ * `calculation.*` phases: `calculation.start` once, `calculation.reading`
+ * per document read with meta `{done, total}` (numbers), and
+ * `calculation.explaining` once every document is read.
  */
 export type StreamPhase =
   | 'gateway.start'
@@ -445,13 +550,23 @@ export type StreamPhase =
   | 'agent.project.fetching'
   | 'agent.project.done'
   | 'agent.project.skipped'
+  | 'agent.incognito.fetching'
+  | 'agent.incognito.done'
+  | 'agent.incognito.skipped'
   | 'fusion.start'
-  | 'fusion.streaming';
+  | 'fusion.streaming'
+  | 'calculation.start'
+  | 'calculation.reading'
+  | 'calculation.explaining';
 
 export interface PhaseEvent {
   type: 'phase';
   phase: StreamPhase;
-  /** Free-form metadata: snippet counts, latency, error reason for `*.skipped`. */
+  /**
+   * Free-form metadata: snippet counts, latency, error reason for `*.skipped`;
+   * `done` and `total` (documents read so far, of how many) for
+   * `calculation.reading`.
+   */
   meta?: Record<string, string | number>;
 }
 
@@ -470,7 +585,11 @@ export interface DoneEvent {
   invalidCitations?: string[];
   /** Set when the accumulated tokens are a fixed gateway answer (see AnswerCode). */
   answerCode?: AnswerCode;
-  /** Identifiers of the persisted thread and assistant message. Absent for calls without a thread. */
+  /**
+   * Identifiers of the persisted thread and assistant message. Absent for
+   * calls without a thread, and always absent in an incognito session
+   * (ADR 0020), which persists nothing.
+   */
   thread?: DonePayloadWithThread;
   /**
    * True when the fusion stream failed after tokens had already arrived. The
@@ -487,6 +606,161 @@ export interface DoneEvent {
    * abstain answer and for fixed gateway answers (`answerCode`).
    */
   uncited?: boolean;
+  /**
+   * The figures of a calculation (AskRequest.mode `calculate`), next to the
+   * Markdown answer the tokens carry. Not stored with the thread in v1: a
+   * reloaded thread has the Markdown answer only.
+   */
+  calculation?: CalculationSummary;
+}
+
+/* ------------------------------------------------------------------ */
+/* Calculations over a project's documents (#319, ADR 0023)            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What a calculation computes. `change` goes from the first to the last
+ * document with a value, in the order of the period (a period word with a
+ * number, or a date) in the documents' display names; when that order is not
+ * unambiguous it is left out (`change_order_unclear`).
+ */
+export const CALCULATION_OPERATIONS = ['average', 'sum', 'min', 'max', 'change'] as const;
+export type CalculationOperation = (typeof CALCULATION_OPERATIONS)[number];
+
+/** True when `value` is a CalculationOperation. */
+export function isCalculationOperation(value: unknown): value is CalculationOperation {
+  return typeof value === 'string' && (CALCULATION_OPERATIONS as readonly string[]).includes(value);
+}
+
+/**
+ * What became of one document:
+ *   - `used`: exactly one value was found and counted;
+ *   - `not_found`: no row or line names the item with a value for the measure;
+ *   - `ambiguous`: more than one candidate value (two rows, two columns, two
+ *     numbers), so none was counted;
+ *   - `ambiguous_number`: the value reads as two numbers (`1.234`) and the
+ *     document's notation does not tell which;
+ *   - `currency_unknown`, `unit_unknown`: the value names no currency (unit)
+ *     where the other documents name one, so it is not counted;
+ *   - `scaled`: the value is given in thousands or millions ("x 1.000",
+ *     "kEUR", "mln", a scaled number format), so it is not added to plain
+ *     figures;
+ *   - `unsupported_type`: this file type is not read for calculations yet;
+ *   - `unreadable`: the document failed, has no text, could not be opened, or
+ *     the item's row holds a formula without a saved result;
+ *   - `truncated`: the document is larger than one calculation reads (text or
+ *     sheet size), so a value in the part not read could be missed;
+ *   - `not_ready`: the document is still being read or indexed.
+ */
+export const CALCULATION_ROW_STATUSES = [
+  'used',
+  'not_found',
+  'ambiguous',
+  'ambiguous_number',
+  'currency_unknown',
+  'unit_unknown',
+  'scaled',
+  'unsupported_type',
+  'unreadable',
+  'truncated',
+  'not_ready',
+] as const;
+export type CalculationRowStatus = (typeof CALCULATION_ROW_STATUSES)[number];
+
+/** True when `value` is a CalculationRowStatus. */
+export function isCalculationRowStatus(value: unknown): value is CalculationRowStatus {
+  return (
+    typeof value === 'string' && (CALCULATION_ROW_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * Why `change` was left out of a calculation (CalculationSummary.notes):
+ *   - `change_order_unclear`: the documents' names do not put them in one
+ *     order of periods or dates;
+ *   - `change_needs_two_values`: fewer than two documents gave a value.
+ */
+export const CALCULATION_NOTES = ['change_order_unclear', 'change_needs_two_values'] as const;
+export type CalculationNote = (typeof CALCULATION_NOTES)[number];
+
+/** True when `value` is a CalculationNote. */
+export function isCalculationNote(value: unknown): value is CalculationNote {
+  return typeof value === 'string' && (CALCULATION_NOTES as readonly string[]).includes(value);
+}
+
+/**
+ * Why a calculation gave no result:
+ *   - `request_unclear`: the question did not say clearly what to calculate;
+ *   - `mixed_currency`, `mixed_unit`: the values are in different currencies
+ *     or units, which are never mixed;
+ *   - `no_values`: no document had a value for the item;
+ *   - `period_unsupported`: the question limits the calculation to some
+ *     periods, which v1 does not do;
+ *   - `too_many_documents`: the project holds more documents than one
+ *     calculation reads (the agent's limit);
+ *   - `change_order_unclear`, `change_needs_two_values`: only `change` was
+ *     asked, and it could not be computed (see CALCULATION_NOTES).
+ */
+export const CALCULATION_REFUSALS = [
+  'request_unclear',
+  'mixed_currency',
+  'mixed_unit',
+  'no_values',
+  'period_unsupported',
+  'too_many_documents',
+  'change_order_unclear',
+  'change_needs_two_values',
+] as const;
+export type CalculationRefusal = (typeof CALCULATION_REFUSALS)[number];
+
+/** True when `value` is a CalculationRefusal. */
+export function isCalculationRefusal(value: unknown): value is CalculationRefusal {
+  return typeof value === 'string' && (CALCULATION_REFUSALS as readonly string[]).includes(value);
+}
+
+/** One computed figure. */
+export interface CalculationResult {
+  operation: CalculationOperation;
+  /** The exact decimal, as a string ("0.214"): never rounded by a float. */
+  value: string;
+  /** The value rounded for display, in the answer's notation ("0,214"), without currency. */
+  display: string;
+  /** For `min` and `max`: every document with that value, in order. */
+  documentIds?: string[];
+  /** For `change`: the first and the last document with a value. */
+  fromDocumentId?: string;
+  toDocumentId?: string;
+  /** For `change`: the change in percent of the first value, as a decimal string ("3.4"). */
+  percent?: string;
+}
+
+/** What one document contributed. Rows keep the order the documents were read in. */
+export interface CalculationRow {
+  /** A ProjectDocument.id of the project. */
+  documentId: string;
+  status: CalculationRowStatus;
+  /** The exact decimal the document gave, for a `used` row. */
+  value?: string;
+  /** The Snippet.id that cites this row's excerpt in the answer, for a `used` row. */
+  snippetId?: string;
+}
+
+/** DoneEvent.calculation: the figures behind a calculation answer. */
+export interface CalculationSummary {
+  /** What was calculated over, as the question named it; null when the request was unclear. */
+  item: string | null;
+  operations: CalculationOperation[];
+  /** Empty with a `refusal`. */
+  results: CalculationResult[];
+  currency: string | null;
+  unit: string | null;
+  documentsUsed: number;
+  documentsTotal: number;
+  rows: CalculationRow[];
+  /** Operations left out, and why. */
+  notes: CalculationNote[];
+  /** Set when the calculation gave no result; the answer says why. */
+  refusal?: CalculationRefusal;
 }
 
 /**
@@ -497,14 +771,30 @@ export interface DoneEvent {
  *     before the first token;
  *   - `fusion_unavailable` (source `fusion`, ends the stream): the fusion call
  *     failed (connection, HTTP status, timeout) before the first token;
+ *   - `fusion_context_overflow` (source `fusion`): the question draws on more
+ *     text than the answer model's context holds, even after fusion cut the
+ *     snippets (fusion's `context_overflow`, #318); asking about fewer
+ *     documents, or a larger context, helps, trying again does not;
  *   - `stream_failed` (source `fatal`, ends the stream): setup or the agent
- *     fan-out failed.
+ *     fan-out failed;
+ *   - `calculation_busy` (source `fatal`, ends the stream): the filesystem
+ *     agent was already running a calculation (the gateway's own check before
+ *     the stream answers 429 instead; this is the agent's);
+ *   - `calculation_time_limit` (source `fatal`, ends the stream): the
+ *     calculation took longer than its time limit (120 s by default);
+ *   - `calculation_unavailable` (source `fatal`, ends the stream): the agent
+ *     could not calculate after all: its model did not answer, calculations
+ *     were turned off meanwhile, or the agent cannot be reached.
  */
 export const STREAM_ERROR_CODES = [
   'no_sources_reached',
   'fusion_error',
   'fusion_unavailable',
+  'fusion_context_overflow',
   'stream_failed',
+  'calculation_busy',
+  'calculation_time_limit',
+  'calculation_unavailable',
 ] as const;
 export type StreamErrorCode = (typeof STREAM_ERROR_CODES)[number];
 
@@ -520,9 +810,32 @@ export interface ErrorEvent {
   code: StreamErrorCode;
   /** English fallback text or a technical reason; the web app prefers its own text for `code`. */
   message: string;
+  /**
+   * On an error that ends the stream after the question was stored: the
+   * thread it was stored in, a new one included. No `done` follows to carry
+   * DoneEvent.thread, so the web app binds to the thread from here.
+   */
+  threadId?: string;
 }
 
 export type StreamEvent = PhaseEvent | TokenEvent | DoneEvent | ErrorEvent;
+
+/**
+ * Why the fusion model gave no answer (#318), on a FusionStreamChunk `error`
+ * and as `detail.code` of a 502 from fusion's `POST /synthesize`:
+ *   - `context_overflow`: the prompt does not fit the model's context, even
+ *     after fusion cut the snippets and tried again;
+ *   - `inference_failed`: the model answered with an error, or took longer
+ *     than fusion's `inferenceTimeoutS`;
+ *   - `inference_unavailable`: the inference server went away.
+ * Mirrors `FusionErrorCode` in services/fusion (schema.py).
+ */
+export const FUSION_ERROR_CODES = [
+  'context_overflow',
+  'inference_failed',
+  'inference_unavailable',
+] as const;
+export type FusionErrorCode = (typeof FUSION_ERROR_CODES)[number];
 
 /** One SSE event of the fusion service's `POST /synthesize/stream`. */
 export interface FusionStreamChunk {
@@ -534,8 +847,10 @@ export interface FusionStreamChunk {
   invalidCitations?: string[];
   /** On `done`: see FusionResponse.uncited. */
   uncited?: boolean;
-  /** Present on `error`. */
+  /** Present on `error`: fixed text, never the inference server's reply. */
   message?: string;
+  /** On an `error` the model caused; absent on other errors. */
+  code?: FusionErrorCode;
 }
 
 /* ------------------------------------------------------------------ */
@@ -730,11 +1045,16 @@ export interface DocumentJobStatus {
  * Gateway routes (feature `documents`; error bodies are ApiErrorBody):
  *   GET    /api/projects                          → ListProjectsResponse
  *   POST   /api/projects            CreateProjectRequest → 201 CreateProjectResponse
+ *   POST   /api/projects/inbox  (no body; ADR 0020)     → 201 CreateProjectResponse
+ *                                                   (200 when it exists)
  *   GET    /api/projects/:pid                     → ProjectDetailResponse
  *   PATCH  /api/projects/:pid       RenameProjectRequest → RenameProjectResponse
  *   DELETE /api/projects/:pid                     → DeleteProjectResponse
  *   POST   /api/projects/:pid/documents  (multipart, one file in field
- *          PROJECT_UPLOAD_FIELD)                  → 202 UploadProjectDocumentResponse
+ *          PROJECT_UPLOAD_FIELD; optional query PROJECT_NAME_CONFLICT_PARAM
+ *          and PROJECT_REPLACE_IDS_PARAM)
+ *                                                 → 202 UploadProjectDocumentResponse
+ *                                                   (200 for a `duplicate`)
  *   DELETE /api/projects/:pid/documents/:did      → DeleteProjectDocumentResponse
  *
  * The web app polls GET /api/projects/:pid until no document is in a
@@ -789,8 +1109,95 @@ export function isProjectDocumentExtension(value: unknown): value is ProjectDocu
 /** Default of `projects.maxFileSizeMb` in polder.yaml: the largest upload, in MiB. */
 export const PROJECT_DEFAULT_MAX_FILE_SIZE_MB = 25;
 
+/**
+ * The highest value `projects.maxFileSizeMb` may take, in MiB: the bound of the
+ * runtime setting, of polder.yaml (a higher value there is lowered to it), and
+ * of the filesystem agent, whose parsers apply no smaller cap of their own to
+ * an upload. Reading a file takes many times its size in memory.
+ */
+export const PROJECT_MAX_FILE_SIZE_MB_CEILING = 100;
+
 /** Name of the multipart field that carries the file on POST /api/projects/:pid/documents. */
 export const PROJECT_UPLOAD_FIELD = 'file';
+
+/**
+ * Query parameter of POST /api/projects/:pid/documents: what to do when the
+ * project already holds a document with the same name (compared without
+ * regard to case) but different content. One of PROJECT_NAME_CONFLICT_CHOICES:
+ *   - `ask` (also when absent): store nothing and answer 409
+ *     `project_document_name_conflict` with the ids of those documents
+ *     (ProjectDocumentNameConflictBody), so the client can ask the user;
+ *   - `replace`: store the upload, then delete the documents named in
+ *     PROJECT_REPLACE_IDS_PARAM, or every document of that name when that
+ *     parameter is absent (as DELETE /api/projects/:pid/documents/:did does),
+ *     so answers come from the new version only;
+ *   - `keep`: store the upload next to the older one(s).
+ * An upload whose content (SHA-256) is already in the project is a
+ * `duplicate` whatever this parameter says, unless every document with that
+ * content has the status `failed`: then the upload is stored and replaces
+ * them (outcome `replaced`).
+ */
+export const PROJECT_NAME_CONFLICT_PARAM = 'onNameConflict';
+
+/**
+ * Query parameter of POST /api/projects/:pid/documents, only with
+ * `onNameConflict=replace`: the comma-separated ids of the documents the user
+ * agreed to replace, as the 409 `project_document_name_conflict` listed them
+ * (ProjectDocumentNameConflictBody.conflictingDocumentIds). The gateway
+ * deletes only these. A malformed list, or one sent without `replace`, is 400
+ * `invalid_request` (`field` names this parameter); an id that is not a
+ * document of this project with the upload's name and other content is 409
+ * `project_document_name_conflict` again, with the current ids, and nothing
+ * is stored. When the project no longer holds a document of that name, the
+ * upload is simply added.
+ */
+export const PROJECT_REPLACE_IDS_PARAM = 'replaceIds';
+
+/**
+ * Body of the 409 `project_document_name_conflict`: the ids of the project's
+ * documents with the upload's name and other content (oldest first). They
+ * are documents of the caller's own project, as GET /api/projects/:pid lists
+ * them. Older gateways leave `conflictingDocumentIds` out.
+ */
+export interface ProjectDocumentNameConflictBody extends ApiErrorBody {
+  code: 'project_document_name_conflict';
+  conflictingDocumentIds?: string[];
+}
+
+/** True for a ProjectDocumentNameConflictBody (an error body with that code). */
+export function isProjectDocumentNameConflictBody(
+  value: unknown,
+): value is ProjectDocumentNameConflictBody {
+  if (value === null || typeof value !== 'object') return false;
+  const body = value as { code?: unknown; conflictingDocumentIds?: unknown };
+  if (body.code !== 'project_document_name_conflict') return false;
+  return (
+    body.conflictingDocumentIds === undefined ||
+    (Array.isArray(body.conflictingDocumentIds) &&
+      body.conflictingDocumentIds.every((id) => typeof id === 'string'))
+  );
+}
+
+export const PROJECT_NAME_CONFLICT_CHOICES = ['ask', 'replace', 'keep'] as const;
+export type ProjectNameConflictChoice = (typeof PROJECT_NAME_CONFLICT_CHOICES)[number];
+
+export function isProjectNameConflictChoice(value: unknown): value is ProjectNameConflictChoice {
+  return (PROJECT_NAME_CONFLICT_CHOICES as readonly unknown[]).includes(value);
+}
+
+/**
+ * What an upload did (UploadProjectDocumentResponse.outcome):
+ *   - `added`: stored as a new document;
+ *   - `replaced`: stored, and at least one older document was deleted: the
+ *     ids are in `replacedDocumentIds`; those that could not be deleted are
+ *     in `notReplacedDocumentIds`;
+ *   - `duplicate`: the project already holds a document with exactly this
+ *     content (SHA-256), so nothing was stored or indexed again; `document`
+ *     is that earlier document (the oldest one that has not failed, when
+ *     there are several).
+ */
+export const PROJECT_UPLOAD_OUTCOMES = ['added', 'replaced', 'duplicate'] as const;
+export type ProjectUploadOutcome = (typeof PROJECT_UPLOAD_OUTCOMES)[number];
 
 /**
  * Where a document is on its way to being searchable:
@@ -865,6 +1272,16 @@ export interface Project {
   documentCount: number;
   /** Sum of the documents' sizes, in bytes; counts toward `projects.maxBytesPerUser`. */
   totalBytes: number;
+  /**
+   * True for the caller's personal inbox (ADR 0020): the one project per
+   * user that POST /api/projects/inbox finds or creates, so the web app can
+   * name it in its own language. It does not count toward
+   * `projects.maxProjectsPerUser` but does count toward
+   * `projects.maxBytesPerUser`; renaming it is refused, deleting it is
+   * allowed (the next POST /api/projects/inbox creates a new one). Absent for
+   * other projects and from older gateways.
+   */
+  inbox?: boolean;
 }
 
 export interface ProjectDocument {
@@ -919,10 +1336,28 @@ export interface ProjectDetailResponse {
  * Answer (202) of POST /api/projects/:pid/documents: the stored document,
  * normally `queued`, and the project with its new counts. Parsing and
  * indexing run in the background; poll GET /api/projects/:pid.
+ *
+ * For a `duplicate` (status 200) nothing was stored: `document` is the
+ * project's earlier document with the same content, with its live status, and
+ * its `createdAt` says when it was added.
  */
 export interface UploadProjectDocumentResponse {
   document: ProjectDocument;
   project: Project;
+  /** What the upload did. Older gateways leave it out: read that as `added`. */
+  outcome?: ProjectUploadOutcome;
+  /**
+   * With `replaced`: the ids of the documents the upload replaced and that are
+   * now deleted. A document the agent could not delete stays, and is missing here.
+   */
+  replacedDocumentIds?: string[];
+  /**
+   * The ids of documents the upload was to replace but that could not be
+   * deleted (the filesystem agent failed): they stay in the project, and the
+   * user can delete them. Left out when there are none. The outcome is then
+   * `added` when nothing was deleted, `replaced` when some were.
+   */
+  notReplacedDocumentIds?: string[];
 }
 
 /**
@@ -946,6 +1381,192 @@ export interface DeleteProjectDocumentResponse {
   id: string;
   /** The project with its new counts. */
   project: Project;
+}
+
+/* ------------------------------------------------------------------ */
+/* Upload targets and incognito sessions (ADR 0020)                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A file from the chat input goes to exactly one target, each with its own
+ * route:
+ *   - a project of the caller: POST /api/projects/:pid/documents (ADR 0017,
+ *     unchanged);
+ *   - the caller's personal inbox: an ordinary project (Project.inbox) that
+ *     POST /api/projects/inbox finds or creates; the file then goes through
+ *     POST /api/projects/:pid/documents like any project upload;
+ *   - the shared documents folder: POST /api/uploads; the filesystem agent
+ *     writes the file into `uploads.subfolder` of its first root (the first
+ *     in its configuration's order) under a name it generates, and queues a
+ *     normal index run; administrators only;
+ *   - the caller's incognito session: POST /api/incognito/sessions/:sid/uploads;
+ *     the file lives in the agent's `ephemeral/` directory until the session
+ *     ends.
+ *
+ * Gateway routes (error bodies are ApiErrorBody; /api/uploads exists since
+ * #251, the others are proposed):
+ *   POST   /api/uploads   (multipart, one file in field PROJECT_UPLOAD_FIELD)
+ *                                           → 202 CreateUploadResponse
+ *   GET    /api/uploads/:id                 → GetUploadResponse
+ *   DELETE /api/uploads/:id                 → DeleteUploadResponse
+ *   POST   /api/incognito/sessions          → 201 IncognitoSessionResponse
+ *   GET    /api/incognito/sessions/:sid     → IncognitoSessionResponse
+ *   POST   /api/incognito/sessions/:sid/heartbeat → IncognitoSessionResponse
+ *   POST   /api/incognito/sessions/:sid/uploads  (multipart, one file in
+ *          field PROJECT_UPLOAD_FIELD)     → 202 CreateUploadResponse
+ *   DELETE /api/incognito/sessions/:sid/uploads/:id → IncognitoSessionResponse
+ *   POST   /api/incognito/sessions/:sid/chat/stream  IncognitoAskRequest
+ *                                           → SSE of StreamEvent, as
+ *                                             /api/chat/stream; DoneEvent.thread
+ *                                             is always absent
+ *   POST   /api/incognito/sessions/:sid/end  (body ignored, so that
+ *          navigator.sendBeacon can call it) → 204
+ *   DELETE /api/incognito/sessions/:sid     → 204
+ *
+ * /api/uploads serves the documents folder only, for administrators. The web
+ * app polls an incognito session's files with GET /api/incognito/sessions/:sid.
+ * Every /api/incognito response carries `Cache-Control: no-store`. The error
+ * codes come with the routes, together with the web app's texts for them
+ * (ADR 0020 lists them). Size and type limits are those of
+ * ProjectsCapability. Ids are UUIDv4 strings (PROJECT_ID_PATTERN) generated
+ * by the gateway; times are epoch millis.
+ */
+
+// Types only, erased by Node's type stripping (see the setup import below).
+import type { IndexStatus } from './index-status.js';
+
+/**
+ * Body of POST /api/incognito/sessions/:sid/chat/stream. The question
+ * searches the shared sources the caller may read, read-only, plus the
+ * session's files (source `incognito`), and goes through rerank and fusion
+ * like any other. There is no `sources`, `threadId` or `projectId`: the
+ * gateway answers 400 `invalid_request` for any other field, persists no
+ * thread and no message, and keeps the follow-up history in memory.
+ */
+export type IncognitoAskRequest = Pick<AskRequest, 'question' | 'topK'>;
+
+/**
+ * Where an upload to the documents folder or an incognito session is on its
+ * way to being searchable:
+ *   - `waiting` (documents folder only): written, waiting for an index run
+ *     to pick it up;
+ *   - `queued`, `parsing`, `indexing`, `ready`, `failed`: as
+ *     ProjectDocumentStatus. In the documents folder `indexing` covers the
+ *     whole index run; GetUploadResponse.index says how far it is.
+ */
+export const UPLOAD_STATUSES = [
+  'waiting',
+  'queued',
+  'parsing',
+  'indexing',
+  'ready',
+  'failed',
+] as const;
+export type UploadStatus = (typeof UPLOAD_STATUSES)[number];
+
+/** The statuses that still change by themselves: the web app keeps polling while an upload has one. */
+export const UPLOAD_PENDING_STATUSES = [
+  'waiting',
+  'queued',
+  'parsing',
+  'indexing',
+] as const satisfies readonly UploadStatus[];
+
+export function isUploadStatus(value: unknown): value is UploadStatus {
+  return (UPLOAD_STATUSES as readonly unknown[]).includes(value);
+}
+
+/**
+ * One file uploaded to the documents folder or to an incognito session. An
+ * upload to a project, the personal inbox included, is a ProjectDocument
+ * instead.
+ */
+export interface Upload {
+  /** UUIDv4 (PROJECT_ID_PATTERN). For `incognito` also `metadata.uploadId` of its snippets. */
+  id: string;
+  target: 'documents-folder' | 'incognito';
+  /**
+   * Display name: the uploaded file's base name, cleaned as
+   * ProjectDocument.name. For `incognito` also the `title` of its snippets.
+   */
+  name: string;
+  extension: ProjectDocumentExtension;
+  sizeBytes: number;
+  /** Epoch millis of the upload. */
+  createdAt: number;
+  status: UploadStatus;
+  /** Set when `status` is `failed`, null otherwise. */
+  errorCode: ProjectDocumentErrorCode | null;
+  /**
+   * Documents folder only: the file name the agent wrote, inside the uploads
+   * folder (IndexStatus.uploadsFolder). It differs from `name` after
+   * cleaning, or with a suffix such as " (2)" when the name was taken.
+   */
+  storedName?: string;
+}
+
+/**
+ * Answer (202) of POST /api/uploads and of
+ * POST /api/incognito/sessions/:sid/uploads: the stored upload, normally
+ * `waiting` (documents folder) or `queued` (incognito).
+ */
+export interface CreateUploadResponse {
+  upload: Upload;
+}
+
+/**
+ * Answer of GET /api/uploads/:id: an upload to the documents folder by the
+ * caller (404 otherwise). `index`: how far the shared index run is, so one
+ * poll shows the run's progress; null when the filesystem agent did not
+ * answer.
+ */
+export interface GetUploadResponse {
+  upload: Upload;
+  index?: Pick<IndexStatus, 'phase' | 'filesDone' | 'filesTotal'> | null;
+}
+
+/**
+ * Answer of DELETE /api/uploads/:id. The agent removes the file it wrote,
+ * only while its content is still what was uploaded (409 `upload_changed`
+ * otherwise), and the next index run drops it from the shared index.
+ */
+export interface DeleteUploadResponse {
+  /** The deleted upload's id. */
+  id: string;
+}
+
+/**
+ * An incognito session: kept in the gateway's memory only, never in its
+ * database. It ends when the user leaves it, when no heartbeat arrives in
+ * time, after IncognitoCapability.idleMinutes without a question or upload,
+ * or when the gateway or the filesystem agent restarts. Ending it deletes
+ * its files and its follow-up history.
+ */
+export interface IncognitoSession {
+  /** UUIDv4 (PROJECT_ID_PATTERN); the `:sid` of the incognito routes. */
+  id: string;
+  /** Epoch millis. */
+  createdAt: number;
+  /**
+   * Seconds until the session ends unless a question or upload comes first,
+   * counted when the gateway answered. Relative, so a client whose clock is
+   * off still shows the right time.
+   */
+  idleSecondsLeft: number;
+  /** How often the web app sends a heartbeat while the session is open, in seconds. */
+  heartbeatSeconds: number;
+  /** The session's files (Upload.target `incognito`), oldest first. */
+  uploads: Upload[];
+  /** Sum of the files' sizes, in bytes; at most IncognitoCapability.maxBytes. */
+  totalBytes: number;
+}
+
+/**
+ * Answer of POST and GET on /api/incognito/sessions, of the heartbeat, and of
+ * deleting one of the session's files.
+ */
+export interface IncognitoSessionResponse {
+  session: IncognitoSession;
 }
 
 // ---------------------------------------------------------------------------
@@ -1456,12 +2077,18 @@ export interface AccessAdminErrorBody {
 /**
  * Codes of `ApiErrorBody`:
  *   - `invalid_request` (400): a request field is missing or malformed;
- *     `field` names it (POST /api/ask, POST /api/chat/stream, /api/threads);
+ *     `field` names it (POST /api/ask, POST /api/chat/stream, /api/threads,
+ *     and PROJECT_NAME_CONFLICT_PARAM or PROJECT_REPLACE_IDS_PARAM on
+ *     POST /api/projects/:pid/documents);
  *   - `thread_not_found` (404): unknown thread id, or a thread of another user;
  *   - `access_policy_unavailable` (503): the role policy cannot be read;
  *   - `fusion_unavailable` (503): POST /api/ask while the fusion service cannot
  *     answer: it is still starting, restarting, or not running, or its
  *     inference server is not ready;
+ *   - `fusion_context_overflow` (502): POST /api/ask whose question draws on
+ *     more text than the answer model's context holds (#318);
+ *   - `fusion_failed` (502): POST /api/ask whose answer model failed or timed
+ *     out, so there is no answer (never an empty one);
  *   - `document_tool_missing` (400): POST /api/documents/extract without `tool_id`;
  *   - `document_file_missing` (400): no file, or an empty one;
  *   - `document_too_large` (413): above documentTools.maxFileSizeMb;
@@ -1487,13 +2114,23 @@ export interface AccessAdminErrorBody {
  *   - `project_sources_conflict` (400): an ask or chat request with both
  *     `projectId` and `sources`;
  *   - `project_limit_reached` (409): the user already has
- *     `projects.maxProjectsPerUser` projects;
+ *     `projects.maxProjectsPerUser` projects (the personal inbox does not
+ *     count);
+ *   - `project_inbox_rename_refused` (409): PATCH /api/projects/:pid on the
+ *     caller's personal inbox (Project.inbox, ADR 0020); the web app names
+ *     the inbox in its own language;
  *   - `project_document_limit_reached` (409): the project already holds
  *     `projects.maxDocumentsPerProject` documents;
  *   - `project_storage_limit_reached` (409): the upload would take the user's
  *     documents above `projects.maxBytesPerUser`;
+ *   - `project_document_name_conflict` (409): the project already holds a
+ *     document with the upload's name and different content, and the upload
+ *     did not say what to do (PROJECT_NAME_CONFLICT_PARAM), or named other
+ *     documents to replace (PROJECT_REPLACE_IDS_PARAM); nothing was stored.
+ *     The body is a ProjectDocumentNameConflictBody;
  *   - `project_file_missing` (400): no file, or an empty one;
- *   - `project_file_too_large` (413): above `projects.maxFileSizeMb`;
+ *   - `project_file_too_large` (413): above the `projects.maxFileSizeMb`
+ *     setting (AppSettings.projects);
  *   - `project_type_not_allowed` (415): the file name's extension is not in
  *     `projects.allowedExtensions`;
  *   - `project_content_mismatch` (415): the leading bytes do not match the
@@ -1501,17 +2138,40 @@ export interface AccessAdminErrorBody {
  *   - `project_agent_unavailable` (503): the filesystem agent is unreachable
  *     or does not serve projects; nothing was changed;
  *   - `project_agent_error` (502): the filesystem agent failed or answered
- *     with something unexpected.
+ *     with something unexpected;
+ *   - `upload_not_found` (404): unknown upload id on /api/uploads/:id, or an
+ *     upload of another user;
+ *   - `upload_target_forbidden` (403): /api/uploads for a user who is not an
+ *     administrator (ADR 0020);
+ *   - `upload_target_unavailable` (503): the filesystem agent has no
+ *     documents folder it can write to (no reachable first root, or its
+ *     `uploads.subfolder` is a link, outside the root, or read-only), or
+ *     writing the file there failed (disk full, no permission);
+ *   - `upload_changed` (409): DELETE /api/uploads/:id while the file in the
+ *     documents folder no longer has the uploaded content; it is not deleted;
+ *   - `calculation_requires_project` (400): POST /api/chat/stream with
+ *     `mode: 'calculate'` and no `projectId`; `field` is `mode`;
+ *   - `calculation_unavailable` (409): POST /api/chat/stream with
+ *     `mode: 'calculate'` while the filesystem agent does not calculate
+ *     (`projects.calculation.enabled` off, no local model, or the agent not
+ *     reachable); never answered as an ordinary question instead;
+ *   - `calculation_busy` (429): POST /api/chat/stream with `mode: 'calculate'`
+ *     while another calculation runs (one at a time); try again later.
+ *     The file checks of POST /api/uploads answer with the `project_file_*`,
+ *     `project_type_not_allowed`, `project_content_mismatch` and
+ *     `project_agent_*` codes, as on /api/projects.
  *
  * Multer's own 413 for an upload above the size cap carries no code; treat a
  * 413 without one as `document_too_large` on /api/documents and as
- * `project_file_too_large` on /api/projects.
+ * `project_file_too_large` on /api/projects and /api/uploads.
  */
 export const API_ERROR_CODES = [
   'invalid_request',
   'thread_not_found',
   'access_policy_unavailable',
   'fusion_unavailable',
+  'fusion_context_overflow',
+  'fusion_failed',
   'document_tool_missing',
   'document_file_missing',
   'document_too_large',
@@ -1531,14 +2191,23 @@ export const API_ERROR_CODES = [
   'project_name_invalid',
   'project_sources_conflict',
   'project_limit_reached',
+  'project_inbox_rename_refused',
   'project_document_limit_reached',
   'project_storage_limit_reached',
+  'project_document_name_conflict',
   'project_file_missing',
   'project_file_too_large',
   'project_type_not_allowed',
   'project_content_mismatch',
   'project_agent_unavailable',
   'project_agent_error',
+  'upload_not_found',
+  'upload_target_forbidden',
+  'upload_target_unavailable',
+  'upload_changed',
+  'calculation_requires_project',
+  'calculation_unavailable',
+  'calculation_busy',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
@@ -1569,6 +2238,7 @@ export const APP_SETTING_KEYS = [
   'assistant.name',
   'assistant.gender',
   'language',
+  'projects.maxFileSizeMb',
 ] as const;
 export type AppSettingKey = (typeof APP_SETTING_KEYS)[number];
 
@@ -1594,6 +2264,14 @@ export interface AppSettings {
   };
   assistant: { name: string; gender: AssistantGender };
   language: AppLanguage;
+  /**
+   * The largest file a user may upload, in MiB: one value for the gateway's
+   * check and the filesystem agent's (ProjectsCapability.maxFileSizeMb). Whole
+   * MiB from 1 to PROJECT_MAX_FILE_SIZE_MB_CEILING when saved here; polder.yaml
+   * may hold a fraction. Sent as a decimal string in AppSettingsUpdate, like
+   * every other key.
+   */
+  projects: { maxFileSizeMb: number };
 }
 
 /** Answer of GET and PUT /api/settings (admin only). */
@@ -1782,6 +2460,8 @@ export const SETUP_JOB_KINDS: readonly SetupJobKind[] = [
   'import-pack',
   'filesystem-root',
   'find-packs',
+  'find-libreoffice',
+  'libreoffice',
 ];
 export const SETUP_JOB_STATES: readonly SetupJobState[] = [
   'running',
@@ -1792,6 +2472,19 @@ export const SETUP_JOB_STATES: readonly SetupJobState[] = [
 
 /** At most this many entries in a `find-packs` result (SetupFindPacksResult). */
 export const SETUP_MAX_FOUND_PACKS = 20;
+
+/** At most this many installations in a `find-libreoffice` result (SetupFindLibreOfficeResult). */
+export const SETUP_MAX_FOUND_LIBREOFFICE = 8;
+
+/**
+ * The file names accepted for LibreOffice's program (compared in lower case), as
+ * `polder_sdk.libreoffice.BINARY_NAMES`; the gateway checks them again before it asks run-all.
+ */
+export const SETUP_LIBREOFFICE_BINARY_NAMES: readonly string[] = [
+  'soffice',
+  'soffice.exe',
+  'soffice.bin',
+];
 
 /** Every SetupErrorCode, so a client can tell the setup API's own errors from others. */
 export const SETUP_ERROR_CODES: readonly SetupErrorCode[] = [

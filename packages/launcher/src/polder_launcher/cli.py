@@ -7,6 +7,8 @@
     polder stop                                  stop cleanly, then report
     polder logs [--follow]                       the supervisor's log
     polder doctor                                check what Polder needs; plain-language fixes
+    polder shortcut [--remove]                   (Windows bundle) add or remove the user's
+                                                 Start menu shortcut
 
 `polder` starts one supervisor (``tools/run-all.py --detached``) and talks to it through its
 loopback control channel; it never starts a service itself. Exit codes: 0 done, 1 failed,
@@ -37,7 +39,7 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from polder_launcher import doctor
+from polder_launcher import doctor, shortcut
 from polder_launcher.client import (
     ChannelError,
     ControlClient,
@@ -103,6 +105,8 @@ class Context:
     #: What a killed supervisor left running, and how it is stopped (ADR 0016).
     find_leftovers: Callable[[RunInfo], Leftovers] = leftovers.find_leftovers
     stop_leftovers: Callable[[Leftovers, float], StopOutcome] = leftovers.stop_leftovers
+    #: A ``sys.platform`` value; tests replace it to run the Windows-only commands anywhere.
+    platform: str = sys.platform
 
 
 # C0 and C1 control characters (escape sequences included), except tab: text from the supervisor,
@@ -888,6 +892,22 @@ def cmd_doctor(args: argparse.Namespace, ctx: Context) -> int:
     return code
 
 
+def cmd_shortcut(args: argparse.Namespace, ctx: Context) -> int:
+    """Add, refresh, or remove the user's Start menu shortcut (Windows bundle, #234)."""
+    installation = ctx.load()
+    if args.remove:
+        removed = shortcut.remove(installation, platform=ctx.platform, run=ctx.run)
+        if removed is None:
+            ctx.out("There is no Polder shortcut in the Start menu.")
+        else:
+            ctx.out(f"Removed the Start menu shortcut: {removed}")
+        return EXIT_OK
+    made = shortcut.create(installation, platform=ctx.platform, run=ctx.run)
+    ctx.out(f"Added Polder to the Start menu: {made.path}")
+    ctx.out("Type Polder in Windows search to start it. To remove it: Polder.cmd shortcut --remove")
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -939,6 +959,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-hardware", action="store_true", help="skip the hardware check of the profile"
     )
     check.set_defaults(handler=cmd_doctor)
+
+    link = sub.add_parser(
+        "shortcut", help="(Windows) add Polder to the Start menu, so Windows search finds it"
+    )
+    link.add_argument("--remove", action="store_true", help="remove the Start menu shortcut")
+    link.set_defaults(handler=cmd_shortcut)
     return parser
 
 

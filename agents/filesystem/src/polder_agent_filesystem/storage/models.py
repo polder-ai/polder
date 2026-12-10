@@ -31,11 +31,17 @@ class ClassificationResult:
     # inf rather than a judgement. Storing that as 0.0 would be a lie the
     # confidence gate then acts on. NULL in the database.
     confidence: float | None
+    # "fallback" means the backend raised: NO classification took place, and the pipeline stores
+    # the file as still to be classified. A model that answers with the fallback domain (low
+    # confidence, a key outside the taxonomy) gives "llm" with the fallback domain: final.
     method: str = "llm"  # "keyword" | "llm" | "fallback"
     suggested_new_domain: str | None = None
     rationale: str = ""
     cached: bool = False
     input_hash: str | None = None
+    # With method "fallback": the backend could not be reached at all (connection refused or
+    # timed out), so the pipeline stops sending it files for the rest of the run.
+    unreachable: bool = False
 
 
 @dataclass
@@ -43,7 +49,7 @@ class MediaCounters:
     """Per-run tally of the embedded-image harvest.
 
     Lives here rather than in the parser so it can travel: the parse phase runs
-    in a ProcessPoolExecutor and the workers have no database connection, so
+    in separate parse processes that have no database connection, so
     each worker fills its own instance and returns it alongside the media
     metadata; the main process merges them into the run result.
 
@@ -139,6 +145,10 @@ class PipelineRunResult:
     # In-memory only: the pipeline_runs table has no column for it.
     files_unsupported: int = 0
     unsupported_reasons: dict[str, int] = field(default_factory=dict)
+    # Files left without a classification this run because the classifier was unreachable or
+    # failed. They keep their earlier domain (a new file: the fallback domain) and are classified
+    # again on the next run. In-memory only, like files_unsupported.
+    files_unclassified: int = 0
     domains_touched: list[str] = field(default_factory=list)
     error_message: str = ""
     media: MediaCounters = field(default_factory=MediaCounters)
@@ -153,6 +163,8 @@ class PipelineRunResult:
             line += f", {self.files_oversized} oversized"
         if self.files_unsupported:
             line += f", {self.files_unsupported} unsupported"
+        if self.files_unclassified:
+            line += f", {self.files_unclassified} unclassified"
         return line
 
     def unsupported_summary_line(self) -> str:
@@ -184,3 +196,19 @@ class PipelineRunResult:
                 " (parsers.extensions.<ext>.method: libreoffice)."
             )
         return line
+
+    def unclassified_summary_line(self) -> str:
+        """The one log line for files this run could not classify ("" when none).
+
+        A count only, never a path: the per-file detail is at debug level.
+        """
+        n = self.files_unclassified
+        if not n:
+            return ""
+        one = n == 1
+        return (
+            f"Classification degraded: {n} {'file' if one else 'files'} could not be classified "
+            "because the classifier was unreachable or failed. "
+            f"{'It keeps its' if one else 'They keep their'} earlier domain (a new file: the "
+            f"fallback domain) and {'is' if one else 'are'} classified again on the next run."
+        )

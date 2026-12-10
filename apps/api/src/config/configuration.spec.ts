@@ -12,11 +12,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import * as yaml from 'js-yaml';
-import { PROJECT_DOCUMENT_EXTENSIONS } from '@polder-ai/shared-types';
+import {
+  PROJECT_DOCUMENT_EXTENSIONS,
+  PROJECT_MAX_FILE_SIZE_MB_CEILING as SHARED_FILE_SIZE_CEILING,
+} from '@polder-ai/shared-types';
 
 import {
   API_SECTIONS,
   PROJECT_EXTENSIONS,
+  PROJECT_MAX_FILE_SIZE_MB_CEILING,
   SHARED_READS,
   accessStatusLine,
   applyEnvOverrides,
@@ -312,6 +316,8 @@ describe('validate()', () => {
       [{ productName: '' }, 'branding.productName must be 1 to 60 characters'],
       [{ productName: 'a\nb' }, 'branding.productName must not contain control'],
       [{ productName: '<b>x</b>' }, 'branding.productName must not contain'],
+      [{ productName: 'My {{ product }} app' }, 'branding.productName must not contain {{ or }}'],
+      [{ productName: 'Acme }} Docs' }, 'branding.productName must not contain {{ or }}'],
       [{ colors: { light: { accent: 'green' } } }, 'branding.colors.light.accent must be a color'],
       [
         { colors: { dark: { secondary: '#abc' } } },
@@ -343,7 +349,9 @@ describe('validate()', () => {
         maxBytesPerUser: 1024 * 1024 * 1024,
         timeoutMs: 30_000,
         topK: 8,
+        maxSources: 16,
         scoreFloor: null,
+        calculateTimeoutMs: 150_000,
       });
     });
 
@@ -364,7 +372,9 @@ describe('validate()', () => {
             maxBytesPerUser: 1000,
             timeoutMs: 500,
             topK: 50,
+            maxSources: 12,
             scoreFloor: 0.25,
+            calculateTimeoutMs: 60_000,
           },
         },
         'dev',
@@ -379,7 +389,9 @@ describe('validate()', () => {
         maxBytesPerUser: 1000,
         timeoutMs: 500,
         topK: 50,
+        maxSources: 12,
         scoreFloor: 0.25,
+        calculateTimeoutMs: 60_000,
       });
     });
 
@@ -412,6 +424,21 @@ describe('validate()', () => {
       const projects = { allowedExtensions };
       expect(validate({ ...MINIMAL, projects }, 'dev', ROOT).projects.allowedExtensions).toEqual(
         expected,
+      );
+    });
+
+    it('knows the file size ceiling of shared-types', () => {
+      expect(PROJECT_MAX_FILE_SIZE_MB_CEILING).toBe(SHARED_FILE_SIZE_CEILING);
+    });
+
+    it('lowers a maxFileSizeMb above the ceiling to it instead of refusing to start', () => {
+      const at = { maxFileSizeMb: PROJECT_MAX_FILE_SIZE_MB_CEILING };
+      expect(validate({ ...MINIMAL, projects: at }, 'dev', ROOT).projects.maxFileSizeMb).toBe(
+        PROJECT_MAX_FILE_SIZE_MB_CEILING,
+      );
+      const above = { maxFileSizeMb: PROJECT_MAX_FILE_SIZE_MB_CEILING + 400 };
+      expect(validate({ ...MINIMAL, projects: above }, 'dev', ROOT).projects.maxFileSizeMb).toBe(
+        PROJECT_MAX_FILE_SIZE_MB_CEILING,
       );
     });
 

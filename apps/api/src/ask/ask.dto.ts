@@ -16,12 +16,25 @@
  * Whether the project exists and is the caller's is the controller's check, a
  * 404.
  *
+ * `mode` (#319, ADR 0023) is `answer` or `calculate`, else a 400 `invalid_request`. A route
+ * accepts `calculate` only when it says so (`ParseAskOptions.calculate`); on a route that does
+ * not, it is a 400 `invalid_request` with `field` `mode`, so a client never gets an ordinary
+ * answer where it asked for a calculation. `calculate` without `projectId` is a 400
+ * `calculation_requires_project`. `answer` is the default and is not copied into the result.
+ *
  * A validation failure is a 400 ApiErrorBody with code `invalid_request`
- * (or `project_sources_conflict`) and `field` set (see invalidRequestBody).
+ * (or `project_sources_conflict`, `calculation_requires_project`) and `field` set (see
+ * invalidRequestBody).
  */
 
-import { AGENT_SOURCES, PROJECT_ID_PATTERN } from '@polder-ai/shared-types';
+import { AGENT_SOURCES, PROJECT_ID_PATTERN, isAskMode } from '@polder-ai/shared-types';
 import type { AgentSource, ApiErrorBody, ApiErrorCode, AskRequest } from '@polder-ai/shared-types';
+
+/** What a route accepts beyond the ordinary question. */
+export interface ParseAskOptions {
+  /** The route answers `mode: 'calculate'`; without it that mode is a 400 `invalid_request`. */
+  calculate?: boolean;
+}
 
 const VALID_SOURCES: ReadonlySet<string> = new Set<string>(AGENT_SOURCES);
 
@@ -31,7 +44,7 @@ export class AskRequestValidationError extends Error {
     message: string,
     public readonly code: Extract<
       ApiErrorCode,
-      'invalid_request' | 'project_sources_conflict'
+      'invalid_request' | 'project_sources_conflict' | 'calculation_requires_project'
     > = 'invalid_request',
   ) {
     super(message);
@@ -53,7 +66,7 @@ export function invalidRequestBody(err: {
   };
 }
 
-export function parseAskRequest(body: unknown): AskRequest {
+export function parseAskRequest(body: unknown, options: ParseAskOptions = {}): AskRequest {
   if (!body || typeof body !== 'object') {
     throw new AskRequestValidationError('body', 'request body must be a JSON object');
   }
@@ -121,6 +134,29 @@ export function parseAskRequest(body: unknown): AskRequest {
       );
     }
     out.projectId = projectId;
+  }
+
+  if (b['mode'] !== undefined) {
+    const mode = b['mode'];
+    if (!isAskMode(mode)) {
+      throw new AskRequestValidationError('mode', 'mode must be answer or calculate');
+    }
+    if (mode === 'calculate') {
+      if (options.calculate !== true) {
+        throw new AskRequestValidationError(
+          'mode',
+          'mode calculate is not available on this route; use POST /api/chat/stream',
+        );
+      }
+      if (out.projectId === undefined) {
+        throw new AskRequestValidationError(
+          'mode',
+          'mode calculate needs a projectId: a calculation reads the documents of one project',
+          'calculation_requires_project',
+        );
+      }
+      out.mode = mode;
+    }
   }
 
   return out;

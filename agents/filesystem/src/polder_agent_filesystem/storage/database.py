@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from polder_agent_filesystem.pipeline.versioning import CLASSIFICATION_VERSION
 from polder_sdk.runfile import pid_alive as _pid_alive
 
 logger = logging.getLogger("filesystem.storage")
@@ -79,6 +80,9 @@ CREATE TABLE IF NOT EXISTS files (
     classification_version INTEGER,
     classification_input_hash TEXT,
     classified_at TEXT,
+    -- Runs in a row in which the classifier failed on this file (an unreachable server does
+    -- not count); NULL after a classification or a new parse.
+    classification_attempts INTEGER,
     embedding_version INTEGER,
     embedded_text_hash TEXT,
     status TEXT NOT NULL DEFAULT 'active',
@@ -148,6 +152,10 @@ _PIPELINE_RUN_COLUMNS = (
     ("pid", "INTEGER"),
     ("rebuild_status", "TEXT"),
 )
+
+#: ``PRAGMA user_version`` once the data migrations below have run. A database opened at a lower
+#: version runs the missing ones once, in the transaction that records the new version.
+_DATA_VERSION = 1
 
 #: Longest error_message a pipeline_runs row keeps: a short reason, never a traceback.
 RUN_ERROR_MAX_CHARS = 500
@@ -266,6 +274,15 @@ class Database:
         if "file_created" not in cols:
             conn.execute("ALTER TABLE files ADD COLUMN file_created REAL")
             logger.info("Migration: added files.file_created")
+        if "classification_attempts" not in cols:
+            try:
+                conn.execute("ALTER TABLE files ADD COLUMN classification_attempts INTEGER")
+            except sqlite3.OperationalError as e:
+                # Another process opening the same old database won the race (see below).
+                if "duplicate column" not in str(e).lower():
+                    raise
+            else:
+                logger.info("Migration: added files.classification_attempts")
         run_cols = {r["name"] for r in conn.execute("PRAGMA table_info(pipeline_runs)")}
         for name, sql_type in _PIPELINE_RUN_COLUMNS:
             if name in run_cols:
@@ -279,6 +296,54 @@ class Database:
                     raise
             else:
                 logger.info("Migration: added pipeline_runs.%s", name)
+        # Data migrations scan whole tables, so they run once per database, not on every open:
+        # reading the version is a header read. Two processes opening an old database at the
+        # same moment may both run them; they are idempotent. initialize() commits the UPDATEs
+        # and the new version together (the UPDATE opened the transaction).
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < 1:
+            self._migrate_failed_classifications(conn)
+        if version < _DATA_VERSION:
+            conn.execute(f"PRAGMA user_version = {_DATA_VERSION:d}")
+
+    @staticmethod
+    def _migrate_failed_classifications(conn: sqlite3.Connection) -> None:
+        """Make classifications that failed under older code count as not done (issue #260).
+
+        Older code stored a classifier error (an unreachable server, for one) as a final result:
+        the fallback domain, confidence 0.0, the current classification version, and an input
+        hash that later answered every lookup from the cache. Such a file was never classified
+        again until its content changed. In a database older code wrote, confidence 0.0 marks
+        exactly those rows: since classification version 11 no successful classification stores
+        it (the keyword pre-pass stores 0.9, and a model's confidence is None or in (0, 1]).
+        NULLing the version and the input hash makes the next run classify them again, without
+        parsing them again. The archived generations get the same treatment, so ``--rollback``
+        cannot restore such a result as final.
+
+        Runs once per database (``PRAGMA user_version``): from this code on, a file the
+        classifier keeps failing on is stored with confidence 0.0 on purpose
+        (``classifier.max_failed_classifications``). Rows with a classification version newer
+        than this code's are left alone, as everywhere else.
+        """
+        cur = conn.execute(
+            "UPDATE files SET classification_version = NULL, classification_input_hash = NULL "
+            "WHERE domain_confidence = 0 AND classification_version IS NOT NULL "
+            "AND classification_version <= ?",
+            (CLASSIFICATION_VERSION,),
+        )
+        archived = conn.execute(
+            "UPDATE file_versions SET classification_version = NULL "
+            "WHERE domain_confidence = 0 AND classification_version IS NOT NULL "
+            "AND classification_version <= ?",
+            (CLASSIFICATION_VERSION,),
+        )
+        if cur.rowcount or archived.rowcount:
+            logger.info(
+                "Migration: %d documents (and %d archived generations) whose classification "
+                "failed are classified again on the next run",
+                cur.rowcount,
+                archived.rowcount,
+            )
 
     def close(self) -> None:
         if self._conn is not None:
@@ -382,21 +447,40 @@ class Database:
         and healthy, we simply chose not to read it. Keeping its own status
         makes 'what did we skip for size?' a query instead of a log grep, so
         raising the cap later is an informed decision. full_text is cleared so
-        a file that GREW past the cap stops answering from stale text.
+        a file that GREW past the cap stops answering from stale text, and its
+        image refs go with it, so /media stops serving them for this file.
         """
-        if sf is not None:
-            self._execute(
-                "UPDATE files SET status = 'oversized', error_message = ?, "
-                "full_text = NULL, text_hash = NULL, embedded_text_hash = NULL, "
-                "size_bytes = ?, mtime = ?, last_seen_at = ? WHERE id = ?",
-                (message[:1000], sf.size_bytes, sf.mtime, _now_iso(), file_id),
-            )
-        else:
-            self._execute(
-                "UPDATE files SET status = 'oversized', error_message = ?, "
-                "full_text = NULL, text_hash = NULL, embedded_text_hash = NULL, "
-                "last_seen_at = ? WHERE id = ?",
-                (message[:1000], _now_iso(), file_id),
+        with self._lock:
+            conn = self._connection
+            try:
+                if sf is not None:
+                    conn.execute(
+                        "UPDATE files SET status = 'oversized', error_message = ?, "
+                        "full_text = NULL, text_hash = NULL, embedded_text_hash = NULL, "
+                        "size_bytes = ?, mtime = ?, last_seen_at = ? WHERE id = ?",
+                        (message[:1000], sf.size_bytes, sf.mtime, _now_iso(), file_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE files SET status = 'oversized', error_message = ?, "
+                        "full_text = NULL, text_hash = NULL, embedded_text_hash = NULL, "
+                        "last_seen_at = ? WHERE id = ?",
+                        (message[:1000], _now_iso(), file_id),
+                    )
+                self._delete_media_refs(conn, file_id)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    @staticmethod
+    def _delete_media_refs(conn: sqlite3.Connection, file_id: int) -> None:
+        """Drop the image refs of one file (its media rows stay: other files may share them)."""
+        row = conn.execute("SELECT abspath FROM files WHERE id = ?", (file_id,)).fetchone()
+        if row:
+            conn.execute(
+                "DELETE FROM media_refs WHERE ref_kind = 'file' AND ref_id = ?",
+                (row["abspath"],),
             )
 
     def mark_unsupported(
@@ -410,10 +494,10 @@ class Database:
     ) -> str | None:
         """Flag a file whose format Polder does not read (encrypted, Word 95, RTF, ...).
 
-        Distinct from 'error' (a parse that failed, retried on every run because
-        no parser version is stored) and from 'oversized' (we chose not to read
-        it): the file is intact but unreadable by the built-in readers, so
-        retrying it is pointless until the file or the parser changes. That is
+        Distinct from 'error' (a parse that failed, see mark_error) and from
+        'oversized' (we chose not to read it): the file is intact but unreadable
+        by the built-in readers, so retrying it is pointless until the file or
+        the parser changes. That is
         why the parser version, size, mtime and hash are stored here, exactly as
         for a parsed file: the partition then skips the file until one of them
         moves.
@@ -435,24 +519,86 @@ class Database:
         All of it is one transaction: a failure halfway leaves the file as it
         was, never marked unsupported with its old text still archived.
         """
+        return self._mark_without_text(
+            file_id,
+            "unsupported",
+            message,
+            parser_version,
+            size_bytes,
+            mtime,
+            content_hash,
+            drop_generations=True,
+        )
+
+    def mark_error(
+        self,
+        file_id: int,
+        message: str,
+        parser_version: int,
+        size_bytes: int,
+        mtime: float,
+        content_hash: str,
+    ) -> str | None:
+        """Flag a file whose parse failed: an error, no text, or a parse that was stopped.
+
+        Stored like an unsupported file (issue #244): with the parser version, size, mtime and
+        hash, so the partition does not parse the unchanged file again on every run. A file
+        that hangs a parser or runs out of memory would otherwise cost its full limit on each
+        run. It is parsed again once the file or its parser version changes, or with
+        ``polder-filesystem-pipeline --retry-failed``. ``content_hash`` may be empty (a new file
+        whose parse process was stopped before it reported one); any later change of size or
+        mtime then counts as a change.
+
+        Its text and image refs go, and a shard that held it is put on the rebuild list, as in
+        mark_unsupported: a file that changed and then failed must not keep answering from its
+        old text. The archived generations stay (``--rollback``): a failure says nothing about
+        the old text, and the caller archives the current text first (the orchestrator does,
+        for a changed file and a parser version bump), so rollback_file can restore it.
+        Returns the stale domain, or None.
+        """
+        return self._mark_without_text(
+            file_id,
+            "error",
+            message,
+            parser_version,
+            size_bytes,
+            mtime,
+            content_hash,
+            drop_generations=False,
+        )
+
+    def _mark_without_text(
+        self,
+        file_id: int,
+        status: str,
+        message: str,
+        parser_version: int,
+        size_bytes: int,
+        mtime: float,
+        content_hash: str,
+        *,
+        drop_generations: bool,
+    ) -> str | None:
+        """The one transaction behind mark_unsupported and mark_error."""
         now = _now_iso()
         with self._lock:
             conn = self._connection
             try:
                 row = conn.execute(
-                    "SELECT abspath, domain, embedding_version FROM files WHERE id = ?",
+                    "SELECT domain, embedding_version FROM files WHERE id = ?",
                     (file_id,),
                 ).fetchone()
                 stale = None
                 if row and row["domain"] and row["embedding_version"] is not None:
                     stale = row["domain"]
                 conn.execute(
-                    "UPDATE files SET status = 'unsupported', error_message = ?, "
+                    "UPDATE files SET status = ?, error_message = ?, "
                     "full_text = NULL, text_hash = NULL, embedded_text_hash = NULL, "
                     "prev_domain = COALESCE(?, prev_domain), parser_version = ?, "
                     "parsed_at = ?, size_bytes = ?, mtime = ?, content_hash = ?, "
                     "last_seen_at = ? WHERE id = ?",
                     (
+                        status,
                         message[:1000],
                         stale,
                         parser_version,
@@ -464,12 +610,9 @@ class Database:
                         file_id,
                     ),
                 )
-                conn.execute("DELETE FROM file_versions WHERE file_id = ?", (file_id,))
-                if row:
-                    conn.execute(
-                        "DELETE FROM media_refs WHERE ref_kind = 'file' AND ref_id = ?",
-                        (row["abspath"],),
-                    )
+                if drop_generations:
+                    conn.execute("DELETE FROM file_versions WHERE file_id = ?", (file_id,))
+                self._delete_media_refs(conn, file_id)
                 conn.commit()
             except BaseException:
                 conn.rollback()
@@ -479,12 +622,13 @@ class Database:
     def touch_file(self, file_id: int, mtime: float) -> None:
         """Refresh last_seen/mtime for an unchanged file (touch-only edit).
 
-        An unsupported file keeps its status: it has no text, so calling it
-        'active' would leave an empty row that no run ever looks at again.
+        An unsupported or failed file keeps its status: it has no text, so
+        calling it 'active' would leave an empty row that no run ever looks at again.
         """
         self._execute(
             "UPDATE files SET last_seen_at = ?, mtime = ?, "
-            "status = CASE WHEN status = 'unsupported' THEN status ELSE 'active' END "
+            "status = CASE WHEN status IN ('unsupported', 'error') THEN status "
+            "ELSE 'active' END "
             "WHERE id = ?",
             (_now_iso(), mtime, file_id),
         )
@@ -501,6 +645,11 @@ class Database:
 
         Keeps at most ``keep`` previous generations per file (older rows are
         pruned). Called BEFORE overwriting a file's text or classification.
+
+        A file that was never classified, or whose classification is pending (the classifier
+        could not be reached or failed, see mark_classification_pending), is not a generation to
+        roll back to: archiving it would prune the last real generation instead. Nothing is
+        archived then.
         """
         row = self._query(
             "SELECT full_text, text_hash, domain, domain_confidence, parser_version, "
@@ -509,6 +658,8 @@ class Database:
         )
         if not row or row[0]["full_text"] is None:
             return  # nothing processed yet — nothing to archive
+        if row[0]["classification_version"] is None:
+            return  # parsed but not classified: not a complete generation
         r = row[0]
         self._execute(
             "INSERT INTO file_versions (file_id, full_text, text_hash, domain, "
@@ -541,11 +692,15 @@ class Database:
         mtime: float,
         content_hash: str,
     ) -> None:
-        """Store parse output; nulls the embed sentinel so re-embed triggers."""
+        """Store parse output; nulls the embed sentinel so re-embed triggers.
+
+        New text starts with no failed classification attempts.
+        """
         self._execute(
             "UPDATE files SET full_text = ?, text_hash = ?, parser_version = ?, "
             "parsed_at = ?, size_bytes = ?, mtime = ?, content_hash = ?, "
             "embedded_text_hash = NULL, status = 'active', error_message = NULL, "
+            "classification_attempts = NULL, "
             "last_seen_at = ? WHERE id = ?",
             (
                 full_text,
@@ -576,7 +731,7 @@ class Database:
         self._execute(
             "UPDATE files SET domain = ?, prev_domain = COALESCE(?, prev_domain), "
             "domain_confidence = ?, classification_version = ?, "
-            "classification_input_hash = ?, classified_at = ?, "
+            "classification_input_hash = ?, classified_at = ?, classification_attempts = NULL, "
             "embedded_text_hash = CASE WHEN ? THEN NULL ELSE embedded_text_hash END "
             "WHERE id = ?",
             (
@@ -591,11 +746,36 @@ class Database:
             ),
         )
 
-    def mark_error(self, file_id: int, message: str) -> None:
+    def mark_classification_pending(self, file_id: int, fallback_domain: str) -> str:
+        """Record that a file could not be classified this run; return the domain it is in.
+
+        The file keeps the domain it had (its old shard keeps serving it); a file that never
+        had one goes to ``fallback_domain``, so it is searchable meanwhile. The classification
+        version and input hash are NULLed, so the next run classifies it again
+        (``needs_reclassify``) and no later lookup takes the missing answer from the cache. The
+        text and the embed sentinel are left alone: the next run reuses the stored text.
+        """
         self._execute(
-            "UPDATE files SET status = 'error', error_message = ? WHERE id = ?",
-            (message[:1000], file_id),
+            "UPDATE files SET domain = COALESCE(domain, ?), "
+            "classification_version = NULL, classification_input_hash = NULL WHERE id = ?",
+            (fallback_domain, file_id),
         )
+        rows = self._query("SELECT domain FROM files WHERE id = ?", (file_id,))
+        return str(rows[0]["domain"]) if rows and rows[0]["domain"] else fallback_domain
+
+    def record_classification_failure(self, file_id: int) -> int:
+        """Count a run in which the classifier failed on this file; return the count so far.
+
+        Only for a server that answered with an error: an unreachable server says nothing about
+        the file. Reset by update_after_classify and update_after_parse.
+        """
+        self._execute(
+            "UPDATE files SET classification_attempts = COALESCE(classification_attempts, 0) + 1 "
+            "WHERE id = ?",
+            (file_id,),
+        )
+        rows = self._query("SELECT classification_attempts FROM files WHERE id = ?", (file_id,))
+        return int(rows[0]["classification_attempts"] or 0) if rows else 0
 
     def mark_missing(self, root_key: str, seen_abspaths: set[str]) -> list[str]:
         """Mark active rows of a root not present in this scan as missing.
@@ -838,7 +1018,7 @@ class Database:
         )
         self._execute(
             "UPDATE files SET embedding_version = NULL, embedded_text_hash = NULL "
-            "WHERE domain = ? AND status IN ('missing', 'unsupported')",
+            "WHERE domain = ? AND status IN ('missing', 'unsupported', 'error')",
             (domain,),
         )
 
@@ -850,6 +1030,11 @@ class Database:
         Returns True when a generation was restored. The restored row gets a
         NULL embed sentinel so the shard rebuild picks it up; when the domain
         differs, prev_domain is set so the now-stale shard is rebuilt too.
+        The classification cache key is cleared: it belongs to the generation
+        being replaced, and a later lookup must not pair it with the restored
+        domain. A file whose last parse failed (status 'error') becomes 'active'
+        again without its error, so the restored text is searchable; any other
+        status (a missing file, for one) stays as it is.
         """
         gens = self._query(
             "SELECT * FROM file_versions WHERE file_id = ? "
@@ -866,7 +1051,9 @@ class Database:
             "UPDATE files SET full_text = ?, text_hash = ?, domain = ?, "
             "prev_domain = COALESCE(?, prev_domain), domain_confidence = ?, "
             "parser_version = ?, classification_version = ?, "
-            "embedded_text_hash = NULL WHERE id = ?",
+            "classification_input_hash = NULL, embedded_text_hash = NULL, "
+            "error_message = CASE WHEN status = 'error' THEN NULL ELSE error_message END, "
+            "status = CASE WHEN status = 'error' THEN 'active' ELSE status END WHERE id = ?",
             (
                 g["full_text"],
                 g["text_hash"],
@@ -880,6 +1067,19 @@ class Database:
         )
         self._execute("DELETE FROM file_versions WHERE id = ?", (g["id"],))
         return True
+
+    def get_file_status(self, abspath: str) -> dict | None:
+        """The status columns of the file at ``abspath`` (no text), or None without a row.
+
+        For the upload status route: ``status``, ``content_hash``, ``text_hash``,
+        ``embedding_version``, ``embedded_text_hash`` and ``error_message``.
+        """
+        rows = self._query(
+            "SELECT status, content_hash, text_hash, embedding_version, embedded_text_hash, "
+            "error_message FROM files WHERE abspath = ?",
+            (abspath,),
+        )
+        return dict(rows[0]) if rows else None
 
     def find_file_ids(
         self, extension: str | None = None, domain: str | None = None, abspath: str | None = None

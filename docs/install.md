@@ -99,6 +99,21 @@ characters.
     right-click the ZIP, choose **Properties**, tick **Unblock** at the bottom if it is there, and
     click **OK**. Do this only after you checked the checksum.
 
+    **Faster: with tar.** The ZIP holds tens of thousands of files, and Explorer can take a long
+    time to extract them. On one Windows 11 machine with real-time endpoint protection, about
+    38,500 files took 11 minutes 44 seconds with Explorer and 53 seconds with `tar`, which comes
+    with Windows. Check the checksum first. Then, in PowerShell in the folder that holds the
+    download, run these commands. They use the same short path, on your system drive. Replace
+    `<release>` with the release in the name of your ZIP first:
+
+    ```powershell
+    mkdir $env:SystemDrive\Polder\polder-<release>
+    tar -xf .\polder-<release>-windows-x86_64.zip -C $env:SystemDrive\Polder\polder-<release>
+    ```
+
+    `tar` does not pass the ZIP's "downloaded from the internet" mark (Mark-of-the-Web) on to the
+    extracted files, so you do not need the **Unblock** step on this route.
+
 === "macOS"
 
     1. Move the ZIP to a short folder in your home folder, for example `~/Polder`.
@@ -322,6 +337,28 @@ press Enter. On macOS, open Terminal and run `cd` followed by a space and your i
 Double-clicking the file again, or running it with `start`, starts Polder. If Polder already runs,
 it opens the browser again and does not start a second copy.
 
+## Windows: start Polder from the Start menu
+
+To find Polder with Windows search, add it to your Start menu. Run this in the install folder:
+
+```powershell
+.\Polder.cmd shortcut
+```
+
+This writes one shortcut, `Polder.lnk`, to your own Start menu folder
+(`%APPDATA%\Microsoft\Windows\Start Menu\Programs`). It needs no administrator rights and changes
+nothing for other users. Type "Polder" in Windows search and press Enter: Polder starts, as with a
+double-click on `Polder.cmd`. If it already runs, only the browser opens.
+
+To remove the shortcut, run `.\Polder.cmd shortcut --remove` in the install folder the shortcut
+starts. It deletes that one file and nothing else. A shortcut that starts Polder from another
+folder is left in place, and the command names that folder: run the command there instead, or
+first run `.\Polder.cmd shortcut` here to point the shortcut at this folder.
+
+The shortcut points at the install folder it was made from. After you move the folder or update to
+a new one, `Polder.cmd doctor` warns that the shortcut starts Polder from another folder; run
+`.\Polder.cmd shortcut` in the new folder to point it there.
+
 ## Update
 
 1. Stop the running Polder: `Polder.cmd stop` (Windows) or `./Polder.command stop` (macOS) in the
@@ -340,8 +377,9 @@ Watch the releases page for new versions.
 ## Uninstall
 
 1. Stop Polder (see above).
-2. Delete the install folder.
-3. Delete the data folder from the table above. This removes your models, indices, and chat
+2. On Windows, if you added Polder to the Start menu, run `.\Polder.cmd shortcut --remove` first.
+3. Delete the install folder.
+4. Delete the data folder from the table above. This removes your models, indices, and chat
    threads for good. Skip this step if you want to keep them.
 
 Polder has no installer, so nothing else needs removing. Models, indices, and logs are in the

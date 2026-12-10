@@ -1,9 +1,9 @@
 {
   "title": "Installatie",
   "pageTitle": "Installatie · {{ product }}",
-  "statusProblem": "Polder kon een deel van de installatie niet lezen:",
-  "pollStopped": "Polder controleert de installatie niet meer, omdat de gateway het verzoek weigerde:",
-  "setUpAlready": "Polder is al geïnstalleerd: het hardwareprofiel en de modellen veranderen na de installatie niet via de browser. \"Later iets veranderen\" op deze pagina zegt hoe het wel kan.",
+  "statusProblem": "{{ product }} kon een deel van de installatie niet lezen:",
+  "pollStopped": "{{ product }} controleert de installatie niet meer, omdat de gateway het verzoek weigerde:",
+  "setUpAlready": "{{ product }} is al geïnstalleerd: het hardwareprofiel en de modellen veranderen na de installatie niet via de browser. \"Later iets veranderen\" op deze pagina zegt hoe het wel kan.",
   "toChat": "Naar de chat",
   "toAdmin": "Beheer",
   "retry": "Opnieuw proberen",
@@ -25,11 +25,11 @@
   "steps": {
     "loading": {
       "title": "Installatie",
-      "body": "Polder vragen hoe ver de installatie is…"
+      "body": "{{ product }} vragen hoe ver de installatie is…"
     },
     "unreachable": {
-      "title": "Polder antwoordt niet",
-      "body": "De wizard blijft het proberen. Blijft dit zo, kijk dan of Polder nog draait."
+      "title": "{{ product }} antwoordt niet",
+      "body": "De wizard blijft het proberen. Blijft dit zo, kijk dan of {{ product }} nog draait."
     },
     "sign-in": {
       "title": "Installeren gaat hier niet via de browser",
@@ -39,44 +39,47 @@
     "session-ended": {
       "title": "Je beheerderssessie is beëindigd",
       "body": "Deze browser is niet meer als beheerder aangemeld: de aanmelding is verlopen, of iemand heeft zich afgemeld bij het beheer. Meld je opnieuw aan met een nieuwe aanmeldlink:",
-      "launcher": "Start Polder opnieuw met het startprogramma (dubbelklik op `Polder.cmd` op Windows of `Polder.command` op macOS); dat opent deze pagina met een nieuwe aanmelding.",
+      "launcher": "Start {{ product }} opnieuw met het startprogramma (dubbelklik op `Polder.cmd` op Windows of `Polder.command` op macOS); dat opent deze pagina met een nieuwe aanmelding.",
       "checkout": "In een ontwikkelkopie: `uv run polder start`, of `python3 tools/admin-url.py` en open de link die het toont.",
       "resume": "De installatie gaat verder waar ze stopte; een download loopt intussen door."
     },
     "no-channel": {
-      "title": "Start Polder met het startprogramma",
-      "body": "De installatiewizard heeft de supervisor van Polder nodig, en die draait als Polder met het startprogramma is gestart. Deze pagina komt van een gateway die anders is gestart.",
+      "title": "Start {{ product }} met het startprogramma",
+      "body": "De installatiewizard heeft de supervisor van {{ product }} nodig, en die draait als {{ product }} met het startprogramma is gestart. Deze pagina komt van een gateway die anders is gestart.",
       "windows": "Windows: dubbelklik op `Polder.cmd` in de map van Polder.",
       "macos": "macOS: dubbelklik op `Polder.command` in de map van Polder.",
       "checkout": "Vanuit een terminal in een ontwikkelkopie: `uv run polder start`.",
-      "after": "Het startprogramma opent deze pagina opnieuw zodra Polder klaar is voor de installatie."
+      "after": "Het startprogramma opent deze pagina opnieuw zodra {{ product }} klaar is voor de installatie."
     },
     "hardware": {
       "title": "Deze computer bekijken",
-      "body": "Polder bekijkt de processor, het geheugen en de grafische hardware van deze computer en raadt het hardwareprofiel aan dat erbij past. Dit leest alleen deze computer; er gaat niets over het netwerk.",
+      "body": "{{ product }} bekijkt de processor, het geheugen en de grafische hardware van deze computer en raadt het hardwareprofiel aan dat erbij past. Dit leest alleen deze computer; er gaat niets over het netwerk.",
       "recommended": "Aanbevolen profiel:",
       "recommendedTag": "(aanbevolen)",
+      "notRecommendedTag": "(niet aanbevolen voor deze computer)",
+      "download": "download {{ download }}, ongeveer {{ disk }} vrij aangeraden, ongeveer {{ minutes }} min bij {{ speed }} Mbit/s",
       "choose": "Te gebruiken profiel",
       "confirm": "Dit profiel gebruiken",
-      "none": "Geen hardwareprofiel past bij deze computer. Probeer het opnieuw, of kijk in de documentatie welke profielen Polder meelevert."
+      "none": "Geen hardwareprofiel past bij deze computer. Probeer het opnieuw, of kijk in de documentatie welke hardwareprofielen er zijn."
     },
     "models": {
       "title": "De modellen installeren",
       "body": "De taalmodellen van het profiel:",
       "configsMissing": "De modellen zijn er, maar er ontbreekt configuratie. Download of importeer opnieuw: bestanden die er al zijn en kloppen worden niet opnieuw opgehaald, en de stap maakt de configuratie aan.",
       "download": "Downloaden van internet",
-      "downloadBody": "Polder downloadt de vastgelegde modelbestanden en controleert elk bestand met zijn controlegetal.",
+      "downloadBody": "{{ product }} downloadt de vastgelegde modelbestanden en controleert elk bestand met zijn controlegetal.",
       "downloadStart": "De modellen downloaden…",
       "network": {
         "title": "Dit gebruikt het netwerk",
         "body": "Downloaden maakt via HTTPS, en alleen voor deze download, verbinding met:",
         "cdn": "een vaste lijst downloadservers van Hugging Face waar huggingface.co de bestanden vandaan laat komen (de documentatie noemt ze onder \"Model downloads\")",
-        "nothingElse": "Polder stuurt geen documenten en geen vragen mee. Na de installatie maakt Polder geen verbindingen buiten deze computer.",
-        "sizes": "Bekende beperking: de grootte van de download staat er niet bij voordat die begint. De groottes verschijnen in de voortgang zodra een bestand begint.",
+        "nothingElse": "{{ product }} stuurt geen documenten en geen vragen mee. Na de installatie maakt het geen verbindingen buiten deze computer.",
+        "size": "De download is ongeveer {{ download }} (ongeveer {{ minutes }} min bij {{ speed }} Mbit/s); met ongeveer {{ disk }} vrij in de modellenmap is er ruimte over. Voordat de download begint, kijkt de installatie of die past, en stopt als dat niet zo is.",
+        "sizeUnknown": "Voordat de download begint, kijkt de installatie of die in de modellenmap past, en stopt als dat niet zo is. De groottes verschijnen in de voortgang zodra een bestand begint.",
         "confirm": "Ja, nu downloaden"
       },
       "pack": "Een modelpakket importeren",
-      "packBody": "Een modelpakket is een .zip met dezelfde vastgelegde bestanden, gemaakt op een andere computer. Polder controleert elk bestand voordat het dat gebruikt. Er gaat niets over het netwerk.",
+      "packBody": "Een modelpakket is een .zip met dezelfde vastgelegde bestanden, gemaakt op een andere computer. {{ product }} controleert elk bestand voordat het dat gebruikt. Er gaat niets over het netwerk.",
       "packPath": "Volledig pad van het modelpakket op deze computer",
       "packHint": "Op Windows begint het met de stationsletter, op macOS met /, bijvoorbeeld /Users/Shared/polder-models.zip. Kopieer een pakket van een netwerkshare eerst naar deze computer; pakketten op een share worden geweigerd. Het pad kopiëren: houd op macOS Option ingedrukt, klik met de rechtermuisknop op het bestand en kies \"Kopieer als padnaam\"; houd op Windows Shift ingedrukt, klik met de rechtermuisknop op het bestand en kies \"Als pad kopiëren\".",
       "found": {
@@ -92,28 +95,29 @@
     },
     "branding": {
       "title": "Maak het eigen",
-      "body": "Niet verplicht: de naam, de kleuren en het logo die mensen zien. Je kunt dit later allemaal veranderen onder Beheer → Instellingen."
+      "body": "Niet verplicht: de naam, de kleuren en het logo die mensen zien, en het grootste bestand dat ze kunnen uploaden. Je kunt dit later allemaal veranderen onder Beheer → Instellingen."
     },
     "folder": {
       "title": "Je documenten kiezen",
-      "body": "Polder antwoordt uit de documenten in één map op deze computer. Tot je er een kiest, gebruikt Polder een paar voorbeelddocumenten.",
+      "body": "{{ product }} antwoordt uit de documenten in één map op deze computer. Tot je er een kiest, gebruikt het een paar voorbeelddocumenten.",
       "current": "Nu:",
       "edited": "De configuratie van de documentenagent is met de hand aangepast; de wizard laat die met rust. Verander de map in dat bestand.",
       "path": "Volledig pad van de map",
       "hint": "Op Windows begint het met de stationsletter, op macOS met /, bijvoorbeeld /Users/Shared/Documents. Een map op een netwerkshare werkt, maar indexeren gaat dan trager en stopt zolang de share niet bereikbaar is.",
       "copyHint": "Het pad van een map kopiëren: klik op Windows 11 met de rechtermuisknop op de map en kies \"Als pad kopiëren\" (houd op Windows 10 Shift ingedrukt tijdens het klikken), of selecteer de map en druk op Ctrl+Shift+C; houd op macOS Option ingedrukt, klik met de rechtermuisknop op de map en kies \"Kopieer ... als padnaam\"; open op Linux de map in de bestandsbeheerder, druk op Ctrl+L en kopieer het pad. Plak het hier; aanhalingstekens rond het pad worden verwijderd.",
       "use": "Deze map gebruiken",
-      "keep": "Voorlopig de voorbeelddocumenten houden"
+      "keep": "Voorlopig de voorbeelddocumenten houden",
+      "office": "{{ product }} leest oudere Word- en Excel-bestanden (.doc, .xls) met de ingebouwde lezers. Is LibreOffice geïnstalleerd, dan kun je {{ product }} het later laten gebruiken voor deze bestanden, onder Beheer > Instellingen > Oudere Office-bestanden. Dat kan alleen waar {{ product }} de netwerktoegang van LibreOffice kan blokkeren: op macOS en op Linux met bubblewrap, niet op Windows. {{ product }} zet dit niet zelf aan."
     },
     "finish": {
-      "title": "Polder starten",
-      "body": "Polder start nu zijn diensten met dit profiel. Dat duurt een minuut; de eerste start van het taalmodel kan langer duren.",
+      "title": "{{ product }} starten",
+      "body": "{{ product }} start nu zijn diensten met dit profiel. Dat duurt een minuut; de eerste start van het taalmodel kan langer duren.",
       "profile": "Hardwareprofiel",
       "folder": "Documentenmap",
       "start": "Installatie afronden en starten",
       "changeBranding": "Huisstijl veranderen",
       "changeFolder": "De map veranderen",
-      "reloading": "Polder start zijn diensten…",
+      "reloading": "{{ product }} start zijn diensten…",
       "failed": "Het starten van de diensten is mislukt:",
       "waiting": "Wachten tot de diensten antwoorden:",
       "serviceOk": "klaar",
@@ -125,27 +129,27 @@
     },
     "index": {
       "title": "Je documenten indexeren",
-      "body": "Polder leest de documentenmap en bouwt de index op deze computer. Je kunt al vragen stellen terwijl dat loopt.",
+      "body": "{{ product }} leest de documentenmap en bouwt de index op deze computer. Je kunt al vragen stellen terwijl dat loopt.",
       "start": "De documenten indexeren"
     },
     "done": {
-      "title": "Polder is klaar",
+      "title": "{{ product }} is klaar",
       "started": "Het indexeren is begonnen.",
       "alreadyRunning": "Het indexeren loopt al.",
       "grow": "De antwoorden groeien mee met het indexeren: vraag nu, en vraag later opnieuw voor antwoorden uit documenten die nog niet geïndexeerd waren."
     },
     "finished": {
-      "title": "Polder is geïnstalleerd",
-      "body": "De installatie is eerder afgerond. Polder draait.",
+      "title": "{{ product }} is geïnstalleerd",
+      "body": "De installatie is eerder afgerond. {{ product }} draait.",
       "changeTitle": "Later iets veranderen",
       "changeBranding": "De naam, de kleuren, het logo en de assistent: Beheer → Instellingen.",
-      "changeFolder": "De documentenmap: hieronder, of later via Beheer → Documentenmap. Polder start de documentenagent zelf opnieuw als je de map wijzigt.",
-      "changeModels": "Het hardwareprofiel of de modellen: stop Polder, verwijder `state.json` in je gegevensmap van Polder en start Polder opnieuw; dan opent deze wizard. In een ontwikkelkopie: `python3 tools/setup.py --profile auto`.",
+      "changeFolder": "De documentenmap: hieronder, of later via Beheer → Documentenmap. {{ product }} start de documentenagent zelf opnieuw als je de map wijzigt.",
+      "changeModels": "Het hardwareprofiel of de modellen: stop {{ product }}, verwijder `state.json` in je gegevensmap van Polder en start {{ product }} opnieuw; dan opent deze wizard. In een ontwikkelkopie: `python3 tools/setup.py --profile auto`.",
       "folderTitle": "Documentenmap",
-      "restart": "Opgeslagen. Start Polder opnieuw zodat het de nieuwe map gebruikt: stop het (`Polder.cmd stop` op Windows, `./Polder.command stop` op macOS, `polder stop` in een ontwikkelkopie) en start het weer. Indexeer daarna de documenten.",
-      "applied": "Opgeslagen. Polder heeft de documentenagent opnieuw gestart; die leest nu deze map. Indexeer de documenten; documenten uit de vorige map verdwijnen uit de antwoorden.",
+      "restart": "Opgeslagen. Start {{ product }} opnieuw zodat het de nieuwe map gebruikt: stop het (`Polder.cmd stop` op Windows, `./Polder.command stop` op macOS, `polder stop` in een ontwikkelkopie) en start het weer. Indexeer daarna de documenten.",
+      "applied": "Opgeslagen. {{ product }} heeft de documentenagent opnieuw gestart; die leest nu deze map. Indexeer de documenten; documenten uit de vorige map verdwijnen uit de antwoorden.",
       "indexReads": "De volgende indexering leest:",
-      "restartFirst": "Start Polder eerst opnieuw; tot dan leest indexeren nog de vorige map.",
+      "restartFirst": "Start {{ product }} eerst opnieuw; tot dan leest indexeren nog de vorige map.",
       "indexTitle": "Indexeren"
     }
   },
@@ -167,21 +171,38 @@
     "rate": "{{ rate }}",
     "eta": "nog ongeveer {{ eta }}",
     "failed": "Deze stap is mislukt:",
-    "cancel": "Annuleren"
+    "cancel": "Annuleren",
+    "steps": {
+      "hardware": "Deze computer bekijken.",
+      "find-packs": "Zoeken naar modelpakketten.",
+      "find-libreoffice": "Zoeken naar een geïnstalleerde LibreOffice.",
+      "libreoffice": "LibreOffice controleren en de instelling opslaan.",
+      "download": "De modellen downloaden.",
+      "check": "Het modelpakket controleren.",
+      "import": "Het modelpakket importeren.",
+      "verify": "De modelbestanden controleren.",
+      "configs": "De configuratie aanmaken.",
+      "record": "Het hardwareprofiel opslaan.",
+      "filesystem-root": "De documentenmap opslaan.",
+      "restart": "De diensten opnieuw starten."
+    }
   },
   "path": {
     "empty": "Typ het volledige pad.",
     "tooLong": "Dit pad is te lang.",
-    "control": "Dit pad bevat tekens die niet zijn toegestaan."
+    "control": "Dit pad bevat tekens die niet zijn toegestaan.",
+    "whitespace": "Dit pad mag niet met een spatie beginnen of eindigen.",
+    "absolute": "Typ het volledige pad, beginnend met de stationsletter of met /.",
+    "refused": "Dit pad kan niet worden gebruikt. Controleer of dit het volledige pad op deze computer is."
   },
   "errors": {
-    "invalid": "Polder weigerde dit verzoek.",
+    "invalid": "{{ product }} weigerde dit verzoek.",
     "network_not_confirmed": "De download heeft je bevestiging van het netwerkgebruik nodig.",
-    "job_not_found": "Polder kent deze installatiestap niet meer; misschien is Polder opnieuw gestart.",
-    "busy": "Polder is bezig met een andere installatiestap, of is al geïnstalleerd.",
-    "not_ready": "Polder kan dit nog niet.",
-    "channel_error": "Polder gaf een onverwacht antwoord. Het logboek zegt meer.",
-    "unavailable": "De supervisor van Polder antwoordt niet. Start Polder met het startprogramma.",
-    "timeout": "De supervisor van Polder antwoordde niet op tijd. Probeer het opnieuw."
+    "job_not_found": "{{ product }} kent deze installatiestap niet meer; misschien is het opnieuw gestart.",
+    "busy": "{{ product }} is bezig met een andere installatiestap, of is al geïnstalleerd.",
+    "not_ready": "{{ product }} kan dit nog niet.",
+    "channel_error": "{{ product }} gaf een onverwacht antwoord. Het logboek zegt meer.",
+    "unavailable": "De supervisor van {{ product }} antwoordt niet. Start {{ product }} met het startprogramma.",
+    "timeout": "De supervisor van {{ product }} antwoordde niet op tijd. Probeer het opnieuw."
   }
 }

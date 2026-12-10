@@ -8,6 +8,8 @@
     "thread_not_found": "This conversation no longer exists.",
     "access_policy_unavailable": "The access settings cannot be read right now. Try again in a moment.",
     "fusion_unavailable": "{{ product }} is still starting, or the answer model is not running. Try again in a moment.",
+    "fusion_context_overflow": "This question needs more text than the answer model can read at once. An administrator can give the model a larger context.",
+    "fusion_failed": "The answer model could not answer this question. Try again.",
     "document_tool_missing": "Choose an analysis for the document.",
     "document_file_missing": "The file is empty or missing. Choose another file.",
     "document_too_large": "The file is too large.",
@@ -27,14 +29,23 @@
     "project_name_invalid": "The project name is empty, too long or contains characters that are not allowed.",
     "project_sources_conflict": "A project cannot be combined with other sources. Choose a project or the sources, not both.",
     "project_limit_reached": "You have reached the maximum number of projects. Delete a project to create a new one.",
+    "project_inbox_rename_refused": "Your inbox cannot be renamed.",
     "project_document_limit_reached": "This project holds the maximum number of documents. Delete a document to add another.",
     "project_storage_limit_reached": "Your projects have reached the storage limit. Delete documents to free up space.",
+    "project_document_name_conflict": "A document with this name, but different content, is already in this project.",
     "project_file_missing": "The file is empty or missing. Choose another file.",
-    "project_file_too_large": "The file is too large for a project.",
+    "project_file_too_large": "The file is too large for a project. An administrator can change the limit under Administration → Settings.",
     "project_type_not_allowed": "This file type is not allowed in a project.",
     "project_content_mismatch": "The content of the file does not match its file type.",
     "project_agent_unavailable": "The document service for projects cannot be reached. Nothing was changed. Try again later.",
-    "project_agent_error": "The document service for projects ran into a problem. Try again later."
+    "project_agent_error": "The document service for projects ran into a problem. Try again later.",
+    "upload_not_found": "This upload no longer exists.",
+    "upload_target_forbidden": "Only administrators can add files to the shared documents.",
+    "upload_target_unavailable": "The shared documents folder cannot take files right now. Check in Administration that the first folder of the index can be reached and written to.",
+    "upload_changed": "The file in the shared documents folder was changed after the upload, so it was not deleted.",
+    "calculation_requires_project": "Choose a project first: a calculation reads the documents of one project.",
+    "calculation_busy": "Another calculation is running. Try again when it is done.",
+    "calculation_unavailable": "Calculations are not available right now. Try again later or ask your administrator."
   },
   "access": {
     "no_access_role": "You no longer have access.",
@@ -87,7 +98,11 @@
     "no_sources_reached": "None of the sources could be reached.",
     "fusion_error": "The answer model reported an error.",
     "fusion_unavailable": "The local answer model is not available.",
-    "stream_failed": "Something went wrong while answering. Try again."
+    "fusion_context_overflow": "This question needs more text than the answer model can read at once. An administrator can give the model a larger context.",
+    "stream_failed": "Something went wrong while answering. Try again.",
+    "calculation_busy": "Another calculation is running. Try again when it is done.",
+    "calculation_time_limit": "The calculation took too long and was stopped. Try again with fewer documents.",
+    "calculation_unavailable": "Calculations are not available right now. Try again later or ask your administrator."
   },
   "answer": {
     "no_results": "No relevant information was found in the connected sources. Try rephrasing your question.",
@@ -107,7 +122,17 @@
   "settings": {
     "invalid": "Some values are not valid. Check the marked fields.",
     "locked": "These settings are locked in the server configuration.",
-    "invalid_logo": "The server refused the logo files. Choose the file again."
+    "invalid_logo": "The server refused the logo files. Choose the file again.",
+    "field": {
+      "length": "Use 1 to {{ max }} characters.",
+      "namePattern": "Start with a letter or digit. Use only letters, digits, spaces, and . ' -",
+      "invisible": "Do not use control, invisible, or line-break characters, or < and >.",
+      "braces": "Do not use { or } twice in a row.",
+      "color": "Use a color in the form #rrggbb.",
+      "contrast": "Not enough contrast with the background. Choose a darker or lighter color.",
+      "fileSize": "Use a whole number from 1 to {{ max }}.",
+      "invalid": "This value is not valid."
+    }
   },
   "chat": {
     "agentSkipped": "Source {{ source }} was skipped.",

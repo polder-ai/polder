@@ -711,6 +711,7 @@ function brandingProviders(): (Provider | EnvironmentProviders)[] {
       },
       assistant: { name: 'Berta', gender: 'female' },
       language: 'en',
+      projects: { maxFileSizeMb: 25 },
     },
     overridden: [],
     locked: false,
@@ -932,14 +933,14 @@ const CANDIDATES: Candidate[] = [
         name: 'closed',
         render: () =>
           mount(ChatInputMenuComponent, {
-            inputs: { items: [{ id: 'a', labelKey: 'chat.input.analyzePdf', icon: 'document' }] },
+            inputs: { items: [{ id: 'a', labelKey: 'chat.input.chatOnly', icon: 'document' }] },
           }),
       },
       {
         name: 'open',
         render: () =>
           mount(ChatInputMenuComponent, {
-            inputs: { items: [{ id: 'a', labelKey: 'chat.input.analyzePdf', icon: 'document' }] },
+            inputs: { items: [{ id: 'a', labelKey: 'chat.input.chatOnly', icon: 'document' }] },
             act: async (f) => {
               await clickTestId(f, 'composer-more');
               requireRendered(f, '[role="menu"]:not([hidden])');

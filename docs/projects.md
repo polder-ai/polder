@@ -52,8 +52,9 @@ Open the project, then drag files onto the page or choose "Choose files".
 | `doc`, `xls` | Word 97 and newer, and Excel 5.0 and newer. Polder reads text and numbers only: no images, and for a `.doc` only the main body (no headers, footers, footnotes, comments, or text boxes). It never runs LibreOffice on an upload. A password-protected file, Word 6.0/95 and older, and Excel 4.0 and older end as failed. |
 | `txt`, `md`, `html` | Must be UTF-8 (a byte-order mark is fine). See [Known issues](known-issues.md#projects). |
 
-The default size limit is 25 MB per file. The page shows the limits that apply on your server.
-Archives and other file types are refused.
+The default size limit is 25 MB per file. An administrator can change it under **Administration >
+Settings** (see [The largest file](#the-largest-file)). The page shows the limits that apply on
+your server. Archives and other file types are refused.
 
 Polder checks each file before it stores it. It looks at the extension and at the first bytes of
 the content, so a renamed file does not get through. A refused file shows one of these messages:
@@ -62,12 +63,55 @@ the content, so a renamed file does not get through. A refused file shows one of
 |---|---|
 | This file type is not allowed | The extension is not in the allowed list |
 | The content of the file does not match its file type | For example a `.pdf` that is not a PDF, a text file that is not UTF-8, or a `.doc` that is really a `.docx` (a `.doc` must be a Word file and an `.xls` an Excel file in the older format) |
-| The file is too large | The file is above the size limit |
+| The file is too large | The file is above the size limit. An administrator can raise it, see [The largest file](#the-largest-file). |
 | The file is empty or missing | There was nothing to upload |
 | You have reached the maximum number of projects | See [Limits](#limits) |
 | This project holds the maximum number of documents | See [Limits](#limits) |
 | Your projects have reached the storage limit | See [Limits](#limits) |
 | The document service for projects cannot be reached | The filesystem agent is down. Nothing was changed. Try again later. |
+
+### A file that is already in the project
+
+Polder compares each upload with the documents of the same project, never with other projects
+or with other users' documents. It compares the content (a SHA-256 hash), not the file's date,
+which copying a file can keep or change.
+
+| The upload has | Polder does |
+|---|---|
+| The same content as a document in the project, under any name | Adds nothing, and says that the file is already there and when it was added |
+| The same content as a document whose status is **Failed** | Adds it, and deletes the failed document, so a failed file can simply be uploaded again |
+| The name of a document in the project, with different content | Asks whether to replace the old document (suggested) or keep both. With several documents of that name, it says how many. |
+| Anything else | Adds it |
+
+**Replace** stores the new file first, then deletes the documents the question was about, as
+[Delete a document](#delete-documents-and-projects) does. From then on answers come from the new
+version only. If the filesystem agent cannot delete an old document, it stays in the list, the
+page says so, and you can delete it yourself. **Keep both** adds the file next to the old
+document. **Cancel** adds nothing.
+
+Replace checks the [limits](#limits) as if the old documents were already gone. If one of them
+cannot be deleted and the project or your storage is then over a limit, the new file is removed
+again and the page shows the limit message.
+
+Two names count as the same when they differ only in upper and lower case or in how the
+characters are encoded (Unicode NFKC, so an accented letter typed as one character or as a letter
+plus an accent, a ligature such as `ﬁ`, and full-width letters all match their plain forms).
+Some differences remain:
+
+- Polder keeps at most the first 255 characters of a file name. Two long names that differ only
+  after that are the same name to Polder.
+- Characters that Polder removes from names (control characters and text-direction overrides)
+  do not count.
+- Names that only look alike, such as a Latin `a` and a Cyrillic `а`, are different names.
+
+For API clients: `POST /api/projects/{id}/documents` without `onNameConflict` answers a name
+conflict with 409 `project_document_name_conflict`, whose `conflictingDocumentIds` lists the
+documents of that name. Send the file again with `onNameConflict=keep`, or with
+`onNameConflict=replace&replaceIds=<id>,<id>` to delete exactly those documents. Without
+`replaceIds`, replace deletes every document of that name. An upload whose content is already
+there answers 200 with `outcome: "duplicate"`.
+
+Documents that were added twice before this check existed stay until you delete one of them.
 
 ### Status of a document
 
@@ -123,8 +167,127 @@ The answer comes only from that project's documents, with citations. Polder does
 other sources while a project is selected, and a project cannot be combined with them yet. A
 citation shows the document's name and the excerpt. It shows no file path and no download link.
 
+### How many documents an answer uses
+
+A question about a whole project, such as "what is the average price over the year?", needs a
+passage from every document. Polder therefore takes the best passage of each document first, and
+only then a second passage of any document. It takes up to `projects.maxSources` passages (16 by
+default), and the fusion service shares the model's context among them
+(`fusion.contextBudgetTokens`), so each passage gets a shorter excerpt when there are many.
+
+When the answer used fewer documents than the project holds, it ends with a sentence such as
+"This answer uses 8 of the 13 documents in this project." Documents that are still being read or
+that failed count in that total too. For a question about a larger project, raise
+`projects.maxSources` (at most 50), and on a profile with a larger context (`ctx_size` 16384)
+raise `fusion.contextBudgetTokens` as well, for example to 12000.
+
 As with every answer, check what matters: a small local model can be wrong, and it can answer
 without a citation. See [Known issues](known-issues.md#answers-and-sources).
+
+## Calculations
+
+A question such as "what is the average price of item X over all periods?" needs every value, and
+arithmetic that is exactly right. An ordinary answer cannot promise either, so a project has
+calculations: Polder reads the value from every document and computes the figures in code.
+
+Calculations are a first version, and a result can be incomplete: not every layout can be read yet
+(for example PDF tables with several numbers on a line), and calculating over only some of the
+periods is not possible. Check the figures against the sources.
+
+1. In the composer, choose your project under "Answer from".
+2. Open the "+" menu and choose **Calculate**. A "Calculate" label appears in the box. Without a
+   selected project the item is unavailable.
+3. Ask your question, for example "What is the average price of Example grain A?" or "How much did
+   it rise from the first period to the last?"
+
+While Polder reads the documents, the chat shows how far it is, such as "7 of 13 read". Stop
+cancels the calculation. The label applies to one question: the next one is an ordinary question
+again, unless you choose **Calculate** once more.
+
+Polder can calculate the average, the total, the lowest and the highest value (with the
+documents it is in), and the change from the first to the last period. The order of the periods
+comes from the period or date in the documents' names, such as `Price list P3.xlsx`,
+`periode 03.pdf`, `week 12.docx`, `2026-01.xlsx` or `prices January 2026.pdf`. A number without
+a period word (`Supplier 3`) is not a period. When the names do not give one clear order (a name
+without a period, two documents with the same period, a mix such as weeks and dates, or a date
+such as `03-04-2026` that could be 3 April or 4 March), Polder does not calculate the change and
+says so.
+
+Polder reads `.xlsx`, `.pdf`, `.docx`, `.txt` and `.md` documents. In an `.xlsx`, it reads the
+cell itself, with its number format and currency, so an empty column or a merged header does not
+shift the values; hidden sheets, rows and columns are not read. In text, Dutch notation (`0,214`,
+`1.234,5`) and English notation (`0.214`, `1,234.5`) are both read; each document's other numbers
+tell which one it uses. Negative amounts such as `-500`, `500-` and `(500)` are read as
+negative.
+
+The answer has three parts:
+
+- the figures, with a short explanation;
+- a table with the value from each document and a citation, which shows where in the document the
+  value was found;
+- a line such as "Used 12 of 13 documents. Not used: period-13.xlsx (no value found)."
+
+When some documents are not counted, a bold line directly under the figures says so: "This result
+is incomplete: 1 of 13 documents is not counted (see below)." Every calculation answer, also one
+without a result, ends with a short note that calculations are a first version.
+
+Polder would rather leave a document out than count a value it is not sure of. A document is not
+used, and the answer says why, when:
+
+- no value is found in it;
+- it holds more than one value that could be meant, such as the item in two rows, two columns
+  for the same measure (such as "Budget price" and "Actual price"), or a second line that names
+  the item;
+- a number in it can be read in two ways, such as `12,345` in a document that does not show
+  whether it writes Dutch or English numbers, or `- 500`, where the dash may or may not be a
+  minus;
+- its value has no currency (or unit) where the other documents have one;
+- its column headers, the value's row, a title above them, or a note such as "All amounts
+  x 1.000" say the figures are in thousands or millions ("x 1.000", "kEUR", "mln");
+- its file type is not read for calculations yet (`.doc`, `.xls`, `.html`);
+- it is larger than one calculation reads;
+- it could not be read (for example a spreadsheet formula without a saved result), or is still
+  being processed.
+
+Polder gives no result, and says why, when:
+
+- the question does not say clearly what to calculate;
+- the documents give the values in different currencies or different units;
+- no document has a value;
+- the question asks about some of the periods only (not possible yet: ask about all documents);
+- only the change was asked, and the documents' names do not give the order of the periods, or
+  fewer than two documents have a value;
+- the project holds more documents than one calculation reads (50 by default).
+
+How it works: the filesystem agent reads the values from the documents without a language model,
+and computes the figures with exact decimals; the figures in the answer are always written by
+code. The model reads only your question, to learn what to calculate. An administrator can also
+let it add a short explanation after the figures (`projects.calculation.explain`, off by
+default); it never sees a document or its name. Text in a document can therefore not change the
+calculation. A reloaded chat shows the answer and its citations.
+
+One calculation runs at a time: while one runs, another is refused with "Another calculation is
+running". A calculation stops after 2 minutes.
+
+Calculations are on by default. An administrator can switch them off in the filesystem agent's
+configuration (`projects.calculation.enabled: false`); the **Calculate** item then does not appear.
+The gateway waits up to `projects.calculateTimeoutMs` in `polder.yaml` (150000 ms by default) for a
+calculation. For the reasoning, read
+[ADR 0023](adr/0023-calculations-over-project-documents.md).
+
+## Your personal inbox
+
+A user who is not an administrator can add a file from the chat box without choosing a project
+first. With no project chosen under the box, the "+" menu offers "Add to my inbox (only you)".
+The file goes to your personal inbox: a project of your own that Polder creates the first time you
+use it, and that only you can ask about ([ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md)).
+
+- The inbox appears in your project list as "My inbox" ("Mijn inbox" in Dutch) and works like
+  any project: choose it under the box to ask about its files.
+- You have one inbox. Two tabs that add a first file at the same moment use the same one.
+- It does not count toward `projects.maxProjectsPerUser`, so you can still add a file when you have
+  the maximum number of projects. Its files do count toward `projects.maxBytesPerUser`.
+- You cannot rename it. You can delete it; the next file you add creates a new one.
 
 ## Delete documents and projects
 
@@ -148,19 +311,58 @@ for how the copy works), then restart Polder.
 | Key | Default | Meaning |
 |---|---|---|
 | `projects.enabled` | `true` | Turns projects on or off. Off answers every `/api/projects` route with 404 and hides the page. |
-| `projects.maxFileSizeMb` | `25` | Largest upload in megabytes |
+| `projects.maxFileSizeMb` | `25` | Largest upload in megabytes, at most 100. A value saved in the web app wins, see [The largest file](#the-largest-file). |
 | `projects.allowedExtensions` | `pdf, docx, xlsx, txt, md, html, doc, xls` | File types you accept. Only these eight exist; leave out the ones you do not want. |
 | `projects.maxDocumentsPerProject` | `200` | Documents in one project |
 | `projects.maxProjectsPerUser` | `50` | Projects per user |
 | `projects.maxBytesPerUser` | `1073741824` (1 GiB) | Total size of one user's documents |
 | `projects.timeoutMs` | `30000` | Timeout of one call to the filesystem agent |
 | `projects.topK` | `8` | Passages taken from the project for each question (1 to 50) |
+| `projects.maxSources` | `16` | A project with more documents than `topK` gets up to this many passages, so each document can be represented (1 to 50) |
 | `projects.scoreFloor` | not set | Drops passages that score below this value |
 
-The filesystem agent checks the file size and the file types again, with its own `projects:`
-section in `agents/filesystem/config.yaml` (`max_file_size_mb`, `allowed_extensions`). Keep the
-two in line: when you raise the size limit, raise it in both files. See the
+The filesystem agent checks the file size and the file types again. The gateway sends it the size
+limit that applies with each upload, so the agent's own `max_file_size_mb` in
+`agents/filesystem/config.yaml` no longer has to match. The file types come from its own
+`projects:` section (`allowed_extensions`): keep that list in line with `projects.allowedExtensions`.
+See the
 [agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#projects).
+
+### The largest file
+
+An administrator sets the largest file under **Administration > Settings**, in the **Files**
+section, or in the setup wizard's branding step. It takes a whole number of megabytes from 1 to
+100, and applies from the next upload on, without a restart. Empty the field and save to go back
+to `projects.maxFileSizeMb` from `polder.yaml`.
+
+This one value is the limit everywhere a project file is checked:
+
+- the web app, before it sends a file;
+- the gateway, while the file comes in;
+- the filesystem agent, which gets the value with each upload and stores nothing larger;
+- the agent's parsers. They read every project file the upload let in: the per-type caps of the
+  documents folder (`parsers.extensions.<type>.max_bytes_mb` in the agent's `config.yaml`, 20 MB
+  for `.doc` and `.xls` by default) do not apply to project files.
+
+That is also why an updated installation needs no file edits: its configuration files may still
+hold the values from first setup, but the saved setting wins.
+
+Reading a file takes much more memory than the file's size: a spreadsheet or a long PDF can need
+ten times its size or more. Raise the limit only on a computer with plenty of memory. The agent's
+time and memory limit per file (`parsers.file_timeout_s` and `parsers.file_memory_limit_mb`, see
+the [agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md))
+still applies: a file that needs more ends as failed with "The content of this file is too large
+to process".
+
+The setting does not cover two other limits, which stay in the configuration files:
+
+- **The documents folder.** Files the agent indexes from the folder keep
+  `sources.max_file_size_mb` (100 MB) and the per-type caps in `agents/filesystem/config.yaml`.
+  A folder can hold thousands of files that are read in parallel, so its caps protect the memory
+  of the whole computer.
+- **Document analysis of a PDF in the chat.** It keeps `documentTools.maxFileSizeMb` in
+  `polder.yaml` (25 MB): the document-tools service reads the whole file for one job and does not
+  keep it.
 
 **Upgrading.** `doc` and `xls` are new in the default list. A list that is exactly the one
 beta.1 and beta.2 shipped, `pdf, docx, xlsx, txt, md, html` in that order, counts as unchanged and

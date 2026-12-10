@@ -13,7 +13,13 @@ One job:
 1. every ``queued`` document is parsed with the agent's own parsers
    (:func:`~polder_agent_filesystem.processor.parser_registry.extract_document`: redaction, the
    OOXML zip-bomb guard, OCR, defusedxml) into ``indexing``, or ends ``failed`` with an error code
-   from shared-types ``PROJECT_DOCUMENT_ERROR_CODES``. No classification and no LLM call.
+   from shared-types ``PROJECT_DOCUMENT_ERROR_CODES``. No classification and no LLM call. The
+   parse runs in a child process with the agent's limits (``processor/isolation.py``): a file
+   over ``parsers.file_memory_limit_mb``, or over ``parsers.file_timeout_s`` (at most half of
+   ``projects.job_timeout_s``, so it ends before the job limit ends the whole job), ends
+   ``failed`` with ``too_large``, the code for a file over a parse limit. When no parse process
+   can start at all (a broken installation, a memory cap too low for Python), the job fails with
+   that error and the documents stay ``queued``: it is not their fault, so no attempt is counted.
 2. the new documents are embedded into the project's one shard: appended
    (``add_documents_incremental``) when nothing else changed, or the shard is rebuilt
    (``rebuild_from``, which reuses every stored vector) when a deletion left vectors to drop or
@@ -27,21 +33,27 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
-from polder_agent_filesystem.config import ParserExtensionConfig, ParsersConfig, Settings
-from polder_agent_filesystem.processor.parser_registry import (
-    EmptyContentError,
-    OversizedError,
-    ParseError,
-    UnsupportedFormatError,
-    extract_document,
-    sniff_matches_extension,
+from polder_agent_filesystem.config import (
+    PROJECT_MAX_FILE_SIZE_MB_CEILING,
+    ParserExtensionConfig,
+    ParsersConfig,
+    Settings,
 )
+from polder_agent_filesystem.processor.isolation import (
+    CRASHED,
+    FAILED,
+    ParseLimits,
+    ParseProcessError,
+    ParseProcesses,
+    Stopped,
+)
+from polder_agent_filesystem.processor.parser_registry import sniff_matches_extension
 from polder_agent_filesystem.projects import (
     ERROR_FILE_MISSING,
     ERROR_INDEX_FAILED,
-    ERROR_NO_TEXT,
     ERROR_PARSE_FAILED,
     ERROR_TOO_LARGE,
     ERROR_UNSUPPORTED_TYPE,
@@ -51,6 +63,7 @@ from polder_agent_filesystem.projects import (
     STATUS_QUEUED,
     STATUS_READY,
 )
+from polder_agent_filesystem.projects.parse_worker import UploadOutcome, parse_upload
 from polder_agent_filesystem.projects.store import (
     SHARD_DOMAIN,
     InvalidIdError,
@@ -63,7 +76,6 @@ from polder_agent_filesystem.projects.store import (
     remove_media_files,
 )
 from polder_agent_filesystem.rag.index_manager import IndexManager, _shard_paths
-from polder_agent_filesystem.storage.models import MediaCounters
 from polder_sdk.metadata import load_shard_metadata
 
 logger = logging.getLogger("filesystem.projects.ingest")
@@ -91,21 +103,43 @@ def doc_key(record: dict) -> str | None:
 def project_parsers(settings: Settings) -> ParsersConfig:
     """The agent's parser settings with exactly the project file types switched on.
 
-    Per-type limits (``max_pages``, ``max_bytes_mb``, ...) come from ``parsers.extensions``
-    when the type is configured there; ``include_globs`` (a scan filter) never applies, and
-    the native parsers always run (project types never need LibreOffice).
+    Per-type limits (``max_pages``, ``max_rows_per_sheet``, ...) come from
+    ``parsers.extensions`` when the type is configured there; ``include_globs`` (a scan filter)
+    never applies, and the native parsers always run (project types never need LibreOffice).
+    The size cap is not the type's ``max_bytes_mb`` but PROJECT_MAX_FILE_SIZE_MB_CEILING: the
+    upload was already held to the size setting that applied, so a parser never refuses for
+    size a file the upload let in (a 20 MB ``.doc`` cap under a 25 MB upload limit did, #307).
+    The per-parse time and memory limits (:func:`parse_limits`) still guard the parse.
     """
     extensions: dict[str, ParserExtensionConfig] = {}
     for ext in settings.projects.allowed_extensions:
         base = settings.parsers.extensions.get(ext) or ParserExtensionConfig()
-        extensions[ext] = replace(base, enabled=True, method="native", include_globs=[])
+        extensions[ext] = replace(
+            base,
+            enabled=True,
+            method="native",
+            include_globs=[],
+            max_bytes_mb=PROJECT_MAX_FILE_SIZE_MB_CEILING,
+        )
     return replace(settings.parsers, extensions=extensions)
 
 
+def parse_limits(settings: Settings) -> ParseLimits:
+    """The agent's parse limits, with the time limit below the job's own (see the docstring)."""
+    return ParseLimits(
+        timeout_s=min(settings.parsers.file_timeout_s, settings.projects.job_timeout_s / 2),
+        memory_mb=settings.parsers.file_memory_limit_mb,
+        log_level=settings.logging.level,
+    )
+
+
 def _parse(
-    settings: Settings, paths: ProjectPaths, doc: dict[str, Any]
+    settings: Settings,
+    paths: ProjectPaths,
+    doc: dict[str, Any],
+    runner: ParseProcesses[tuple[str, str], UploadOutcome],
 ) -> tuple[str | None, str, list[dict]]:
-    """Parse one stored upload. Returns (error code or None, text, harvested media)."""
+    """Parse one stored upload in ``runner``: (error code or None, text, harvested media)."""
     document_id = doc["id"]
     extension = doc["extension"]
     try:
@@ -116,34 +150,18 @@ def _parse(
         return ERROR_FILE_MISSING, "", []
     if not sniff_matches_extension(path, extension):
         return ERROR_UNSUPPORTED_TYPE, "", []
-    media_cfg = replace(settings.media, dir=str(paths.media_dir))
-    try:
-        parsed = extract_document(
-            str(path),
-            extension,
-            project_parsers(settings),
-            media_cfg,
-            MediaCounters(),
-            max_file_size_mb=settings.projects.max_file_size_mb,
-        )
-    except OversizedError:
+    outcome = runner.run((str(path), extension))
+    if isinstance(outcome, Stopped):
+        # Over a limit is too_large (the content exceeds a parse limit); a crash or an
+        # unexpected failure of the parse process is parse_failed. The reason names no file.
+        logger.info("Project document %s: parse stopped: %s", document_id, outcome.message)
+        if outcome.kind in (CRASHED, FAILED):
+            return ERROR_PARSE_FAILED, "", []
         return ERROR_TOO_LARGE, "", []
-    except EmptyContentError:
-        return ERROR_NO_TEXT, "", []
-    except UnsupportedFormatError as exc:
-        # Intact but unreadable (password-protected, Word 95, RTF saved as .doc, ...).
-        # The wire contract has no separate code for it, so it is parse_failed; the
-        # reason code says which kind it was and never quotes the document.
-        logger.debug("Project document %s: unsupported format (%s)", document_id, exc.reason)
-        return ERROR_PARSE_FAILED, "", []
-    except ParseError as exc:
-        # Only the exception type: a parser's message may quote the document.
-        logger.debug("Project document %s: parse error %s", document_id, type(exc).__name__)
-        return ERROR_PARSE_FAILED, "", []
-    except Exception as exc:  # one bad file must never end the job
-        logger.debug("Project document %s: unexpected %s", document_id, type(exc).__name__)
-        return ERROR_PARSE_FAILED, "", []
-    return None, parsed.text, parsed.media
+    code, text, media, detail = outcome
+    if code is not None and detail:
+        logger.debug("Project document %s: %s", document_id, detail)
+    return code, text, media
 
 
 def _shard_document_ids(mgr: IndexManager) -> set[str]:
@@ -255,28 +273,54 @@ def ingest_project(
                 "Project %s: %d interrupted document(s) queued again", project_id, interrupted
             )
 
-        for doc in db.documents_with_status(STATUS_QUEUED):
-            document_id = doc["id"]
-            if not db.set_status(document_id, STATUS_PARSING, only_from=[STATUS_QUEUED]):
-                continue  # deleted meanwhile
-            code, text, media = _parse(settings, paths, doc)
-            if code is not None:
-                db.set_status(document_id, STATUS_FAILED, code, only_from=[STATUS_PARSING])
-                result.fail(code)
-                logger.info("Project %s: document %s failed: %s", project_id, document_id, code)
-                continue
-            if db.store_parsed(document_id, text, media):
-                result.parsed += 1
-                logger.info(
-                    "Project %s: document %s parsed (%d bytes, sha256 %s, %d image(s))",
-                    project_id,
-                    document_id,
-                    doc["size_bytes"],
-                    doc["sha256"],
-                    len(media),
-                )
+        worker = partial(
+            parse_upload,
+            parsers=project_parsers(settings),
+            media_cfg=replace(settings.media, dir=str(paths.media_dir)),
+            max_file_size_mb=PROJECT_MAX_FILE_SIZE_MB_CEILING,
+        )
+        # No parse process starts while nothing is queued.
+        no_parser: ParseProcessError | None = None
+        with ParseProcesses(worker, parse_limits(settings)) as runner:
+            for doc in db.documents_with_status(STATUS_QUEUED):
+                document_id = doc["id"]
+                if not db.set_status(document_id, STATUS_PARSING, only_from=[STATUS_QUEUED]):
+                    continue  # deleted meanwhile
+                try:
+                    code, text, media = _parse(settings, paths, doc, runner)
+                except ParseProcessError as exc:
+                    # No parse process could start: a fault of this system, not of the
+                    # document. It goes back to the queue, so the failed job that follows
+                    # counts no attempt against it (record_failed_job counts ``parsing``).
+                    db.set_status(document_id, STATUS_QUEUED, only_from=[STATUS_PARSING])
+                    no_parser = exc
+                    break
+                if code is not None:
+                    db.set_status(document_id, STATUS_FAILED, code, only_from=[STATUS_PARSING])
+                    result.fail(code)
+                    logger.info("Project %s: document %s failed: %s", project_id, document_id, code)
+                    continue
+                if db.store_parsed(document_id, text, media):
+                    result.parsed += 1
+                    logger.info(
+                        "Project %s: document %s parsed (%d bytes, sha256 %s, %d image(s))",
+                        project_id,
+                        document_id,
+                        doc["size_bytes"],
+                        doc["sha256"],
+                        len(media),
+                    )
 
         _index(settings, paths, db, result, embedder)
+
+    if no_parser is not None:
+        logger.error(
+            "Project %s: the job stops, no parse process could start (%s); the queued "
+            "documents stay queued and are not counted as failed",
+            project_id,
+            no_parser,
+        )
+        raise no_parser
 
     logger.info(
         "Project %s: job done: %d parsed, %d ready, failed %s%s",

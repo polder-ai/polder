@@ -15,18 +15,38 @@
  * it, newest change first.
  */
 
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import {
+  HttpClient,
+  HttpErrorResponse,
+  type HttpEvent,
+  HttpEventType,
+  HttpParams,
+} from '@angular/common/http';
 import { Service, inject, signal } from '@angular/core';
-import { type Observable, type OperatorFunction, catchError, tap, throwError } from 'rxjs';
+import {
+  EMPTY,
+  type Observable,
+  type OperatorFunction,
+  catchError,
+  filter,
+  map,
+  mergeMap,
+  of,
+  tap,
+  throwError,
+} from 'rxjs';
 import {
   type CreateProjectRequest,
   type CreateProjectResponse,
   type DeleteProjectDocumentResponse,
   type DeleteProjectResponse,
   type ListProjectsResponse,
+  PROJECT_NAME_CONFLICT_PARAM,
+  PROJECT_REPLACE_IDS_PARAM,
   PROJECT_UPLOAD_FIELD,
   type Project,
   type ProjectDetailResponse,
+  type ProjectNameConflictChoice,
   type RenameProjectRequest,
   type RenameProjectResponse,
   type UploadProjectDocumentResponse,
@@ -34,6 +54,15 @@ import {
 
 import { environment } from '../../environments/environment';
 import { AccessDeniedError, accessDeniedBody, injectReportAccessDenied } from './access.util';
+
+/** The answer of an upload. */
+export interface ProjectUploadDone {
+  type: 'done';
+  response: UploadProjectDocumentResponse;
+}
+
+/** What an upload reports while it runs: the sending progress, then the answer. */
+export type ProjectUploadEvent = { type: 'progress'; percent: number | null } | ProjectUploadDone;
 
 @Service()
 export class ProjectsService {
@@ -68,6 +97,17 @@ export class ProjectsService {
     );
   }
 
+  /**
+   * The caller's personal inbox (ADR 0020), found or created by the gateway (201 created, 200
+   * existing); stored in the list like any project.
+   */
+  inbox(): Observable<CreateProjectResponse> {
+    return this.http.post<CreateProjectResponse>(`${this.baseUrl}/api/projects/inbox`, null).pipe(
+      this.policyErrors<CreateProjectResponse>(),
+      tap((res) => this.store(res.project)),
+    );
+  }
+
   /** The project with its documents and their live status. Refreshes the project in the list. */
   detail(id: string): Observable<ProjectDetailResponse> {
     return this.http.get<ProjectDetailResponse>(`${this.baseUrl}/api/projects/${seg(id)}`).pipe(
@@ -93,19 +133,76 @@ export class ProjectsService {
     );
   }
 
-  /** Uploads one file (multipart, field PROJECT_UPLOAD_FIELD); the answer is 202, parsing continues in the background. */
-  upload(id: string, file: File): Observable<UploadProjectDocumentResponse> {
+  /**
+   * Uploads one file (multipart, field PROJECT_UPLOAD_FIELD); the answer is 202, parsing
+   * continues in the background, or 200 with outcome `duplicate` when the project already
+   * holds this content. Without `onNameConflict` the gateway asks: a name the project already
+   * holds with other content fails with 409 `project_document_name_conflict` (with the ids of
+   * those documents); send the upload again with `replace` and the ids the user agreed to
+   * replace (`replaceIds`, only with `replace`), or with `keep`.
+   */
+  upload(
+    id: string,
+    file: File,
+    onNameConflict?: ProjectNameConflictChoice,
+    replaceIds: readonly string[] = [],
+  ): Observable<UploadProjectDocumentResponse> {
+    return this.uploadWithProgress(id, file, onNameConflict, replaceIds).pipe(
+      filter((event): event is ProjectUploadDone => event.type === 'done'),
+      map((event) => event.response),
+    );
+  }
+
+  /**
+   * Like {@link upload}, but emits a `progress` event while the file is sent (the share of the
+   * bytes that left, 0 to 100, or null when the browser does not know the total) and then
+   * one `done` event with the answer.
+   */
+  uploadWithProgress(
+    id: string,
+    file: File,
+    onNameConflict?: ProjectNameConflictChoice,
+    replaceIds: readonly string[] = [],
+  ): Observable<ProjectUploadEvent> {
     const form = new FormData();
     form.append(PROJECT_UPLOAD_FIELD, file, file.name);
+    let params: HttpParams | undefined;
+    if (onNameConflict) {
+      params = new HttpParams().set(PROJECT_NAME_CONFLICT_PARAM, onNameConflict);
+      if (onNameConflict === 'replace' && replaceIds.length > 0) {
+        params = params.set(PROJECT_REPLACE_IDS_PARAM, replaceIds.join(','));
+      }
+    }
     // No Content-Type: the browser sets the multipart boundary itself.
     return this.http
       .post<UploadProjectDocumentResponse>(
         `${this.baseUrl}/api/projects/${seg(id)}/documents`,
         form,
+        { params, observe: 'events', reportProgress: true },
       )
       .pipe(
-        this.policyErrors<UploadProjectDocumentResponse>(),
-        tap((res) => this.store(res.project)),
+        this.policyErrors<HttpEvent<UploadProjectDocumentResponse>>(),
+        mergeMap((event): Observable<ProjectUploadEvent> => {
+          if (event.type === HttpEventType.UploadProgress) {
+            const percent = event.total
+              ? Math.min(100, Math.round((event.loaded / event.total) * 100))
+              : null;
+            return of({ type: 'progress', percent });
+          }
+          if (event.type === HttpEventType.Response) {
+            // A 2xx without a body is not an answer: end in an error (shown as a failure)
+            // rather than complete without `done`, which would leave the caller waiting.
+            return event.body
+              ? of({ type: 'done', response: event.body })
+              : throwError(() => new Error('The upload answer has no body.'));
+          }
+          return EMPTY;
+        }),
+        tap((event) => {
+          if (event.type === 'done') {
+            this.store(event.response.project);
+          }
+        }),
       );
   }
 

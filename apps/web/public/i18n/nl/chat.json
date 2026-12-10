@@ -6,14 +6,53 @@
     "placeholderNamed": "Stel {{ assistant }} een vraag…",
     "sendLabel": "Vraag versturen",
     "more": "Meer acties",
-    "analyzePdf": "PDF analyseren",
+    "chatOnly": "Alleen in dit gesprek (niet bewaard)",
+    "addToProject": "Toevoegen aan project {{ name }} (alleen jij)",
+    "addToProjectNone": "Toevoegen aan een project (kies er eerst een onder het invoervak)",
+    "addToInbox": "Toevoegen aan mijn inbox (alleen jij)",
+    "projectFileInput": "Kies een bestand om aan het project toe te voegen",
     "stop": "Antwoord stoppen",
-    "dropOverlay": "Sleep een PDF om te uploaden"
+    "dropOverlay": "Sleep een PDF om te uploaden",
+    "addToShared": "Toevoegen aan gedeelde documenten (iedereen kan het zien)",
+    "sharedFileInput": "Kies een bestand om toe te voegen aan de gedeelde documenten",
+    "calculate": "Berekenen",
+    "calculateHint": "Eerste versie: gemiddelde, totaal, laagste of hoogste over de documenten van het project",
+    "calculateNone": "Kies eerst een project onder het invoervak",
+    "calculatePill": "Berekenen",
+    "calculateRemove": "Berekenen weghalen",
+    "placeholderCalculate": "Wat moet er berekend worden? Bijvoorbeeld: de gemiddelde prijs van artikel X"
   },
   "filePill": {
     "group": "Bijgevoegd bestand",
     "remove": "Bestand verwijderen",
     "privacy": "Document wordt lokaal verwerkt en na de extractie verwijderd."
+  },
+  "upload": {
+    "uploading": "Uploaden {{ percent }}%",
+    "uploadingUnknown": "Uploaden…",
+    "reading": "Inlezen…",
+    "indexing": "Indexeren…",
+    "ready": "Klaar om vragen over te stellen",
+    "duplicate": "Staat al in dit project",
+    "failed": "Mislukt: {{ reason }}",
+    "inboxFailed": "je inbox kon niet worden geopend. Voeg het bestand opnieuw toe.",
+    "gone": "Het document staat niet meer in het project.",
+    "retry": "Opnieuw proberen",
+    "retryLabel": "Opnieuw proberen om {{ name }} toe te voegen",
+    "removeLabel": "{{ name }} uit deze lijst halen",
+    "cancelLabel": "{{ name }} niet toevoegen",
+    "notReplaced": "{{ name }} is toegevoegd, maar het oudere document dat het vervangt kon niet worden verwijderd. Het staat nog in project {{ project }}; verwijder het daar als je het niet meer nodig hebt.",
+    "notReplacedMany": "{{ name }} is toegevoegd, maar {{ count }} oudere documenten die het vervangt konden niet worden verwijderd. Ze staan nog in project {{ project }}; verwijder ze daar als je ze niet meer nodig hebt.",
+    "announce": {
+      "started": "{{ name }} wordt geüpload naar project {{ project }}.",
+      "ready": "{{ name }} is klaar om over te vragen.",
+      "duplicate": "{{ name }} staat al in project {{ project }}.",
+      "readyElsewhere": "{{ name }} staat klaar in project {{ project }}. Kies dat project onder \"Antwoord uit\" om erover te vragen.",
+      "sharedStarted": "{{ name }} wordt toegevoegd aan de gedeelde documenten.",
+      "sharedReady": "{{ name }} staat in de gedeelde documenten en is klaar om naar te vragen."
+    },
+    "waiting": "Wacht op de volgende indexering",
+    "indexingFiles": "Indexeren… {{ done }} van {{ total }} bestanden"
   },
   "loading": {
     "label": "Bezig met antwoord opstellen..."
@@ -46,8 +85,15 @@
       "projectFetching": "Project doorzoeken...",
       "projectDone": "Projectdocumenten gelezen",
       "projectSkipped": "Project overgeslagen",
+      "incognitoFetching": "Je incognitobestanden doorzoeken...",
+      "incognitoDone": "Incognitobestanden gelezen",
+      "incognitoSkipped": "Incognitobestanden overgeslagen",
       "fusionStart": "Antwoorden combineren...",
-      "fusionStreaming": "Antwoord opstellen..."
+      "fusionStreaming": "Antwoord opstellen...",
+      "calculationStart": "Berekening begrijpen...",
+      "calculationReading": "Documenten lezen...",
+      "calculationReadingProgress": "{{ done }} van {{ total }} gelezen",
+      "calculationExplaining": "Berekenen..."
     }
   },
   "documents": {
@@ -139,5 +185,13 @@
     "manage": "Projecten beheren",
     "loadFailed": "Je projecten konden niet worden geladen.",
     "retry": "Opnieuw proberen"
+  },
+  "sharedUpload": {
+    "confirm": {
+      "title": "Toevoegen aan de gedeelde documenten?",
+      "message": "Bestanden die je zo toevoegt, worden opgeslagen in {{ folder }}. Iedereen die in de gedeelde documenten mag zoeken, kan ze vinden en lezen, en de volgende indexering verwerkt ze zoals elk ander bestand daar. Als deze map synchroniseert met een clouddienst zoals OneDrive, iCloud Drive of Dropbox, verlaten de bestanden ook deze computer.",
+      "messageNoFolder": "Bestanden die je zo toevoegt, worden opgeslagen in de map met gedeelde documenten, de eerste map van de index. Iedereen die in de gedeelde documenten mag zoeken, kan ze vinden en lezen. Als deze map synchroniseert met een clouddienst zoals OneDrive, iCloud Drive of Dropbox, verlaten de bestanden ook deze computer.",
+      "ok": "Bestanden toevoegen"
+    }
   }
 }

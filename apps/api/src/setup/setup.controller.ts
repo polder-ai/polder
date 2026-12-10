@@ -12,6 +12,12 @@
  *   - POST /api/setup/models/find-packs starts or reuses the search for model packs on this
  *                                       computer (SetupJob, result SetupFindPacksResult); 202
  *   - POST /api/setup/folder            {path}; 202
+ *   - POST /api/setup/libreoffice/find  starts or reuses the search for an installed LibreOffice
+ *                                       and the stored choice (SetupJob, result
+ *                                       SetupFindLibreOfficeResult); 202
+ *   - POST /api/setup/libreoffice       {enabled: true, path} or {enabled: false}: switches the
+ *                                       installed LibreOffice for .doc and .xls on or off (202;
+ *                                       ADR 0021)
  *   - GET  /api/setup/jobs/:id          a job's state, progress and result
  *   - POST /api/setup/jobs/:id/cancel   cancels it; answers the job as it is now
  *   - POST /api/setup/finish            run-all reloads (202; follow it in the status)
@@ -54,6 +60,7 @@ import {
   parseFolderRequest,
   parseImportRequest,
   parseJobId,
+  parseLibreOfficeRequest,
 } from './setup.dto';
 import { SetupService } from './setup.service';
 import { SingleUserGuard } from './single-user.guard';
@@ -107,6 +114,20 @@ export class SetupController {
   @Header('Cache-Control', 'no-store')
   folder(@Body() body: unknown): Promise<SetupJobRef> {
     return this.setup.setFolder(parseFolderRequest(body));
+  }
+
+  @Post('libreoffice/find')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Header('Cache-Control', 'no-store')
+  findLibreOffice(): Promise<SetupJob> {
+    return this.setup.findLibreOffice();
+  }
+
+  @Post('libreoffice')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Header('Cache-Control', 'no-store')
+  libreOffice(@Body() body: unknown): Promise<SetupJobRef> {
+    return this.setup.setLibreOffice(parseLibreOfficeRequest(body));
   }
 
   @Get('jobs/:id')

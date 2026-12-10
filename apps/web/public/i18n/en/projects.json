@@ -1,6 +1,7 @@
 {
   "title": "Projects",
   "back": "Back to chat",
+  "inboxName": "My inbox",
   "list": {
     "heading": "Your projects",
     "intro": "A project is a private collection of your own documents. Choose a project in the chat to get answers from its documents only.",
@@ -45,8 +46,19 @@
       "dismiss": "Dismiss",
       "dismissLabel": "Dismiss the message about {{ name }}",
       "typeNotAllowed": "This file type is not allowed. Allowed types: {{ types }}.",
-      "tooLarge": "The file is too large (at most {{ maxMb }} MB).",
-      "empty": "The file is empty."
+      "tooLarge": "The file is too large (at most {{ maxMb }} MB). An administrator can change this limit under Administration → Settings.",
+      "empty": "The file is empty.",
+      "duplicate": "{{ name }} is already in this project (added {{ date }}). It was not added again.",
+      "duplicateAs": "{{ name }} is already in this project as {{ existing }} (added {{ date }}). It was not added again.",
+      "conflict": "This project already has a document named {{ name }}, with different content. Replace the old document with this file (suggested), or keep both?",
+      "replace": "Replace",
+      "keepBoth": "Keep both",
+      "conflictMany": "This project already has {{ count }} documents named {{ name }}, with different content. Replace those {{ count }} documents with this file (suggested), or keep them all?",
+      "keepAll": "Keep all",
+      "notReplaced": "{{ name }} was added, but the older document it replaces could not be removed. It is still in the list; delete it yourself if you no longer need it.",
+      "notReplacedMany": "{{ name }} was added, but {{ count }} older documents it replaces could not be removed. They are still in the list; delete them yourself if you no longer need them.",
+      "cancel": "Cancel",
+      "cancelLabel": "Do not add {{ name }}"
     },
     "documents": {
       "heading": "Documents",

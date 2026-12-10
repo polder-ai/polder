@@ -330,7 +330,10 @@ export const PROJECT_EXTENSIONS = [
 export interface ProjectsConfig {
   /** false: every /api/projects route answers 404 `projects_disabled`, no capability. */
   enabled: boolean;
-  /** Largest upload in MiB. */
+  /**
+   * Largest upload in MiB, at most PROJECT_MAX_FILE_SIZE_MB_CEILING: the default of the runtime
+   * setting `projects.maxFileSizeMb` (settings/settings.service.ts), which is what applies.
+   */
   maxFileSizeMb: number;
   /** File types that may be uploaded: a subset of PROJECT_EXTENSIONS. */
   allowedExtensions: ProjectDocumentExtension[];
@@ -342,8 +345,22 @@ export interface ProjectsConfig {
   timeoutMs: number;
   /** Hits requested per project search (1 to 50). */
   topK: number;
+  /**
+   * Most hits a project question may request so that every document of the project can be
+   * represented (1 to 50). A project with more documents than `topK` gets up to this many hits;
+   * fusion's `contextBudgetTokens` shares its context among them.
+   */
+  maxSources: number;
   /** Hits scoring below this are dropped before rerank; null keeps every hit. */
   scoreFloor: number | null;
+  /**
+   * Timeout of one calculation over a project's documents (#319, ADR 0023), in ms: the whole
+   * streamed call to the agent's `POST /projects/{pid}/calculate`. Above the agent's own time
+   * limit (120 s by default), so the agent reports `time_limit` itself, and below Node's
+   * request timeout (300 s). validateProjects always sets it; absent only in configurations
+   * that specs build by hand, which then get DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS.
+   */
+  calculateTimeoutMs?: number;
 }
 
 /** The `settings` section: how the runtime settings and the single-user admin behave. */
@@ -524,7 +541,9 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     maxBytesPerUser: 'number',
     timeoutMs: 'number',
     topK: 'number',
+    maxSources: 'number',
     scoreFloor: 'number',
+    calculateTimeoutMs: 'number',
   },
   // Shared with fusion, which validates it the same way; listed here so the gateway rejects an
   // unknown key too.
@@ -1367,6 +1386,19 @@ export function validate(
   };
 }
 
+/**
+ * The highest projects.maxFileSizeMb, in MiB. Local rather than a runtime import from
+ * shared-types (see ACCESS_ADMISSIONS); a spec pins that it equals
+ * PROJECT_MAX_FILE_SIZE_MB_CEILING there.
+ */
+export const PROJECT_MAX_FILE_SIZE_MB_CEILING = 100;
+
+/**
+ * Default of projects.calculateTimeoutMs: 150 s, 30 s above the agent's own limit (120 s) and
+ * well below Node's request timeout (300 s).
+ */
+export const DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS = 150_000;
+
 /** Default of projects.maxBytesPerUser: 1 GiB. */
 export const DEFAULT_PROJECT_MAX_BYTES_PER_USER = 1024 * 1024 * 1024;
 
@@ -1386,6 +1418,25 @@ const SHIPPED_PROJECT_EXTENSIONS_BETA_2: readonly string[] = [
 
 /** Set once the shipped-list notice is logged: loadConfig runs several times per boot. */
 let shippedExtensionsNoticeLogged = false;
+/** The same for the notice that projects.maxFileSizeMb was lowered to the ceiling. */
+let fileSizeCeilingNoticeLogged = false;
+
+/**
+ * projects.maxFileSizeMb: a positive number, lowered to PROJECT_MAX_FILE_SIZE_MB_CEILING with a
+ * notice rather than refused, so an install whose file holds a larger value still starts.
+ */
+function projectMaxFileSizeMb(p: Section): number {
+  const value = p.num('maxFileSizeMb', 25, POSITIVE);
+  if (value <= PROJECT_MAX_FILE_SIZE_MB_CEILING) return value;
+  if (!fileSizeCeilingNoticeLogged) {
+    fileSizeCeilingNoticeLogged = true;
+    logger.warn(
+      `projects.maxFileSizeMb is above ${PROJECT_MAX_FILE_SIZE_MB_CEILING}: using ` +
+        `${PROJECT_MAX_FILE_SIZE_MB_CEILING} MB, the most a file can have.`,
+    );
+  }
+  return PROJECT_MAX_FILE_SIZE_MB_CEILING;
+}
 
 /** The `projects` section: every key has a default; an unknown file type stops the boot. */
 function validateProjects(p: Section): ProjectsConfig {
@@ -1414,14 +1465,20 @@ function validateProjects(p: Section): ProjectsConfig {
   }
   return {
     enabled: p.bool('enabled', true),
-    maxFileSizeMb: p.num('maxFileSizeMb', 25, POSITIVE),
+    maxFileSizeMb: projectMaxFileSizeMb(p),
     allowedExtensions: [...new Set(extensions)] as ProjectDocumentExtension[],
     maxDocumentsPerProject: p.num('maxDocumentsPerProject', 200, POSITIVE_INT),
     maxProjectsPerUser: p.num('maxProjectsPerUser', 50, POSITIVE_INT),
     maxBytesPerUser: p.num('maxBytesPerUser', DEFAULT_PROJECT_MAX_BYTES_PER_USER, POSITIVE_INT),
     timeoutMs: p.num('timeoutMs', 30_000, POSITIVE),
     topK: p.num('topK', 8, AGENT_TOP_K),
+    maxSources: p.num('maxSources', 16, AGENT_TOP_K),
     scoreFloor: p.has('scoreFloor') ? p.num('scoreFloor', 0) : null,
+    calculateTimeoutMs: p.num(
+      'calculateTimeoutMs',
+      DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS,
+      POSITIVE_INT,
+    ),
   };
 }
 

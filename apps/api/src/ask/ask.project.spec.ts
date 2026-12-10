@@ -33,6 +33,7 @@ import { UserEntity } from '../persistence/entities/user.entity';
 import { createInMemoryDataSource } from '../persistence/test-utils';
 import { ProjectsAgentUnavailableError } from '../projects/projects.client';
 import type { ProjectsService } from '../projects/projects.service';
+import { syntheticFile } from '../projects/projects.test-utils';
 import type { ThreadsService } from '../threads/threads.service';
 
 import { AskController } from './ask.controller';
@@ -187,6 +188,32 @@ describe('AskController — project questions', () => {
     // The thread stores the project snippets like agent snippets.
     const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
     expect(JSON.parse(assistant.snippets)).toEqual([expected]);
+  });
+
+  it('keeps every project hit through rerank and says when the answer used fewer documents (#318)', async () => {
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    await projects.upload(USER_A, projectId, {
+      originalName: 'Synthetic second.txt',
+      buffer: syntheticFile('txt', 'second'),
+    });
+    agent.search.mockResolvedValue([
+      { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      { documentId, chunkId: 4, text: SYNTHETIC_TEXT, score: 0.7 },
+    ]);
+    const rerank = jest.spyOn(passthroughRerank, 'rerank');
+
+    const res = await controller.post({ question: 'What is the budget?', projectId }, req(USER_A));
+
+    expect(agent.search.mock.calls[0][2]).toBe(8);
+    expect(rerank).toHaveBeenCalledWith(
+      'What is the budget?',
+      expect.any(Array),
+      expect.objectContaining({ topK: 2 }),
+    );
+    expect(res.answer).toBe(
+      'The budget is fictional [prj-0-3].\n\nThis answer uses 1 of the 2 documents in this project.',
+    );
+    expect(res.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
   });
 
   it('a document deleted while the answer is made leaves no snippet in the thread', async () => {

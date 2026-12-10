@@ -8,6 +8,7 @@ import os
 
 import pytest
 
+from polder_sdk import libreoffice
 from polder_sdk import net as polder_net
 
 # Offline by default for the whole session, on purpose (#103): the command modules used to set
@@ -51,6 +52,21 @@ def _no_local_llama_key(monkeypatch):
     """
     monkeypatch.delenv("POLDER_LLAMA_API_KEY", raising=False)
     monkeypatch.setattr(polder_net, "run_file_key", lambda environ=None: "")
+
+
+#: A LibreOffice network block that adds nothing: the agent tests replace ``run_tree`` and never
+#: start a program; the SDK tests check the real block (packages/sdk/tests/test_libreoffice.py).
+LO_PASS_THROUGH = libreoffice.Confinement(True, "test", None, ())
+
+
+@pytest.fixture(autouse=True)
+def _lo_network_block(monkeypatch):
+    """Every test sees a working LibreOffice network block unless it sets another.
+
+    Without this the outcome would depend on the machine: the real self-test passes on macOS and
+    fails on a Linux runner without bubblewrap, where every conversion falls back.
+    """
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: LO_PASS_THROUGH)
 
 
 @pytest.fixture
@@ -126,3 +142,24 @@ def projects_settings(tmp_path):
     settings.projects.dir = str(tmp_path / "data" / "projects")
     settings.logging.file = str(tmp_path / "logs" / "filesystem.log")
     return settings
+
+
+# --- Parse processes (issue #244) -------------------------------------------------------------
+
+
+@pytest.fixture
+def parse_fakes(monkeypatch, tmp_path):
+    """The ``fs_parse_fakes`` module, importable in the spawned parse processes too.
+
+    The test directory goes on ``sys.path`` (a spawned child inherits the parent's), and the
+    fakes record the files they are called with in ``parse_fakes.log`` (``calls(log)``).
+    """
+    import importlib
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    fakes = importlib.import_module("fs_parse_fakes")
+    log = tmp_path / "parse-calls.log"
+    monkeypatch.setenv(fakes.LOG_ENV, str(log))
+    monkeypatch.setattr(fakes, "log", log, raising=False)
+    return fakes

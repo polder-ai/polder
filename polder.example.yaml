@@ -95,6 +95,15 @@ fusion:
   seed: null
   # Approximate token budget per snippet; longer snippet texts are truncated.
   tokenBudgetPerSource: 2000
+  # Estimated token budget of the whole prompt of one answer. The system prompt, the snippet
+  # envelopes, the previous answer and the question count first; the snippets share the rest
+  # equally (each at most tokenBudgetPerSource), so a question over many project documents stays
+  # within the model's context. Keep it below the model's ctx_size minus maxTokens, with a
+  # margin: the estimate errs on the high side for prose and tables, but emoji, rare CJK or
+  # base64 can take more tokens than estimated. 6000 fits ctx_size 8192 with maxTokens 1024;
+  # about 13000 fits ctx_size 16384. A prompt the inference server still refuses as too large is
+  # sent again with shorter snippets.
+  contextBudgetTokens: 6000
   # Seconds to wait between inference-server probes at startup ([] probes once).
   startupProbeDelaysS: [1, 2, 4, 8, 8, 8, 8]
   # Relevance gate: when the best rerank score of a question is below this, answer "no
@@ -347,7 +356,8 @@ access:
 projects:
   # Offer projects; false answers every /api/projects route with 404 and hides them in the app.
   enabled: true
-  # Largest upload in megabytes; bigger files are rejected with HTTP 413.
+  # Largest upload in megabytes (at most 100); bigger files are rejected with HTTP 413. A value
+  # saved under Administration > Settings wins over this one, for the filesystem agent too.
   maxFileSizeMb: 25
   # File types that may be uploaded: any of pdf, docx, xlsx, txt, md, html, doc, xls.
   allowedExtensions: [pdf, docx, xlsx, txt, md, html, doc, xls]
@@ -361,5 +371,9 @@ projects:
   timeoutMs: 30000
   # Hits requested per question asked of a project (1 to 50).
   topK: 8
+  # A project with more documents than topK gets up to this many hits, so a question about all
+  # of its documents can see each of them (1 to 50). Fusion's contextBudgetTokens divides the
+  # model's context among them; the answer says when it used fewer documents than the project has.
+  maxSources: 16
   # Drop hits scoring below this before rerank; leave out to keep every hit.
   # scoreFloor: 0.2

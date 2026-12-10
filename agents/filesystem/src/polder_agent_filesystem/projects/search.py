@@ -11,6 +11,12 @@ same transaction that deletes it, so its vectors, which stay in the shard until 
 compacts it, are dropped here from that moment on. Because those dropped hits would otherwise
 eat into ``top_k``, the shard is asked for more hits than needed and asked again with a wider
 net until ``top_k`` survive or the shard is exhausted.
+
+Every document gets a turn (#318): a question about all documents of a project ("the average
+over the year") matches each of them about equally, so plain top-k by score would keep the
+chunks of a few documents and leave others out at random. The best chunk of each document is
+taken first, best document first, then the remaining places go by score. The net widens until
+it holds ``min(top_k, ready documents)`` distinct documents or the shard is exhausted.
 """
 
 from __future__ import annotations
@@ -63,15 +69,16 @@ def search_project(
 
     q_emb = get_query_embedder(settings.embeddings).embed([query])
     total = mgr.total_vectors
+    wanted_documents = min(top_k, len(ready))
     k = min(total, max(top_k * _OVERSAMPLE, top_k))
     while True:
         raw = mgr.search_with_embedded_query(q_emb, k=k)
         hits = [h for h in raw if h.get("document_id") in ready]
-        if len(hits) >= top_k or k >= total:
+        documents = {h["document_id"] for h in hits}
+        if (len(hits) >= top_k and len(documents) >= wanted_documents) or k >= total:
             break
         k = min(total, k * 2)
 
-    hits.sort(key=lambda h: h.get("score", 0.0), reverse=True)
     out = [
         {
             "documentId": h["document_id"],
@@ -80,7 +87,31 @@ def search_project(
             "score": float(h.get("score", 0.0)),
             "metadata": {"extension": h.get("extension", "")},
         }
-        for h in hits[:top_k]
+        for h in cover_documents(hits, top_k)
     ]
     logger.info("Project %s: search returned %d hit(s)", project_id, len(out))
     return out
+
+
+def cover_documents(hits: list[dict[str, Any]], top_k: int) -> list[dict[str, Any]]:
+    """Up to ``top_k`` of ``hits``: the best hit of each document first, then the rest by score.
+
+    The result is ordered by score, best first. With fewer documents than ``top_k`` every
+    document is in it; with more, the ``top_k`` documents with the best hits are, one hit each.
+    """
+    ranked = sorted(hits, key=lambda h: h.get("score", 0.0), reverse=True)
+    chosen: list[int] = []
+    seen: set[Any] = set()
+    for i, h in enumerate(ranked):
+        if len(chosen) >= top_k:
+            break
+        if h.get("document_id") not in seen:
+            seen.add(h.get("document_id"))
+            chosen.append(i)
+    taken = set(chosen)
+    for i in range(len(ranked)):
+        if len(chosen) >= top_k:
+            break
+        if i not in taken:
+            chosen.append(i)
+    return [ranked[i] for i in sorted(chosen)]

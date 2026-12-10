@@ -82,12 +82,12 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 - **Older Word and Excel files give text and numbers only.** The built-in readers for `.doc` and
   `.xls` extract no images, and for a `.doc` only the main body. Password-protected files, Word
   6.0/95 and older, and Excel 4.0 and older get the status `unsupported`. The old LibreOffice
-  conversion, which also harvested images, is still available as an opt-in. See the
-  [filesystem agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#older-word-and-excel-files).
-- **Files indexed while the inference server is down stay in the fallback domain.** The run ends
-  as finished, and the next run skips those files until their content changes. They stay
-  searchable; only their domain is wrong. See
-  [#260](https://github.com/polder-ai/polder/issues/260).
+  conversion, which also harvested images, is still available as an opt-in: an installed
+  LibreOffice can be found, checked, and switched on under Administration > Settings > Older
+  Office files, or with `python -m polder_sdk.libreoffice` (files that earlier runs stored are not
+  read again when you switch). See the
+  [filesystem agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#older-word-and-excel-files)
+  and [ADR 0021](adr/0021-installed-libreoffice-opt-in.md).
 
 ## Projects
 

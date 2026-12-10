@@ -1,7 +1,9 @@
 /**
  * SettingsPageComponent — Administration → Settings (ADR 0011): product name,
  * the logo, the four brand colours (native colour inputs), the assistant's
- * name and gender, and the language of the gateway's own answers.
+ * name and gender, the language of the gateway's own answers, and the largest
+ * file a user may upload (`projects.maxFileSizeMb`, #307; the gateway and the
+ * filesystem agent both apply it).
  *
  * The logo (ADR 0012) is LogoUploadComponent: it uploads or resets on its
  * own button, apart from Save; the new `logoId` applies at once (favicon,
@@ -18,10 +20,15 @@
  * Loads GET /api/settings; Save sends only the fields that changed (PUT,
  * a partial update), then applies the new branding at once and reloads the
  * capabilities, so the assistant's name in the chat follows. A 400 shows the
- * API's reason under each rejected field. With `settings.locked` in
+ * API's reason under each rejected field, in the page's language. An emptied
+ * product name, assistant name or file size is sent as null when it has a stored override: the
+ * gateway then returns polder.yaml's value or the default. Without an override a blank field is
+ * no change, and the value that applies shows again when the field loses focus. With `settings.locked` in
  * polder.yaml every field is read-only and a note says why.
  *
- * In single-user mode (the capabilities say `admin`) the page offers "Sign out": POST
+ * In single-user mode (the capabilities say `admin`) the page also shows "Older Office files"
+ * (OfficeFilesComponent, #239: an installed LibreOffice for .doc and .xls, switched on or off by
+ * setup jobs, apart from Save; the setup routes exist only in that mode) and offers "Sign out": POST
  * /admin/logout ends every admin session on the gateway and clears this browser's cookie;
  * then the app returns to the chat.
  *
@@ -34,6 +41,7 @@ import { TranslocoPipe } from '@jsverse/transloco';
 import {
   APP_LANGUAGES,
   ASSISTANT_GENDERS,
+  PROJECT_MAX_FILE_SIZE_MB_CEILING,
   type AppSettingKey,
   type AppSettings,
   type AppSettingsResponse,
@@ -43,7 +51,11 @@ import {
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
 import { LanguageService } from '../../i18n/language.service';
-import { AppSettingsError, AppSettingsService } from '../../services/app-settings.service';
+import {
+  AppSettingsError,
+  AppSettingsService,
+  settingFieldErrors,
+} from '../../services/app-settings.service';
 import { BrandingService } from '../../services/branding.service';
 import { CapabilitiesService } from '../../services/capabilities.service';
 import {
@@ -62,6 +74,7 @@ import {
   nearestPassingTone,
 } from '../../services/palette.util';
 import { LogoUploadComponent } from './logo-upload.component';
+import { OfficeFilesComponent } from './office-files.component';
 import { PalettePreviewComponent } from './palette-preview.component';
 
 type Values = Record<AppSettingKey, string>;
@@ -142,21 +155,55 @@ export function flatSettings(s: AppSettings): Values {
     'assistant.name': s.assistant.name,
     'assistant.gender': s.assistant.gender,
     language: s.language,
+    'projects.maxFileSizeMb': String(s.projects.maxFileSizeMb),
   };
 }
 
-/** The keys whose value differs from `saved`, as a PUT body. */
-export function changedSettings(saved: Values, edited: Values): AppSettingsUpdate {
+/** The keys that reset to their default when emptied. */
+export const RESETTABLE_KEYS = [
+  'branding.productName',
+  'assistant.name',
+  'projects.maxFileSizeMb',
+] as const satisfies readonly AppSettingKey[];
+export type ResettableKey = (typeof RESETTABLE_KEYS)[number];
+
+function isResettable(key: AppSettingKey): key is ResettableKey {
+  return (RESETTABLE_KEYS as readonly AppSettingKey[]).includes(key);
+}
+
+/**
+ * The keys whose value differs from `saved`, as a PUT body. An emptied name or file size (blank
+ * counts) is null when the key has a stored override (`overridden`): the gateway removes it and
+ * returns the default. Without an override there is nothing to reset, and the gateway refuses a
+ * null as "the body changes nothing", so a blank field is no change: the key is left out. The
+ * file size is sent trimmed; the gateway checks the range.
+ */
+export function changedSettings(
+  saved: Values,
+  edited: Values,
+  overridden: readonly AppSettingKey[],
+): AppSettingsUpdate {
   const body: AppSettingsUpdate = {};
   for (const key of Object.keys(edited) as AppSettingKey[]) {
-    if (edited[key] !== saved[key]) body[key] = edited[key];
+    if (edited[key] === saved[key]) continue;
+    if (isResettable(key) && edited[key].trim() === '') {
+      if (overridden.includes(key)) body[key] = null;
+      continue;
+    }
+    body[key] = key === 'projects.maxFileSizeMb' ? edited[key].trim() : edited[key];
   }
   return body;
 }
 
 @Component({
   selector: 'pl-settings',
-  imports: [TranslocoPipe, I18nTextPipe, LogoUploadComponent, PalettePreviewComponent],
+  imports: [
+    TranslocoPipe,
+    I18nTextPipe,
+    LogoUploadComponent,
+    OfficeFilesComponent,
+    PalettePreviewComponent,
+  ],
   template: `
     <div class="page">
       <h1>{{ 'admin.settings.title' | transloco }}</h1>
@@ -187,9 +234,11 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                 data-testid="productName"
                 [value]="v['branding.productName']"
                 (input)="set('branding.productName', $event)"
+                (blur)="restoreName('branding.productName')"
               />
+              <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
               @if (fieldError('branding.productName'); as e) {
-                <small class="field-error">{{ e }}</small>
+                <small class="field-error">{{ e | plText }}</small>
               }
             </label>
             <pl-logo-upload
@@ -279,7 +328,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                             </div>
                           }
                           @if (fieldError(key); as e) {
-                            <small class="field-error">{{ e }}</small>
+                            <small class="field-error">{{ e | plText }}</small>
                           }
                         </div>
                       }
@@ -303,9 +352,11 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
                 data-testid="assistantName"
                 [value]="v['assistant.name']"
                 (input)="set('assistant.name', $event)"
+                (blur)="restoreName('assistant.name')"
               />
+              <small class="hint">{{ 'admin.settings.nameHint' | transloco }}</small>
               @if (fieldError('assistant.name'); as e) {
-                <small class="field-error">{{ e }}</small>
+                <small class="field-error">{{ e | plText }}</small>
               }
             </label>
             <label class="field">
@@ -346,6 +397,33 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
             </label>
           </fieldset>
 
+          <fieldset [disabled]="locked() || saving()">
+            <legend>{{ 'admin.settings.files' | transloco }}</legend>
+            <label class="field">
+              <span>{{ 'admin.settings.maxFileSizeMb' | transloco }}</span>
+              <input
+                type="number"
+                class="pl-input"
+                name="maxFileSizeMb"
+                inputmode="numeric"
+                min="1"
+                [attr.max]="maxFileSizeCeiling"
+                step="1"
+                data-testid="maxFileSizeMb"
+                aria-describedby="max-file-size-hint"
+                [value]="v['projects.maxFileSizeMb']"
+                (input)="set('projects.maxFileSizeMb', $event)"
+                (blur)="restoreName('projects.maxFileSizeMb')"
+              />
+              <small class="hint" id="max-file-size-hint">
+                {{ 'admin.settings.maxFileSizeHint' | transloco: { max: maxFileSizeCeiling } }}
+              </small>
+              @if (fieldError('projects.maxFileSizeMb'); as e) {
+                <small class="field-error">{{ e | plText }}</small>
+              }
+            </label>
+          </fieldset>
+
           @if (!locked()) {
             <div class="actions">
               <button
@@ -372,6 +450,7 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
       }
 
       @if (localAdmin()) {
+        <pl-office-files />
         <div class="sign-out">
           <button type="button" class="pl-btn" data-testid="settings-sign-out" (click)="signOut()">
             {{ 'admin.settings.signOut' | transloco }}
@@ -413,6 +492,9 @@ export function changedSettings(saved: Values, edited: Values): AppSettingsUpdat
       .field input[type='text'],
       .field select {
         max-width: 360px;
+      }
+      .field input[type='number'] {
+        max-width: 120px;
       }
       .field > span,
       .field > label {
@@ -512,9 +594,12 @@ export class SettingsPageComponent {
   protected readonly colorLabel = colorLabel;
   protected readonly genders = ASSISTANT_GENDERS;
   protected readonly languages = APP_LANGUAGES;
+  protected readonly maxFileSizeCeiling = PROJECT_MAX_FILE_SIZE_MB_CEILING;
 
   /** What the gateway last said. */
   private readonly stored = signal<Values | null>(null);
+  /** The keys with a stored override, as the gateway last said. */
+  private readonly overridden = signal<readonly AppSettingKey[]>([]);
   /** The form's current values; null until loaded. */
   protected readonly values = signal<Values | null>(null);
   protected readonly locked = signal(false);
@@ -523,7 +608,7 @@ export class SettingsPageComponent {
   protected readonly logoId = signal<string | null>(null);
   protected readonly loadError = signal<I18nText | null>(null);
   protected readonly saveError = signal<I18nText | null>(null);
-  private readonly fieldErrors = signal<Readonly<Record<string, string>>>({});
+  private readonly fieldErrors = signal<Readonly<Record<string, I18nText>>>({});
   /** True right after a successful save, until the next edit. */
   protected readonly savedNotice = signal(false);
 
@@ -531,7 +616,9 @@ export class SettingsPageComponent {
     const saved = this.stored();
     const values = this.values();
     return (
-      saved !== null && values !== null && Object.keys(changedSettings(saved, values)).length > 0
+      saved !== null &&
+      values !== null &&
+      Object.keys(changedSettings(saved, values, this.overridden())).length > 0
     );
   });
 
@@ -617,7 +704,7 @@ export class SettingsPageComponent {
     }
   }
 
-  protected fieldError(key: AppSettingKey): string | null {
+  protected fieldError(key: AppSettingKey): I18nText | null {
     return this.fieldErrors()[key] ?? null;
   }
 
@@ -626,6 +713,18 @@ export class SettingsPageComponent {
     this.values.update((v) => (v ? { ...v, [key]: value } : v));
     this.savedNotice.set(false);
     this.clearContrastError();
+  }
+
+  /**
+   * A name or file size left blank without a stored override has nothing to reset: show the value
+   * that applies again when the field loses focus. One with an override stays blank until Save
+   * resets it.
+   */
+  protected restoreName(key: ResettableKey): void {
+    const saved = this.stored();
+    const values = this.values();
+    if (!saved || !values || values[key].trim() !== '' || this.overridden().includes(key)) return;
+    this.values.set({ ...values, [key]: saved[key] });
   }
 
   private async load(): Promise<void> {
@@ -641,7 +740,7 @@ export class SettingsPageComponent {
     const saved = this.stored();
     const values = this.values();
     if (!saved || !values || this.locked()) return;
-    const body = changedSettings(saved, values);
+    const body = changedSettings(saved, values, this.overridden());
     if (Object.keys(body).length === 0) return;
     if (this.contrastBlocked()) {
       this.saveError.set(i18nText(CONTRAST_BLOCKED));
@@ -659,7 +758,7 @@ export class SettingsPageComponent {
     } catch (err) {
       if (err instanceof AppSettingsError) {
         this.saveError.set(err.text);
-        this.fieldErrors.set(err.fieldErrors);
+        this.fieldErrors.set(settingFieldErrors(err.fieldErrors));
         if (err.code === 'locked') this.locked.set(true);
       } else {
         this.saveError.set(i18nText('errors.unknown'));
@@ -687,6 +786,7 @@ export class SettingsPageComponent {
   private show(res: AppSettingsResponse): void {
     const flat = flatSettings(res.settings);
     this.stored.set(flat);
+    this.overridden.set(res.overridden);
     this.values.set(flat);
     this.locked.set(res.locked);
     this.logoId.set(res.logoId ?? null);

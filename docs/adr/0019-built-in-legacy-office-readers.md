@@ -99,8 +99,9 @@ download LibreOffice.
   `parsers.libreoffice_path`. If that path is empty or not found, the agent logs one warning per
   process and uses the built-in reader.
 - `method` accepts only `native` and `libreoffice`.
-- Polder does not detect LibreOffice, and there is no administrator switch yet. That is planned in
-  [#239](https://github.com/polder-ai/polder/issues/239).
+- Polder does not detect LibreOffice by itself. Detection, validation and an administrator switch
+  are in [ADR 0021](0021-installed-libreoffice-opt-in.md)
+  ([#239](https://github.com/polder-ai/polder/issues/239)).
 
 **Projects**
 

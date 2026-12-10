@@ -9,6 +9,21 @@ again when a purge removed its text or its last parse failed. Version columns
 are only advanced AFTER the corresponding step succeeded, so a mid-run crash
 auto-resumes on the next run.
 
+Every file is parsed in a child process (``processor/isolation.py``) that is ended when it runs
+longer than ``parsers.file_timeout_s`` or above ``parsers.file_memory_limit_mb``. A file whose
+parse failed (an error, no text, or a stopped parse) is stored with its parser version, size,
+mtime and hash, like an unsupported one, so it is not parsed again until the file or its parser
+changes, or a run is started with ``retry_failed`` (``--retry-failed``).
+
+A file the classifier could not classify (server unreachable, or an error) is not stored as
+classified: it keeps its domain (a new file gets the fallback domain) with a NULL classification
+version, so the next run classifies it again from its stored text (``resume_classify``). After
+the first connection error the rest of the run uses only what needs no server (the keyword
+pre-pass and the cache); the run reports the count in ``files_unclassified``. A file the server
+answered with an error for ``classifier.max_failed_classifications`` runs in a row is stored in the
+fallback domain as final, until its content changes. A pending file is never archived as a
+generation, so a rollback still finds the last classified one.
+
 Embedding never runs here: the index rebuild (``cli/rebuild_index.py``) is
 spawned as a subprocess by the caller (the pipeline command, the scheduler, or
 the /api/rebuild-index endpoint).
@@ -16,15 +31,21 @@ the /api/rebuild-index endpoint).
 
 import logging
 import os
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import threading
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
 from polder_agent_filesystem.classifier.domain_classifier import DomainClassifier
-from polder_agent_filesystem.config import MediaConfig, ParsersConfig, Settings
+from polder_agent_filesystem.config import Settings
 from polder_agent_filesystem.fetcher.filesystem_fetcher import scan_all_roots
-from polder_agent_filesystem.logging_config import init_worker_logging, start_worker_log_listener
+from polder_agent_filesystem.pipeline.parse_worker import (
+    UNSUPPORTED_TAG,
+    ParseOutcome,
+    parse_worker,
+)
 from polder_agent_filesystem.pipeline.progress import ProgressWriter, failure_detail
 from polder_agent_filesystem.pipeline.versioning import (
     CLASSIFICATION_VERSION,
@@ -33,21 +54,19 @@ from polder_agent_filesystem.pipeline.versioning import (
     needs_reparse,
     parser_version_for,
 )
-from polder_agent_filesystem.processor.parser_registry import (
-    EmptyContentError,
-    OversizedError,
-    ParseError,
-    UnsupportedFormatError,
-    extract_document,
-)
+from polder_agent_filesystem.processor.isolation import ParseLimits, ParseProcesses, Stopped
 from polder_agent_filesystem.storage.database import Database, compute_file_hash
-from polder_agent_filesystem.storage.models import MediaCounters, PipelineRunResult, ScannedFile
+from polder_agent_filesystem.storage.models import (
+    ClassificationResult,
+    MediaCounters,
+    PipelineRunResult,
+    ScannedFile,
+)
 
 logger = logging.getLogger("filesystem.pipeline")
 
-
-#: Error tag of a file in a format the built-in readers do not handle.
-_UNSUPPORTED_TAG = "unsupported"
+#: Error tag of a file whose parse process was stopped (time or memory limit, or a crash).
+_STOPPED_TAG = "stopped"
 
 
 @dataclass
@@ -71,56 +90,6 @@ class PartitionResult:
     scanned: int = 0
 
 
-def _parse_worker(
-    task: tuple[str, str, str],
-    parsers: ParsersConfig,
-    media_cfg: MediaConfig | None = None,
-    max_file_size_mb: int | None = None,
-) -> tuple[str | None, str | None, str | None, str, list[dict], MediaCounters]:
-    """Hash + parse one file in a worker process; no database access here.
-
-    Module-level (not a method) so it pickles for ProcessPoolExecutor;
-    processes rather than threads because PyMuPDF is not thread-safe and
-    OCR is CPU-bound. Returns (content_hash, full_text, error_tag, message,
-    media, media_counters) with error_tag in {None, "hash_error", "empty",
-    "oversized", "parse_error"} or "unsupported:<reason>" (the reason code of an
-    UnsupportedFormatError; the exception is caught here, so only this string
-    crosses the process boundary).
-
-    The worker writes harvested image BYTES itself (the MediaStore is
-    content-addressed and idempotent, so concurrent workers cannot collide)
-    and returns only the row-shaped metadata: the single DB connection lives
-    in the main process, which does the media/media_refs upsert.
-
-    The counters ride back on that same path rather than being written
-    from the worker: a worker has no database and no shared state, and a log
-    line per image would drown the run. They are created HERE, before parsing,
-    so a document that harvests images and then fails to yield text still
-    reports what its harvest did.
-    """
-    abspath, extension, existing_hash = task
-    counters = MediaCounters()
-    try:
-        content_hash = existing_hash or compute_file_hash(abspath)
-    except OSError as e:
-        return None, None, "hash_error", str(e), [], counters
-    try:
-        parsed = extract_document(
-            abspath, extension, parsers, media_cfg, counters, max_file_size_mb=max_file_size_mb
-        )
-    except OversizedError as e:
-        return content_hash, None, "oversized", str(e), [], counters
-    except EmptyContentError as e:
-        return content_hash, None, "empty", str(e), [], counters
-    except UnsupportedFormatError as e:  # before ParseError, its base class
-        return content_hash, None, f"{_UNSUPPORTED_TAG}:{e.reason}", str(e), [], counters
-    except ParseError as e:
-        return content_hash, None, "parse_error", str(e), [], counters
-    except Exception as e:  # unexpected/unpicklable: never abort the phase
-        return content_hash, None, "parse_error", f"{type(e).__name__}: {e}", [], counters
-    return content_hash, parsed.text, None, "", parsed.media, counters
-
-
 class PipelineOrchestrator:
     """Coordinates one full pipeline run."""
 
@@ -136,11 +105,14 @@ class PipelineOrchestrator:
 
     # --- Partition ------------------------------------------------------------
 
-    def partition(self, dry_run: bool = False) -> tuple[PartitionResult, PipelineRunResult]:
+    def partition(
+        self, dry_run: bool = False, retry_failed: bool = False
+    ) -> tuple[PartitionResult, PipelineRunResult]:
         """Scan all roots and decide per file: new/changed/resume/skip.
 
         With dry_run=True this is READ-ONLY: no row is inserted, updated or
-        marked missing. Counts are still exact.
+        marked missing. Counts are still exact. With retry_failed=True an
+        unchanged file whose last parse failed is parsed again.
         """
         result = PipelineRunResult()
         allowed = set(self.settings.parsers.enabled_extensions())
@@ -262,7 +234,8 @@ class PipelineOrchestrator:
                         part.skipped += 1
                     continue
 
-                if needs_reparse(row["parser_version"], sf.extension):
+                retry = retry_failed and row["status"] == "error"
+                if retry or needs_reparse(row["parser_version"], sf.extension):
                     part.work.append(
                         _WorkItem(
                             scanned=sf,
@@ -271,10 +244,11 @@ class PipelineOrchestrator:
                             content_hash=row["content_hash"] or "",
                         )
                     )
-                elif row["status"] == "unsupported":
+                elif row["status"] in ("unsupported", "error"):
                     # Same file, same parser: parsing it again would end the same
-                    # way. It has no text, so it must not reach needs_reclassify
-                    # (a resume_classify would degrade to a full parse).
+                    # way (and a parse that hung or ran out of memory would cost its
+                    # full limit again). It has no text, so it must not reach
+                    # needs_reclassify (a resume_classify would degrade to a full parse).
                     part.skipped += 1
                 elif needs_reclassify(row["classification_version"]):
                     part.work.append(
@@ -381,10 +355,40 @@ class PipelineOrchestrator:
             if d not in result.domains_touched:
                 result.domains_touched.append(d)
 
+    def _mark_failed(self, item: _WorkItem, message: str, result: PipelineRunResult) -> None:
+        """Store a failed parse so the unchanged file is not parsed again; count it.
+
+        A file that had text (it changed, or its parser version moved on) keeps that text as an
+        archived generation first, as a successful parse would: ``--rollback`` can then bring it
+        back, also when the file itself did not change and only the new parser fails on it.
+        """
+        assert item.file_id is not None
+        sf = item.scanned
+        if item.reason in ("changed", "resume_parse"):
+            self.db.archive_generation(
+                item.file_id, keep=self.settings.storage.keep_previous_generations
+            )
+        stale = self.db.mark_error(
+            item.file_id,
+            message,
+            parser_version_for(sf.extension),
+            sf.size_bytes,
+            sf.mtime,
+            item.content_hash,
+        )
+        if stale and stale not in result.domains_touched:
+            result.domains_touched.append(stale)
+        result.files_failed += 1
+
     # --- Run ---------------------------------------------------------------------
 
-    def run(self, dry_run: bool = False, rebuild_follows: bool = False) -> PipelineRunResult:
+    def run(
+        self, dry_run: bool = False, rebuild_follows: bool = False, retry_failed: bool = False
+    ) -> PipelineRunResult:
         """Run the pipeline once.
+
+        ``retry_failed``: parse the unchanged files whose last parse failed again (after a
+        raised limit, or once OCR is set up); otherwise they wait until they change.
 
         ``rebuild_follows``: the caller starts the index rebuild for this run afterwards
         (``cli/rebuild_index.py --run-id``), so a successful run stays "running" in its
@@ -399,7 +403,7 @@ class PipelineOrchestrator:
         # that the database is writable.
         run_id = None if dry_run else self.db.start_run(os.getpid())
         try:
-            part, result = self.partition(dry_run=dry_run)
+            part, result = self.partition(dry_run=dry_run, retry_failed=retry_failed)
         except Exception as e:
             logger.error("Scan failed: %s", e, exc_info=True)
             failed = PipelineRunResult(
@@ -441,9 +445,10 @@ class PipelineOrchestrator:
         """Parse and classify the partitioned work, then close the run row."""
         assert result.run_id is not None
         keep = self.settings.storage.keep_previous_generations
-        # Parse phase: hashing is network-I/O bound and the OCR fallback is
-        # CPU-bound, so files go through a worker pool (processes, not
-        # threads: PyMuPDF is not thread-safe). Workers never touch the database;
+        # Parse phase: every file is hashed and parsed in a child process
+        # (processes, not threads: PyMuPDF is not thread-safe, and only a process
+        # can be ended when a parser hangs or allocates without bound), several at
+        # a time with max_concurrent_parse. Children never touch the database;
         # all writes happen on the main thread, in submission order, so the
         # resume discipline is identical to the old sequential loop.
         for item in part.work:
@@ -461,7 +466,7 @@ class PipelineOrchestrator:
             "Parse phase: %d files to hash/parse (concurrency %d)", total_parse, max_workers
         )
         worker = partial(
-            _parse_worker,
+            parse_worker,
             parsers=self.settings.parsers,
             media_cfg=self.settings.media,
             max_file_size_mb=self.settings.sources.max_file_size_mb,
@@ -469,8 +474,12 @@ class PipelineOrchestrator:
         tasks = [(w.scanned.abspath, w.scanned.extension, w.content_hash) for w in to_parse]
         progress.update("parse", 0, total_parse, result.files_failed)
 
-        def _consume(results) -> None:
+        def _consume(results: Iterable[ParseOutcome | Stopped]) -> None:
             for i, (item, res) in enumerate(zip(to_parse, results, strict=True), start=1):
+                if isinstance(res, Stopped):
+                    # No hash came back: a new file keeps an empty one, which any later
+                    # change of size or mtime replaces (and so counts as changed).
+                    res = (item.content_hash, None, _STOPPED_TAG, res.message, [], MediaCounters())
                 content_hash, text, tag, msg, media, media_stats = res
                 # Merge before any `continue`: a file that failed to yield text
                 # may still have harvested (or dropped) images.
@@ -485,6 +494,7 @@ class PipelineOrchestrator:
                     logger.warning("Cannot hash %s: %s", sf.relpath, msg)
                     result.files_failed += 1
                     continue
+                assert content_hash is not None  # only a hash_error has none
                 item.content_hash = content_hash
                 if item.file_id is None:
                     item.file_id = self.db.insert_file(sf, content_hash)
@@ -500,10 +510,15 @@ class PipelineOrchestrator:
                     # Expected outcome for scans/blank documents, not a real
                     # failure, so keep it out of WARNING-level noise.
                     logger.info("Parse skipped [%s]: %s", sf.relpath, msg)
-                    self.db.mark_error(item.file_id, msg)
-                    result.files_failed += 1
+                    self._mark_failed(item, msg, result)
                     continue
-                if tag is not None and tag.partition(":")[0] == _UNSUPPORTED_TAG:
+                if tag == _STOPPED_TAG:
+                    # The reason names no file; the id finds the row, the path stays at DEBUG.
+                    logger.warning("Parse stopped (file id %d): %s", item.file_id, msg)
+                    logger.debug("Parse stopped [%s]", sf.relpath)
+                    self._mark_failed(item, msg, result)
+                    continue
+                if tag is not None and tag.partition(":")[0] == UNSUPPORTED_TAG:
                     # Intact but unreadable (password-protected, Word 95, RTF as
                     # .doc, ...). Stored WITH the parser version, so it is not
                     # retried until the file or the parser changes, and counted
@@ -530,9 +545,9 @@ class PipelineOrchestrator:
                     continue
                 if tag == "parse_error":
                     logger.warning("Parse failed [%s]: %s", sf.relpath, msg)
-                    self.db.mark_error(item.file_id, msg)
-                    result.files_failed += 1
+                    self._mark_failed(item, msg, result)
                     continue
+                assert text is not None  # every outcome without text has a tag
                 if item.reason in ("changed", "resume_parse"):
                     self.db.archive_generation(item.file_id, keep=keep)
                 self.db.update_after_parse(
@@ -549,22 +564,20 @@ class PipelineOrchestrator:
                 self.db.upsert_media_for_file(sf.abspath, media)
                 item.full_text = text
 
-        if max_workers > 1 and total_parse > 1:
-            # Workers ship their log records back over a queue; the listener
-            # replays them through the main-process handlers (file + console).
-            manager, log_queue, listener = start_worker_log_listener()
-            try:
-                with ProcessPoolExecutor(
-                    max_workers=max_workers,
-                    initializer=init_worker_logging,
-                    initargs=(log_queue, self.settings.logging.level),
-                ) as parse_pool:
-                    _consume(parse_pool.map(worker, tasks, chunksize=4))
-            finally:
-                listener.stop()
-                manager.shutdown()
-        else:
-            _consume(map(worker, tasks))
+        limits = ParseLimits(
+            timeout_s=self.settings.parsers.file_timeout_s,
+            memory_mb=self.settings.parsers.file_memory_limit_mb,
+            log_level=self.settings.logging.level,
+        )
+        # Children ship their log records back with their results; they are replayed
+        # through this process's loggers (file + console). No child starts without work.
+        with ParseProcesses(
+            worker,
+            limits,
+            workers=min(max_workers, max(1, total_parse)),
+            result_types=(MediaCounters,),
+        ) as parse_pool:
+            _consume(parse_pool.map(tasks))
 
         summary = result.unsupported_summary_line()
         if summary:
@@ -579,43 +592,96 @@ class PipelineOrchestrator:
             total_cls = len(to_classify)
             logger.info("Classify phase: %d files (concurrency %d)", total_cls, max_workers)
             method_counts: dict[str, int] = {}
+            fallback_domain = self.settings.domains.fallback_domain
+            max_failures = max(1, self.settings.classifier.max_failed_classifications)
+            given_up = 0
+            # Set by the first file whose classifier call could not reach the server. From then
+            # on the rest of the run asks no server (each call would wait through the backend's
+            # retries first) and those files wait for the next run.
+            server_down = threading.Event()
 
-            def _classify(item: _WorkItem):
+            def _classify(item: _WorkItem) -> tuple[_WorkItem, ClassificationResult | None]:
                 sf = item.scanned
                 # Set by the parse phase or the resume path for every item here.
                 assert item.file_id is not None
                 assert item.full_text is not None
-                return item, classifier.classify_file(
-                    item.file_id,
-                    sf.relpath,
-                    Path(sf.abspath).name,
-                    item.full_text,
-                )
+                args = (item.file_id, sf.relpath, Path(sf.abspath).name, item.full_text)
+                if server_down.is_set():
+                    return item, classifier.classify_without_backend(*args)
+                cls = classifier.classify_file(*args)
+                if cls.method == "fallback" and cls.unreachable:
+                    server_down.set()
+                return item, cls
 
+            announced = False
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
                 for i, (item, cls_result) in enumerate(pool.map(_classify, to_classify), start=1):
-                    if item.reason == "resume_classify":
-                        self.db.archive_generation(item.file_id, keep=keep)
-                    self.db.update_after_classify(item.file_id, cls_result, CLASSIFICATION_VERSION)
-                    if cls_result.domain not in result.domains_touched:
-                        result.domains_touched.append(cls_result.domain)
-                    key = "cached" if cls_result.cached else cls_result.method
-                    method_counts[key] = method_counts.get(key, 0) + 1
-                    # confidence is float | None: the model does not always
-                    # fill the field in usably, and "%.2f" on None would make
-                    # logging drop the whole line with a TypeError.
-                    conf = (
-                        "n/a" if cls_result.confidence is None else f"{cls_result.confidence:.2f}"
-                    )
-                    logger.info(
-                        "Classify %d/%d [%s] %s -> %s (%s)",
-                        i,
-                        total_cls,
-                        key,
-                        item.scanned.relpath,
-                        cls_result.domain,
-                        conf,
-                    )
+                    file_id = item.file_id
+                    assert file_id is not None  # checked in _classify
+                    if server_down.is_set() and not announced:
+                        announced = True
+                        logger.warning(
+                            "Classifier not reachable: the remaining files of this run are "
+                            "classified by keywords only, the others again on the next run"
+                        )
+                    pending = cls_result is None or cls_result.method == "fallback"
+                    if (
+                        cls_result is not None
+                        and pending
+                        and not cls_result.unreachable
+                        and self.db.record_classification_failure(file_id) >= max_failures
+                    ):
+                        # The server answered, with an error, for this file in run after run:
+                        # store the fallback as final rather than ask it again on every run.
+                        # A new parse (the file changed) gives it new attempts.
+                        pending = False
+                        given_up += 1
+                    if pending:
+                        # Not classified: an error, or skipped while the server was down. Never
+                        # stored as a classification, so the next run tries again.
+                        domain = self.db.mark_classification_pending(file_id, fallback_domain)
+                        result.files_unclassified += 1
+                        if (
+                            item.reason != "resume_classify"
+                            and domain not in result.domains_touched
+                        ):
+                            result.domains_touched.append(domain)
+                        method_counts["unclassified"] = method_counts.get("unclassified", 0) + 1
+                        logger.debug(
+                            "Classify %d/%d [unclassified] %s -> %s (next run)",
+                            i,
+                            total_cls,
+                            item.scanned.relpath,
+                            domain,
+                        )
+                    else:
+                        assert cls_result is not None  # pending otherwise
+                        if item.reason == "resume_classify":
+                            # Skips a pending row (no classification version): the last real
+                            # generation stays the one to roll back to.
+                            self.db.archive_generation(file_id, keep=keep)
+                        self.db.update_after_classify(file_id, cls_result, CLASSIFICATION_VERSION)
+                        if cls_result.domain not in result.domains_touched:
+                            result.domains_touched.append(cls_result.domain)
+                        key = "cached" if cls_result.cached else cls_result.method
+                        method_counts[key] = method_counts.get(key, 0) + 1
+                        # confidence is float | None: the model does not always
+                        # fill the field in usably, and "%.2f" on None would make
+                        # logging drop the whole line with a TypeError.
+                        conf = (
+                            "n/a"
+                            if cls_result.confidence is None
+                            else f"{cls_result.confidence:.2f}"
+                        )
+                        logger.info(
+                            "Classify %d/%d [%s] %s -> %s (%s)",
+                            i,
+                            total_cls,
+                            key,
+                            item.scanned.relpath,
+                            cls_result.domain,
+                            conf,
+                        )
                     if i % 50 == 0 or i == total_cls:
                         logger.info("Classify: %d/%d %s", i, total_cls, method_counts)
                     progress.update("classify", i, total_cls, result.files_failed)
@@ -623,6 +689,20 @@ class PipelineOrchestrator:
             # How much repairing _resolve_key had to do on the keys this model
             # emitted. A quality signal that needs no gold labels; see log_resolve_stats().
             classifier.log_resolve_stats()
+
+            degraded = result.unclassified_summary_line()
+            if degraded:
+                logger.warning(degraded)
+            if given_up:
+                # A count only: the per-file lines above name the files.
+                logger.warning(
+                    "Classification given up: the classifier failed on %d %s in %d runs in a "
+                    "row; stored in the fallback domain until the content changes "
+                    "(classifier.max_failed_classifications)",
+                    given_up,
+                    "file" if given_up == 1 else "files",
+                    max_failures,
+                )
 
         result.status = "done"
         self.db.finish_run(result.run_id, result, rebuild_follows=rebuild_follows)

@@ -25,6 +25,10 @@
  *      is passed on and persisted (never set on the `no_results` answer)
  *   7. on any unrecoverable error: emit a fatal `error` event and complete
  *
+ * A fusion `error` before any token is a `fusion_error`, or a
+ * `fusion_context_overflow` with the gateway's own text when the question
+ * drew on more text than the model's context holds (#318).
+ *
  * A fusion failure AFTER tokens arrived (timeout, stalled model, fusion-side
  * exception) is not fatal: the partial answer is persisted with
  * `interrupted: true` and the stream ends with a regular `done` carrying the
@@ -49,16 +53,18 @@ import type {
   AskRequest,
   Citation,
   DoneEvent,
+  ErrorEvent,
   RetrievalSource,
   Snippet,
   StreamEvent,
 } from '@polder-ai/shared-types';
 
 import { IDENTITY_ANSWER_CODE, NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
-import { projectSearch } from '../ask/project-retrieval';
+import { projectCoverageNote, projectSearch, rerankTopK } from '../ask/project-retrieval';
 import {
   answerText,
   DEFAULT_LANGUAGE,
+  isAnswerText,
   GATEWAY_LANGUAGE,
   type Language,
 } from '../common/answer-texts';
@@ -66,6 +72,7 @@ import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../c
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { GatewayService } from '../gateway/gateway.service';
+import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
 import { FusionService } from '../fusion/fusion.service';
 import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
@@ -121,6 +128,11 @@ export class ChatStreamService {
       let fusionSub: { unsubscribe(): void } | null = null;
       let resolvedThreadId: string | undefined;
       let threadSummary: string | undefined;
+
+      // An error that ends the stream names the thread the question was stored in: no `done`
+      // follows to carry it, and the web app would otherwise not know a new thread (#318).
+      const ending = (evt: ErrorEvent): ErrorEvent =>
+        resolvedThreadId ? { ...evt, threadId: resolvedThreadId } : evt;
 
       const persistAssistantOnce = (
         content: string,
@@ -263,6 +275,7 @@ export class ChatStreamService {
                 .rerank(req.question, snippets, {
                   requestId,
                   signal: controller.signal,
+                  topK: rerankTopK(req.projectId, snippets),
                 })
                 .then((rerankOutcome) => {
                   if (cancelled) return;
@@ -285,7 +298,9 @@ export class ChatStreamService {
               if (cancelled) return;
               const message = err instanceof Error ? err.message : String(err);
               this.logger.error(`gateway fan-out failed: ${message}`);
-              subscriber.next({ type: 'error', source: 'fatal', code: 'stream_failed', message });
+              subscriber.next(
+                ending({ type: 'error', source: 'fatal', code: 'stream_failed', message }),
+              );
               subscriber.complete();
             },
           });
@@ -331,7 +346,6 @@ export class ChatStreamService {
           }
 
           // 5) Open fusion stream.
-          const fusionStart = Date.now();
           let fusionStreamingEmitted = false;
           let citations: Citation[] = [];
           let invalidCitations: string[] | undefined;
@@ -340,8 +354,34 @@ export class ChatStreamService {
           // Fusion's `uncited` from its done chunk (strictly true).
           let uncited = false;
 
+          // Which documents the answer drew on is known before fusion starts, so the note is
+          // ready when the stream ends and nothing awaits at the end (a client that leaves in
+          // that window would otherwise have a finished answer saved as interrupted).
+          const coverageNote = await projectCoverageNote(
+            this.projects,
+            req.projectId,
+            snippets,
+            readSetting(this.language),
+          );
+          // Set when fusion reports an error before any token: there is no answer to annotate.
+          let fusionFailed = false;
+          if (cancelled) return;
+          const fusionStart = Date.now();
+
           const finishFusion = (): void => {
             const fusionLatencyMs = Date.now() - fusionStart;
+            // A project answer that used fewer documents than the project holds says so, after
+            // the model's text so every citation position stays valid (#318). Not on an
+            // interrupted, failed or empty answer.
+            if (
+              coverageNote !== undefined &&
+              !interrupted &&
+              !fusionFailed &&
+              isAnswerText(assistantBuf.join(''), readSetting(this.language))
+            ) {
+              assistantBuf.push(coverageNote);
+              subscriber.next({ type: 'token', text: coverageNote });
+            }
             const accumulated = assistantBuf.join('');
             // A partial answer has no citations by construction; it is
             // marked interrupted, not uncited.
@@ -411,12 +451,16 @@ export class ChatStreamService {
                     this.logger.warn(`fusion stream interrupted mid-answer: ${message}`);
                     interrupted = true;
                   } else {
-                    subscriber.next({
-                      type: 'error',
-                      source: 'fusion',
-                      code: 'fusion_error',
-                      message,
-                    });
+                    fusionFailed = true;
+                    const overflow = chunk.code === 'context_overflow';
+                    subscriber.next(
+                      ending({
+                        type: 'error',
+                        source: 'fusion',
+                        code: overflow ? 'fusion_context_overflow' : 'fusion_error',
+                        message: overflow ? FUSION_CONTEXT_OVERFLOW_MESSAGE : message,
+                      }),
+                    );
                   }
                 }
               },
@@ -436,16 +480,24 @@ export class ChatStreamService {
                 // source 'fusion' (the stream ends here). The web app
                 // shows a dedicated "fusion service unreachable"
                 // treatment for this code.
-                subscriber.next({
-                  type: 'error',
-                  source: 'fusion',
-                  code: 'fusion_unavailable',
-                  message,
-                });
+                subscriber.next(
+                  ending({
+                    type: 'error',
+                    source: 'fusion',
+                    code: 'fusion_unavailable',
+                    message,
+                  }),
+                );
                 subscriber.complete();
               },
               complete: () => {
                 if (cancelled) return;
+                if (fusionFailed) {
+                  // As for `fusion_unavailable`: the error event ended the answer, and there is
+                  // no answer to store or to finish with a `done` (#318).
+                  subscriber.complete();
+                  return;
+                }
                 finishFusion();
               },
             });
@@ -459,7 +511,9 @@ export class ChatStreamService {
             if (cancelled) return;
             const message = err instanceof Error ? err.message : String(err);
             this.logger.warn(`chat-stream setup failed: ${message}`);
-            subscriber.next({ type: 'error', source: 'fatal', code: 'stream_failed', message });
+            subscriber.next(
+              ending({ type: 'error', source: 'fatal', code: 'stream_failed', message }),
+            );
             subscriber.complete();
           });
       } else {

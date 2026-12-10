@@ -27,6 +27,15 @@ it as one-off child processes under its own supervision. This module holds both 
   ``find-packs``        list the model packs on this computer (this script's ``find-packs``): a
                         read-only listing of the places in ``setup_jobs.find_packs`` of
                         ``tools/run-all.yaml``, for the wizard to choose from
+  ``find-libreoffice``  list the installed LibreOffice programs (standard places per OS, each
+                        checked with ``soffice --version``, without network), the stored choice,
+                        and ``confinement`` (can LibreOffice run without network here, ADR
+                        0022); read-only
+  ``libreoffice``       ``{enabled: true, path}`` validates that program and stores the choice
+                        (refused where LibreOffice cannot run without network), or
+                        ``{enabled: false}`` switches it off; the choice is a file next to the
+                        filesystem agent's config (``polder_sdk.libreoffice``, issue #239), which
+                        the runner's restart hook then makes the agent re-read
 
   The profile is recorded, and the configs are created, only after every file is verified: a
   failed or cancelled download records nothing and leaves its ``.part`` files for the next try.
@@ -39,7 +48,8 @@ it as one-off child processes under its own supervision. This module holds both 
 
 * **Steps** (``python tools/setup_jobs.py <step>``): ``hardware``, ``configs`` (the data directory
   and the configs setup creates, with tools/setup.py's own helpers), ``check-pack``,
-  ``filesystem-root``, and ``find-packs`` (:func:`find_packs`). Planning only reads the
+  ``filesystem-root``, ``find-packs`` (:func:`find_packs`), ``find-libreoffice`` and
+  ``libreoffice`` (:mod:`polder_sdk.libreoffice`). Planning only reads the
   request's text; what a path leads to (links and junctions followed, a share or not, whether it
   exists) is checked by the job's own step, so a path on an unreachable host cannot block the
   control channel.
@@ -71,7 +81,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
@@ -80,13 +90,21 @@ from typing import Any
 import yaml
 
 from control_channel import ENV_CONTROL_TOKEN, ENV_CONTROL_URL
-from polder_sdk import paths
+from polder_sdk import libreoffice, paths
 from polder_sdk.env import UnresolvedEnvVarError, resolve_env_refs
 from polder_sdk.profile import ProfileError, read_profile_state, state_file
 
 ROOT = Path(__file__).resolve().parent.parent
 
-KINDS = ("hardware", "download-models", "import-pack", "filesystem-root", "find-packs")
+KINDS = (
+    "hardware",
+    "download-models",
+    "import-pack",
+    "filesystem-root",
+    "find-packs",
+    "find-libreoffice",
+    "libreoffice",
+)
 #: The kinds that change the installation (models, the recorded profile): setup mode only.
 INSTALLING_KINDS = ("download-models", "import-pack")
 STATES = ("running", "succeeded", "failed", "cancelled")
@@ -119,6 +137,15 @@ CLOSE_WAIT_S = 15.0
 #: the hook does: the job's own steps did their work, the running services do not use it yet.
 RESTART_STEP = "restart"
 RESTART_FAILED = "The folder is saved, but the documents agent did not restart: restart Polder."
+LIBREOFFICE_RESTART_FAILED = (
+    "The LibreOffice setting is saved, but the documents agent did not restart: restart Polder."
+)
+#: Seconds the LibreOffice steps may run: ``find-libreoffice`` starts ``soffice --version`` once
+#: per installation found (at most FIND_LIBREOFFICE_MAX of them, each limited by
+#: ``polder_sdk.libreoffice.VERSION_TIMEOUT_S``), ``libreoffice`` once.
+FIND_LIBREOFFICE_MAX = 4
+FIND_LIBREOFFICE_TIMEOUT_S = FIND_LIBREOFFICE_MAX * libreoffice.VERSION_TIMEOUT_S + 20.0
+SET_LIBREOFFICE_TIMEOUT_S = libreoffice.VERSION_TIMEOUT_S + 20.0
 
 
 class JobError(ValueError):
@@ -171,6 +198,8 @@ class JobPlan:
     #: succeeded, the runner's restart hook restarts the running services whose
     #: `requires_config` names it (run-all; #224). None: nothing to restart.
     restart_services_for: str | None = None
+    #: What the job fails with when that restart fails.
+    restart_failed: str = RESTART_FAILED
 
 
 _DRIVE_ROOT = re.compile(r"^[A-Za-z]:\\")
@@ -293,6 +322,16 @@ def _pack(value: object) -> Path:
     return path
 
 
+def _libreoffice_program(value: object) -> Path:
+    """The path of ``soffice`` from the request, judged from its text alone: absolute, named as
+    LibreOffice's program, not on a share. The step checks what it leads to and runs it once
+    (:func:`polder_sdk.libreoffice.validate`); nothing is run from here."""
+    path = _absolute(value, "LibreOffice program", share_ok=False)
+    if path.name.lower() not in libreoffice.BINARY_NAMES:
+        raise JobError("the LibreOffice program is named " + ", ".join(libreoffice.BINARY_NAMES))
+    return path
+
+
 def _folder(value: object) -> tuple[Path, tuple[str, ...]]:
     if isinstance(value, str) and "${" in value:
         raise JobError("a folder whose path holds `${` cannot be set (it reads as a variable)")
@@ -407,6 +446,39 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
             timeout_error=f"the search for model packs did not finish within {limit:g} s",
         )
         return JobPlan(kind, (step,))
+    if kind == "find-libreoffice":
+        _args(args, set(), set())
+        step = Step(
+            "find-libreoffice",
+            (*py, jobs_script, "find-libreoffice"),
+            timeout_s=FIND_LIBREOFFICE_TIMEOUT_S,
+            timeout_error="the search for LibreOffice did not finish in time",
+        )
+        return JobPlan(kind, (step,))
+    if kind == "libreoffice":
+        checked = _args(args, {"enabled", "path"}, {"enabled"})
+        enabled = checked["enabled"]
+        if not isinstance(enabled, bool):
+            raise JobError("`enabled` must be true or false")
+        if enabled:
+            program = _libreoffice_program(checked.get("path"))
+            argv = (*py, jobs_script, "libreoffice", "--on", str(program))
+        elif "path" in checked:
+            raise JobError("`path` goes with `enabled: true` only")
+        else:
+            argv = (*py, jobs_script, "libreoffice", "--off")
+        step = Step(
+            "libreoffice",
+            argv,
+            timeout_s=SET_LIBREOFFICE_TIMEOUT_S,
+            timeout_error="LibreOffice did not answer in time",
+        )
+        return JobPlan(
+            kind,
+            (step,),
+            restart_services_for=FILESYSTEM_CONFIG.as_posix(),
+            restart_failed=LIBREOFFICE_RESTART_FAILED,
+        )
     if kind in ("download-models", "import-pack"):
         allowed = (
             {"profile", "accept_licenses"} if kind == "download-models" else {"profile", "path"}
@@ -628,9 +700,16 @@ def write_root(target: Path, example: Path, folder: str) -> dict[str, Any]:
 
 _LOADED: dict[tuple[str, str], ModuleType] = {}
 _LOAD_LOCK = threading.Lock()
-#: The name tools/setup.py loads ``polder_sdk/paths.py`` under; the installed module is lent
-#: (a bundle has no SDK sources). Must match ``load_sdk_paths()`` in tools/setup.py.
-_SETUP_SDK_PATHS_MODULE = "polder_sdk_paths_for_setup"
+
+
+def _installed_sdk_paths() -> ModuleType:
+    """The installed ``polder_sdk.paths``: what a loaded tools/setup.py gets as its SDK paths.
+
+    A bundle has no SDK sources for setup to load by path, and one module for all of them is the
+    point. Lent through the loaded module, not ``sys.modules``: an entry there would outlive this
+    loader and replace what other code in the process finds under that name.
+    """
+    return paths
 
 
 def _load_tool(tools: Path, filename: str, name: str) -> ModuleType:
@@ -639,8 +718,6 @@ def _load_tool(tools: Path, filename: str, name: str) -> ModuleType:
     with _LOAD_LOCK:
         if key in _LOADED:
             return _LOADED[key]
-        if filename == "setup.py":
-            sys.modules.setdefault(_SETUP_SDK_PATHS_MODULE, paths)
         module_name = f"{name}_{len(_LOADED)}"
         spec = importlib.util.spec_from_file_location(module_name, tools / filename)
         if spec is None or spec.loader is None:
@@ -658,6 +735,9 @@ def _load_tool(tools: Path, filename: str, name: str) -> ModuleType:
         finally:
             if added:
                 sys.path.remove(str(tools))
+        if filename == "setup.py":
+            # every caller in setup.py looks ``load_sdk_paths`` up when it runs
+            module.load_sdk_paths = _installed_sdk_paths  # type: ignore[attr-defined]
         _LOADED[key] = module
         return module
 
@@ -1312,7 +1392,7 @@ class JobRunner:
             return [str(name) for name in restart(target)], None
         except Exception as exc:  # a failing hook fails the job, never the supervisor
             self._log(f"setup job {job.id} ({job.kind}): restart failed: {exc}")
-            return None, RESTART_FAILED
+            return None, job.plan.restart_failed
 
     def _run_step(self, job: Job, index: int, step: Step) -> int:
         group: dict[str, Any] = {}
@@ -1442,7 +1522,12 @@ def _emit(key: str, value: Any) -> None:
 
 def _step_hardware(with_llama: Path | None) -> int:
     from polder_sdk.hardware import detect_hardware
-    from polder_sdk.profile import load_all_profiles, profiles_dir, select_profile
+    from polder_sdk.profile import (
+        load_all_profiles,
+        profiles_dir,
+        select_profile,
+        smaller_alternatives,
+    )
 
     path = state_file()
     profiles = load_all_profiles()
@@ -1451,8 +1536,66 @@ def _step_hardware(with_llama: Path | None) -> int:
         return 1
     report = detect_hardware(llama_server=with_llama)
     selection = select_profile(report, profiles, state=read_profile_state(path), role="serving")
-    _emit("result", {**selection.to_dict(), "state_file": str(path), "hardware": report.to_dict()})
+    result = selection.to_dict()
+    # The smaller serving profiles that can run here too, marked `recommended: false`; the
+    # wizard offers them next to the recommendation (#279). They come after the candidates:
+    # those match every rule, the alternatives only fit with room to spare. The order is not
+    # the wizard's order (it lists the recommendation first, see `profileChoices`), and an
+    # alternative's `score` is not comparable with a candidate's.
+    result["candidates"] = [
+        *result["candidates"],
+        *(
+            {**asdict(candidate), "recommended": False}
+            for candidate in smaller_alternatives(
+                report,
+                profiles,
+                role="serving",
+                exclude=(c.profile_id for c in selection.candidates),
+            )
+        ),
+    ]
+    result.update(profile_downloads(ROOT / "tools" / "models.yaml", profile_ids(result)))
+    _emit("result", {**result, "state_file": str(path), "hardware": report.to_dict()})
     return 0
+
+
+def profile_ids(result: Mapping[str, Any]) -> list[str]:
+    """Every profile the wizard can offer from a hardware result, as ``profileChoices`` does."""
+    ids = [result.get("profile_to_use"), result.get("profile_id")]
+    ids += [c.get("profile_id") for c in result.get("candidates", []) if isinstance(c, dict)]
+    return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))
+
+
+def profile_downloads(models_yaml: Path, ids: Sequence[str]) -> dict[str, Any]:
+    """Download size and disk space per profile, from ``tools/models.yaml`` (#279).
+
+    ``downloads`` maps each id to ``download_bytes`` (the ``size`` of its ``kind: gguf``
+    entries) and ``disk_bytes`` (that plus ``download_estimate.headroom_fraction``);
+    ``download_mbit_s`` is the speed the wizard states a rough time for. Empty when the file
+    or its ``download_estimate`` block cannot be read: the wizard then shows no figures.
+    """
+    from polder_sdk.model_fit import load_inventory
+
+    try:
+        raw = yaml.safe_load(models_yaml.read_text(encoding="utf-8")) or {}
+        estimate = raw.get("download_estimate") if isinstance(raw, dict) else None
+        if not isinstance(estimate, dict):
+            return {}
+        headroom = float(estimate["headroom_fraction"])
+        speed = float(estimate["reference_mbit_s"])
+        models = load_inventory(models_yaml).models
+    except (OSError, ValueError, TypeError, KeyError, ProfileError, yaml.YAMLError):
+        return {}
+    if not (0 <= headroom <= 10 and 0 < speed <= 1e6):
+        return {}
+    downloads = {}
+    for profile_id in ids:
+        size = sum(m.size_bytes for m in models if m.wanted_by(profile_id))
+        downloads[profile_id] = {
+            "download_bytes": size,
+            "disk_bytes": int(size * (1 + headroom)),
+        }
+    return {"downloads": downloads, "download_mbit_s": speed}
 
 
 def _step_configs(root: Path) -> int:
@@ -1479,6 +1622,50 @@ def _step_find_packs(root: Path) -> int:
     return 0
 
 
+def _choice_file(root: Path) -> Path:
+    """The LibreOffice choice file next to the filesystem agent's config, as the agent reads it."""
+    return libreoffice.choice_file(libreoffice.agent_config_path(dict(os.environ), root))
+
+
+def _step_find_libreoffice(root: Path) -> int:
+    """List the installed LibreOffice programs (read-only), the stored choice, and whether this
+    computer can run LibreOffice without network (``confinement``, ADR 0022).
+
+    Without a working network block no program is started: each installation then reports the
+    reason instead of its version, and the Administration page keeps the switch off.
+    """
+    confinement = libreoffice.confinement_status()
+    installations: list[dict[str, str | None]] = []
+    for found in libreoffice.detect()[:FIND_LIBREOFFICE_MAX]:
+        entry: dict[str, str | None] = {"path": found, "version": None, "error": None}
+        try:
+            entry["version"] = libreoffice.read_version(Path(found))
+        except libreoffice.LibreOfficeError as exc:
+            entry["error"] = str(exc)
+        installations.append(entry)
+    result: dict[str, Any] = {
+        "installations": installations,
+        "current": None,
+        "confinement": confinement.to_dict(),
+    }
+    try:
+        current = libreoffice.read_choice(_choice_file(root))
+    except libreoffice.LibreOfficeError as exc:
+        result["problem"] = str(exc)
+    else:
+        result["current"] = current.to_dict() if current else None
+    _emit("result", result)
+    return 0
+
+
+def _step_libreoffice(root: Path, on: str | None) -> int:
+    """Validate and store the choice: ``on`` is the program's path, None switches it off."""
+    file = _choice_file(root)
+    choice = libreoffice.enable(file, on) if on else libreoffice.disable(file)
+    _emit("result", {**choice.to_dict(), "config": str(file)})
+    return 0
+
+
 def _step_filesystem_root(root: Path, folder: str) -> int:
     warnings = check_folder(folder)
     setup = _load_tool(root / "tools", "setup.py", "polder_setup_for_jobs")
@@ -1501,6 +1688,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     pack = steps.add_parser("check-pack", help="check that a model pack is a local .zip file")
     pack.add_argument("pack")
     steps.add_parser("find-packs", help="list the model packs in the configured places")
+    steps.add_parser("find-libreoffice", help="list the installed LibreOffice programs")
+    office = steps.add_parser("libreoffice", help="switch LibreOffice for .doc and .xls on or off")
+    switch = office.add_mutually_exclusive_group(required=True)
+    switch.add_argument("--on", metavar="PATH", default=None)
+    switch.add_argument("--off", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.step == "hardware":
@@ -1509,6 +1701,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _step_configs(ROOT)
         if args.step == "find-packs":
             return _step_find_packs(ROOT)
+        if args.step == "find-libreoffice":
+            return _step_find_libreoffice(ROOT)
+        if args.step == "libreoffice":
+            return _step_libreoffice(ROOT, None if args.off else args.on)
         if args.step == "check-pack":
             check_pack(args.pack)
             return 0

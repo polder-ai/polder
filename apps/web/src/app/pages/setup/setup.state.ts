@@ -44,6 +44,8 @@ import {
   type SetupStatus,
 } from '@polder-ai/shared-types';
 
+import { type I18nText, i18nText } from '../../i18n/i18n-text';
+
 /** How often the wizard asks for the status, in ms (2–3 s). */
 export const STATUS_POLL_MS = 2_500;
 
@@ -234,6 +236,46 @@ export function profileChoices(result: SetupHardwareResult): string[] {
   return [...new Set(ids)];
 }
 
+/** Whether `id` can run here but is not recommended for this computer (`recommended: false`). */
+export function notRecommended(result: SetupHardwareResult, id: string): boolean {
+  return result.candidates.some((c) => c.profile_id === id && c.recommended === false);
+}
+
+/** The figures the wizard shows for one profile's download (#279), as text for translation. */
+export interface DownloadFigures {
+  /** Download size, such as "4.4 GB" (10^9 bytes, in the page's language). */
+  download: string;
+  /** Free space to keep in the models folder, in the same unit. */
+  disk: string;
+  /** Rough download time in whole minutes at `speed`. */
+  minutes: number;
+  /** The connection speed in Mbit/s. */
+  speed: number;
+}
+
+/**
+ * What profile `id` downloads and needs on disk, from the hardware result (the `size` fields
+ * of `tools/models.yaml`); null when the result has no figures for it.
+ */
+export function downloadFigures(
+  result: SetupHardwareResult | null,
+  id: string | null,
+  lang: string,
+): DownloadFigures | null {
+  const figures = id ? result?.downloads?.[id] : undefined;
+  const speed = result?.download_mbit_s;
+  if (!figures || !speed || !Number.isFinite(speed) || speed <= 0) return null;
+  const { download_bytes: download, disk_bytes: disk } = figures;
+  // A profile with no sized download (no GGUF files) shows the general note instead.
+  if (!Number.isFinite(download) || !Number.isFinite(disk) || download <= 0) return null;
+  return {
+    download: formatGigabytes(download, lang),
+    disk: formatGigabytes(disk, lang),
+    minutes: Math.max(1, Math.ceil((download * 8) / (speed * 1e6) / 60)),
+    speed,
+  };
+}
+
 /** The hardware job's result, when it succeeded and holds one. */
 export function hardwareResult(job: SetupJob | null): SetupHardwareResult | null {
   if (job?.kind !== 'hardware' || job.state !== 'succeeded' || job.result === null) return null;
@@ -250,9 +292,11 @@ export function folderWarnings(job: SetupJob | null): string[] {
 
 /**
  * A path as pasted into a path field: line breaks and tabs at the ends removed, and one pair of
- * double quotes around it too. Windows Explorer's "Copy as path" wraps the path in quotes, which
- * the gateway refuses as not absolute. Quotes are stripped only when the inside holds no other
- * quote, so a lone or unbalanced quote stays and the gateway reports it. Spaces are left alone:
+ * quotes around it too. Windows Explorer's "Copy as path" wraps the path in double quotes, and
+ * macOS can wrap one in single quotes; the gateway refuses both as not absolute. Double quotes are
+ * stripped only when the inside holds no other double quote, so a lone or unbalanced quote stays
+ * and the gateway reports it. Single quotes are stripped only around a path that starts with "/",
+ * because an apostrophe inside is part of a folder name. Spaces are left alone:
  * a folder name may end in one, and the gateway reports a stray space instead of the wizard
  * quietly choosing another folder.
  */
@@ -262,6 +306,7 @@ export function pastedPath(text: string): string {
     const inside = trimmed.slice(1, -1);
     if (!inside.includes('"')) return inside;
   }
+  if (trimmed.startsWith("'/") && trimmed.endsWith("'")) return trimmed.slice(1, -1);
   return trimmed;
 }
 
@@ -274,6 +319,50 @@ export function pathProblem(value: string): string | null {
   if (value.length > SETUP_MAX_PATH_LENGTH) return 'setup.path.tooLong';
   if (/[\u0000-\u001f\u007f]/.test(value)) return 'setup.path.control';
   return null;
+}
+
+/**
+ * The steps a setup job reports in its progress (`step`): the names tools/setup_jobs.py gives
+ * its steps, plus its restart step. Each has a text under `setup.job.steps.<id>`; a test in
+ * tools/tests keeps this list and the catalogs in step with the server.
+ */
+export const SETUP_STEP_IDS: readonly string[] = [
+  'hardware',
+  'find-packs',
+  'find-libreoffice',
+  'libreoffice',
+  'download',
+  'check',
+  'import',
+  'verify',
+  'configs',
+  'record',
+  'filesystem-root',
+  'restart',
+];
+
+/** The translation key of a job step's name, or null for a step this page does not know. */
+export function stepNameKey(step: string): string | null {
+  return SETUP_STEP_IDS.includes(step) ? `setup.job.steps.${step}` : null;
+}
+
+/** Translated reasons for the paths the gateway refuses, as `[server reason, key]`. */
+const PATH_REASONS: readonly (readonly [RegExp, string])[] = [
+  [/^must be a non-empty string$/, 'setup.path.empty'],
+  [/^must be at most \d+ characters$/, 'setup.path.tooLong'],
+  [/^must not contain control characters$/, 'setup.path.control'],
+  [/^must not start or end with white space$/, 'setup.path.whitespace'],
+  [/^must be an absolute path$/, 'setup.path.absolute'],
+];
+
+/**
+ * The gateway's reason for a refused path (English, from `fieldErrors`) in the page language:
+ * a known reason has its own text, any other one the generic `setup.path.refused`, so the
+ * English wording of a newer gateway never shows next to a Dutch page.
+ */
+export function pathReason(reason: string): I18nText {
+  const known = PATH_REASONS.find(([pattern]) => pattern.test(reason));
+  return i18nText(known ? known[1] : 'setup.path.refused');
 }
 
 /* ---- model packs on this computer ----------------------------------------------------- */

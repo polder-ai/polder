@@ -38,6 +38,9 @@
 .PARAMETER SkipFirewallRule
     Do not add the outbound block rule for llama-server.
 
+.PARAMETER CacheRam
+    Prompt-cache cap in MiB passed to llama-server as --cache-ram. Default: 1024.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File deploy\windows\install-as-task.ps1 -Tier strict -User polder
 #>
@@ -46,7 +49,7 @@
 param(
     [ValidateSet('strict', 'general', 'both')]
     [string]$Tier = 'both',
-    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
+    [string]$RepoRoot = '',
     [string]$ModelName = 'qwen3.5-4b-q4_k_m',
     [string]$ModelRel = 'models\Qwen3.5-4B-Q4_K_M.gguf',
     [string]$LlamaServerExe = '',
@@ -57,9 +60,17 @@ param(
     [int]$Threads = 4,
     [int]$CtxSize = 8192,
     [int]$NPredict = 2048,
+    [ValidateRange(0, 65536)]
+    [int]$CacheRam = 1024,
     [switch]$AtLogOn,
     [switch]$SkipFirewallRule
 )
+
+# Not a param() default: Windows PowerShell 5.1 can leave $PSScriptRoot empty there.
+if (-not $RepoRoot) {
+    $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
+    $RepoRoot = (Resolve-Path (Join-Path $here '..\..')).Path
+}
 
 $ErrorActionPreference = 'Stop'
 
@@ -94,8 +105,10 @@ function Register-InferenceTier {
 
     # cmd.exe runs the verification first; llama-server starts only if it passes.
     # Loopback only: the host is fixed here, not a parameter. --log-disable keeps
-    # prompts and answers out of any log. The \" survives CommandLineToArgvW as a
-    # literal quote, so llama-server receives {"enable_thinking":false}.
+    # prompts and answers out of any log. --reasoning off keeps thinking-mode chat
+    # templates from emitting <think> blocks; --cache-ram caps the prompt cache.
+    # --no-slots hides prompts in progress, --no-webui serves no web UI, and
+    # --no-cors-credentials stops reflecting a web page's Origin with credentials.
     $server = @(
         "`"$LlamaServerExe`"",
         "--model `"$ModelPath`"",
@@ -104,9 +117,13 @@ function Register-InferenceTier {
         "--ctx-size $CtxSize",
         "--n-predict $NPredict",
         "--threads $Threads",
+        "--cache-ram $CacheRam",
         '--log-disable',
         '--jinja',
-        '--chat-template-kwargs "{\"enable_thinking\":false}"'
+        '--reasoning off',
+        '--no-slots',
+        '--no-webui',
+        '--no-cors-credentials'
     ) -join ' '
     $verify = "`"$Python`" `"$DownloadModels`" verify --only $ModelName"
     $arguments = "/d /s /c `"$verify && $server`""
@@ -155,7 +172,13 @@ if (-not $SkipFirewallRule) {
     Write-Host "[install] firewall: outbound traffic blocked for $LlamaServerExe" -ForegroundColor Green
 }
 
-Write-Host '[install] start now:  Start-ScheduledTask -TaskName Polder-Inference-Strict'
-Write-Host '[install] health:     Invoke-RestMethod http://127.0.0.1:8005/health'
+$hintTask = 'Polder-Inference-Strict'
+$hintPort = $StrictPort
+if ($Tier -eq 'general') {
+    $hintTask = 'Polder-Inference-General'
+    $hintPort = $GeneralPort
+}
+Write-Host "[install] start now:  Start-ScheduledTask -TaskName $hintTask"
+Write-Host "[install] health:     Invoke-RestMethod http://127.0.0.1:$hintPort/health"
 Write-Host '[install] after a llama.cpp upgrade, re-run this script: the binary path changes.'
 Write-Host '[install] remove:     Get-ScheduledTask Polder-Inference-* | Unregister-ScheduledTask -Confirm:$false'

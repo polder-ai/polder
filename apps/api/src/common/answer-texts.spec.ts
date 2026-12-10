@@ -15,6 +15,9 @@ import { SettingsService } from '../settings/settings.service';
 import { settingsHarness, TEST_ACTOR } from '../settings/settings.test-utils';
 
 import {
+  coverageText,
+  isAnswerText,
+  stripCoverageNote,
   answerText,
   GATEWAY_LANGUAGE,
   isLanguage,
@@ -91,7 +94,19 @@ describe('answerText()', () => {
     const words = answerText('identity', language, { name: 'X' })
       .toLowerCase()
       .split(/[^a-z]+/);
-    for (const pronoun of ['she', 'he', 'her', 'his', 'him', 'zij', 'ze', 'hij', 'haar', 'hem', 'zijn']) {
+    for (const pronoun of [
+      'she',
+      'he',
+      'her',
+      'his',
+      'him',
+      'zij',
+      'ze',
+      'hij',
+      'haar',
+      'hem',
+      'zijn',
+    ]) {
       expect(words).not.toContain(pronoun);
     }
   });
@@ -145,6 +160,33 @@ describe('savedLanguageProvider', () => {
       expect(saved()).toBeUndefined();
     } finally {
       await h.ds.destroy();
+    }
+  });
+});
+
+describe('the coverage note (#318)', () => {
+  it('is its own paragraph in en and nl, and is stripped again from history', () => {
+    expect(coverageText('en', 8, 13)).toBe(
+      '\n\nThis answer uses 8 of the 13 documents in this project.',
+    );
+    expect(coverageText('nl', 8, 13)).toBe(
+      '\n\nDit antwoord gebruikt 8 van de 13 documenten in dit project.',
+    );
+    for (const language of ['en', 'nl'] as const) {
+      const answer = `The average is 4.2 [prj-0-1].${coverageText(language, 8, 13)}`;
+      expect(stripCoverageNote(answer)).toBe('The average is 4.2 [prj-0-1].');
+    }
+    // Only a trailing note goes; the same words inside an answer stay.
+    const inside = 'This answer uses 8 of the 13 documents in this project. And more.';
+    expect(stripCoverageNote(inside)).toBe(inside);
+  });
+
+  it('treats an empty answer and the nothing-found sentence as no answer', () => {
+    for (const language of ['en', 'nl'] as const) {
+      expect(isAnswerText('', language)).toBe(false);
+      expect(isAnswerText('  \n', language)).toBe(false);
+      expect(isAnswerText(answerText('no_results', language), language)).toBe(false);
+      expect(isAnswerText('The total is 12.', language)).toBe(true);
     }
   });
 });

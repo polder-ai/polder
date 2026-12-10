@@ -6,14 +6,53 @@
     "placeholderNamed": "Ask {{ assistant }} a question…",
     "sendLabel": "Send question",
     "more": "More actions",
-    "analyzePdf": "Analyze a PDF",
+    "chatOnly": "Use in this chat only (not saved)",
+    "addToProject": "Add to project {{ name }} (only you)",
+    "addToProjectNone": "Add to a project (first choose one under the box)",
+    "addToInbox": "Add to my inbox (only you)",
+    "projectFileInput": "Choose a file to add to the project",
     "stop": "Stop answer",
-    "dropOverlay": "Drop a PDF to upload"
+    "dropOverlay": "Drop a PDF to upload",
+    "addToShared": "Add to shared documents (everyone can see it)",
+    "sharedFileInput": "Choose a file to add to the shared documents",
+    "calculate": "Calculate",
+    "calculateHint": "First version: average, total, lowest or highest across the project’s documents",
+    "calculateNone": "First choose a project under the box",
+    "calculatePill": "Calculate",
+    "calculateRemove": "Remove Calculate",
+    "placeholderCalculate": "What should be calculated? For example: the average price of item X"
   },
   "filePill": {
     "group": "Attached file",
     "remove": "Remove file",
     "privacy": "The document is processed locally and deleted after extraction."
+  },
+  "upload": {
+    "uploading": "Uploading {{ percent }}%",
+    "uploadingUnknown": "Uploading…",
+    "reading": "Reading…",
+    "indexing": "Indexing…",
+    "ready": "Ready to ask",
+    "duplicate": "Already in this project",
+    "failed": "Failed: {{ reason }}",
+    "gone": "The document is no longer in the project.",
+    "inboxFailed": "your inbox could not be opened. Add the file again.",
+    "retry": "Try again",
+    "retryLabel": "Try again to add {{ name }}",
+    "removeLabel": "Remove {{ name }} from this list",
+    "cancelLabel": "Do not add {{ name }}",
+    "notReplaced": "{{ name }} was added, but the older document it replaces could not be removed. It is still in project {{ project }}; delete it there if you no longer need it.",
+    "notReplacedMany": "{{ name }} was added, but {{ count }} older documents it replaces could not be removed. They are still in project {{ project }}; delete them there if you no longer need them.",
+    "announce": {
+      "started": "Uploading {{ name }} to project {{ project }}.",
+      "ready": "{{ name }} is ready to ask about.",
+      "duplicate": "{{ name }} is already in project {{ project }}.",
+      "readyElsewhere": "{{ name }} is ready in project {{ project }}. To ask about it, choose that project under \"Answer from\".",
+      "sharedStarted": "Adding {{ name }} to the shared documents.",
+      "sharedReady": "{{ name }} is in the shared documents and ready to ask about."
+    },
+    "waiting": "Waiting for the next index run",
+    "indexingFiles": "Indexing… {{ done }} of {{ total }} files"
   },
   "loading": {
     "label": "Composing the answer..."
@@ -46,8 +85,15 @@
       "projectFetching": "Searching the project...",
       "projectDone": "Project documents read",
       "projectSkipped": "Project skipped",
+      "incognitoFetching": "Searching your incognito files...",
+      "incognitoDone": "Incognito files read",
+      "incognitoSkipped": "Incognito files skipped",
       "fusionStart": "Combining answers...",
-      "fusionStreaming": "Composing answer..."
+      "fusionStreaming": "Composing answer...",
+      "calculationStart": "Understanding the calculation...",
+      "calculationReading": "Reading the documents...",
+      "calculationReadingProgress": "{{ done }} of {{ total }} read",
+      "calculationExplaining": "Calculating..."
     }
   },
   "documents": {
@@ -139,5 +185,13 @@
     "manage": "Manage projects",
     "loadFailed": "Your projects could not be loaded.",
     "retry": "Try again"
+  },
+  "sharedUpload": {
+    "confirm": {
+      "title": "Add to the shared documents?",
+      "message": "Files you add this way are saved in {{ folder }}. Everyone who may search the shared documents can find and read them, and the next index run processes them like any other file there. If this folder syncs with a cloud service such as OneDrive, iCloud Drive or Dropbox, the files leave this computer too.",
+      "messageNoFolder": "Files you add this way are saved in the shared documents folder, the first folder of the index. Everyone who may search the shared documents can find and read them. If this folder syncs with a cloud service such as OneDrive, iCloud Drive or Dropbox, the files leave this computer too.",
+      "ok": "Add files"
+    }
   }
 }

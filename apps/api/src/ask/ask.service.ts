@@ -32,6 +32,7 @@ import type { AnswerCode, AskRequest, AskResponse, Snippet } from '@polder-ai/sh
 import {
   answerText,
   DEFAULT_LANGUAGE,
+  isAnswerText,
   GATEWAY_LANGUAGE,
   type Language,
 } from '../common/answer-texts';
@@ -44,7 +45,7 @@ import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadsService } from '../threads/threads.service';
 
-import { projectSearch } from './project-retrieval';
+import { projectCoverageNote, projectSearch, rerankTopK } from './project-retrieval';
 
 export const NO_RESULTS_ANSWER_CODE: AnswerCode = 'no_results';
 export const IDENTITY_ANSWER_CODE: AnswerCode = 'identity';
@@ -154,6 +155,7 @@ export class AskService {
     // breaks because the rerank service is degraded.
     const rerankOutcome = await this.rerank.rerank(req.question, fan.snippets, {
       requestId,
+      topK: rerankTopK(req.projectId, fan.snippets),
     });
     const fusionInputSnippets = rerankOutcome.snippets;
 
@@ -166,6 +168,12 @@ export class AskService {
 
     // Strictly `true`: a fusion service that predates the flag omits it.
     const uncited = fusionRes.uncited === true;
+    // A project answer that used fewer documents than the project holds says so (#318).
+    const language = readSetting(this.language);
+    const note = isAnswerText(fusionRes.answer, language)
+      ? await projectCoverageNote(this.projects, req.projectId, fusionInputSnippets, language)
+      : undefined;
+    if (note !== undefined) fusionRes.answer += note;
 
     if (threadId) {
       const assistantThreadId = threadId;

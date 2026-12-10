@@ -8,6 +8,8 @@
     "thread_not_found": "Dit gesprek bestaat niet meer.",
     "access_policy_unavailable": "De toegangsinstellingen zijn nu niet te lezen. Probeer het zo opnieuw.",
     "fusion_unavailable": "{{ product }} is nog aan het opstarten, of het antwoordmodel draait niet. Probeer het zo opnieuw.",
+    "fusion_context_overflow": "Voor deze vraag is meer tekst nodig dan het antwoordmodel in één keer kan lezen. Een beheerder kan het model een grotere context geven.",
+    "fusion_failed": "Het antwoordmodel kon deze vraag niet beantwoorden. Probeer het opnieuw.",
     "document_tool_missing": "Kies een analyse voor het document.",
     "document_file_missing": "Het bestand is leeg of ontbreekt. Kies een ander bestand.",
     "document_too_large": "Het bestand is te groot.",
@@ -27,14 +29,23 @@
     "project_name_invalid": "De projectnaam is leeg, te lang of bevat tekens die niet zijn toegestaan.",
     "project_sources_conflict": "Een project kan niet worden gecombineerd met andere bronnen. Kies een project of de bronnen, niet allebei.",
     "project_limit_reached": "Je hebt het maximale aantal projecten bereikt. Verwijder een project om een nieuw te maken.",
+    "project_inbox_rename_refused": "Je inbox kan geen andere naam krijgen.",
     "project_document_limit_reached": "Dit project bevat het maximale aantal documenten. Verwijder een document om er een toe te voegen.",
     "project_storage_limit_reached": "Je projecten hebben de opslaglimiet bereikt. Verwijder documenten om ruimte vrij te maken.",
+    "project_document_name_conflict": "Er staat al een document met deze naam, maar met een andere inhoud, in dit project.",
     "project_file_missing": "Het bestand is leeg of ontbreekt. Kies een ander bestand.",
-    "project_file_too_large": "Het bestand is te groot voor een project.",
+    "project_file_too_large": "Het bestand is te groot voor een project. Een beheerder kan de limiet veranderen onder Beheer → Instellingen.",
     "project_type_not_allowed": "Dit bestandstype is niet toegestaan in een project.",
     "project_content_mismatch": "De inhoud van het bestand komt niet overeen met het bestandstype.",
     "project_agent_unavailable": "De documentenservice voor projecten is niet bereikbaar. Er is niets gewijzigd. Probeer het later opnieuw.",
-    "project_agent_error": "De documentenservice voor projecten had een probleem. Probeer het later opnieuw."
+    "project_agent_error": "De documentenservice voor projecten had een probleem. Probeer het later opnieuw.",
+    "upload_not_found": "Deze upload bestaat niet meer.",
+    "upload_target_forbidden": "Alleen beheerders kunnen bestanden toevoegen aan de gedeelde documenten.",
+    "upload_target_unavailable": "De map met gedeelde documenten kan nu geen bestanden aannemen. Controleer in Beheer of de eerste map van de index bereikbaar en beschrijfbaar is.",
+    "upload_changed": "Het bestand in de map met gedeelde documenten is na de upload gewijzigd en is daarom niet verwijderd.",
+    "calculation_requires_project": "Kies eerst een project: een berekening leest de documenten van één project.",
+    "calculation_busy": "Er loopt al een berekening. Probeer het opnieuw als die klaar is.",
+    "calculation_unavailable": "Berekeningen zijn nu niet beschikbaar. Probeer het later opnieuw of vraag het je beheerder."
   },
   "access": {
     "no_access_role": "Je hebt geen toegang meer.",
@@ -87,7 +98,11 @@
     "no_sources_reached": "Geen van de bronnen was bereikbaar.",
     "fusion_error": "Het antwoordmodel meldde een fout.",
     "fusion_unavailable": "Het lokale antwoordmodel is niet beschikbaar.",
-    "stream_failed": "Er ging iets mis bij het antwoorden. Probeer het opnieuw."
+    "fusion_context_overflow": "Voor deze vraag is meer tekst nodig dan het antwoordmodel in één keer kan lezen. Een beheerder kan het model een grotere context geven.",
+    "stream_failed": "Er ging iets mis bij het antwoorden. Probeer het opnieuw.",
+    "calculation_busy": "Er loopt al een berekening. Probeer het opnieuw als die klaar is.",
+    "calculation_time_limit": "De berekening duurde te lang en is gestopt. Probeer het opnieuw met minder documenten.",
+    "calculation_unavailable": "Berekeningen zijn nu niet beschikbaar. Probeer het later opnieuw of vraag het je beheerder."
   },
   "answer": {
     "no_results": "In de gekoppelde bronnen is geen relevante informatie gevonden. Probeer je vraag anders te formuleren.",
@@ -107,7 +122,17 @@
   "settings": {
     "invalid": "Sommige waarden zijn niet geldig. Controleer de gemarkeerde velden.",
     "locked": "Deze instellingen zijn vergrendeld in de serverconfiguratie.",
-    "invalid_logo": "De server heeft de logobestanden geweigerd. Kies het bestand opnieuw."
+    "invalid_logo": "De server heeft de logobestanden geweigerd. Kies het bestand opnieuw.",
+    "field": {
+      "length": "1 tot en met {{ max }} tekens",
+      "namePattern": "Begin met een letter of cijfer. Gebruik alleen letters, cijfers, spaties en . ' -",
+      "invisible": "Gebruik geen stuurtekens, onzichtbare tekens of regeleinden, en geen < of >.",
+      "braces": "Gebruik { of } niet twee keer achter elkaar.",
+      "color": "Gebruik een kleur in de vorm #rrggbb.",
+      "contrast": "Te weinig contrast met de achtergrond. Kies een donkerdere of lichtere kleur.",
+      "fileSize": "Gebruik een heel getal van 1 tot en met {{ max }}.",
+      "invalid": "Deze waarde is niet geldig."
+    }
   },
   "chat": {
     "agentSkipped": "Bron {{ source }} overgeslagen.",

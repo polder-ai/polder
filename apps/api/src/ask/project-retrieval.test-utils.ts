@@ -33,6 +33,8 @@ export interface FakeProjectsAgent {
   deleteDocument: jest.Mock;
   deleteProject: jest.Mock;
   search: jest.Mock;
+  /** `GET /projects/status`: projects served, calculations off (#319). */
+  features: jest.Mock;
 }
 
 export function fakeProjectsAgent(): FakeProjectsAgent {
@@ -50,6 +52,7 @@ export function fakeProjectsAgent(): FakeProjectsAgent {
     deleteDocument: jest.fn().mockResolvedValue(true),
     deleteProject: jest.fn().mockResolvedValue(0),
     search: jest.fn().mockResolvedValue([]),
+    features: jest.fn().mockResolvedValue({ available: true, calculate: false }),
   };
 }
 
@@ -63,6 +66,7 @@ export function projectsConfig(over: Partial<ProjectsConfig> = {}): ProjectsConf
     maxBytesPerUser: 100_000,
     timeoutMs: 1000,
     topK: 8,
+    maxSources: 16,
     scoreFloor: null,
     ...over,
   };
@@ -84,12 +88,14 @@ export function projectsOn(
   threads: ThreadsService,
   over: Partial<ProjectsConfig> = {},
 ): ProjectsService {
+  const cfg = projectsConfig(over);
   return new ProjectsService(
-    projectsConfig(over),
+    cfg,
     ds.getRepository(ProjectEntity),
     ds.getRepository(ProjectDocumentEntity),
     agent as unknown as ProjectsAgentClient,
     threads,
+    cfg.maxFileSizeMb,
   );
 }
 

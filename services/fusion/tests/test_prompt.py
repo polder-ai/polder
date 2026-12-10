@@ -5,7 +5,16 @@ from __future__ import annotations
 import pytest
 
 from polder_fusion.citations import parse_citations
-from polder_fusion.prompt import abstain_phrase, build_messages, build_prompt, system_prompt
+from polder_fusion.prompt import (
+    abstain_phrase,
+    build_messages,
+    build_prompt,
+    estimate_prompt_tokens,
+    estimate_tokens,
+    fixed_prompt_tokens,
+    per_source_budget,
+    system_prompt,
+)
 from polder_fusion.schema import Snippet, SnippetImage
 from polder_sdk.locale import load_catalog
 
@@ -39,13 +48,31 @@ def test_snippet_wrapping_includes_id_source_url() -> None:
 def test_truncation_respects_token_budget() -> None:
     long_text = " ".join(["word"] * 5000)
     prompt = build_prompt("Q?", [_snip("wiki-1", long_text)], token_budget_per_source=100)
-    # Heuristic 1 token ~= 0.75 words, so ~75 words plus the "[...]" marker.
+    # Every word costs at least one token, so at most 100 words plus the "[...]" marker.
     body_start = prompt.find('<snippet id="wiki-1"')
     body_end = prompt.find("</snippet>", body_start)
     body = prompt[body_start:body_end]
     word_count = len([w for w in body.split() if w == "word"])
     assert word_count <= 100
     assert "[...]" in body
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    [(0, 2000), (1, 2000), (2, 2000), (5, 1000), (13, 384), (5000, 1), (50000, 1)],
+)
+def test_many_snippets_share_the_context_budget(count: int, expected: int) -> None:
+    # #318: 13 project documents must fit one context instead of 13 x 2000 tokens.
+    assert per_source_budget(count, 2000, 5000) == expected
+
+
+def test_the_shared_budget_keeps_a_long_snippet_list_within_the_context() -> None:
+    snippets = [_snip(f"prj-{i}-0", " ".join(["word"] * 2000)) for i in range(13)]
+    budget = per_source_budget(len(snippets), 2000, 5000)
+    prompt = build_prompt("Q?", snippets, token_budget_per_source=budget)
+    # 0.75 words per token: the 13 bodies together stay within about 5000 tokens of words.
+    assert prompt.count("word") <= int(5000 * 0.75)
+    assert prompt.count("<snippet id=") == 13
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
@@ -263,3 +290,95 @@ def test_previous_answer_cannot_close_its_envelope() -> None:
     prompt = build_prompt("Follow-up?", [], thread_summary=hostile)
     assert prompt.count("</previous_answer>") == 1
     assert "&lt;/previous_answer&gt;" in prompt
+
+
+def test_a_snippet_is_also_cut_by_characters() -> None:
+    # Numeric tables and Dutch text take more tokens per word than the word heuristic assumes.
+    dense = " ".join(["1234567890123456"] * 400)  # 400 words of 16 characters
+    prompt = build_prompt("Q?", [_snip("wiki-1", dense)], token_budget_per_source=500)
+    body_start = prompt.find('<snippet id="wiki-1"')
+    body = prompt[body_start : prompt.find("</snippet>", body_start)]
+    assert len(body) < 500 * 3 + 200
+    assert "[...]" in body
+
+
+def test_a_chunk_is_not_cut_when_few_snippets_share_the_budget() -> None:
+    chunk = ("Het tarief per kilo stijgt met 2,5 procent. " * 45)[:2000]
+    prompt = build_prompt("Q?", [_snip("prj-0-1", chunk)], token_budget_per_source=2000)
+    assert "[...]" not in prompt
+
+
+def test_estimate_tokens_is_conservative_and_handles_none() -> None:
+    assert estimate_tokens(None) == 0
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("abcd") == 2
+
+
+# --- the token estimate (#318) ---------------------------------------------------------------
+
+
+def test_digits_and_symbols_weigh_more_than_prose() -> None:
+    # A digit table: every digit, separator and newline a token (llama-server: 1.2 characters).
+    table = "12.50\t3.45\n" * 50
+    assert estimate_tokens(table) == len(table)
+    # Prose: about 3 characters per token, the ratio the cut used for everything before.
+    prose = "The leave policy states that employees request leave through the portal. " * 20
+    assert 2.7 <= len(prose) / estimate_tokens(prose) <= 3.3
+
+
+def test_the_estimate_counts_the_escaped_form() -> None:
+    # "&" becomes "&amp;" in the prompt: three tokens, not one.
+    assert estimate_tokens("a & b") == estimate_tokens("a + b") + 2
+    assert estimate_prompt_tokens("a &amp; b") - estimate_prompt_tokens("a + b") == 2
+
+
+def _body(prompt: str, snip_id: str) -> str:
+    start = prompt.find(f'<snippet id="{snip_id}"')
+    return prompt[prompt.find("\n", start) + 1 : prompt.find("\n</snippet>", start)]
+
+
+def test_a_long_word_is_cut_inside_instead_of_dropped() -> None:
+    blob = "x" * 3000  # one run of letters, as in an encoded attachment
+    prompt = build_prompt("Q?", [_snip("wiki-1", blob)], token_budget_per_source=100)
+    assert _body(prompt, "wiki-1") == "x" * 300 + " [...]"
+
+
+def test_a_digit_table_is_cut_to_its_token_budget() -> None:
+    table = "\n".join("\t".join(["12345.67"] * 6) for _ in range(100))
+    prompt = build_prompt("Q?", [_snip("wiki-1", table)], token_budget_per_source=500)
+    body = _body(prompt, "wiki-1")
+    # The budget, plus the marker the cut adds.
+    assert estimate_tokens(body) <= 500 + estimate_tokens(" [...]")
+    assert len(body) <= 510
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_fixed_part_counts_the_system_prompt_and_every_envelope(language: str) -> None:
+    def fixed(count: int) -> int:
+        snippets = [_snip(f"prj-{i:02d}-0", "word " * 500) for i in range(count)]
+        return fixed_prompt_tokens("Q?", snippets, language=language)
+
+    assert fixed(1) >= estimate_prompt_tokens(system_prompt(language))
+    # Each envelope costs the same; the snippet text is not part of it.
+    assert fixed(16) - fixed(15) == fixed(2) - fixed(1) > 0
+    assert fixed(16) - fixed(1) < 15 * 60
+
+
+def test_a_repeated_symbol_costs_a_token_per_four() -> None:
+    # Dot leaders, form fields and box-drawing lines, as in PDF text.
+    assert estimate_tokens("." * 40) == 10
+    assert estimate_tokens("_" * 8) == 2
+    assert estimate_tokens("─" * 12) == 3
+    # Mixed symbols do not merge, and escaped ones never do.
+    assert estimate_tokens(".,.,") == 4
+    assert estimate_tokens(">" * 4) == 12
+
+
+def test_a_cut_inside_a_repeated_symbol_counts_like_the_estimate() -> None:
+    lines = "Chapter 1 " + "." * 400 + " 4"
+    prompt = build_prompt("Q?", [_snip("wiki-1", lines)], token_budget_per_source=20)
+    body = _body(prompt, "wiki-1")
+    assert body.endswith(" [...]")
+    assert estimate_tokens(body.removesuffix(" [...]")) <= 20
+    # 4 tokens for "Chapter 1 ", the rest dots at 4 per token.
+    assert body.count(".") >= 4 * 15

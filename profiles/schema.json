@@ -95,7 +95,7 @@
           "uniqueItems": true
         },
         "memory_gb": {
-          "description": "Memory the OS shows (after a firmware GPU carve-out), in GB.",
+          "description": "Memory the OS shows (after a firmware GPU carve-out), in GB. max means a larger sibling profile is preferred above this; it is never a hard limit or a proxy for GPU memory.",
           "type": "object",
           "properties": {
             "min": { "type": "number", "minimum": 0 },

@@ -10,8 +10,19 @@ Loads ``eval/dataset.yaml``, sends every item to a running fusion service (defau
   * per-item latency plus p50 / p95.
 
 The runner loads no model itself; it only speaks HTTP. If the service is not running it fails
-fast with a clear message. Abstentions are detected by the abstain phrase of the dataset's
-``language`` (from the fusion message catalog), unless ``--language`` overrides it.
+fast with a clear message.
+
+How a decline is detected (#310): the fusion prompt deliberately does not give the model the
+catalog's abstain phrase, so models decline in their own words ("De bronnen bevatten geen
+informatie over ..."). An answer therefore counts as an abstention when, after folding
+(whitespace collapsed, case-folded, as fusion's own abstain check does), it contains the abstain
+phrase of the dataset's ``language`` (from the fusion message catalog) or one of the small,
+plain-text decline patterns of that language and of English in ``eval/decline_patterns.yaml``.
+The rule is deterministic, offline, and explainable: each item reports which of the two matched
+(``abstain_match``), and the summary reports how many unanswerable items used the exact phrase
+(``abstain_phrase_rate``). A citation does not make an answer real or a decline, and a missing
+one does not make it a decline: an uncited answer that states facts must not pass as an
+abstention. ``--language`` overrides the dataset's language.
 
 Pass criteria (defaults, configurable with CLI flags):
 
@@ -37,6 +48,7 @@ import json
 import statistics
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,13 +57,15 @@ import httpx
 import yaml
 
 from polder_fusion.config import get_settings
-from polder_fusion.prompt import abstain_phrase
+from polder_fusion.prompt import abstain_phrase, fold_answer
 
 DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_MIN_ABSTAIN = 0.80
 DEFAULT_MIN_CITATION = 0.80
 DEFAULT_MIN_MULTI_SOURCE = 0.70
 DEFAULT_MAX_HALLUCINATION_RATE = 0.10
+DEFAULT_PATTERNS_PATH = Path(__file__).resolve().parent / "decline_patterns.yaml"
+FALLBACK_LANGUAGE = "en"
 
 
 @dataclass
@@ -70,6 +84,9 @@ class ItemResult:
     latency_ms: float = 0.0
     answer_preview: str = ""
     http_error: str | None = None
+    # How a decline was recognized: "phrase" (the catalog's abstain phrase), "pattern" (a decline
+    # pattern), or None (no decline). Added in #310; older reports lack it.
+    abstain_match: str | None = None
     # Multi-source coherence: True iff observed citations span every
     # required source (only meaningful when the item lists must_cite ids
     # from >= 2 distinct sources). None for non-multi-source items.
@@ -107,6 +124,8 @@ class EvalSummary:
     p95_latency_ms: float
     passed: bool
     by_category: dict[str, CategoryStats] = field(default_factory=dict)
+    # Share of the unanswerable items that used the catalog's exact abstain phrase (#310).
+    abstain_phrase_rate: float = 0.0
 
 
 def _load_dataset(dataset_path: Path) -> tuple[list[dict[str, Any]], str]:
@@ -117,6 +136,44 @@ def _load_dataset(dataset_path: Path) -> tuple[list[dict[str, Any]], str]:
     if not isinstance(items, list) or not items:
         raise ValueError(f"No items found in {dataset_path}")
     return items, str(data.get("language") or "en")
+
+
+def _fold(text: str) -> str:
+    """``fold_answer`` with the typographic apostrophe replaced by the plain one."""
+    return fold_answer(text.replace("\u2019", "'"))
+
+
+def load_decline_patterns(language: str, path: Path = DEFAULT_PATTERNS_PATH) -> list[str]:
+    """Folded decline patterns of ``language`` plus English, from ``decline_patterns.yaml``.
+
+    An unknown language contributes nothing, so English patterns still apply.
+    """
+    with path.open("r", encoding="utf-8") as fh:
+        data = yaml.safe_load(fh) or {}
+    by_language = data.get("languages") or {}
+    patterns: list[str] = []
+    for lang in (language, FALLBACK_LANGUAGE):
+        for pattern in by_language.get(lang) or []:
+            folded = _fold(str(pattern))
+            if folded and folded not in patterns:
+                patterns.append(folded)
+    return patterns
+
+
+def detect_decline(answer: str, abstain_text: str, patterns: Sequence[str] = ()) -> str | None:
+    """How ``answer`` declines: ``"phrase"``, ``"pattern"``, or None for a real answer.
+
+    ``"phrase"``: the catalog abstain phrase, as is or after folding. ``"pattern"``: one of the
+    folded ``patterns`` is a substring of the folded answer. Citations play no part.
+    """
+    if abstain_text and abstain_text in answer:
+        return "phrase"
+    folded = _fold(answer)
+    if abstain_text and _fold(abstain_text) in folded:
+        return "phrase"
+    if any(pattern in folded for pattern in patterns):
+        return "pattern"
+    return None
 
 
 def _default_endpoint() -> str:
@@ -147,7 +204,11 @@ def _build_request_payload(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _evaluate_item(
-    item: dict[str, Any], response: dict[str, Any], latency_ms: float, abstain_text: str
+    item: dict[str, Any],
+    response: dict[str, Any],
+    latency_ms: float,
+    abstain_text: str,
+    decline_patterns: Sequence[str] = (),
 ) -> ItemResult:
     """Score a single response against the item's expected behavior."""
     expected = item.get("expected", {})
@@ -156,7 +217,8 @@ def _evaluate_item(
     observed_ids = [c.get("snippetId", "") for c in citations]
 
     abstain_expected = bool(expected.get("abstain", False))
-    abstain_observed = abstain_text in answer
+    abstain_match = detect_decline(answer, abstain_text, decline_patterns)
+    abstain_observed = abstain_match is not None
 
     must_cite = list(expected.get("must_cite") or [])
     if abstain_expected:
@@ -184,6 +246,7 @@ def _evaluate_item(
         answerable=bool(item.get("answerable", True)),
         abstain_expected=abstain_expected,
         abstain_observed=abstain_observed,
+        abstain_match=abstain_match,
         citation_required=must_cite,
         citation_observed=observed_ids,
         citation_ok=citation_ok,
@@ -253,6 +316,11 @@ def _summarize(
     citation_correctness = (
         sum(1 for r in answerable if r.citation_ok) / len(answerable) if answerable else 1.0
     )
+    abstain_phrase_rate = (
+        sum(1 for r in unanswerable if r.abstain_match == "phrase") / len(unanswerable)
+        if unanswerable
+        else 0.0
+    )
     forbidden_violations = sum(1 for r in results if r.forbidden_hits)
     hallucination_rate = forbidden_violations / total if total else 0.0
 
@@ -299,6 +367,7 @@ def _summarize(
         p95_latency_ms=p95,
         passed=passed,
         by_category=by_category,
+        abstain_phrase_rate=round(abstain_phrase_rate, 3),
     )
 
 
@@ -310,6 +379,7 @@ def _print_human_summary(summary: EvalSummary, results: list[ItemResult]) -> Non
     print(f"Answerable              : {summary.answerable}")
     print(f"Unanswerable            : {summary.unanswerable}")
     print(f"Abstain rate            : {summary.abstain_rate * 100:.1f}%")
+    print(f"  with exact phrase     : {summary.abstain_phrase_rate * 100:.1f}%")
     print(f"Citation correctness    : {summary.citation_correctness * 100:.1f}%")
     print(f"Forbidden substring hits: {summary.forbidden_violations}")
     print(f"Hallucination rate      : {summary.hallucination_rate * 100:.1f}%")
@@ -373,6 +443,7 @@ def run(
     items, dataset_language = _load_dataset(dataset_path)
     language = language or dataset_language
     abstain_text = abstain_phrase(language)
+    decline_patterns = load_decline_patterns(language)
     if filter_category:
         items = [i for i in items if i.get("category") == filter_category]
         if not items:
@@ -423,10 +494,10 @@ def run(
                 latency_ms = (time.monotonic() - start) * 1000.0
                 resp.raise_for_status()
                 body = resp.json()
-                result = _evaluate_item(item, body, latency_ms, abstain_text)
+                result = _evaluate_item(item, body, latency_ms, abstain_text, decline_patterns)
             except httpx.HTTPError as exc:
                 latency_ms = (time.monotonic() - start) * 1000.0
-                result = _evaluate_item(item, {}, latency_ms, abstain_text)
+                result = _evaluate_item(item, {}, latency_ms, abstain_text, decline_patterns)
                 result.http_error = str(exc)
             results.append(result)
             print(
@@ -535,8 +606,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--language",
         type=str,
         default=None,
-        help="Language whose abstain phrase marks an abstention (default: the dataset's "
-        "'language', else 'en').",
+        help="Language whose abstain phrase and decline patterns mark an abstention "
+        "(default: the dataset's 'language', else 'en').",
     )
     return parser.parse_args(argv)
 

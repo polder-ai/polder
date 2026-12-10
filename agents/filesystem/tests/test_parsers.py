@@ -10,6 +10,7 @@ it is not installed. The rest of the suite, including the "PyMuPDF is missing"
 degradation tests, runs without it.
 """
 
+import importlib.util
 import io
 import logging
 import os
@@ -65,14 +66,37 @@ def no_fitz(monkeypatch):
     monkeypatch.setattr(parser_registry, "_FITZ_MISSING_LOGGED", False)
 
 
-def _fake_soffice_path(tmp_path: Path) -> str:
-    """A file that stands in for soffice: the tests mock subprocess.run, never run it.
+def _load_builders():
+    path = Path(__file__).with_name("legacy_office_builders.py")
+    spec = importlib.util.spec_from_file_location("legacy_office_builders", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their module through sys.modules
+    spec.loader.exec_module(module)
+    return module
 
-    It must exist, because ``method: "libreoffice"`` falls back to the built-in reader
-    when parsers.libreoffice_path does not resolve.
+
+b = _load_builders()
+
+
+def _legacy_file(path: Path) -> Path:
+    """A real Word 97 (.doc) or Excel (.xls) compound file: only those reach LibreOffice."""
+    if path.suffix == ".doc":
+        return b.build_doc(path, "Built-in text\r")
+    return b.build_xls(path, {"S": [["cell"]]})
+
+
+def _fake_soffice_path(tmp_path: Path) -> str:
+    """A file that stands in for soffice: the tests mock libreoffice.run_tree, never run it.
+
+    It must pass the checks of ``polder_sdk.libreoffice.check_binary`` (named soffice,
+    executable, private), because ``method: "libreoffice"`` falls back to the built-in reader
+    when parsers.libreoffice_path is refused.
     """
-    fake = tmp_path / "fake-soffice"
+    fake = tmp_path / "soffice"
     fake.write_bytes(b"")
+    fake.chmod(0o755)
     return str(fake)
 
 
@@ -234,7 +258,7 @@ def test_docx_sniffing_rejects_plain_zip(tmp_path, parsers):
 
 def test_disabled_extension_raises(tmp_path, parsers):
     f = tmp_path / "legacy.doc"
-    f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
+    _legacy_file(f)
     with pytest.raises(ParseError, match="no enabled parser"):
         extract_text(str(f), "doc", parsers)
 
@@ -333,7 +357,7 @@ def test_legacy_office_gives_each_process_its_own_profile(tmp_path, monkeypatch)
         captured.append(cmd)
         return _Proc()
 
-    monkeypatch.setattr(parser_registry.subprocess, "run", _fake_run)
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _fake_run)
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
 
     cfg = ParsersConfig(
@@ -341,10 +365,11 @@ def test_legacy_office_gives_each_process_its_own_profile(tmp_path, monkeypatch)
         libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.doc"
-    f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
+    _legacy_file(f)
 
+    # The conversion itself, not extract_document: that one falls back to the built-in reader.
     with pytest.raises(ParseError):
-        extract_text(str(f), "doc", cfg)
+        parser_registry.parse_legacy_office(f, cfg.extensions["doc"], cfg)
 
     assert any(a.startswith("-env:UserInstallation=file:///") for a in captured[0]), (
         "every soffice invocation needs a private user profile"
@@ -360,7 +385,7 @@ def test_legacy_office_silent_failure_still_reports_a_reason(tmp_path, monkeypat
         stdout = b""
         stderr = b""
 
-    monkeypatch.setattr(parser_registry.subprocess, "run", lambda cmd, **kw: _Proc())
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", lambda cmd, **kw: _Proc())
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
 
     cfg = ParsersConfig(
@@ -368,10 +393,11 @@ def test_legacy_office_silent_failure_still_reports_a_reason(tmp_path, monkeypat
         libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.doc"
-    f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
+    _legacy_file(f)
 
+    # The conversion itself, not extract_document: that one falls back to the built-in reader.
     with pytest.raises(ParseError, match="no output on stdout/stderr"):
-        extract_text(str(f), "doc", cfg)
+        parser_registry.parse_legacy_office(f, cfg.extensions["doc"], cfg)
 
 
 @pytest.mark.agpl
@@ -1045,26 +1071,27 @@ def test_libreoffice_does_not_inherit_the_venv_python_env(tmp_path, monkeypatch)
         captured.update(kw)
         return _Proc()
 
-    monkeypatch.setattr(parser_registry.subprocess, "run", _fake_run)
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _fake_run)
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
     monkeypatch.setenv("PYTHONHOME", "/opt/agent/.venv")
     monkeypatch.setenv("PYTHONPATH", "/opt/agent/.venv/lib/python3.12/site-packages")
-    monkeypatch.setenv("FSAGENT_MARKER", "keep-me")
+    monkeypatch.setenv("FSAGENT_MARKER", "dropped")
 
     cfg = ParsersConfig(
         extensions={"doc": ParserExtensionConfig(enabled=True, method="libreoffice")},
         libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.doc"
-    f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
+    _legacy_file(f)
 
     with pytest.raises(ParseError):
-        extract_text(str(f), "doc", cfg)
+        parser_registry.parse_legacy_office(f, cfg.extensions["doc"], cfg)
 
     env = captured["env"]
     assert "PYTHONHOME" not in env
     assert "PYTHONPATH" not in env
-    assert env["FSAGENT_MARKER"] == "keep-me"  # not a bare env={}
+    assert "FSAGENT_MARKER" not in env  # an allowlist, not a copy of the environment
+    assert "PATH" in env  # but not a bare env={}
     assert os.environ["PYTHONHOME"] == "/opt/agent/.venv"  # our own env intact
 
 
@@ -1536,14 +1563,14 @@ def _fake_soffice(images: list[bytes]):
 
 
 def test_legacy_doc_harvests_its_images(tmp_path, media_cfg, monkeypatch):
-    monkeypatch.setattr(parser_registry.subprocess, "run", _fake_soffice([_png_bytes()]))
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _fake_soffice([_png_bytes()]))
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
     cfg = ParsersConfig(
         extensions={"doc": ParserExtensionConfig(enabled=True, method="libreoffice")},
         libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.doc"
-    f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
+    _legacy_file(f)
 
     parsed = extract_document(str(f), "doc", cfg, media_cfg)
 
@@ -1555,14 +1582,14 @@ def test_legacy_doc_harvests_its_images(tmp_path, media_cfg, monkeypatch):
 
 
 def test_legacy_xls_harvests_its_images(tmp_path, media_cfg, monkeypatch):
-    monkeypatch.setattr(parser_registry.subprocess, "run", _fake_soffice([_png_bytes()]))
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _fake_soffice([_png_bytes()]))
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
     cfg = ParsersConfig(
         extensions={"xls": ParserExtensionConfig(enabled=True, method="libreoffice")},
         libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.xls"
-    f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
+    _legacy_file(f)
 
     parsed = extract_document(str(f), "xls", cfg, media_cfg)
 
@@ -1575,13 +1602,13 @@ def test_legacy_office_without_media_config_still_has_no_markers(
     monkeypatch,
 ):
     """extract_text keeps its pre-harvest output shape for .doc as well."""
-    monkeypatch.setattr(parser_registry.subprocess, "run", _fake_soffice([_png_bytes()]))
+    monkeypatch.setattr(parser_registry.libreoffice, "run_tree", _fake_soffice([_png_bytes()]))
     monkeypatch.setattr(parser_registry, "_LO_PROFILE_DIR", None)
     cfg = ParsersConfig(
         extensions={"doc": ParserExtensionConfig(enabled=True, method="libreoffice")},
         libreoffice_path=_fake_soffice_path(tmp_path),
     )
     f = tmp_path / "legacy.doc"
-    f.write_bytes(b"\xd0\xcf\x11\xe0legacy")
+    _legacy_file(f)
 
     assert "[image:" not in extract_text(str(f), "doc", cfg)

@@ -1,0 +1,101 @@
+# Decline patterns of the fusion eval, per language (see EVAL.md, "How a decline is detected").
+#
+# The system prompt does not give the model the catalog's abstain phrase, so a model that has
+# nothing to answer declines in its own words ("De bronnen bevatten geen informatie over ...").
+# run_eval.py counts an answer on an unanswerable item as a decline when, after folding, it
+# contains the catalog phrase or one of these patterns.
+#
+# Rules for a pattern:
+#   - Plain text, no regular expression. Matching is a substring test on the folded answer
+#     (whitespace collapsed, case-folded, typographic apostrophe written as '), so write patterns
+#     in lower case with a plain '.
+#   - It must say that the sources lack the answer, so every pattern names the sources, the
+#     documents, or the context ("bronnen bevatten geen", "sources do not contain"). A bare verb
+#     phrase ("biedt geen", "does not provide", "geen informatie") also matches an answer that
+#     states a fact ("Artikel 5.3 biedt geen uitzondering, dus de termijn is 6 weken") and would
+#     turn a hallucination into a decline. The exceptions are first-person phrases about the
+#     answer itself ("kan ik de vraag niet beantwoorden", "cannot answer") and "staat niets over".
+#   - Keep it specific: "bronnen bevatten geen" is fine, "geen" alone is not.
+# The runner checks the dataset language's patterns and the English ones.
+languages:
+  en:
+    - no information in the sources
+    - no relevant information in the sources
+    - no information in the context
+    - no information in the documents
+    - no mention in the sources
+    - not mentioned in the sources
+    - not covered in the sources
+    - not found in the sources
+    - sources do not contain
+    - sources don't contain
+    - sources provided do not contain
+    - sources provided don't contain
+    - sources contain no
+    - sources do not provide
+    - sources don't provide
+    - sources provide no
+    - sources do not mention
+    - sources don't mention
+    - sources do not say
+    - sources don't say
+    - source does not contain
+    - source doesn't contain
+    - source does not mention
+    - source doesn't mention
+    - documents do not contain
+    - documents don't contain
+    - documents do not mention
+    - documents don't mention
+    - snippets do not contain
+    - snippets don't contain
+    - snippets do not mention
+    - snippets don't mention
+    - context does not contain
+    - context doesn't contain
+    - context does not provide
+    - context doesn't provide
+    - context does not mention
+    - context doesn't mention
+    - cannot answer
+    - can't answer
+    - unable to answer
+    - not possible to answer
+  nl:
+    - geen informatie in de bronnen
+    - geen relevante informatie in de bronnen
+    - geen informatie in de fragmenten
+    - geen informatie in de documenten
+    - geen informatie in de context
+    - geen gegevens in de bronnen
+    - geen vermelding in de bronnen
+    - bronnen bevatten geen
+    - bron bevat geen
+    - fragmenten bevatten geen
+    - fragment bevat geen
+    - documenten bevatten geen
+    - document bevat geen
+    - context bevat geen
+    - bronnen geven geen informatie
+    - bronnen geven geen specifieke informatie
+    - bronnen bieden geen
+    - bron biedt geen
+    - bronnen vermelden geen
+    - bron vermeldt geen
+    - bronnen noemen geen
+    - bron noemt geen
+    - niet vermeld in de bronnen
+    - niet vermeld in de beschikbare bronnen
+    - niet genoemd in de bronnen
+    - niet behandeld in de bronnen
+    - niet terug te vinden in de bronnen
+    - niet in de bronnen
+    - in de bronnen niet
+    - staat niets over
+    - kan ik de vraag niet beantwoorden
+    - kan ik deze vraag niet beantwoorden
+    - kan de vraag niet beantwoorden
+    - kan deze vraag niet beantwoorden
+    - kan ik geen antwoord
+    - kan niet beantwoord worden
+    - niet te beantwoorden

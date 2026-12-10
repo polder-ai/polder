@@ -8,7 +8,10 @@
 #   name            stable identifier (download-models.py --only <name>)
 #   kind            gguf    one file fetched by download-models.py and pinned by
 #                           sha256; the inference and embedding servers verify
-#                           it before they start
+#                           it before they start: systemd ExecStartPre and the
+#                           Windows task run download-models.py verify, run-all
+#                           runs tools/model_pin.py (a full hash only when the
+#                           stamp beside the model is missing or differs)
 #                   hf      a Hugging Face repository snapshot loaded in-process
 #                           (sentence-transformers); fetched file by file into the
 #                           Hugging Face cache at the pinned `revision`
@@ -97,6 +100,15 @@ memory_fit:
   # OS and desktop (Windows 11 and macOS idle at about 3 GB); headroom so unified
   # memory is not nearly full
   system_reserve_gb: 3.0
+
+# What the setup wizard shows per profile before a download (#279): the download is the sum of
+# the `size` fields of the profile's gguf entries (Hugging Face snapshots have no size here and
+# add about 0.5 GB), the disk space it asks for adds `headroom_fraction` on top, and the rough
+# time is at `reference_mbit_s`. tools/download-models.py stops before a download that does not
+# fit the free space of the models folder.
+download_estimate:
+  headroom_fraction: 0.25
+  reference_mbit_s: 100
 
 models:
   # --- Embeddings ---------------------------------------------------------------
@@ -220,7 +232,7 @@ models:
   # --- Answer synthesis (QA) ------------------------------------------------------
   # Served by the strict and general inference tiers (llama-server on :8005 and
   # :8006). The GGUF ships a thinking-mode chat template; the server units turn
-  # it off with --jinja --chat-template-kwargs '{"enable_thinking":false}'.
+  # it off with --jinja --reasoning off.
   # Serving profiles select it by this name in `profile.inference.model`.
   - name: qwen3.5-4b-q4_k_m
     kind: gguf
@@ -241,8 +253,8 @@ models:
 
   # The language model of apple-silicon-32gb (32 to 36 GB Macs), same family as the 4B above.
   # Its chat template thinks only when enable_thinking is true; run-all passes
-  # --chat-template-kwargs '{"enable_thinking":false}' to every llama-server and the classifier
-  # sends it per request.
+  # --reasoning off to every llama-server and the classifier sends enable_thinking=false per
+  # request.
   - name: qwen3.5-9b-q4_k_m
     kind: gguf
     repo_id: unsloth/Qwen3.5-9B-GGUF
@@ -263,8 +275,8 @@ models:
   # needs all of the file in memory. An A/B against UD-Q6_K on a 64 GB Mac (Dutch fusion eval,
   # 3 runs each) showed no difference in answer quality, while Q6_K was about 5% slower and took
   # 7 GB more memory, so both profiles use this file. The 3.6 chat template turns thinking off only when enable_thinking is false;
-  # run-all passes --chat-template-kwargs '{"enable_thinking":false}' to every llama-server and
-  # the classifier sends it per request, so answers come without a thinking phase. Unlike the
+  # run-all passes --reasoning off to every llama-server and the classifier sends
+  # enable_thinking=false per request, so answers come without a thinking phase. Unlike the
   # 3.5 templates, this one silently drops a system message that is not the first message
   # instead of refusing it; every Polder caller sends one leading system message.
   - name: qwen3.6-35b-a3b-ud-q4_k_m

@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  APP_SETTING_KEYS,
   AGENT_ID_PATTERN,
+  ASK_MODES,
+  CALCULATION_OPERATIONS,
+  CALCULATION_NOTES,
+  CALCULATION_REFUSALS,
+  CALCULATION_ROW_STATUSES,
+  STREAM_ERROR_CODES,
   AGENT_SOURCES,
   API_ERROR_CODES,
   DOCUMENT_TOOL_FIELD_KINDS,
@@ -12,15 +19,40 @@ import {
   PROJECT_DOCUMENT_PENDING_STATUSES,
   PROJECT_DOCUMENT_STATUSES,
   PROJECT_ID_PATTERN,
+  PROJECT_MAX_FILE_SIZE_MB_CEILING,
+  PROJECT_NAME_CONFLICT_CHOICES,
+  PROJECT_NAME_CONFLICT_PARAM,
   PROJECT_NAME_MAX_LENGTH,
   PROJECT_NAME_PATTERN,
+  PROJECT_REPLACE_IDS_PARAM,
+  PROJECT_UPLOAD_OUTCOMES,
+  UPLOAD_PENDING_STATUSES,
+  UPLOAD_STATUSES,
+  isAskMode,
+  isCalculationNote,
+  isCalculationOperation,
+  isCalculationRefusal,
+  isCalculationRowStatus,
   isDocumentToolFieldKind,
   isProjectDocumentErrorCode,
   isProjectDocumentExtension,
   isProjectDocumentStatus,
+  isProjectDocumentNameConflictBody,
+  isProjectNameConflictChoice,
   isSearchHit,
   isSnippetId,
+  isUploadStatus,
   type AskMeta,
+  type AskRequest,
+  type CalculationSummary,
+  type CapabilitiesResponse,
+  type CreateProjectResponse,
+  type CreateUploadResponse,
+  type DoneEvent,
+  type GetUploadResponse,
+  type IncognitoAskRequest,
+  type IncognitoSessionResponse,
+  type IndexStatus,
   type DocumentTool,
   type DocumentToolResult,
   type RetrievalSource,
@@ -264,6 +296,13 @@ describe('projects', () => {
     expect(PROJECT_DEFAULT_MAX_FILE_SIZE_MB).toBe(25);
   });
 
+  it('makes the file size limit a runtime setting with an upper bound above the default (#307)', () => {
+    expect(APP_SETTING_KEYS).toContain('projects.maxFileSizeMb');
+    // The filesystem agent pins the same bound (PROJECT_MAX_FILE_SIZE_MB_CEILING in its config.py).
+    expect(PROJECT_MAX_FILE_SIZE_MB_CEILING).toBe(100);
+    expect(PROJECT_MAX_FILE_SIZE_MB_CEILING).toBeGreaterThan(PROJECT_DEFAULT_MAX_FILE_SIZE_MB);
+  });
+
   it('knows every document status and which ones are still pending', () => {
     expect([...PROJECT_DOCUMENT_STATUSES]).toEqual([
       'queued',
@@ -279,6 +318,36 @@ describe('projects', () => {
       expect(isProjectDocumentStatus(value)).toBe(false);
     }
     expect([...PROJECT_DOCUMENT_PENDING_STATUSES]).toEqual(['queued', 'parsing', 'indexing']);
+  });
+
+  it('knows the name-conflict choices and the upload outcomes', () => {
+    expect(PROJECT_NAME_CONFLICT_PARAM).toBe('onNameConflict');
+    expect([...PROJECT_NAME_CONFLICT_CHOICES]).toEqual(['ask', 'replace', 'keep']);
+    for (const choice of PROJECT_NAME_CONFLICT_CHOICES) {
+      expect(isProjectNameConflictChoice(choice)).toBe(true);
+    }
+    for (const value of ['Replace', 'both', '', null, undefined]) {
+      expect(isProjectNameConflictChoice(value)).toBe(false);
+    }
+    expect([...PROJECT_UPLOAD_OUTCOMES]).toEqual(['added', 'replaced', 'duplicate']);
+  });
+
+  it('knows the replace-ids parameter and recognizes a name-conflict body', () => {
+    expect(PROJECT_REPLACE_IDS_PARAM).toBe('replaceIds');
+    const base = { statusCode: 409, code: 'project_document_name_conflict', message: 'x' };
+    expect(isProjectDocumentNameConflictBody(base)).toBe(true);
+    expect(isProjectDocumentNameConflictBody({ ...base, conflictingDocumentIds: ['a'] })).toBe(
+      true,
+    );
+    for (const value of [
+      null,
+      'project_document_name_conflict',
+      { ...base, code: 'project_document_limit_reached' },
+      { ...base, conflictingDocumentIds: 'a' },
+      { ...base, conflictingDocumentIds: [1] },
+    ]) {
+      expect(isProjectDocumentNameConflictBody(value)).toBe(false);
+    }
   });
 
   it('knows every document error code and nothing else', () => {
@@ -300,8 +369,10 @@ describe('projects', () => {
       'project_name_invalid',
       'project_sources_conflict',
       'project_limit_reached',
+      'project_inbox_rename_refused',
       'project_document_limit_reached',
       'project_storage_limit_reached',
+      'project_document_name_conflict',
       'project_file_missing',
       'project_file_too_large',
       'project_type_not_allowed',
@@ -312,5 +383,284 @@ describe('projects', () => {
       expect(codes).toContain(code);
     }
     expect(new Set(API_ERROR_CODES).size).toBe(API_ERROR_CODES.length);
+  });
+
+  it('has an API error code for every documents-folder upload failure (ADR 0020)', () => {
+    const codes: readonly string[] = API_ERROR_CODES;
+    for (const code of [
+      'upload_not_found',
+      'upload_target_forbidden',
+      'upload_target_unavailable',
+      'upload_changed',
+    ]) {
+      expect(codes).toContain(code);
+    }
+  });
+});
+
+describe('upload targets and incognito sessions (ADR 0020)', () => {
+  const id = '3f2b8c1e-4a5d-4e6f-8a7b-9c0d1e2f3a4b';
+  const upload = {
+    id,
+    target: 'documents-folder' as const,
+    name: 'Quarterly report.pdf',
+    extension: 'pdf' as const,
+    sizeBytes: 2048,
+    createdAt: 1,
+    status: 'waiting' as const,
+    errorCode: null,
+    storedName: 'Quarterly report (2).pdf',
+  };
+
+  it('knows the upload statuses: the project ones plus waiting for an index run', () => {
+    expect([...UPLOAD_STATUSES]).toEqual([
+      'waiting',
+      'queued',
+      'parsing',
+      'indexing',
+      'ready',
+      'failed',
+    ]);
+    for (const status of [...UPLOAD_STATUSES, ...PROJECT_DOCUMENT_STATUSES]) {
+      expect(isUploadStatus(status)).toBe(true);
+    }
+    for (const value of ['done', 'Waiting', 'stored', '', null]) {
+      expect(isUploadStatus(value)).toBe(false);
+    }
+    expect([...UPLOAD_PENDING_STATUSES]).toEqual(['waiting', 'queued', 'parsing', 'indexing']);
+  });
+
+  it('keeps incognito out of the agent sources and gives it snippets and phases', () => {
+    expect(AGENT_SOURCES as readonly string[]).not.toContain('incognito');
+    const snippet: Snippet = {
+      id: 'inc-1-4',
+      source: 'incognito',
+      title: upload.name,
+      url: '',
+      score: 0.7,
+      text: 'Revenue grew…',
+      metadata: { uploadId: id },
+    };
+    const phases: StreamPhase[] = [
+      'agent.incognito.fetching',
+      'agent.incognito.done',
+      'agent.incognito.skipped',
+    ];
+    const meta: AskMeta = {
+      requestId: 'r-1',
+      durationMs: 12,
+      agentLatencies: { filesystem: 10, incognito: 8 },
+      fusionLatencyMs: 3,
+    };
+    expect(isSnippetId(snippet.id)).toBe(true);
+    expect(phases.every((phase) => phase.startsWith(`agent.${snippet.source}.`))).toBe(true);
+    expect(Object.keys(meta.agentLatencies)).toContain(snippet.source);
+  });
+
+  it('asks in an incognito session with the question and topK only, and persists no thread', () => {
+    const ask: IncognitoAskRequest = { question: 'What changed?', topK: 5 };
+    expect(Object.keys(ask)).toEqual(['question', 'topK']);
+    // @ts-expect-error: an incognito question names no thread, project, or sources.
+    const withThread: IncognitoAskRequest = { question: 'What changed?', threadId: id };
+    expect(withThread.question).toBe('What changed?');
+    // AskRequest itself gains no incognito field: an older gateway would ignore it.
+    // @ts-expect-error: no incognitoSessionId on AskRequest.
+    const legacy: AskRequest = { question: 'What changed?', incognitoSessionId: id };
+    expect(legacy.question).toBe('What changed?');
+
+    const done: DoneEvent = {
+      type: 'done',
+      citations: [],
+      snippets: [],
+      meta: { requestId: 'r-1', durationMs: 12, agentLatencies: {}, fusionLatencyMs: 3 },
+    };
+    expect(done.thread).toBeUndefined();
+  });
+
+  it('types the routes, the inbox, the session, and the capabilities', () => {
+    const created: CreateUploadResponse = { upload };
+    expect(Object.keys(created)).toEqual(['upload']);
+
+    const inbox: CreateProjectResponse = {
+      project: {
+        id,
+        name: 'Inbox',
+        createdAt: 1,
+        updatedAt: 1,
+        documentCount: 0,
+        totalBytes: 0,
+        inbox: true,
+      },
+    };
+    expect(inbox.project.inbox).toBe(true);
+
+    const full: IndexStatus = {
+      phase: 'parse',
+      filesDone: 3,
+      filesTotal: 10,
+      failed: 0,
+      roots: [{ key: 'docs', path: '/srv/docs' }],
+      lastRun: null,
+      uploadsFolder: '/srv/docs/Polder uploads',
+    };
+    const polled: GetUploadResponse = {
+      upload: { ...upload, status: 'indexing' },
+      index: { phase: full.phase, filesDone: full.filesDone, filesTotal: full.filesTotal },
+    };
+    expect(polled.index).toEqual({ phase: 'parse', filesDone: 3, filesTotal: 10 });
+    // @ts-expect-error: the upload poll carries no roots (no local path).
+    const leaky: GetUploadResponse = { upload, index: { ...polled.index, roots: full.roots } };
+    expect(leaky.upload.id).toBe(id);
+
+    const { storedName: _storedName, ...unnamed } = upload;
+    const session: IncognitoSessionResponse = {
+      session: {
+        id,
+        createdAt: 1,
+        idleSecondsLeft: 1800,
+        heartbeatSeconds: 30,
+        uploads: [{ ...unnamed, target: 'incognito', status: 'ready' }],
+        totalBytes: 2048,
+      },
+    };
+    expect(session.session.uploads.map((u) => u.target)).toEqual(['incognito']);
+
+    const capabilities: CapabilitiesResponse[] = [
+      {
+        projects: { available: true, maxFileSizeMb: 25, allowedExtensions: ['pdf'] },
+        uploads: { autoTarget: 'documents-folder' },
+        incognito: { available: true, idleMinutes: 30, maxBytes: 104_857_600 },
+      },
+      { uploads: { autoTarget: 'personal' } },
+      { uploads: { autoTarget: null } },
+      {},
+    ];
+    expect(capabilities.map((c) => c.uploads?.autoTarget)).toEqual([
+      'documents-folder',
+      'personal',
+      null,
+      undefined,
+    ]);
+    // @ts-expect-error: the folder's path is in IndexStatus.uploadsFolder (admins only), not here.
+    const withPath: CapabilitiesResponse = { uploads: { autoTarget: null, documentsFolder: '/x' } };
+    expect(withPath.uploads?.autoTarget).toBeNull();
+  });
+});
+
+describe('calculations over a project (#319, ADR 0023)', () => {
+  it('knows the modes, and a calculation is a project question', () => {
+    expect([...ASK_MODES]).toEqual(['answer', 'calculate']);
+    for (const mode of ASK_MODES) expect(isAskMode(mode)).toBe(true);
+    for (const value of ['Calculate', 'compute', '', null, 1]) {
+      expect(isAskMode(value)).toBe(false);
+    }
+    const req: AskRequest = {
+      question: 'What is the average price?',
+      projectId: '3f2b8c1e-4a5d-4e6f-8a7b-9c0d1e2f3a4b',
+      mode: 'calculate',
+    };
+    expect(req.mode).toBe('calculate');
+  });
+
+  it('lists the operations, row statuses and refusals, each with a guard', () => {
+    expect([...CALCULATION_OPERATIONS]).toEqual(['average', 'sum', 'min', 'max', 'change']);
+    expect([...CALCULATION_ROW_STATUSES]).toEqual([
+      'used',
+      'not_found',
+      'ambiguous',
+      'ambiguous_number',
+      'currency_unknown',
+      'unit_unknown',
+      'scaled',
+      'unsupported_type',
+      'unreadable',
+      'truncated',
+      'not_ready',
+    ]);
+    expect([...CALCULATION_REFUSALS]).toEqual([
+      'request_unclear',
+      'mixed_currency',
+      'mixed_unit',
+      'no_values',
+      'period_unsupported',
+      'too_many_documents',
+      'change_order_unclear',
+      'change_needs_two_values',
+    ]);
+    expect([...CALCULATION_NOTES]).toEqual(['change_order_unclear', 'change_needs_two_values']);
+    for (const note of CALCULATION_NOTES) expect(isCalculationNote(note)).toBe(true);
+    expect(isCalculationNote('currency_assumed')).toBe(false);
+    for (const op of CALCULATION_OPERATIONS) expect(isCalculationOperation(op)).toBe(true);
+    for (const status of CALCULATION_ROW_STATUSES)
+      expect(isCalculationRowStatus(status)).toBe(true);
+    for (const refusal of CALCULATION_REFUSALS) expect(isCalculationRefusal(refusal)).toBe(true);
+    for (const value of ['median', 'AVERAGE', '', undefined]) {
+      expect(isCalculationOperation(value)).toBe(false);
+      expect(isCalculationRowStatus(value)).toBe(false);
+      expect(isCalculationRefusal(value)).toBe(false);
+    }
+  });
+
+  it('adds the phases, the error codes and the summary on the done event', () => {
+    const phases: StreamPhase[] = [
+      'calculation.start',
+      'calculation.reading',
+      'calculation.explaining',
+    ];
+    expect(phases).toHaveLength(3);
+    for (const code of ['calculation_busy', 'calculation_time_limit', 'calculation_unavailable']) {
+      expect(STREAM_ERROR_CODES).toContain(code);
+    }
+    // Before the stream: no project 400, calculations off 409, another one running 429.
+    for (const code of [
+      'calculation_requires_project',
+      'calculation_unavailable',
+      'calculation_busy',
+    ]) {
+      expect(API_ERROR_CODES).toContain(code);
+    }
+    expect(API_ERROR_CODES).not.toContain('calculation_time_limit');
+
+    const calculation: CalculationSummary = {
+      item: 'Example grain A',
+      operations: ['average', 'change'],
+      results: [
+        { operation: 'average', value: '0.214', display: '0.214' },
+        {
+          operation: 'change',
+          value: '0.026',
+          display: '+0.026',
+          percent: '12.7',
+          fromDocumentId: 'a',
+          toDocumentId: 'b',
+        },
+      ],
+      currency: 'EUR',
+      unit: 'kg',
+      documentsUsed: 1,
+      documentsTotal: 2,
+      rows: [
+        { documentId: 'a', status: 'used', value: '0.205', snippetId: 'prj-0-0' },
+        { documentId: 'b', status: 'not_found' },
+      ],
+      notes: [],
+    };
+    const done: DoneEvent = {
+      type: 'done',
+      citations: [],
+      snippets: [],
+      meta: { requestId: 'r', durationMs: 1, agentLatencies: {}, fusionLatencyMs: 0 },
+      calculation,
+    };
+    expect(done.calculation?.rows.map((r) => r.status)).toEqual(['used', 'not_found']);
+    const capabilities: CapabilitiesResponse = {
+      projects: {
+        available: true,
+        maxFileSizeMb: 25,
+        allowedExtensions: ['xlsx'],
+        calculate: true,
+      },
+    };
+    expect(capabilities.projects?.calculate).toBe(true);
   });
 });

@@ -19,15 +19,20 @@ Public API
 All four take ``temperature`` and ``seed``. The endpoints pass ``fusion.temperature`` and
 ``fusion.seed``; the defaults here are the SDK's, for other callers. A ``seed`` of ``None`` is
 not sent.
+
+Every failure propagates: an ``InferenceError`` (a non-2xx or malformed reply), a timeout, or an
+unreachable server. The endpoints turn it into an error, never into an empty answer the gateway
+would store as the assistant's reply (#318). ``context_overflow`` tells a request the server
+refused because the prompt does not fit its context, so the endpoint can retry with less text.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncGenerator, AsyncIterator
-
-import httpx
+from dataclasses import dataclass
 
 from polder_sdk.inference_client import DEFAULT_TEMPERATURE, AsyncInferenceClient, InferenceError
 
@@ -35,7 +40,9 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "AsyncInferenceClient",
+    "ContextOverflow",
     "InferenceError",
+    "context_overflow",
     "generate",
     "generate_chat",
     "generate_chat_stream",
@@ -66,23 +73,13 @@ async def generate(
 ) -> str:
     """Run a non-streaming raw completion (``inference_mode: completion``).
 
-    When the model was reachable but produced nothing usable, return an empty string: the
-    citation pipeline then produces an empty answer and the endpoint a normal 200 without
-    citations. That covers a failed or malformed completion (``InferenceError``) and a
-    generation that outruns ``inference_timeout_s`` (``httpx.ReadTimeout``). Any other
-    transport error means the server is gone; it propagates, and the endpoint answers 503 as
-    for a server that was unreachable at startup.
+    Raises what the client raises: ``InferenceError`` for a failed or malformed completion,
+    ``httpx.ReadTimeout`` for a generation that outruns ``inference_timeout_s``, another
+    ``httpx.TransportError`` for a server that is gone.
     """
-    try:
-        return await client.completion(
-            prompt, max_tokens=max_tokens, temperature=temperature, stop=stop or None, seed=seed
-        )
-    except (InferenceError, httpx.ReadTimeout) as exc:
-        logger.error(
-            "inference_failed",
-            extra={"error": str(exc), "error_type": type(exc).__name__},
-        )
-        return ""
+    return await client.completion(
+        prompt, max_tokens=max_tokens, temperature=temperature, stop=stop or None, seed=seed
+    )
 
 
 async def generate_chat(
@@ -93,27 +90,73 @@ async def generate_chat(
     temperature: float = DEFAULT_TEMPERATURE,
     seed: int | None = None,
 ) -> str:
-    """Chat counterpart of :func:`generate` (``inference_mode: chat``).
+    """Chat counterpart of :func:`generate` (``inference_mode: chat``), with the same errors.
 
-    Same failure contract: a failed, malformed, or timed-out completion yields an empty
-    answer; an unreachable server raises. Only ``message.content`` is returned, so a reasoning
-    trace the server reports as ``reasoning_content`` never reaches the user or the citation
-    parser.
+    Only ``message.content`` is returned, so a reasoning trace the server reports as
+    ``reasoning_content`` never reaches the user or the citation parser.
     """
-    try:
-        return await client.chat_completion(
-            messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            stop=stop or None,
-            seed=seed,
-        )
-    except (InferenceError, httpx.ReadTimeout) as exc:
-        logger.error(
-            "inference_failed",
-            extra={"error": str(exc), "error_type": type(exc).__name__},
-        )
-        return ""
+    return await client.chat_completion(
+        messages,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        stop=stop or None,
+        seed=seed,
+    )
+
+
+@dataclass(frozen=True)
+class ContextOverflow:
+    """The server refused a prompt that does not fit its context.
+
+    ``prompt_tokens`` and ``context_tokens`` are the server's own counts when it reports them
+    (llama-server does), else None.
+    """
+
+    prompt_tokens: int | None = None
+    context_tokens: int | None = None
+
+
+# llama-server: HTTP 400, {"error": {"type": "exceed_context_size_error", "message": "request
+# (9417 tokens) exceeds the available context size (8192 tokens), ...", "n_prompt_tokens": 9417,
+# "n_ctx": 8192}}; older builds say "the request exceeds the available context size". The other
+# phrases are those of OpenAI-compatible servers such as vLLM.
+_OVERFLOW = re.compile(
+    r"exceed_context_size_error|exceeds the available context size|maximum context length"
+    r"|context_length_exceeded",
+    re.IGNORECASE,
+)
+_PROMPT_TOKENS = (
+    re.compile(r'"n_prompt_tokens"\s*:\s*(\d+)'),
+    re.compile(r"request \((\d+) tokens\) exceeds"),
+)
+_CONTEXT_TOKENS = (
+    re.compile(r'"n_ctx"\s*:\s*(\d+)'),
+    re.compile(r"available context size \((\d+) tokens\)"),
+)
+
+
+def _first_int(patterns: tuple[re.Pattern[str], ...], text: str) -> int | None:
+    for pattern in patterns:
+        if match := pattern.search(text):
+            return int(match.group(1))
+    return None
+
+
+def context_overflow(exc: BaseException) -> ContextOverflow | None:
+    """The overflow ``exc`` reports, or None when it is any other error.
+
+    Only an ``InferenceError`` with HTTP status 400 qualifies. The SDK puts the start of the
+    server's error body in the message; the counts are read from there.
+    """
+    if not isinstance(exc, InferenceError) or exc.status != 400:
+        return None
+    text = str(exc)
+    if not _OVERFLOW.search(text):
+        return None
+    return ContextOverflow(
+        prompt_tokens=_first_int(_PROMPT_TOKENS, text),
+        context_tokens=_first_int(_CONTEXT_TOKENS, text),
+    )
 
 
 def generate_stream(
@@ -200,7 +243,8 @@ async def _relay_stream(
             if token:
                 yield token
     except InferenceError as exc:
-        logger.error("inference_stream_failed", extra={"error": str(exc)})
+        # The status only: the message carries the server's error body.
+        logger.error("inference_stream_failed", extra={"status": exc.status})
         raise
     finally:
         # Force-close the inner stream so the upstream connection closes right now, not

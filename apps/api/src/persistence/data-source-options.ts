@@ -25,6 +25,7 @@ import { AccessAuditEntity } from './entities/access-audit.entity';
 import { AppSettingEntity } from './entities/app-setting.entity';
 import { ProjectEntity } from './entities/project.entity';
 import { ProjectDocumentEntity } from './entities/project-document.entity';
+import { UploadEntity } from './entities/upload.entity';
 import { Initial0000011700000000000 } from './migrations/000001-initial';
 import { Specials0000021700000000000 } from './migrations/000002-specials';
 import { PepperVersioning0000031700000000000 } from './migrations/000003-pepper-versioning';
@@ -37,6 +38,8 @@ import { MessageUncited0000091700000000000 } from './migrations/000009-message-u
 import { AppSettings0000101700000000000 } from './migrations/000010-app-settings';
 import { DropLegacyTables0000111700000000000 } from './migrations/000011-drop-legacy-tables';
 import { Projects0000121700000000000 } from './migrations/000012-projects';
+import { Uploads0000131700000000000 } from './migrations/000013-uploads';
+import { ProjectInbox0000141700000000000 } from './migrations/000014-project-inbox';
 
 /**
  * Resolve a database path against the project root (the same root the config loader uses:
@@ -65,6 +68,8 @@ export const MIGRATIONS = [
   AppSettings0000101700000000000,
   DropLegacyTables0000111700000000000,
   Projects0000121700000000000,
+  Uploads0000131700000000000,
+  ProjectInbox0000141700000000000,
 ] as const;
 
 export function buildDataSourceOptions(overrides?: Partial<DataSourceOptions>): DataSourceOptions {
@@ -82,6 +87,7 @@ export function buildDataSourceOptions(overrides?: Partial<DataSourceOptions>): 
       AppSettingEntity,
       ProjectEntity,
       ProjectDocumentEntity,
+      UploadEntity,
     ],
     migrations: [...MIGRATIONS],
     migrationsRun: false,

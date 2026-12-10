@@ -4,17 +4,22 @@
  *
  *   GET    /api/projects                       → ListProjectsResponse
  *   POST   /api/projects                       → 201 CreateProjectResponse
+ *   POST   /api/projects/inbox                 → 201 CreateProjectResponse (ADR 0020; no body,
+ *                                                200 when the caller already has an inbox)
  *   GET    /api/projects/:pid                  → ProjectDetailResponse (live status)
  *   PATCH  /api/projects/:pid                  → RenameProjectResponse
  *   DELETE /api/projects/:pid                  → DeleteProjectResponse
  *   POST   /api/projects/:pid/documents        → 202 UploadProjectDocumentResponse
+ *          ?onNameConflict=ask|replace|keep       (200 when the content is already there)
+ *          &replaceIds=<id>,<id>                  (with replace: only these are deleted)
  *   DELETE /api/projects/:pid/documents/:did   → DeleteProjectDocumentResponse
  *
  * Guards, in order: ProjectsEnabledGuard (404 `projects_disabled`), then the FeatureGuard of
  * `@RequireFeature('documents')` (403 AccessDeniedBody), then on the upload ProjectOwnerGuard
  * (404 `project_not_found`). All of them run before the FileInterceptor, so a refused upload is
- * never buffered. Every route checks ownership in ProjectsService too. Errors are ApiErrorBody
- * objects with a `project_*` code.
+ * never buffered. ProjectUploadLimitInterceptor then gives multer the size cap that applies now
+ * (the runtime setting `projects.maxFileSizeMb`). Every route checks ownership in
+ * ProjectsService too. Errors are ApiErrorBody objects with a `project_*` code.
  */
 
 import {
@@ -26,7 +31,9 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
+  Res,
   UploadedFile,
   UseFilters,
   UseGuards,
@@ -34,7 +41,8 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
-  PROJECT_DEFAULT_MAX_FILE_SIZE_MB,
+  PROJECT_NAME_CONFLICT_PARAM,
+  PROJECT_REPLACE_IDS_PARAM,
   PROJECT_UPLOAD_FIELD,
   type CreateProjectResponse,
   type DeleteProjectDocumentResponse,
@@ -44,7 +52,7 @@ import {
   type RenameProjectResponse,
   type UploadProjectDocumentResponse,
 } from '@polder-ai/shared-types';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 
 import { RequireFeature } from '../access/require-feature.decorator';
 import { requestIdFromHeaders } from '../common/request-context';
@@ -54,21 +62,11 @@ import { CurrentUser } from '../identity/current-user.decorator';
 import {
   ProjectOwnerGuard,
   ProjectsEnabledGuard,
+  ProjectUploadLimitInterceptor,
   ProjectUploadTooLargeFilter,
+  projectUploadLimits,
 } from './projects.guards';
 import { ProjectsService } from './projects.service';
-
-/**
- * Multipart limits of the upload, besides the file size: exactly one file part and nothing
- * else, few part headers. Busboy stops parsing at a limit, so extra parts are refused before
- * they are buffered (multer answers 400).
- */
-export const PROJECT_UPLOAD_MULTIPART_LIMITS = {
-  files: 1,
-  fields: 0,
-  parts: 1,
-  headerPairs: 20,
-} as const;
 
 /** Reads a request body's `name` without trusting the body's shape. */
 function nameOf(body: unknown): unknown {
@@ -93,6 +91,17 @@ export class ProjectsController {
     @Body() body: unknown,
   ): Promise<CreateProjectResponse> {
     return { project: await this.projects.create(userId, nameOf(body)) };
+  }
+
+  /** The caller's personal inbox, found or created; never another user's (ADR 0020). */
+  @Post('inbox')
+  async inbox(
+    @CurrentUser() userId: string,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<CreateProjectResponse> {
+    const { project, created } = await this.projects.inbox(userId);
+    res.status(created ? 201 : 200);
+    return { project };
   }
 
   @Get(':pid')
@@ -126,9 +135,11 @@ export class ProjectsController {
   @HttpCode(202)
   @UseGuards(ProjectOwnerGuard)
   @UseFilters(ProjectUploadTooLargeFilter)
+  // In this order: the limit interceptor sets the cap that the FileInterceptor's limits read.
   @UseInterceptors(
+    ProjectUploadLimitInterceptor,
     FileInterceptor(PROJECT_UPLOAD_FIELD, {
-      limits: { ...PROJECT_UPLOAD_MULTIPART_LIMITS, fileSize: resolveProjectFileSizeCap() },
+      limits: projectUploadLimits,
       // Browsers send the file name as raw UTF-8; busboy's default would read it as latin1.
       defParamCharset: 'utf8',
     }),
@@ -137,14 +148,22 @@ export class ProjectsController {
     @CurrentUser() userId: string,
     @Param('pid') pid: string,
     @UploadedFile() file: UploadFile | undefined,
+    @Query(PROJECT_NAME_CONFLICT_PARAM) onNameConflict: unknown,
+    @Query(PROJECT_REPLACE_IDS_PARAM) replaceIds: unknown,
     @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<UploadProjectDocumentResponse> {
-    return this.projects.upload(
+    const result = await this.projects.upload(
       userId,
       pid,
       file ? { originalName: file.originalname, buffer: file.buffer } : undefined,
       { requestId: requestIdFromHeaders(req) },
+      onNameConflict,
+      replaceIds,
     );
+    // Nothing was accepted for processing: the content was already there.
+    if (result.outcome === 'duplicate') res.status(200);
+    return result;
   }
 
   @Delete(':pid/documents/:did')
@@ -158,21 +177,4 @@ export class ProjectsController {
       requestId: requestIdFromHeaders(req),
     });
   }
-}
-
-/**
- * The multer file-size cap from `projects.maxFileSizeMb`, read at module load: the decorator
- * runs before DI, so the config file is read again through the ConfigModule's loader (as the
- * documents controller does). ProjectsService checks the size again.
- */
-export function resolveProjectFileSizeCap(): number {
-  try {
-    // Lazy require to avoid a circular import (config -> module -> controller).
-    const { loadConfig } = require('../config/configuration');
-    const mb = loadConfig()?.projects?.maxFileSizeMb;
-    if (typeof mb === 'number' && mb > 0) return Math.floor(mb * 1024 * 1024);
-  } catch {
-    // Keep boot resilient when a unit test imports the controller without a config file.
-  }
-  return PROJECT_DEFAULT_MAX_FILE_SIZE_MB * 1024 * 1024;
 }

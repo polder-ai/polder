@@ -1,6 +1,7 @@
 {
   "title": "Projecten",
   "back": "Terug naar de chat",
+  "inboxName": "Mijn inbox",
   "list": {
     "heading": "Je projecten",
     "intro": "Een project is een privéverzameling van je eigen documenten. Kies in de chat een project om alleen antwoorden uit die documenten te krijgen.",
@@ -45,8 +46,19 @@
       "dismiss": "Sluiten",
       "dismissLabel": "Het bericht over {{ name }} sluiten",
       "typeNotAllowed": "Dit bestandstype is niet toegestaan. Toegestane typen: {{ types }}.",
-      "tooLarge": "Het bestand is te groot (maximaal {{ maxMb }} MB).",
-      "empty": "Het bestand is leeg."
+      "tooLarge": "Het bestand is te groot (maximaal {{ maxMb }} MB). Een beheerder kan deze limiet veranderen onder Beheer → Instellingen.",
+      "empty": "Het bestand is leeg.",
+      "duplicate": "{{ name }} staat al in dit project (toegevoegd op {{ date }}). Het is niet opnieuw toegevoegd.",
+      "duplicateAs": "{{ name }} staat al in dit project als {{ existing }} (toegevoegd op {{ date }}). Het is niet opnieuw toegevoegd.",
+      "conflict": "Dit project heeft al een document met de naam {{ name }}, met een andere inhoud. Het oude document vervangen door dit bestand (aanbevolen), of beide houden?",
+      "replace": "Vervangen",
+      "keepBoth": "Beide houden",
+      "conflictMany": "Dit project heeft al {{ count }} documenten met de naam {{ name }}, met een andere inhoud. Die {{ count }} documenten vervangen door dit bestand (aanbevolen), of ze allemaal houden?",
+      "keepAll": "Alle houden",
+      "notReplaced": "{{ name }} is toegevoegd, maar het oudere document dat het vervangt kon niet worden verwijderd. Het staat nog in de lijst; verwijder het zelf als je het niet meer nodig hebt.",
+      "notReplacedMany": "{{ name }} is toegevoegd, maar {{ count }} oudere documenten die het vervangt konden niet worden verwijderd. Ze staan nog in de lijst; verwijder ze zelf als je ze niet meer nodig hebt.",
+      "cancel": "Annuleren",
+      "cancelLabel": "{{ name }} niet toevoegen"
     },
     "documents": {
       "heading": "Documenten",

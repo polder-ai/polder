@@ -5,23 +5,39 @@ Only the API gateway calls these routes, over loopback, with the per-run bearer 
 before a body is read; without a configured token, or with ``projects.enabled: false``, every
 route answers ``503 {"detail": "projects_unavailable"}``).
 
-    GET    /projects/status                        available, limits
+    GET    /projects/status                        available, limits, calculate
     GET    /projects                               project ids with a directory
-    PUT    /projects/{pid}/documents/{did}?ext=    raw file body -> 202 queued
+    PUT    /projects/{pid}/documents/{did}?ext=&max_bytes=
+                                                   raw file body -> 202 queued
     GET    /projects/{pid}/documents               status and error code per document
     DELETE /projects/{pid}/documents/{did}         out of search at once, compaction queued
     DELETE /projects/{pid}                         jobs cancelled, directory removed
     POST   /projects/{pid}/search                  {"query", "topK"} -> hits of that project
+    POST   /projects/{pid}/calculate               {"question", "language", "documentIds",
+                                                    "ordered"} -> NDJSON events (see below)
 
 Every id must be a lowercase UUIDv4; anything else is a 404 before the disk is touched. An
 upload streams to ``files/<did>.<ext>.part`` under the size cap, must pass the parsers' own
-content sniff for its extension, and only then becomes ``files/<did>.<ext>``. Mutations of one
-project (upload, document deletion, project deletion) run one at a time; reads open short-lived
-connections that never create a project.
+content sniff for its extension, and only then becomes ``files/<did>.<ext>``. The size cap is
+``max_bytes`` when the gateway sends it (its ``projects.maxFileSizeMb`` setting, at most
+PROJECT_MAX_FILE_SIZE_MB_CEILING; above that, 422), else ``projects.max_file_size_mb``: one
+setting in Administration drives both, whatever config.yaml still holds from first setup.
+Mutations of one project (upload, document deletion, project deletion) run one at a time; reads
+open short-lived connections that never create a project.
 
 After every ingest job the service counts a failed one against the documents it was working on
 (``projects.max_attempts``, then ``failed``), runs the project again when documents are left,
 and deletes images a killed job left behind; the start-up recovery does the same clean-up.
+
+Calculations (#319, :mod:`polder_agent_filesystem.projects.calculation`) answer
+``application/x-ndjson``, one JSON object per line: ``{"type": "request", "request": {...}}``
+once the question is understood, ``{"type": "progress", "done", "total"}`` after each document,
+then one ``{"type": "result", ...}`` or ``{"type": "error", "code"}``. Before the stream starts:
+404 for an invalid project or document id or a project without a database, 409
+``calculation_unavailable`` while calculations are off (``projects.calculation.enabled: false``,
+or no loopback model URL), 422 ``invalid_request`` for a malformed body, 429
+``calculation_busy`` while ``max_concurrent`` calculations run. More than ``max_documents`` ids
+is a 200 stream with only a result refusing ``too_many_documents``.
 
 Logs carry ids, sizes and sha256 digests; never text, and the agent never knows a display name.
 """
@@ -31,19 +47,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import os
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
+from starlette.types import Receive, Scope, Send
 
-from polder_agent_filesystem.config import Settings
+from polder_agent_filesystem.config import PROJECT_MAX_FILE_SIZE_MB_CEILING, Settings
 from polder_agent_filesystem.processor.parser_registry import sniff_matches_extension
 from polder_agent_filesystem.projects import (
     ENV_TOKEN,
@@ -51,6 +69,14 @@ from polder_agent_filesystem.projects import (
     STATUS_PARSING,
     STATUS_QUEUED,
     is_valid_id,
+)
+from polder_agent_filesystem.projects.calculation.service import (
+    BUSY_DETAIL,
+    CalculationService,
+    Event,
+)
+from polder_agent_filesystem.projects.calculation.service import (
+    UNAVAILABLE_DETAIL as CALCULATION_UNAVAILABLE_DETAIL,
 )
 from polder_agent_filesystem.projects.jobs import JobRunner, ProjectJobQueue
 from polder_agent_filesystem.projects.search import search_project
@@ -70,6 +96,8 @@ logger = logging.getLogger("filesystem.projects.api")
 UNAVAILABLE_DETAIL = "projects_unavailable"
 #: Path prefix the bearer token protects.
 PATH_PREFIX = "/projects"
+#: The highest ``max_bytes`` an upload may name.
+MAX_BYTES_CEILING = PROJECT_MAX_FILE_SIZE_MB_CEILING * 1024 * 1024
 
 
 class _UploadRefused(Exception):
@@ -98,6 +126,47 @@ class SearchBody(BaseModel):
     top_k: int = Field(default=5, ge=1, le=50, alias="topK")
 
 
+class CalculateBody(BaseModel):
+    """Body of POST /projects/{pid}/calculate (ids are checked with is_valid_id afterwards)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    question: str = Field(min_length=1, max_length=4000)
+    language: Literal["en", "nl"] = "en"
+    # A sanity bound on the body only: max_documents refuses far fewer in the stream.
+    document_ids: list[str] = Field(min_length=1, max_length=10_000, alias="documentIds")
+    # The gateway sorted the documents by the period or date in their names: "change" may go
+    # from the first to the last. False (the default) leaves "change" out.
+    ordered: bool = False
+
+
+#: Media type of the calculation stream.
+NDJSON = "application/x-ndjson"
+
+
+async def _ndjson(events: AsyncIterator[Event]) -> AsyncIterator[bytes]:
+    async for event in events:
+        yield (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+class _ReleasingStream(StreamingResponse):
+    """A streaming response that calls ``release`` once it ends, however it ends.
+
+    The generator's own ``finally`` does not run when the response fails before the first
+    chunk is asked for; this does.
+    """
+
+    def __init__(self, content: AsyncIterator[bytes], release: Callable[[], None]) -> None:
+        super().__init__(content, media_type=NDJSON)
+        self._release = release
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._release()
+
+
 class ProjectsService:
     """State behind the /projects routes: the store, the job queue, per-project locks."""
 
@@ -118,6 +187,7 @@ class ProjectsService:
             after_job=self.after_job,
         )
         self._locks: dict[str, _ProjectLock] = {}
+        self.calculation = CalculationService(settings)
         if not self.config.enabled:
             logger.info("Projects are switched off (projects.enabled: false)")
         elif token is None:
@@ -383,6 +453,7 @@ def build_router(service: ProjectsService) -> APIRouter:
             "available": True,
             "maxFileSizeMb": config.max_file_size_mb,
             "allowedExtensions": list(config.allowed_extensions),
+            "calculate": service.calculation.available,
         }
 
     @router.get("")
@@ -391,7 +462,11 @@ def build_router(service: ProjectsService) -> APIRouter:
 
     @router.put("/{project_id}/documents/{document_id}", status_code=202)
     async def put_document(
-        project_id: str, document_id: str, request: Request, ext: str = Query(default="")
+        project_id: str,
+        document_id: str,
+        request: Request,
+        ext: str = Query(default=""),
+        max_bytes: int | None = Query(default=None, ge=1, le=MAX_BYTES_CEILING),
     ) -> JSONResponse:
         paths = service.paths_or_404(project_id)
         _document_id_or_404(document_id)
@@ -400,7 +475,7 @@ def build_router(service: ProjectsService) -> APIRouter:
         length = request.headers.get("content-length", "")
         if not length.isdigit():
             raise HTTPException(status_code=411, detail="length_required")
-        cap = config.max_file_size_mb * 1024 * 1024
+        cap = max_bytes if max_bytes is not None else config.max_file_size_mb * 1024 * 1024
         if int(length) > cap:
             raise HTTPException(status_code=413, detail="too_large")
         async with service.lock(project_id):
@@ -485,5 +560,50 @@ def build_router(service: ProjectsService) -> APIRouter:
             logger.warning("Project %s: search failed (%s)", project_id, type(exc).__name__)
             raise HTTPException(status_code=503, detail="search_unavailable") from None
         return {"hits": hits}
+
+    @router.post("/{project_id}/calculate")
+    async def calculate(project_id: str, request: Request) -> StreamingResponse:
+        paths = service.paths_or_404(project_id)
+        calculation = service.calculation
+        if not calculation.available:
+            raise HTTPException(status_code=409, detail=CALCULATION_UNAVAILABLE_DETAIL)
+        try:
+            body = CalculateBody.model_validate(await request.json())
+        except (ValueError, ValidationError):
+            raise HTTPException(status_code=422, detail="invalid_request") from None
+        if not body.question.strip():
+            raise HTTPException(status_code=422, detail="invalid_request")
+        for document_id in body.document_ids:
+            _document_id_or_404(document_id)
+        if len(set(body.document_ids)) != len(body.document_ids):
+            raise HTTPException(status_code=422, detail="invalid_request")
+        if not await asyncio.to_thread(paths.db_path.is_file):
+            raise HTTPException(status_code=404, detail="not_found")
+        refusal = calculation.too_many(body.document_ids)
+        if refusal is not None:
+            logger.info(
+                "Project %s: calculation over %d document(s) refused: too many",
+                project_id,
+                len(body.document_ids),
+            )
+
+            refused: Event = refusal
+
+            async def once() -> AsyncIterator[Event]:
+                yield refused
+
+            return StreamingResponse(_ndjson(once()), media_type=NDJSON)
+        slot = calculation.reserve()
+        if slot is None:
+            raise HTTPException(status_code=429, detail=BUSY_DETAIL)
+        events = calculation.run(
+            paths,
+            body.question,
+            body.language,
+            body.document_ids,
+            request.is_disconnected,
+            ordered=body.ordered,
+        )
+        return _ReleasingStream(_ndjson(events), slot.release)
 
     return router

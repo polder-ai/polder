@@ -2,7 +2,7 @@
  * Unit tests for FusionClient — happy path and timeout-error mapping.
  */
 
-import { FusionClient, FusionUnavailableError } from './fusion.client';
+import { FusionClient, FusionFailedError, FusionUnavailableError } from './fusion.client';
 import type { FusionConfig } from '../config/configuration';
 
 const cfg: FusionConfig = {
@@ -97,11 +97,30 @@ describe('FusionClient', () => {
 
   it('surfaces a non-2xx response as a thrown error', async () => {
     const client = new FusionClient(cfg);
-    fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse({}, 502));
+    fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse({}, 500));
     const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toMatch(/HTTP 502/);
+    expect((err as Error).message).toMatch(/HTTP 500/);
     expect(err).not.toBeInstanceOf(FusionUnavailableError);
+    expect(err).not.toBeInstanceOf(FusionFailedError);
+  });
+
+  it.each([
+    [{ detail: { code: 'context_overflow', message: 'fixed text' } }, 'context_overflow'],
+    [{ detail: { code: 'inference_failed', message: 'fixed text' } }, 'inference_failed'],
+    [{ detail: { code: 'something_new' } }, 'inference_failed'],
+    ['not json at all', 'inference_failed'],
+  ])('throws FusionFailedError for a 502 with %j (#318)', async (body, code) => {
+    const client = new FusionClient(cfg);
+    const res =
+      typeof body === 'string' ? new Response(body, { status: 502 }) : jsonResponse(body, 502);
+    fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(res);
+
+    const err = await client.synthesize({ question: 'q', snippets: [] }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(FusionFailedError);
+    expect((err as FusionFailedError).code).toBe(code);
+    expect((err as Error).message).toBe(`fusion /synthesize returned HTTP 502 (${code})`);
   });
 
   it('throws FusionUnavailableError when fusion refuses the connection (ECONNREFUSED)', async () => {

@@ -49,8 +49,8 @@
 # run-all loads. This script passes none.
 
 param(
-    [string]$RepoRoot  = (Resolve-Path "$PSScriptRoot\..\..").Path,
-    [string]$Python    = (Join-Path $RepoRoot '.venv\Scripts\python.exe'),
+    [string]$RepoRoot  = '',
+    [string]$Python    = '',
     # Machine profile id (profiles\<id>.yaml); empty = no --profile, leave POLDER_PROFILE alone.
     [string]$Profile   = '',
     [string]$TaskName  = 'Polder-RunAll',
@@ -77,6 +77,13 @@ param(
     # Leave the TaskScheduler event log (task history) alone.
     [switch]$SkipTaskHistory
 )
+
+# Not a param() default: Windows PowerShell 5.1 can leave $PSScriptRoot empty there.
+if (-not $RepoRoot) {
+    $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
+    $RepoRoot = (Resolve-Path (Join-Path $here '..\..')).Path
+}
+if (-not $Python) { $Python = Join-Path $RepoRoot '.venv\Scripts\python.exe' }
 
 $ErrorActionPreference = 'Stop'
 

@@ -12,6 +12,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { TranslocoService } from '@jsverse/transloco';
 import type {
   FoundPack,
   SetupHardwareResult,
@@ -20,6 +21,9 @@ import type {
   SetupStatus,
 } from '@polder-ai/shared-types';
 
+import { BrandingService, BRANDING_CACHE_KEY } from '../../services/branding.service';
+import { LANG_STORAGE_KEY } from '../../i18n/i18n.config';
+import { LanguageService } from '../../i18n/language.service';
 import { SetupPageComponent } from './setup.component';
 import { SETUP_JOB_STORAGE_KEY, SETUP_POLL_INTERVALS } from './setup.state';
 
@@ -224,6 +228,9 @@ describe('SetupPageComponent', () => {
     fixture?.nativeElement.remove();
     globalThis.fetch = originalFetch;
     localStorage.removeItem(SETUP_JOB_STORAGE_KEY);
+    localStorage.removeItem(BRANDING_CACHE_KEY);
+    document.documentElement.removeAttribute('style');
+    localStorage.removeItem(LANG_STORAGE_KEY);
   });
 
   function render(): ComponentFixture<SetupPageComponent> {
@@ -301,7 +308,7 @@ describe('SetupPageComponent', () => {
 
     await until(() => step() === 'no-channel', 'the no-channel view');
 
-    expect(el().textContent).toContain('Start Polder with the launcher');
+    expect(el().textContent).toContain('Start Polder AI with the launcher');
     expect(el().querySelector('code')?.textContent).toBe('Polder.cmd');
     expect(gateway.count('POST /api/setup/hardware')).toBe(0);
   });
@@ -316,6 +323,117 @@ describe('SetupPageComponent', () => {
 
     expect(q('sign-in')!.textContent).toContain('single-user installations');
     expect(gateway.count('GET /api/setup/status')).toBe(polls);
+  });
+
+  /* ---- the configured product name ------------------------------------------------- */
+
+  const BRAND_COLORS = {
+    light: { accent: '#2a7354', secondary: '#7a5810' },
+    dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+  };
+
+  /** Saves a product name the way the branding step (or the gateway) does. */
+  function rename(productName: string): void {
+    TestBed.inject(BrandingService).apply({ productName, colors: BRAND_COLORS });
+    fixture!.detectChanges();
+  }
+
+  it('names the configured product in the launcher view, and keeps the launcher file names', async () => {
+    gateway.status(status({ channel: { available: false, mode: null }, state: null }));
+    render();
+    await until(() => step() === 'no-channel', 'the no-channel view');
+    // Before a name is saved, the default product name shows.
+    expect(el().querySelector('h1')!.textContent).toContain('Start Polder AI with the launcher');
+
+    rename('AcmeGPT');
+    const text = q('no-channel')!.parentElement!.textContent!;
+
+    expect(el().querySelector('h1')!.textContent).toContain('Start AcmeGPT with the launcher');
+    expect(text).toContain('runs when AcmeGPT is started with the launcher');
+    expect(text).toContain('when AcmeGPT is ready for setup');
+    expect(text).not.toContain('Polder AI');
+    // The files and the folder keep their names.
+    const codes = [...el().querySelectorAll('code')].map((c) => c.textContent);
+    expect(codes).toContain('Polder.cmd');
+    expect(codes).toContain('Polder.command');
+    expect(text).toContain('in the Polder folder');
+
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    fixture!.detectChanges();
+    expect(el().querySelector('h1')!.textContent).toContain('Start AcmeGPT met het startprogramma');
+    expect(q('no-channel')!.textContent).toContain('de supervisor van AcmeGPT');
+    expect(el().textContent).toContain('in de map van Polder');
+    expect([...el().querySelectorAll('code')].map((c) => c.textContent)).toEqual(
+      expect.arrayContaining(['Polder.cmd', 'Polder.command']),
+    );
+  });
+
+  it('names the configured product in the error and status texts', async () => {
+    gateway.on('GET /api/setup/status', {
+      status: 503,
+      body: { statusCode: 503, code: 'unavailable', message: 'down' },
+    });
+    render();
+    rename('AcmeGPT');
+    await until(() => step() === 'unreachable', 'the unreachable view');
+
+    expect(el().querySelector('h1')!.textContent).toContain('AcmeGPT does not answer');
+    expect(el().textContent).toContain('check that AcmeGPT still runs');
+    expect(q('status-error')!.textContent).toContain(
+      'The supervisor of AcmeGPT does not answer. Start AcmeGPT with the launcher.',
+    );
+    expect(el().textContent).not.toContain('Polder AI');
+
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    fixture!.detectChanges();
+    expect(el().querySelector('h1')!.textContent).toContain('AcmeGPT antwoordt niet');
+    expect(q('status-error')!.textContent).toContain('De supervisor van AcmeGPT antwoordt niet');
+  });
+
+  it('names the configured product in the finished texts, and keeps the command names', async () => {
+    gateway.status(running({ problem: 'the log is unreadable' }));
+    gateway.on(
+      'POST /api/setup/folder',
+      ok({ id: 'fs-3', kind: 'filesystem-root', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/fs-3',
+      ok(
+        job({
+          id: 'fs-3',
+          kind: 'filesystem-root',
+          state: 'succeeded',
+          result: { config: 'c', root: '/docs' },
+        }),
+      ),
+    );
+    render();
+    rename('AcmeGPT');
+    await until(() => step() === 'finished', 'the finished view');
+
+    expect(el().querySelector('h1')!.textContent).toContain('AcmeGPT is set up');
+    expect(q('status-problem')!.textContent).toContain('AcmeGPT could not read part of its setup');
+    expect(el().textContent).toContain('AcmeGPT is running.');
+    expect(el().textContent).toContain('stop AcmeGPT, delete');
+    // "Polder data folder" names a folder on disk.
+    expect(el().textContent).toContain('in your Polder data folder');
+
+    type('folder-path', '/Users/Shared/Documents');
+    await click('folder-set');
+    await until(() => q('restart-note') !== null, 'the restart note');
+
+    const note = q('restart-note')!.textContent!;
+    expect(note).toContain('Restart AcmeGPT so it uses the new folder');
+    expect(note).toContain('Polder.cmd stop');
+    expect(note).toContain('./Polder.command stop');
+    expect(note).toContain('polder stop');
+    expect(q('restart-first')!.textContent).toContain('Restart AcmeGPT first');
+
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    fixture!.detectChanges();
+    expect(el().querySelector('h1')!.textContent).toContain('AcmeGPT is geïnstalleerd');
+    expect(q('restart-note')!.textContent).toContain('Start AcmeGPT opnieuw');
+    expect(q('restart-note')!.textContent).toContain('Polder.cmd stop');
   });
 
   /* ---- hardware -------------------------------------------------------------------- */
@@ -344,6 +462,76 @@ describe('SetupPageComponent', () => {
 
     expect(q('models-profile')!.textContent).toBe('cpu-8gb');
     expect(gateway.count('POST /api/setup/hardware')).toBe(1);
+  });
+
+  it('offers a smaller profile that can run here, marked, and keeps the recommendation selected', async () => {
+    gateway.status(status());
+    gateway.on(
+      'POST /api/setup/hardware',
+      ok(
+        job({
+          state: 'succeeded',
+          result: {
+            ...HARDWARE,
+            candidates: [
+              ...HARDWARE.candidates,
+              { profile_id: 'cpu-4gb', score: 1, matched: ['os'], recommended: false },
+            ],
+          },
+        }),
+        202,
+      ),
+    );
+    render();
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    expect(q<HTMLInputElement>('profile-cpu-16gb')!.checked).toBe(true);
+    const tags = el().querySelectorAll('[data-testid="not-recommended-tag"]');
+    expect(tags).toHaveLength(1);
+    expect(tags[0]!.closest('label')!.textContent).toContain('cpu-4gb');
+    expect(tags[0]!.textContent).toContain('not recommended for this computer');
+
+    q<HTMLInputElement>('profile-cpu-4gb')!.click();
+    await click('confirm-profile');
+    await until(() => step() === 'models', 'the models step');
+
+    expect(q('models-profile')!.textContent).toBe('cpu-4gb');
+  });
+
+  it('shows the download and disk space of every choice and names them before the download', async () => {
+    gateway.status(status());
+    gateway.on(
+      'POST /api/setup/hardware',
+      ok(
+        job({
+          state: 'succeeded',
+          result: {
+            ...HARDWARE,
+            downloads: {
+              'cpu-16gb': { download_bytes: 3_900_000_000, disk_bytes: 4_875_000_000 },
+              'cpu-8gb': { download_bytes: 1_200_000_000, disk_bytes: 1_500_000_000 },
+            },
+            download_mbit_s: 100,
+          },
+        }),
+        202,
+      ),
+    );
+    render();
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    expect(q('profile-download-cpu-16gb')!.textContent).toContain('download 3.9 GB');
+    expect(q('profile-download-cpu-16gb')!.textContent).toContain('about 4.9 GB free advised');
+    expect(q('profile-download-cpu-16gb')!.textContent).toContain('6 min at 100 Mbit/s');
+    expect(q('profile-download-cpu-8gb')!.textContent).toContain('download 1.2 GB');
+
+    await click('confirm-profile');
+    await until(() => step() === 'models', 'the models step');
+    await click('download');
+    const note = q('size-note')!.textContent!;
+    expect(note).toContain('about 3.9 GB');
+    expect(note).toContain('about 4.9 GB free');
+    expect(note).not.toContain('Known limitation');
   });
 
   it('moves the focus to the heading of a new step', async () => {
@@ -437,12 +625,64 @@ describe('SetupPageComponent', () => {
     });
     type('pack-path', 'models.zip');
     await click('pack-import');
-    await until(() => q('pack-error')?.textContent?.includes('absolute') === true, 'the reason');
+    await until(
+      () => q('pack-error')?.textContent?.includes('Type the full path, starting') === true,
+      'the reason',
+    );
 
     const [request] = gateway.calls.filter((c) => c.path === '/api/setup/models/import');
     expect(request?.body).toEqual({ profileId: 'cpu-16gb', path: 'models.zip' });
-    expect(q('action-error')!.textContent).toContain('Polder refused this request.');
+    expect(q('action-error')!.textContent).toContain('Polder AI refused this request.');
+    expect(q('action-error-message')).toBeNull();
   });
+
+  it.each([
+    [
+      'en',
+      'must not start or end with white space',
+      'This path must not start or end with a space.',
+    ],
+    [
+      'nl',
+      'must not start or end with white space',
+      'Dit pad mag niet met een spatie beginnen of eindigen.',
+    ],
+    [
+      'nl',
+      'must be an absolute path',
+      'Typ het volledige pad, beginnend met de stationsletter of met /.',
+    ],
+    [
+      'nl',
+      'a reason a newer gateway words differently',
+      'Dit pad kan niet worden gebruikt. Controleer of dit het volledige pad op deze computer is.',
+    ],
+  ] as const)(
+    'says why a folder is refused, in %s, for the reason %j',
+    async (lang, reason, text) => {
+      gateway.status(running());
+      gateway.on('POST /api/setup/folder', {
+        status: 400,
+        body: {
+          statusCode: 400,
+          code: 'invalid',
+          message: 'Invalid setup request: path',
+          fieldErrors: { path: reason },
+        },
+      });
+      render();
+      TestBed.inject(LanguageService).set(lang);
+      await until(() => step() === 'finished', 'the finished view');
+
+      type('folder-path', '/Users/Shared/Documents ');
+      await click('folder-set');
+      await until(() => q('folder-error') !== null, 'the reason');
+
+      expect(q('folder-error')!.textContent).toBe(text);
+      expect(el().textContent).not.toContain('Invalid setup request');
+      expect(el().textContent).not.toContain(reason);
+    },
+  );
 
   it('lists the model packs it finds, and choosing one fills the path for the usual import', async () => {
     gateway.status(status());
@@ -906,6 +1146,34 @@ describe('SetupPageComponent', () => {
     expect(request?.body).toEqual({ path: '\\\\nas.example.test\\docs' });
   });
 
+  it('points to the LibreOffice opt-in in Administration from the folder step, without switching it on (#239)', async () => {
+    gateway.status(ready());
+    gateway.on('GET /api/settings', {
+      status: 503,
+      body: { statusCode: 503 },
+    });
+    render();
+    rename('AcmeGPT');
+    await until(() => step() === 'branding', 'the branding step');
+    await click('branding-skip');
+    await until(() => step() === 'folder', 'the folder step');
+
+    const line = () => q('folder-office')!.textContent ?? '';
+    expect(line()).toContain('AcmeGPT reads older Word and Excel files (.doc, .xls)');
+    expect(line()).toContain('Administration > Settings > Older Office files');
+    expect(line()).toContain('not on Windows');
+    expect(line()).toContain('AcmeGPT does not switch it on by itself.');
+
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    fixture!.detectChanges();
+    expect(line()).toContain('AcmeGPT leest oudere Word- en Excel-bestanden (.doc, .xls)');
+    expect(line()).toContain('Beheer > Instellingen > Oudere Office-bestanden');
+    expect(line()).toContain('niet op Windows');
+
+    // The line only informs: the wizard neither searches for LibreOffice nor switches it on.
+    expect(gateway.calls.some((c) => c.path.startsWith('/api/setup/libreoffice'))).toBe(false);
+  });
+
   it.each([
     [
       'the user folder set by the environment',
@@ -994,11 +1262,11 @@ describe('SetupPageComponent', () => {
     await click('folder-set');
     await until(() => q('restart-note') !== null, 'the restart note');
 
-    expect(q('restart-note')!.textContent).toContain('Restart Polder');
+    expect(q('restart-note')!.textContent).toContain('Restart Polder AI');
     expect(step()).toBe('finished');
     // An older run-all restarted nothing: indexing would read the previous folder.
     expect(q<HTMLButtonElement>('index')!.disabled).toBe(true);
-    expect(q('restart-first')!.textContent).toContain('Restart Polder first');
+    expect(q('restart-first')!.textContent).toContain('Restart Polder AI first');
     expect(q('index-reads')).toBeNull();
     expect(q('applied-note')).toBeNull();
   });
@@ -1033,7 +1301,7 @@ describe('SetupPageComponent', () => {
     };
     await until(() => q('applied-note') !== null, 'the applied note');
 
-    expect(q('applied-note')!.textContent).toContain('Polder restarted its documents agent');
+    expect(q('applied-note')!.textContent).toContain('Polder AI restarted its documents agent');
     expect(q('restart-note')).toBeNull();
     expect(q('restart-first')).toBeNull();
     await until(() => !q<HTMLButtonElement>('index')!.disabled, 'indexing on again');
@@ -1147,7 +1415,7 @@ describe('SetupPageComponent', () => {
     await click('index');
     await until(() => q('action-error') !== null, 'the refusal');
 
-    expect(q('action-error')!.textContent).toContain('Polder cannot do this yet.');
+    expect(q('action-error')!.textContent).toContain('Polder AI cannot do this yet.');
     expect(q('action-error-message')!.textContent).toBe('no service with an index block runs');
   });
 

@@ -39,6 +39,12 @@ run_all = _load_run_all()
 import bootstrap_helpers  # noqa: E402 - on sys.path once run-all is loaded
 
 
+@pytest.fixture(autouse=True)
+def _no_model_pin_check(monkeypatch):
+    """The fake models here are empty files: test_model_pin.py covers the pin check (#311)."""
+    monkeypatch.setattr(run_all, "verify_model_pin", lambda *_args, **_kwargs: None)
+
+
 class FakeClock:
     def __init__(self) -> None:
         self.now = 0.0
@@ -2888,6 +2894,18 @@ def test_a_model_that_is_not_a_gguf_is_refused():
             {"model": "models/x.gguf", "from_profile": "inference"},
             _profile("serving", inference={"model": "qwen3-14b"}),
         )
+
+
+@pytest.mark.parametrize("content", ["models: [unclosed\n", "- a\n", "models: 5\n"])
+def test_a_damaged_models_inventory_is_refused_with_its_name(tmp_path, monkeypatch, content):
+    inventory = tmp_path / "models.yaml"
+    inventory.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(run_all, "MODELS_INVENTORY", inventory)
+    spec = {"type": "llama-server", "model": "models/x.gguf", "from_profile": "inference"}
+    profile = _profile("serving", inference={"model": "qwen3-14b"})
+
+    with pytest.raises(ValueError, match=r"inference: cannot read models\.yaml"):
+        run_all.validate_selection([("inference", spec)], profile)
 
 
 def test_main_refuses_a_profile_with_an_unknown_inference_model(tmp_path, monkeypatch, capsys):

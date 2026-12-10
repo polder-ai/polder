@@ -32,6 +32,7 @@ nav:
       - Install (beta): install.md
       - First answer (tutorial): first-answer.md
       - Projects (your own documents): projects.md
+      - Add to the shared documents: shared-uploads.md
       - Troubleshooting: troubleshooting.md
       - Known issues: known-issues.md
       - What lives where: what-lives-where.md
@@ -69,6 +70,10 @@ nav:
       - adr/0017-projects.md
       - adr/0018-web-ui-framework.md
       - adr/0019-built-in-legacy-office-readers.md
+      - adr/0020-upload-targets-and-incognito-sessions.md
+      - adr/0021-installed-libreoffice-opt-in.md
+      - adr/0022-libreoffice-runs-without-network.md
+      - adr/0023-calculations-over-project-documents.md
 
 markdown_extensions:
   - admonition
