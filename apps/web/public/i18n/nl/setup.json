@@ -104,7 +104,8 @@
       "hint": "Op Windows begint het met de stationsletter, op macOS met /, bijvoorbeeld /Users/Shared/Documents. Een map op een netwerkshare werkt, maar indexeren gaat dan trager en stopt zolang de share niet bereikbaar is.",
       "copyHint": "Het pad van een map kopiëren: klik op Windows 11 met de rechtermuisknop op de map en kies \"Als pad kopiëren\" (houd op Windows 10 Shift ingedrukt tijdens het klikken), of selecteer de map en druk op Ctrl+Shift+C; houd op macOS Option ingedrukt, klik met de rechtermuisknop op de map en kies \"Kopieer ... als padnaam\"; open op Linux de map in de bestandsbeheerder, druk op Ctrl+L en kopieer het pad. Plak het hier; aanhalingstekens rond het pad worden verwijderd.",
       "use": "Deze map gebruiken",
-      "keep": "Voorlopig de voorbeelddocumenten houden"
+      "keep": "Voorlopig de voorbeelddocumenten houden",
+      "office": "{{ product }} leest oudere Word- en Excel-bestanden (.doc, .xls) met de ingebouwde lezers. Is LibreOffice geïnstalleerd, dan kun je {{ product }} het later laten gebruiken voor deze bestanden, onder Beheer > Instellingen > Oudere Office-bestanden. Dat kan alleen waar {{ product }} de netwerktoegang van LibreOffice kan blokkeren: op macOS en op Linux met bubblewrap, niet op Windows. {{ product }} zet dit niet zelf aan."
     },
     "finish": {
       "title": "{{ product }} starten",

@@ -509,6 +509,9 @@ function restartedServices(job: SetupJob): string[] {
             @case ('folder') {
               <p>{{ 'setup.steps.folder.body' | transloco: params() }}</p>
               <ng-container [ngTemplateOutlet]="folderForm" />
+              <p class="muted" data-testid="folder-office">
+                {{ 'setup.steps.folder.office' | transloco: params() }}
+              </p>
               @if (status()?.folder?.state === 'set' && !jobRunning()) {
                 <div class="actions">
                   <button

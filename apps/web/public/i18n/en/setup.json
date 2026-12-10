@@ -104,7 +104,8 @@
       "hint": "On Windows it starts with the drive letter, on macOS with /, for example /Users/Shared/Documents. A folder on a network share works, but indexing is slower and stops while the share cannot be reached.",
       "copyHint": "To copy the path of a folder: on Windows 11, right-click the folder and choose \"Copy as path\" (on Windows 10, hold Shift while you right-click), or select it and press Ctrl+Shift+C; on macOS, hold Option, right-click the folder, and choose \"Copy “name” as Pathname\"; on Linux, open the folder in the file manager, press Ctrl+L, and copy the path. Paste it here; quotes around the path are removed.",
       "use": "Use this folder",
-      "keep": "Keep the sample documents for now"
+      "keep": "Keep the sample documents for now",
+      "office": "{{ product }} reads older Word and Excel files (.doc, .xls) with its built-in readers. If LibreOffice is installed, you can later let {{ product }} use it for these files under Administration > Settings > Older Office files. That works only where {{ product }} can block LibreOffice's network access: on macOS, and on Linux with bubblewrap, not on Windows. {{ product }} does not switch it on by itself."
     },
     "finish": {
       "title": "Start {{ product }}",

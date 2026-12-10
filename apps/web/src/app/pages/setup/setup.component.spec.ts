@@ -1110,6 +1110,34 @@ describe('SetupPageComponent', () => {
     expect(request?.body).toEqual({ path: '\\\\nas.example.test\\docs' });
   });
 
+  it('points to the LibreOffice opt-in in Administration from the folder step, without switching it on (#239)', async () => {
+    gateway.status(ready());
+    gateway.on('GET /api/settings', {
+      status: 503,
+      body: { statusCode: 503 },
+    });
+    render();
+    rename('AcmeGPT');
+    await until(() => step() === 'branding', 'the branding step');
+    await click('branding-skip');
+    await until(() => step() === 'folder', 'the folder step');
+
+    const line = () => q('folder-office')!.textContent ?? '';
+    expect(line()).toContain('AcmeGPT reads older Word and Excel files (.doc, .xls)');
+    expect(line()).toContain('Administration > Settings > Older Office files');
+    expect(line()).toContain('not on Windows');
+    expect(line()).toContain('AcmeGPT does not switch it on by itself.');
+
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    fixture!.detectChanges();
+    expect(line()).toContain('AcmeGPT leest oudere Word- en Excel-bestanden (.doc, .xls)');
+    expect(line()).toContain('Beheer > Instellingen > Oudere Office-bestanden');
+    expect(line()).toContain('niet op Windows');
+
+    // The line only informs: the wizard neither searches for LibreOffice nor switches it on.
+    expect(gateway.calls.some((c) => c.path.startsWith('/api/setup/libreoffice'))).toBe(false);
+  });
+
   it.each([
     [
       'the user folder set by the environment',
