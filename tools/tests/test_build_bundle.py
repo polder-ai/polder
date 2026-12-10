@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -31,6 +32,7 @@ from polder_sdk.bundle import detect_bundle
 
 TOOLS_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = TOOLS_DIR.parent
+REPO_ICON = REPO_ROOT / "deploy" / "bundle" / "polder.ico"
 
 
 def _load(name: str, filename: str) -> Any:
@@ -483,6 +485,7 @@ def _fake_root(root: Path) -> Path:
         _write(root / name)
     _write(root / "deploy/bundle/Polder.cmd", "@echo off\r\n")
     _write(root / "deploy/bundle/Polder.command", "#!/bin/sh\n")
+    (root / bb.WINDOWS_ICON).write_bytes(REPO_ICON.read_bytes())
     for name in ("run-all.py", "setup.py", "admin-url.py"):
         _write(root / "tools" / name)
     for name in bb.TOOLS_DATA:
@@ -503,6 +506,33 @@ def _fake_root(root: Path) -> Path:
     return root
 
 
+def test_a_windows_bundle_ships_the_start_menu_icon(tmp_path: Path) -> None:
+    """``polder.ico`` sits next to Polder.cmd, where the shortcut looks for it (#234)."""
+    from polder_launcher.shortcut import ICON_NAME
+
+    root = _fake_root(tmp_path)
+    windows = [e.dest for e in bb.project_manifest(root, _target("windows-x86_64"), tracked=None)]
+    other = [e.dest for e in bb.project_manifest(root, _target("macos-arm64"), tracked=None)]
+    assert ICON_NAME in windows
+    assert ICON_NAME not in other
+
+
+def test_the_committed_icon_holds_png_images_from_16_px_up() -> None:
+    """An ICO header with PNG payloads (Windows Vista and later): no image library needed."""
+    data = REPO_ICON.read_bytes()
+    reserved, kind, count = struct.unpack_from("<HHH", data)
+    assert (reserved, kind) == (0, 1)
+    sizes = []
+    for index in range(count):
+        width, _h, _c, _r, _p, _b, size, offset = struct.unpack_from(
+            "<BBBBHHII", data, 6 + 16 * index
+        )
+        assert data[offset : offset + 8] == b"\x89PNG\r\n\x1a\n"
+        assert offset + size <= len(data)
+        sizes.append(width or 256)
+    assert {16, 32, 48} <= set(sizes)
+
+
 def test_project_manifest_leaves_out_local_and_private_files(tmp_path: Path) -> None:
     root = _fake_root(tmp_path)
     dests = [entry.dest for entry in bb.project_manifest(root, _target(), tracked=None)]
@@ -514,6 +544,7 @@ def test_project_manifest_leaves_out_local_and_private_files(tmp_path: Path) -> 
         "agents/filesystem/domains.example.yaml",
         "examples/corpus/a.md",
         "polder.example.yaml",
+        "polder.ico",
         "profiles/cpu-16gb.yaml",
         "tools/admin-url.py",
         "tools/llama.yaml",

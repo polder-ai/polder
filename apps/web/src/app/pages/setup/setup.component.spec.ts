@@ -1403,6 +1403,72 @@ describe('SetupPageComponent', () => {
     expect(q<HTMLAnchorElement>('to-chat')!.getAttribute('href')).toBe('/');
   });
 
+  it('adds the Start menu shortcut before it finishes, when run-all offers it (#234)', async () => {
+    gateway.status(ready({ folder: { state: 'set', path: '/docs' }, startMenuShortcut: true }));
+    let shortcutState: 'failed' | 'succeeded' = 'failed';
+    gateway.on('POST /api/setup/start-menu-shortcut', () =>
+      ok({ id: 'sm1', kind: 'start-menu-shortcut', state: 'running' }, 202),
+    );
+    gateway.on('GET /api/setup/jobs/sm1', () =>
+      ok({
+        id: 'sm1',
+        kind: 'start-menu-shortcut',
+        state: shortcutState,
+        progress: null,
+        result:
+          shortcutState === 'succeeded' ? { path: '/start-menu/Polder.lnk', icon: true } : null,
+        error: shortcutState === 'failed' ? HTML : null,
+        startedAt: null,
+        endedAt: null,
+      }),
+    );
+    gateway.on('POST /api/setup/finish', ok({ reload: 'started' }, 202));
+    render();
+    await until(() => step() === 'finish', 'the finish step');
+    expect(q<HTMLInputElement>('start-menu-shortcut')!.checked).toBe(true);
+
+    // A failed shortcut stops the finish and shows run-all's reason as text.
+    await click('finish');
+    await until(() => q('start-menu-failed') !== null, 'the failure');
+    expect(q('start-menu-failed')!.textContent).toContain(HTML);
+    expect(gateway.calls.some((c) => c.path === '/api/setup/finish')).toBe(false);
+
+    shortcutState = 'succeeded';
+    await click('finish');
+    await until(() => gateway.calls.some((c) => c.path === '/api/setup/finish'), 'the finish');
+    const order = gateway.calls
+      .map((c) => `${c.method} ${c.path}`)
+      .filter(
+        (key) => key === 'POST /api/setup/start-menu-shortcut' || key === 'POST /api/setup/finish',
+      )
+      .map((key) => key.slice('POST '.length));
+    expect(order).toEqual([
+      '/api/setup/start-menu-shortcut',
+      '/api/setup/start-menu-shortcut',
+      '/api/setup/finish',
+    ]);
+  });
+
+  it('finishes without the shortcut when the box is unticked or run-all does not offer it', async () => {
+    gateway.status(ready({ folder: { state: 'set', path: '/docs' }, startMenuShortcut: true }));
+    gateway.on('POST /api/setup/finish', ok({ reload: 'started' }, 202));
+    render();
+    await until(() => step() === 'finish', 'the finish step');
+    const box = q<HTMLInputElement>('start-menu-shortcut')!;
+    box.checked = false;
+    box.dispatchEvent(new Event('change'));
+    await click('finish');
+    await until(() => gateway.calls.some((c) => c.path === '/api/setup/finish'), 'the finish');
+    expect(gateway.calls.some((c) => c.path === '/api/setup/start-menu-shortcut')).toBe(false);
+  });
+
+  it('offers no Start menu shortcut outside a Windows bundle', async () => {
+    gateway.status(ready({ folder: { state: 'set', path: '/docs' } }));
+    render();
+    await until(() => step() === 'finish', 'the finish step');
+    expect(q('start-menu-shortcut')).toBeNull();
+  });
+
   it('shows run-all reason when indexing is not ready', async () => {
     gateway.status(running());
     gateway.on('POST /api/setup/index', {

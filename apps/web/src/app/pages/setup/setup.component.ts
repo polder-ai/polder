@@ -97,6 +97,9 @@ interface ActionError {
   fieldErrors: Readonly<Record<string, string>>;
 }
 
+/** How often the finish step asks for the Start menu shortcut job before it gives up waiting. */
+const SHORTCUT_MAX_POLLS = 200;
+
 function isAbort(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
@@ -613,6 +616,23 @@ function restartedServices(job: SetupJob): string[] {
                     }
                   </dd>
                 </dl>
+                @if (status()?.startMenuShortcut && !shortcutDone()) {
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      data-testid="start-menu-shortcut"
+                      [checked]="shortcutWanted()"
+                      (change)="shortcutWanted.set($any($event.target).checked)"
+                    />
+                    <span>{{ 'setup.steps.finish.startMenu' | transloco: params() }}</span>
+                  </label>
+                }
+                @if (shortcutError(); as error) {
+                  <div class="banner error" role="alert" data-testid="start-menu-failed">
+                    {{ 'setup.steps.finish.startMenuFailed' | transloco: params() }}
+                    <span class="server-text">{{ error }}</span>
+                  </div>
+                }
                 <div class="actions">
                   <button
                     type="button"
@@ -1132,6 +1152,12 @@ export class SetupPageComponent {
   protected readonly folderPath = signal('');
   protected readonly folderProblem = signal<I18nText | null>(null);
   protected readonly folderChangedAfterSetup = signal(false);
+  /** The finish step's "add to the Start menu" checkbox (#234), on by default. */
+  protected readonly shortcutWanted = signal(true);
+  /** The shortcut was written in this visit: the checkbox is not offered again. */
+  protected readonly shortcutDone = signal(false);
+  /** Why the Start menu shortcut job failed (run-all's text); setup is not finished then. */
+  protected readonly shortcutError = signal<string | null>(null);
   /** run-all restarted the documents agent after the folder change: it reads the new folder. */
   protected readonly agentRestarted = signal(false);
   /** The folder changed but the agent still reads the previous one: indexing waits (#224). */
@@ -1590,9 +1616,34 @@ export class SetupPageComponent {
 
   protected async finish(): Promise<void> {
     await this.act(async () => {
+      if (!(await this.addStartMenuShortcut())) return;
       await this.api.finish(this.abort.signal);
       this.memory.update((m) => ({ ...m, finishRequested: true }));
     });
+  }
+
+  /**
+   * Runs the Start menu shortcut job when run-all offers it and the box is ticked, and waits for
+   * it: run-all runs one job at a time, so the reload would be refused while it runs. False when
+   * it failed; the reason is shown and the admin may untick the box and finish without it.
+   */
+  private async addStartMenuShortcut(): Promise<boolean> {
+    this.shortcutError.set(null);
+    if (!this.status()?.startMenuShortcut || !this.shortcutWanted() || this.shortcutDone()) {
+      return true;
+    }
+    const ref = await this.api.startMenuShortcut(this.abort.signal);
+    let job = await this.api.job(ref.id, this.abort.signal);
+    for (let polls = 0; job.state === 'running' && polls < SHORTCUT_MAX_POLLS; polls++) {
+      await new Promise((resolve) => setTimeout(resolve, this.intervals.job));
+      job = await this.api.job(ref.id, this.abort.signal);
+    }
+    if (job.state === 'succeeded') {
+      this.shortcutDone.set(true);
+      return true;
+    }
+    this.shortcutError.set(job.error ?? job.state);
+    return false;
   }
 
   protected skipWait(): void {

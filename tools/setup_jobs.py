@@ -36,6 +36,9 @@ it as one-off child processes under its own supervision. This module holds both 
                         ``{enabled: false}`` switches it off; the choice is a file next to the
                         filesystem agent's config (``polder_sdk.libreoffice``, issue #239), which
                         the runner's restart hook then makes the agent re-read
+  ``start-menu-shortcut`` add Polder to the user's own Start menu (``polder_launcher.shortcut``,
+                        #234); takes no arguments, so no path reaches it from the request. Only a
+                        Windows bundle offers it (``setup_status``'s ``start_menu_shortcut``)
 
   The profile is recorded, and the configs are created, only after every file is verified: a
   failed or cancelled download records nothing and leaves its ``.part`` files for the next try.
@@ -48,11 +51,11 @@ it as one-off child processes under its own supervision. This module holds both 
 
 * **Steps** (``python tools/setup_jobs.py <step>``): ``hardware``, ``configs`` (the data directory
   and the configs setup creates, with tools/setup.py's own helpers), ``check-pack``,
-  ``filesystem-root``, ``find-packs`` (:func:`find_packs`), ``find-libreoffice`` and
-  ``libreoffice`` (:mod:`polder_sdk.libreoffice`). Planning only reads the
-  request's text; what a path leads to (links and junctions followed, a share or not, whether it
-  exists) is checked by the job's own step, so a path on an unreachable host cannot block the
-  control channel.
+  ``filesystem-root``, ``find-packs`` (:func:`find_packs`), ``find-libreoffice``,
+  ``libreoffice`` (:mod:`polder_sdk.libreoffice`) and ``start-menu-shortcut``. Planning only
+  reads the request's text; what a path leads to (links and junctions followed, a share or not,
+  whether it exists) is checked by the job's own step, so a path on an unreachable host cannot
+  block the control channel.
 
 * **Derived status** (:func:`setup_status`): whether a profile is recorded, its models are there,
   the configs exist, and where the filesystem agent looks. Nothing of it is stored.
@@ -91,6 +94,7 @@ import yaml
 
 from control_channel import ENV_CONTROL_TOKEN, ENV_CONTROL_URL
 from polder_sdk import libreoffice, paths
+from polder_sdk.bundle import detect_bundle
 from polder_sdk.env import UnresolvedEnvVarError, resolve_env_refs
 from polder_sdk.profile import ProfileError, read_profile_state, state_file
 
@@ -104,6 +108,7 @@ KINDS = (
     "find-packs",
     "find-libreoffice",
     "libreoffice",
+    "start-menu-shortcut",
 )
 #: The kinds that change the installation (models, the recorded profile): setup mode only.
 INSTALLING_KINDS = ("download-models", "import-pack")
@@ -146,6 +151,9 @@ LIBREOFFICE_RESTART_FAILED = (
 FIND_LIBREOFFICE_MAX = 4
 FIND_LIBREOFFICE_TIMEOUT_S = FIND_LIBREOFFICE_MAX * libreoffice.VERSION_TIMEOUT_S + 20.0
 SET_LIBREOFFICE_TIMEOUT_S = libreoffice.VERSION_TIMEOUT_S + 20.0
+#: Seconds the ``start-menu-shortcut`` step may run: PowerShell writes the shortcut, then reads
+#: it back (``polder_launcher.shortcut.POWERSHELL_TIMEOUT_S`` each), plus the interpreter start.
+SHORTCUT_TIMEOUT_S = 80.0
 
 
 class JobError(ValueError):
@@ -171,6 +179,8 @@ class JobContext:
     #: The installed llama-server, which hardware detection can ask for its devices.
     llama_server: Callable[[], Path | None] = lambda: None
     tools_dir: Path | None = None
+    #: ``sys.platform`` of this computer (tests set it); the Start menu shortcut is Windows only.
+    platform: str = sys.platform
 
     @property
     def tools(self) -> Path:
@@ -523,7 +533,23 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
             warnings=warnings,
             restart_services_for=FILESYSTEM_CONFIG.as_posix(),
         )
+    if kind == "start-menu-shortcut":
+        _args(args, set(), set())
+        if not start_menu_offered(ctx.root, ctx.platform):
+            raise JobError("a Start menu shortcut is made only for a Polder bundle on Windows")
+        step = Step(
+            "start-menu-shortcut",
+            (*py, jobs_script, "start-menu-shortcut"),
+            timeout_s=SHORTCUT_TIMEOUT_S,
+            timeout_error="the Start menu shortcut was not written in time",
+        )
+        return JobPlan(kind, (step,))
     raise JobError(f"unknown job kind {kind!r}")
+
+
+def start_menu_offered(root: Path, platform: str = sys.platform) -> bool:
+    """Whether this installation can add itself to the Start menu: a bundle on Windows (#234)."""
+    return platform == "win32" and detect_bundle(root, platform=platform).is_bundle
 
 
 # ---------------------------------------------------------------------------
@@ -821,13 +847,15 @@ def setup_status(
     *,
     tools_dir: Path | None = None,
     models_present: Callable[[str], bool] | None = None,
+    platform: str = sys.platform,
 ) -> dict[str, Any]:
     """What setup has done so far, derived from the files every time.
 
     ``state`` is the first thing missing: ``models-missing`` (no profile recorded, which happens
     only once its models are verified, or its files are gone), ``configs-missing``, or ``ready``.
     ``index_started`` says whether run-all ever started an index run here (its
-    ``index-state.json``). ``problem`` appears when something could not be read.
+    ``index-state.json``). ``start_menu_shortcut`` says whether the wizard may offer the
+    Start menu shortcut (a Windows bundle). ``problem`` appears when something could not be read.
     """
     tools = tools_dir or root / "tools"
     problems: list[str] = []
@@ -878,6 +906,7 @@ def setup_status(
         "configs": configs,
         "filesystem_root": filesystem_root,
         "index_started": _index_started(root, env, problems),
+        "start_menu_shortcut": start_menu_offered(root, platform),
     }
     if problems:
         status["problem"] = "; ".join(problems)
@@ -1512,7 +1541,7 @@ class JobRunner:
 
 
 # ---------------------------------------------------------------------------
-# Steps: python tools/setup_jobs.py hardware | configs | filesystem-root PATH | find-packs
+# Steps: python tools/setup_jobs.py hardware | configs | filesystem-root PATH | find-packs | ...
 # ---------------------------------------------------------------------------
 
 
@@ -1677,6 +1706,21 @@ def _step_filesystem_root(root: Path, folder: str) -> int:
     return 0
 
 
+def _step_start_menu_shortcut(root: Path) -> int:
+    """Write the user's Start menu shortcut for this bundle, as ``Polder.cmd shortcut`` does."""
+    from polder_launcher import shortcut
+    from polder_launcher.layout import Installation, LauncherError
+
+    installation = Installation(root=root, env=dict(os.environ))
+    try:
+        made = shortcut.create(installation, platform=sys.platform, run=subprocess.run)
+    except LauncherError as exc:
+        _emit("error", str(exc)[:ERROR_CAP])
+        return 1
+    _emit("result", {"path": str(made.path), "icon": made.icon is not None})
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="One step of a setup job (run by run-all).")
     steps = parser.add_subparsers(dest="step", required=True)
@@ -1693,6 +1737,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     switch = office.add_mutually_exclusive_group(required=True)
     switch.add_argument("--on", metavar="PATH", default=None)
     switch.add_argument("--off", action="store_true")
+    steps.add_parser("start-menu-shortcut", help="add Polder to the user's Start menu (Windows)")
     args = parser.parse_args(argv)
     try:
         if args.step == "hardware":
@@ -1705,6 +1750,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _step_find_libreoffice(ROOT)
         if args.step == "libreoffice":
             return _step_libreoffice(ROOT, None if args.off else args.on)
+        if args.step == "start-menu-shortcut":
+            return _step_start_menu_shortcut(ROOT)
         if args.step == "check-pack":
             check_pack(args.pack)
             return 0

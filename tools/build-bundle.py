@@ -5,6 +5,7 @@ A bundle (ADR 0006) carries its own runtimes and the built apps; the layout and 
 ``bundle.json`` marker are the contract in ``polder_sdk.bundle``::
 
     Polder.cmd | Polder.command   start Polder (deploy/bundle/), the only file a user opens
+    polder.ico                    (Windows) the Start menu shortcut's icon (deploy/bundle/)
     bundle.json                   the marker: runtimes and node apps, relative paths
     runtime/python/               python-build-standalone (install_only) with every Polder
                                   package installed into it from uv.lock, with hashes;
@@ -176,6 +177,9 @@ PROJECT_TREES = ("profiles", "examples/corpus")
 #: is created from config.example.yaml, which reads domains.example.yaml).
 AGENT_EXAMPLE_SUFFIX = ".example.yaml"
 LAUNCHERS = {"win32": "deploy/bundle/Polder.cmd"}
+#: The Start menu shortcut's icon at the top of a Windows bundle (``polder_launcher.shortcut``,
+#: #234): the brand mark as PNG images in an ICO header, generated once and committed.
+WINDOWS_ICON = "deploy/bundle/polder.ico"
 POSIX_LAUNCHER = "deploy/bundle/Polder.command"
 
 #: Windows: a path may hold 259 characters. This many are left for the folder the user unpacks
@@ -1184,6 +1188,8 @@ def project_manifest(
 
     launcher = root / launcher_for(target)
     add(launcher, launcher.name)
+    if target.is_windows:
+        add(root / WINDOWS_ICON, Path(WINDOWS_ICON).name)
     for name in PROJECT_FILES:
         add(root / name, name)
     tools = root / "tools"

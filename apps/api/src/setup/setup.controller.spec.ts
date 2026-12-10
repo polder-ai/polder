@@ -372,6 +372,22 @@ describe('setup HTTP API', () => {
       ]);
     });
 
+    it('starts the Start menu shortcut job without arguments, whatever the body says', async () => {
+      channel.routes.set('POST /jobs', (req) => ({
+        status: 202,
+        body: { id: 'sm1', kind: (req.body as { kind: string }).kind, state: 'running' },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/start-menu-shortcut')).send({
+        path: ABSOLUTE,
+      });
+      expect(res.status).toBe(202);
+      expect(res.body).toEqual({ id: 'sm1', kind: 'start-menu-shortcut', state: 'running' });
+      expect(authorized(channel).map((r) => r.body)).toEqual([
+        { kind: 'start-menu-shortcut', args: {} },
+      ]);
+    });
+
     it('answers a job in camelCase with its progress', async () => {
       const progress = {
         model: 'bge-m3-f16',
@@ -1228,6 +1244,26 @@ describe('setup HTTP API', () => {
       await start();
       const res = await asAdmin(request(server()).get('/api/setup/status'));
       expect(res.body.indexStarted).toBe(started);
+    });
+
+    it.each([true, false])('passes on start_menu_shortcut (%s)', async (offered) => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: { mode: 'setup', setup: { profile: null, start_menu_shortcut: offered } },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body.startMenuShortcut).toBe(offered);
+    });
+
+    it('leaves startMenuShortcut out when run-all does not say', async () => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: { mode: 'setup', setup: { profile: null, start_menu_shortcut: 'yes' } },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body).not.toHaveProperty('startMenuShortcut');
     });
 
     it.each([
