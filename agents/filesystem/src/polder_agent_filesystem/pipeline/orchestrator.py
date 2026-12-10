@@ -126,8 +126,9 @@ class PipelineOrchestrator:
             allowed,
             self.settings.parsers.min_file_size_bytes,
             include_globs=include_globs,
-            # Private project uploads never enter the shared index, whatever the roots say.
-            skip_dirs=[self.settings.projects.dir],
+            # Private project uploads and incognito session files never enter the shared
+            # index, whatever the roots say.
+            skip_dirs=[self.settings.projects.dir, self.settings.projects.ephemeral_dir],
         )
 
         db_index = self.db.get_files_index()

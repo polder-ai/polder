@@ -28,7 +28,9 @@
  * (`projectName` null) the item is shown unavailable, saying to choose one
  * under the box first, unless `inboxUpload` (ADR 0020): then it offers "Add to
  * my inbox (only you)" and emits `attachToProject` the same way. The parent
- * owns the upload and its chips.
+ * owns the upload and its chips. With `incognito` (#252) that item is "Add to
+ * this incognito chat" and always available: the file goes to the incognito
+ * session, never to a project.
  *
  * With `sharedUpload` (an administrator, ADR 0020) the menu also offers "Add
  * to shared documents (everyone can see it)", which opens a third hidden file
@@ -107,6 +109,7 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
   template: `
     <form
       class="composer"
+      [class.composer-incognito]="incognito()"
       [class.composer-dragover]="dragOver()"
       (submit)="onSubmit($event)"
       (dragenter)="onDragEnter($event)"
@@ -267,6 +270,11 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
         border-radius: 16px;
         background: var(--pl-bg-muted);
       }
+      /* Incognito (#252): a dashed border says this box is not saved. */
+      .composer.composer-incognito {
+        border-style: dashed;
+        border-color: var(--pl-fg-muted);
+      }
       .mode-pill {
         display: inline-flex;
         align-items: center;
@@ -402,6 +410,9 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
 export class ChatInputComponent {
   protected readonly assistantName = inject(ASSISTANT_NAME);
   protected readonly placeholderKey = computed(() => {
+    if (this.incognito()) {
+      return 'chat.input.placeholderIncognito';
+    }
     if (this.calculateMode()) {
       return 'chat.input.placeholderCalculate';
     }
@@ -436,6 +447,11 @@ export class ChatInputComponent {
   readonly sharedAccept = input<string | null>(null);
   /** The menu offers "Calculate" (projects available and the agent calculates, #319). */
   readonly calculateEnabled = input<boolean>(false);
+  /**
+   * An incognito chat (#252): dashed border, its own placeholder, and the project item
+   * ("projectUpload") adds the file to the incognito session instead.
+   */
+  readonly incognito = input<boolean>(false);
   readonly submitQuestion = output<string>();
   /** Fires instead of `submitQuestion` for the question sent with the "Calculate" pill. */
   readonly submitCalculation = output<string>();
@@ -456,7 +472,15 @@ export class ChatInputComponent {
     if (this.attachEnabled()) {
       items.push(ANALYZE_PDF);
     }
-    if (this.projectUpload()) {
+    if (this.projectUpload() && this.incognito()) {
+      items.push({
+        id: ADD_TO_PROJECT_ID,
+        labelKey: 'chat.input.addToIncognito',
+        hintKey: 'chat.input.addToIncognitoHint',
+        icon: 'project',
+        testId: 'composer-add-to-incognito',
+      });
+    } else if (this.projectUpload()) {
       const name = this.projectName();
       items.push(
         name === null && this.inboxUpload()
@@ -694,7 +718,7 @@ export class ChatInputComponent {
   }
 
   onProjectAttachClick(): void {
-    const target = this.projectName() !== null || this.inboxUpload();
+    const target = this.incognito() || this.projectName() !== null || this.inboxUpload();
     if (this.disabled() || !this.projectUpload() || !target) {
       return;
     }

@@ -18,19 +18,23 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Service, inject } from '@angular/core';
 import { Observable, type OperatorFunction, catchError, throwError } from 'rxjs';
-import type {
-  AccessDeniedBody,
-  AskRequest,
-  AskResponse,
-  CapabilitiesResponse,
-  CreateThreadRequest,
-  CreateThreadResponse,
-  HealthResponse,
-  ListThreadsResponse,
-  RenameThreadRequest,
-  StreamEvent,
-  Thread,
-  ThreadDetailResponse,
+import {
+  PROJECT_UPLOAD_FIELD,
+  type AccessDeniedBody,
+  type AskRequest,
+  type AskResponse,
+  type CapabilitiesResponse,
+  type CreateThreadRequest,
+  type CreateThreadResponse,
+  type CreateUploadResponse,
+  type HealthResponse,
+  type IncognitoAskRequest,
+  type IncognitoSessionResponse,
+  type ListThreadsResponse,
+  type RenameThreadRequest,
+  type StreamEvent,
+  type Thread,
+  type ThreadDetailResponse,
 } from '@polder-ai/shared-types';
 
 import { environment } from '../../environments/environment';
@@ -113,6 +117,68 @@ export class ApiService {
    */
   streamChat(req: AskRequest, signal: AbortSignal): Observable<StreamEvent> {
     return this.streamSse(`${this.baseUrl}/api/chat/stream`, req, signal);
+  }
+
+  // ------------------------------------------------- incognito (ADR 0020, #252)
+
+  /** POST /api/incognito/sessions: a new incognito session (201). */
+  createIncognitoSession(): Observable<IncognitoSessionResponse> {
+    return this.http
+      .post<IncognitoSessionResponse>(this.incognitoUrl(), {})
+      .pipe(this.policyErrors<IncognitoSessionResponse>());
+  }
+
+  /** GET /api/incognito/sessions/:sid: the session and its files. */
+  getIncognitoSession(sid: string): Observable<IncognitoSessionResponse> {
+    return this.http.get<IncognitoSessionResponse>(this.incognitoUrl(sid));
+  }
+
+  /** POST /api/incognito/sessions/:sid/heartbeat: the page that holds the session is still open. */
+  incognitoHeartbeat(sid: string): Observable<IncognitoSessionResponse> {
+    return this.http.post<IncognitoSessionResponse>(`${this.incognitoUrl(sid)}/heartbeat`, {});
+  }
+
+  /** POST /api/incognito/sessions/:sid/uploads (multipart): one file into the session (202). */
+  uploadIncognitoFile(sid: string, file: File): Observable<CreateUploadResponse> {
+    const form = new FormData();
+    form.append(PROJECT_UPLOAD_FIELD, file, file.name);
+    return this.http
+      .post<CreateUploadResponse>(`${this.incognitoUrl(sid)}/uploads`, form)
+      .pipe(this.policyErrors<CreateUploadResponse>());
+  }
+
+  /** DELETE /api/incognito/sessions/:sid/uploads/:id: deletes one of the session's files. */
+  removeIncognitoFile(sid: string, id: string): Observable<IncognitoSessionResponse> {
+    return this.http.delete<IncognitoSessionResponse>(
+      `${this.incognitoUrl(sid)}/uploads/${encodeURIComponent(id)}`,
+    );
+  }
+
+  /** DELETE /api/incognito/sessions/:sid: ends the session; its questions and files are deleted. */
+  endIncognitoSession(sid: string): Observable<void> {
+    return this.http.delete<void>(this.incognitoUrl(sid));
+  }
+
+  /** URL of POST …/:sid/end, for the `pagehide` beacon (a beacon cannot send DELETE). */
+  incognitoEndBeaconUrl(sid: string): string {
+    return `${this.incognitoUrl(sid)}/end`;
+  }
+
+  /**
+   * POST /api/incognito/sessions/:sid/chat/stream: a question in the session. The body
+   * carries the question only: no thread, no project, nothing that is saved.
+   */
+  streamIncognitoChat(
+    sid: string,
+    req: IncognitoAskRequest,
+    signal: AbortSignal,
+  ): Observable<StreamEvent> {
+    return this.streamSse(`${this.incognitoUrl(sid)}/chat/stream`, req, signal);
+  }
+
+  private incognitoUrl(sid?: string): string {
+    const base = `${this.baseUrl}/api/incognito/sessions`;
+    return sid === undefined ? base : `${base}/${encodeURIComponent(sid)}`;
   }
 
   /** SSE-via-fetch transport of `streamChat`: framing, headers and abort tear-down. */

@@ -43,6 +43,10 @@
     "upload_target_forbidden": "Only administrators can add files to the shared documents.",
     "upload_target_unavailable": "The shared documents folder cannot take files right now. Check in Administration that the first folder of the index can be reached and written to.",
     "upload_changed": "The file in the shared documents folder was changed after the upload, so it was not deleted.",
+    "incognito_disabled": "Incognito chats are not available on this Polder.",
+    "incognito_session_not_found": "This incognito chat has ended. Its questions and files were deleted from Polder.",
+    "incognito_session_limit_reached": "Too many incognito chats are open right now. Try again later.",
+    "incognito_storage_limit_reached": "This incognito chat cannot hold more files. Remove a file first.",
     "calculation_requires_project": "Choose a project first: a calculation reads the documents of one project.",
     "calculation_busy": "Another calculation is running. Try again when it is done.",
     "calculation_unavailable": "Calculations are not available right now. Try again later or ask your administrator."

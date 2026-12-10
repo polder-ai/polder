@@ -1,0 +1,150 @@
+/**
+ * IncognitoChatService (ADR 0020, #252): a question searches the granted agents plus the
+ * session's files, streams like /api/chat/stream, ends with a `done` that names no thread, and
+ * keeps the turn in the session's memory only (no ThreadsService exists in this test at all).
+ */
+
+import { Observable, of } from 'rxjs';
+import type { FusionStreamChunk, Snippet, StreamEvent } from '@polder-ai/shared-types';
+
+import type { FusionService } from '../fusion/fusion.service';
+import { GatewayService } from '../gateway/gateway.service';
+import type { RerankService } from '../rerank/rerank.service';
+
+import { IncognitoChatService } from './incognito-chat.service';
+import type { IncognitoService } from './incognito.service';
+
+const SID = '0b6f3f5e-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+const SHARED: Snippet = {
+  id: 'fs-0',
+  source: 'filesystem',
+  title: 'Handbook',
+  url: '',
+  score: 0.5,
+  text: 'shared',
+  metadata: {},
+};
+const OWN: Snippet = {
+  id: 'inc-0-1',
+  source: 'incognito',
+  title: 'notes.txt',
+  url: '',
+  score: 0.9,
+  text: 'own',
+  metadata: { uploadId: 'u' },
+};
+
+function collect(obs: Observable<StreamEvent>): Promise<StreamEvent[]> {
+  return new Promise((resolve, reject) => {
+    const out: StreamEvent[] = [];
+    obs.subscribe({ next: (e) => out.push(e), complete: () => resolve(out), error: reject });
+  });
+}
+
+describe('IncognitoChatService', () => {
+  let incognito: {
+    search: jest.Mock;
+    historySummary: jest.Mock;
+    recordTurn: jest.Mock;
+  };
+  let fusionChunks: FusionStreamChunk[];
+  let fusion: { synthesizeStream: jest.Mock };
+  let filesystem: { search: jest.Mock };
+
+  const make = () => {
+    const gateway = new GatewayService(
+      { search: jest.fn().mockResolvedValue([]) } as never,
+      { search: jest.fn().mockResolvedValue([]) } as never,
+      filesystem as never,
+    );
+    const rerank = {
+      rerank: jest.fn(async (_q: string, snippets: Snippet[]) => ({ snippets })),
+    } as unknown as RerankService;
+    return new IncognitoChatService(
+      gateway,
+      fusion as unknown as FusionService,
+      rerank,
+      incognito as unknown as IncognitoService,
+      () => 'en',
+    );
+  };
+
+  beforeEach(() => {
+    incognito = {
+      search: jest.fn().mockResolvedValue([OWN]),
+      historySummary: jest.fn().mockReturnValue('Previous question: before?'),
+      recordTurn: jest.fn(),
+    };
+    filesystem = { search: jest.fn().mockResolvedValue([SHARED]) };
+    fusionChunks = [
+      { type: 'token', text: 'The answer ' },
+      { type: 'token', text: '[inc-0-1].' },
+      { type: 'done', citations: [] },
+    ] as FusionStreamChunk[];
+    fusion = { synthesizeStream: jest.fn(() => of(...fusionChunks)) };
+  });
+
+  it('searches the granted agents and the session, and names no thread', async () => {
+    const events = await collect(
+      make().stream({ question: 'What did I add?', topK: 4 }, 'req-1', {
+        sessionId: SID,
+        sources: ['filesystem'],
+      }),
+    );
+    const phases = events.flatMap((e) => (e.type === 'phase' ? [e.phase] : []));
+    expect(phases).toEqual(
+      expect.arrayContaining([
+        'gateway.start',
+        'agent.filesystem.fetching',
+        'agent.incognito.fetching',
+        'agent.incognito.done',
+        'fusion.start',
+        'fusion.streaming',
+      ]),
+    );
+    expect(phases).not.toContain('agent.confluence.fetching');
+    expect(incognito.search).toHaveBeenCalledWith(SID, 'What did I add?', 4, expect.anything());
+    const done = events.at(-1);
+    expect(done?.type).toBe('done');
+    if (done?.type !== 'done') throw new Error('no done');
+    expect(done.thread).toBeUndefined();
+    expect(done.snippets.map((s) => s.source).sort()).toEqual(['filesystem', 'incognito']);
+    expect(fusion.synthesizeStream.mock.calls[0][3]).toBe('Previous question: before?');
+    expect(incognito.recordTurn).toHaveBeenCalledWith(
+      SID,
+      'What did I add?',
+      'The answer [inc-0-1].',
+    );
+  });
+
+  it('answers no_results without a thread and keeps that turn too', async () => {
+    incognito.search.mockResolvedValue([]);
+    filesystem.search.mockResolvedValue([]);
+    const events = await collect(
+      make().stream({ question: 'Anything?' }, 'req-2', {
+        sessionId: SID,
+        sources: ['filesystem'],
+      }),
+    );
+    const done = events.at(-1);
+    expect(done).toMatchObject({ type: 'done', answerCode: 'no_results' });
+    expect(done && 'thread' in done).toBe(false);
+    expect(fusion.synthesizeStream).not.toHaveBeenCalled();
+    expect(incognito.recordTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps no history of an interrupted answer, and reports a failed session search', async () => {
+    incognito.search.mockRejectedValue(new Error('project_agent_unavailable'));
+    fusionChunks = [
+      { type: 'token', text: 'Part' },
+      { type: 'error', message: 'stalled' },
+    ] as FusionStreamChunk[];
+    const events = await collect(
+      make().stream({ question: 'Q?' }, 'req-3', { sessionId: SID, sources: ['filesystem'] }),
+    );
+    const skipped = events.find((e) => e.type === 'phase' && e.phase === 'agent.incognito.skipped');
+    expect(skipped).toMatchObject({ meta: { reason: 'project_agent_unavailable' } });
+    expect(events.at(-1)).toMatchObject({ type: 'done', interrupted: true });
+    expect(incognito.recordTurn).not.toHaveBeenCalled();
+  });
+});

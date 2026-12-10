@@ -586,6 +586,9 @@ class ProjectsConfig:
     max_attempts: int = 3  # failed jobs a document may take part in before it ends failed
     shard_cache_size: int = 8  # project shards the server keeps in memory (least recent out)
     calculation: ProjectsCalculationConfig = field(default_factory=ProjectsCalculationConfig)
+    # Incognito sessions (ADR 0020): one directory per session, laid out like a project. Wiped
+    # whole at every start; never scanned, never searched by a domain or project question.
+    ephemeral_dir: str = "data/ephemeral"
 
 
 @dataclass
@@ -959,7 +962,63 @@ def _build_projects(
             "projects.dir must be a directory of its own: not the media directory, not the "
             "index directory, and not inside the media directory or a parent of either"
         )
+    projects.ephemeral_dir = state(str(projects.ephemeral_dir or ProjectsConfig.ephemeral_dir))
+    ephemeral = Path(projects.ephemeral_dir).resolve()
+    # Everything in it is deleted at every start: it may hold nothing else Polder keeps. Like
+    # projects.dir it may lie in the index directory, whose shard discovery lists only the top.
+    if _inside(index, ephemeral) or any(
+        _inside(ephemeral, other) or _inside(other, ephemeral) for other in (own, media)
+    ):
+        raise ValueError(
+            "projects.ephemeral_dir must be a directory of its own: not the index directory or "
+            "a parent of it, and not inside, or a parent of, the projects or media directory "
+            "(it is emptied at every start)"
+        )
     return projects
+
+
+def _check_ephemeral_dir(
+    projects: ProjectsConfig,
+    uploads: UploadsConfig,
+    roots: list[SourceRootConfig],
+    *,
+    database_path: str,
+    log_dirs: list[Path],
+    data_roots: list[Path],
+) -> None:
+    """``projects.ephemeral_dir`` must hold nothing else Polder or the user keeps.
+
+    It is emptied at every start, so it must neither lie in nor contain ``uploads.dir``, a
+    source root or a log directory, must not contain ``storage.database_path``, and must not be
+    or contain a data directory root (``POLDER_DATA_DIR``, the agent's state directory). The
+    scan must never index an incognito session's files either.
+    """
+    ephemeral = Path(projects.ephemeral_dir).resolve()
+    uploads_dir = Path(uploads.dir).resolve()
+    if _inside(ephemeral, uploads_dir) or _inside(uploads_dir, ephemeral):
+        raise ValueError("projects.ephemeral_dir must not lie inside, or contain, uploads.dir")
+    if _inside(Path(database_path).resolve(), ephemeral):
+        raise ValueError("projects.ephemeral_dir must not contain storage.database_path")
+    for log_dir in log_dirs:
+        resolved = log_dir.resolve()
+        if _inside(ephemeral, resolved) or _inside(resolved, ephemeral):
+            raise ValueError(
+                "projects.ephemeral_dir must not lie inside, or contain, a log directory"
+            )
+    for data_root in data_roots:
+        if _inside(data_root.resolve(), ephemeral):
+            raise ValueError(
+                "projects.ephemeral_dir must not be, or contain, the data directory root"
+            )
+    for position, root in enumerate(roots, start=1):
+        if not (root.enabled and root.path):
+            continue
+        root_path = Path(root.path).resolve()
+        if _inside(ephemeral, root_path) or _inside(root_path, ephemeral):
+            raise ValueError(
+                f"projects.ephemeral_dir must not lie inside, or contain, the source root "
+                f"{root.key or f'root-{position}'}: move it out of the indexed folders"
+            )
 
 
 def load_config(config_path: str | Path | None = None) -> Settings:
@@ -1092,6 +1151,20 @@ def load_config(config_path: str | Path | None = None) -> Settings:
 
     projects = _build_projects(raw.get("projects"), state, media.dir, embeddings.index_dir)
     uploads = _build_uploads(raw.get("uploads"), state, projects.dir, sources.roots)
+    _check_ephemeral_dir(
+        projects,
+        uploads,
+        sources.roots,
+        database_path=storage.database_path,
+        log_dirs=[
+            *([Path(logging_cfg.file).parent] if logging_cfg.file else []),
+            *([log_dir] if log_dir is not None else []),
+        ],
+        # The data directory root, the agent's state directory in it, and a checkout's data/.
+        data_roots=[
+            root for root in (paths.data_dir(), state_dir, base / "data") if root is not None
+        ],
+    )
 
     pipeline = _build_dataclass(PipelineConfig, raw.get("pipeline"))
     pipeline.progress_interval_s = float(pipeline.progress_interval_s)
