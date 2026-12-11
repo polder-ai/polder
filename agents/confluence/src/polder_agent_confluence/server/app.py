@@ -145,11 +145,12 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
 
             job.status = "running"
             job.started_at = time.time()
+            # The question's length only: its text never reaches the log (#252).
             logger.info(
-                "JOB start | id=%s | queued=%.2fs | q=%r",
+                "JOB start | id=%s | queued=%.2fs | question=%d chars",
                 job.id,
                 job.queue_seconds or 0.0,
-                job.question[:80],
+                len(job.question),
             )
 
             try:

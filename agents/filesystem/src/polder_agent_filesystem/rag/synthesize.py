@@ -117,7 +117,8 @@ def synthesize(
             temperature=0.2,
         )
     except InferenceError as e:
-        logger.error("Inference server error: %s", e)
+        # The type and status only: the server's reply can quote the prompt.
+        logger.error("Inference server error (%s, status %s)", type(e).__name__, e.status)
         answer = messages.get("rag.synthesize.inference_unavailable")
     finally:
         client.close()

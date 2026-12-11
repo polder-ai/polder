@@ -203,7 +203,7 @@ async def _generate(transport: str, client: _FailingClient) -> str:
 
 def _model_failures() -> list[Exception]:
     return [
-        InferenceError("inference 500: boom", status=500),
+        InferenceError("inference 500", status=500, body="boom"),
         # A generation that outruns inference_timeout_s: it must not surface as an HTTP 500.
         httpx.ReadTimeout("timed out"),
     ]
@@ -233,7 +233,7 @@ def _llama_overflow(prompt_tokens: int = 9417, n_ctx: int = 8192) -> InferenceEr
         f'available context size ({n_ctx} tokens), try increasing it",'
         f'"type":"exceed_context_size_error","n_prompt_tokens":{prompt_tokens},"n_ctx":{n_ctx}}}}}'
     )
-    return InferenceError(f"inference 400: {body}", status=400)
+    return InferenceError("inference 400", status=400, body=body)
 
 
 def test_context_overflow_reads_llama_servers_counts() -> None:
@@ -243,9 +243,10 @@ def test_context_overflow_reads_llama_servers_counts() -> None:
 
 def test_context_overflow_without_counts() -> None:
     old_build = InferenceError(
-        'inference 400: {"error":{"code":400,"message":"the request exceeds the available '
-        'context size, try increasing it","type":"exceed_context_size_error"}}',
+        "inference 400",
         status=400,
+        body='{"error":{"code":400,"message":"the request exceeds the available '
+        'context size, try increasing it","type":"exceed_context_size_error"}}',
     )
     assert llm_mod.context_overflow(old_build) == llm_mod.ContextOverflow()
 
@@ -253,10 +254,10 @@ def test_context_overflow_without_counts() -> None:
 @pytest.mark.parametrize(
     "error",
     [
-        InferenceError("inference 500: boom", status=500),
-        InferenceError('inference 400: {"error":{"message":"invalid grammar"}}', status=400),
+        InferenceError("inference 500", status=500, body="boom"),
+        InferenceError("inference 400", status=400, body='{"error":{"message":"invalid grammar"}}'),
         # The phrase alone, with another status, is not an overflow.
-        InferenceError("inference 500: exceed_context_size_error", status=500),
+        InferenceError("inference 500", status=500, body="exceed_context_size_error"),
         httpx.ReadTimeout("timed out"),
     ],
     ids=["500", "other-400", "500-with-phrase", "timeout"],

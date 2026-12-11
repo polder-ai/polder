@@ -363,7 +363,12 @@ class _InferenceServerSynthesizer:
                 stop=["<|im_end|>", "</s>"],
             )
         except Exception as exc:  # log and degrade, never crash the caller
-            logger.error("InferenceServer call failed: %s", exc)
+            # The type and status only: the server's reply can quote the prompt.
+            logger.error(
+                "InferenceServer call failed (%s, status %s)",
+                type(exc).__name__,
+                getattr(exc, "status", None),
+            )
             return ""
         cancelled = cancel_criteria.is_cancelled if cancel_criteria else False
         logger.info(
@@ -796,7 +801,8 @@ def synthesize(
     deeplink_base = getattr(getattr(settings, "deeplink", None), "base_url", "") or ""
 
     prompt = _build_prompt(query, chunks, cfg.chunk_char_limit, deeplink_base, language)
-    logger.debug("Research prompt (%d chars):\n%s", len(prompt), prompt[:500])
+    # Sizes only: the prompt holds the question and the retrieved text (#252).
+    logger.debug("Research prompt (%d chars, %d source(s))", len(prompt), len(chunks))
 
     # C2: build the source list once, WITH the boilerplate filter. It does not
     # depend on the answer, so every exit shares the same payload.

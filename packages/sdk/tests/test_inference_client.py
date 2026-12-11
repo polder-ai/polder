@@ -292,3 +292,64 @@ def test_async_client_sends_seed_and_temperature() -> None:
     asyncio.run(run())
     assert bodies[0]["seed"] == 9
     assert bodies[0]["temperature"] == 0.1
+
+
+_SECRET_REPLY = '{"error":{"message":"cannot parse: the confidential question about ACME"}}'
+
+
+def _error_transport() -> httpx.MockTransport:
+    return httpx.MockTransport(lambda request: httpx.Response(400, text=_SECRET_REPLY))
+
+
+def _sync_failure(call: str) -> InferenceError:
+    client = InferenceClient(
+        "http://inference.example.test", client=httpx.Client(transport=_error_transport())
+    )
+    messages = [{"role": "user", "content": "q"}]
+
+    def run() -> None:
+        if call == "chat":
+            client.chat_completion(messages)
+        elif call == "chat_stream":
+            list(client.chat_completion_stream(messages))
+        elif call == "completion":
+            client.completion("q")
+        else:
+            list(client.completion_stream("q"))
+
+    with pytest.raises(InferenceError) as excinfo:
+        run()
+    return excinfo.value
+
+
+def _async_failure(call: str) -> InferenceError:
+    async def run() -> None:
+        client = AsyncInferenceClient(
+            "http://inference.example.test",
+            client=httpx.AsyncClient(transport=_error_transport()),
+        )
+        messages = [{"role": "user", "content": "q"}]
+        if call == "chat":
+            await client.chat_completion(messages)
+        elif call == "chat_stream":
+            [t async for t in client.chat_completion_stream(messages)]
+        elif call == "completion":
+            await client.completion("q")
+        else:
+            [t async for t in client.completion_stream("q")]
+
+    with pytest.raises(InferenceError) as excinfo:
+        asyncio.run(run())
+    return excinfo.value
+
+
+@pytest.mark.parametrize("call", ["chat", "chat_stream", "completion", "completion_stream"])
+@pytest.mark.parametrize("failure", [_sync_failure, _async_failure], ids=["sync", "async"])
+def test_the_servers_error_reply_stays_out_of_the_message(call: str, failure: Any) -> None:
+    """The reply can quote the prompt: str() and repr() end up in logs and tracebacks."""
+    err = failure(call)
+    assert err.status == 400
+    assert err.body == _SECRET_REPLY
+    assert "confidential" not in str(err)
+    assert "confidential" not in repr(err)
+    assert "confidential" not in "".join(str(a) for a in err.args)

@@ -303,7 +303,12 @@ class _InferenceServerSynthesizer:
                 )
             )
         except Exception as exc:  # log and degrade, never crash the caller
-            logger.error("InferenceServer call failed: %s", exc)
+            # The type and status only: the server's reply can quote the prompt.
+            logger.error(
+                "InferenceServer call failed (%s, status %s)",
+                type(exc).__name__,
+                getattr(exc, "status", None),
+            )
             return ""
 
 
