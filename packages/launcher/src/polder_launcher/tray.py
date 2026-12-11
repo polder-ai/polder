@@ -1,38 +1,47 @@
-"""What the Windows tray icon shows and does, without any Win32 (#236, ADR 0006).
+"""What the status icon shows and does, without any Win32 or AppKit (#236, ADR 0006).
 
 The tray reads the same source as ``polder status``: the run file and the supervisor's
 ``GET /status`` over its loopback control channel (ADR 0015). :func:`view_of` turns that into a
 :class:`TrayView`: one of five states, a tooltip in words, and which menu items are enabled. The
-Win32 layer (:mod:`polder_launcher.tray_win32`) only draws a view and calls :class:`TrayActions`.
+Windows tray (:mod:`polder_launcher.tray_win32`) and the macOS menu bar icon
+(:mod:`polder_launcher.tray_macos`) only draw a view and call :class:`TrayActions`.
 
 The actions reuse the ``polder`` command: Start, Stop, and Index run ``polder_launcher.cli`` in a
 process without a window, so the tray behaves exactly as the terminal commands do, and Start puts
 run-all outside the tray's job as ``polder start`` always does. The tray opens no port of its own.
 
-Autostart is opt-in and per user: a value under ``HKCU\\...\\CurrentVersion\\Run`` that starts the
-tray, written and removed only on the user's request (:class:`Autostart`).
+Autostart is opt-in and per user, written and removed only on the user's request
+(:class:`Autostart`): on Windows a value under ``HKCU\\...\\CurrentVersion\\Run`` that starts the
+tray, on macOS a LaunchAgent in ``~/Library/LaunchAgents`` (:class:`LaunchAgent`, "Open at Login").
 
-The icon starts from the logo an administrator uploaded, when there is one
+On Windows the icon starts from the logo an administrator uploaded, when there is one
 (:mod:`polder_launcher.logo`), else from the bundle's ``polder.ico``. :class:`LogoWatch` looks for a
-new logo at most once a minute, so an upload shows without restarting the tray.
+new logo at most once a minute, so an upload shows without restarting the tray. On macOS the icon
+is a monochrome template glyph (:mod:`polder_launcher.glyph`); the logo is not used there.
 """
 
 from __future__ import annotations
 
 import os
+import plistlib
+import secrets
+import shlex
 import subprocess
 import sys
 import time
+import unicodedata
 import webbrowser
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
+from xml.parsers.expat import ExpatError
 
 from polder_launcher import logo
 from polder_launcher.client import ChannelError, ControlClient, Supervisor, SupervisorState
 from polder_launcher.layout import LOG_PATTERN, Installation
+from polder_sdk import paths
 from polder_sdk.runfile import loopback_url
 
 PRODUCT = "Polder"
@@ -57,6 +66,38 @@ RUN_VALUE = "Polder tray"
 #: The doctor's report, written next to the logs and opened in the user's text editor.
 DOCTOR_REPORT = "doctor-report.txt"
 DOCTOR_TIMEOUT_S = 300.0
+#: The macOS name of the autostart item, as other menu bar apps call it.
+AUTOSTART_LABEL_MACOS = "Open at Login"
+#: The per-user LaunchAgent that starts the icon at login on macOS, when the user opts in.
+LAUNCH_AGENT_LABEL = "io.github.polder-ai.polder.tray"
+#: A LaunchAgent file larger than this is not Polder's; it is not read.
+LAUNCH_AGENT_MAX_BYTES = 64 * 1024
+#: macOS opens a file with its default program through this command.
+OPEN_COMMAND = "/usr/bin/open"
+OPEN_TIMEOUT_S = 30.0
+#: Held by the running icon (POSIX), next to the run file: one icon per user and installation.
+LOCK_NAME = "tray.lock"
+#: How the doctor's report is opened: a new file or the old one emptied, never through a link.
+_REPORT_FLAGS = (
+    os.O_WRONLY
+    | os.O_CREAT
+    | os.O_TRUNC
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_BINARY", 0)  # Windows: Python's text layer writes the line ends, once
+)
+#: The frameworks that say whether a macOS desktop session is there (see :func:`gui_session`).
+_CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+_CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+
+
+def shown_text(text: str) -> str:
+    """``text`` without control and format characters (Unicode categories Cc and Cf).
+
+    Text from the supervisor is data: an escape sequence, a line break, or a right-to-left
+    override in a service name must not move or reverse what the tooltip and the menu show.
+    """
+    return "".join(ch for ch in text if unicodedata.category(ch) not in ("Cc", "Cf"))
 
 
 class TrayState(Enum):
@@ -76,6 +117,13 @@ class Action(Enum):
     DOCTOR = "Run doctor"
     AUTOSTART = "Start the tray with Windows"
     QUIT = "Quit"
+
+
+def label(action: Action, platform: str = sys.platform) -> str:
+    """The menu text of ``action`` on ``platform`` (a ``sys.platform`` value)."""
+    if action is Action.AUTOSTART and platform == "darwin":
+        return AUTOSTART_LABEL_MACOS
+    return action.value
 
 
 #: The menu, top to bottom; ``None`` is a separator.
@@ -107,9 +155,38 @@ class TrayView:
     def tooltip(self) -> str:
         """``Polder: running (10 services)``: the state in words, never only a color."""
         text = f"{PRODUCT}: {self.state.value}"
-        if self.detail:
-            text += f" ({self.detail})"
+        detail = shown_text(self.detail)
+        if detail:
+            text += f" ({detail})"
         return text if len(text) <= TOOLTIP_MAX else text[: TOOLTIP_MAX - 3] + "..."
+
+
+@dataclass(frozen=True)
+class MenuEntry:
+    """One line of the icon's menu: the header (``action`` None) or a menu item."""
+
+    title: str
+    action: Action | None
+    enabled: bool
+    checked: bool = False
+
+
+def menu_entries(
+    view: TrayView, autostart_on: bool, platform: str = sys.platform
+) -> list[MenuEntry | None]:
+    """The menu for ``view``, top to bottom; ``None`` is a separator.
+
+    First a header that cannot be chosen and names the state in words, then :data:`MENU`. The
+    autostart item has a check mark while autostart is on.
+    """
+    entries: list[MenuEntry | None] = [MenuEntry(view.tooltip, None, False), None]
+    for action in MENU:
+        if action is None:
+            entries.append(None)
+            continue
+        checked = action is Action.AUTOSTART and autostart_on
+        entries.append(MenuEntry(label(action, platform), action, action in view.enabled, checked))
+    return entries
 
 
 _ALWAYS = frozenset({Action.LOGS, Action.DOCTOR, Action.AUTOSTART, Action.QUIT})
@@ -123,7 +200,7 @@ def _view(state: TrayState, detail: str = "", url: str = "", *extra: Action) -> 
 
 
 def _names(services: list[dict[str, Any]]) -> str:
-    names = [str(s.get("name", "?")) for s in services]
+    names = [shown_text(str(s.get("name", "?"))) for s in services]
     return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
 
 
@@ -269,7 +346,8 @@ def poll(installation: Installation, find: Callable[[Path], Supervisor]) -> Tray
 
 
 class Registry(Protocol):
-    """The tray's value under the per-user Run key (``winreg`` on Windows, a dict in tests)."""
+    """Where the autostart command is kept: the per-user Run key (``winreg``) on Windows, a
+    :class:`LaunchAgent` on macOS, a dict in tests."""
 
     def get(self) -> str | None: ...
     def set(self, command: str) -> None: ...
@@ -295,27 +373,148 @@ def console_python(python: str) -> str:
     return python
 
 
-def tray_command(installation: Installation) -> list[str]:
-    """How the tray starts: the installation's windowless interpreter, isolated (-I)."""
+def tray_command(installation: Installation, platform: str = sys.platform) -> list[str]:
+    """How the icon starts, isolated (-I): on Windows the installation's windowless interpreter
+    runs the tray; on macOS its interpreter (the bundled one in a bundle) runs the menu bar icon."""
+    if platform == "darwin":
+        return [installation.python, "-I", "-m", "polder_launcher.tray_macos"]
     return [tray_python(installation), "-I", "-m", "polder_launcher.tray_win32"]
 
 
-def _start_file(path: Path) -> None:
-    """Open a file with its default program (Windows only: ``os.startfile``)."""
+def _start_file(
+    path: Path, platform: str = sys.platform, run: Callable[..., Any] = subprocess.run
+) -> None:
+    """Open a text file: with its default program on Windows (``os.startfile``), in the default
+    text editor on macOS (``open -t``).
+
+    macOS gets the absolute path, so a name cannot be read as an option of ``open``, and ``-t``,
+    so a file is never run or handed to another program by its name or contents.
+    """
     start = getattr(os, "startfile", None)
     if start is not None:
         start(str(path))
+    elif platform == "darwin":
+        run(
+            [OPEN_COMMAND, "-t", str(Path(path).absolute())],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=OPEN_TIMEOUT_S,
+            check=False,
+        )
+
+
+@dataclass
+class LaunchAgent:
+    """The opt-in "Open at Login" on macOS: one LaunchAgent of this user, reversible.
+
+    A :class:`Registry` whose value is the command the agent runs: ``shlex.join`` of its
+    ``ProgramArguments``. An agent that runs the icon of another data directory reads as that
+    directory plus the command, so it is not taken for this installation's. The file is written
+    with :mod:`plistlib` in one step (mode 0644), never through a symbolic link; it takes effect
+    at the next login, as ``launchctl`` is never called. There is no ``KeepAlive``: Quit ends the
+    icon until the next login.
+    """
+
+    installation: Installation
+    #: The user's home folder; ``Path.home()`` when None (tests pass a temporary folder).
+    home: Path | None = None
+
+    @property
+    def path(self) -> Path:
+        home = self.home if self.home is not None else Path.home()
+        return home / "Library" / "LaunchAgents" / f"{LAUNCH_AGENT_LABEL}.plist"
+
+    def environment(self) -> dict[str, str]:
+        """What the icon needs of the launcher's environment: where the data directory is."""
+        value = self.installation.env.get(paths.ENV_DATA_DIR, "").strip()
+        return {paths.ENV_DATA_DIR: value} if value else {}
+
+    def plist(self, command: str) -> dict[str, Any]:
+        """The agent that runs ``command`` (a ``shlex.join`` command line) at login."""
+        data: dict[str, Any] = {
+            "Label": LAUNCH_AGENT_LABEL,
+            "ProgramArguments": shlex.split(command),
+            "RunAtLoad": True,
+            "LimitLoadToSessionType": "Aqua",
+            "ProcessType": "Interactive",
+        }
+        environment = self.environment()
+        if environment:
+            data["EnvironmentVariables"] = environment
+        return data
+
+    def get(self) -> str | None:
+        """The command the agent runs; None without an agent (or with a link in its place)."""
+        path = self.path
+        if path.is_symlink() or not path.is_file():
+            return None
+        try:
+            with path.open("rb") as handle:
+                raw = handle.read(LAUNCH_AGENT_MAX_BYTES + 1)
+            data = plistlib.loads(raw) if len(raw) <= LAUNCH_AGENT_MAX_BYTES else None
+        except (OSError, ValueError, ExpatError):
+            data = None
+        if not isinstance(data, dict) or data.get("Label") != LAUNCH_AGENT_LABEL:
+            return "(another LaunchAgent)"
+        arguments = data.get("ProgramArguments")
+        if not isinstance(arguments, list) or not all(isinstance(a, str) for a in arguments):
+            return "(another LaunchAgent)"
+        command = shlex.join(arguments)
+        environment = data.get("EnvironmentVariables") or {}
+        if not isinstance(environment, dict):
+            return "(another LaunchAgent)"
+        theirs = {k: v for k, v in environment.items() if k == paths.ENV_DATA_DIR}
+        if theirs != self.environment():
+            value = str(theirs.get(paths.ENV_DATA_DIR, ""))
+            return f"{paths.ENV_DATA_DIR}={shlex.quote(value)} {command}"
+        return command
+
+    def _refuse_link(self) -> Path:
+        path = self.path
+        if path.is_symlink():
+            raise OSError(f"{path} is a symbolic link; Polder does not write through it")
+        return path
+
+    def set(self, command: str) -> None:
+        """Write the agent in one step; refuses when a symbolic link takes its place."""
+        target = self._refuse_link()
+        folder = target.parent
+        folder.mkdir(parents=True, exist_ok=True)
+        data = plistlib.dumps(self.plist(command))
+        temporary = folder / f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+        try:
+            # O_EXCL: only a new file is opened, never one that exists or a link.
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temporary, 0o644)  # whatever the umask: launchd reads it as the user
+            self._refuse_link()
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def delete(self) -> None:
+        """Remove the agent; refuses when a symbolic link takes its place."""
+        self._refuse_link().unlink(missing_ok=True)
 
 
 @dataclass
 class Autostart:
-    """The opt-in "start the tray with Windows" for this user: one Run-key value, reversible."""
+    """The opt-in autostart of the icon for this user: one Run-key value on Windows, one
+    LaunchAgent on macOS (:class:`LaunchAgent`); reversible."""
 
     registry: Registry
     installation: Installation
+    platform: str = sys.platform
 
     def command(self) -> str:
-        return subprocess.list2cmdline(tray_command(self.installation))
+        command = tray_command(self.installation, self.platform)
+        if self.platform == "win32":
+            return subprocess.list2cmdline(command)
+        return shlex.join(command)
 
     def enabled(self) -> bool:
         """On only when the value starts this installation's tray: a value another
@@ -347,34 +546,49 @@ class TrayActions:
         # -I as in Polder.cmd: no PYTHON* variables, no user site-packages, not the cwd.
         python = console_python(self.installation.python)
         command = [python, "-I", "-m", "polder_launcher.cli", *args]
-        flags = CREATE_NO_WINDOW if self.windows else 0
+        if self.windows:
+            kwargs["creationflags"] = CREATE_NO_WINDOW
+        else:
+            # Its own session: no signal of the icon's terminal or process group reaches it.
+            kwargs["start_new_session"] = True
         return self.popen(
             command,
             cwd=str(self.installation.root),
             env=self.installation.env,
             stdin=subprocess.DEVNULL,
-            creationflags=flags,
             **kwargs,
         )
+
+    def _command(self, *args: str) -> None:
+        """Run ``polder <args>`` without output. Off Windows, wait for it (the caller runs this
+        in a thread of its own), so no finished process is left behind as a zombie."""
+        proc = self.cli(*args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not self.windows:
+            proc.wait()
 
     def run(self, action: Action, view: TrayView) -> None:
         if action is Action.OPEN and view.gateway_url:
             self.open_browser(view.gateway_url)
         elif action is Action.START:
-            self.cli("start", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if self.windows:
+                self._command("start")
+            else:  # the icon that asks is there already: `start` need not start another one
+                self._command("start", "--no-tray")
         elif action is Action.STOP:
-            self.cli("stop", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self._command("stop")
         elif action is Action.INDEX:
-            self.cli("index", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self._command("index")
         elif action is Action.LOGS:
             self.show_log()
         elif action is Action.DOCTOR:
             self.doctor()
 
     def show_log(self) -> Path | None:
-        """Open the newest supervisor log in the user's editor; None when there is none yet."""
+        """Open the newest supervisor log in the default program for text files (on macOS the
+        default text editor); None when there is none yet. A symbolic link is never opened."""
         directory = self.installation.log_dir
-        logs = [p for p in directory.glob(LOG_PATTERN) if p.is_file()] if directory.is_dir() else []
+        found = directory.glob(LOG_PATTERN) if directory.is_dir() else []
+        logs = [p for p in found if p.is_file() and not p.is_symlink()]
         if not logs:
             return None
         newest = max(logs, key=lambda p: (p.stat().st_mtime, p.name))
@@ -382,16 +596,21 @@ class TrayActions:
         return newest
 
     def doctor(self) -> Path:
-        """Run ``polder doctor`` into a report next to the logs, then open the report."""
+        """Run ``polder doctor`` into a report next to the logs, then open the report.
+
+        The report is owner-only (0600) and never written through a symbolic link.
+        """
         directory = self.installation.log_dir
         directory.mkdir(parents=True, exist_ok=True)
         report = directory / DOCTOR_REPORT
-        with report.open("w", encoding="utf-8") as handle:
+        fd = os.open(report, _REPORT_FLAGS, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             proc = self.cli("doctor", stdout=handle, stderr=subprocess.STDOUT)
             try:
                 proc.wait(timeout=DOCTOR_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()  # reaped, so it does not stay behind as a zombie
                 handle.flush()
                 handle.write(
                     f"\n(doctor did not finish within {DOCTOR_TIMEOUT_S:.0f} seconds; "
@@ -399,3 +618,65 @@ class TrayActions:
                 )
         self.open_file(report)
         return report
+
+
+# ---------------------------------------------------------------------------
+# One icon per user and installation (POSIX; Windows uses a named mutex)
+# ---------------------------------------------------------------------------
+
+
+def gui_session() -> bool:
+    """False when macOS says this process has no desktop session to show an icon in (a login
+    over SSH, a LaunchDaemon): ``CGSessionCopyCurrentDictionary`` returns NULL there.
+
+    True elsewhere, and on macOS when the frameworks cannot be loaded: then the icon itself
+    finds out and says so.
+    """
+    if sys.platform != "darwin":
+        return True
+    import ctypes
+
+    try:
+        graphics = ctypes.CDLL(_CORE_GRAPHICS)
+        foundation = ctypes.CDLL(_CORE_FOUNDATION)
+    except OSError:
+        return True
+    graphics.CGSessionCopyCurrentDictionary.restype = ctypes.c_void_p
+    graphics.CGSessionCopyCurrentDictionary.argtypes = []
+    foundation.CFRelease.restype = None
+    foundation.CFRelease.argtypes = [ctypes.c_void_p]
+    session = graphics.CGSessionCopyCurrentDictionary()
+    if not session:
+        return False
+    foundation.CFRelease(session)  # a Copy function: the dictionary is ours to release
+    return True
+
+
+def lock_path(installation: Installation) -> Path:
+    """``tray.lock`` next to the run file."""
+    return installation.run_file.with_name(LOCK_NAME)
+
+
+def hold_instance_lock(path: Path) -> int | None:
+    """Take the icon's lock: the open descriptor while this process holds it, None when another
+    icon holds it. The lock goes with the process, however it ends; the file stays.
+
+    Raises:
+        OSError: the lock file cannot be opened (a link in its place, no permission).
+    """
+    if sys.platform == "win32":
+        raise OSError("the icon's lock file is for macOS and Linux; Windows uses a mutex")
+    import fcntl  # POSIX only
+
+    path.parent.mkdir(mode=paths.PRIVATE_MODE, parents=True, exist_ok=True)
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(path, flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except OSError:
+        os.close(fd)
+        raise
+    return fd

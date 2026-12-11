@@ -801,7 +801,7 @@ def test_a_clean_folder_starts(tmp_path, shell):
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-@pytest.mark.parametrize("command", ["status", "index", "logs", "doctor"])
+@pytest.mark.parametrize("command", ["status", "index", "logs", "doctor", "tray"])
 def test_other_commands_are_explained_before_the_python_runs_too(tmp_path, shell, command):
     # Each loads native modules of the Python, which macOS would refuse one dialog at a time.
     bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="marked")
@@ -814,6 +814,34 @@ def test_other_commands_are_explained_before_the_python_runs_too(tmp_path, shell
     assert PROMPT not in result.stdout
     assert _command_lines(result.stdout) == [f"{COMMAND}'{bundle.root}'"]
     _only_reads_bundle_json(bundle)
+
+
+def _args_of(tmp_path: Path) -> str:
+    """A fake Python that writes the arguments it got, one per line, and exits 0."""
+    return f"printf '%s\\n' \"$@\" > {shlex.quote(str(tmp_path / 'args'))}\nexit 0\n"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (("tray",), ["tray"]),
+        (("tray", "--autostart", "on"), ["tray", "--autostart", "on"]),
+        (("start", "--no-tray"), ["start", "--no-tray"]),
+        (("--no-tray",), ["start", "--no-tray"]),
+        ((), ["start"]),
+    ],
+)
+def test_tray_reaches_the_launcher_as_a_command_of_its_own(tmp_path, shell, args, expected):
+    # Not `start tray`: that would start Polder and then fail on an unknown argument (#236).
+    bundle = make_bundle(tmp_path, _args_of(tmp_path), bundle_json="clean")
+
+    result = bundle.run(shell, *args)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    passed = (tmp_path / "args").read_text(encoding="utf-8").splitlines()
+    assert passed == ["-I", "-m", "polder_launcher.cli", *expected]
+    assert PROMPT not in result.stdout
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -945,7 +973,7 @@ def _run_without_input(bundle: Bundle, shell: str, *args: str) -> subprocess.Com
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-@pytest.mark.parametrize("command", ["status", "stop", "index", "logs", "doctor", "start"])
+@pytest.mark.parametrize("command", ["status", "stop", "index", "logs", "doctor", "start", "tray"])
 def test_a_command_from_a_terminal_returns_without_waiting(tmp_path, shell, command):
     bundle = make_bundle(tmp_path, "exit 3\n")
 

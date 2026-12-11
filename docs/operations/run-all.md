@@ -87,6 +87,45 @@ address only when it is a loopback address. It opens no port of its own.
 `polder tray --autostart on|off` writes or removes the value `Polder tray` under
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; nothing writes it without that request.
 
+### macOS status icon
+
+`polder tray` (`./Polder.command tray` in a bundle) starts `python -I -m polder_launcher.tray_macos`
+from the installation's interpreter, in a new session, so closing the terminal does not end it.
+It draws a status item in the menu bar with AppKit, which it reaches through `ctypes` and the
+Objective-C runtime: no extra package and no compiled helper. It reads the run file and
+`GET /status` over the control channel every few seconds, as the Windows icon and `polder status`
+do, and shows the same five states. The glyph is a monochrome template image that macOS tints for a
+light or dark menu bar; the state shows in its shape (plain: running, hollow ring: starting or
+stopping, disc with an exclamation mark: problem, faded: stopped) and in the tooltip. The menu has
+a greyed state line, then Open Polder, Start, Stop, Index the documents, Show the log, Run doctor,
+Open at Login, and Quit. Start, Stop, and Index run the `polder` commands without a window; Start
+passes `--no-tray`, because the icon already runs. The log and the doctor's report open in the
+default text editor (`open -t`), never through a symbolic link; the report is owner-only (0600).
+Service names from the status lose control and format characters before they are shown. It opens no port of its own and posts no notifications. The uploaded
+logo is not used on macOS.
+
+On a bundle, every `polder start` that leaves Polder running also starts the icon: from
+`Polder.command`, `Polder.app`, and a start that finds Polder already running. That includes a start
+that times out or reports a service that could not start while run-all keeps running; a run-all
+that has ended gets no icon. `polder start --no-tray` skips it. Without a desktop session (a login
+over SSH) `polder start` does not start it, and the icon itself ends at once. A source checkout
+starts the icon only through `polder tray`. A failure to start the icon never fails
+the start. One icon runs per user and installation: it holds an exclusive lock on `tray.lock` next
+to `run.json`, and a second icon ends at once. Errors of the icon go to `<data>/logs/tray/tray.log`
+(256 KB, one rotated copy); the icon has no console. Quit, while Polder is not stopped, asks
+**Stop Polder**, **Keep Polder running**, or **Cancel**.
+
+`polder tray --autostart on|off` (the menu item "Open at Login") writes or removes
+`~/Library/LaunchAgents/io.github.polder-ai.polder.tray.plist`, a LaunchAgent that runs the icon at
+login (`RunAtLoad`, no `KeepAlive`). It takes effect at the next login: Polder never calls
+`launchctl`. It is off by default, and nothing writes the file without that request. A file of that
+name that Polder did not write, or that runs another installation's icon, is not reported as on;
+choosing the item replaces it, as you asked for this installation. A symbolic link in its place is
+never written through. macOS can show a "Background Items
+Added" notice and list the item under the name of the bundled `python3`; this has not been
+checked on a Mac yet. The icon exists on Windows and macOS only; `polder tray` on Linux says so and
+exits with code 1.
+
 ## Start the platform
 
 Run `tools/setup.py` once first. For a first run, follow the

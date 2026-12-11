@@ -302,7 +302,7 @@ class DictRegistry:
 
 def test_autostart_is_off_by_default_and_reversible(installation: Installation) -> None:
     registry = DictRegistry()
-    autostart = tray.Autostart(registry, installation)
+    autostart = tray.Autostart(registry, installation, platform="win32")
     assert not autostart.enabled()
     assert autostart.toggle() is True
     assert registry.value is not None
@@ -442,7 +442,9 @@ def test_doctor_that_hangs_still_opens_the_partial_report(installation: Installa
         killed = False
 
         def wait(self, timeout: float | None = None) -> int:
-            raise subprocess.TimeoutExpired(["doctor"], timeout or 0)
+            if timeout is None:  # the wait after kill() reaps it
+                return -9
+            raise subprocess.TimeoutExpired(["doctor"], timeout)
 
         def kill(self) -> None:
             self.killed = True
