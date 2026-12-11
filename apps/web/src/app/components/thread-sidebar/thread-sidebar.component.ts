@@ -54,7 +54,8 @@ function byTestId(testId: string): string {
   selector: 'pl-thread-sidebar',
   imports: [BrandLogoComponent, TranslocoPipe],
   template: `
-    <pl-brand-logo class="brand" />
+    <!-- Decorative: the page heading in the header names the product once. -->
+    <pl-brand-logo class="brand" aria-hidden="true" />
 
     <div class="actions">
       <button type="button" class="new-chat" data-testid="new-chat-btn" (click)="onNewChat()">
