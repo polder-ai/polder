@@ -405,6 +405,8 @@ def write_profile_settings(profile: Path) -> Path:
 
 def _group_gone(pgid: int) -> bool:
     """True when no process of ours is left in process group ``pgid`` (POSIX)."""
+    if sys.platform == "win32":  # no process groups; also lets mypy check this on Windows
+        return True
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
