@@ -18,7 +18,8 @@ fail() {
 }
 
 # This script is <folder>/Polder.app/Contents/MacOS/Polder.
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) ||
+  fail "Polder.app could not find its own folder. Open Polder.command in the Polder folder instead."
 
 # App Translocation: macOS runs a downloaded app from a read-only temporary copy that holds the
 # app alone, so the folder around it is not Polder's.
@@ -28,7 +29,8 @@ case $here in
     ;;
 esac
 
-folder=$(CDPATH='' cd -- "$here/../../.." && pwd -P) || exit 1
+folder=$(CDPATH='' cd -- "$here/../../.." && pwd -P) ||
+  fail "Polder.app could not find the Polder folder around it. Open Polder.command in the Polder folder instead."
 command="$folder/Polder.command"
 if [ ! -f "$command" ]; then
   fail "Polder.app only works inside the Polder folder, next to Polder.command. Move it back there. To have Polder in Applications, move the whole Polder folder."

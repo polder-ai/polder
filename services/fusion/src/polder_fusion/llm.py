@@ -145,12 +145,12 @@ def _first_int(patterns: tuple[re.Pattern[str], ...], text: str) -> int | None:
 def context_overflow(exc: BaseException) -> ContextOverflow | None:
     """The overflow ``exc`` reports, or None when it is any other error.
 
-    Only an ``InferenceError`` with HTTP status 400 qualifies. The SDK puts the start of the
-    server's error body in the message; the counts are read from there.
+    Only an ``InferenceError`` with HTTP status 400 qualifies. The SDK keeps the start of the
+    server's error body in ``exc.body``, out of the message; the counts are read from there.
     """
     if not isinstance(exc, InferenceError) or exc.status != 400:
         return None
-    text = str(exc)
+    text = exc.body
     if not _OVERFLOW.search(text):
         return None
     return ContextOverflow(

@@ -128,6 +128,7 @@
       "skipWait": "Continue anyway",
       "startMenu": "Add {{ product }} to the Start menu, so Windows search finds it",
       "startMenuFailed": "{{ product }} could not be added to the Start menu. Untick the box to finish without it:",
+      "startMenuBusy": "The Start menu shortcut could not be added because another setup step is still running. Try again in a moment, or untick the box to finish without the shortcut.",
       "benchmark": {
         "body": "Optional: test how fast this computer runs the profile's language model. It takes up to five minutes, uses only the models already on this computer, and changes nothing.",
         "start": "Test this computer",

@@ -12,9 +12,11 @@ network tests say why they skip.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -431,6 +433,124 @@ def test_the_conversion_environment_is_an_allowlist():
     assert libreoffice.conversion_env(base) == {
         k: base[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SystemRoot")
     }
+
+
+def _alive(pid: int) -> bool:
+    """True while ``pid`` runs (a zombie that waits to be reaped counts as ended)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():
+        try:
+            state = stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+        except (OSError, IndexError):
+            return False
+        return state != "Z"
+    return True
+
+
+def _gone(pid: int, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _alive(pid):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _wait_for(path: Path, timeout: float = 10.0) -> str:
+    """The text of ``path`` once a process wrote it; fails the test after ``timeout``."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists() and (text := path.read_text(encoding="utf-8").strip()):
+            return text
+        time.sleep(0.02)
+    raise AssertionError(f"{path.name} was not written within {timeout:g} s")
+
+
+@posix_only
+def test_end_process_tree_sends_sigterm_first_and_sigkill_after_the_grace(tmp_path):
+    marker = tmp_path / "term"
+    ready = tmp_path / "ready"
+    # A group that notes SIGTERM and keeps running: only SIGKILL ends it.
+    script = (
+        f"trap 'echo term >> {marker}' TERM; echo ready > {ready}; while :; do sleep 0.05; done"
+    )
+    process = subprocess.Popen(["/bin/sh", "-c", script], **libreoffice.spawn_options())
+    _wait_for(ready)  # the shell has set its trap
+    started = time.monotonic()
+    libreoffice.end_process_tree(process, grace_s=1.0)
+    process.wait(10)
+    assert marker.read_text(encoding="utf-8").strip() == "term"
+    assert time.monotonic() - started >= 1.0
+    assert process.returncode == -9
+
+
+@posix_only
+def test_end_process_tree_stops_waiting_once_the_group_has_ended(tmp_path):
+    process = subprocess.Popen(["sleep", "60"], **libreoffice.spawn_options())
+    started = time.monotonic()
+    libreoffice.end_process_tree(process, grace_s=30.0)
+    assert time.monotonic() - started < 10.0
+    assert process.wait(10) == -15
+
+
+@posix_only
+def test_end_live_trees_ends_running_conversions_and_nothing_else(tmp_path):
+    import threading
+
+    bystander = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    pid_file = tmp_path / "child.pid"
+    results: list[object] = []
+    worker = threading.Thread(
+        target=lambda: results.append(
+            libreoffice.run_tree(
+                ["/bin/sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"],
+                cwd=tmp_path,
+                env={},
+                timeout_s=60,
+            )
+        )
+    )
+    worker.start()
+    try:
+        for _ in range(100):
+            if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip():
+                break
+            time.sleep(0.05)
+        child = int(pid_file.read_text(encoding="utf-8").strip())
+        libreoffice.end_live_trees()
+        worker.join(10)
+        assert not worker.is_alive()
+        assert results[0].returncode == -9  # type: ignore[attr-defined]
+        assert _gone(child), "the program the conversion started was left running"
+        assert bystander.poll() is None
+        assert libreoffice._LIVE_TREES == {}
+    finally:
+        bystander.kill()
+        bystander.wait()
+
+
+@posix_only
+def test_end_live_trees_ends_a_group_whose_leader_was_already_reaped(tmp_path):
+    """A wrapper such as bwrap can end, and be reaped, while the program it started still runs."""
+    pid_file = tmp_path / "child.pid"
+    leader = subprocess.Popen(
+        ["/bin/sh", "-c", f"sleep 60 & echo $! > {pid_file}"], **libreoffice.spawn_options()
+    )
+    child = int(_wait_for(pid_file))
+    try:
+        assert leader.wait(10) == 0  # reaped: returncode is set, the group still has a member
+        assert _alive(child)
+        libreoffice._LIVE_TREES[leader.pid] = leader
+        libreoffice.end_live_trees()
+        assert _gone(child), "the program left in the group was not ended"
+    finally:
+        libreoffice._LIVE_TREES.pop(leader.pid, None)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
 
 
 @posix_only

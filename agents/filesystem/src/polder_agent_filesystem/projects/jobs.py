@@ -21,7 +21,10 @@ The subprocess runs without the projects token in its environment. Its stdout an
 the null device: it logs to the agent's log file itself, and nothing it prints is buffered here.
 A queue built with ``kill_tree`` starts each job in its own process group (POSIX session) and
 ends the whole tree on a kill: incognito sessions use it, so no parser child keeps a session
-file open after the session was deleted.
+file open after the session was deleted. On Linux and macOS the group first gets ``SIGTERM``
+and, after ``polder_sdk.libreoffice.TERM_GRACE_S``, ``SIGKILL``: in the grace the job's parse
+processes kill the LibreOffice conversions they run, which sit in sessions of their own that the
+group signal does not reach (``processor/isolation.py``).
 """
 
 from __future__ import annotations
@@ -205,7 +208,8 @@ class ProjectJobQueue:
     async def _end(self, proc: asyncio.subprocess.Process) -> None:
         """Kill ``proc``, and with ``kill_tree`` everything it started."""
         if self._kill_tree and proc.returncode is None:
-            # end_process_tree only uses .pid and .kill(), which asyncio's Process has too.
+            # end_process_tree only uses .pid, .kill() and .poll() when present: asyncio's
+            # Process has the first two.
             await asyncio.to_thread(end_process_tree, cast("subprocess.Popen[bytes]", proc))
             return
         with contextlib.suppress(ProcessLookupError):

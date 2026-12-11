@@ -5,6 +5,11 @@
 machine-wide. ``polder shortcut --remove`` deletes exactly that file. The shortcut starts the
 bundle's ``Polder.cmd`` in the bundle folder, so it does what a double-click does.
 
+The shortcut shows the logo an administrator uploaded (ADR 0012), when there is one: an ``.ico``
+made from it in ``<data>/launcher/`` (:mod:`polder_launcher.logo`). Else it shows the bundle's
+``polder.ico``. The icon is chosen when the command runs, so after a new upload (or a reset to
+the default logo) running ``Polder.cmd shortcut`` again picks up the change.
+
 Windows has no file API for ``.lnk`` files, so the shortcut is written and read with the Windows
 Script Host COM object through the PowerShell that ships with Windows; no new dependency. The
 paths reach PowerShell as environment variables, never inside the script text, so a folder name
@@ -19,6 +24,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from polder_launcher import logo
 from polder_launcher.layout import BUNDLE_COMMAND_WINDOWS, Installation, LauncherError
 from polder_launcher.runall import Runner
 
@@ -66,18 +72,33 @@ def shortcut_path(env: Mapping[str, str]) -> Path | None:
     return None if folder is None else folder / SHORTCUT_NAME
 
 
+def _data_dir(installation: Installation) -> Path | None:
+    try:
+        return installation.data_dir
+    except ValueError:  # a relative POLDER_DATA_DIR: no uploaded logo can be found
+        return None
+
+
 def planned(installation: Installation) -> Shortcut:
-    """The shortcut this bundle wants: ``Polder.cmd`` in the bundle folder, with its icon."""
+    """The shortcut this bundle wants: ``Polder.cmd`` in the bundle folder, with its icon.
+
+    The icon is the uploaded logo's (written to ``<data>/launcher/`` if needed), else the
+    bundle's ``polder.ico``, else none.
+    """
     path = shortcut_path(installation.env)
     if path is None:
         raise LauncherError("APPDATA is not set, so the Start menu folder is unknown.")
     root = installation.root
-    icon = root / ICON_NAME
+    data_dir = _data_dir(installation)
+    icon = None if data_dir is None else logo.logo_icon(data_dir)
+    if icon is None:
+        default = root / ICON_NAME
+        icon = default if default.is_file() else None
     return Shortcut(
         path=path,
         target=root / BUNDLE_COMMAND_WINDOWS,
         working_dir=root,
-        icon=icon if icon.is_file() else None,
+        icon=icon,
     )
 
 
@@ -150,6 +171,16 @@ def create(installation: Installation, *, platform: str, run: Runner) -> Shortcu
             f"the Start menu shortcut was written but does not start {shortcut.target}: "
             f"{shortcut.path} starts {written or 'nothing that could be read'}"
         )
+    data_dir = _data_dir(installation)
+    # Icons of earlier logos no shortcut shows any more. Only when this shortcut shows a logo
+    # icon: with polder.ico (no logo, or one that failed a check just now) nothing is known to
+    # be obsolete, and the current logo's icon must stay.
+    if (
+        data_dir is not None
+        and shortcut.icon is not None
+        and shortcut.icon.parent == logo.icon_dir(data_dir)
+    ):
+        logo.remove_other_icons(data_dir, keep=shortcut.icon)
     return shortcut
 
 

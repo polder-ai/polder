@@ -77,6 +77,12 @@ instead. It uses a Git checkout.
     Only assets of a **published** release count: a draft is not a release, and its files carry
     no attestation you should trust. This check passes for both downloads of 0.1.0-beta.3.
 
+    From 0.1.0-beta.4 on, the release also carries `polder-<release>.intoto.jsonl`: the signed
+    build provenance (a Sigstore bundle) for both ZIPs. You can check a download against it
+    without GitHub's attestation API with `gh attestation verify <zip> --bundle
+    polder-<release>.intoto.jsonl --repo polder-ai/polder`, plus the same flags as above. `gh`
+    still fetches Sigstore's trusted root unless you pass `--custom-trusted-root`.
+
 ## Extract to a short path
 
 The ZIP has no top-level folder: its files go straight into whatever folder you extract to. So
@@ -354,8 +360,10 @@ This writes one shortcut, `Polder.lnk`, to your own Start menu folder
 (`%APPDATA%\Microsoft\Windows\Start Menu\Programs`). It needs no administrator rights and changes
 nothing for other users. Type "Polder" in Windows search and press Enter: Polder starts, as with a
 double-click on `Polder.cmd`. If it already runs, only the browser opens.
-The shortcut shows the Polder logo from `polder.ico` in the install folder. A logo uploaded under
-branding does not change it.
+The shortcut shows the logo an administrator uploaded under branding, when there is one, and else
+the Polder logo from `polder.ico` in the install folder. It takes the logo that is current when you
+run the command: after a new upload, or a reset to the default logo, run `.\Polder.cmd shortcut`
+again to show it.
 
 To remove the shortcut, run `.\Polder.cmd shortcut --remove` in the install folder the shortcut
 starts. It deletes that one file and nothing else. A shortcut that starts Polder from another
@@ -374,9 +382,9 @@ To see at a glance whether Polder runs, start its icon in the notification area 
 .\Polder.cmd tray
 ```
 
-The icon is the Polder mark with a colored dot: green when Polder runs, amber while it starts or
-stops, red when a service is down or setup is not finished. When Polder is stopped, the mark is
-grey. The tooltip says the same in words. Right-click the icon for Open Polder, Start, Stop, Index
+The icon is the Polder mark, or the logo an administrator uploaded, with a colored dot: green when
+Polder runs, amber while it starts or stops, red when a service is down or setup is not finished.
+When Polder is stopped, the mark is grey. A newly uploaded logo shows within a minute. The tooltip says the same in words. Right-click the icon for Open Polder, Start, Stop, Index
 the documents, Show the log, Run doctor, and Quit; double-click opens Polder in the browser. Quit
 asks whether Polder stops as well. The icon stays when you close the browser tab, and also when
 Polder stops, so you can start it again from there.

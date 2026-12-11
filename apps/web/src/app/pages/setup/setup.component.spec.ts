@@ -888,7 +888,11 @@ describe('SetupPageComponent', () => {
     gateway.status(status());
     gateway.on('POST /api/setup/models/find-packs', {
       status: 409,
-      body: { statusCode: 409, code: 'busy', message: 'a setup job runs' },
+      body: {
+        statusCode: 409,
+        code: 'busy',
+        message: 'another setup job runs (download-models, ab12)',
+      },
     });
     await throughHardware();
     await until(() => q('pack-search')?.getAttribute('data-state') === 'failed', 'the failure');
@@ -1447,6 +1451,55 @@ describe('SetupPageComponent', () => {
       '/api/setup/start-menu-shortcut',
       '/api/setup/finish',
     ]);
+  });
+
+  it('hints to retry or untick the box when run-all refuses the shortcut job with 409 (#234)', async () => {
+    gateway.status(ready({ folder: { state: 'set', path: '/docs' }, startMenuShortcut: true }));
+    gateway.on('POST /api/setup/start-menu-shortcut', {
+      status: 409,
+      body: {
+        statusCode: 409,
+        code: 'busy',
+        message: 'another setup job runs (download-models, ab12)',
+      },
+    });
+    gateway.on('POST /api/setup/finish', ok({ reload: 'started' }, 202));
+    render();
+    await until(() => step() === 'finish', 'the finish step');
+
+    await click('finish');
+    await until(() => q('start-menu-busy') !== null, 'the busy hint');
+    expect(q('start-menu-busy')!.textContent).toContain('another setup step is still running');
+    expect(q('start-menu-busy')!.textContent).toContain('untick the box');
+    // The hint replaces the generic error, and nothing is finished.
+    expect(q('action-error')).toBeNull();
+    expect(q('start-menu-failed')).toBeNull();
+    expect(gateway.calls.some((c) => c.path === '/api/setup/finish')).toBe(false);
+
+    // Unticking the box finishes without the shortcut and clears the hint.
+    const box = q<HTMLInputElement>('start-menu-shortcut')!;
+    box.checked = false;
+    box.dispatchEvent(new Event('change'));
+    await until(() => q('start-menu-busy') === null, 'the hint to go');
+    await click('finish');
+    await until(() => gateway.calls.some((c) => c.path === '/api/setup/finish'), 'the finish');
+    expect(q('start-menu-busy')).toBeNull();
+  });
+
+  it('shows the normal error, not the busy hint, when the shortcut job is refused because Polder stops (#234)', async () => {
+    gateway.status(ready({ folder: { state: 'set', path: '/docs' }, startMenuShortcut: true }));
+    gateway.on('POST /api/setup/start-menu-shortcut', {
+      status: 409,
+      body: { statusCode: 409, code: 'busy', message: 'Polder is stopping' },
+    });
+    render();
+    await until(() => step() === 'finish', 'the finish step');
+
+    await click('finish');
+    await until(() => q('action-error') !== null, 'the error');
+    expect(q('action-error-message')!.textContent).toContain('Polder is stopping');
+    expect(q('start-menu-busy')).toBeNull();
+    expect(gateway.calls.some((c) => c.path === '/api/setup/finish')).toBe(false);
   });
 
   it('finishes without the shortcut when the box is unticked or run-all does not offer it', async () => {

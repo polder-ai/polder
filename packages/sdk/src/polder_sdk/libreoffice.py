@@ -22,7 +22,9 @@ filesystem agent reads it. Standard library plus :mod:`polder_sdk.paths` and
   0021): every profile LibreOffice runs with gets a ``registrymodifications.xcu`` that turns
   macros, link updates and formula recalculation off and points every proxy at a closed port on
   this computer; the program gets an allowlisted environment (no proxy variables, no tokens); a
-  conversion runs in its own process group and its whole tree is ended on a timeout.
+  conversion runs in its own process group and its whole tree is ended on a timeout. On Linux
+  and macOS a process that is stopped itself can end the conversions it still runs first
+  (:func:`end_live_trees`): their own session would not get the signal it got.
 * **No network** (:func:`confine`, :func:`confinement_status`, ADR 0022): LibreOffice is never
   started without an operating-system block on its network access, so a document cannot make it
   fetch a linked image, a style sheet or a host name. macOS runs it under ``sandbox-exec`` with a
@@ -66,6 +68,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
@@ -92,6 +95,10 @@ MAX_CHOICE_BYTES = 4096
 _VERSION_LINE = re.compile(r"^LibreOffice[ \t]+(\d+(?:\.\d+){1,3})(?![\w.])", re.MULTILINE)
 _OUTPUT_CAP = 4096
 _KILL_WAIT_S = 5.0
+#: Seconds a process group gets to end after ``SIGTERM`` before it gets ``SIGKILL`` (POSIX).
+TERM_GRACE_S = 3.0
+#: Seconds between two checks of whether a signalled process group has ended.
+_GROUP_POLL_S = 0.05
 #: Seconds one conversion may take before its process tree is ended.
 CONVERT_TIMEOUT_S = 120.0
 #: Flags every conversion adds: no crash-recovery dialog, no profile lock check, no start
@@ -396,12 +403,29 @@ def write_profile_settings(profile: Path) -> Path:
     return target
 
 
-def end_process_tree(process: subprocess.Popen[bytes]) -> None:
+def _group_gone(pgid: int) -> bool:
+    """True when no process of ours is left in process group ``pgid`` (POSIX)."""
+    if sys.platform == "win32":  # no process groups; also lets mypy check this on Windows
+        return True
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return True  # the id is someone else's now: never signal it
+    return False
+
+
+def end_process_tree(process: subprocess.Popen[bytes], *, grace_s: float = TERM_GRACE_S) -> None:
     """End ``process`` and everything it started.
 
     ``process`` must have been started in its own session (POSIX, ``start_new_session=True``) or
     process group (Windows, ``CREATE_NEW_PROCESS_GROUP``): :func:`spawn_options` gives the
-    arguments. POSIX kills the group; Windows runs ``taskkill /T /F``.
+    arguments. POSIX sends ``SIGTERM`` to the group, so a process in it can end what it started
+    elsewhere (:func:`end_live_trees`), and ``SIGKILL`` to what is left after ``grace_s``;
+    Windows runs ``taskkill /T /F``. Only ``.pid``, ``.kill()`` and, when present, ``.poll()``
+    are used, so an :class:`asyncio.subprocess.Process` works too. The group is signalled only
+    while it still has a member: its id cannot belong to another process then.
     """
     if sys.platform == "win32":
         with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -412,10 +436,47 @@ def end_process_tree(process: subprocess.Popen[bytes]) -> None:
                 check=False,
             )
     else:
+        pgid = process.pid
         with contextlib.suppress(OSError):
-            os.killpg(process.pid, signal.SIGKILL)
+            os.killpg(pgid, signal.SIGTERM)
+        poll = getattr(process, "poll", None)  # reaps the leader, so an ended group reads as gone
+        deadline = time.monotonic() + max(0.0, grace_s)
+        while True:
+            if callable(poll):
+                poll()
+            if _group_gone(pgid):
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(_GROUP_POLL_S)
+        with contextlib.suppress(OSError):
+            os.killpg(pgid, signal.SIGKILL)
     with contextlib.suppress(OSError):
         process.kill()
+
+
+#: Programs :func:`run_tree` started that may still run, by process id (POSIX: the id of their
+#: process group). Plain dict operations only, so a signal handler can read it at any moment.
+_LIVE_TREES: dict[int, subprocess.Popen[bytes]] = {}
+
+
+def end_live_trees() -> None:
+    """Kill the process group of every :func:`run_tree` program of this process that still runs.
+
+    For a ``SIGTERM`` handler on Linux and macOS: each program runs in a session of its own, so
+    the signal that stops this process does not reach it, and after this process is gone nothing
+    would end it. Sends ``SIGKILL`` at once (the caller is being stopped and cannot wait) to every
+    registered group, also one whose leader was already reaped: a wrapper such as ``bwrap`` can
+    end while the program it started still runs in the group, and a group id is not given out
+    again while a member lives. A group that is gone (``ESRCH``) or no longer ours (``EPERM``)
+    is skipped. Does nothing on Windows, where ``taskkill /T`` and the parse processes' job
+    object end the tree.
+    """
+    if sys.platform == "win32":
+        return
+    for pgid in tuple(_LIVE_TREES):
+        with contextlib.suppress(OSError):  # ProcessLookupError, PermissionError: gone
+            os.killpg(pgid, signal.SIGKILL)
 
 
 def spawn_options() -> dict[str, Any]:
@@ -456,6 +517,8 @@ def run_tree(
         stderr=subprocess.PIPE,
         **spawn_options(),
     )
+    # A SIGTERM between Popen and this line misses the program: a window of a few bytecodes.
+    _LIVE_TREES[process.pid] = process
     try:
         out, err = process.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
@@ -466,6 +529,7 @@ def run_tree(
     finally:
         if process.poll() is None:
             end_process_tree(process)
+        _LIVE_TREES.pop(process.pid, None)
     return ProcessResult(process.returncode, out, err)
 
 
@@ -759,6 +823,8 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
             raise LibreOfficeError(
                 f"LibreOffice could not be started: {exc.strerror or exc}"
             ) from None
+        # A SIGTERM between Popen and this line misses the program: a window of a few bytecodes.
+        _LIVE_TREES[process.pid] = process
         try:
             out, _ = process.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -771,6 +837,7 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
         finally:
             if process.poll() is None:
                 end_process_tree(process)
+            _LIVE_TREES.pop(process.pid, None)
         if process.returncode != 0:
             raise LibreOfficeError(f"LibreOffice exited with status {process.returncode}")
     return parse_version(out[:_OUTPUT_CAP].decode("utf-8", errors="replace"))

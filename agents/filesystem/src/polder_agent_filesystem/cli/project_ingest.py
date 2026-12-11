@@ -51,6 +51,7 @@ def main(argv: list[str] | None = None) -> None:
 
     from polder_agent_filesystem.config import load_config
     from polder_agent_filesystem.logging_config import setup_logging
+    from polder_agent_filesystem.processor.isolation import children_end_first_on_sigterm
     from polder_agent_filesystem.projects import is_valid_id
     from polder_agent_filesystem.projects.ingest import ingest_project
 
@@ -65,7 +66,9 @@ def main(argv: list[str] | None = None) -> None:
         settings = session_settings(settings)
     setup_logging(settings.logging)
     try:
-        ingest_project(settings, args.project)
+        # A cancelled job gets SIGTERM: the parse children end their LibreOffice runs first.
+        with children_end_first_on_sigterm():
+            ingest_project(settings, args.project)
     except Exception as exc:
         if args.ephemeral:
             # A parser's message can quote the document, which must not reach the log.

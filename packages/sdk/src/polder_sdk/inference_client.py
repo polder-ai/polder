@@ -73,14 +73,25 @@ DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_HEALTH_TIMEOUT_S = 5.0
 
 
+#: How much of an error reply :class:`InferenceError` keeps in ``body``.
+_ERROR_BODY_CHARS = 400
+
+
 class InferenceError(RuntimeError):
     """Raised when the inference server returns a non-2xx or unparseable
     response. Wraps the HTTP status so callers can distinguish 5xx from
-    4xx if needed."""
+    4xx if needed.
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    ``body`` holds the start of the server's error reply. It can quote the
+    prompt, so it stays out of ``str()`` and ``repr()`` and therefore out of
+    log lines and tracebacks; read the attribute where the reply matters,
+    such as to detect a context overflow, and never log it.
+    """
+
+    def __init__(self, message: str, *, status: int | None = None, body: str = "") -> None:
         super().__init__(message)
         self.status = status
+        self.body = body
 
 
 def _payload(
@@ -276,8 +287,9 @@ class InferenceClient:
         )
         if r.status_code >= 400:
             raise InferenceError(
-                f"inference {r.status_code}: {r.text[:400]}",
+                f"inference {r.status_code}",
                 status=r.status_code,
+                body=r.text[:_ERROR_BODY_CHARS],
             )
         try:
             data = r.json()
@@ -316,8 +328,9 @@ class InferenceClient:
             if r.status_code >= 400:
                 detail = r.read().decode("utf-8", errors="replace")
                 raise InferenceError(
-                    f"inference {r.status_code}: {detail[:400]}",
+                    f"inference {r.status_code}",
                     status=r.status_code,
+                    body=detail[:_ERROR_BODY_CHARS],
                 )
             for line in r.iter_lines():
                 if not line:
@@ -354,8 +367,9 @@ class InferenceClient:
         )
         if r.status_code >= 400:
             raise InferenceError(
-                f"inference {r.status_code}: {r.text[:400]}",
+                f"inference {r.status_code}",
                 status=r.status_code,
+                body=r.text[:_ERROR_BODY_CHARS],
             )
         try:
             data = r.json()
@@ -398,8 +412,9 @@ class InferenceClient:
             if r.status_code >= 400:
                 detail = r.read().decode("utf-8", errors="replace")
                 raise InferenceError(
-                    f"inference {r.status_code}: {detail[:400]}",
+                    f"inference {r.status_code}",
                     status=r.status_code,
+                    body=detail[:_ERROR_BODY_CHARS],
                 )
             for line in r.iter_lines():
                 if not line:
@@ -493,8 +508,9 @@ class AsyncInferenceClient:
         )
         if r.status_code >= 400:
             raise InferenceError(
-                f"inference {r.status_code}: {r.text[:400]}",
+                f"inference {r.status_code}",
                 status=r.status_code,
+                body=r.text[:_ERROR_BODY_CHARS],
             )
         try:
             data = r.json()
@@ -530,8 +546,9 @@ class AsyncInferenceClient:
             if r.status_code >= 400:
                 detail = (await r.aread()).decode("utf-8", errors="replace")
                 raise InferenceError(
-                    f"inference {r.status_code}: {detail[:400]}",
+                    f"inference {r.status_code}",
                     status=r.status_code,
+                    body=detail[:_ERROR_BODY_CHARS],
                 )
             async for line in r.aiter_lines():
                 if not line:
@@ -566,8 +583,9 @@ class AsyncInferenceClient:
         )
         if r.status_code >= 400:
             raise InferenceError(
-                f"inference {r.status_code}: {r.text[:400]}",
+                f"inference {r.status_code}",
                 status=r.status_code,
+                body=r.text[:_ERROR_BODY_CHARS],
             )
         try:
             data = r.json()
@@ -610,8 +628,9 @@ class AsyncInferenceClient:
             if r.status_code >= 400:
                 detail = (await r.aread()).decode("utf-8", errors="replace")
                 raise InferenceError(
-                    f"inference {r.status_code}: {detail[:400]}",
+                    f"inference {r.status_code}",
                     status=r.status_code,
+                    body=detail[:_ERROR_BODY_CHARS],
                 )
             async for line in r.aiter_lines():
                 if not line:

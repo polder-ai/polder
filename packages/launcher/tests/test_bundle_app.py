@@ -109,5 +109,26 @@ def test_a_failed_open_is_reported(tmp_path: Path, shell: str) -> None:
     assert "Double-click Polder.command" in alert
 
 
+@pytest.mark.parametrize("shell", SHELLS)
+def test_an_app_that_cannot_find_its_own_folder_says_so(tmp_path: Path, shell: str) -> None:
+    _run(tmp_path, shell, tmp_path / "polder")  # lays out the script copy with the fakes
+    # The same script, run by a name whose folder does not exist.
+    script = tmp_path / "polder" / "Polder.app" / "Contents" / "MacOS" / "Polder"
+    missing = tmp_path / "gone" / "Polder.app" / "Contents" / "MacOS" / "Polder"
+    result = subprocess.run(
+        [shell, "-c", script.read_text(encoding="utf-8"), str(missing)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    alerted = (tmp_path / "osascript.log").read_text(encoding="utf-8")
+
+    assert result.returncode == 1
+    assert "own folder" in result.stderr
+    assert "own folder" in alerted
+
+
 def test_the_app_script_is_executable() -> None:
     assert os.access(SCRIPT, os.X_OK)

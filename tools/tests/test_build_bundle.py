@@ -692,7 +692,7 @@ def test_only_a_macos_bundle_ships_polder_app(key: str, expected: list[str]) -> 
 
 def test_polder_app_in_a_macos_zip_has_its_keys_modes_and_launcher(tmp_path: Path) -> None:
     config = bb.parse_config(_config())
-    build = bb.Build(REPO_ROOT, config, config.targets["macos-arm64"], "0", tmp_path)
+    build = bb.Build(REPO_ROOT, config, config.targets["macos-arm64"], "0.1.0b4+4fee473", tmp_path)
     build.bundle.mkdir(parents=True)
     build.add_project_files()
     archive, _checksum = build.write_archive()
@@ -709,6 +709,8 @@ def test_polder_app_in_a_macos_zip_has_its_keys_modes_and_launcher(tmp_path: Pat
     assert plist["CFBundleExecutable"] == "Polder"
     assert plist["CFBundleIconFile"] == "Polder.icns"
     assert plist["LSArchitecturePriority"] == ["arm64"]
+    assert plist["CFBundleShortVersionString"] == "0.1.0"
+    assert plist["CFBundleVersion"] == "0.1.0"
     assert [modes[name] for name in APP_FILES] == [0o644, 0o755, 0o644]
     assert modes["Polder.command"] == 0o755
     assert icon.startswith(b"icns")
@@ -718,6 +720,34 @@ def test_polder_app_in_a_macos_zip_has_its_keys_modes_and_launcher(tmp_path: Pat
     assert b"\r" not in script
     assert b'cd -- "$here/../../.."' in script
     assert b'command="$folder/Polder.command"' in script
+
+
+@pytest.mark.parametrize(
+    ("release", "expected"),
+    [
+        ("0.1.0", "0.1.0"),
+        ("0.1.0-beta.4", "0.1.0"),
+        ("0.1.0b4", "0.1.0"),
+        ("0.1.0b4+4fee473", "0.1.0"),
+        ("2.10", "2.10.0"),
+        ("3", "3.0.0"),
+        ("1.2.3.4", "1.2.3"),
+    ],
+)
+def test_app_version_is_numeric_dotted(release: str, expected: str) -> None:
+    assert bb.app_version(release) == expected
+
+
+@pytest.mark.parametrize("release", ["", "dev", "v0.1.0"])
+def test_app_version_refuses_a_name_without_a_number(release: str) -> None:
+    with pytest.raises(bb.BuildError, match="numeric version"):
+        bb.app_version(release)
+
+
+def test_the_source_plist_keeps_valid_placeholder_versions() -> None:
+    plist = plistlib.loads((REPO_ROOT / bb.MACOS_APP / bb.MACOS_APP_PLIST).read_bytes())
+    assert plist["CFBundleShortVersionString"] == "0.0.0"
+    assert plist["CFBundleVersion"] == "0.0.0"
 
 
 @pytest.mark.parametrize(

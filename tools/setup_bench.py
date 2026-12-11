@@ -61,10 +61,17 @@ DEFAULT_KEY_ENV = "LLAMA_API_KEY"
 #: Seconds the job runner adds to ``timeout_s`` before it kills the step: the step stops itself
 #: first, so the server is stopped by the step's own ``finally`` in the normal case.
 RUNNER_GRACE_S = 30.0
+#: How many times the test server is started when it exits because another process took its port
+#: between the free-port probe and its start (#313).
+START_ATTEMPTS = 3
 
 
 class BenchStepError(Exception):
     """Why the benchmark cannot run or failed; safe to show (no key, no prompt)."""
+
+
+class ServerExitedError(BenchStepError):
+    """The server started for the test exited while the model loaded."""
 
 
 @dataclass(frozen=True)
@@ -189,6 +196,15 @@ def _bind_args(cmd: Sequence[str]) -> tuple[str | None, str | None]:
     return host, port
 
 
+def _with_port(cmd: Sequence[str], port: int) -> list[str]:
+    """``cmd`` with the value of ``--port`` replaced by ``port``."""
+    out = list(cmd)
+    for index, flag in enumerate(out[:-1]):
+        if flag == "--port":
+            out[index + 1] = str(port)
+    return out
+
+
 @contextlib.contextmanager
 def started_server(
     cmd: Sequence[str],
@@ -273,7 +289,7 @@ def wait_ready(
     ``proc`` (the server started for the test) has exited."""
     while True:
         if proc is not None and proc.poll() is not None:
-            raise BenchStepError(
+            raise ServerExitedError(
                 f"the inference server stopped while it loaded the model (exit code "
                 f"{proc.returncode}); the model may not fit this computer"
             )
@@ -416,13 +432,16 @@ def run_benchmark(
     key_env: str = DEFAULT_KEY_ENV,
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
     platform: str = sys.platform,
+    pick_port: Callable[[], int] = free_port,
 ) -> tuple[Measured, str]:
     """Measure ``profile_id``'s model; ``(numbers, source)`` with source ``running|started``.
 
     ``running_url`` is Polder's inference port. ``command`` is the llama-server argv to start
     (on a free port of its own), only when nothing accepts connections on ``running_url``; it
     gets ``server_env`` (the service's ``env`` in run-all.yaml) and a random API key in
-    ``key_env``. Every request gets only the time left of ``config.timeout_s``.
+    ``key_env``. Every request gets only the time left of ``config.timeout_s``. A server that
+    exits because another process took its port is started again on a port from ``pick_port``, up
+    to ``START_ATTEMPTS`` times in all.
     """
     deadline = time.monotonic() + config.timeout_s
     found = running_server(bench, running_url, model_name, deadline)
@@ -443,18 +462,32 @@ def run_benchmark(
         )
     if command is None:
         raise BenchStepError("no llama-server to start")
-    _host, port = _bind_args(command)
-    url = f"http://{LOOPBACK}:{port}"
     key = secrets.token_urlsafe(24)
     env = {**os.environ, **(server_env or {}), key_env: key}
     progress("loading")
-    with started_server(command, env, popen=popen, platform=platform) as proc:
-        server = bench.LlamaServer(
-            url, config.timeout_s, deadline=deadline, environ={ENV_LLAMA_API_KEY: key}
-        )
-        wait_ready(bench, server, deadline, proc)
-        progress("measuring")
-        return measure_once(bench, server, config), "started"
+    for attempt in range(1, START_ATTEMPTS + 1):
+        _host, port = _bind_args(command)
+        url = f"http://{LOOPBACK}:{port}"
+        try:
+            with started_server(command, env, popen=popen, platform=platform) as proc:
+                server = bench.LlamaServer(
+                    url, config.timeout_s, deadline=deadline, environ={ENV_LLAMA_API_KEY: key}
+                )
+                wait_ready(bench, server, deadline, proc)
+                progress("measuring")
+                return measure_once(bench, server, config), "started"
+        except ServerExitedError as exc:
+            # Only a start that lost its port is retried: the port is free to probe, but
+            # another process can take it before the server binds. Any other exit is final.
+            if not port_in_use(url):
+                raise
+            if attempt == START_ATTEMPTS or time.monotonic() >= deadline:
+                raise ServerExitedError(
+                    f"the inference server for the test could not start: port {port} is taken "
+                    "by another program. Close that program, or try again"
+                ) from exc
+            command = _with_port(command, pick_port())
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def result_entry(

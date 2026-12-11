@@ -28,8 +28,15 @@ The memory cap (``parsers.file_memory_limit_mb``, 0 for none) depends on the ope
   child processes (LibreOffice, Tesseract) when the child ends. When the job cannot be set up, the
   run logs one warning and only the time limit applies.
 
-On Linux and macOS a stopped child's own child processes are not ended with it: LibreOffice and
-Tesseract run with their own time limits (120 s and ``parsers.ocr.timeout_s``).
+On Linux and macOS LibreOffice runs in a session of its own (``polder_sdk.libreoffice.run_tree``),
+which a signal to the child's process group does not reach. A child is therefore stopped with
+``SIGTERM`` first: it then kills the process group of every conversion it still runs
+(``end_live_trees``) and ends; ``SIGKILL`` follows after ``_TERM_WAIT_S`` for a child that does
+not get to its handler (a C call that holds the GIL). A process that runs parse children wraps its
+work in :func:`children_end_first_on_sigterm`, so a ``SIGTERM`` to it (an incognito session that
+ends, ``polder stop``) reaches its children before it ends: on Linux its end would kill them at
+once (``PR_SET_PDEATHSIG``), before they ended their conversions. Tesseract stays in the child's
+process group and runs with its own time limit (``parsers.ocr.timeout_s``).
 
 Every child gets a private temporary directory, made by the parent (``tempfile.mkdtemp``, so only
 this user can read it) and set as ``TMPDIR``/``TEMP``/``TMP`` and ``tempfile.tempdir`` in the
@@ -77,6 +84,8 @@ from multiprocessing.connection import Connection, wait
 from multiprocessing.context import SpawnProcess
 from typing import Any
 
+from polder_sdk import libreoffice
+
 logger = logging.getLogger("filesystem.parser")
 
 #: Kinds of :class:`Stopped`.
@@ -100,6 +109,9 @@ _WATCH_INTERVAL_S = 0.1
 _START_TIMEOUT_S = 120.0
 #: Seconds the parent waits for a child to end (asked to, or after a kill) before it moves on.
 _EXIT_WAIT_S = 5.0
+#: Seconds a child gets after ``SIGTERM`` to end its conversions before it gets ``SIGKILL``. Below
+#: ``polder_sdk.libreoffice.TERM_GRACE_S``, the grace the server gives an ingest job.
+_TERM_WAIT_S = 1.0
 
 #: Log records one task may send to the parent; the rest are dropped and counted (issue #244).
 _MAX_RECORDS_PER_TASK = 1000
@@ -433,6 +445,59 @@ def _run_task(fn: Callable[[Any], Any], task: Any, watch_limit_bytes: int) -> tu
     return ("ok", result)
 
 
+def _end_conversions_on_sigterm() -> None:
+    """POSIX: on ``SIGTERM`` kill the conversions this child runs, then end by ``SIGTERM``.
+
+    LibreOffice runs in a session of its own, so the signal that stops this child does not reach
+    it, and once this child is gone nothing would end it (module docstring).
+    """
+    if sys.platform == "win32":
+        return  # the job object ends the child's processes with it
+
+    def on_term(signum: int, _frame: object) -> None:
+        try:
+            libreoffice.end_live_trees()
+        finally:  # whatever failed above, this child still ends
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    signal.signal(signal.SIGTERM, on_term)
+
+
+@contextlib.contextmanager
+def children_end_first_on_sigterm(wait_s: float = _TERM_WAIT_S) -> Iterator[None]:
+    """POSIX, main thread: on ``SIGTERM`` pass it to the parse children, wait, then end by it.
+
+    The children end their conversions on ``SIGTERM`` (:func:`_end_conversions_on_sigterm`). This
+    process waits up to ``wait_s`` for them before it ends: on Linux its end kills them at once
+    (``PR_SET_PDEATHSIG``), which would leave their conversions running. The previous handler is
+    back when the block ends. Elsewhere (Windows, another thread) it changes nothing.
+    """
+    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def on_term(signum: int, _frame: object) -> None:
+        try:
+            children = multiprocessing.active_children()
+            for child in children:
+                with contextlib.suppress(OSError, ValueError):
+                    child.terminate()
+            deadline = time.monotonic() + wait_s
+            for child in children:
+                with contextlib.suppress(OSError, ValueError, AssertionError):
+                    child.join(max(0.0, deadline - time.monotonic()))
+        finally:  # whatever failed above, this process still ends
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    previous = signal.signal(signal.SIGTERM, on_term)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def _child_main(
     conn: Connection, fn: Callable[[Any], Any], limits: ParseLimits, temp_dir: str
 ) -> None:
@@ -440,6 +505,7 @@ def _child_main(
     _die_with_parent()
     # Ctrl+C reaches the whole process group; the parent decides what happens to its children.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    _end_conversions_on_sigterm()
     _use_temp_dir(temp_dir)
     channel = _ChildChannel(conn)
 
@@ -669,7 +735,11 @@ class ParseProcesses[T, R]:
             return
         self._children[slot] = None
         if kill and child.process.is_alive():
-            child.process.kill()
+            # SIGTERM first: the child then ends its conversions (module docstring).
+            child.process.terminate()
+            child.process.join(_TERM_WAIT_S)
+            if child.process.is_alive():
+                child.process.kill()
         child.process.join(_EXIT_WAIT_S)
         if child.process.is_alive():
             child.process.kill()

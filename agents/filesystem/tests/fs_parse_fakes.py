@@ -140,6 +140,26 @@ def report_pid_and_spin(task: Any) -> Any:
     return sum(range(10**18))
 
 
+#: A stand-in for soffice (POSIX shell): it starts a child of its own, as soffice starts
+#: soffice.bin, writes both process ids into the directory it gets, and waits.
+FAKE_SOFFICE = 'sleep 300 & echo $! > "$1/child.pid"; echo $$ > "$1/leader.pid"; wait'
+
+
+def convert_in_own_session(task: str) -> Any:
+    """Run the fake soffice through ``run_tree`` (its own session), as the LibreOffice parser does.
+
+    ``task`` is the directory for the process ids. The conversion never ends on its own.
+    """
+    from polder_sdk import libreoffice
+
+    return libreoffice.run_tree(
+        ["/bin/sh", "-c", FAKE_SOFFICE, "fake-soffice", task],
+        cwd=task,
+        env=libreoffice.conversion_env(),
+        timeout_s=600,
+    ).returncode
+
+
 # --- Share pipeline (stands in for pipeline.parse_worker.parse_worker) ----------------------
 
 

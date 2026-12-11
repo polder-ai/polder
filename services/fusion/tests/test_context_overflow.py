@@ -44,7 +44,7 @@ def _llama_overflow(prompt_tokens: int = 13201, n_ctx: int = CTX_SIZE) -> Infere
             }
         }
     )
-    return InferenceError(f"inference 400: {body}", status=400)
+    return InferenceError("inference 400", status=400, body=body)
 
 
 class _Server:
@@ -229,9 +229,10 @@ def test_an_overflow_without_counts_halves_the_snippets(
     make_client: Callable[..., TestClient],
 ) -> None:
     old_build = InferenceError(
-        'inference 400: {"error":{"code":400,"message":"the request exceeds the available '
-        'context size, try increasing it","type":"exceed_context_size_error"}}',
+        "inference 400",
         status=400,
+        body='{"error":{"code":400,"message":"the request exceeds the available '
+        'context size, try increasing it","type":"exceed_context_size_error"}}',
     )
     server = _Server(old_build)
     with make_client(server) as client:
@@ -242,7 +243,7 @@ def test_an_overflow_without_counts_halves_the_snippets(
 
 
 def test_another_400_is_not_retried(make_client: Callable[..., TestClient]) -> None:
-    server = _Server(InferenceError('inference 400: {"error":"bad grammar"}', status=400))
+    server = _Server(InferenceError("inference 400", status=400, body='{"error":"bad grammar"}'))
     with make_client(server) as client:
         resp = client.post("/synthesize", json=_payload([_prose(1)]))
     assert len(server.sent) == 1
@@ -261,7 +262,7 @@ def _failures() -> list[tuple[list[Exception], str]]:
     return [
         ([_llama_overflow()] * 3, "context_overflow"),
         (
-            [InferenceError('inference 500: {"error":"slot unavailable"}', status=500)],
+            [InferenceError("inference 500", status=500, body='{"error":"slot unavailable"}')],
             "inference_failed",
         ),
         ([httpx.ReadTimeout("timed out")], "inference_failed"),

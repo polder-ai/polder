@@ -113,6 +113,7 @@ import importlib.util
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import stat
@@ -187,7 +188,8 @@ POSIX_LAUNCHER = "deploy/bundle/Polder.command"
 #: opens the Polder.command next to it.
 MACOS_APP = "deploy/bundle/Polder.app"
 MACOS_APP_EXECUTABLE = "Contents/MacOS/Polder"
-MACOS_APP_FILES = ("Contents/Info.plist", MACOS_APP_EXECUTABLE, "Contents/Resources/Polder.icns")
+MACOS_APP_PLIST = "Contents/Info.plist"
+MACOS_APP_FILES = (MACOS_APP_PLIST, MACOS_APP_EXECUTABLE, "Contents/Resources/Polder.icns")
 
 #: Windows: a path may hold 259 characters. This many are left for the folder the user unpacks
 #: into (%USERPROFILE%/Downloads/polder-<release>-windows-x86_64/ and some slack), so no path
@@ -1138,6 +1140,32 @@ def executables_for(target: Target) -> tuple[str, ...]:
     if target.os != "darwin":
         return (launcher,)
     return (launcher, f"{PurePosixPath(MACOS_APP).name}/{MACOS_APP_EXECUTABLE}")
+
+
+_APP_VERSION_RE = re.compile(r"\d+(?:\.\d+){0,2}")
+
+
+def app_version(release: str) -> str:
+    """The numeric dotted version Apple requires of a bundle, from a release name.
+
+    ``0.1.0-beta.4``, ``0.1.0b4``, and ``0.1.0b4+4fee473`` all give ``0.1.0``; a name with fewer
+    components is padded (``2`` gives ``2.0.0``). The pre-release part is dropped: Apple's
+    version keys take digits and dots only.
+    """
+    match = _APP_VERSION_RE.match(release)
+    if match is None:
+        raise BuildError(f"the release name {release!r} does not start with a numeric version")
+    parts = match.group().split(".")
+    return ".".join(parts + ["0"] * (3 - len(parts)))
+
+
+def stamp_app_version(plist: Path, release: str) -> None:
+    """Set ``CFBundleShortVersionString`` and ``CFBundleVersion`` of an Info.plist copy."""
+    data = plistlib.loads(plist.read_bytes())
+    version = app_version(release)
+    data["CFBundleShortVersionString"] = version
+    data["CFBundleVersion"] = version
+    plist.write_bytes(plistlib.dumps(data))
 
 
 def launcher_allowlist(script: str) -> frozenset[str]:
@@ -2274,6 +2302,9 @@ class Build:
     def add_project_files(self) -> None:
         for entry in project_manifest(self.root, self.target):
             copy_file(entry.source, self.bundle / entry.dest)
+        if self.target.os == "darwin":
+            plist = PurePosixPath(MACOS_APP).name, MACOS_APP_PLIST
+            stamp_app_version(self.bundle.joinpath(*plist), self.release)
         for relative in executables_for(self.target):
             (self.bundle / relative).chmod(0o755)
 

@@ -8,12 +8,16 @@ answers /health, /props, /tokenize and /v1/chat/completions with fixed timings. 
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -97,6 +101,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(HTTPServer):
+    # On Windows SO_REUSEADDR lets a second socket bind a port that is already in use.
+    allow_reuse_address = False
+
     def server_bind(self):
         # HTTPServer looks the host name up here, which takes tens of seconds on macOS runners.
         socketserver.TCPServer.server_bind(self)
@@ -473,6 +480,125 @@ def test_a_server_that_exits_while_loading_fails_at_once(bench, tmp_path):
             popen=popen,
         )
     assert time.monotonic() - started < 15, "it must not wait for the time limit"
+
+
+@contextlib.contextmanager
+def _hold_port() -> Iterator[int]:
+    """A loopback port that is taken, so a server cannot bind it.
+
+    Whoever connects is accepted and dropped at once, so a health check fails fast instead of
+    waiting for an answer that never comes.
+    """
+    squatter = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)  # Windows only
+    if exclusive is not None:
+        squatter.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+    squatter.bind(("127.0.0.1", 0))
+    squatter.listen()
+    squatter.settimeout(0.05)
+    stop = threading.Event()
+
+    def drop_connections() -> None:
+        while not stop.is_set():
+            try:
+                conn, _addr = squatter.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            conn.close()
+
+    thread = threading.Thread(target=drop_connections, daemon=True)
+    thread.start()
+    try:
+        yield int(squatter.getsockname()[1])
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+        squatter.close()
+
+
+def _on_port(command: list[str], port: int) -> list[str]:
+    return setup_bench._with_port(command, port)
+
+
+def test_a_server_that_lost_its_port_is_started_again_on_a_fresh_one(bench, fake):
+    popen = Recorder()
+    fresh = setup_bench.free_port()
+    picks: list[int] = []
+
+    def pick() -> int:
+        picks.append(fresh)
+        return fresh
+
+    phases: list[str] = []
+    with _hold_port() as taken:
+        _measured, source = setup_bench.run_benchmark(
+            bench=bench,
+            config=CONFIG,
+            profile_id="small",
+            command=_on_port(_command(fake), taken),
+            model_name="fake-model.gguf",
+            running_url=None,
+            progress=phases.append,
+            popen=popen,
+            pick_port=pick,
+        )
+    assert source == "started"
+    assert picks == [fresh]
+    assert phases == ["loading", "measuring"]
+    assert len(popen.procs) == 2
+    assert all(proc.poll() is not None for proc in popen.procs)
+
+
+def test_a_lost_port_is_retried_a_bounded_number_of_times(bench, fake):
+    popen = Recorder()
+    picks: list[int] = []
+
+    with _hold_port() as taken:
+
+        def pick() -> int:
+            picks.append(taken)
+            return taken
+
+        with pytest.raises(setup_bench.BenchStepError, match="taken by another program"):
+            setup_bench.run_benchmark(
+                bench=bench,
+                config=CONFIG,
+                profile_id="small",
+                command=_on_port(_command(fake), taken),
+                model_name="fake-model.gguf",
+                running_url=None,
+                progress=lambda phase: None,
+                popen=popen,
+                pick_port=pick,
+            )
+    assert len(popen.procs) == setup_bench.START_ATTEMPTS
+    assert len(picks) == setup_bench.START_ATTEMPTS - 1
+    assert all(proc.poll() is not None for proc in popen.procs)
+
+
+def test_a_server_that_exits_for_another_reason_is_not_started_again(bench, tmp_path):
+    quitter = tmp_path / "quitter.py"
+    quitter.write_text("raise SystemExit(3)\n", encoding="utf-8")
+    popen = Recorder()
+
+    def pick() -> int:
+        raise AssertionError("no new port may be picked")
+
+    with pytest.raises(setup_bench.BenchStepError, match="exit code 3"):
+        setup_bench.run_benchmark(
+            bench=bench,
+            config=CONFIG,
+            profile_id="small",
+            command=_command(quitter),
+            model_name="fake-model.gguf",
+            running_url=None,
+            progress=lambda phase: None,
+            popen=popen,
+            pick_port=pick,
+        )
+    assert len(popen.procs) == 1
 
 
 @pytest.mark.parametrize("fails", ["create", "assign"])
