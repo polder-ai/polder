@@ -1,8 +1,9 @@
 """Tests for the uploaded logo as a Windows icon (#234, #236): lookup, PNG check, ICO writer.
 
 Everything is synthetic and lives in a temporary data directory: a small SQLite database with
-the gateway's ``app_settings`` table, and PNG files built here from their chunks. Nothing is
-decoded or drawn, and no Windows API is called.
+the gateway's ``app_settings`` table, and PNG files built here from their chunks. Only the 192
+pixel file is decoded, for the smaller copies in the icon (``test_pngscale.py`` tests that
+part); no Windows API is called.
 
 uv run pytest packages/launcher/tests/test_logo.py -q
 """
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from polder_launcher import logo, tray
+from polder_launcher import logo, pngscale, tray
 
 ID = "0123456789abcdef0123456789abcdef"
 OTHER_ID = "fedcba9876543210fedcba9876543210"
@@ -28,11 +29,14 @@ def _chunk(kind: bytes, body: bytes) -> bytes:
     return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
 
-def png(width: int, height: int | None = None) -> bytes:
-    """A small, valid RGBA PNG of one color (structure only matters here)."""
+COLOR = b"\x1f\x4e\x8a\xff"
+
+
+def png(width: int, height: int | None = None, *, interlace: int = 0) -> bytes:
+    """A small, valid RGBA PNG of one color (``interlace`` only marks the header)."""
     height = width if height is None else height
-    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    rows = b"".join(b"\x00" + b"\x1f\x4e\x8a\xff" * width for _ in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, interlace)
+    rows = b"".join(b"\x00" + COLOR * width for _ in range(height))
     return (
         logo.PNG_SIGNATURE
         + _chunk(b"IHDR", header)
@@ -69,6 +73,14 @@ def _asset_set(data_dir: Path, asset_id: str = ID, **files: bytes) -> Path:
     for stem, data in contents.items():
         (folder / f"{stem}.png").write_bytes(data)
     return folder
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_copies():
+    """Each test makes the smaller copies itself, so a count of calls means the same."""
+    logo._scaled.cache_clear()
+    yield
+    logo._scaled.cache_clear()
 
 
 @pytest.fixture
@@ -192,11 +204,12 @@ def test_the_database_is_only_read(uploaded):
 # --- The files ----------------------------------------------------------------------------
 
 
-def test_the_16_and_32_pixel_files_of_the_set_are_returned(uploaded):
+def test_the_16_32_and_192_pixel_files_of_the_set_are_returned(uploaded):
     found = logo.uploaded_logo(uploaded)
 
     folder = (uploaded / "branding" / ID).resolve()
-    assert found == logo.Logo(ID, (folder / "favicon-16.png", folder / "favicon-32.png"))
+    names = ("favicon-16.png", "favicon-32.png", "icon-192.png")
+    assert found == logo.Logo(ID, tuple(folder / name for name in names))
 
 
 @pytest.mark.parametrize(
@@ -207,6 +220,9 @@ def test_the_16_and_32_pixel_files_of_the_set_are_returned(uploaded):
         {"favicon-16": b"\x89PNG\r\n\x1a\n" + b"\x00" * 40},  # a signature only
         {"favicon-32": b"<html><script></script></html>" + b" " * 40},
         {"favicon-16": png(16) + b"\x00" * (16 * 1024)},  # over the gateway's byte cap
+        {"icon-192": png(96)},
+        {"icon-192": b"GIF89a" + b"\x00" * 40},
+        {"icon-192": png(192) + b"\x00" * (256 * 1024)},
     ],
 )
 def test_a_wrong_file_is_no_logo(data_dir, files):
@@ -220,7 +236,12 @@ def test_a_wrong_file_is_no_logo(data_dir, files):
 def test_a_missing_file_or_set_is_no_logo(data_dir):
     _database(data_dir, json.dumps(ID))
     assert logo.uploaded_logo(data_dir) is None, "the id is set, the set is not there"
-    (_asset_set(data_dir) / "favicon-32.png").unlink()
+    folder = _asset_set(data_dir)
+    (folder / "icon-192.png").unlink()
+    assert logo.uploaded_logo(data_dir) is None
+    assert logo.logo_icon(data_dir) is None
+    (folder / "icon-192.png").write_bytes(png(192))
+    (folder / "favicon-32.png").unlink()
     assert logo.uploaded_logo(data_dir) is None
 
 
@@ -268,12 +289,50 @@ def test_a_linked_asset_folder_is_refused(data_dir, tmp_path):
 # --- The icon file ------------------------------------------------------------------------
 
 
-def test_logo_icon_writes_an_ico_of_the_two_files_in_the_launcher_folder(uploaded):
+def test_logo_icon_writes_an_ico_of_the_files_and_the_sizes_between(uploaded):
     path = logo.logo_icon(uploaded)
 
     assert path == uploaded / "launcher" / f"logo-{ID}.ico"
-    assert _parse_ico(path.read_bytes()) == [(16, 16, png(16)), (32, 32, png(32))]
+    entries = _parse_ico(path.read_bytes())
+    assert [(width, height) for width, height, _ in entries] == [
+        (side, side) for side in (16, 32, 48, 64, 96, 192)
+    ]
+    assert [entries[i][2] for i in (0, 1, 5)] == [png(16), png(32), png(192)], "files as stored"
+    for side, _, image in entries[2:5]:
+        assert pngscale.decode(image) == pngscale.Image(side, side, COLOR * side * side)
     assert sorted(p.name for p in path.parent.iterdir()) == [path.name], "no temporary left"
+
+
+def test_a_192_pixel_file_that_cannot_be_decoded_gives_the_three_files(data_dir):
+    _database(data_dir, json.dumps(ID))
+    _asset_set(data_dir, **{"icon-192": png(192, interlace=1)})
+
+    path = logo.logo_icon(data_dir)
+
+    assert path is not None
+    assert _parse_ico(path.read_bytes()) == [
+        (16, 16, png(16)),
+        (32, 32, png(32)),
+        (192, 192, png(192, interlace=1)),
+    ]
+
+
+def test_the_smaller_copies_are_made_once_for_an_unchanged_file(uploaded, monkeypatch):
+    calls: list[bytes] = []
+    real = pngscale.scaled
+
+    def scaled(data, sides):
+        calls.append(data)
+        return real(data, sides)
+
+    monkeypatch.setattr(pngscale, "scaled", scaled)
+    first = logo.logo_icon(uploaded)
+    assert first is not None
+    first.unlink()
+
+    assert logo.logo_icon(uploaded) == first
+    assert len(_parse_ico(first.read_bytes())) == 6
+    assert calls == [png(192)]
 
 
 def test_logo_icon_rewrites_a_changed_file_and_keeps_an_equal_one(uploaded):

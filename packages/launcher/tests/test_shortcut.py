@@ -130,6 +130,7 @@ def _with_logo(installation: Installation, data_dir: Path, *, valid: bool = True
     folder.mkdir(parents=True)
     (folder / "favicon-16.png").write_bytes(_png(16 if valid else 32))
     (folder / "favicon-32.png").write_bytes(_png(32))
+    (folder / "icon-192.png").write_bytes(_png(192))
     env = {**installation.env, "POLDER_DATA_DIR": str(data_dir)}
     return Installation(root=installation.root, env=env)
 
