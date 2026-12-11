@@ -77,6 +77,12 @@ instead. It uses a Git checkout.
     Only assets of a **published** release count: a draft is not a release, and its files carry
     no attestation you should trust. This check passes for both downloads of 0.1.0-beta.3.
 
+    From 0.1.0-beta.4 on, the release also carries `polder-<release>.intoto.jsonl`: the signed
+    build provenance (a Sigstore bundle) for both ZIPs. You can check a download against it
+    without GitHub's attestation API with `gh attestation verify <zip> --bundle
+    polder-<release>.intoto.jsonl --repo polder-ai/polder`, plus the same flags as above. `gh`
+    still fetches Sigstore's trusted root unless you pass `--custom-trusted-root`.
+
 ## Extract to a short path
 
 The ZIP has no top-level folder: its files go straight into whatever folder you extract to. So
