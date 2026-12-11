@@ -236,9 +236,12 @@ function mediaQuerySignal(query: string): Signal<boolean> {
               <line x1="3" y1="18" x2="21" y2="18" />
             </svg>
           </button>
-          <!-- On the drawer layout the sidebar logo is off-screen. -->
-          <pl-brand-logo class="header-logo" variant="compact" />
-          <span class="header-title">{{ branding.name() }}</span>
+          <!-- On the drawer layout the sidebar logo is off-screen. The logo is
+               decorative: the page heading below is the one place that names the
+               product, in both layouts (hidden from view, not from assistive
+               technology, where the logo takes its place). -->
+          <pl-brand-logo class="header-logo" variant="compact" aria-hidden="true" />
+          <h1 class="header-title" data-testid="page-heading">{{ branding.name() }}</h1>
           <div class="header-actions">
             @if (incognito.offered() || incognito.active()) {
               <button
@@ -659,6 +662,9 @@ function mediaQuerySignal(query: string): Signal<boolean> {
       }
       .header-title {
         min-width: 0;
+        margin: 0;
+        font-size: inherit;
+        line-height: inherit;
         overflow-wrap: anywhere;
         font-weight: 500;
         color: var(--pl-fg-muted);
@@ -770,8 +776,18 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           min-width: 76px;
           margin: 0 auto 0 4px;
         }
+        /* Visually hidden, not display: none: it stays the page heading for
+           screen readers, while the logo is what the eye sees. */
         .header-title {
-          display: none;
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          padding: 0;
+          margin: -1px;
+          overflow: hidden;
+          clip: rect(0, 0, 0, 0);
+          white-space: nowrap;
+          border: 0;
         }
         /* Lets the actions sit in the header's own row. DOM (and tab)
            order is unchanged. */

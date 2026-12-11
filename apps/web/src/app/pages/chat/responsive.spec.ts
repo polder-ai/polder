@@ -33,6 +33,7 @@ import { ApiService } from '../../services/api.service';
 import { AuthService } from '../../services/auth.service';
 import { HIDDEN_VIEW, type LoginView, manualView } from '../../services/login-flow';
 import { ChatService } from '../../services/chat.service';
+import { BrandingService } from '../../services/branding.service';
 import { ConnectivityService } from '../../services/connectivity.service';
 import { DocumentToolsService } from '../../services/document-tools.service';
 import { ThreadsService } from '../../services/threads.service';
@@ -326,5 +327,79 @@ describe('ChatPageComponent responsive behaviour', () => {
     // The language switch is a labelled select (its label is visually hidden).
     const select = root.querySelector('[data-testid="language-switch"]') as HTMLSelectElement;
     expect(select.closest('label')?.textContent).toContain('Language');
+  });
+
+  // VoiceOver finding (#264): the product name was only reachable in the wide
+  // layout. These tests check what assistive technology can reach, which does
+  // not depend on the viewport: jsdom applies no media queries.
+  describe('product name for assistive technology', () => {
+    /** Every text and image-alt in `root` that is not under aria-hidden or a hidden element. */
+    function reachableNames(root: HTMLElement): string[] {
+      const names: string[] = [];
+      const walk = (node: Node): void => {
+        if (node instanceof HTMLElement) {
+          if (node.getAttribute('aria-hidden') === 'true' || node.hidden) return;
+          if (node instanceof HTMLImageElement) {
+            if (node.alt) names.push(node.alt);
+            return;
+          }
+        } else if (node.nodeType === Node.TEXT_NODE) {
+          const text = node.textContent?.trim();
+          if (text) names.push(text);
+          return;
+        }
+        node.childNodes.forEach(walk);
+      };
+      walk(root);
+      return names;
+    }
+
+    function pageNameCount(name: string): number {
+      const root = fixture.nativeElement as HTMLElement;
+      return reachableNames(root).filter((text) => text === name).length;
+    }
+
+    for (const width of [1200, 600]) {
+      it(`${width} px: the page has one h1 with the product name, reachable once`, () => {
+        setMatchMedia(width);
+        setup();
+        const root = fixture.nativeElement as HTMLElement;
+        const headings = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(
+          (h) => `${h.localName}:${h.textContent?.trim()}`,
+        );
+        expect(headings[0]).toBe('h1:Polder AI');
+        expect(headings.filter((h) => h.startsWith('h1:'))).toHaveLength(1);
+        expect(root.querySelector('header h1')).toBe(root.querySelector('h1'));
+        // The logos (sidebar and header) are decorative, so the name is not read twice.
+        expect(pageNameCount('Polder AI')).toBe(1);
+      });
+    }
+
+    it('names the product once with a text mark (own name, default logo) as well', async () => {
+      setMatchMedia(1200);
+      setup();
+      TestBed.inject(BrandingService).apply({
+        productName: 'Acme Assistant',
+        colors: {
+          light: { accent: '#2a7354', secondary: '#7a5810' },
+          dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+        },
+      });
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('h1').textContent.trim()).toBe('Acme Assistant');
+      expect(pageNameCount('Acme Assistant')).toBe(1);
+    });
+
+    it('does not take the heading out of the accessibility tree on the drawer layout', () => {
+      setMatchMedia(600);
+      setup();
+      // jsdom applies no media queries: check the rules. `display: none` on the
+      // heading is what hid the name below 800 px (it is clipped there instead).
+      const css = Array.from(document.head.querySelectorAll('style'))
+        .map((style) => style.textContent ?? '')
+        .join('\n');
+      expect(css).toMatch(/\.header-title[^{]*\{[^}]*clip: ?rect/);
+      expect(css).not.toMatch(/\.header-title[^{]*\{[^}]*display: ?none/);
+    });
   });
 });
