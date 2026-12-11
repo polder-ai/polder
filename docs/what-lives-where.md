@@ -75,6 +75,8 @@ the computer's administrators.
 | run-all's daily log | `tools/run-all.py` | none, unless you pass `--log-dir <dir>` (see [Running the platform](operations/run-all.md#logs)); under `polder start`, `data/logs/run-all/` | `<data>/logs/run-all/`, unless you pass `--log-dir` or set `logging.dir` | grows with use |
 | `run-all.console.log`: what run-all prints before its daily log is open (at most 1 MB, readable only by you), overwritten on every start | `uv run polder start` | `data/logs/run-all/` | `<data>/logs/run-all/` | none (a few kilobytes) |
 | `run.json`: the port and token of run-all's control channel, readable only by you (mode 600 on Linux and macOS, an owner-only access list on Windows); on macOS and Linux it also records the process groups of the services, so `polder` can stop the leftovers of a crashed run; removed when run-all exits, and a leftover is removed by the next `polder start` or `polder stop` | `tools/run-all.py`, while it runs | `data/run.json`, next to `state.json` | `<data>/run.json` | none (under a kilobyte) |
+| `tray.lock`: an empty lock file that the running macOS menu bar icon holds, so only one icon runs per user and installation; the file stays after the icon ends | the status icon (macOS) | `data/tray.lock`, next to `run.json` | `<data>/tray.lock` | none (empty) |
+| `tray.log`: errors of the macOS menu bar icon, never document contents (at most 256 KB, plus one older copy) | the status icon (macOS) | `data/logs/tray/` | `<data>/logs/tray/` | none (under 512 KB) |
 
 `<data>` is the data directory and `<id>` an agent: `confluence` or `jira`.
 

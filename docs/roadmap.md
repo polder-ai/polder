@@ -109,7 +109,7 @@ holds the issues.
       config. See the [changelog](https://github.com/polder-ai/polder/blob/main/CHANGELOG.md)
 
 Two checks from the Node.js 26 test ([#164](https://github.com/polder-ai/polder/issues/164)) were not
-done and moved to beta.4: [#277](https://github.com/polder-ai/polder/issues/277), [#278](https://github.com/polder-ai/polder/issues/278).
+done and moved to beta.4, then to 0.1.0-rc.1: [#277](https://github.com/polder-ai/polder/issues/277), [#278](https://github.com/polder-ai/polder/issues/278).
 
 ### beta.3: older Office files, indexing progress, and profile tools
 
@@ -200,9 +200,10 @@ In detail:
       (Launchpad before macOS 26) through a `Polder.app` in the macOS bundle
       ([#235](https://github.com/polder-ai/polder/issues/235)). Both exist; an uploaded logo does not
       change the icon yet
-- [ ] A status icon in the Windows tray and the macOS menu bar, so closing the browser tab no longer
-      leaves Polder running unseen ([#236](https://github.com/polder-ai/polder/issues/236)). The
-      Windows icon exists; the macOS menu bar does not yet
+- [x] A status icon in the Windows tray and the macOS menu bar, so closing the browser tab no longer
+      leaves Polder running unseen ([#236](https://github.com/polder-ai/polder/issues/236))
+- [ ] A file added to a normal chat answers the question, and stays with the chat for later
+      questions ([#413](https://github.com/polder-ai/polder/issues/413))
 - [x] Upload from the chat input: into the selected project, into the shared documents folder for
       administrators, and into a personal inbox for others
       ([#249](https://github.com/polder-ai/polder/issues/249),
@@ -239,8 +240,6 @@ In detail:
 - [x] Apple Silicon serving profiles per memory class: a larger model for 32 to 36 GB, and new
       profiles for 48 GB and for 64 GB or more. Measured on one 64 GB Mac; speed on 16, 32, and
       48 GB Macs is unverified ([#280](https://github.com/polder-ai/polder/issues/280))
-- [ ] Two checks left from beta.2: the macOS bundle in a clean standard account, and a Microsoft
-      Defender scan of the Windows bundle ([#277](https://github.com/polder-ai/polder/issues/277), [#278](https://github.com/polder-ai/polder/issues/278))
 - [x] Extracting the Windows download takes less time: it holds about 62,800 files
       ([#305](https://github.com/polder-ai/polder/issues/305))
 - [x] The maximum file size is set in the Administration pages and in setup, 25 MB by default
@@ -281,6 +280,10 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       ([#261](https://github.com/polder-ai/polder/issues/261))
 - [ ] Questions about a Mermaid diagram get an answer, and the chat draws Mermaid blocks
       ([#362](https://github.com/polder-ai/polder/issues/362))
+- [ ] Two checks of the published downloads, moved from beta.4: the macOS bundle in a clean
+      standard account, and a Microsoft Defender scan of the Windows bundle on a computer where
+      Defender is the active antivirus ([#277](https://github.com/polder-ai/polder/issues/277),
+      [#278](https://github.com/polder-ai/polder/issues/278))
 
 ## 0.1.0: final release
 
@@ -324,3 +327,5 @@ Not tied to a release yet. [Milestone](https://github.com/polder-ai/polder/miles
       classification, larger model for synthesis) ([#302](https://github.com/polder-ai/polder/issues/302))
 - [ ] Signed releases and SBOMs for every image ([#303](https://github.com/polder-ai/polder/issues/303))
 - [ ] Helm chart ([#304](https://github.com/polder-ai/polder/issues/304))
+- [ ] Notifications from the status icon: Polder stopped unexpectedly, indexing finished with errors
+      ([#412](https://github.com/polder-ai/polder/issues/412))

@@ -145,4 +145,37 @@ with Windows is opt-in, per user, and reversible (a value under the user's `Run`
 
 The Tauri shell stays the decision for the desktop app. It replaces this tray when it lands; the
 state mapping in `polder_launcher.tray` has no Win32 in it, so the shell can reuse the same rules.
-macOS gets its menu-bar icon in a follow-up issue.
+macOS gets its menu-bar icon in the next amendment.
+
+## Amendment (2026-12): the macOS menu bar icon
+
+The macOS bundle gets its icon the same way, as a Python process (#236). `polder_launcher.tray_macos`
+draws a status item in the menu bar with AppKit, which it reaches from the bundled Python through
+`ctypes` and the Objective-C runtime. It adds no dependency and no native binary, loads only
+frameworks that macOS ships, reuses the state mapping and the actions of `polder_launcher.tray`,
+reads the supervisor's control channel as the Windows icon does, and opens no port. The rejected
+options:
+
+- **PyObjC.** It works, but it adds large native libraries to the bundle for one menu.
+- **A Swift helper.** It needs a Swift toolchain in the build, and a second program that has to
+  exchange messages with the launcher (IPC).
+- **JXA (JavaScript for Automation).** It can build the same menu, but there is no practical way
+  to test that code.
+
+The icon is a monochrome template glyph, drawn by `polder_launcher.glyph` with the standard
+library. macOS tints a template for a light or dark menu bar. We chose it over a colored badge, and
+the uploaded logo is not used on macOS (it is on Windows). The state shows by shape (a hollow ring for
+starting and stopping, a disc with an exclamation mark for a problem, a faded glyph for stopped),
+never by color alone. The menu's first line and the tooltip say it in words.
+
+Notifications are left out, on macOS and on Windows. An unsigned process outside an app bundle
+cannot post them under Polder's name.
+
+Every `polder start` of a bundle that leaves Polder running starts the icon, also a slow or partly
+failed one, with `--no-tray` to skip it; a source checkout starts it only through `polder tray`. One exclusive lock on `tray.lock` next to `run.json`
+keeps it to one icon per user and installation. "Open at Login" is opt-in and reversible: one
+LaunchAgent in the user's `~/Library/LaunchAgents`, active at the next login, never loaded with
+`launchctl` by Polder.
+
+The Tauri shell stays the decision for the desktop app. It replaces this icon when it lands, as it
+replaces the Windows tray, and the shared state mapping carries over.

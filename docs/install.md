@@ -415,6 +415,64 @@ To keep it at hand, drag `Polder.app` to the Dock, which leaves the file where i
 Spotlight can take a few minutes to find a new app. After an update, it can show both the old and
 the new Polder until you delete the old install folder.
 
+## macOS: the status icon in the menu bar
+
+When Polder starts, its icon appears in the menu bar at the top right of your screen. It shows at a
+glance whether Polder runs, and it stays when you close the browser tab, so Polder no longer runs
+unseen. It appears every time you start Polder: from `Polder.command`, from `Polder.app`, and from
+`./Polder.command start`. That includes a start that takes longer than usual or where a service could
+not start, because Polder still runs then; only a start that ends without Polder running shows no
+icon. Starting Polder again while it runs brings back an icon you quit. To start Polder without the icon, run this in the install folder:
+
+```bash
+./Polder.command start --no-tray
+```
+
+To show the icon without starting Polder, or to bring it back after you quit it:
+
+```bash
+./Polder.command tray
+```
+
+The icon is a small black-and-white picture of flat land with ditches and a low sun. macOS colors
+it to fit a light or dark menu bar. The shape tells you the state, so you never depend on color:
+
+| Icon | Meaning |
+|---|---|
+| The plain picture | Polder runs |
+| A small hollow ring in the lower right corner | Polder is starting or stopping |
+| A small disc with an exclamation mark | A problem: a service is down, setup is not finished, or Polder does not answer |
+| The plain picture, faded | Polder is stopped |
+
+Hold the pointer over the icon, or ask VoiceOver, for the state in words. Click the icon for the
+menu. Its first line, greyed out, also names the state. The items are Open Polder, Start, Stop,
+Index the documents, Show the log, Run doctor, Open at Login, and Quit. Items that do not apply
+are greyed out: you cannot choose Start while Polder runs, or Stop while it is stopped. The
+icon stays when Polder stops,
+so you can start Polder again from the menu.
+
+Quit removes the icon. Unless Polder is stopped, Quit asks what to do: **Stop Polder**, **Keep Polder
+running**, or **Cancel**. The icon sends no notifications and shows no Dock icon.
+
+The icon opens at login only when you choose **Open at Login** in its menu, or run:
+
+```bash
+./Polder.command tray --autostart on
+```
+
+This writes one file for your user account only,
+`~/Library/LaunchAgents/io.github.polder-ai.polder.tray.plist`, and does not change anything for
+other users. It takes effect at your next login. `./Polder.command tray --autostart off`, or the
+same menu item, removes the file. At login the icon appears, but Polder itself does not start:
+choose **Start** in the menu. macOS can show a "Background Items Added" notice when the file
+appears, and can list the item under the name of the Python that comes with Polder (`python3`).
+You can switch it off there too. Both are macOS behavior that has not been checked on every macOS
+version yet.
+
+One icon runs per user and install folder; a second `tray` command ends at once. The icon opens no
+port and talks only to Polder on your own computer. If the icon does not appear, or an error
+interrupts it, the file `logs/tray/tray.log` in the [data folder](#where-your-data-lives) says why.
+
 ## Update
 
 1. Stop the running Polder: `Polder.cmd stop` (Windows) or `./Polder.command stop` (macOS) in the
@@ -434,6 +492,8 @@ Watch the releases page for new versions.
 
 1. Stop Polder (see above).
 2. On Windows, if you added Polder to the Start menu, run `.\Polder.cmd shortcut --remove` first.
+   On macOS, if you chose **Open at Login** for the icon, run
+   `./Polder.command tray --autostart off` first.
 3. Delete the install folder.
 4. Delete the data folder from the table above. This removes your models, indices, and chat
    threads for good. Skip this step if you want to keep them.

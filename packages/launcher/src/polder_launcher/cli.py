@@ -1,7 +1,10 @@
 """The `polder` command: start, stop, and check a local Polder (ADR 0006 beta.1, ADR 0015).
 
-    polder start [--profile ID] [--no-browser]   start everything in the background, wait until
-                                                 the gateway answers, open the browser
+    polder start [--profile ID] [--no-browser] [--no-tray]
+                                                 start everything in the background, wait until
+                                                 the gateway answers, open the browser; on a
+                                                 macOS bundle also show the menu bar icon while
+                                                 Polder runs
     polder status                                what runs, and whether it answers
     polder index                                 index the documents (no second terminal)
     polder stop                                  stop cleanly, then report
@@ -9,8 +12,9 @@
     polder doctor                                check what Polder needs; plain-language fixes
     polder shortcut [--remove]                   (Windows bundle) add or remove the user's
                                                  Start menu shortcut
-    polder tray [--autostart on|off]             (Windows) show the status icon in the tray;
-                                                 opt in or out of starting it with Windows
+    polder tray [--autostart on|off]             (Windows, macOS) show the status icon in the
+                                                 tray or the menu bar; opt in or out of starting
+                                                 it when you sign in
 
 `polder` starts one supervisor (``tools/run-all.py --detached``) and talks to it through its
 loopback control channel; it never starts a service itself. Exit codes: 0 done, 1 failed,
@@ -109,6 +113,10 @@ class Context:
     stop_leftovers: Callable[[Leftovers, float], StopOutcome] = leftovers.stop_leftovers
     #: A ``sys.platform`` value; tests replace it to run the Windows-only commands anywhere.
     platform: str = sys.platform
+    #: The user's home folder, for the macOS LaunchAgent; ``Path.home()`` when None.
+    home: Path | None = None
+    #: Whether a macOS desktop session is there to show the menu bar icon in.
+    gui_session: Callable[[], bool] = tray.gui_session
 
 
 # C0 and C1 control characters (escape sequences included), except tab: text from the supervisor,
@@ -376,6 +384,8 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         url = found.info.gateway_url
         ctx.out(f"Polder already runs (pid {found.info.pid}){f': {url}' if url else ''}.")
         _open(ctx, installation, url, args.no_browser, setup)
+        # A second double-click brings back an icon the user quit.
+        _icon_after_start(args, ctx, installation)
         return EXIT_OK
     left, problem = _find_leftovers(ctx, found)
     if problem:
@@ -449,7 +459,38 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
             f"Starting Polder in the background. The first start {first} the models; that can "
             "take a few minutes."
         )
-    return _wait_until_ready(args, ctx, installation, proc, console, url, launch_id, setup)
+    code = _wait_until_ready(args, ctx, installation, proc, console, url, launch_id, setup)
+    # Also after a start that is slow or lost a service: Polder still runs, and the icon shows
+    # how it goes. Only a run-all that has ended gets no icon.
+    if code == EXIT_OK or proc.poll() is None:
+        _icon_after_start(args, ctx, installation)
+    return code
+
+
+def _icon_after_start(args: argparse.Namespace, ctx: Context, installation: Installation) -> None:
+    """After a start of a macOS bundle that leaves Polder running, show the menu bar icon (#236).
+
+    Not with ``--no-tray``, not from a checkout (``polder tray`` starts it there), not without a
+    desktop session (a login over SSH), and not on another system. An icon that runs already
+    keeps running; the new process sees its lock and ends. A failure here never fails the start:
+    Polder runs, the icon is extra.
+    """
+    if getattr(args, "no_tray", False) or ctx.platform != "darwin":
+        return
+    if not installation.bundle.is_bundle:
+        return
+    try:
+        if not ctx.gui_session():
+            return
+    except Exception:  # cannot tell: the icon finds out itself
+        pass
+    try:
+        spawn_icon(ctx, installation)
+    except Exception as exc:  # the icon is extra; the start went well
+        reason = printable(str(exc)) or type(exc).__name__
+        ctx.out(f"Note: the Polder icon could not be started ({reason}); Polder runs without it.")
+        return
+    ctx.out("The Polder icon is in the menu bar.")
 
 
 def _is_mine(info: RunInfo | None, launch_id: str, proc_pid: int) -> bool:
@@ -910,12 +951,68 @@ def cmd_shortcut(args: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
-def cmd_tray(args: argparse.Namespace, ctx: Context) -> int:
-    """Start the tray icon in its own windowless process, or switch its autostart (#236)."""
+#: Where the status icon exists: the Windows tray and the macOS menu bar.
+ICON_PLATFORMS = ("win32", "darwin")
+
+
+def spawn_icon(ctx: Context, installation: Installation) -> None:
+    """Start the status icon in a process of its own, with no input or output (#236).
+
+    On Windows a windowless process outside this console's and run-all's job, so closing either
+    leaves it; on macOS a new session, so closing the Terminal window leaves it. The icon allows
+    one of itself per user and installation: a second one ends at once.
+    """
+    common: dict[str, Any] = {
+        "cwd": str(installation.root),
+        "env": installation.env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    command = tray.tray_command(installation, ctx.platform)
     if ctx.platform != "win32":
-        ctx.out("The status icon exists only on Windows for now.")
+        ctx.popen(command, start_new_session=True, **common)
+        return
+    try:
+        ctx.popen(command, creationflags=tray.TRAY_CREATION_FLAGS, **common)
+    except PermissionError:
+        # This window's job does not allow breakaway (as in spawn_detached): the icon may then
+        # close with this window.
+        ctx.out(
+            "Warning: the icon could not be started outside this window's job; it may close "
+            "when this window closes."
+        )
+        flags = tray.TRAY_CREATION_FLAGS & ~tray.CREATE_BREAKAWAY_FROM_JOB
+        ctx.popen(command, creationflags=flags, **common)
+
+
+def _autostart_macos(args: argparse.Namespace, ctx: Context, installation: Installation) -> int:
+    """Switch "Open at Login": the user's LaunchAgent for the icon (takes effect at login)."""
+    agent = tray.LaunchAgent(installation, home=ctx.home)
+    autostart = tray.Autostart(agent, installation, platform=ctx.platform)
+    try:
+        if autostart.enabled() != (args.autostart == "on"):
+            autostart.toggle()
+    except OSError as exc:
+        ctx.out(f"Polder could not change {agent.path}: {printable(str(exc))}")
+        return EXIT_FAILED
+    ctx.out(
+        "The Polder icon opens at login."
+        if args.autostart == "on"
+        else "The Polder icon no longer opens at login."
+    )
+    return EXIT_OK
+
+
+def cmd_tray(args: argparse.Namespace, ctx: Context) -> int:
+    """Start the status icon in its own process, or switch its autostart (#236)."""
+    if ctx.platform not in ICON_PLATFORMS:
+        ctx.out("The status icon exists only on Windows and macOS for now.")
         return EXIT_FAILED
     installation = ctx.load()
+    if args.autostart and ctx.platform == "darwin":
+        return _autostart_macos(args, ctx, installation)
     if args.autostart:
         from polder_launcher.tray_win32 import WinRegistry
 
@@ -928,28 +1025,11 @@ def cmd_tray(args: argparse.Namespace, ctx: Context) -> int:
             else "The status icon no longer starts with Windows."
         )
         return EXIT_OK
-    # Its own process: not this console's, not run-all's job, so closing either leaves it.
-    common: dict[str, Any] = {
-        "cwd": str(installation.root),
-        "env": installation.env,
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "close_fds": True,
-    }
-    command = tray.tray_command(installation)
-    try:
-        ctx.popen(command, creationflags=tray.TRAY_CREATION_FLAGS, **common)
-    except PermissionError:
-        # This window's job does not allow breakaway (as in spawn_detached): the icon may then
-        # close with this window.
-        ctx.out(
-            "Warning: the icon could not be started outside this window's job; it may close "
-            "when this window closes."
-        )
-        flags = tray.TRAY_CREATION_FLAGS & ~tray.CREATE_BREAKAWAY_FROM_JOB
-        ctx.popen(command, creationflags=flags, **common)
-    ctx.out("The Polder icon is in the notification area of the taskbar.")
+    spawn_icon(ctx, installation)
+    if ctx.platform == "darwin":
+        ctx.out("The Polder icon is in the menu bar.")
+    else:
+        ctx.out("The Polder icon is in the notification area of the taskbar.")
     return EXIT_OK
 
 
@@ -975,6 +1055,11 @@ def build_parser() -> argparse.ArgumentParser:
     start = sub.add_parser("start", help="start Polder in the background and open the browser")
     profile_option(start)
     start.add_argument("--no-browser", action="store_true", help="do not open the browser")
+    start.add_argument(
+        "--no-tray",
+        action="store_true",
+        help="(macOS bundle) do not show Polder's status icon in the menu bar",
+    )
     start.add_argument(
         "--timeout",
         type=float,
@@ -1011,12 +1096,14 @@ def build_parser() -> argparse.ArgumentParser:
     link.add_argument("--remove", action="store_true", help="remove the Start menu shortcut")
     link.set_defaults(handler=cmd_shortcut)
 
-    icon = sub.add_parser("tray", help="(Windows) show Polder's status icon in the tray")
+    icon = sub.add_parser(
+        "tray", help="(Windows, macOS) show Polder's status icon in the tray or the menu bar"
+    )
     icon.add_argument(
         "--autostart",
         choices=("on", "off"),
         default="",
-        help="start the icon when you sign in to Windows (on), or no longer (off)",
+        help="start the icon when you sign in (on), or no longer (off); on macOS: Open at Login",
     )
     icon.set_defaults(handler=cmd_tray)
     return parser
