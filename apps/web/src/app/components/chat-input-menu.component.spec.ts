@@ -17,9 +17,9 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { ChatInputMenuComponent, type ChatInputMenuItem } from './chat-input-menu.component';
 
 const ITEMS: ChatInputMenuItem[] = [
-  { id: 'one', labelKey: 'chat.input.chatOnly', icon: 'document', testId: 'item-one' },
-  { id: 'two', labelKey: 'chat.input.chatOnly', icon: 'document', testId: 'item-two' },
-  { id: 'three', labelKey: 'chat.input.chatOnly', icon: 'document', testId: 'item-three' },
+  { id: 'one', labelKey: 'chat.input.analyzePdf', icon: 'document', testId: 'item-one' },
+  { id: 'two', labelKey: 'chat.input.analyzePdf', icon: 'document', testId: 'item-two' },
+  { id: 'three', labelKey: 'chat.input.analyzePdf', icon: 'document', testId: 'item-three' },
 ];
 
 describe('ChatInputMenuComponent', () => {
@@ -92,7 +92,7 @@ describe('ChatInputMenuComponent', () => {
       'item-three',
     ]);
     expect(items.every((el) => el.tabIndex === -1)).toBe(true);
-    expect(items[0]!.textContent?.trim()).toBe('Use in this chat only (not saved)');
+    expect(items[0]!.textContent?.trim()).toBe('Analyze a PDF (not saved)');
   });
 
   it('gives every instance its own ids', () => {

@@ -6,7 +6,9 @@
     "placeholderNamed": "Ask {{ assistant }} a question…",
     "sendLabel": "Send question",
     "more": "More actions",
-    "chatOnly": "Use in this chat only (not saved)",
+    "addToChat": "Add to this chat (only you)",
+    "addToChatHint": "Kept with this chat until the chat is deleted",
+    "analyzePdf": "Analyze a PDF (not saved)",
     "addToProject": "Add to project {{ name }} (only you)",
     "addToProjectNone": "Add to a project (first choose one under the box)",
     "addToInbox": "Add to my inbox (only you)",
@@ -23,7 +25,9 @@
     "placeholderCalculate": "What should be calculated? For example: the average price of item X",
     "placeholderIncognito": "Ask privately…",
     "addToIncognito": "Add to this incognito chat",
-    "addToIncognitoHint": "Deleted from Polder when you leave"
+    "addToIncognitoHint": "Deleted from Polder when you leave",
+    "chatFileInput": "Choose a file to add to this chat",
+    "dropOverlayChat": "Drop a file to keep it with this chat until the chat is deleted"
   },
   "filePill": {
     "group": "Attached file",
@@ -37,25 +41,47 @@
     "indexing": "Indexing…",
     "ready": "Ready to ask",
     "duplicate": "Already in this project",
+    "duplicateChat": "Already in this chat",
     "failed": "Failed: {{ reason }}",
     "gone": "The document is no longer in the project.",
+    "goneChat": "The file is no longer in this chat.",
+    "notRemoved": "removing it did not work, so it is still in this chat. {{ reason }}",
     "inboxFailed": "your inbox could not be opened. Add the file again.",
     "retry": "Try again",
     "retryLabel": "Try again to add {{ name }}",
     "removeLabel": "Remove {{ name }} from this list",
+    "deleteLabel": "Delete {{ name }} from this chat",
     "cancelLabel": "Do not add {{ name }}",
     "notReplaced": "{{ name }} was added, but the older document it replaces could not be removed. It is still in project {{ project }}; delete it there if you no longer need it.",
     "notReplacedMany": "{{ name }} was added, but {{ count }} older documents it replaces could not be removed. They are still in project {{ project }}; delete them there if you no longer need them.",
+    "notReplacedChat": "{{ name }} was added, but the older file it replaces could not be removed. It is still in this chat; remove it if you no longer need it.",
+    "notReplacedChatMany": "{{ name }} was added, but {{ count }} older files it replaces could not be removed. They are still in this chat; remove them if you no longer need them.",
+    "conflictChat": "This chat already has a file named {{ name }}, with different content. Replace the old file with this one (suggested), or keep both?",
+    "conflictChatMany": "This chat already has {{ count }} files named {{ name }}, with different content. Replace those {{ count }} files with this one (suggested), or keep them all?",
     "announce": {
       "started": "Uploading {{ name }} to project {{ project }}.",
       "ready": "{{ name }} is ready to ask about.",
       "duplicate": "{{ name }} is already in project {{ project }}.",
       "readyElsewhere": "{{ name }} is ready in project {{ project }}. To ask about it, choose that project under \"Answer from\".",
       "sharedStarted": "Adding {{ name }} to the shared documents.",
-      "sharedReady": "{{ name }} is in the shared documents and ready to ask about."
+      "sharedReady": "{{ name }} is in the shared documents and ready to ask about.",
+      "chatStarted": "Adding {{ name }} to this chat.",
+      "chatDuplicate": "{{ name }} is already in this chat.",
+      "chatRemoved": "{{ name }} removed from this chat."
     },
     "waiting": "Waiting for the next index run",
-    "indexingFiles": "Indexing… {{ done }} of {{ total }} files"
+    "indexingFiles": "Indexing… {{ done }} of {{ total }} files",
+    "chatNotReady": "this chat is not loaded. Open it again, then add the file.",
+    "error": {
+      "documentLimit": "This chat holds the maximum number of files. Remove a file to add another.",
+      "storageLimit": "Your files have reached the storage limit. Delete files from your chats or projects to free up space.",
+      "tooLarge": "The file is too large for a chat. An administrator can change the limit under Administration → Settings.",
+      "typeNotAllowed": "This file type cannot be added to a chat.",
+      "documentNotFound": "This file is no longer in this chat.",
+      "projectNotFound": "The files of this chat no longer exist.",
+      "agentUnavailable": "The document service cannot be reached. Nothing was changed. Try again later.",
+      "agentError": "The document service ran into a problem. Try again later."
+    }
   },
   "loading": {
     "label": "Composing the answer..."
@@ -74,6 +100,7 @@
   },
   "thinking": {
     "aria": "Composing the answer",
+    "readingFile": "Reading the file…",
     "phase": {
       "gatewayStart": "Question understood...",
       "confluenceFetching": "Searching Confluence...",
@@ -91,6 +118,9 @@
       "incognitoFetching": "Searching your incognito files...",
       "incognitoDone": "Incognito files read",
       "incognitoSkipped": "Incognito files skipped",
+      "conversationFetching": "Searching the files of this chat...",
+      "conversationDone": "Files of this chat read",
+      "conversationSkipped": "Files of this chat skipped",
       "fusionStart": "Combining answers...",
       "fusionStreaming": "Composing answer...",
       "calculationStart": "Understanding the calculation...",
@@ -133,7 +163,8 @@
     "moreImages": "{{ count }} more images",
     "type": {
       "filesystem": "File",
-      "project": "Project"
+      "project": "Project",
+      "conversation": "This chat"
     }
   },
   "citationPanel": {
@@ -179,7 +210,9 @@
       "weeks": "{{ count }} weeks ago",
       "oneMonth": "1 month ago",
       "months": "{{ count }} months ago"
-    }
+    },
+    "deleteFilesFailed": "The files of this chat could not be deleted. Try again later.",
+    "deleteFailed": "The chat could not be deleted. Try again later."
   },
   "project": {
     "label": "Answer from",

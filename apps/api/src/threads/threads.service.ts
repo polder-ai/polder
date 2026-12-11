@@ -10,6 +10,18 @@
  * Auto-prune: when creating a thread we delete the oldest threads beyond
  * `config.threads.lastN` for that user. Cascade on the messages FK keeps
  * the messages table in sync.
+ *
+ * Removal listeners (#413, ADR 0024): what belongs to a thread but lives
+ * elsewhere (the files of a chat, kept by ProjectsService) registers with
+ * `onRemoval`, so this service needs no import of it. An explicit delete
+ * goes through every listener's `remove`, which does its own cleanup and then
+ * deletes the rows by calling `next` inside its own critical section (so
+ * nothing of its kind can be added to the thread between its cleanup and the
+ * delete). A listener that throws, or never calls `next`, leaves the thread
+ * in place, and its error is the answer (a 503 while the filesystem agent is
+ * down). Pruning is automatic and must neither fail nor delay a request:
+ * `afterPrune` is started once the rows are gone and not awaited, and a
+ * failure there is logged (counts and the user id only) and ignored.
  */
 
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
@@ -52,9 +64,25 @@ export interface PersistMessageInput {
   uncited?: boolean;
 }
 
+/** Something that lives as long as a thread, outside the threads and messages tables. */
+export interface ThreadRemovalListener {
+  /**
+   * An explicit delete of `threadId` (the owner was checked): clean up, then call `next`, which
+   * deletes the rows (or runs the next listener). A rejection before `next` cancels the delete.
+   */
+  remove(userId: string, threadId: string, next: () => Promise<void>): Promise<void>;
+  /**
+   * After `threadIds` were pruned (their rows are gone). Started in the background, never
+   * awaited by the request that pruned; a rejection is logged.
+   */
+  afterPrune(userId: string, threadIds: string[]): Promise<void>;
+}
+
 @Injectable()
 export class ThreadsService {
   private readonly logger = new Logger(ThreadsService.name);
+
+  private readonly removalListeners = new Set<ThreadRemovalListener>();
 
   constructor(
     private readonly cfg: ConfigService,
@@ -72,6 +100,14 @@ export class ThreadsService {
         followupRelevanceThreshold: 0,
       }
     );
+  }
+
+  /** Registers `listener` for thread deletes and prunes; returns the function that removes it. */
+  onRemoval(listener: ThreadRemovalListener): () => void {
+    this.removalListeners.add(listener);
+    return () => {
+      this.removalListeners.delete(listener);
+    };
   }
 
   async list(userId: string): Promise<Thread[]> {
@@ -138,12 +174,23 @@ export class ThreadsService {
     return toThreadDto(row);
   }
 
+  /**
+   * Deletes the thread and its messages, through every removal listener's `remove` (a
+   * listener that throws leaves the thread in place, and its error is the answer).
+   */
   async remove(userId: string, threadId: string): Promise<void> {
     await this.getOwned(userId, threadId);
-    // Cascade in the migration handles messages, but be explicit so unit
-    // tests using in-memory SQLite (where FK enforcement may be off) work.
-    await this.messages.delete({ threadId });
-    await this.threads.delete({ id: threadId });
+    const deleteRows = async (): Promise<void> => {
+      // Cascade in the migration handles messages, but be explicit so unit
+      // tests using in-memory SQLite (where FK enforcement may be off) work.
+      await this.messages.delete({ threadId });
+      await this.threads.delete({ id: threadId });
+    };
+    const chain = [...this.removalListeners].reduceRight<() => Promise<void>>(
+      (next, listener) => () => listener.remove(userId, threadId, next),
+      deleteRows,
+    );
+    await chain();
   }
 
   /**
@@ -232,8 +279,9 @@ export class ThreadsService {
   }
 
   /**
-   * Removes the snippets of project `projectId` (source `project`, `metadata.projectId`) from
-   * the stored messages of `userId`'s threads, after the project was deleted (ADR 0017). With
+   * Removes the snippets of project `projectId` (source `project`, or `conversation` for the
+   * files of a chat (#413); `metadata.projectId`) from the stored messages of `userId`'s
+   * threads, after the project was deleted (ADR 0017). With
    * `documentId`, only that document's snippets (`metadata.documentId`), after the document was
    * deleted. The answer text and the citations stay; a citation whose snippet is gone shows no
    * source. Returns how many messages changed. Messages whose snippets do not parse are left
@@ -265,7 +313,7 @@ export class ThreadsService {
       const kept = snippets.filter(
         (s) =>
           !(
-            s?.source === 'project' &&
+            (s?.source === 'project' || s?.source === 'conversation') &&
             s.metadata?.['projectId'] === projectId &&
             (documentId === undefined || s.metadata?.['documentId'] === documentId)
           ),
@@ -299,6 +347,19 @@ export class ThreadsService {
       await this.messages.delete({ threadId: id });
     }
     await this.threads.delete(ids);
+    // In the background: a slow listener (the filesystem agent) must not delay a new chat.
+    for (const listener of this.removalListeners) {
+      void Promise.resolve()
+        .then(() => listener.afterPrune(userId, ids))
+        .catch((err: unknown) => {
+          this.logger.warn({
+            msg: 'pruned threads: a removal listener failed',
+            userId,
+            threads: ids.length,
+            outcome: err instanceof Error ? err.name : 'unknown',
+          });
+        });
+    }
   }
 }
 

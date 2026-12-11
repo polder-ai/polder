@@ -50,14 +50,26 @@
  * the console. When the gateway no longer knows the session, the `onEnded`
  * callback runs (the page then leaves the session and says it ended).
  *
+ * Files of a chat (#413): `threadId` is the thread the conversation on screen
+ * belongs to, and `surface` changes whenever another conversation replaces it
+ * (a new chat, another thread, incognito). `startThread()` gives an empty chat
+ * a thread before its first question, so a file has a chat to belong to. A
+ * question can wait for the chat's files (`submit` with a SubmitGate): it is
+ * shown at once with "Reading the file…" (`waitingForFiles`) and sent when the
+ * files are ready. Stop, or a file that failed, takes the question off the
+ * screen and puts it back in the composer; a new chat or another thread drops
+ * it (the user went elsewhere). `retryLast` waits the same way, through the
+ * gate the chat's files register (`useFilesGate`).
+ *
  * Texts for the user are translation keys (I18nText, under `errors.*`);
  * `error` keeps the technical reason for logs and tests.
  */
 
 import { Service, computed, inject, signal } from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
+import { TranslocoService } from '@jsverse/transloco';
 import type { Observable, Subscription } from 'rxjs';
-import { catchError, finalize, of, tap } from 'rxjs';
+import { catchError, finalize, map, of, tap, throwError } from 'rxjs';
 import type {
   AccessDeniedCode,
   AskMode,
@@ -91,6 +103,24 @@ let composerTick = 0;
 /** A composer tick no earlier text has used (ticks start at 1; 0 means "none yet"). */
 export function nextComposerTick(): number {
   return ++composerTick;
+}
+
+/**
+ * Holds a question until the chat's files can be searched (#413): resolves true when they are
+ * ready, false when one of them failed. `signal` aborts when the wait is over for another reason
+ * (Stop, a new chat, another thread); the answer no longer counts then.
+ */
+export type SubmitGate = (signal: AbortSignal) => Promise<boolean>;
+
+/**
+ * `startThread` refused: a thread is chosen whose history is not on screen (it failed to load,
+ * or is still loading), so a new thread would replace it.
+ */
+export class ChatNotReadyError extends Error {
+  constructor() {
+    super('The chat on screen is not loaded.');
+    this.name = 'ChatNotReadyError';
+  }
 }
 
 /** How far a calculation has read: `done` of `total` documents. */
@@ -149,6 +179,7 @@ export class ChatService {
   private readonly threads = inject(ThreadsService);
   private readonly config = inject(CapabilitiesService);
   private readonly access = inject(CURRENT_ACCESS);
+  private readonly i18n = inject(TranslocoService);
 
   /** Last thread loaded into the surface — used to skip redundant reloads. */
   private loadedThreadId: string | null = null;
@@ -198,6 +229,16 @@ export class ChatService {
   private readonly _incognitoPending = signal<boolean>(false);
   /** Called once when the gateway answers that the incognito session has ended. */
   private incognitoEnded: (() => void) | null = null;
+  /** `loadedThreadId` as a signal, for the chat's files; null while another thread loads. */
+  private readonly _threadId = signal<string | null>(null);
+  /** Bumped whenever another conversation replaces the one on screen. */
+  private readonly _surface = signal<number>(0);
+  /** A question waits for the chat's files (SubmitGate). */
+  private readonly _waitingForFiles = signal<boolean>(false);
+  /** The question that waits for the chat's files, so Stop can give it back. */
+  private waitingTurn: { question: string; turn: Turn } | null = null;
+  /** The gate of the chat's files while one is on its way (ChatConversationFiles). */
+  private filesGate: (() => SubmitGate | undefined) | null = null;
 
   readonly messages = this._messages.asReadonly();
   /**
@@ -231,6 +272,18 @@ export class ChatService {
       : null,
   );
 
+  /**
+   * The thread the conversation on screen belongs to: null for a new chat that has not been
+   * saved yet, and while another thread's history loads.
+   */
+  readonly threadId = this._threadId.asReadonly();
+
+  /** Changes whenever another conversation replaces the one on screen (new chat, thread, incognito). */
+  readonly surface = this._surface.asReadonly();
+
+  /** The question on screen waits until the chat's files are ready ("Reading the file…"). */
+  readonly waitingForFiles = this._waitingForFiles.asReadonly();
+
   /** True while the conversation on screen is an incognito one (#252). */
   readonly incognito = computed<boolean>(() => this._incognitoSid() !== null);
 
@@ -257,15 +310,66 @@ export class ChatService {
   /**
    * Submit a user question; `calculate` asks for a calculation over the
    * selected project's documents. If a stream is in flight, abort it and start
-   * a new one (abort-and-replace; we never queue).
+   * a new one (abort-and-replace; we never queue). With a `gate` the question is
+   * shown at once and sent once the gate lets it through (see SubmitGate).
    */
-  submit(question: string, mode: AskMode = 'answer'): void {
+  submit(question: string, mode: AskMode = 'answer', gate?: SubmitGate): void {
     const trimmed = question.trim();
     if (!trimmed || this.askBlocked() || this._incognitoPending()) {
       return;
     }
     this.lastMode = mode;
-    this.runLocalSubmit(trimmed, mode);
+    const turn = this.beginTurn(trimmed);
+    if (!gate) {
+      this.sendTurn(trimmed, mode, turn);
+      return;
+    }
+    this._waitingForFiles.set(true);
+    this.waitingTurn = { question: trimmed, turn };
+    const settle = (ok: boolean): void => {
+      // Stopped, or replaced by another conversation or question: nothing more to do.
+      if (turn.abort.signal.aborted || this.currentAbort !== turn.abort) {
+        return;
+      }
+      this.waitingTurn = null;
+      this._waitingForFiles.set(false);
+      if (ok) {
+        this.sendTurn(trimmed, mode, turn);
+      } else {
+        this.giveBack(trimmed, turn);
+      }
+    };
+    gate(turn.abort.signal).then(settle, () => settle(false));
+  }
+
+  /**
+   * Gives the empty chat on screen a thread (POST /api/threads) and binds the surface to it
+   * without reloading it, so a file can belong to the chat before its first question (#413).
+   * The thread shows as "New chat" (in the user's language) until that question names it.
+   * Fails with ChatNotReadyError while a chosen thread is not on screen, and when the chat is
+   * incognito or was replaced while the thread was made: that thread is then deleted again.
+   * Callers let the call finish (no unsubscribe), so a thread the gateway made is never left
+   * behind empty.
+   */
+  startThread(): Observable<string> {
+    if (this.loadedThreadId !== null || this.threads.activeThreadId() !== null) {
+      return throwError(() => new ChatNotReadyError());
+    }
+    const surface = this._surface();
+    // Titled in the user's language until the first question names it (the gateway renames
+    // a thread without messages then).
+    const title = this.i18n.translate('shell.sidebar.newChat');
+    return this.api.createThread({ title }).pipe(
+      map(({ thread }) => {
+        if (surface !== this._surface() || this.loadedThreadId !== null || this.incognito()) {
+          this.api.deleteThread(thread.id).subscribe({ error: () => undefined });
+          throw new Error('The conversation changed while its thread was made.');
+        }
+        this.bindThread(thread.id);
+        this.threads.adoptThread(thread);
+        return thread.id;
+      }),
+    );
   }
 
   /**
@@ -277,7 +381,7 @@ export class ChatService {
     this._incognitoPending.set(false);
     this.threads.selectThread(null);
     this.clearForNewChat();
-    this.loadedThreadId = null;
+    this.bindThread(null);
     this._incognitoSid.set(sid);
     this.incognitoEnded = onEnded;
   }
@@ -311,9 +415,26 @@ export class ChatService {
     this._selectedProjectId.set(id);
   }
 
-  /** Abort the in-flight stream; partial content + cancelled marker stay. */
+  /**
+   * The chat's files register their gate (null when they go), so a retry waits for a file
+   * that is still on its way, as a question from the composer does.
+   */
+  useFilesGate(gate: (() => SubmitGate | undefined) | null): void {
+    this.filesGate = gate;
+  }
+
+  /**
+   * Abort the in-flight stream; partial content + cancelled marker stay. A question that still
+   * waits for the chat's files was never sent: it leaves the screen and goes back into the
+   * composer.
+   */
   cancel(): void {
     if (!this._streaming()) {
+      return;
+    }
+    const waiting = this.waitingTurn;
+    if (waiting) {
+      this.giveBack(waiting.question, waiting.turn);
       return;
     }
     this.abortInternal({ markCancelled: true });
@@ -345,7 +466,8 @@ export class ChatService {
       return;
     }
     this.clearError();
-    this.submit(lastUser.content, this.lastMode);
+    const gate = this.lastMode === 'answer' && !this.incognito() ? this.filesGate?.() : undefined;
+    this.submit(lastUser.content, this.lastMode, gate);
   }
 
   /**
@@ -383,7 +505,8 @@ export class ChatService {
     this._error.set(null);
     this._accessNotice.set(null);
     this.currentAssistantId = null;
-    this.loadedThreadId = null;
+    this.bindThread(null);
+    this._surface.update((n) => n + 1);
   }
 
   /** Closes the inline policy-403 notice. */
@@ -403,6 +526,16 @@ export class ChatService {
       this.finalizeStream();
     }
     this._error.set(null);
+    // Another conversation is coming: the files of the one on screen go now, those of the
+    // next one come with its history. `loadedThreadId` stays (the resource compares with it).
+    this._threadId.set(null);
+    this._surface.update((n) => n + 1);
+  }
+
+  /** Binds the surface to thread `id` (null: no thread yet). */
+  private bindThread(id: string | null): void {
+    this.loadedThreadId = id;
+    this._threadId.set(id);
   }
 
   /**
@@ -415,17 +548,24 @@ export class ChatService {
       tap({
         next: (history) => {
           this._messages.set(history.messages.map(threadMessageToChatMessage));
-          this.loadedThreadId = id;
+          this.bindThread(id);
         },
         error: (err: unknown) => this._error.set(this.describeError(err)),
       }),
     );
   }
 
-  private runLocalSubmit(question: string, mode: AskMode): void {
+  /**
+   * Shows the question with the answer's placeholder and makes it the turn in flight (a turn
+   * still in flight is cancelled). Nothing is sent yet: see sendTurn.
+   */
+  private beginTurn(question: string): Turn {
     if (this._streaming()) {
       this.abortInternal({ markCancelled: true });
     }
+    // A question that waited for files is replaced (abort-and-replace), not given back.
+    this.waitingTurn = null;
+    this._waitingForFiles.set(false);
     const userMsg = this.makeUserMsg(question);
     const assistantMsg = this.makeAssistantPlaceholder();
     this.currentAssistantId = assistantMsg.id;
@@ -438,7 +578,26 @@ export class ChatService {
     this._streaming.set(true);
     this._phase.set(null);
     this._progress.set(null);
+    const abort = new AbortController();
+    this.currentAbort = abort;
+    return { userMsg, assistantMsg, abort };
+  }
 
+  /**
+   * The files a question waited for did not get ready: the question and its placeholder leave
+   * the surface and the question goes back into the composer (the file's chip says why).
+   */
+  private giveBack(question: string, turn: Turn): void {
+    const ids = [turn.userMsg.id, turn.assistantMsg.id];
+    this._messages.update((msgs) => msgs.filter((m) => !ids.includes(m.id)));
+    this._composerRestore.set({ tick: nextComposerTick(), value: question });
+    this.abortInternal({ markCancelled: false });
+    this.finalizeStream();
+  }
+
+  /** Sends the turn's question and streams the answer into its placeholder. */
+  private sendTurn(question: string, mode: AskMode, turn: Turn): void {
+    const { userMsg, assistantMsg } = turn;
     const incognitoSid = this._incognitoSid();
     const activeThread = this.threads.activeThreadId();
     const projectId = this.projectId();
@@ -449,8 +608,7 @@ export class ChatService {
       ...(projectId ? { projectId } : {}),
       ...(mode === 'calculate' ? { mode } : {}),
     };
-    const ac = new AbortController();
-    this.currentAbort = ac;
+    const ac = turn.abort;
 
     // Incognito: the question only, to the session's route (nothing is saved).
     const events = incognitoSid
@@ -514,7 +672,7 @@ export class ChatService {
         });
         if (evt.thread && !this.incognito()) {
           // Persist-side effect: align active thread + refresh sidebar list.
-          this.loadedThreadId = evt.thread.threadId;
+          this.bindThread(evt.thread.threadId);
           this.threads.onChatDoneWithThread(evt.thread.threadId);
         }
         // Done arrived but the assistant produced no answer after agent
@@ -525,7 +683,7 @@ export class ChatService {
         if (evt.threadId && !this.incognito()) {
           // The stream ends without `done`, but the question was stored: bind to its thread
           // and refresh the list as `done` would, so the next question does not start another.
-          this.loadedThreadId = evt.threadId;
+          this.bindThread(evt.threadId);
           this.threads.onChatDoneWithThread(evt.threadId);
         }
         this.handleErrorEvent(evt);
@@ -753,6 +911,8 @@ export class ChatService {
   }
 
   private finalizeStream(): void {
+    this.waitingTurn = null;
+    this._waitingForFiles.set(false);
     this.currentAbort = null;
     this.currentSub = null;
     this.currentAssistantId = null;
@@ -797,6 +957,13 @@ export class ChatService {
       createdAt: Date.now(),
     };
   }
+}
+
+/** A question on screen with its answer's placeholder, and the handle that stops it. */
+interface Turn {
+  userMsg: ChatMessage;
+  assistantMsg: ChatMessage;
+  abort: AbortController;
 }
 
 /** Maps a persisted ThreadMessage to the in-memory ChatMessage shape. */

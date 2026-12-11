@@ -156,3 +156,50 @@ describe('SourcesListComponent with project documents', () => {
     expect(root.querySelector('[data-testid="image-unavailable"]')).toBeNull();
   });
 });
+
+describe('SourcesListComponent with the files of this chat (#413)', () => {
+  let fixture: ComponentFixture<SourcesListComponent>;
+  let root: HTMLElement;
+
+  function file(id: string, documentId: string, title: string): Snippet {
+    return {
+      id,
+      source: 'conversation',
+      title,
+      url: '',
+      score: 0.6,
+      text: 'Clause 4 applies.',
+      metadata: { projectId: 'p-chat', documentId },
+      images: [{ id: `img-${id}`, url: '/api/media/project/x', fileName: 'x.png' }],
+    };
+  }
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [SourcesListComponent] });
+    fixture = TestBed.createComponent(SourcesListComponent);
+    root = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('snippets', [
+      file('cnv-1-0', 'doc-a', 'Contract.pdf'),
+      file('cnv-1-1', 'doc-a', 'Contract.pdf'),
+      file('cnv-2-0', 'doc-b', 'Contract.pdf'),
+    ]);
+    fixture.detectChanges();
+    (root.querySelector('.sources-toggle') as HTMLButtonElement).click();
+    fixture.detectChanges();
+  });
+
+  afterEach(() => fixture.destroy());
+
+  it('badges it "This chat", by its name, with no link, copy or images', () => {
+    const row = root.querySelector('.source-rows > li') as HTMLElement;
+    expect(row.querySelector('.source-badge')?.textContent?.trim()).toBe('This chat');
+    expect(row.querySelector('.source-title')?.textContent?.trim()).toBe('Contract.pdf');
+    expect(root.querySelector('[href]')).toBeNull();
+    expect(root.querySelector('.action-btn')).toBeNull();
+    expect(root.querySelector('img')).toBeNull();
+  });
+
+  it('groups by document, keeping two files with the same name apart', () => {
+    expect(root.querySelectorAll('.source-rows > li').length).toBe(2);
+  });
+});

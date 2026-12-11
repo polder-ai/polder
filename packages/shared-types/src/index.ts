@@ -20,12 +20,14 @@ export type AgentSource = (typeof AGENT_SOURCES)[number];
 
 /**
  * Where a snippet came from: an agent source, `project` for a user's own
- * project documents (see "Projects" below), or `incognito` for the files of
- * the caller's incognito session (ADR 0020). Deliberately not part of
- * AGENT_SOURCES: neither is something a role grants, so role forms, the
- * access import/export and EffectiveAccess keep using AgentSource.
+ * project documents (see "Projects" below), `incognito` for the files of
+ * the caller's incognito session (ADR 0020), or `conversation` for the files
+ * added to the chat (thread) the question belongs to (#413; see "Files of a
+ * chat" below). Deliberately not part of AGENT_SOURCES: none is something a
+ * role grants, so role forms, the access import/export and EffectiveAccess
+ * keep using AgentSource.
  */
-export type RetrievalSource = AgentSource | 'project' | 'incognito';
+export type RetrievalSource = AgentSource | 'project' | 'incognito' | 'conversation';
 
 /**
  * Agent ids are lowercase: a letter, then letters, digits, and hyphens. Same
@@ -53,18 +55,19 @@ export function isSnippetId(token: string): boolean {
 export interface Snippet {
   /**
    * Synthetic id assigned by the gateway, e.g. "conf-1", "jira-PROJ-12-0",
-   * "fs-2-19", "prj-1-4", "inc-1-4". Always matches SNIPPET_ID_PATTERN.
+   * "fs-2-19", "prj-1-4", "inc-1-4", "cnv-1-4". Always matches SNIPPET_ID_PATTERN.
    */
   id: string;
   source: RetrievalSource;
   /**
-   * For `project`: the document's display name (ProjectDocument.name). For
-   * `incognito`: the upload's display name (Upload.name).
+   * For `project` and `conversation`: the document's display name
+   * (ProjectDocument.name). For `incognito`: the upload's display name
+   * (Upload.name).
    */
   title: string;
   /**
-   * For `project` and `incognito`: '' (no link to the original in beta.1;
-   * never a local path).
+   * For `project`, `incognito` and `conversation`: '' (no link to the
+   * original in beta.1; never a local path).
    */
   url: string;
   /** Relevance score as returned by the source agent (not normalized across sources). */
@@ -73,7 +76,8 @@ export interface Snippet {
   text: string;
   /**
    * Source-specific extras: issue_key for jira, page_id+space_key for
-   * confluence, projectId+documentId for project, uploadId for incognito.
+   * confluence, projectId+documentId for project and for conversation (the
+   * chat's own project), uploadId for incognito.
    */
   metadata: Record<string, string | number | null>;
   /** Images that belong to this evidence chunk, served via the API media proxy. Absent for text-only snippets and for pre-existing persisted messages. */
@@ -172,7 +176,8 @@ export interface AskMeta {
   durationMs: number;
   /**
    * Per-source wall-clock; null means the source was skipped or failed. With
-   * a projectId, the only key is `project`.
+   * a projectId, the only key is `project`, plus `conversation` when the
+   * chat has files (#413; POST /api/chat/stream only).
    */
   agentLatencies: Partial<Record<RetrievalSource, number | null>>;
   fusionLatencyMs: number;
@@ -379,6 +384,15 @@ export interface RenameThreadRequest {
   title: string;
 }
 
+/**
+ * DELETE /api/threads/:id answers 204. When the chat has files (#413, see
+ * "Files of a chat"), the gateway deletes them at the filesystem agent first.
+ * If the agent cannot be reached, the route answers 503
+ * `project_agent_unavailable` and nothing is deleted: not the files, not the
+ * chat. The caller may try again. While projects are turned off the chat is
+ * deleted anyway, and the gateway removes its files later.
+ */
+
 /** Identity surface — read by the web app on bootstrap to learn the current user id. The API may issue a fresh UUID when none is present. */
 export interface WhoAmIResponse {
   userId: string;
@@ -530,6 +544,9 @@ export interface FusionResponse {
  * a projectId the gateway emits `agent.project.*` instead of the agent phases.
  * On POST /api/incognito/sessions/:sid/chat/stream (ADR 0020) it emits
  * `agent.incognito.*` for the session's files next to the agent phases.
+ * When the request's thread has files (#413, see "Files of a chat"), it
+ * emits `agent.conversation.*` for the chat's files next to the other
+ * retrieval phases.
  *
  * A calculation (AskRequest.mode `calculate`, ADR 0023) emits only the
  * `calculation.*` phases: `calculation.start` once, `calculation.reading`
@@ -553,6 +570,9 @@ export type StreamPhase =
   | 'agent.incognito.fetching'
   | 'agent.incognito.done'
   | 'agent.incognito.skipped'
+  | 'agent.conversation.fetching'
+  | 'agent.conversation.done'
+  | 'agent.conversation.skipped'
   | 'fusion.start'
   | 'fusion.streaming'
   | 'calculation.start'
@@ -1047,6 +1067,10 @@ export interface DocumentJobStatus {
  *   POST   /api/projects            CreateProjectRequest → 201 CreateProjectResponse
  *   POST   /api/projects/inbox  (no body; ADR 0020)     → 201 CreateProjectResponse
  *                                                   (200 when it exists)
+ *   POST   /api/projects/conversations/:threadId  (no body; #413)
+ *                                                 → 201 CreateProjectResponse
+ *                                                   (200 when it exists)
+ *   GET    /api/projects/conversations/:threadId  → ProjectDetailResponse
  *   GET    /api/projects/:pid                     → ProjectDetailResponse
  *   PATCH  /api/projects/:pid       RenameProjectRequest → RenameProjectResponse
  *   DELETE /api/projects/:pid                     → DeleteProjectResponse
@@ -1060,6 +1084,27 @@ export interface DocumentJobStatus {
  * The web app polls GET /api/projects/:pid until no document is in a
  * PROJECT_DOCUMENT_PENDING_STATUSES status. Ids are UUIDv4 strings
  * (PROJECT_ID_PATTERN) generated by the gateway; times are epoch millis.
+ *
+ * Files of a chat (#413): a file added to a normal (not incognito) chat is
+ * stored in a hidden project bound to that chat's thread, at most one per
+ * thread. POST /api/projects/conversations/:threadId finds or creates it
+ * (201 when created, 200 when it already existed); its documents then go
+ * through POST /api/projects/:pid/documents like any project upload, the
+ * web app polls them with GET /api/projects/:pid, and removes one with
+ * DELETE /api/projects/:pid/documents/:did. It is no ordinary project: it is
+ * not listed, PATCH and DELETE /api/projects/:pid answer 404
+ * `project_not_found` for it, and so does `projectId` on POST /api/ask and
+ * /api/chat/stream. Once the chat is deleted, an upload to it answers 404
+ * `thread_not_found`. GET
+ * /api/projects/conversations/:threadId answers the chat's project and its
+ * documents, or 404 `project_not_found` while the chat has no files. Both
+ * routes answer like the other project routes: 404 `projects_disabled`
+ * while projects are off, the policy 403 `feature_not_granted` without the
+ * `documents` feature,
+ * and 404 `thread_not_found` for an unknown thread or a thread of another
+ * user. A question on that thread (AskRequest.threadId; AskRequest itself
+ * does not change) searches the chat's files as RetrievalSource
+ * `conversation` in addition to its usual sources.
  */
 
 /** Shape of a project id and a project document id: a lowercase UUIDv4, as crypto.randomUUID() produces. */
@@ -2107,15 +2152,18 @@ export interface AccessAdminErrorBody {
  *   - `projects_disabled` (404): any /api/projects route while
  *     `projects.enabled` is false in polder.yaml;
  *   - `project_not_found` (404): unknown project id, or a project of another
- *     user (also for `projectId` on POST /api/ask and /api/chat/stream);
+ *     user (also for `projectId` on POST /api/ask and /api/chat/stream, and
+ *     for GET /api/projects/conversations/:threadId while the chat has no
+ *     files); also the hidden project of a chat (#413) as `projectId` and on
+ *     PATCH and DELETE /api/projects/:pid;
  *   - `project_document_not_found` (404): unknown document id in this project;
  *   - `project_name_invalid` (400): the trimmed name is empty, longer than
  *     PROJECT_NAME_MAX_LENGTH, or does not match PROJECT_NAME_PATTERN;
  *   - `project_sources_conflict` (400): an ask or chat request with both
  *     `projectId` and `sources`;
  *   - `project_limit_reached` (409): the user already has
- *     `projects.maxProjectsPerUser` projects (the personal inbox does not
- *     count);
+ *     `projects.maxProjectsPerUser` projects (the personal inbox and the
+ *     hidden projects that hold the files of a chat, #413, do not count);
  *   - `project_inbox_rename_refused` (409): PATCH /api/projects/:pid on the
  *     caller's personal inbox (Project.inbox, ADR 0020); the web app names
  *     the inbox in its own language;

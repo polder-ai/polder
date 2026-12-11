@@ -1,7 +1,9 @@
 /**
  * ChatStreamService — orchestrates the streaming /api/chat/stream flow.
  *
- *   1. resolve or create a thread and persist the user message
+ *   1. resolve or create a thread and persist the user message; an existing
+ *      thread without messages (created before its first question, for
+ *      example to hold a file) gets its title from the question, as a new one
  *   2. emit `gateway.start`; if the question asks who the assistant is ("what
  *      is your name?", see common/assistant-intent.ts), emit the configured
  *      name as the answer and a `done` carrying `answerCode: 'identity'`,
@@ -13,7 +15,12 @@
  *      `projectId`, search only that project instead (one `project`
  *      retrieval, `agent.project.*` phases, no agent; the controller checked
  *      ownership); a failed project search is a skipped step like a failed
- *      agent
+ *      agent. In a thread whose hidden project holds files (#413, ADR 0024),
+ *      and for a user with the `documents` feature (`ctx.documents`), that
+ *      project is searched too, next to the agents or the project: source
+ *      `conversation`, `agent.conversation.*` phases. Rerank orders its hits
+ *      but never cuts them; the other sources keep their cut
+ *      (`rerank.topKAfterRerank`, none for a project question)
  *   4. emit `fusion.start` with the total snippet count
  *   5. if 0 snippets: emit the `no_results` fallback answer (in the
  *      configured `language`) and a `done` carrying
@@ -60,7 +67,13 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { IDENTITY_ANSWER_CODE, NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
-import { projectCoverageNote, projectSearch, rerankTopK } from '../ask/project-retrieval';
+import {
+  afterRerank,
+  conversationSearch,
+  projectCoverageNote,
+  projectSearch,
+  rerankTopK,
+} from '../ask/project-retrieval';
 import {
   answerText,
   DEFAULT_LANGUAGE,
@@ -89,6 +102,11 @@ export interface ChatStreamContext {
    * legacy / test path.
    */
   sources?: AgentSource[];
+  /**
+   * True when the user has the `documents` feature: only then are the files of the thread
+   * (#413) searched. The controller reads it from the user's EffectiveAccess.
+   */
+  documents?: boolean;
 }
 
 @Injectable()
@@ -128,6 +146,8 @@ export class ChatStreamService {
       let fusionSub: { unsubscribe(): void } | null = null;
       let resolvedThreadId: string | undefined;
       let threadSummary: string | undefined;
+      /** The thread's project when it holds files and the user may search them (#413). */
+      let conversationProjectId: string | null = null;
 
       // An error that ends the stream names the thread the question was stored in: no `done`
       // follows to carry it, and the web app would otherwise not know a new thread (#318).
@@ -180,9 +200,16 @@ export class ChatStreamService {
       const runSetup = async (): Promise<void> => {
         if (!userId) return;
         if (req.threadId) {
-          await this.threads.getOwned(userId, req.threadId);
+          const thread = await this.threads.getOwned(userId, req.threadId);
           resolvedThreadId = req.threadId;
           threadSummary = await this.threads.buildThreadSummary(resolvedThreadId);
+          if (this.projects?.enabled && ctx.documents === true) {
+            conversationProjectId = await this.projects.conversationProjectId(userId, req.threadId);
+          }
+          // A thread made before its first question (to hold a file) is named by that question.
+          if (thread?.messageCount === 0) {
+            await this.threads.rename(userId, req.threadId, this.threads.deriveTitle(req.question));
+          }
         } else {
           const created = await this.threads.create(userId, this.threads.deriveTitle(req.question));
           resolvedThreadId = created.id;
@@ -240,6 +267,14 @@ export class ChatStreamService {
                     requestId,
                     signal: controller.signal,
                   }),
+            conversation:
+              conversationProjectId === null
+                ? undefined
+                : conversationSearch(this.projects, userId, conversationProjectId, req.question, {
+                    topK: req.topK,
+                    requestId,
+                    signal: controller.signal,
+                  }),
           })
           .subscribe({
             next: (evt) => {
@@ -281,8 +316,15 @@ export class ChatStreamService {
                   if (cancelled) return;
                   // Replace the snippets buffer in place so the rest of
                   // the pipeline (fusion call, persistence, DoneEvent
-                  // payload) sees the rerankered ordering.
-                  snippets.splice(0, snippets.length, ...rerankOutcome.snippets);
+                  // payload) sees the rerankered ordering. The chat's own
+                  // files are never cut; the other sources are (#413).
+                  const kept = afterRerank(rerankOutcome.snippets, {
+                    projectId: req.projectId,
+                    applied: rerankOutcome.applied,
+                    // The rerank service's own cut (undefined on a hand-built stub).
+                    topKAfterRerank: this.rerank.topKAfterRerank,
+                  });
+                  snippets.splice(0, snippets.length, ...kept);
 
                   // 3b) fusion.start (after rerank so snippetCount reflects
                   // the post-rerank top-K).

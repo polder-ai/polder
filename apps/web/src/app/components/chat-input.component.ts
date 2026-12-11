@@ -14,13 +14,19 @@
  * `stopAnswer`; Enter while streaming does nothing and the text stays. When
  * the answer ends and the button had focus, focus moves to the textarea.
  *
- * With `attachEnabled` the menu offers "Use in this chat only (not saved)",
- * which opens the hidden file input; selecting (or dropping onto the
- * composer) a PDF emits an `attach` event with the `File`. The parent owns the
- * attached-file state (it also renders the file-pill above the composer and
- * runs the tool-picker on submit). With `attachEnabled` false (the user's role
- * grants no document analysis) that item, its file input and the drop-zone are
- * gone.
+ * With `chatFilesEnabled` (a normal chat whose files can be kept, #413) the
+ * menu's first item is "Add to this chat (only you)", which opens its own
+ * hidden file input (limited to `projectAccept`) and emits `attachToChat` with
+ * the `File`; a file dropped onto the composer goes there too. The parent owns
+ * the upload and its chips. Never in an incognito chat.
+ *
+ * With `attachEnabled` the menu offers "Analyze a PDF (not saved)", which
+ * opens the hidden PDF input; selecting a PDF (or dropping one, while chat
+ * files are off) emits an `attach` event with the `File`. The parent owns the
+ * attached-file state (the file-pill above the composer and the tool picker,
+ * which it opens at once). With `attachEnabled` false (the user's role
+ * grants no document analysis) that item and its file input are gone, and
+ * the drop-zone with it unless chat files take the drop.
  *
  * With `projectUpload` the menu also offers "Add to project <name> (only
  * you)", which opens a second hidden file input (limited to `projectAccept`)
@@ -85,9 +91,17 @@ const LINE_HEIGHT_PX = 24;
 const VERTICAL_PADDING_PX = 8; // 4px top + 4px bottom
 const MAX_HEIGHT_PX = MAX_ROWS * LINE_HEIGHT_PX + VERTICAL_PADDING_PX;
 
+const ADD_TO_CHAT: ChatInputMenuItem = {
+  id: 'add-to-chat',
+  labelKey: 'chat.input.addToChat',
+  hintKey: 'chat.input.addToChatHint',
+  icon: 'project',
+  testId: 'composer-add-to-chat',
+};
+
 const ANALYZE_PDF: ChatInputMenuItem = {
   id: 'analyze-pdf',
-  labelKey: 'chat.input.chatOnly',
+  labelKey: 'chat.input.analyzePdf',
   icon: 'document',
   testId: 'composer-attach',
 };
@@ -184,6 +198,18 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
             (change)="onFileChange($event)"
           />
         }
+        @if (chatFilesOn()) {
+          <input
+            #chatFileInput
+            type="file"
+            class="visually-hidden"
+            tabindex="-1"
+            data-testid="composer-chat-file-input"
+            [attr.aria-label]="'chat.input.chatFileInput' | transloco"
+            [attr.accept]="projectAccept()"
+            (change)="onChatFileChange($event)"
+          />
+        }
         @if (projectUpload()) {
           <input
             #projectFileInput
@@ -250,7 +276,9 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
 
       @if (dragOver()) {
         <div class="drop-overlay" aria-hidden="true">
-          {{ 'chat.input.dropOverlay' | transloco }}
+          {{
+            (chatFilesOn() ? 'chat.input.dropOverlayChat' : 'chat.input.dropOverlay') | transloco
+          }}
         </div>
       }
     </form>
@@ -424,6 +452,8 @@ export class ChatInputComponent {
   readonly streaming = input<boolean>(false);
   /** False hides the menu item and ignores dropped files (no document analysis). */
   readonly attachEnabled = input<boolean>(true);
+  /** The menu offers "Add to this chat" and dropped files go there (#413); ignored in incognito. */
+  readonly chatFilesEnabled = input<boolean>(false);
   /**
    * Onboarding chip lifts a prompt into the textarea by writing
    * to this input. The parent sends a new object per pick (with a bumped
@@ -457,6 +487,8 @@ export class ChatInputComponent {
   readonly submitCalculation = output<string>();
   /** Fires when the user picks (or drops) a file in the composer. */
   readonly attach = output<File>();
+  /** Fires when the user picks or drops a file to keep with this chat (#413). */
+  readonly attachToChat = output<File>();
   /** Fires when the user picks a file to add to the selected project. */
   readonly attachToProject = output<File>();
   /** Fires when the user picks a file to add to the shared documents folder. */
@@ -466,9 +498,22 @@ export class ChatInputComponent {
   /** Fires when the user presses Stop while an answer streams. */
   readonly stopAnswer = output<void>();
 
+  /** Files can be added to this chat: offered, and not an incognito chat. */
+  protected readonly chatFilesOn = computed<boolean>(
+    () => this.chatFilesEnabled() && !this.incognito(),
+  );
+
+  /** A dropped file has somewhere to go. */
+  private readonly dropEnabled = computed<boolean>(
+    () => this.chatFilesOn() || this.attachEnabled(),
+  );
+
   /** Entries of the "+" menu; the menu is gone when there are none. */
   readonly menuItems = computed<readonly ChatInputMenuItem[]>(() => {
     const items: ChatInputMenuItem[] = [];
+    if (this.chatFilesOn()) {
+      items.push(ADD_TO_CHAT);
+    }
     if (this.attachEnabled()) {
       items.push(ANALYZE_PDF);
     }
@@ -550,6 +595,7 @@ export class ChatInputComponent {
   readonly dragOver = signal<boolean>(false);
   readonly textarea = viewChild<ElementRef<HTMLTextAreaElement>>('textarea');
   readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
+  readonly chatFileInput = viewChild<ElementRef<HTMLInputElement>>('chatFileInput');
   readonly projectFileInput = viewChild<ElementRef<HTMLInputElement>>('projectFileInput');
   readonly sharedFileInput = viewChild<ElementRef<HTMLInputElement>>('sharedFileInput');
   private readonly action = viewChild<ElementRef<HTMLButtonElement>>('action');
@@ -653,6 +699,9 @@ export class ChatInputComponent {
 
   onMenuPick(id: string): void {
     switch (id) {
+      case ADD_TO_CHAT.id:
+        this.onChatAttachClick();
+        break;
       case ANALYZE_PDF.id:
         this.onAttachClick();
         break;
@@ -717,6 +766,26 @@ export class ChatInputComponent {
     input.click();
   }
 
+  onChatAttachClick(): void {
+    if (this.disabled() || !this.chatFilesOn()) {
+      return;
+    }
+    const input = this.chatFileInput()?.nativeElement;
+    if (!input) {
+      return;
+    }
+    input.value = '';
+    input.click();
+  }
+
+  onChatFileChange(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (file) {
+      this.attachToChat.emit(file);
+    }
+  }
+
   onProjectAttachClick(): void {
     const target = this.incognito() || this.projectName() !== null || this.inboxUpload();
     if (this.disabled() || !this.projectUpload() || !target) {
@@ -747,7 +816,7 @@ export class ChatInputComponent {
   }
 
   onDragEnter(event: DragEvent): void {
-    if (this.disabled() || !this.attachEnabled()) {
+    if (this.disabled() || !this.dropEnabled()) {
       return;
     }
     if (!this.hasFiles(event)) {
@@ -758,7 +827,7 @@ export class ChatInputComponent {
   }
 
   onDragOver(event: DragEvent): void {
-    if (this.disabled() || !this.attachEnabled()) {
+    if (this.disabled() || !this.dropEnabled()) {
       return;
     }
     if (!this.hasFiles(event)) {
@@ -784,15 +853,21 @@ export class ChatInputComponent {
     this.dragOver.set(false);
   }
 
+  /** A dropped file: kept with this chat when it can be, else analyzed (a PDF). */
   onDrop(event: DragEvent): void {
-    if (this.disabled() || !this.attachEnabled()) {
+    if (this.disabled() || !this.dropEnabled()) {
       this.dragOver.set(false);
       return;
     }
     event.preventDefault();
     this.dragOver.set(false);
     const file = event.dataTransfer?.files?.[0];
-    if (file) {
+    if (!file) {
+      return;
+    }
+    if (this.chatFilesOn()) {
+      this.attachToChat.emit(file);
+    } else {
       this.attach.emit(file);
     }
   }

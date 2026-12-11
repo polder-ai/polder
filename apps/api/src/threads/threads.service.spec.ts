@@ -1,14 +1,17 @@
 /**
  * Unit tests for ThreadsService against an in-memory SQLite DataSource.
- * Covers create/list/rename/delete, ownership filtering and auto-prune.
+ * Covers create/list/rename/delete, ownership filtering and auto-prune, the
+ * removal listeners (#413: a delete waits for them and stops when one fails, a
+ * prune tells them afterwards and ignores their failure), and the snippet
+ * purge for `project` and `conversation` snippets.
  */
 
 import { ConfigService } from '@nestjs/config';
-import { NotFoundException } from '@nestjs/common';
+import { Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { Snippet } from '@polder-ai/shared-types';
 import { DataSource } from 'typeorm';
 
-import { ThreadsService } from './threads.service';
+import { type ThreadRemovalListener, ThreadsService } from './threads.service';
 import { createInMemoryDataSource } from '../persistence/test-utils';
 import { UserEntity } from '../persistence/entities/user.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
@@ -104,6 +107,143 @@ describe('ThreadsService', () => {
     expect(list).toHaveLength(3);
     // Oldest (created[0]) was pruned.
     expect(list.map((t) => t.id)).not.toContain(created[0]);
+  });
+
+  describe('removal listeners (#413)', () => {
+    function listener(over: Partial<ThreadRemovalListener> = {}): {
+      remove: jest.Mock;
+      afterPrune: jest.Mock;
+    } {
+      return {
+        remove: jest.fn(
+          over.remove ?? (async (_u: string, _t: string, next: () => Promise<void>) => next()),
+        ),
+        afterPrune: jest.fn(over.afterPrune ?? (async () => undefined)),
+      };
+    }
+
+    it('a delete runs the listener while the thread exists; the rows go when it calls next', async () => {
+      const { svc } = buildSvc(ds);
+      const t = await svc.create('user-a', 'chat');
+      await svc.persistMessage({ threadId: t.id, role: 'user', content: 'hi' });
+      const seen: number[] = [];
+      const count = () => ds.getRepository(ThreadEntity).countBy({ id: t.id });
+      const l = listener({
+        remove: async (_u, _t, next) => {
+          seen.push(await count());
+          await next();
+          // Still inside the listener (its critical section): the rows are gone.
+          seen.push(await count());
+        },
+      });
+      svc.onRemoval(l);
+      await svc.remove('user-a', t.id);
+      expect(l.remove).toHaveBeenCalledWith('user-a', t.id, expect.any(Function));
+      expect(seen).toEqual([1, 0]);
+      expect(await ds.getRepository(MessageEntity).countBy({ threadId: t.id })).toBe(0);
+      expect(l.afterPrune).not.toHaveBeenCalled();
+    });
+
+    it('two listeners nest: the outer one’s next runs the inner one, then the delete', async () => {
+      const { svc } = buildSvc(ds);
+      const t = await svc.create('user-a', 'chat');
+      const order: string[] = [];
+      const tracing = (name: string) =>
+        listener({
+          remove: async (_u, _t, next) => {
+            order.push(`${name} in`);
+            await next();
+            order.push(`${name} out`);
+          },
+        });
+      svc.onRemoval(tracing('a'));
+      svc.onRemoval(tracing('b'));
+      await svc.remove('user-a', t.id);
+      expect(order).toEqual(['a in', 'b in', 'b out', 'a out']);
+      expect(await ds.getRepository(ThreadEntity).countBy({ id: t.id })).toBe(0);
+    });
+
+    it('a listener that fails stops the delete: thread and messages stay, its error is the answer', async () => {
+      const { svc } = buildSvc(ds);
+      const t = await svc.create('user-a', 'chat');
+      await svc.persistMessage({ threadId: t.id, role: 'user', content: 'hi' });
+      svc.onRemoval(
+        listener({
+          remove: async () => {
+            throw new ServiceUnavailableException();
+          },
+        }),
+      );
+      await expect(svc.remove('user-a', t.id)).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(await ds.getRepository(ThreadEntity).countBy({ id: t.id })).toBe(1);
+      expect(await ds.getRepository(MessageEntity).countBy({ threadId: t.id })).toBe(1);
+    });
+
+    it('another user’s thread is 404 before any listener runs; a removed listener is not called', async () => {
+      const { svc } = buildSvc(ds);
+      const tB = await svc.create('user-b', 'theirs');
+      const l = listener();
+      const off = svc.onRemoval(l);
+      await expect(svc.remove('user-a', tB.id)).rejects.toBeInstanceOf(NotFoundException);
+      off();
+      await svc.remove('user-b', tB.id);
+      expect(l.remove).not.toHaveBeenCalled();
+    });
+
+    it('a prune tells the listeners the pruned ids after the rows are gone; a failure is logged', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const { svc } = buildSvc(ds, 2);
+        const first = await svc.create('user-a', 'oldest');
+        await new Promise((r) => setTimeout(r, 2));
+        await svc.create('user-a', 'second');
+        await new Promise((r) => setTimeout(r, 2));
+        let remaining = -1;
+        let settled!: () => void;
+        const finished = new Promise<void>((resolve) => (settled = resolve));
+        const failing = listener({
+          afterPrune: async () => {
+            remaining = await ds.getRepository(ThreadEntity).countBy({ id: first.id });
+            settled();
+            throw new Error('agent down');
+          },
+        });
+        const ok = listener();
+        svc.onRemoval(failing);
+        svc.onRemoval(ok);
+        const third = await svc.create('user-a', 'newest');
+        expect(third.title).toBe('newest');
+        await finished;
+        for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+        expect(failing.afterPrune).toHaveBeenCalledWith('user-a', [first.id]);
+        expect(ok.afterPrune).toHaveBeenCalledWith('user-a', [first.id]);
+        expect(remaining).toBe(0);
+        expect(failing.remove).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({
+            msg: 'pruned threads: a removal listener failed',
+            userId: 'user-a',
+            threads: 1,
+          }),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('oldest');
+      } finally {
+        jest.restoreAllMocks();
+      }
+    });
+
+    it('a listener that never finishes does not delay the create that pruned', async () => {
+      const { svc } = buildSvc(ds, 1);
+      await svc.create('user-a', 'oldest');
+      await new Promise((r) => setTimeout(r, 2));
+      const hanging = listener({ afterPrune: () => new Promise<void>(() => undefined) });
+      svc.onRemoval(hanging);
+      const created = await svc.create('user-a', 'newest');
+      expect(created.title).toBe('newest');
+      expect(await ds.getRepository(ThreadEntity).countBy({ userId: 'user-a' })).toBe(1);
+      await new Promise((r) => setImmediate(r));
+      expect(hanging.afterPrune).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('deriveTitle truncates at config.autoTitleMaxChars on word boundary', () => {
@@ -219,6 +359,16 @@ describe('ThreadsService', () => {
         'fs-0-1',
       ]);
       expect(JSON.parse((await stored(untouched)).snippets) as Snippet[]).toHaveLength(1);
+    });
+
+    it('drops the snippets of a chat’s files (source conversation) like project snippets (#413)', async () => {
+      const { svc } = buildSvc(ds);
+      const conversation: Snippet = { ...projectSnippet('cnv-0-1', PID), source: 'conversation' };
+      const id = await answer('user-a', [conversation, agentSnippet]);
+      expect(await svc.purgeProjectSnippets('user-a', PID)).toBe(1);
+      expect((JSON.parse((await stored(id)).snippets) as Snippet[]).map((s) => s.id)).toEqual([
+        'fs-0-1',
+      ]);
     });
 
     it('changes nothing when no message holds the project, and skips unparsable rows', async () => {

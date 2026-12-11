@@ -71,6 +71,9 @@ describe('access helpers', () => {
     expect(featureGate(access, 'documents')).toBe('hidden');
     expect(sourceGranted(access, 'filesystem')).toBe(true);
     expect(sourceGranted(access, 'confluence')).toBe(false);
+    // The user's own documents: no role grants them, and their media is never served.
+    expect(sourceGranted(access, 'project')).toBe(false);
+    expect(sourceGranted(null, 'conversation')).toBe(false);
   });
 
   it('never grants media of a project: its images are not served in beta.1', () => {

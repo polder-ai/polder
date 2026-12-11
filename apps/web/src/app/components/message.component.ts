@@ -84,7 +84,7 @@ import {
 import { DocumentToolResultComponent } from './document-tool-result/document-tool-result.component';
 import type { SnippetImageRef } from './image-lightbox.component';
 import { MarkdownComponent } from './markdown.component';
-import { mediaThumbSrcset, resolveMediaThumbUrl } from './source-link.util';
+import { isOwnDocument, mediaThumbSrcset, resolveMediaThumbUrl } from './source-link.util';
 import { SourcesListComponent } from './sources-list.component';
 
 /**
@@ -609,7 +609,7 @@ export class MessageComponent {
       }
       seenSnippetIds.add(citation.snippetId);
       const snippet = bySnippetId.get(citation.snippetId);
-      if (!snippet?.images || snippet.source === 'project') {
+      if (!snippet?.images || isOwnDocument(snippet)) {
         continue;
       }
       for (const image of snippet.images) {

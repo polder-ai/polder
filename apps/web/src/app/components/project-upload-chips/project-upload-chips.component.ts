@@ -11,7 +11,9 @@
  * index run", and "Indexing… 3 of 10 files" while the index run counts files.
  * A failure shows "Failed: <reason>" as an alert with Try again (when sending again can help) and Remove. A name the
  * project already holds asks to replace or keep both, with the texts of the
- * project page. The chips themselves are not live regions: the page announces
+ * project page. With `chatFiles` (the files of this chat, #413) the texts say
+ * "this chat" instead of the project, and removing a chip says it deletes the
+ * file. The chips themselves are not live regions: the page announces
  * the milestones in its one polite region, and only failures and questions are
  * alerts.
  */
@@ -72,11 +74,18 @@ export interface ConflictChoice {
               @case ('ready') {
                 <span class="chip-state chip-ready" data-testid="project-upload-state">
                   <span aria-hidden="true">&#10003;</span>
-                  {{ (u.duplicate ? 'chat.upload.duplicate' : 'chat.upload.ready') | transloco }}
+                  {{
+                    (u.duplicate
+                      ? chatFiles()
+                        ? 'chat.upload.duplicateChat'
+                        : 'chat.upload.duplicate'
+                      : 'chat.upload.ready'
+                    ) | transloco
+                  }}
                 </span>
                 @if (u.notReplaced > 0) {
                   <span class="chip-note" role="alert" data-testid="project-upload-not-replaced">{{
-                    (u.notReplaced > 1 ? 'chat.upload.notReplacedMany' : 'chat.upload.notReplaced')
+                    notReplacedKey(u)
                       | transloco: { name: u.name, count: u.notReplaced, project: u.projectName }
                   }}</span>
                 }
@@ -88,10 +97,7 @@ export interface ConflictChoice {
                   data-testid="project-upload-conflict"
                   [id]="'pl-upload-conflict-' + u.key"
                   >{{
-                    (u.conflictIds.length > 1
-                      ? 'projects.detail.upload.conflictMany'
-                      : 'projects.detail.upload.conflict'
-                    ) | transloco: { name: u.name, count: u.conflictIds.length }
+                    conflictKey(u) | transloco: { name: u.name, count: u.conflictIds.length }
                   }}</span
                 >
                 <span
@@ -158,7 +164,9 @@ export interface ConflictChoice {
                   ? 'projects.detail.upload.cancelLabel'
                   : u.phase === 'uploading'
                     ? 'chat.upload.cancelLabel'
-                    : 'chat.upload.removeLabel'
+                    : chatFiles()
+                      ? 'chat.upload.deleteLabel'
+                      : 'chat.upload.removeLabel'
                 ) | transloco: { name: u.name }
               "
               (click)="remove.emit(u.key)"
@@ -262,9 +270,29 @@ export class ProjectUploadChipsComponent {
   readonly uploads = input.required<readonly ChatUpload[]>();
   /** The last status refresh failed (polling goes on). */
   readonly refreshFailed = input<boolean>(false);
+  /** The files of this chat (#413): texts about the chat, and removing deletes the file. */
+  readonly chatFiles = input<boolean>(false);
   readonly retry = output<number>();
   readonly remove = output<number>();
   readonly resolve = output<ConflictChoice>();
+
+  /** The replace-or-keep question for a name that is taken. */
+  protected conflictKey(upload: ChatUpload): string {
+    const many = upload.conflictIds.length > 1;
+    if (this.chatFiles()) {
+      return many ? 'chat.upload.conflictChatMany' : 'chat.upload.conflictChat';
+    }
+    return many ? 'projects.detail.upload.conflictMany' : 'projects.detail.upload.conflict';
+  }
+
+  /** The note when a replace could not delete the older documents. */
+  protected notReplacedKey(upload: ChatUpload): string {
+    const many = upload.notReplaced > 1;
+    if (this.chatFiles()) {
+      return many ? 'chat.upload.notReplacedChatMany' : 'chat.upload.notReplacedChat';
+    }
+    return many ? 'chat.upload.notReplacedMany' : 'chat.upload.notReplaced';
+  }
 
   /** "Failed: <reason>". */
   protected failedText(upload: ChatUpload): I18nText {

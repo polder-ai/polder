@@ -197,3 +197,61 @@ describe('GatewayService — the `project` option (a project question)', () => {
     expect(a.filesystem).not.toHaveBeenCalled();
   });
 });
+
+describe('GatewayService — the `conversation` option (the files of a chat, #413)', () => {
+  const agents = () => ({
+    confluence: jest.fn().mockResolvedValue([snippet('conf-1', 'confluence')]),
+    jira: jest.fn().mockResolvedValue([]),
+    filesystem: jest.fn().mockResolvedValue([]),
+  });
+
+  it('runs next to the agents with agent.conversation.* events', async () => {
+    const a = agents();
+    const svc = makeService(a.confluence, a.jira, a.filesystem);
+    const conversation = jest.fn().mockResolvedValue([snippet('cnv-0-3', 'conversation')]);
+
+    const events: { phase: string; source: string; count?: number }[] = [];
+    await new Promise<void>((resolve, reject) => {
+      svc.fanOutObservable('q', { sources: ['confluence'], conversation }).subscribe({
+        next: (e) => events.push({ phase: e.phase, source: e.source, count: e.snippets?.length }),
+        complete: resolve,
+        error: reject,
+      });
+    });
+
+    expect(a.confluence).toHaveBeenCalledTimes(1);
+    expect(conversation).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        { phase: 'agent.conversation.fetching', source: 'conversation', count: undefined },
+        { phase: 'agent.conversation.done', source: 'conversation', count: 1 },
+        { phase: 'agent.confluence.done', source: 'confluence', count: 1 },
+      ]),
+    );
+  });
+
+  it('runs next to a project search, which still replaces the agents', async () => {
+    const a = agents();
+    const svc = makeService(a.confluence, a.jira, a.filesystem);
+    const project = jest.fn().mockResolvedValue([snippet('prj-0-1', 'project')]);
+    const conversation = jest.fn().mockResolvedValue([snippet('cnv-0-3', 'conversation')]);
+
+    const result = await svc.fanOut('q', { sources: ['confluence'], project, conversation });
+
+    expect(a.confluence).not.toHaveBeenCalled();
+    expect(result.snippets.map((s) => s.id).sort()).toEqual(['cnv-0-3', 'prj-0-1']);
+    expect(Object.keys(result.latencies).sort()).toEqual(['conversation', 'project']);
+  });
+
+  it('a failing search is agent.conversation.skipped with its message', async () => {
+    const a = agents();
+    const svc = makeService(a.confluence, a.jira, a.filesystem);
+    const conversation = jest.fn().mockRejectedValue(new Error('project_agent_unavailable'));
+
+    const result = await svc.fanOut('q', { sources: ['confluence'], conversation });
+
+    expect(result.snippets.map((s) => s.id)).toEqual(['conf-1']);
+    expect(result.latencies.conversation).toBeNull();
+    expect(result.errors).toEqual({ conversation: 'project_agent_unavailable' });
+  });
+});

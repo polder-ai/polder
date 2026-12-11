@@ -5,7 +5,8 @@
  *     false. Runs before the FeatureGuard, so the answer does not depend on the user's role.
  *   - ProjectOwnerGuard: the upload's ownership check, 404 `project_not_found`. A guard rather
  *     than a check in the handler, because guards run before the FileInterceptor: an upload to
- *     another user's project is refused before multer buffers it.
+ *     another user's project is refused before multer buffers it. The hidden project of a
+ *     chat (#413) passes (ProjectsService.requireOwnedProject): files are added to it here.
  *   - ProjectUploadLimitInterceptor: puts the size cap that applies now (the runtime setting
  *     `projects.maxFileSizeMb`) on the request, where the upload's multer limits read it
  *     (projectUploadLimits). Bound before the FileInterceptor, so multer stops reading a body
@@ -54,7 +55,7 @@ export class ProjectOwnerGuard implements CanActivate {
         'ProjectOwnerGuard used without IdentityMiddleware in the request pipeline',
       );
     }
-    await this.projects.requireProject(req.userId, String(req.params['pid'] ?? ''));
+    await this.projects.requireOwnedProject(req.userId, String(req.params['pid'] ?? ''));
     return true;
   }
 }

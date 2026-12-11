@@ -202,7 +202,7 @@ In detail:
       change the icon yet
 - [x] A status icon in the Windows tray and the macOS menu bar, so closing the browser tab no longer
       leaves Polder running unseen ([#236](https://github.com/polder-ai/polder/issues/236))
-- [ ] A file added to a normal chat answers the question, and stays with the chat for later
+- [x] A file added to a normal chat answers the question, and stays with the chat for later
       questions ([#413](https://github.com/polder-ai/polder/issues/413))
 - [x] Upload from the chat input: into the selected project, into the shared documents folder for
       administrators, and into a personal inbox for others

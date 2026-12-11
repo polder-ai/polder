@@ -11,7 +11,8 @@
  *     stable phrase instead of every rotating token.
  *
  * A calculation (#319) has its own phases; while documents are read, the label
- * counts them from `progress` ("7 of 13 read").
+ * counts them from `progress` ("7 of 13 read"). While a question waits for the
+ * chat's files (`waiting`, #413) both labels say "Reading the file…".
  *
  * If `phase` doesn't change for 5s while `active`, a subtle dot-rotation
  * variant of the current label is cycled (".", "..", "...") to convey
@@ -42,12 +43,18 @@ const PHASE_LABEL: Record<StreamPhase, string> = {
   'agent.incognito.fetching': 'chat.thinking.phase.incognitoFetching',
   'agent.incognito.done': 'chat.thinking.phase.incognitoDone',
   'agent.incognito.skipped': 'chat.thinking.phase.incognitoSkipped',
+  'agent.conversation.fetching': 'chat.thinking.phase.conversationFetching',
+  'agent.conversation.done': 'chat.thinking.phase.conversationDone',
+  'agent.conversation.skipped': 'chat.thinking.phase.conversationSkipped',
   'fusion.start': 'chat.thinking.phase.fusionStart',
   'fusion.streaming': 'chat.thinking.phase.fusionStreaming',
   'calculation.start': 'chat.thinking.phase.calculationStart',
   'calculation.reading': 'chat.thinking.phase.calculationReading',
   'calculation.explaining': 'chat.thinking.phase.calculationExplaining',
 };
+
+/** The label while a question waits for the chat's files (#413). */
+const WAITING_LABEL = 'chat.thinking.readingFile';
 
 /** The label of `calculation.reading` when the count is known. */
 const READING_PROGRESS_LABEL = 'chat.thinking.phase.calculationReadingProgress';
@@ -91,7 +98,7 @@ const WORDS_ROTATION_INTERVAL_MS = 1400;
         </span>
         <span class="label-rotating" aria-hidden="true">{{ visibleLabel() }}</span>
         <span class="visually-hidden" aria-live="polite" data-testid="thinking-aria">
-          {{ 'chat.thinking.aria' | transloco }}
+          {{ (waiting() ? 'chat.thinking.readingFile' : 'chat.thinking.aria') | transloco }}
         </span>
       </div>
     }
@@ -175,6 +182,11 @@ export class ThinkingIndicatorComponent {
   /** Whether this indicator should render at all (typically chat.streaming()). */
   readonly active = input<boolean>(false);
   /**
+   * The question waits for the chat's files before it is sent (#413): "Reading the file…"
+   * instead of the phase's label.
+   */
+  readonly waiting = input<boolean>(false);
+  /**
    * Optional list of words to rotate through, replacing the
    * phase-driven label entirely. Used by the document-tools flow which has
    * its own non-StreamPhase progression ("Reading document…", "Analyzing
@@ -189,7 +201,7 @@ export class ThinkingIndicatorComponent {
    * phase, and every fresh activation, starts again without dots.
    */
   private readonly dotVariant = linkedSignal({
-    source: () => [this.phase(), this.active(), this.progress()],
+    source: () => [this.phase(), this.active(), this.progress(), this.waiting()],
     computation: () => 0,
   });
   /**
@@ -214,6 +226,9 @@ export class ThinkingIndicatorComponent {
     if (w && w.length > 0) {
       const i = this.wordsIndex() % w.length;
       return w[i] ?? fallback;
+    }
+    if (this.waiting()) {
+      return this.i18n.translate(WAITING_LABEL);
     }
     const p = this.phase();
     const progress = this.progress();

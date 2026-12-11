@@ -136,7 +136,9 @@ window) the defaults show until the gateway answers.
 it and sends it to the filesystem agent with each file, so the agent's own `config.yaml` value no
 longer has to match. A larger file needs much more memory to read than its size. The documents
 folder and document analysis of a PDF in the chat keep their own limits. See
-[The largest file](../projects.md#the-largest-file) for the details.
+[The largest file](../projects.md#the-largest-file) for the details. The size and type limits also
+apply to [files in a chat](../chat-files.md), and `threads.lastN` pruning deletes a pruned chat's
+files with it.
 
 `PUT /api/settings` takes the value as a string of digits, like every other key, and answers 400
 `invalid` with `must be a whole number of megabytes from 1 to 100` for anything else.

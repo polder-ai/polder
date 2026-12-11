@@ -13,11 +13,20 @@
  * for those, and anything unrecognised, the agent-provided url is used.
  */
 
-import type { MediaVariantWidth } from '@polder-ai/shared-types';
+import type { MediaVariantWidth, Snippet } from '@polder-ai/shared-types';
 
 import { environment } from '../../environments/environment';
 
 const DRIVE_PATH_RE = /^[A-Za-z]:\\/;
+
+/**
+ * A document the user added: a project's, or one of the files of this chat
+ * (`conversation`, #413, stored in the chat's own project). No link to the
+ * original and no images in beta.1; its id (metadata.documentId) names it.
+ */
+export function isOwnDocument(s: Pick<Snippet, 'source'>): boolean {
+  return s.source === 'project' || s.source === 'conversation';
+}
 
 export function filesystemHref(path: string, fallbackUrl: string): string {
   if (DRIVE_PATH_RE.test(path)) {

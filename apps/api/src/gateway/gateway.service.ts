@@ -22,6 +22,11 @@
  * A question in an incognito session (ADR 0020) passes the session's search as
  * `options.incognito`: one more retrieval of source `incognito`, next to the
  * agents (not instead of them), with `agent.incognito.*` events.
+ *
+ * A question in a chat that has files (#413, ADR 0024) passes the search of the
+ * chat's project as `options.conversation`: one more retrieval of source
+ * `conversation`, with `agent.conversation.*` events, next to the agents or
+ * next to `options.project` when that replaces them.
  */
 
 import { Injectable, Logger } from '@nestjs/common';
@@ -55,6 +60,12 @@ interface FanOutOptions {
    * agents. The same rules as `project` for its signal and its rejection message.
    */
   incognito?: () => Promise<Snippet[]>;
+  /**
+   * The search of the files of the chat the question belongs to: an extra retrieval of source
+   * `conversation`, next to the agents or to `project`. The same rules as `project` for its
+   * signal and its rejection message.
+   */
+  conversation?: () => Promise<Snippet[]>;
 }
 
 /** Single transition event emitted by `fanOutObservable`. */
@@ -116,7 +127,8 @@ export class GatewayService {
    *
    * The optional `signal` is forwarded to every agent client so that an
    * upstream client disconnect (SSE unsubscribe) cancels in-flight calls.
-   * With `options.project` the project search is the only task.
+   * With `options.project` the project search replaces the agents; `options.incognito` and
+   * `options.conversation` are extra tasks.
    */
   fanOutObservable(question: string, options: FanOutOptions = {}): Observable<FanOutEvent> {
     const enabled: AgentSource[] = options.sources ?? ['confluence', 'jira', 'filesystem'];
@@ -131,6 +143,9 @@ export class GatewayService {
     const tasks: AgentTask[] = [];
     if (options.project) {
       tasks.push({ source: 'project', invoke: options.project });
+    }
+    if (options.conversation) {
+      tasks.push({ source: 'conversation', invoke: options.conversation });
     }
     if (options.incognito) {
       tasks.push({ source: 'incognito', invoke: options.incognito });

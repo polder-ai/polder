@@ -3,7 +3,8 @@
  * (in-memory database, fake agent client). Pins the guard order (projects_disabled, then the
  * documents feature, then ownership, all before multer buffers an upload), the status codes,
  * the multipart limits, UTF-8 file names, multer's 413 carrying a code, and multer's size cap
- * following the runtime setting `projects.maxFileSizeMb` (#307).
+ * following the runtime setting `projects.maxFileSizeMb` (#307), and the routes of a chat's
+ * project (#413): found or created, hidden from the list, matched before the `:pid` routes.
  */
 
 import {
@@ -76,6 +77,7 @@ describe('/api/projects over HTTP', () => {
     search: jest.Mock;
   };
   let svc: ProjectsService;
+  let threads: ThreadsService;
   /** The runtime setting `projects.maxFileSizeMb` as the service reads it, per upload. */
   let maxFileSizeMb: number;
 
@@ -108,7 +110,7 @@ describe('/api/projects over HTTP', () => {
       deleteProject: jest.fn().mockResolvedValue(0),
       search: jest.fn().mockResolvedValue([]),
     };
-    const threads = new ThreadsService(
+    threads = new ThreadsService(
       { get: () => undefined } as unknown as ConfigService,
       h.ds.getRepository(ThreadEntity),
       h.ds.getRepository(MessageEntity),
@@ -204,6 +206,60 @@ describe('/api/projects over HTTP', () => {
       const again = await http().post('/api/projects/inbox');
       expect(again.status).toBe(201);
       expect(again.body.project.id).not.toBe(pid);
+    });
+
+    it('POST /conversations/:threadId: 201 then 200, hidden from the list, files via :pid (#413)', async () => {
+      const thread = await threads.create('user-a', 'Synthetic chat');
+      const path = `/api/projects/conversations/${thread.id}`;
+      const none = await http().get(path);
+      expect(none.status).toBe(404);
+      expect(none.body.code).toBe('project_not_found');
+
+      const [first, second] = await Promise.all([http().post(path), http().post(path)]);
+      expect([first.status, second.status].sort()).toEqual([200, 201]);
+      expect(first.body.project.id).toBe(second.body.project.id);
+      expect(first.body.project).toMatchObject({ documentCount: 0, totalBytes: 0 });
+      expect(first.body.project.inbox).toBeUndefined();
+      const pid = first.body.project.id as string;
+      expect((await http().get('/api/projects')).body.projects).toEqual([]);
+
+      const up = await http()
+        .post(`/api/projects/${pid}/documents`)
+        .attach('file', syntheticFile('pdf'), 'Synthetic.pdf');
+      expect(up.status).toBe(202);
+      const detail = await http().get(path);
+      expect(detail.status).toBe(200);
+      expect(detail.body.project).toMatchObject({ id: pid, documentCount: 1 });
+      expect(detail.body.documents).toEqual([
+        expect.objectContaining({ id: up.body.document.id, projectId: pid }),
+      ]);
+
+      // No regular project: no rename, no delete through :pid; removing a file (a chip) works.
+      for (const res of [
+        await http().patch(`/api/projects/${pid}`).send({ name: 'Mine now' }),
+        await http().delete(`/api/projects/${pid}`),
+      ]) {
+        expect(res.status).toBe(404);
+        expect(res.body.code).toBe('project_not_found');
+      }
+      expect(agent.deleteProject).not.toHaveBeenCalled();
+      const removed = await http().delete(`/api/projects/${pid}/documents/${up.body.document.id}`);
+      expect(removed.status).toBe(200);
+      expect(removed.body.project).toMatchObject({ id: pid, documentCount: 0 });
+    });
+
+    it('POST and GET /conversations/:threadId: 404 thread_not_found for another user’s or an unknown thread', async () => {
+      const thread = await threads.create('user-b', 'Their chat');
+      for (const id of [thread.id, 'documents', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']) {
+        for (const res of [
+          await http().post(`/api/projects/conversations/${id}`),
+          await http().get(`/api/projects/conversations/${id}`),
+        ]) {
+          expect(res.status).toBe(404);
+          expect(res.body.code).toBe('thread_not_found');
+        }
+      }
+      expect(await h.ds.getRepository(ProjectEntity).count()).toBe(0);
     });
 
     it('create 201, list, detail, rename, upload 202, delete document, delete project', async () => {
@@ -465,6 +521,8 @@ describe('/api/projects over HTTP', () => {
             .post(`/api/projects/${pid}/documents`)
             .set('x-test-groups', groups)
             .attach('file', syntheticFile('pdf'), 'a.pdf'),
+          await http().post(`/api/projects/conversations/${pid}`).set('x-test-groups', groups),
+          await http().get(`/api/projects/conversations/${pid}`).set('x-test-groups', groups),
         ]) {
           expect(res.status).toBe(404);
           expect(res.body.code).toBe('projects_disabled');
@@ -484,6 +542,18 @@ describe('/api/projects over HTTP', () => {
       expect(res.status).toBe(403);
       expect(res.body).toMatchObject({ code: 'feature_not_granted', feature: 'documents' });
       expect((await http().get('/api/projects').set('x-test-groups', FINANCE)).status).toBe(403);
+    });
+
+    it('403 feature_not_granted on the routes of a chat’s project without documents (#413)', async () => {
+      const thread = await threads.create('user-a', 'Synthetic chat');
+      for (const res of [
+        await http().post(`/api/projects/conversations/${thread.id}`).set('x-test-groups', FINANCE),
+        await http().get(`/api/projects/conversations/${thread.id}`).set('x-test-groups', FINANCE),
+      ]) {
+        expect(res.status).toBe(403);
+        expect(res.body).toMatchObject({ code: 'feature_not_granted', feature: 'documents' });
+      }
+      expect(await h.ds.getRepository(ProjectEntity).count()).toBe(0);
     });
 
     it('the Standard role has documents', async () => {

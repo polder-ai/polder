@@ -55,6 +55,33 @@ describe('ThinkingIndicatorComponent', () => {
     }
   });
 
+  it('has a label for each phase of the files of this chat (#413)', () => {
+    const expected: [StreamPhase, string][] = [
+      ['agent.conversation.fetching', 'Searching the files of this chat'],
+      ['agent.conversation.done', 'Files of this chat read'],
+      ['agent.conversation.skipped', 'Files of this chat skipped'],
+    ];
+    fixture.componentRef.setInput('active', true);
+    for (const [phase, text] of expected) {
+      fixture.componentRef.setInput('phase', phase);
+      fixture.detectChanges();
+      const label = fixture.nativeElement.querySelector('.label-rotating') as HTMLElement;
+      expect(label.textContent, phase).toContain(text);
+    }
+  });
+
+  it('says "Reading the file…" while a question waits for the files of this chat (#413)', () => {
+    fixture.componentRef.setInput('active', true);
+    fixture.componentRef.setInput('phase', null);
+    fixture.componentRef.setInput('waiting', true);
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('.label-rotating')?.textContent?.trim()).toBe('Reading the file…');
+    expect(el.querySelector('[data-testid="thinking-aria"]')?.textContent?.trim()).toBe(
+      'Reading the file…',
+    );
+  });
+
   describe('calculations (#319)', () => {
     afterEach(() => localStorage.removeItem(LANG_STORAGE_KEY));
 

@@ -57,6 +57,16 @@ export class RerankService {
   ) {}
 
   /**
+   * The cut the rerank service applies when a call passes no `topK`: `rerank.topKAfterRerank`
+   * as the gateway loaded it, including the POLDER_RERANK_TOP_K_AFTER_RERANK override (the
+   * variable the rerank service reads too). For callers that rerank without a cut and cut part
+   * of the result themselves (the files of a chat, #413).
+   */
+  get topKAfterRerank(): number {
+    return this.cfg.topKAfterRerank;
+  }
+
+  /**
    * Re-rank `snippets` against `query`. Returns the (possibly reordered)
    * snippets together with metadata describing what happened.
    */

@@ -302,6 +302,12 @@ If the filesystem agent cannot be reached, a delete fails and nothing is half-de
 when the agent runs. When the gateway starts, it also removes any project on the agent that the
 gateway no longer knows.
 
+A file added to a normal chat is stored as a hidden project bound to that chat. The project list
+never shows it, and the project routes answer 404 if you try to use it as a project (choose it
+under "Answer from", rename it, or delete it). Deleting the chat deletes its files first. If the
+agent cannot be reached (503 `project_agent_unavailable`) or fails (502 `project_agent_error`),
+the delete fails and nothing is deleted. See [Files in a chat](chat-files.md).
+
 ## Limits
 
 These defaults come from `projects:` in `polder.example.yaml`. Change them in your `polder.yaml`
@@ -320,6 +326,9 @@ for how the copy works), then restart Polder.
 | `projects.topK` | `8` | Passages taken from the project for each question (1 to 50) |
 | `projects.maxSources` | `16` | A project with more documents than `topK` gets up to this many passages, so each document can be represented (1 to 50) |
 | `projects.scoreFloor` | not set | Drops passages that score below this value |
+
+[Files in a chat](chat-files.md) follow the same limits, except `projects.maxProjectsPerUser`: a
+chat's files do not count toward it, but they do count toward `projects.maxBytesPerUser`.
 
 The filesystem agent checks the file size and the file types again. The gateway sends it the size
 limit that applies with each upload, so the agent's own `max_file_size_mb` in

@@ -244,7 +244,7 @@ threads:
   # SQLite database for threads, roles, and the audit log; relative to the project root
   # (with POLDER_DATA_DIR set: data/threads.db becomes <data>/db/threads.db).
   databasePath: data/threads.db
-  # Threads kept per user; the oldest beyond this are deleted.
+  # Threads kept per user; the oldest beyond this are deleted, with their files.
   lastN: 20
   # Earlier question-and-answer turns sent along with a follow-up question.
   followupContextTurns: 1

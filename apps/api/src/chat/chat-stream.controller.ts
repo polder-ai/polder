@@ -27,6 +27,10 @@
  * `project_not_found`), again before the first SSE header, so the web app
  * reads a plain JSON error.
  *
+ * The files of a chat (#413, ADR 0024) need no check here: the service
+ * searches them only for a thread of the caller and only when the user has
+ * the `documents` feature, which the controller hands over with the sources.
+ *
  * A calculation (`mode: 'calculate'`, #319, ADR 0023) is a project question:
  * the same checks, plus 400 `calculation_requires_project` without a
  * `projectId` (parseAskRequest), and CalculationStreamService.start: 409
@@ -110,7 +114,12 @@ export class ChatStreamController {
     req.on('close', onClose);
 
     const events: Observable<StreamEvent> =
-      calculation ?? this.chat.stream(parsed, requestId, { userId, sources });
+      calculation ??
+      this.chat.stream(parsed, requestId, {
+        userId,
+        sources,
+        documents: access.features.documents === true,
+      });
     sub = events.subscribe({
       next: (evt: StreamEvent) => {
         res.write(`event: ${namedEventFor(evt)}\n`);

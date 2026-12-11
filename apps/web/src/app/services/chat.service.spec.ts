@@ -16,10 +16,13 @@ import type {
   CapabilitiesResponse,
   StreamErrorCode,
   StreamEvent,
+  Thread,
 } from '@polder-ai/shared-types';
 
 import { ApiService, StreamHttpError } from './api.service';
-import { ChatService } from './chat.service';
+import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
+import { LanguageService } from '../i18n/language.service';
+import { ChatNotReadyError, ChatService, type SubmitGate } from './chat.service';
 import { ThreadsService } from './threads.service';
 
 /**
@@ -63,7 +66,7 @@ describe('ChatService (streaming)', () => {
     >
   >;
   let threadsStub: Mocked<
-    Pick<ThreadsService, 'onChatDoneWithThread' | 'loadDetail' | 'refresh'>
+    Pick<ThreadsService, 'onChatDoneWithThread' | 'loadDetail' | 'refresh' | 'adoptThread'>
   > & {
     activeThreadId: () => string | null;
   };
@@ -101,6 +104,7 @@ describe('ChatService (streaming)', () => {
       onChatDoneWithThread: vi.fn(),
       loadDetail: vi.fn(),
       refresh: vi.fn(),
+      adoptThread: vi.fn(),
       // Signal-shaped getter consumed by ChatService, backed by our mutable state.
       activeThreadId: () => activeId,
     };
@@ -647,6 +651,223 @@ describe('ChatService (streaming)', () => {
       expect(svc.errorState()).not.toBeNull();
     },
   );
+
+  describe('files of a chat (#413)', () => {
+    function deferred(): {
+      gate: SubmitGate;
+      resolve: (ok: boolean) => void;
+      signal: () => AbortSignal;
+    } {
+      let resolve: (ok: boolean) => void = () => undefined;
+      let seen: AbortSignal | null = null;
+      const gate: SubmitGate = (signal) => {
+        seen = signal;
+        return new Promise<boolean>((r) => (resolve = r));
+      };
+      return { gate, resolve: (ok) => resolve(ok), signal: () => seen! };
+    }
+
+    it('shows the question at once and sends it only when the files are ready', async () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      activeId = 'thr-1';
+      const wait = deferred();
+      svc.submit('What does the contract say?', 'answer', wait.gate);
+      expect(svc.messages().map((m) => m.role)).toEqual(['user', 'assistant']);
+      expect(svc.messages()[0]!.content).toBe('What does the contract say?');
+      expect(svc.waitingForFiles()).toBe(true);
+      expect(svc.streaming()).toBe(true);
+      expect(apiSpy.streamChat).not.toHaveBeenCalled();
+
+      wait.resolve(true);
+      await Promise.resolve();
+      expect(svc.waitingForFiles()).toBe(false);
+      expect(apiSpy.streamChat).toHaveBeenCalledTimes(1);
+      expect(apiSpy.streamChat.mock.calls[0]![0]).toEqual({
+        question: 'What does the contract say?',
+        threadId: 'thr-1',
+      });
+      // The same placeholder takes the answer.
+      pending[0]!.subject.next({ type: 'token', text: 'It says' });
+      expect(svc.messages().map((m) => m.content)).toEqual([
+        'What does the contract say?',
+        'It says',
+      ]);
+    });
+
+    it('Stop ends the wait: nothing is sent, and the question goes back into the composer', async () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      const wait = deferred();
+      svc.submit('hello', 'answer', wait.gate);
+      svc.cancel();
+      expect(wait.signal().aborted).toBe(true);
+      expect(svc.streaming()).toBe(false);
+      expect(svc.waitingForFiles()).toBe(false);
+      // The unsent question leaves the screen; the user gets it back to edit or send.
+      expect(svc.messages()).toEqual([]);
+      expect(svc.composerRestore()?.value).toBe('hello');
+      wait.resolve(true);
+      await Promise.resolve();
+      expect(apiSpy.streamChat).not.toHaveBeenCalled();
+    });
+
+    it('Stop on a streaming answer still keeps it, cancelled (no question given back)', () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      svc.submit('hello');
+      svc.cancel();
+      expect(svc.messages()[1]!.cancelled).toBe(true);
+      expect(svc.composerRestore()).toBeNull();
+    });
+
+    it('a new chat drops the waiting question on purpose: the user went elsewhere', async () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      const wait = deferred();
+      const surface = svc.surface();
+      svc.submit('hello', 'answer', wait.gate);
+      svc.clearForNewChat();
+      expect(wait.signal().aborted).toBe(true);
+      expect(svc.surface()).not.toBe(surface);
+      expect(svc.messages()).toEqual([]);
+      expect(svc.composerRestore()).toBeNull();
+      wait.resolve(true);
+      await Promise.resolve();
+      expect(apiSpy.streamChat).not.toHaveBeenCalled();
+    });
+
+    it('another thread drops the waiting question too', async () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      const wait = deferred();
+      svc.submit('hello', 'answer', wait.gate);
+      svc.loadThread('t1');
+      expect(wait.signal().aborted).toBe(true);
+      expect(svc.composerRestore()).toBeNull();
+      wait.resolve(true);
+      await Promise.resolve();
+      expect(apiSpy.streamChat).not.toHaveBeenCalled();
+    });
+
+    it('retryLast waits for the chat files the same way (useFilesGate)', async () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      svc.submit('hello');
+      pending[0]!.subject.next({
+        type: 'error',
+        source: 'fatal',
+        code: 'stream_failed',
+        message: 'boom',
+      });
+      const wait = deferred();
+      svc.useFilesGate(() => wait.gate);
+      svc.retryLast();
+      expect(svc.waitingForFiles()).toBe(true);
+      expect(apiSpy.streamChat).toHaveBeenCalledTimes(1);
+      wait.resolve(true);
+      await Promise.resolve();
+      expect(apiSpy.streamChat).toHaveBeenCalledTimes(2);
+    });
+
+    it('a file that failed puts the question back in the composer', async () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      const wait = deferred();
+      svc.submit('  hello  ', 'answer', wait.gate);
+      wait.resolve(false);
+      await Promise.resolve();
+      expect(apiSpy.streamChat).not.toHaveBeenCalled();
+      expect(svc.messages()).toEqual([]);
+      expect(svc.streaming()).toBe(false);
+      expect(svc.loading()).toBe(false);
+      expect(svc.composerRestore()?.value).toBe('hello');
+    });
+
+    it('startThread makes a thread and binds the empty chat to it without reloading', () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      const thread = {
+        id: 'thr-new',
+        title: 'New chat',
+        createdAt: 1,
+        updatedAt: 1,
+        messageCount: 0,
+      };
+      apiSpy.createThread.mockReturnValue(of({ thread }));
+      const ids: string[] = [];
+      svc.startThread().subscribe((id) => ids.push(id));
+      // Titled in the user's language until the first question names it.
+      expect(apiSpy.createThread).toHaveBeenCalledWith({ title: 'New chat' });
+      expect(ids).toEqual(['thr-new']);
+      expect(svc.threadId()).toBe('thr-new');
+      expect(threadsStub.adoptThread).toHaveBeenCalledWith(thread);
+      expect(threadsStub.loadDetail).not.toHaveBeenCalled();
+    });
+
+    it('startThread titles the thread in Dutch for a Dutch user', () => {
+      TestBed.inject(LanguageService).set('nl');
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      apiSpy.createThread.mockReturnValue(
+        of({
+          thread: {
+            id: 'thr-nl',
+            title: 'Nieuwe chat',
+            createdAt: 1,
+            updatedAt: 1,
+            messageCount: 0,
+          },
+        }),
+      );
+      svc.startThread().subscribe();
+      expect(apiSpy.createThread).toHaveBeenCalledWith({ title: 'Nieuwe chat' });
+      localStorage.removeItem(LANG_STORAGE_KEY);
+    });
+
+    it('startThread refuses, with ChatNotReadyError, while a chosen thread is not on screen', () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      // A thread was chosen whose history did not load: a new thread would replace it.
+      activeId = 'thr-unloaded';
+      const failed = vi.fn();
+      svc.startThread().subscribe({ error: failed });
+      expect(failed.mock.calls[0]![0]).toBeInstanceOf(ChatNotReadyError);
+      expect(apiSpy.createThread).not.toHaveBeenCalled();
+    });
+
+    it('startThread deletes the thread again when the chat was replaced meanwhile', () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      const answer = new Subject<{ thread: Thread }>();
+      apiSpy.createThread.mockReturnValue(answer.asObservable());
+      apiSpy.deleteThread.mockReturnValue(of<void>(undefined));
+      const failed = vi.fn();
+      svc.startThread().subscribe({ error: failed });
+      svc.clearForNewChat();
+      answer.next({
+        thread: { id: 'thr-late', title: 'New chat', createdAt: 1, updatedAt: 1, messageCount: 0 },
+      });
+      expect(failed).toHaveBeenCalled();
+      expect(apiSpy.deleteThread).toHaveBeenCalledWith('thr-late');
+      expect(threadsStub.adoptThread).not.toHaveBeenCalled();
+      expect(svc.threadId()).toBeNull();
+    });
+
+    it('binds threadId to the thread a done event names', () => {
+      const svc = TestBed.inject(ChatService);
+      capsSubject.next({});
+      svc.submit('hello');
+      pending[0]!.subject.next({
+        type: 'done',
+        citations: [],
+        snippets: [],
+        thread: { threadId: 'thr-9', messageId: 'm-1' },
+        meta: { requestId: 'r1', durationMs: 1, agentLatencies: {}, fusionLatencyMs: 1 },
+      });
+      expect(svc.threadId()).toBe('thr-9');
+    });
+  });
 
   describe('error states', () => {
     it('emits an agent-skipped state for non-fatal per-agent errors', () => {

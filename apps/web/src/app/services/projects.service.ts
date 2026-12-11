@@ -13,6 +13,11 @@
  * The service also holds the user's project list, which the projects page and
  * the chat's project picker share: every call that changes a project updates
  * it, newest change first.
+ *
+ * The files of a chat (#413) live in a hidden project bound to that chat's
+ * thread (`conversation`, `conversationDetail`). Such a project never enters
+ * the list, also not through an upload or a delete in it: the picker and the
+ * projects page do not show it.
  */
 
 import {
@@ -71,6 +76,8 @@ export class ProjectsService {
   private readonly reportAccessDenied = injectReportAccessDenied();
 
   private readonly _projects = signal<Project[]>([]);
+  /** Ids of the chats' own projects (#413), which stay out of the list. */
+  private readonly hiddenIds = new Set<string>();
   /** True once a list load has succeeded. */
   private readonly _loaded = signal<boolean>(false);
 
@@ -105,6 +112,28 @@ export class ProjectsService {
     return this.http.post<CreateProjectResponse>(`${this.baseUrl}/api/projects/inbox`, null).pipe(
       this.policyErrors<CreateProjectResponse>(),
       tap((res) => this.store(res.project)),
+    );
+  }
+
+  /**
+   * The own project of chat `threadId` (#413), found or created by the gateway (201 created,
+   * 200 existing). Its documents go through `uploadWithProgress` like any project's.
+   */
+  conversation(threadId: string): Observable<CreateProjectResponse> {
+    return this.http.post<CreateProjectResponse>(this.conversationUrl(threadId), null).pipe(
+      this.policyErrors<CreateProjectResponse>(),
+      tap((res) => this.hide(res.project.id)),
+    );
+  }
+
+  /**
+   * The own project of chat `threadId` with its documents (#413). Fails with 404
+   * `project_not_found` while the chat has no files.
+   */
+  conversationDetail(threadId: string): Observable<ProjectDetailResponse> {
+    return this.http.get<ProjectDetailResponse>(this.conversationUrl(threadId)).pipe(
+      this.policyErrors<ProjectDetailResponse>(),
+      tap((res) => this.hide(res.project.id)),
     );
   }
 
@@ -217,8 +246,23 @@ export class ProjectsService {
       );
   }
 
-  /** Puts `project` in the list (replacing its older copy) and re-sorts. */
+  private conversationUrl(threadId: string): string {
+    return `${this.baseUrl}/api/projects/conversations/${seg(threadId)}`;
+  }
+
+  /** Keeps a chat's own project out of the list from now on. */
+  private hide(id: string): void {
+    this.hiddenIds.add(id);
+    if (this._projects().some((p) => p.id === id)) {
+      this._projects.update((all) => all.filter((p) => p.id !== id));
+    }
+  }
+
+  /** Puts `project` in the list (replacing its older copy) and re-sorts; never a chat's own. */
   private store(project: Project): void {
+    if (this.hiddenIds.has(project.id)) {
+      return;
+    }
     this._projects.update((all) =>
       sortProjects([project, ...all.filter((p) => p.id !== project.id)]),
     );

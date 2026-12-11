@@ -34,10 +34,27 @@
  *     per-user queue and the unique index `uq_projects_user_inbox` keep racing calls to one).
  *     It does not count toward `maxProjectsPerUser`, renaming it is refused (409
  *     `project_inbox_rename_refused`), and deleting it works like for any project.
+ *   - Files of a chat (#413, ADR 0024): `conversation` finds or creates the hidden project bound
+ *     to one of the caller's threads (`thread_id`; the per-user queue and the unique index
+ *     `uq_projects_thread` keep racing calls to one; another user's thread is 404
+ *     `thread_not_found`). It is left out of `list`, does not count toward
+ *     `maxProjectsPerUser`, and obeys every other limit; uploads, status and document deletes
+ *     go through the ordinary `:pid` methods (an upload or a search once the chat is gone is
+ *     404 `thread_not_found`). It is no regular project: requireProject, rename, remove and
+ *     calculationTargets answer 404 `project_not_found` for it. It lives as long as the thread:
+ *     a thread delete (ThreadsService removal listener) deletes it and then the thread in one
+ *     turn of the caller's queue, as `remove` does (agent unreachable → 503 and the thread
+ *     stays; best effort while projects are turned off); a prune deletes it in the background,
+ *     best effort; what is left is removed by sweepConversations (at startup, then hourly, also
+ *     while projects are off) and no longer counts toward `maxBytesPerUser`. Its snippets have
+ *     source `conversation` and ids `cnv-<n>-<chunk>`, and are purged and filtered like
+ *     project snippets.
  *
- * At startup the service removes the agent's projects that have no row any more (best effort,
- * in the background; skipped when the gateway has no projects at all or when more than half of
- * the agent's projects would go; see cleanupOrphans).
+ * With the agent's token, at startup the service removes the chat projects whose thread is
+ * gone, then (while projects are on) the agent's projects that have no row any more (best
+ * effort, in the background; the latter skipped when the gateway has no projects at all or
+ * when more than half of the agent's projects would go; see sweepConversations and
+ * cleanupOrphans).
  *
  * For the chat and ask integration: `requireProject` (the 404 checks, before any SSE header),
  * `searchProject` (the project's best chunks as Snippets), and for a calculation (#319, ADR
@@ -47,7 +64,15 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
-import { HttpException, Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import {
+  HttpException,
+  Inject,
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import {
   PROJECT_ID_PATTERN,
   PROJECT_NAME_CONFLICT_PARAM,
@@ -64,7 +89,7 @@ import {
   type DeleteProjectDocumentResponse,
   type DeleteProjectResponse,
 } from '@polder-ai/shared-types';
-import { In, Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { AGENT_TOP_K_MAX, type ProjectsConfig } from '../config/configuration';
@@ -72,6 +97,7 @@ import { applyScoreFloor } from '../gateway/score-floor';
 import { contentMatchesExtension } from '../documents/magic-bytes';
 import { ProjectDocumentEntity } from '../persistence/entities/project-document.entity';
 import { ProjectEntity } from '../persistence/entities/project.entity';
+import { ThreadEntity } from '../persistence/entities/thread.entity';
 import { PROJECT_DOCUMENT_REPOSITORY, PROJECT_REPOSITORY } from '../persistence/persistence.module';
 import { ThreadsService } from '../threads/threads.service';
 
@@ -125,6 +151,9 @@ export const PROJECTS_STATUS_CACHE_MS = 15_000;
 /** Startup orphan cleanup: tries while the agent is still starting, then gives up. */
 const ORPHAN_CLEANUP_ATTEMPTS = 5;
 const ORPHAN_CLEANUP_RETRY_MS = 10_000;
+
+/** How often the projects of deleted chats are swept while the gateway runs (#413). */
+export const CONVERSATION_SWEEP_INTERVAL_MS = 60 * 60_000;
 
 const MIB = 1024 * 1024;
 
@@ -211,8 +240,27 @@ function chunkTail(chunkId: string | number): string {
 /** The inbox's stored name (ADR 0020); never shown, the web app localizes Project.inbox. */
 export const INBOX_STORED_NAME = 'Inbox';
 
+/**
+ * The stored name of a chat's project (#413). Never shown while it is bound to a thread; after
+ * a downgrade (migration 000015 `down()`) it is the name of an ordinary project.
+ */
+export const CONVERSATION_STORED_NAME = 'Chat files';
+
+/** A snippet that comes from a project's documents: a `project` or a chat's `conversation`. */
+function fromProjectDocument(s: Snippet): boolean {
+  return s.source === 'project' || s.source === 'conversation';
+}
+
+/** True for the agent's "cannot be reached" failure, raw or mapped (503). */
+function agentUnreachable(err: unknown): boolean {
+  return (
+    err instanceof ProjectsAgentUnavailableError ||
+    (err instanceof HttpException && err.getStatus() === 503)
+  );
+}
+
 @Injectable()
-export class ProjectsService implements OnApplicationBootstrap {
+export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(ProjectsService.name);
 
   private readonly queue = new KeyedQueue();
@@ -226,6 +274,12 @@ export class ProjectsService implements OnApplicationBootstrap {
 
   /** Documents whose bytes are on their way to the agent: `queued` until it lists them. */
   private readonly storing = new Set<string>();
+
+  /** The periodic sweep of the projects of deleted chats; cleared on shutdown. */
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+
+  /** True while a sweep runs, so the periodic one never overlaps the one at boot. */
+  private sweeping = false;
 
   private statusCache: {
     at: number;
@@ -264,9 +318,13 @@ export class ProjectsService implements OnApplicationBootstrap {
 
   /* ---- reads ---------------------------------------------------------------------------- */
 
+  /** The caller's projects, newest change first; without the hidden projects of chats. */
   async list(userId: string): Promise<Project[]> {
     this.assertEnabled();
-    const rows = await this.projects.find({ where: { userId }, order: { updatedAt: 'DESC' } });
+    const rows = await this.projects.find({
+      where: { userId, threadId: IsNull() },
+      order: { updatedAt: 'DESC' },
+    });
     return this.toProjects(rows);
   }
 
@@ -276,7 +334,15 @@ export class ProjectsService implements OnApplicationBootstrap {
    * before any SSE header.
    */
   async requireProject(userId: string, projectId: string): Promise<Project> {
-    return (await this.toProjects([await this.owned(userId, projectId)]))[0];
+    return (await this.toProjects([await this.owned(userId, projectId, 'regular')]))[0];
+  }
+
+  /**
+   * The 404s of requireProject, but the hidden project of a chat (#413) passes too: for the
+   * routes that serve both (the upload guard). Resolves when the caller owns `projectId`.
+   */
+  async requireOwnedProject(userId: string, projectId: string): Promise<void> {
+    await this.owned(userId, projectId);
   }
 
   /** The project with its documents (oldest upload first) and their live status. */
@@ -316,7 +382,9 @@ export class ProjectsService implements OnApplicationBootstrap {
     this.assertEnabled();
     const name = this.validName(rawName);
     return this.queue.run(userId, async () => {
-      const count = await this.projects.count({ where: { userId, inbox: false } });
+      const count = await this.projects.count({
+        where: { userId, inbox: false, threadId: IsNull() },
+      });
       if (count >= this.cfg.maxProjectsPerUser) {
         throw projectError(
           409,
@@ -370,8 +438,75 @@ export class ProjectsService implements OnApplicationBootstrap {
     });
   }
 
+  /**
+   * The hidden project that holds the files of the caller's thread `threadId` (#413), created
+   * when there is none: `created` is false when it already existed. 404 `thread_not_found` for
+   * an unknown thread and for a thread of another user. Not limited by `maxProjectsPerUser`.
+   */
+  async conversation(
+    userId: string,
+    threadId: string,
+  ): Promise<{ project: Project; created: boolean }> {
+    this.assertEnabled();
+    return this.queue.run(userId, async () => {
+      await this.threads.getOwned(userId, threadId);
+      const existing = await this.projects.findOne({ where: { userId, threadId } });
+      if (existing) return { project: (await this.toProjects([existing]))[0], created: false };
+      const now = Date.now();
+      const row = Object.assign(new ProjectEntity(), {
+        id: randomUUID(),
+        userId,
+        name: CONVERSATION_STORED_NAME,
+        createdAt: now,
+        updatedAt: now,
+        inbox: false,
+        threadId,
+      });
+      try {
+        await this.projects.insert(row);
+      } catch (err) {
+        // Another gateway process won the race: the unique index kept it to one per thread.
+        const winner = await this.projects.findOne({ where: { userId, threadId } });
+        if (!winner) throw err;
+        return { project: (await this.toProjects([winner]))[0], created: false };
+      }
+      this.logger.log({ msg: 'project of a chat created', userId, threadId, projectId: row.id });
+      return { project: this.toProject(row, []), created: true };
+    });
+  }
+
+  /**
+   * The project of the caller's thread `threadId` with its documents and their live status, as
+   * `detail`. 404 `thread_not_found` as `conversation`; 404 `project_not_found` while the thread
+   * has no project.
+   */
+  async conversationDetail(
+    userId: string,
+    threadId: string,
+    options: ProjectsCallOptions = {},
+  ): Promise<ProjectDetailResponse> {
+    this.assertEnabled();
+    await this.threads.getOwned(userId, threadId);
+    const row = await this.projects.findOne({ select: { id: true }, where: { userId, threadId } });
+    if (!row) throw projectNotFound();
+    return this.detail(userId, row.id, options);
+  }
+
+  /**
+   * For a question in the caller's thread `threadId`: the id of the thread's project when it
+   * holds at least one document (whatever its status), else null. Null while projects are
+   * turned off. The caller checked the thread's owner and the `documents` feature.
+   */
+  async conversationProjectId(userId: string, threadId: string): Promise<string | null> {
+    if (!this.cfg.enabled) return null;
+    const row = await this.projects.findOne({ select: { id: true }, where: { userId, threadId } });
+    if (!row) return null;
+    return (await this.documentCount(row.id)) > 0 ? row.id : null;
+  }
+
+  /** 404 `project_not_found` for the hidden project of a chat too (#413). */
   async rename(userId: string, projectId: string, rawName: unknown): Promise<Project> {
-    const project = await this.owned(userId, projectId);
+    const project = await this.owned(userId, projectId, 'regular');
     if (project.inbox) {
       throw projectError(
         409,
@@ -390,38 +525,174 @@ export class ProjectsService implements OnApplicationBootstrap {
    * Deletes the project: the agent first (cancels its jobs, removes files and index), then the
    * project's snippets in the caller's stored thread messages (the answers stay), then the
    * rows. Agent unreachable → 503 and nothing is deleted. Snippets go before the rows so a
-   * failure there leaves the project in place and the delete can simply be repeated.
+   * failure there leaves the project in place and the delete can simply be repeated. The
+   * hidden project of a chat is 404 `project_not_found` here (#413): it goes with its chat.
    */
   async remove(
     userId: string,
     projectId: string,
     options: ProjectsCallOptions = {},
   ): Promise<DeleteProjectResponse> {
-    await this.owned(userId, projectId);
+    await this.owned(userId, projectId, 'regular');
     return this.queue.run(userId, async () => {
-      await this.owned(userId, projectId);
-      const deletedDocuments = await this.documents.count({ where: { projectId } });
-      try {
-        await this.agent.deleteProject(projectId, options);
-      } catch (err) {
-        this.logger.warn({ msg: 'project delete refused: agent failed', userId, projectId });
-        throw mapAgentError(err);
-      }
-      const messages = await this.purges.run(userId, async () => {
-        const purged = await this.threads.purgeProjectSnippets(userId, projectId);
-        await this.documents.delete({ projectId });
-        await this.projects.delete({ id: projectId });
-        return purged;
-      });
-      this.logger.log({
-        msg: 'project deleted',
-        userId,
-        projectId,
-        documents: deletedDocuments,
-        messagesPurged: messages,
-      });
+      await this.owned(userId, projectId, 'regular');
+      const deletedDocuments = await this.dropProject(userId, projectId, options);
       return { id: projectId, deletedDocuments };
     });
+  }
+
+  /**
+   * Deletes project `projectId` of `userId`, inside the caller's queue: the agent first (a
+   * failure is the mapped error, 503 while it cannot be reached, and nothing is deleted), then
+   * the project's snippets in the caller's stored messages, then the rows. Returns how many
+   * documents it held.
+   */
+  private async dropProject(
+    userId: string,
+    projectId: string,
+    options: ProjectsCallOptions,
+  ): Promise<number> {
+    const deletedDocuments = await this.documents.count({ where: { projectId } });
+    try {
+      await this.agent.deleteProject(projectId, options);
+    } catch (err) {
+      this.logger.warn({ msg: 'project delete refused: agent failed', userId, projectId });
+      throw mapAgentError(err);
+    }
+    const messages = await this.purges.run(userId, async () => {
+      const purged = await this.threads.purgeProjectSnippets(userId, projectId);
+      await this.documents.delete({ projectId });
+      await this.projects.delete({ id: projectId });
+      return purged;
+    });
+    this.logger.log({
+      msg: 'project deleted',
+      userId,
+      projectId,
+      documents: deletedDocuments,
+      messagesPurged: messages,
+    });
+    return deletedDocuments;
+  }
+
+  /* ---- the lifetime of a chat's project (#413) ------------------------------------------- */
+
+  /** Ties the projects of chats to their threads (ThreadsService removal listener). */
+  onModuleInit(): void {
+    this.threads.onRemoval({
+      remove: (userId, threadId, next) => this.removeConversation(userId, threadId, next),
+      afterPrune: (userId, threadIds) => this.pruneConversations(userId, threadIds),
+    });
+  }
+
+  /**
+   * The explicit delete of thread `threadId`: in the caller's queue, looks up its project,
+   * deletes it as `remove` does, then deletes the thread (`next`), so no `conversation` or
+   * upload of the same user can slip in between. Agent unreachable → 503 and the thread is not
+   * deleted either. While projects are turned off the project's delete is best effort (a
+   * failure is logged, the sweep removes the project later), so a chat can always be deleted.
+   */
+  private async removeConversation(
+    userId: string,
+    threadId: string,
+    next: () => Promise<void>,
+  ): Promise<void> {
+    await this.queue.run(userId, async () => {
+      const row = await this.projects.findOne({
+        select: { id: true },
+        where: { userId, threadId },
+      });
+      if (row) {
+        try {
+          await this.dropProject(userId, row.id, {});
+        } catch (err) {
+          if (this.cfg.enabled) throw err;
+          this.logger.warn({
+            msg: 'project of a deleted chat left for the sweep: projects are turned off',
+            userId,
+            threadId,
+            projectId: row.id,
+            outcome: err instanceof Error ? err.name : 'unknown',
+          });
+        }
+      }
+      await next();
+    });
+  }
+
+  /**
+   * After threads were pruned: deletes their projects, best effort, in the background
+   * (ThreadsService does not await it, so a slow agent never delays a new chat; the deletes
+   * run in the caller's queue). A project that cannot be deleted is logged (ids only) and left
+   * for the startup sweep.
+   */
+  private async pruneConversations(userId: string, threadIds: string[]): Promise<void> {
+    if (threadIds.length === 0) return;
+    // The lookup runs in the queue too: a `conversation` that passed its thread check just
+    // before the prune has inserted its row by then.
+    await this.queue.run(userId, async () => {
+      const rows = await this.projects.find({
+        select: { id: true, threadId: true },
+        where: { userId, threadId: In(threadIds) },
+      });
+      for (const row of rows) {
+        try {
+          await this.dropProject(userId, row.id, {});
+        } catch (err) {
+          this.logger.warn({
+            msg: 'project of a pruned chat left for the sweep',
+            userId,
+            threadId: row.threadId,
+            projectId: row.id,
+            outcome: err instanceof Error ? err.name : 'unknown',
+          });
+        }
+      }
+    });
+  }
+
+  /**
+   * Deletes the projects of chats whose thread is gone (left by a failed prune, a delete while
+   * projects were off, or a crash), as `remove` does. Best effort per project; throws when the
+   * agent cannot be reached, so the startup job can try again. Returns how many went (0 at once
+   * while another sweep runs).
+   */
+  async sweepConversations(): Promise<number> {
+    if (this.sweeping) return 0;
+    this.sweeping = true;
+    try {
+      return await this.sweepOnce();
+    } finally {
+      this.sweeping = false;
+    }
+  }
+
+  private async sweepOnce(): Promise<number> {
+    const rows = await this.projects
+      .createQueryBuilder('p')
+      .leftJoin(ThreadEntity, 't', 't.id = p.threadId')
+      .where('p.threadId IS NOT NULL')
+      .andWhere('t.id IS NULL')
+      .getMany();
+    let removed = 0;
+    for (const row of rows) {
+      try {
+        await this.queue.run(row.userId, () => this.dropProject(row.userId, row.id, {}));
+        removed += 1;
+      } catch (err) {
+        if (agentUnreachable(err)) throw err;
+        this.logger.warn({
+          msg: 'project of a deleted chat could not be removed',
+          userId: row.userId,
+          projectId: row.id,
+          outcome: err instanceof Error ? err.name : 'unknown',
+        });
+      }
+    }
+    if (rows.length > 0) {
+      this.logger.log({ msg: 'projects of deleted chats swept', found: rows.length, removed });
+    }
+    return removed;
   }
 
   /**
@@ -473,6 +744,8 @@ export class ProjectsService implements OnApplicationBootstrap {
 
     return this.queue.run(userId, async () => {
       const project = await this.owned(userId, projectId);
+      // A chat deleted or pruned since: its project takes no more files (#413).
+      await this.assertChatAlive(userId, project);
       const existing = await this.documents.find({
         where: { projectId },
         order: { createdAt: 'ASC' },
@@ -730,7 +1003,10 @@ export class ProjectsService implements OnApplicationBootstrap {
    * The best chunks of the caller's project for `query`, as Snippets: ids `prj-<n>-<chunk>`,
    * source `project`, title the document's display name, url '', metadata `{projectId,
    * documentId}`; below `projects.scoreFloor` dropped. Hits of documents the gateway no longer
-   * knows are dropped too.
+   * knows are dropped too. With `source` `conversation` (the project of a chat, #413) the
+   * snippets have that source and ids `cnv-<n>-<chunk>`. With `project` the hidden project of a
+   * chat is 404 `project_not_found`; with `conversation` only such a project is searched, and
+   * 404 `thread_not_found` once its chat is gone.
    *
    * Throws the 404s of requireProject before the agent is called; a failing agent call throws
    * the client's error (ProjectsAgentUnavailableError, ProjectsAgentHttpError,
@@ -742,8 +1018,11 @@ export class ProjectsService implements OnApplicationBootstrap {
     query: string,
     topK?: number,
     options: ProjectsCallOptions = {},
+    source: 'project' | 'conversation' = 'project',
   ): Promise<Snippet[]> {
-    await this.owned(userId, projectId);
+    const row = await this.owned(userId, projectId, source === 'project' ? 'regular' : 'chat');
+    await this.assertChatAlive(userId, row);
+    const prefix = source === 'project' ? 'prj' : 'cnv';
     const requested = topK ?? (await this.defaultTopK(projectId));
     const k = Math.min(Math.max(Math.trunc(requested), 1), AGENT_TOP_K_MAX);
     const hits = await this.agent.search(projectId, query, k, options);
@@ -757,8 +1036,8 @@ export class ProjectsService implements OnApplicationBootstrap {
       const title = names.get(hit.documentId);
       if (title === undefined) continue;
       snippets.push({
-        id: `prj-${snippets.length}-${chunkTail(hit.chunkId)}`,
-        source: 'project',
+        id: `${prefix}-${snippets.length}-${chunkTail(hit.chunkId)}`,
+        source,
         title,
         url: '',
         score: hit.score,
@@ -766,7 +1045,7 @@ export class ProjectsService implements OnApplicationBootstrap {
         metadata: { projectId, documentId: hit.documentId },
       });
     }
-    return applyScoreFloor(snippets, this.cfg.scoreFloor, this.logger, 'project');
+    return applyScoreFloor(snippets, this.cfg.scoreFloor, this.logger, source);
   }
 
   /**
@@ -777,7 +1056,7 @@ export class ProjectsService implements OnApplicationBootstrap {
    * the 404s of requireProject.
    */
   async calculationTargets(userId: string, projectId: string): Promise<CalculationTarget[]> {
-    await this.owned(userId, projectId);
+    await this.owned(userId, projectId, 'regular');
     const rows = await this.documents.find({
       where: { projectId },
       order: { createdAt: 'ASC', id: 'ASC' },
@@ -810,12 +1089,12 @@ export class ProjectsService implements OnApplicationBootstrap {
 
   /**
    * `snippets` without the project snippets whose document is gone: every snippet of another
-   * source stays; a `project` snippet stays only while its project (owned by `userId`) and its
-   * document still have their rows. A project snippet without string ids in its metadata goes
-   * too. Logs counts only.
+   * source stays; a `project` or `conversation` snippet stays only while its project (owned by
+   * `userId`) and its document still have their rows. Such a snippet without string ids in its
+   * metadata goes too. Logs counts only.
    */
   async liveSnippets(userId: string, snippets: Snippet[]): Promise<Snippet[]> {
-    const fromProjects = snippets.filter((s) => s.source === 'project');
+    const fromProjects = snippets.filter(fromProjectDocument);
     if (fromProjects.length === 0) return snippets;
     const ids = (key: 'projectId' | 'documentId'): string[] => [
       ...new Set(
@@ -843,7 +1122,7 @@ export class ProjectsService implements OnApplicationBootstrap {
     const live = new Set(rows.map((d) => `${d.projectId}/${d.id}`));
     const kept = snippets.filter(
       (s) =>
-        s.source !== 'project' ||
+        !fromProjectDocument(s) ||
         live.has(`${String(s.metadata?.['projectId'])}/${String(s.metadata?.['documentId'])}`),
     );
     if (kept.length < snippets.length) {
@@ -869,7 +1148,7 @@ export class ProjectsService implements OnApplicationBootstrap {
     snippets: Snippet[],
     persist: (snippets: Snippet[]) => Promise<T>,
   ): Promise<T> {
-    if (!snippets.some((s) => s.source === 'project')) return persist(snippets);
+    if (!snippets.some(fromProjectDocument)) return persist(snippets);
     return this.purges.run(userId, async () => persist(await this.liveSnippets(userId, snippets)));
   }
 
@@ -917,14 +1196,40 @@ export class ProjectsService implements OnApplicationBootstrap {
 
   /* ---- startup orphan cleanup --------------------------------------------------------------- */
 
+  /**
+   * With the agent's token: the sweep of the projects of deleted chats (also while projects are
+   * turned off, when a chat delete leaves them behind), at boot and then every
+   * CONVERSATION_SWEEP_INTERVAL_MS; and, while projects are on, the orphan cleanup after it.
+   */
   onApplicationBootstrap(): void {
-    if (!this.cfg.enabled || !this.agent.configured) return;
+    if (!this.agent.configured) return;
     this.scheduleOrphanCleanup(1);
+    this.sweepTimer = setInterval(() => this.periodicSweep(), CONVERSATION_SWEEP_INTERVAL_MS);
+    this.sweepTimer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
+  }
+
+  private periodicSweep(): void {
+    this.sweepConversations().catch((err: unknown) => {
+      this.logger.warn({
+        msg: 'sweep of the projects of deleted chats skipped',
+        outcome: err instanceof Error ? err.name : 'unknown',
+      });
+    });
   }
 
   private scheduleOrphanCleanup(attempt: number): void {
-    this.cleanupOrphans().catch((err: unknown) => {
-      if (err instanceof ProjectsAgentUnavailableError && attempt < ORPHAN_CLEANUP_ATTEMPTS) {
+    // The chats' projects first: what the sweep removes is no orphan for cleanupOrphans.
+    const run = async (): Promise<void> => {
+      await this.sweepConversations();
+      if (this.cfg.enabled) await this.cleanupOrphans();
+    };
+    run().catch((err: unknown) => {
+      if (agentUnreachable(err) && attempt < ORPHAN_CLEANUP_ATTEMPTS) {
         setTimeout(() => this.scheduleOrphanCleanup(attempt + 1), ORPHAN_CLEANUP_RETRY_MS).unref();
         return;
       }
@@ -1001,15 +1306,34 @@ export class ProjectsService implements OnApplicationBootstrap {
 
   /* ---- helpers ------------------------------------------------------------------------------ */
 
-  /** The caller's project row, or the 404s. */
-  private async owned(userId: string, projectId: string): Promise<ProjectEntity> {
+  /**
+   * The caller's project row, or the 404s. `kind` `regular` also answers 404
+   * `project_not_found` for the hidden project of a chat (#413), which is no project the user
+   * can pick, rename or delete; `chat` only accepts such a project.
+   */
+  private async owned(
+    userId: string,
+    projectId: string,
+    kind: 'any' | 'regular' | 'chat' = 'any',
+  ): Promise<ProjectEntity> {
     this.assertEnabled();
     if (typeof projectId !== 'string' || !PROJECT_ID_PATTERN.test(projectId)) {
       throw projectNotFound();
     }
     const row = await this.projects.findOne({ where: { id: projectId } });
     if (!row || row.userId !== userId) throw projectNotFound();
+    if (kind === 'regular' && row.threadId !== null) throw projectNotFound();
+    if (kind === 'chat' && row.threadId === null) throw projectNotFound();
     return row;
+  }
+
+  /**
+   * For the project of a chat: 404 `thread_not_found` when its thread is gone (deleted or
+   * pruned while the project still waits for its own delete), so nothing is added to it or
+   * read from it any more. A regular project passes.
+   */
+  private async assertChatAlive(userId: string, row: ProjectEntity): Promise<void> {
+    if (row.threadId !== null) await this.threads.getOwned(userId, row.threadId);
   }
 
   private validName(raw: unknown): string {
@@ -1053,7 +1377,10 @@ export class ProjectsService implements OnApplicationBootstrap {
     return null;
   }
 
-  /** The project's document count and the bytes of all the user's documents. */
+  /**
+   * The project's document count and the bytes of all the user's documents, without the
+   * projects of chats that are gone (they wait for the sweep and are no longer the user's).
+   */
   private async usage(
     userId: string,
     projectId: string,
@@ -1062,7 +1389,9 @@ export class ProjectsService implements OnApplicationBootstrap {
     const row = await this.documents
       .createQueryBuilder('d')
       .innerJoin(ProjectEntity, 'p', 'p.id = d.projectId')
+      .leftJoin(ThreadEntity, 't', 't.id = p.threadId')
       .where('p.userId = :userId', { userId })
+      .andWhere('(p.threadId IS NULL OR t.id IS NOT NULL)')
       .select('COALESCE(SUM(d.size), 0)', 'total')
       .getRawOne<{ total: number | string }>();
     return { documents, bytes: Number(row?.total ?? 0) };

@@ -19,6 +19,16 @@
  *     the question back in the composer (ChatService.composerRestore);
  *   - no access at all: the blocking overlay.
  *
+ * Files of a chat (#413, ADR 0024), while projects are available and the role
+ * grants `documents`, never in incognito: "Add to this chat (only you)" in the
+ * composer menu, and a dropped file, keep the file with this chat
+ * (ChatConversationFiles); its chips show above the composer, also when the
+ * chat comes back on screen. A question asked while such a file is still on
+ * its way shows at once with "Reading the file…" and is sent when the file is
+ * ready (ChatService.submit with a gate). "Analyze a PDF (not saved)" opens
+ * the tool picker as soon as the PDF is chosen, so a typed question is never
+ * dropped: Enter always asks it.
+ *
  * An administrator whose documents folder can take files
  * (`capabilities.uploads.autoTarget`, ADR 0020) gets "Add to shared documents"
  * in the composer menu (ChatSharedUploads): the first time, a confirmation that
@@ -98,12 +108,14 @@ import {
   documentsOffered,
 } from '../../services/access.util';
 import { BrandingService } from '../../services/branding.service';
+import { ChatConversationFiles } from '../../services/chat-conversation-files.service';
 import { ChatProjectUploads } from '../../services/chat-project-uploads.service';
 import { ChatSharedUploads, type SharedFolder } from '../../services/chat-shared-uploads.service';
 import { ChatService, type ComposerText, nextComposerTick } from '../../services/chat.service';
 import { ConnectivityService } from '../../services/connectivity.service';
 import { DocumentToolsError, DocumentToolsService } from '../../services/document-tools.service';
 import { IncognitoService } from '../../services/incognito.service';
+import { ThreadsService } from '../../services/threads.service';
 
 /**
  * Defense-in-depth file-size cap. The real cap lives in
@@ -156,7 +168,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
 @Component({
   selector: 'pl-chat-page',
   host: { '(document:keydown)': 'onDocumentKeydown($event)' },
-  providers: [ChatProjectUploads, ChatSharedUploads],
+  providers: [ChatProjectUploads, ChatSharedUploads, ChatConversationFiles],
   imports: [
     AccessBlockedOverlayComponent,
     ConfirmDialogComponent,
@@ -296,6 +308,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           [loading]="chat.loading()"
           [streaming]="chat.streaming()"
           [phase]="chat.phase()"
+          [waiting]="chat.waitingForFiles()"
           [errorState]="chat.errorState()"
           (citationClick)="onCitationClick($event)"
           (retry)="chat.retryLast()"
@@ -312,6 +325,19 @@ function mediaQuerySignal(query: string): Signal<boolean> {
                 class="doc-tool-error-dismiss"
                 [attr.aria-label]="'common.actions.dismiss' | transloco"
                 (click)="chat.dismissAccessNotice()"
+              >
+                ✕
+              </button>
+            </div>
+          }
+          @if (threads.deleteNotice(); as deleteNotice) {
+            <div class="doc-tool-error" role="alert" data-testid="thread-delete-notice">
+              <span class="doc-tool-error-text">{{ deleteNotice | plText }}</span>
+              <button
+                type="button"
+                class="doc-tool-error-dismiss"
+                [attr.aria-label]="'common.actions.dismiss' | transloco"
+                (click)="threads.dismissDeleteNotice()"
               >
                 ✕
               </button>
@@ -336,6 +362,24 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           @if (attachedFile() && documentsAllowed() && !incognito.active()) {
             <pl-file-attach-pill [file]="attachedFile()" (remove)="clearAttachedFile()" />
           }
+          <pl-project-upload-chips
+            data-testid="chat-file-chips"
+            [uploads]="chatFiles.uploads()"
+            [refreshFailed]="chatFiles.refreshFailed()"
+            [chatFiles]="true"
+            (retry)="chatFiles.retry($event)"
+            (remove)="onRemoveChatFile($event)"
+            (resolve)="chatFiles.resolveConflict($event.key, $event.choice)"
+          />
+          <!-- The polite live region of the chat's own files (#413). -->
+          <p
+            class="visually-hidden"
+            role="status"
+            aria-live="polite"
+            data-testid="chat-file-announcer"
+          >
+            {{ chatFiles.announcement() }}
+          </p>
           <pl-project-upload-chips
             data-testid="incognito-upload-chips"
             [uploads]="incognito.uploads()"
@@ -383,6 +427,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             [streaming]="chat.streaming()"
             [incognito]="incognito.active()"
             [attachEnabled]="documentsAllowed() && !incognito.active()"
+            [chatFilesEnabled]="chatFilesOffered()"
             [projectUpload]="incognito.active() || projectUploads.offered()"
             [projectName]="projectUploads.target()?.name ?? null"
             [inboxUpload]="projectUploads.inboxDefault()"
@@ -395,6 +440,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             (submitCalculation)="onSubmitCalculation($event)"
             (stopAnswer)="chat.cancel()"
             (attach)="onAttachFile($event)"
+            (attachToChat)="chatFiles.add($event)"
             (attachToProject)="onAttachToProject($event)"
             (attachToShared)="sharedUploads.add($event)"
             (sharedUploadConfirm)="onSharedUploadConfirm()"
@@ -879,8 +925,11 @@ function mediaQuerySignal(query: string): Signal<boolean> {
 export class ChatPageComponent implements OnDestroy {
   readonly chat = inject(ChatService);
   protected readonly projectUploads = inject(ChatProjectUploads);
+  protected readonly chatFiles = inject(ChatConversationFiles);
   protected readonly sharedUploads = inject(ChatSharedUploads);
   protected readonly incognito = inject(IncognitoService);
+  /** A failed delete of a chat says why here (the chat stays on screen). */
+  protected readonly threads = inject(ThreadsService);
   private readonly title = inject(Title);
   /** The one-time confirmation for the shared documents folder is open. */
   protected readonly sharedConfirmOpen = signal<boolean>(false);
@@ -903,6 +952,13 @@ export class ChatPageComponent implements OnDestroy {
    * grants it together with a usable chat mode (never on a disabled composer).
    */
   readonly documentsAllowed = computed<boolean>(() => documentsOffered(this.access()));
+  /**
+   * Files can be kept with this chat (#413): ChatConversationFiles.offered (projects, the
+   * `documents` grant, not incognito), and no incognito chat is open.
+   */
+  readonly chatFilesOffered = computed<boolean>(
+    () => this.chatFiles.offered() && !this.incognito.active(),
+  );
   /** The composer offers "Calculate" (#319): projects are available and the agent calculates. */
   readonly calculateOffered = computed<boolean>(() => {
     const projects = this.chat.capabilities().projects;
@@ -1271,7 +1327,14 @@ export class ChatPageComponent implements OnDestroy {
     }
     this._docToolError.set(null);
     this._attachedFile.set(file);
-    void this.ensureToolsLoaded();
+    // The picker opens as soon as the tools are known (at once after the first time): Enter
+    // never stands between the file and its tool, so a typed question is always asked as a
+    // question (#413).
+    void this.ensureToolsLoaded().then(() => {
+      if (this._attachedFile() === file && !this._docToolRunning()) {
+        this._pickerOpen.set(true);
+      }
+    });
   }
 
   /** Asks once, naming the folder, before the first file goes to the shared documents. */
@@ -1293,6 +1356,12 @@ export class ChatPageComponent implements OnDestroy {
     this.host.nativeElement.querySelector<HTMLTextAreaElement>('textarea')?.focus();
   }
 
+  /** Takes a file away from this chat (it is deleted) and hands focus to the composer. */
+  onRemoveChatFile(key: number): void {
+    this.chatFiles.remove(key);
+    this.host.nativeElement.querySelector<HTMLTextAreaElement>('textarea')?.focus();
+  }
+
   /** Takes a project upload's chip away and hands focus to the composer, so it is not lost. */
   onRemoveProjectUpload(key: number): void {
     this.projectUploads.remove(key);
@@ -1308,21 +1377,17 @@ export class ChatPageComponent implements OnDestroy {
   }
 
   /**
-   * Submit handler used by the chat-input. When a file is attached we open
-   * the tool-picker and *do not* forward the question to the chat service —
-   * the question is dropped (v1) because the document-tools flow is its own
-   * one-shot interaction. Without an attachment, fall through to the existing
-   * chat.submit path.
+   * Submit handler used by the chat-input: the question is always asked (a PDF for analysis
+   * has its own picker). While a file of this chat is still on its way, the question waits
+   * for it (#413).
    */
   onSubmitQuestion(question: string): void {
-    if (this._attachedFile() && this.documentsAllowed() && !this.incognito.active()) {
-      // The user pressed Enter / Send with a file attached. Open the
-      // picker so they choose a tool. We ignore the typed question for v1 —
-      // tools take a file, not a question.
-      this._pickerOpen.set(true);
-      return;
-    }
-    this.chat.submit(question);
+    const waitForFiles = this.chatFiles.pending() && !this.incognito.active();
+    this.chat.submit(
+      question,
+      'answer',
+      waitForFiles ? (signal) => this.chatFiles.whenReady(signal) : undefined,
+    );
   }
 
   /**
@@ -1333,8 +1398,10 @@ export class ChatPageComponent implements OnDestroy {
     this.chat.submit(question, 'calculate');
   }
 
+  /** Cancel in the picker: the PDF is not analyzed, so it goes. */
   closePicker(): void {
     this._pickerOpen.set(false);
+    this._attachedFile.set(null);
   }
 
   async onToolPick(toolId: string): Promise<void> {
