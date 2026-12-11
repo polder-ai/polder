@@ -40,7 +40,7 @@ instead. It uses a Git checkout.
    release on this page.
 2. Under **Assets**, download the ZIP for your system and the `.sha256` file next to it. The
    names look like this, where `<release>` is the release tag without the `v`, for example
-   `0.1.0-beta.3`:
+   `0.1.0-beta.4`:
 
     | System | ZIP | Checksum file |
     |---|---|---|
@@ -487,6 +487,12 @@ interrupts it, the file `logs/tray/tray.log` in the [data folder](#where-your-da
 The new version uses the same data folder, so your configuration, models, and indices stay
 ([ADR 0007](adr/0007-per-user-data-directory.md)). Polder does not check for updates by itself.
 Watch the releases page for new versions.
+
+Updating from 0.1.0-beta.3 to 0.1.0-beta.4 needs one extra step only on a Mac that uses the
+`apple-silicon-32gb` profile. That profile now runs Qwen3.5-9B, a model file that beta.3 did not
+download. Get it with the download or the offline pack described in
+[Model downloads](operations/model-downloads.md) before you start Polder. Other profiles keep
+their models.
 
 ## Uninstall
 

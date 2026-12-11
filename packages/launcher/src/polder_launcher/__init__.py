@@ -4,4 +4,4 @@ It starts one supervisor (``tools/run-all.py``) in the background and talks to i
 supervisor's loopback control channel (ADR 0015). See ``polder_launcher.cli``.
 """
 
-__version__ = "0.1.0b3"
+__version__ = "0.1.0b4"

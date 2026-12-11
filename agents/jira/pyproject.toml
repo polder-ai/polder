@@ -1,6 +1,6 @@
 [project]
 name = "polder-agent-jira"
-version = "0.1.0b3"
+version = "0.1.0b4"
 description = "Polder agent that indexes issue-tracker system backups (Jira XML) per project for retrieval."
 readme = "README.md"
 license = "Apache-2.0"

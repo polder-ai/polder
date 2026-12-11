@@ -7,7 +7,7 @@ is right and this page gets fixed. Plans are checked again at the start of each 
 can still move or be dropped. Discuss changes in
 [GitHub Discussions](https://github.com/polder-ai/polder/discussions). A ticked item exists in the
 repository today; it does not mean the item is verified on every platform. The ticks were last
-checked against the code on 2026-12-08.
+checked against the code on 2026-12-12.
 
 ## v0.1.0: first usable release
 
@@ -48,7 +48,8 @@ cited answer. Work is tracked in the
 [beta.1 milestone](https://github.com/polder-ai/polder/milestone/1),
 [beta.2 milestone](https://github.com/polder-ai/polder/milestone/2), and
 [beta.3 milestone](https://github.com/polder-ai/polder/milestone/3) (all done) and the
-[beta.4 milestone](https://github.com/polder-ai/polder/milestone/4). The decisions behind it are in
+[beta.4 milestone](https://github.com/polder-ai/polder/milestone/4) (done except one item,
+[#217](https://github.com/polder-ai/polder/issues/217)). The decisions behind it are in
 [ADR 0006](adr/0006-packaging-and-desktop-shell.md) and
 [ADR 0014](adr/0014-signing-and-distribution.md).
 
@@ -178,28 +179,32 @@ In detail:
 
 ### beta.4: find and control Polder, upload from the chat
 
-Planned. The [beta.4 milestone](https://github.com/polder-ai/polder/milestone/4) holds the issues.
-Only the ticked items below exist yet.
+Shipped in 0.1.0-beta.4 on 2026-12-12. The
+[beta.4 milestone](https://github.com/polder-ai/polder/milestone/4) holds the issues. One item,
+the OpenSSF Best Practices badge, is done when the release is published.
 
-Coming in short:
+New in short:
 
 - **Easier to start.** Find Polder in the Windows Start menu, or with Spotlight and in Apps on a
-  Mac. A small icon shows whether Polder is running and lets you start or stop it, on Windows
-  first. The setup steps use your own product name and say why a folder is refused.
+  Mac. A small icon in the Windows taskbar or the Mac menu bar shows whether Polder is running and
+  lets you start or stop it. The setup steps use your own product name and say why a folder is
+  refused.
 - **Upload and chat.** Add a file to your project straight from the chat and see when it is ready.
-  Administrators can add a file for everyone.
+  Administrators can add a file for everyone. A file added to a normal chat stays with that chat.
 - **Privacy.** An incognito chat: what you ask and add there is deleted from Polder when you leave.
+- **A better fit for your computer.** The wizard shows the size of every profile and can test how
+  fast your computer answers. Macs with 48 GB or more get a larger model.
 - **Quality.** One broken file can no longer hold up the rest, files read while the model was off
-  get sorted again, an installed LibreOffice can be used for old Word and Excel files, and small
-  fixes.
+  get sorted again, an installed LibreOffice can be used for old Word and Excel files if you switch
+  it on, and a question about a project draws on all of its documents.
 
 In detail:
 
-- [ ] Find and start Polder from the Windows Start menu and search
+- [x] Find and start Polder from the Windows Start menu and search
       ([#234](https://github.com/polder-ai/polder/issues/234)), and from Spotlight and Apps
       (Launchpad before macOS 26) through a `Polder.app` in the macOS bundle
-      ([#235](https://github.com/polder-ai/polder/issues/235)). Both exist; an uploaded logo does not
-      change the icon yet
+      ([#235](https://github.com/polder-ai/polder/issues/235)). On a Mac, an uploaded logo does not
+      change the icons yet
 - [x] A status icon in the Windows tray and the macOS menu bar, so closing the browser tab no longer
       leaves Polder running unseen ([#236](https://github.com/polder-ai/polder/issues/236))
 - [x] A file added to a normal chat answers the question, and stays with the chat for later
@@ -244,9 +249,9 @@ In detail:
       ([#305](https://github.com/polder-ai/polder/issues/305))
 - [x] The maximum file size is set in the Administration pages and in setup, 25 MB by default
       ([#307](https://github.com/polder-ai/polder/issues/307))
-- [ ] A short test in the setup wizard recommends the profile that suits the computer best
-      ([#313](https://github.com/polder-ai/polder/issues/313)). A first version measures the current
-      profile; its thresholds still need calibration on more computers
+- [x] A short test in the setup wizard recommends the profile that suits the computer best
+      ([#313](https://github.com/polder-ai/polder/issues/313)). It measures the chosen profile; its
+      thresholds still need calibration on more computers
 - [x] Inference follow-ups: check a model file against its pin before the server starts, turn
       thinking off with the current llama.cpp flag, and let the fusion evaluation recognize a
       declined answer ([#310](https://github.com/polder-ai/polder/issues/310),
@@ -254,11 +259,12 @@ In detail:
       [#312](https://github.com/polder-ai/polder/issues/312))
 - [x] `cpu-16gb` no longer says the model runs on the processor on Apple Silicon
       ([#263](https://github.com/polder-ai/polder/issues/263))
-- [ ] Project housekeeping: the OpenSSF Best Practices badge
-      ([#217](https://github.com/polder-ai/polder/issues/217)) and three test fixes
-      ([#262](https://github.com/polder-ai/polder/issues/262),
+- [x] Three test fixes ([#262](https://github.com/polder-ai/polder/issues/262),
       [#264](https://github.com/polder-ai/polder/issues/264),
       [#270](https://github.com/polder-ai/polder/issues/270))
+- [ ] The OpenSSF Best Practices badge, and a better OpenSSF Scorecard result. The release now
+      carries its build provenance as a file Scorecard can find; the rest is done when the release
+      is published ([#217](https://github.com/polder-ai/polder/issues/217))
 
 ## 0.1.0-rc.1: release candidate
 
@@ -284,6 +290,47 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       standard account, and a Microsoft Defender scan of the Windows bundle on a computer where
       Defender is the active antivirus ([#277](https://github.com/polder-ai/polder/issues/277),
       [#278](https://github.com/polder-ai/polder/issues/278))
+- [ ] Manual checks that beta.4 has not had yet: on Windows and Linux
+      ([#359](https://github.com/polder-ai/polder/issues/359)), and on an iPhone, with an input
+      method, with real Word and Excel files, after an upgrade, and for uploads to a shared folder
+      ([#417](https://github.com/polder-ai/polder/issues/417))
+- [ ] Projects and uploads, found while testing beta.4:
+    - [ ] Keep a minimum piece of text per source, and give profiles with a 16384-token context a
+          matching budget ([#381](https://github.com/polder-ai/polder/issues/381))
+    - [ ] Replacing a document can remove the new version when deleting an old one fails
+          ([#384](https://github.com/polder-ai/polder/issues/384))
+    - [ ] Limit the memory that parallel project uploads use, and pin `multer` directly
+          ([#386](https://github.com/polder-ai/polder/issues/386))
+    - [ ] An I/O error while a file is staged ends as a 500 error with a traceback that names the
+          staging path ([#387](https://github.com/polder-ai/polder/issues/387))
+    - [ ] Stopping or cancelling an ingest leaves a LibreOffice conversion running
+          ([#396](https://github.com/polder-ai/polder/issues/396))
+- [ ] Incognito chat: label incognito sources everywhere, and add the missing page tests
+      ([#385](https://github.com/polder-ai/polder/issues/385)), and check that the gateway never
+      logs questions, answers, or document text ([#397](https://github.com/polder-ai/polder/issues/397))
+- [ ] Start and setup:
+    - [ ] Verify the model pin again when run-all restarts llama-server after a crash
+          ([#382](https://github.com/polder-ai/polder/issues/382))
+    - [ ] `polder start` says "Polder is ready" when the model pin was refused
+          ([#388](https://github.com/polder-ai/polder/issues/388))
+    - [ ] Add the new filesystem agent keys to `config.example.yaml`, so profiles can set them
+          ([#383](https://github.com/polder-ai/polder/issues/383))
+    - [ ] The hardware recommendation and the llama.cpp warning are in English on the Dutch setup
+          page ([#391](https://github.com/polder-ai/polder/issues/391))
+    - [ ] The Windows fix texts of `polder doctor` should say `.\Polder.cmd`, so they run in
+          PowerShell ([#393](https://github.com/polder-ai/polder/issues/393))
+    - [ ] `Polder.app` follow-ups, such as build numbers that tell betas apart
+          ([#394](https://github.com/polder-ai/polder/issues/394))
+- [ ] Web app:
+    - [ ] Clean up the chat's error states after a reload and after switching threads
+          ([#389](https://github.com/polder-ai/polder/issues/389))
+    - [ ] The sign-out hint in Administration says "Polder" when the product has its own name
+          ([#390](https://github.com/polder-ai/polder/issues/390))
+    - [ ] Bring the `chat-routes` bundle back under its size warning
+          ([#398](https://github.com/polder-ai/polder/issues/398))
+- [ ] Housekeeping: fix the open Dependabot alerts for `minimatch` and `css-what`
+      ([#392](https://github.com/polder-ai/polder/issues/392)), and fix the flaky tests on Windows
+      and the macOS timing test ([#395](https://github.com/polder-ai/polder/issues/395))
 
 ## 0.1.0: final release
 

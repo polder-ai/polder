@@ -7,6 +7,109 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0-beta.4] - 2026-12-12
+
+### Added
+
+- On Windows, `Polder.cmd shortcut` adds Polder to your Start menu, so typing "Polder" in Windows
+  search starts it (`--remove` deletes it). The setup wizard's last step offers it, ticked by
+  default. No administrator rights are needed, and the shortcut shows an uploaded logo. `Polder.cmd
+  doctor` warns when it points to a folder that was moved or replaced (#234).
+- The macOS download holds a `Polder.app` next to `Polder.command`, so Spotlight and Apps
+  (Launchpad before macOS 26) find Polder. It starts Polder in Terminal, is unsigned like the rest
+  of the beta, and must stay in the Polder folder (#235).
+- A status icon shows whether Polder is running, starting, stopped, or has a problem, and has a
+  menu to open, start, stop, and index Polder, show the log, and run doctor. On Windows it is in the
+  notification area (`Polder.cmd tray`); on macOS it is in the menu bar and starts with
+  `polder start` (`--no-tray` skips it). It stays when you close the browser tab. Starting it at
+  login is opt-in. Notifications are not built (#236).
+- The chat box's "+" menu can add a file (#250, #251). A chip shows the progress or why it failed.
+  A file with a taken name asks whether to replace or keep both.
+    - **To a project:** "Add to project {name} (only you)".
+    - **To a personal inbox:** people who are not administrators can add a file without choosing a
+      project. It goes to a project only they can ask about, created on first use.
+    - **To the shared documents:** administrators can add a file for everyone, after a one-time
+      confirmation. The filesystem agent saves it in `Polder uploads` and starts an index run. Not
+      offered for a documents folder on a network share on Windows.
+- A file added to a normal chat now answers your questions and stays with the chat, also after a
+  reload or restart. Before, a dropped PDF opened the tool picker and lost the typed question. See
+  [Files in a chat](docs/chat-files.md) (#413).
+- Incognito chat: the **Incognito chat** button in the chat header starts a conversation that is
+  not saved. Its questions and files are deleted when you leave, close the tab, stay idle, or
+  restart Polder. See [Incognito sessions](docs/incognito.md) (#252).
+- **Calculate** in the chat's "+" menu computes the average, total, lowest, highest, or change of a
+  value across every document of a project, in code, with a cited value per document (#319). This
+  is a first version and every answer says so. An administrator can turn it off with
+  `projects.calculation.enabled: false`. See [Projects](docs/projects.md#calculations).
+- An installed LibreOffice can be switched on for `.doc` and `.xls` files in Administration >
+  Settings > Older Office files (single-user installations) or with
+  `python -m polder_sdk.libreoffice`. Polder checks the program before every conversion, falls back
+  to the built-in readers when one fails, and never installs or downloads LibreOffice (#239).
+- An administrator sets the largest file people can add to a project under Administration >
+  Settings and in the setup wizard: 25 MB by default, at most 100. One value drives the gateway,
+  the documents agent, and its parsers (#307).
+- The documents agent parses every file in a separate process with a time limit and a memory cap
+  (`parsers.file_timeout_s`, `parsers.file_memory_limit_mb`), so one broken file no longer stalls a
+  run. A file that failed is parsed again only after it changes, or with
+  `polder-filesystem-pipeline --retry-failed` (#244).
+- The setup wizard shows the download size and disk space of every profile, stops before a download
+  that does not fit, and offers smaller profiles than the recommended one (#279). Its last step
+  offers an optional "Test this computer": a short run of the chosen profile's model that shows the
+  time to the first answer words and the speed, and recommends keeping or changing the profile. It
+  downloads nothing and never changes the profile by itself (#313, #377).
+- New `apple-silicon-48gb` and `apple-silicon-64gb` profiles give Macs with 48 GB or more a larger
+  language model, and `apple-silicon-32gb` now uses Qwen3.5-9B. A Mac keeps its recorded profile
+  until you choose again. Measured on one 64 GB Mac. Upgrading: a Mac on `apple-silicon-32gb` needs
+  the new model file; see [Model downloads](docs/operations/model-downloads.md) (#280).
+
+### Changed
+
+- Releases include the signed build provenance (a Sigstore bundle) as the asset
+  `polder-<release>.intoto.jsonl`, so OpenSSF Scorecard can find it (#217).
+- The setup wizard uses the configured product name in its sentences, in English and Dutch (#269).
+- The inference servers start llama-server with `--reasoning off` instead of the deprecated
+  `enable_thinking` setting, and with a 1 GiB prompt-cache cap (`--cache-ram 1024`), because
+  llama.cpp's 8 GiB default let it grow by up to 5.6 GB for no speed gain (#280, #312). Upgrading:
+  install the new systemd unit and run `systemctl daemon-reload`; on Windows, run
+  `deploy\windows\install-as-task.ps1` again.
+- The installation guide shows a faster way to extract the Windows bundle, with `tar`.
+
+### Fixed
+
+- A question about a project draws on every document, up to `projects.maxSources` (16), instead of
+  five passages, and says when it used fewer. Many documents with figures no longer exceed the
+  answer model's context and return an empty answer: `fusion.contextBudgetTokens` (default 6000)
+  now budgets the whole prompt (#318).
+- A file whose content is already in a project is no longer added a second time. A file with the
+  name of a document but other content asks to replace or keep both; API clients get 409
+  `project_document_name_conflict` unless they send `onNameConflict` (#314).
+- A file indexed while the classifier server was down no longer stays in the fallback domain; the
+  next run classifies it again without parsing it again (#260).
+- The setup wizard shows job step names and refused-path reasons in the page language, accepts a
+  pasted path in single quotes, and refuses a product name that contains `{{` or `}}` (#261, #268).
+- Administration > Settings can put the product name and assistant name back to their defaults
+  (#271).
+- One error block with one "Try again" shows when the answer model cannot be reached (#272).
+- The chat header stays on one row at 360 and 375 px wide, and a screen reader finds the product
+  name in the narrow layout (#264, #274).
+- The `cpu-16gb` recommendation no longer says the model runs on the processor on a Mac (#263).
+- The bundles hold far fewer files, so the Windows ZIP extracts faster where security software scans
+  every new file (#305).
+- A damaged `tools/models.yaml` no longer crashes startup planning, and
+  `deploy\windows\install-as-task.ps1` runs in Windows PowerShell 5.1.
+
+### Security
+
+- LibreOffice, when switched on, no longer fetches what a document links to. Polder starts it only
+  behind an operating-system network block (`sandbox-exec` on macOS, `bwrap` on Linux). Where none
+  is possible (Windows, Linux without bubblewrap), the built-in readers are used (#239).
+- Questions and retrieved text no longer reach the agents' logs, including the inference server's
+  error replies (#252).
+- `polder start` refuses a llama-server whose model file does not match its SHA-256 pin in
+  `tools/models.yaml` or has no pin (#311).
+- The systemd unit and the Windows inference tasks start llama-server with `--no-slots`,
+  `--no-webui`, and `--no-cors-credentials`. Upgrading: as under Changed (#311).
+
 ## [0.1.0-beta.3] - 2026-12-08
 
 The third beta reads `.doc` and `.xls` files with built-in readers, shows how far indexing is, and
@@ -726,7 +829,8 @@ and evaluation sets per agent (see the roadmap).
 - The API checks the id_token nonce, requires a session secret of at least 32 characters, and
   allows anonymous mode only on loopback.
 
-[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.3...main
+[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.4...main
+[0.1.0-beta.4]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.3...v0.1.0-beta.4
 [0.1.0-beta.3]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.2...v0.1.0-beta.3
 [0.1.0-beta.2]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/polder-ai/polder/compare/v0.1.0-alpha.3...v0.1.0-beta.1

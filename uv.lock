@@ -1977,7 +1977,7 @@ wheels = [
 
 [[package]]
 name = "polder-agent-confluence"
-version = "0.1.0b3"
+version = "0.1.0b4"
 source = { editable = "agents/confluence" }
 dependencies = [
     { name = "beautifulsoup4" },
@@ -2041,7 +2041,7 @@ provides-extras = ["local-models", "ocr"]
 
 [[package]]
 name = "polder-agent-filesystem"
-version = "0.1.0b3"
+version = "0.1.0b4"
 source = { editable = "agents/filesystem" }
 dependencies = [
     { name = "apscheduler" },
@@ -2111,7 +2111,7 @@ provides-extras = ["local-embeddings", "ocr", "classifier", "pdf-fallback-agpl"]
 
 [[package]]
 name = "polder-agent-jira"
-version = "0.1.0b3"
+version = "0.1.0b4"
 source = { editable = "agents/jira" }
 dependencies = [
     { name = "beautifulsoup4" },
@@ -2175,7 +2175,7 @@ provides-extras = ["local-models", "ocr"]
 
 [[package]]
 name = "polder-document-tools"
-version = "0.1.0b3"
+version = "0.1.0b4"
 source = { editable = "services/document-tools" }
 dependencies = [
     { name = "fastapi" },
@@ -2219,7 +2219,7 @@ provides-extras = ["ocr"]
 
 [[package]]
 name = "polder-fusion"
-version = "0.1.0b3"
+version = "0.1.0b4"
 source = { editable = "services/fusion" }
 dependencies = [
     { name = "fastapi" },
@@ -2246,7 +2246,7 @@ requires-dist = [
 
 [[package]]
 name = "polder-launcher"
-version = "0.1.0b3"
+version = "0.1.0b4"
 source = { editable = "packages/launcher" }
 dependencies = [
     { name = "polder-sdk" },
@@ -2257,7 +2257,7 @@ requires-dist = [{ name = "polder-sdk", editable = "packages/sdk" }]
 
 [[package]]
 name = "polder-rerank"
-version = "0.1.0b3"
+version = "0.1.0b4"
 source = { editable = "services/rerank" }
 dependencies = [
     { name = "fastapi" },
@@ -2293,7 +2293,7 @@ provides-extras = ["model"]
 
 [[package]]
 name = "polder-sdk"
-version = "0.1.0b3"
+version = "0.1.0b4"
 source = { editable = "packages/sdk" }
 dependencies = [
     { name = "httpx" },
