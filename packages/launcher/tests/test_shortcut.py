@@ -8,9 +8,13 @@ uv run pytest packages/launcher/tests/test_shortcut.py -q
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -102,6 +106,73 @@ def test_without_an_icon_file_the_shortcut_names_none(tmp_path):
     shortcut.create(installation, platform="win32", run=run)
 
     assert run.calls[0][1]["POLDER_LNK_ICON"] == ""
+
+
+LOGO_ID = "0123456789abcdef0123456789abcdef"
+
+
+def _png(side: int) -> bytes:
+    """The header of a square PNG: what the launcher checks (the gateway checked the rest)."""
+    body = b"IHDR" + struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0)
+    ihdr = struct.pack(">I", 13) + body + struct.pack(">I", zlib.crc32(body))
+    iend = struct.pack(">I", 0) + b"IEND" + struct.pack(">I", zlib.crc32(b"IEND"))
+    return b"\x89PNG\r\n\x1a\n" + ihdr + iend
+
+
+def _with_logo(installation: Installation, data_dir: Path, *, valid: bool = True) -> Installation:
+    """The bundle with a data directory where the gateway stored an uploaded logo."""
+    (data_dir / "db").mkdir(parents=True)
+    with contextlib.closing(sqlite3.connect(data_dir / "db" / "threads.db")) as conn:
+        conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO app_settings VALUES ('branding.logo', ?)", (f'"{LOGO_ID}"',))
+        conn.commit()
+    folder = data_dir / "branding" / LOGO_ID
+    folder.mkdir(parents=True)
+    (folder / "favicon-16.png").write_bytes(_png(16 if valid else 32))
+    (folder / "favicon-32.png").write_bytes(_png(32))
+    env = {**installation.env, "POLDER_DATA_DIR": str(data_dir)}
+    return Installation(root=installation.root, env=env)
+
+
+def test_the_shortcut_shows_an_uploaded_logo(bundle, tmp_path):
+    installation = _with_logo(bundle, tmp_path / "data")
+    folder = tmp_path / "data" / "launcher"
+    folder.mkdir()
+    (folder / f"logo-{'f' * 32}.ico").write_bytes(b"an earlier logo")
+    run = FakePowerShell()
+
+    made = shortcut.create(installation, platform="win32", run=run)
+
+    icon = folder / f"logo-{LOGO_ID}.ico"
+    assert made.icon == icon
+    assert run.calls[0][1]["POLDER_LNK_ICON"] == str(icon)
+    assert icon.read_bytes()[:4] == b"\x00\x00\x01\x00"
+    assert sorted(p.name for p in folder.iterdir()) == [icon.name], "the earlier icon is gone"
+
+
+def test_a_passing_failure_keeps_the_icon_of_the_current_logo(bundle, tmp_path, monkeypatch):
+    installation = _with_logo(bundle, tmp_path / "data")
+    run = FakePowerShell()
+    first = shortcut.create(installation, platform="win32", run=run)
+    assert first.icon is not None
+    assert first.icon.is_file()
+    (tmp_path / "data" / "launcher" / f"logo-{'f' * 32}.ico").write_bytes(b"an earlier logo")
+    monkeypatch.setattr(shortcut.logo, "logo_icon", lambda data_dir: None)  # fails this time
+
+    made = shortcut.create(installation, platform="win32", run=run)
+
+    assert made.icon == bundle.root / "polder.ico"
+    assert first.icon.is_file(), "the current logo's icon is not deleted"
+    assert (first.icon.parent / f"logo-{'f' * 32}.ico").is_file(), "nothing is cleaned up"
+
+
+def test_a_logo_that_fails_the_check_leaves_polder_ico(bundle, tmp_path):
+    installation = _with_logo(bundle, tmp_path / "data", valid=False)
+    run = FakePowerShell()
+
+    shortcut.create(installation, platform="win32", run=run)
+
+    assert run.calls[0][1]["POLDER_LNK_ICON"] == str(bundle.root / "polder.ico")
 
 
 def test_a_failed_powershell_call_is_reported(bundle):

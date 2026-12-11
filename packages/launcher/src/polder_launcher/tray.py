@@ -11,6 +11,10 @@ run-all outside the tray's job as ``polder start`` always does. The tray opens n
 
 Autostart is opt-in and per user: a value under ``HKCU\\...\\CurrentVersion\\Run`` that starts the
 tray, written and removed only on the user's request (:class:`Autostart`).
+
+The icon starts from the logo an administrator uploaded, when there is one
+(:mod:`polder_launcher.logo`), else from the bundle's ``polder.ico``. :class:`LogoWatch` looks for a
+new logo at most once a minute, so an upload shows without restarting the tray.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 import webbrowser
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -25,6 +30,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
 
+from polder_launcher import logo
 from polder_launcher.client import ChannelError, ControlClient, Supervisor, SupervisorState
 from polder_launcher.layout import LOG_PATTERN, Installation
 from polder_sdk.runfile import loopback_url
@@ -34,6 +40,8 @@ PRODUCT = "Polder"
 TOOLTIP_MAX = 127
 #: How often the tray asks for the status; a change shows within this many seconds.
 POLL_EVERY_S = 3.0
+#: How often the tray looks for a newly uploaded logo (ADR 0012), at most.
+LOGO_CHECK_EVERY_S = 60.0
 #: run-all's states of a service that exited (as in ``polder status``).
 FAILED_STATES = ("restarting", "stays down")
 CREATE_NO_WINDOW = 0x08000000
@@ -204,6 +212,35 @@ def default_mark(size: int) -> bytearray:
                 i = (y * size + x) * 4
                 out[i : i + 4] = bytes((0x8A, 0x4E, 0x1F, 255))  # BGRA of #1F4E8A
     return out
+
+
+@dataclass
+class LogoWatch:
+    """Which icon file the tray starts from: the uploaded logo's ``.ico``, or None for
+    ``polder.ico``. Looked up at most once every ``every_s`` seconds; every problem is None."""
+
+    data_dir: Path | None
+    find: Callable[[Path], Path | None] = logo.logo_icon
+    clock: Callable[[], float] = time.monotonic
+    every_s: float = LOGO_CHECK_EVERY_S
+    current: Path | None = None
+    checked_at: float | None = None
+
+    def check(self) -> bool:
+        """Look again when it is time; True when the icon file differs from the last look."""
+        now = self.clock()
+        if self.checked_at is not None and now - self.checked_at < self.every_s:
+            return False
+        self.checked_at = now
+        found: Path | None = None
+        if self.data_dir is not None:
+            try:
+                found = self.find(self.data_dir)
+            except Exception:  # a broken logo must never stop the status polling
+                found = None
+        changed = found != self.current
+        self.current = found
+        return changed
 
 
 # ---------------------------------------------------------------------------

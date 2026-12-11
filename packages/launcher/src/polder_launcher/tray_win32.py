@@ -10,6 +10,9 @@ draws views and passes menu choices on.
 - The tray outlives a stopped Polder and then offers Start. Quit asks whether Polder stops too.
 - A hidden top-level window (not a message-only one) hears ``TaskbarCreated``, so the icon comes
   back after Explorer restarts.
+- The icon starts from the uploaded logo when there is one (:class:`tray.LogoWatch`, checked at
+  most once a minute by the worker), else from ``polder.ico``. The process is DPI-aware, so
+  Windows does not stretch a 16-pixel icon on a high-DPI screen.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import hashlib
 import threading
 import winreg
 from ctypes import wintypes
+from pathlib import Path
 
 from polder_launcher import tray
 from polder_launcher.client import find_supervisor
@@ -46,6 +50,7 @@ WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_CONTEXTMENU = 0x0203, 0x0205, 0x007B
 WM_APP = 0x8000
 WM_TRAY = WM_APP + 1  # the icon's callback message
 WM_VIEW = WM_APP + 2  # the worker has a new view
+WM_LOGO = WM_APP + 3  # the worker found another logo (or none any more)
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 NIF_MESSAGE, NIF_ICON, NIF_TIP = 0x1, 0x2, 0x4
 MF_STRING, MF_GRAYED, MF_CHECKED, MF_SEPARATOR = 0x0, 0x1, 0x8, 0x800
@@ -54,6 +59,8 @@ MB_YESNOCANCEL, MB_ICONQUESTION, IDYES, IDNO = 0x3, 0x20, 6, 7
 IMAGE_ICON, LR_LOADFROMFILE, DI_NORMAL = 1, 0x10, 0x3
 ERROR_ALREADY_EXISTS = 183
 SM_CXSMICON = 49
+#: ``DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2``, a pseudo handle.
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
 ICON_ID = 1
 
 
@@ -178,24 +185,56 @@ def _dib(size: int) -> tuple[int, int]:
     return bitmap, bits.value
 
 
-def base_pixels(installation: Installation, size: int) -> bytearray:
-    """The bundle's ``polder.ico`` as BGRA pixels, or the plain mark when there is none."""
-    path = installation.root / ICON_NAME
-    if path.is_file():
-        icon = user32.LoadImageW(None, str(path), IMAGE_ICON, size, size, LR_LOADFROMFILE)
-        if icon:
-            bitmap, bits = _dib(size)
-            dc = gdi32.CreateCompatibleDC(None)
-            old = gdi32.SelectObject(dc, bitmap)
-            try:
-                user32.DrawIconEx(dc, 0, 0, icon, size, size, 0, None, DI_NORMAL)
-                pixels = bytearray(ctypes.string_at(bits, size * size * 4))
-            finally:
-                gdi32.SelectObject(dc, old)
-                gdi32.DeleteDC(dc)
-                gdi32.DeleteObject(bitmap)
-                user32.DestroyIcon(icon)
-            if any(pixels[3::4]):
+def dpi_aware() -> None:
+    """Make this process DPI-aware before any window exists.
+
+    Otherwise Windows draws the icon at 96 DPI and stretches it on a high-DPI screen, which
+    blurs it. Per-monitor (v2) where Windows has it (10, version 1703 and later), else the
+    older system-wide switch. A process that is DPI-aware already (by its manifest) keeps that.
+    """
+    try:
+        set_context = user32.SetProcessDpiAwarenessContext
+    except AttributeError:  # older Windows
+        set_context = None
+    if set_context is not None:
+        _sig(set_context, wintypes.BOOL, H)
+        if set_context(H(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)):
+            return
+    with contextlib.suppress(AttributeError):
+        user32.SetProcessDPIAware()
+
+
+def icon_pixels(path: Path, size: int) -> bytearray | None:
+    """An ``.ico`` file drawn at ``size`` x ``size`` as BGRA pixels; None when Windows cannot
+    load it or it draws nothing."""
+    icon = user32.LoadImageW(None, str(path), IMAGE_ICON, size, size, LR_LOADFROMFILE)
+    if not icon:
+        return None
+    try:
+        bitmap, bits = _dib(size)
+    except OSError:
+        user32.DestroyIcon(icon)
+        return None
+    dc = gdi32.CreateCompatibleDC(None)
+    old = gdi32.SelectObject(dc, bitmap)
+    try:
+        user32.DrawIconEx(dc, 0, 0, icon, size, size, 0, None, DI_NORMAL)
+        pixels = bytearray(ctypes.string_at(bits, size * size * 4))
+    finally:
+        gdi32.SelectObject(dc, old)
+        gdi32.DeleteDC(dc)
+        gdi32.DeleteObject(bitmap)
+        user32.DestroyIcon(icon)
+    return pixels if any(pixels[3::4]) else None
+
+
+def base_pixels(installation: Installation, size: int, logo: Path | None = None) -> bytearray:
+    """The uploaded logo's icon (``logo``), else the bundle's ``polder.ico``, as BGRA pixels;
+    the plain mark when neither can be drawn."""
+    for path in (logo, installation.root / ICON_NAME):
+        if path is not None and path.is_file():
+            pixels = icon_pixels(path, size)
+            if pixels is not None:
                 return pixels
     return tray.default_mark(size)
 
@@ -250,7 +289,10 @@ class TrayApp:
         self.autostart = tray.Autostart(WinRegistry(), installation)
         self.view = tray.TrayView(tray.TrayState.STOPPED)
         self.size = max(16, user32.GetSystemMetrics(SM_CXSMICON))
-        self.base = base_pixels(installation, self.size)
+        self.logo = tray.LogoWatch(installation.data_dir)
+        self.logo.check()
+        self.logo_icon = self.logo.current  # what the window thread draws; under self.lock
+        self.base = base_pixels(installation, self.size, self.logo_icon)
         self.icons: dict[tray.TrayState, int] = {}
         self.lock = threading.Lock()
         self.wake = threading.Event()
@@ -293,8 +335,23 @@ class TrayApp:
                 self.view = view
             if changed:
                 user32.PostMessageW(self.hwnd, WM_VIEW, 0, 0)
+            if self.logo.check():  # at most once a minute; never raises
+                with self.lock:
+                    self.logo_icon = self.logo.current
+                user32.PostMessageW(self.hwnd, WM_LOGO, 0, 0)
             self.wake.wait(tray.POLL_EVERY_S)
             self.wake.clear()
+
+    def _new_logo(self) -> None:
+        """Redraw the icons from the logo the worker found (window thread only)."""
+        with self.lock:
+            path = self.logo_icon
+        old, self.icons = self.icons, {}
+        self.base = base_pixels(self.installation, self.size, path)
+        if not self._notify(NIM_MODIFY):
+            self._notify(NIM_ADD)
+        for icon in old.values():  # the shell keeps its own copy of the icon it shows
+            user32.DestroyIcon(icon)
 
     def _in_background(self, action: tray.Action, view: tray.TrayView) -> None:
         def work() -> None:
@@ -370,6 +427,9 @@ class TrayApp:
             if not self._notify(NIM_MODIFY):
                 self._notify(NIM_ADD)  # the icon was gone (Explorer busy or restarted)
             return 0
+        if message == WM_LOGO:
+            self._new_logo()
+            return 0
         if message == self.taskbar_created and self.taskbar_created:
             self._notify(NIM_ADD)
             return 0
@@ -411,6 +471,7 @@ class TrayApp:
 
 def main() -> int:
     """Start the tray unless one already runs for this installation; 0 either way."""
+    dpi_aware()
     try:
         installation = load_installation()
     except LauncherError as exc:

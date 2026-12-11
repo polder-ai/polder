@@ -92,6 +92,11 @@ this browser and on the next page load in every other one. **Back to the default
 the upload. Both are recorded in the audit log, and both are refused while the settings are
 [locked](#lock-the-settings).
 
+On Windows, the status icon in the taskbar shows the new logo within a minute, and the Start menu
+shortcut shows it after you run `Polder.cmd shortcut` again (see
+[Install](../install.md#windows-start-polder-from-the-start-menu)). The icon of `Polder.app` on
+macOS does not change: Polder never modifies its own app, which a signature would forbid.
+
 Without an upload, the app uses the logo files that `branding.json` points to. The default files
 spell out "Polder AI". So with another product name, the app shows the mark with your name as text
 beside it instead.

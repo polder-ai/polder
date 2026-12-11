@@ -191,6 +191,20 @@ def test_stopped_greys_the_logo_out_without_a_dot() -> None:
     assert _pixel(base, size, 8, 8) != _pixel(icon, size, 8, 8)
 
 
+@pytest.mark.parametrize("size", [20, 24, 40])
+@pytest.mark.parametrize("state", [TrayState.RUNNING, TrayState.STOPPED])
+def test_decorate_handles_the_sizes_of_a_scaled_screen(size: int, state: TrayState) -> None:
+    base = tray.default_mark(size)
+    icon = tray.decorate(base, size, state)
+    assert len(icon) == size * size * 4
+    assert icon != base
+    if state is TrayState.RUNNING:
+        radius = max(2, size * 5 // 16)
+        centre = size - radius - 1
+        assert _pixel(icon, size, centre, centre) == bytes((0x43, 0xA0, 0x2E, 255))
+        assert _pixel(icon, size, size - 1, size - 1)[3] in (0, 255)  # inside the base, no overrun
+
+
 def test_every_state_has_a_distinct_icon() -> None:
     size = 16
     base = tray.default_mark(size)
