@@ -18,6 +18,11 @@
   <string>Polder</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
+  <!-- Placeholders: tools/build-bundle.py sets both to the release's numeric version. -->
+  <key>CFBundleShortVersionString</key>
+  <string>0.0.0</string>
+  <key>CFBundleVersion</key>
+  <string>0.0.0</string>
   <!-- The program is a shell script: without this, Apple silicon may ask to install Rosetta. -->
   <key>LSArchitecturePriority</key>
   <array>

@@ -34,7 +34,9 @@ from pathlib import Path
 ALLOW_MARKER = "hygiene: allow"
 
 SKIPPED_FILES = {"uv.lock", "pnpm-lock.yaml", "package-lock.json", "LICENSE"}
-SKIPPED_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".ico", ".gif", ".woff", ".woff2", ".pdf"}
+SKIPPED_SUFFIXES = {
+    ".png", ".jpg", ".jpeg", ".webp", ".ico", ".icns", ".gif", ".woff", ".woff2", ".pdf",
+}  # fmt: skip
 
 PRIVATE_IPV4 = re.compile(
     r"(?<![\d.])(?:10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}"
