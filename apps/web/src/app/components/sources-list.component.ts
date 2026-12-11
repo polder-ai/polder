@@ -28,7 +28,12 @@ import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 import { LanguageService } from '../i18n/language.service';
 import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
 import type { SnippetImageRef } from './image-lightbox.component';
-import { filesystemHref, mediaThumbSrcset, resolveMediaThumbUrl } from './source-link.util';
+import {
+  filesystemHref,
+  isOwnDocument,
+  mediaThumbSrcset,
+  resolveMediaThumbUrl,
+} from './source-link.util';
 
 /** Max thumbnail tiles rendered before collapsing the rest into "+N". */
 const MAX_VISIBLE_THUMBS = 4;
@@ -58,6 +63,7 @@ const SOURCE_LABEL_KEY: Record<string, string> = {
   jira: 'common.sources.jira',
   filesystem: 'chat.sources.type.filesystem',
   project: 'chat.sources.type.project',
+  conversation: 'chat.sources.type.conversation',
 };
 
 @Component({
@@ -464,7 +470,7 @@ export class SourcesListComponent {
    * form (X:/share/…) instead of file:/// (see filesystemHref).
    */
   openHref(s: Snippet): string {
-    if (s.source === 'project') {
+    if (isOwnDocument(s)) {
       // No link to the original in beta.1; never an empty or local href.
       return '';
     }
@@ -506,22 +512,23 @@ export class SourcesListComponent {
 
   /**
    * What makes two snippets the same document: its link or path, else its
-   * title. A project document has neither link nor path, and two documents
-   * may share a name: its id (metadata.documentId) tells them apart.
+   * title. A project document (also a file of this chat) has neither link nor
+   * path, and two documents may share a name: its id (metadata.documentId)
+   * tells them apart.
    */
   private groupKey(s: Snippet): string {
-    if (s.source === 'project') {
-      return `project|${s.metadata?.['documentId'] ?? s.title}`;
+    if (isOwnDocument(s)) {
+      return `${s.source}|${s.metadata?.['documentId'] ?? s.title}`;
     }
     return `${s.source}|${s.url || this.path(s) || s.title}`;
   }
 
   /**
    * Appends `s.images` into `target`, deduped by image id (first snippet wins ownership).
-   * Project documents show no images in beta.1.
+   * Project documents (and the files of this chat) show no images in beta.1.
    */
   private mergeImages(target: SnippetImageRef[], s: Snippet): void {
-    if (s.source === 'project') {
+    if (isOwnDocument(s)) {
       return;
     }
     for (const image of s.images ?? []) {

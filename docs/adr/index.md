@@ -30,5 +30,6 @@ A new ADR starts as a pull request and stays open for comments for at least five
 | [0021](0021-installed-libreoffice-opt-in.md) | An installed LibreOffice as an opt-in | Accepted, amended by 0022 |
 | [0022](0022-libreoffice-runs-without-network.md) | LibreOffice runs without network | Accepted |
 | [0023](0023-calculations-over-project-documents.md) | Calculations over a project's documents | Proposed |
+| [0024](0024-files-in-a-saved-conversation.md) | Files in a saved conversation | Accepted |
 
 To add one, copy the structure of an existing ADR, take the next number, and open a PR.

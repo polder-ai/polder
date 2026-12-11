@@ -548,6 +548,50 @@ describe('upload targets and incognito sessions (ADR 0020)', () => {
   });
 });
 
+describe('files of a chat (#413)', () => {
+  const projectId = '1b4e28ba-2fa1-4d2b-883f-0016d3cca427';
+  const documentId = '6fa459ea-ee8a-4ca4-894e-db77e160355e';
+  const threadId = '3f2b8c1e-4a5d-4e6f-8a7b-9c0d1e2f3a4b';
+
+  it('keeps conversation out of the agent sources and gives it snippets and phases', () => {
+    expect(AGENT_SOURCES as readonly string[]).not.toContain('conversation');
+    const source: RetrievalSource = 'conversation';
+    expect(AGENT_ID_PATTERN.test(source)).toBe(true);
+    const snippet: Snippet = {
+      id: 'cnv-1-4',
+      source,
+      title: 'Quarterly report.pdf',
+      url: '',
+      score: 0.7,
+      text: 'Revenue grew…',
+      metadata: { projectId, documentId },
+    };
+    const phases: StreamPhase[] = [
+      'agent.conversation.fetching',
+      'agent.conversation.done',
+      'agent.conversation.skipped',
+    ];
+    const meta: AskMeta = {
+      requestId: 'r-1',
+      durationMs: 12,
+      agentLatencies: { filesystem: 10, conversation: 8 },
+      agentErrors: { conversation: 'timeout' },
+      fusionLatencyMs: 3,
+    };
+    expect(isSnippetId(snippet.id)).toBe(true);
+    expect(phases.every((phase) => phase.startsWith(`agent.${snippet.source}.`))).toBe(true);
+    expect(Object.keys(meta.agentLatencies)).toContain(snippet.source);
+  });
+
+  it('asks in a chat with files through the thread alone', () => {
+    const ask: AskRequest = { question: 'What changed?', threadId };
+    expect(Object.keys(ask)).toEqual(['question', 'threadId']);
+    // @ts-expect-error: AskRequest gains no field for the chat's project; threadId names the chat.
+    const legacy: AskRequest = { question: 'What changed?', threadId, chatProjectId: projectId };
+    expect(legacy.threadId).toBe(threadId);
+  });
+});
+
 describe('calculations over a project (#319, ADR 0023)', () => {
   it('knows the modes, and a calculation is a project question', () => {
     expect([...ASK_MODES]).toEqual(['answer', 'calculate']);

@@ -17,8 +17,15 @@
  *
  * Errors are surfaced via the `error` signal but never crash the FE — the
  * sidebar gracefully falls back to whatever list it last managed to load.
+ *
+ * Deleting a thread takes its row away at once, but leaves the conversation on
+ * screen (the active thread) until the gateway confirmed the delete: a chat
+ * with files (#413) cannot be deleted while the filesystem agent is down (503
+ * `project_agent_unavailable`, 502 `project_agent_error`). A failed delete
+ * puts the row back and says why in `deleteNotice`.
  */
 
+import { HttpErrorResponse } from '@angular/common/http';
 import { Service, computed, inject, signal } from '@angular/core';
 import { TranslocoService } from '@jsverse/transloco';
 import { Observable, catchError, tap, throwError } from 'rxjs';
@@ -29,6 +36,8 @@ import type {
   ThreadDetailResponse,
 } from '@polder-ai/shared-types';
 
+import { bodyCode } from '../i18n/error-texts';
+import { type I18nText, i18nText } from '../i18n/i18n-text';
 import { ApiService } from './api.service';
 import { onGatewayReconnect } from './gateway-reconnect.util';
 
@@ -41,6 +50,7 @@ export class ThreadsService {
   private readonly _activeThreadId = signal<string | null>(null);
   private readonly _loading = signal<boolean>(false);
   private readonly _error = signal<string | null>(null);
+  private readonly _deleteNotice = signal<I18nText | null>(null);
   /** True when the last list load failed; a gateway comeback loads it again. */
   private listFailed = false;
 
@@ -49,6 +59,8 @@ export class ThreadsService {
   readonly activeThreadId = this._activeThreadId.asReadonly();
   readonly loading = this._loading.asReadonly();
   readonly error = this._error.asReadonly();
+  /** Why the last delete failed (the chat stayed), until the next delete or dismissal. */
+  readonly deleteNotice = this._deleteNotice.asReadonly();
 
   constructor() {
     // Loaded while the gateway was down: once it is back, load the list
@@ -109,14 +121,23 @@ export class ThreadsService {
         .subscribe({
           next: (res: CreateThreadResponse) => {
             const t = res.thread;
-            this._threads.update((arr) => [t, ...arr.filter((x) => x.id !== t.id)]);
-            this._activeThreadId.set(t.id);
+            this.adoptThread(t);
             subscriber.next(t);
             subscriber.complete();
           },
           error: (err) => subscriber.error(err),
         });
     });
+  }
+
+  /**
+   * Puts `thread`, created elsewhere, at the top of the list and makes it the active one.
+   * ChatService.startThread uses it for an empty chat that gets a file (#413), after it bound
+   * the surface to the thread, so the surface is not reloaded.
+   */
+  adoptThread(thread: Thread): void {
+    this._threads.update((arr) => [thread, ...arr.filter((x) => x.id !== thread.id)]);
+    this._activeThreadId.set(thread.id);
   }
 
   /** Renames a thread; optimistic local update, rolls back on failure. */
@@ -146,13 +167,14 @@ export class ThreadsService {
     });
   }
 
-  /** Deletes a thread; optimistic local update, rolls back on failure. */
+  /**
+   * Deletes a thread: its row goes at once (and comes back on failure, with `deleteNotice`);
+   * the active thread is let go only once the gateway confirmed the delete.
+   */
   deleteThread(id: string): Observable<void> {
     const prev = this._threads();
     this._threads.update((arr) => arr.filter((t) => t.id !== id));
-    if (this._activeThreadId() === id) {
-      this._activeThreadId.set(null);
-    }
+    this._deleteNotice.set(null);
     return new Observable<void>((subscriber) => {
       this.api
         .deleteThread(id)
@@ -161,17 +183,26 @@ export class ThreadsService {
             this._threads.set(prev);
             const msg = this.describe(err);
             this._error.set(msg);
+            this._deleteNotice.set(deleteFailedText(err));
             return throwError(() => new Error(msg));
           }),
         )
         .subscribe({
           next: () => {
+            if (this._activeThreadId() === id) {
+              this._activeThreadId.set(null);
+            }
             subscriber.next();
             subscriber.complete();
           },
           error: (err) => subscriber.error(err),
         });
     });
+  }
+
+  /** Closes the notice of a failed delete. */
+  dismissDeleteNotice(): void {
+    this._deleteNotice.set(null);
   }
 
   /** Loads full detail for a thread (used by ChatService when switching). */
@@ -210,4 +241,15 @@ export class ThreadsService {
     }
     return this.transloco.translate('errors.unknown');
   }
+}
+
+/**
+ * Why a delete failed: the chat's files could not be deleted (the filesystem agent, #413),
+ * or the chat itself could not be.
+ */
+function deleteFailedText(err: unknown): I18nText {
+  const code = err instanceof HttpErrorResponse ? bodyCode(err.error) : null;
+  return code === 'project_agent_unavailable' || code === 'project_agent_error'
+    ? i18nText('chat.sidebar.deleteFilesFailed')
+    : i18nText('chat.sidebar.deleteFailed');
 }

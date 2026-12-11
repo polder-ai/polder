@@ -357,12 +357,20 @@ describe('ChatStreamService threads integration', () => {
     function collect(stream$: ReturnType<ChatStreamService['stream']>): Promise<StreamEvent[]> {
       const events: StreamEvent[] = [];
       return new Promise((resolve, reject) => {
-        stream$.subscribe({ next: (e) => events.push(e), complete: () => resolve(events), error: reject });
+        stream$.subscribe({
+          next: (e) => events.push(e),
+          complete: () => resolve(events),
+          error: reject,
+        });
       });
     }
 
     it.each([
-      ['en', 'What is your name?', 'My name is Fien. I answer questions from your documents and cite the source.'],
+      [
+        'en',
+        'What is your name?',
+        'My name is Fien. I answer questions from your documents and cite the source.',
+      ],
       ['nl', 'wie ben je', 'Ik heet Fien. Ik beantwoord vragen uit je documenten en noem de bron.'],
     ] as const)(
       '%s: streams the name as the answer with answerCode identity and persists it',
@@ -401,7 +409,9 @@ describe('ChatStreamService threads integration', () => {
 
       const events = await collect(svc.stream({ question: 'who are you?' }, 'req-anon'));
 
-      const done = events.find((e): e is Extract<StreamEvent, { type: 'done' }> => e.type === 'done');
+      const done = events.find(
+        (e): e is Extract<StreamEvent, { type: 'done' }> => e.type === 'done',
+      );
       expect(done?.answerCode).toBe('identity');
       expect(done?.thread).toBeUndefined();
     });

@@ -7,7 +7,8 @@
  *   - every API message code (shared-types) has its text under `errors.*`,
  *     and every agent source and access feature a display name;
  *   - every project document status and failure code has its text under
- *     `projects.*`, and a project snippet's source a display name;
+ *     `projects.*`, and a project snippet's source a display name, as has
+ *     the source of a chat's own files (`conversation`, #413);
  *   - `{{ product }}` only appears in texts whose consumers pass it.
  */
 
@@ -147,7 +148,8 @@ describe('translation catalogs', () => {
     ['errors.answer', [...ANSWER_CODES]],
     ['errors.admin', [...ADMIN_ERROR_CODES]],
     ['errors.auth.forbidden', [...AUTH_FORBIDDEN_CODES]],
-    ['common.sources', [...AGENT_SOURCES, 'project', 'incognito']],
+    ['common.sources', [...AGENT_SOURCES, 'project', 'incognito', 'conversation']],
+    ['chat.sources.type', ['filesystem', 'project', 'conversation']],
     ['projects.status', [...PROJECT_DOCUMENT_STATUSES]],
     ['projects.document.error', [...PROJECT_DOCUMENT_ERROR_CODES]],
     ['common.features', [...ACCESS_FEATURES]],

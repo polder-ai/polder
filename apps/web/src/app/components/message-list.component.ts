@@ -89,7 +89,7 @@ export const ONBOARDING_PROMPTS: readonly string[] = [
           <pl-error-inline [state]="err" (retry)="retry.emit()" />
         }
         @if (streaming()) {
-          <pl-thinking-indicator [phase]="phase()" [active]="streaming()" />
+          <pl-thinking-indicator [phase]="phase()" [active]="streaming()" [waiting]="waiting()" />
         } @else if (loading()) {
           <pl-loading-indicator />
         }
@@ -155,6 +155,8 @@ export class MessageListComponent {
   readonly loading = input<boolean>(false);
   readonly streaming = input<boolean>(false);
   readonly phase = input<StreamPhase | null>(null);
+  /** The question waits for the chat's files (#413): "Reading the file…". */
+  readonly waiting = input<boolean>(false);
   readonly errorState = input<ChatErrorState | null>(null);
   readonly citationClick = output<{ messageId: string; ref: CitationRef }>();
   readonly retry = output<void>();

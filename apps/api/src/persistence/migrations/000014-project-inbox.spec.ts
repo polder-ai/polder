@@ -82,23 +82,23 @@ describe('migration 000014 project inbox', () => {
     }
     await old.destroy();
 
-    const upgraded = source(file, THROUGH, [ProjectEntity]);
+    // Raw SQL, not ProjectEntity: the entity follows the latest migration (000015 added a column).
+    const upgraded = source(file, THROUGH);
     await upgraded.initialize();
     const clean = await fresh();
     try {
       const applied = await upgraded.runMigrations({ transaction: 'each' });
       expect(applied.map((m) => m.name)).toEqual(['ProjectInbox0000141700000000000']);
-      const rows = await upgraded.getRepository(ProjectEntity).find({ order: { id: 'ASC' } });
-      expect(rows.map((r) => [r.id, r.inbox])).toEqual([
-        ['p1', false],
-        ['p2', false],
+      expect(await upgraded.query(`SELECT "id", "inbox" FROM "projects" ORDER BY "id"`)).toEqual([
+        { id: 'p1', inbox: 0 },
+        { id: 'p2', inbox: 0 },
       ]);
       expect(await schema(upgraded)).toEqual(await schema(clean));
       // The owner of the old projects can get an inbox next to them.
       await insertInbox(upgraded, 'p3', 'u1');
-      expect(
-        await upgraded.getRepository(ProjectEntity).findOneByOrFail({ id: 'p3' }),
-      ).toMatchObject({ inbox: true });
+      expect(await upgraded.query(`SELECT "inbox" FROM "projects" WHERE "id" = 'p3'`)).toEqual([
+        { inbox: 1 },
+      ]);
     } finally {
       await upgraded.destroy();
       await clean.destroy();

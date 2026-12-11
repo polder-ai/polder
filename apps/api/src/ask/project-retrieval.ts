@@ -13,6 +13,9 @@
  *     (`project_agent_unavailable`, `project_agent_error`, `project_not_found`, …): it becomes
  *     the `agent.project.skipped` reason and `agentErrors.project`, so it must never carry a
  *     host, a path or text.
+ *   - conversationSearch (#413, ADR 0024): the same for the hidden project of the chat the
+ *     question belongs to, as the extra `conversation` retrieval (POST /api/chat/stream only).
+ *     Its hits are never cut by rerank (rerankTopK, afterRerank).
  */
 
 import type { Request } from 'express';
@@ -58,13 +61,43 @@ export function projectSearch(
   question: string,
   options: ProjectSearchOptions = {},
 ): () => Promise<Snippet[]> {
+  return searchOf(projects, userId, projectId, question, options, 'project');
+}
+
+/**
+ * The search of the chat's project `projectId` (ProjectsService.conversationProjectId) for
+ * `question`, for GatewayService's `conversation` option: snippets of source `conversation`.
+ * Fails as projectSearch does.
+ */
+export function conversationSearch(
+  projects: ProjectsService | undefined,
+  userId: string | undefined,
+  projectId: string,
+  question: string,
+  options: ProjectSearchOptions = {},
+): () => Promise<Snippet[]> {
+  return searchOf(projects, userId, projectId, question, options, 'conversation');
+}
+
+function searchOf(
+  projects: ProjectsService | undefined,
+  userId: string | undefined,
+  projectId: string,
+  question: string,
+  options: ProjectSearchOptions,
+  source: 'project' | 'conversation',
+): () => Promise<Snippet[]> {
   return async () => {
     if (!projects || !userId) throw new Error('project_not_found');
     try {
-      return await projects.searchProject(userId, projectId, question, options.topK, {
-        requestId: options.requestId,
-        signal: options.signal,
-      });
+      return await projects.searchProject(
+        userId,
+        projectId,
+        question,
+        options.topK,
+        { requestId: options.requestId, signal: options.signal },
+        source,
+      );
     } catch (err) {
       throw new Error(failureReason(err));
     }
@@ -83,11 +116,43 @@ function failureReason(err: unknown): string {
 
 /**
  * The rerank cut for a question: none for a project question (rerank orders the project's hits
- * but keeps all of them, so every document the search returned reaches fusion), else the
- * configured `rerank.topKAfterRerank` (undefined).
+ * but keeps all of them, so every document the search returned reaches fusion) and none when
+ * the chat's own files (`conversation`) are among the snippets (afterRerank then cuts the
+ * others), else the configured `rerank.topKAfterRerank` (undefined).
  */
 export function rerankTopK(projectId: string | undefined, snippets: Snippet[]): number | undefined {
-  return projectId === undefined ? undefined : Math.max(snippets.length, 1);
+  return projectId === undefined && !snippets.some(isConversation)
+    ? undefined
+    : Math.max(snippets.length, 1);
+}
+
+/**
+ * The snippets that reach fusion after rerank. When the chat's own files were among them,
+ * rerank ordered all and cut none (rerankTopK): every `conversation` snippet stays, and of the
+ * others the first `topKAfterRerank` in rerank order, which is what rerank's own cut would have
+ * kept. A project question keeps everything, as before. `ranked` comes back unchanged when
+ * rerank was not applied (it cut nothing then either), without a conversation snippet, or
+ * without a limit.
+ */
+export function afterRerank(
+  ranked: Snippet[],
+  options: { projectId?: string; applied: boolean; topKAfterRerank?: number },
+): Snippet[] {
+  const limit = options.topKAfterRerank;
+  if (
+    options.projectId !== undefined ||
+    !options.applied ||
+    limit === undefined ||
+    !ranked.some(isConversation)
+  ) {
+    return ranked;
+  }
+  let others = 0;
+  return ranked.filter((s) => isConversation(s) || ++others <= limit);
+}
+
+function isConversation(s: Snippet): boolean {
+  return s.source === 'conversation';
 }
 
 /**

@@ -33,7 +33,7 @@ import {
   ProjectsAgentHttpError,
   ProjectsAgentUnavailableError,
 } from './projects.client';
-import { ProjectsService } from './projects.service';
+import { CONVERSATION_SWEEP_INTERVAL_MS, ProjectsService } from './projects.service';
 import { syntheticFile } from './projects.test-utils';
 
 const UNKNOWN = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
@@ -1644,6 +1644,564 @@ describe('ProjectsService', () => {
       service().onApplicationBootstrap();
       service({ enabled: false }).onApplicationBootstrap();
       expect(agent.listProjects).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('the files of a chat (#413)', () => {
+    const SECRET_QUESTION = 'Synthetic question about the merger';
+
+    async function chat(userId = 'user-a', title = 'Synthetic chat'): Promise<string> {
+      return (await threads.create(userId, title)).id;
+    }
+
+    /** A service whose thread removal listener is registered, as Nest does at boot. */
+    function wired(over: Partial<ProjectsConfig> = {}): ProjectsService {
+      const svc = service(over);
+      svc.onModuleInit();
+      return svc;
+    }
+
+    it('finds or creates one hidden project per thread, also for parallel calls', async () => {
+      const svc = service();
+      const threadId = await chat();
+      const results = await Promise.all([
+        svc.conversation('user-a', threadId),
+        svc.conversation('user-a', threadId),
+      ]);
+      expect(results.map((r) => r.created).sort()).toEqual([false, true]);
+      expect(results[0].project.id).toBe(results[1].project.id);
+      expect(results[0].project).toMatchObject({ documentCount: 0, totalBytes: 0 });
+      expect(results[0].project.inbox).toBeUndefined();
+      const again = await svc.conversation('user-a', threadId);
+      expect(again).toEqual({
+        project: expect.objectContaining({ id: results[0].project.id }),
+        created: false,
+      });
+      const rows = await ds.getRepository(ProjectEntity).find();
+      expect(rows.map((r) => [r.userId, r.threadId, r.name])).toEqual([
+        ['user-a', threadId, 'Chat files'],
+      ]);
+      // Another thread gets its own project.
+      const other = await svc.conversation('user-a', await chat());
+      expect(other.created).toBe(true);
+      expect(other.project.id).not.toBe(results[0].project.id);
+    });
+
+    it('two gateway processes racing end with one project (the unique index)', async () => {
+      const threadId = await chat();
+      const [a, b] = await Promise.all([
+        service().conversation('user-a', threadId),
+        service().conversation('user-a', threadId),
+      ]);
+      expect(a.project.id).toBe(b.project.id);
+      expect([a.created, b.created].sort()).toEqual([false, true]);
+      expect(await ds.getRepository(ProjectEntity).countBy({ threadId })).toBe(1);
+    });
+
+    it('404 thread_not_found for another user’s or an unknown thread; 404 projects_disabled when off', async () => {
+      const svc = service();
+      const theirs = await chat('user-b');
+      for (const threadId of [theirs, UNKNOWN]) {
+        expect(await errorOf(svc.conversation('user-a', threadId))).toMatchObject({
+          status: 404,
+          code: 'thread_not_found',
+        });
+        expect(await errorOf(svc.conversationDetail('user-a', threadId))).toMatchObject({
+          status: 404,
+          code: 'thread_not_found',
+        });
+      }
+      const off = service({ enabled: false });
+      const mine = await chat();
+      expect(await errorOf(off.conversation('user-a', mine))).toMatchObject({
+        status: 404,
+        code: 'projects_disabled',
+      });
+      expect(await errorOf(off.conversationDetail('user-a', mine))).toMatchObject({
+        code: 'projects_disabled',
+      });
+      expect(await off.conversationProjectId('user-a', mine)).toBeNull();
+      expect(await ds.getRepository(ProjectEntity).count()).toBe(0);
+    });
+
+    it('detail: 404 project_not_found while the chat has no files, then its documents', async () => {
+      const svc = service();
+      const threadId = await chat();
+      expect(await errorOf(svc.conversationDetail('user-a', threadId))).toMatchObject({
+        status: 404,
+        code: 'project_not_found',
+      });
+      const { project } = await svc.conversation('user-a', threadId);
+      const up = await svc.upload('user-a', project.id, upload(SECRET_NAME, syntheticFile('pdf')));
+      agent.listDocuments.mockResolvedValue([
+        { id: up.document.id, status: 'ready', errorCode: null },
+      ]);
+      const detail = await svc.conversationDetail('user-a', threadId, { requestId: 'req-9' });
+      expect(detail.project).toMatchObject({ id: project.id, documentCount: 1 });
+      expect(detail.documents).toEqual([
+        expect.objectContaining({ id: up.document.id, name: SECRET_NAME, status: 'ready' }),
+      ]);
+      expect(agent.listDocuments).toHaveBeenCalledWith(project.id, { requestId: 'req-9' });
+    });
+
+    it('is hidden from the list and does not count toward maxProjectsPerUser', async () => {
+      const svc = service({ maxProjectsPerUser: 1 });
+      const own = await svc.create('user-a', 'Own');
+      const { project } = await svc.conversation('user-a', await chat());
+      await svc.conversation('user-a', await chat());
+      expect((await svc.list('user-a')).map((p) => p.id)).toEqual([own.id]);
+      expect(await errorOf(svc.create('user-a', 'Second'))).toMatchObject({
+        status: 409,
+        code: 'project_limit_reached',
+      });
+      // Still the caller's own project for the upload guard, nobody else's.
+      await expect(svc.requireOwnedProject('user-a', project.id)).resolves.toBeUndefined();
+      expect(await errorOf(svc.requireOwnedProject('user-b', project.id))).toMatchObject({
+        code: 'project_not_found',
+      });
+    });
+
+    it('is no regular project: requireProject, rename, remove, calculations and a project search are 404', async () => {
+      const svc = service();
+      const threadId = await chat();
+      const { project } = await svc.conversation('user-a', threadId);
+      const up = await svc.upload('user-a', project.id, upload('a.pdf', syntheticFile('pdf')));
+      for (const call of [
+        svc.requireProject('user-a', project.id),
+        svc.rename('user-a', project.id, 'Mine now'),
+        svc.remove('user-a', project.id),
+        svc.calculationTargets('user-a', project.id),
+        svc.searchProject('user-a', project.id, 'q'),
+      ]) {
+        expect(await errorOf(call)).toMatchObject({ status: 404, code: 'project_not_found' });
+      }
+      expect(agent.deleteProject).not.toHaveBeenCalled();
+      expect(agent.search).not.toHaveBeenCalled();
+      expect(
+        await ds.getRepository(ProjectEntity).findOneByOrFail({ id: project.id }),
+      ).toMatchObject({ name: 'Chat files', threadId });
+      // A regular project is no chat project either.
+      const own = await svc.create('user-a', 'Own');
+      expect(
+        await errorOf(svc.searchProject('user-a', own.id, 'q', undefined, {}, 'conversation')),
+      ).toMatchObject({ status: 404, code: 'project_not_found' });
+      // What the chat needs still works: status, and removing one file (a chip).
+      expect((await svc.detail('user-a', project.id)).documents).toHaveLength(1);
+      await svc.removeDocument('user-a', project.id, up.document.id);
+      expect(await svc.documentCount(project.id)).toBe(0);
+    });
+
+    it('once the chat is gone, an upload or a search of its project is 404 thread_not_found', async () => {
+      const svc = service();
+      const threadId = await chat();
+      const { project } = await svc.conversation('user-a', threadId);
+      await svc.upload('user-a', project.id, upload('a.pdf', syntheticFile('pdf')));
+      agent.putDocument.mockClear();
+      // Gone as after a prune whose delete has not run yet.
+      await ds.getRepository(ThreadEntity).delete({ id: threadId });
+      expect(
+        await errorOf(svc.upload('user-a', project.id, upload('b.pdf', syntheticFile('pdf', 2)))),
+      ).toMatchObject({ status: 404, code: 'thread_not_found' });
+      expect(agent.putDocument).not.toHaveBeenCalled();
+      expect(
+        await errorOf(svc.searchProject('user-a', project.id, 'q', undefined, {}, 'conversation')),
+      ).toMatchObject({ status: 404, code: 'thread_not_found' });
+      expect(agent.search).not.toHaveBeenCalled();
+      expect(await svc.documentCount(project.id)).toBe(1);
+    });
+
+    /** Makes the next `projects.insert` wait until the returned release is called. */
+    function holdNextProjectInsert(): () => void {
+      const repo = ds.getRepository(ProjectEntity);
+      const original = repo.insert.bind(repo);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      jest.spyOn(repo, 'insert').mockImplementationOnce(async (entity) => {
+        await gate;
+        return original(entity);
+      });
+      return release;
+    }
+
+    it('a chat delete while its project is being created leaves neither behind', async () => {
+      const svc = wired();
+      const threadId = await chat();
+      const release = holdNextProjectInsert();
+      // Past its thread check, waiting in the insert.
+      const creating = svc.conversation('user-a', threadId);
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+      const removing = threads.remove('user-a', threadId);
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+      // The delete waits for the creation (same user, one at a time).
+      expect(await ds.getRepository(ThreadEntity).countBy({ id: threadId })).toBe(1);
+      release();
+      const created = await creating;
+      await removing;
+      expect(created.created).toBe(true);
+      expect(agent.deleteProject).toHaveBeenCalledWith(created.project.id, {});
+      expect(await ds.getRepository(ThreadEntity).countBy({ id: threadId })).toBe(0);
+      expect(await ds.getRepository(ProjectEntity).count()).toBe(0);
+    });
+
+    it('a creation that comes after the chat delete is 404 thread_not_found', async () => {
+      const svc = wired();
+      const threadId = await chat();
+      await threads.remove('user-a', threadId);
+      expect(await errorOf(svc.conversation('user-a', threadId))).toMatchObject({
+        code: 'thread_not_found',
+      });
+      expect(await ds.getRepository(ProjectEntity).count()).toBe(0);
+    });
+
+    it('its files count toward maxBytesPerUser and obey maxDocumentsPerProject', async () => {
+      const svc = service({ maxBytesPerUser: 100, maxDocumentsPerProject: 1 });
+      const { project } = await svc.conversation('user-a', await chat());
+      const big = Buffer.concat([syntheticFile('txt'), Buffer.alloc(40, 0x20)]);
+      await svc.upload('user-a', project.id, upload('a.txt', big));
+      expect(
+        await errorOf(svc.upload('user-a', project.id, upload('b.txt', syntheticFile('txt', 2)))),
+      ).toMatchObject({ code: 'project_document_limit_reached' });
+      const own = await svc.create('user-a', 'Own');
+      expect(
+        await errorOf(
+          svc.upload('user-a', own.id, upload('c.txt', Buffer.concat([big, Buffer.from('x')]))),
+        ),
+      ).toMatchObject({ code: 'project_storage_limit_reached' });
+    });
+
+    it('conversationProjectId: the project only while it holds a document, only the owner’s', async () => {
+      const svc = service();
+      const threadId = await chat();
+      expect(await svc.conversationProjectId('user-a', threadId)).toBeNull();
+      const { project } = await svc.conversation('user-a', threadId);
+      expect(await svc.conversationProjectId('user-a', threadId)).toBeNull();
+      await svc.upload('user-a', project.id, upload('a.pdf', syntheticFile('pdf')));
+      expect(await svc.conversationProjectId('user-a', threadId)).toBe(project.id);
+      expect(await svc.conversationProjectId('user-b', threadId)).toBeNull();
+    });
+
+    it('searchProject with source conversation: cnv- ids, the document name, url empty', async () => {
+      const svc = service();
+      const { project } = await svc.conversation('user-a', await chat());
+      const a = await svc.upload('user-a', project.id, upload(SECRET_NAME, syntheticFile('pdf')));
+      agent.search.mockResolvedValueOnce([
+        { documentId: a.document.id, chunkId: 3, text: 'synthetic chunk', score: 0.7 },
+      ]);
+      const snippets = await svc.searchProject(
+        'user-a',
+        project.id,
+        SECRET_QUESTION,
+        undefined,
+        {},
+        'conversation',
+      );
+      expect(snippets).toEqual<Snippet[]>([
+        {
+          id: 'cnv-0-3',
+          source: 'conversation',
+          title: SECRET_NAME,
+          url: '',
+          score: 0.7,
+          text: 'synthetic chunk',
+          metadata: { projectId: project.id, documentId: a.document.id },
+        },
+      ]);
+      expect(logged()).not.toContain('Confidential');
+      expect(logged()).not.toContain('merger');
+    });
+
+    it('removing a file purges its conversation snippets from stored messages and from new answers', async () => {
+      const svc = service();
+      const threadId = await chat();
+      const { project } = await svc.conversation('user-a', threadId);
+      const a = await svc.upload('user-a', project.id, upload('a.pdf', syntheticFile('pdf')));
+      const snippet: Snippet = {
+        id: 'cnv-0-1',
+        source: 'conversation',
+        title: 'a.pdf',
+        url: '',
+        score: 1,
+        text: 'synthetic chat file text',
+        metadata: { projectId: project.id, documentId: a.document.id },
+      };
+      const message = await threads.persistMessage({
+        threadId,
+        role: 'assistant',
+        content: 'Answer [cnv-0-1].',
+        snippets: [snippet],
+      });
+      expect(await svc.liveSnippets('user-a', [snippet])).toEqual([snippet]);
+      await svc.removeDocument('user-a', project.id, a.document.id);
+      expect(
+        (await ds.getRepository(MessageEntity).findOneByOrFail({ id: message.id })).snippets,
+      ).toBe('');
+      expect(await svc.liveSnippets('user-a', [snippet])).toEqual([]);
+      const persist = jest.fn(async (kept: Snippet[]) => kept);
+      expect(await svc.persistLiveSnippets('user-a', [snippet], persist)).toEqual([]);
+    });
+
+    it('deleting the chat deletes its project at the agent first, then the thread', async () => {
+      const svc = wired();
+      const threadId = await chat();
+      const { project } = await svc.conversation('user-a', threadId);
+      await svc.upload('user-a', project.id, upload(SECRET_NAME, syntheticFile('pdf')));
+      let threadDuringAgentCall = -1;
+      agent.deleteProject.mockImplementationOnce(async () => {
+        threadDuringAgentCall = await ds.getRepository(ThreadEntity).countBy({ id: threadId });
+        return 1;
+      });
+      await threads.remove('user-a', threadId);
+      expect(agent.deleteProject).toHaveBeenCalledWith(project.id, {});
+      expect(threadDuringAgentCall).toBe(1);
+      expect(await ds.getRepository(ThreadEntity).countBy({ id: threadId })).toBe(0);
+      expect(await ds.getRepository(ProjectEntity).count()).toBe(0);
+      expect(await ds.getRepository(ProjectDocumentEntity).count()).toBe(0);
+      expect(logged()).not.toContain('Confidential');
+      // A chat without files is deleted without asking the agent.
+      agent.deleteProject.mockClear();
+      await threads.remove('user-a', await chat());
+      expect(agent.deleteProject).not.toHaveBeenCalled();
+    });
+
+    it('503 and nothing deleted while the agent cannot be reached', async () => {
+      const svc = wired();
+      const threadId = await chat();
+      const { project } = await svc.conversation('user-a', threadId);
+      await svc.upload('user-a', project.id, upload('a.pdf', syntheticFile('pdf')));
+      await threads.persistMessage({ threadId, role: 'user', content: 'hello' });
+      agent.deleteProject.mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
+      expect(await errorOf(threads.remove('user-a', threadId))).toMatchObject({
+        status: 503,
+        code: 'project_agent_unavailable',
+      });
+      expect(await ds.getRepository(ThreadEntity).countBy({ id: threadId })).toBe(1);
+      expect(await ds.getRepository(MessageEntity).countBy({ threadId })).toBe(1);
+      expect(await ds.getRepository(ProjectEntity).countBy({ id: project.id })).toBe(1);
+      expect(await ds.getRepository(ProjectDocumentEntity).countBy({ projectId: project.id })).toBe(
+        1,
+      );
+    });
+
+    it('while projects are turned off, a chat is deleted even when its files cannot be', async () => {
+      const threadId = await chat();
+      const { project } = await service().conversation('user-a', threadId);
+      wired({ enabled: false });
+      agent.deleteProject.mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
+      await threads.remove('user-a', threadId);
+      expect(await ds.getRepository(ThreadEntity).countBy({ id: threadId })).toBe(0);
+      // Left for the startup sweep.
+      expect(await ds.getRepository(ProjectEntity).countBy({ id: project.id })).toBe(1);
+    });
+
+    /** A ThreadsService with `lastN` 1 and a wired ProjectsService on it: the next create prunes. */
+    function pruningPair(): ThreadsService & { projectsOfIt: ProjectsService } {
+      const pruning = new ThreadsService(
+        {
+          get: (key: string) =>
+            key === 'threads'
+              ? { lastN: 1, followupContextTurns: 1, autoTitleMaxChars: 60 }
+              : undefined,
+        } as unknown as ConfigService,
+        ds.getRepository(ThreadEntity),
+        ds.getRepository(MessageEntity),
+      );
+      const projectsOfIt = new ProjectsService(
+        baseConfig(),
+        ds.getRepository(ProjectEntity),
+        ds.getRepository(ProjectDocumentEntity),
+        agent as unknown as ProjectsAgentClient,
+        pruning,
+        1,
+      );
+      projectsOfIt.onModuleInit();
+      return Object.assign(pruning, { projectsOfIt });
+    }
+
+    /** Waits (a bounded number of turns) until `done` holds, for work started in the background. */
+    async function until(done: () => Promise<boolean> | boolean): Promise<void> {
+      for (let i = 0; i < 200; i += 1) {
+        if (await done()) return;
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      throw new Error('the background work did not finish');
+    }
+
+    it('pruning deletes the files of pruned chats in the background, best effort, ids only in the log', async () => {
+      const svc = service();
+      const first = await chat('user-a', SECRET_NAME);
+      await new Promise((r) => setTimeout(r, 3));
+      const second = await chat('user-a', 'second');
+      const firstProject = (await svc.conversation('user-a', first)).project;
+      const secondProject = (await svc.conversation('user-a', second)).project;
+      const pruning = pruningPair();
+      agent.deleteProject.mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
+      await new Promise((r) => setTimeout(r, 3));
+      const newest = await pruning.create('user-a', 'newest');
+      expect(newest.title).toBe('newest');
+      expect(await ds.getRepository(ThreadEntity).countBy({ userId: 'user-a' })).toBe(1);
+      const warned = (): Record<string, unknown>[] =>
+        logs[1].mock.calls.map((c) => c[0] as Record<string, unknown>);
+      await until(() =>
+        warned().some((w) => w['msg'] === 'project of a pruned chat left for the sweep'),
+      );
+      await until(async () => (await ds.getRepository(ProjectEntity).count()) === 1);
+      expect(agent.deleteProject.mock.calls.map((c) => c[0]).sort()).toEqual(
+        [firstProject.id, secondProject.id].sort(),
+      );
+      // One delete failed: that project is left for the sweep, the other is gone.
+      expect(warned()).toContainEqual(
+        expect.objectContaining({
+          msg: 'project of a pruned chat left for the sweep',
+          userId: 'user-a',
+          outcome: expect.any(String),
+        }),
+      );
+      expect(logged()).not.toContain('Confidential');
+    });
+
+    it('an agent delete that never answers does not delay the new chat that pruned', async () => {
+      const svc = service();
+      const old = await chat('user-a', 'old');
+      const { project } = await svc.conversation('user-a', old);
+      const pruning = pruningPair();
+      agent.deleteProject.mockImplementation(() => new Promise<number>(() => undefined));
+      await new Promise((r) => setTimeout(r, 3));
+      const newest = await pruning.create('user-a', 'newest');
+      expect(newest.title).toBe('newest');
+      expect(await ds.getRepository(ThreadEntity).countBy({ id: old })).toBe(0);
+      await until(() => agent.deleteProject.mock.calls.length === 1);
+      expect(agent.deleteProject).toHaveBeenCalledWith(project.id, {});
+      // Still waiting for the agent: the row stays until it answers (or the sweep runs).
+      expect(await ds.getRepository(ProjectEntity).countBy({ id: project.id })).toBe(1);
+    });
+
+    it('a chat pruned while its project is being created loses that project too', async () => {
+      const old = await chat('user-a', 'old');
+      const pruning = pruningPair();
+      // The same service (and so the same per-user queue) as the prune's listener.
+      const svc = pruning.projectsOfIt;
+      const release = holdNextProjectInsert();
+      const creating = svc.conversation('user-a', old);
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setTimeout(r, 3));
+      // Prunes `old` (rows gone at once); its project's delete waits in the queue.
+      await pruning.create('user-a', 'newest');
+      expect(await ds.getRepository(ThreadEntity).countBy({ id: old })).toBe(0);
+      release();
+      const created = await creating;
+      await until(async () => (await ds.getRepository(ProjectEntity).count()) === 0);
+      expect(agent.deleteProject).toHaveBeenCalledWith(created.project.id, {});
+    });
+
+    it('the startup sweep removes the projects whose chat is gone and keeps the others', async () => {
+      const svc = service();
+      const live = await chat();
+      const gone = await chat();
+      const kept = (await svc.conversation('user-a', live)).project;
+      const orphan = (await svc.conversation('user-a', gone)).project;
+      const ordinary = await svc.create('user-a', 'Own');
+      await ds.getRepository(ThreadEntity).delete({ id: gone });
+      expect(await svc.sweepConversations()).toBe(1);
+      expect(agent.deleteProject.mock.calls.map((c) => c[0])).toEqual([orphan.id]);
+      const left = (await ds.getRepository(ProjectEntity).find()).map((r) => r.id).sort();
+      expect(left).toEqual([kept.id, ordinary.id].sort());
+    });
+
+    it('the sweep stops while the agent cannot be reached, and runs at boot before the orphan cleanup', async () => {
+      const svc = service();
+      const gone = await chat();
+      const orphan = (await svc.conversation('user-a', gone)).project;
+      await ds.getRepository(ThreadEntity).delete({ id: gone });
+      agent.deleteProject.mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
+      await expect(svc.sweepConversations()).rejects.toMatchObject({ status: 503 });
+      expect(await ds.getRepository(ProjectEntity).countBy({ id: orphan.id })).toBe(1);
+
+      const order: string[] = [];
+      agent.deleteProject.mockImplementation(async (pid: string) => {
+        order.push(`delete ${pid}`);
+        return 0;
+      });
+      agent.listProjects.mockImplementation(async () => {
+        order.push('list');
+        return [];
+      });
+      svc.onApplicationBootstrap();
+      for (let i = 0; i < 20 && !order.includes('list'); i += 1) {
+        await new Promise((r) => setImmediate(r));
+      }
+      expect(order).toEqual([`delete ${orphan.id}`, 'list']);
+      expect(await ds.getRepository(ProjectEntity).countBy({ id: orphan.id })).toBe(0);
+    });
+
+    it('the files of gone chats no longer count toward maxBytesPerUser', async () => {
+      const svc = service({ maxBytesPerUser: 100 });
+      const gone = await chat();
+      const { project } = await svc.conversation('user-a', gone);
+      const big = Buffer.concat([syntheticFile('txt'), Buffer.alloc(40, 0x20)]);
+      await svc.upload('user-a', project.id, upload('a.txt', big));
+      const own = await svc.create('user-a', 'Own');
+      const next = Buffer.concat([big, Buffer.from('x')]);
+      expect(await errorOf(svc.upload('user-a', own.id, upload('b.txt', next)))).toMatchObject({
+        code: 'project_storage_limit_reached',
+      });
+      await ds.getRepository(ThreadEntity).delete({ id: gone });
+      const stored = await svc.upload('user-a', own.id, upload('b.txt', next));
+      expect(stored.outcome).toBe('added');
+    });
+
+    it('sweeps at boot while projects are off too (with the agent token), without the orphan cleanup', async () => {
+      const on = service();
+      const gone = await chat();
+      const orphan = (await on.conversation('user-a', gone)).project;
+      await ds.getRepository(ThreadEntity).delete({ id: gone });
+      const off = service({ enabled: false });
+      off.onApplicationBootstrap();
+      try {
+        await until(async () => (await ds.getRepository(ProjectEntity).count()) === 0);
+        expect(agent.deleteProject).toHaveBeenCalledWith(orphan.id, {});
+        expect(agent.listProjects).not.toHaveBeenCalled();
+      } finally {
+        off.onModuleDestroy();
+      }
+    });
+
+    it('sweeps again every CONVERSATION_SWEEP_INTERVAL_MS (an unref’d timer, cleared on shutdown)', async () => {
+      const unref = jest.fn();
+      const handle = { unref } as unknown as ReturnType<typeof setInterval>;
+      let tick: (() => void) | undefined;
+      const setIntervalSpy = jest.spyOn(global, 'setInterval').mockImplementation(((
+        fn: () => void,
+        ms?: number,
+      ) => {
+        expect(ms).toBe(CONVERSATION_SWEEP_INTERVAL_MS);
+        tick = fn;
+        return handle;
+      }) as unknown as typeof setInterval);
+      const clearIntervalSpy = jest
+        .spyOn(global, 'clearInterval')
+        .mockImplementation(() => undefined);
+      const svc = service();
+      svc.onApplicationBootstrap();
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+      expect(unref).toHaveBeenCalled();
+      expect(CONVERSATION_SWEEP_INTERVAL_MS).toBe(60 * 60_000);
+      await until(() => agent.listProjects.mock.calls.length === 1);
+
+      // A chat that goes later, while the gateway runs, is swept at the next tick.
+      const gone = await chat();
+      const orphan = (await svc.conversation('user-a', gone)).project;
+      await ds.getRepository(ThreadEntity).delete({ id: gone });
+      tick?.();
+      await until(async () => (await ds.getRepository(ProjectEntity).count()) === 0);
+      expect(agent.deleteProject).toHaveBeenCalledWith(orphan.id, {});
+
+      svc.onModuleDestroy();
+      expect(clearIntervalSpy).toHaveBeenCalledWith(handle);
+      // No timer without the agent's token.
+      setIntervalSpy.mockClear();
+      agent.configured = false;
+      service().onApplicationBootstrap();
+      expect(setIntervalSpy).not.toHaveBeenCalled();
     });
   });
 });

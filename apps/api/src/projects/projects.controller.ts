@@ -6,6 +6,10 @@
  *   POST   /api/projects                       → 201 CreateProjectResponse
  *   POST   /api/projects/inbox                 → 201 CreateProjectResponse (ADR 0020; no body,
  *                                                200 when the caller already has an inbox)
+ *   POST   /api/projects/conversations/:threadId → 201 CreateProjectResponse (#413; no body,
+ *                                                200 when the chat already has its project)
+ *   GET    /api/projects/conversations/:threadId → ProjectDetailResponse (#413; 404
+ *                                                `project_not_found` while the chat has none)
  *   GET    /api/projects/:pid                  → ProjectDetailResponse (live status)
  *   PATCH  /api/projects/:pid                  → RenameProjectResponse
  *   DELETE /api/projects/:pid                  → DeleteProjectResponse
@@ -19,7 +23,12 @@
  * (404 `project_not_found`). All of them run before the FileInterceptor, so a refused upload is
  * never buffered. ProjectUploadLimitInterceptor then gives multer the size cap that applies now
  * (the runtime setting `projects.maxFileSizeMb`). Every route checks ownership in
- * ProjectsService too. Errors are ApiErrorBody objects with a `project_*` code.
+ * ProjectsService too. Errors are ApiErrorBody objects with a `project_*` code; the routes of a
+ * chat's project also answer 404 `thread_not_found` for an unknown thread or one of another
+ * user. They are declared before the `:pid` routes, so `conversations/documents` can never be
+ * read as an upload to a project. A chat's project goes through GET `:pid`, the upload and the
+ * document delete like any project, but PATCH and DELETE `:pid` answer 404 `project_not_found`
+ * for it: it is renamed never, and deleted with its chat.
  */
 
 import {
@@ -102,6 +111,30 @@ export class ProjectsController {
     const { project, created } = await this.projects.inbox(userId);
     res.status(created ? 201 : 200);
     return { project };
+  }
+
+  /** The hidden project of the caller's chat `threadId`, found or created (#413). */
+  @Post('conversations/:threadId')
+  async conversation(
+    @CurrentUser() userId: string,
+    @Param('threadId') threadId: string,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<CreateProjectResponse> {
+    const { project, created } = await this.projects.conversation(userId, threadId);
+    res.status(created ? 201 : 200);
+    return { project };
+  }
+
+  /** The project of the caller's chat `threadId` with its documents' live status (#413). */
+  @Get('conversations/:threadId')
+  async conversationDetail(
+    @CurrentUser() userId: string,
+    @Param('threadId') threadId: string,
+    @Req() req: Request,
+  ): Promise<ProjectDetailResponse> {
+    return this.projects.conversationDetail(userId, threadId, {
+      requestId: requestIdFromHeaders(req),
+    });
   }
 
   @Get(':pid')

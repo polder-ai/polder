@@ -6,7 +6,9 @@
     "placeholderNamed": "Stel {{ assistant }} een vraag…",
     "sendLabel": "Vraag versturen",
     "more": "Meer acties",
-    "chatOnly": "Alleen in dit gesprek (niet bewaard)",
+    "addToChat": "Toevoegen aan dit gesprek (alleen jij)",
+    "addToChatHint": "Blijft bij dit gesprek tot het gesprek wordt verwijderd",
+    "analyzePdf": "PDF analyseren (niet bewaard)",
     "addToProject": "Toevoegen aan project {{ name }} (alleen jij)",
     "addToProjectNone": "Toevoegen aan een project (kies er eerst een onder het invoervak)",
     "addToInbox": "Toevoegen aan mijn inbox (alleen jij)",
@@ -23,7 +25,9 @@
     "placeholderCalculate": "Wat moet er berekend worden? Bijvoorbeeld: de gemiddelde prijs van artikel X",
     "placeholderIncognito": "Vraag het privé…",
     "addToIncognito": "Toevoegen aan dit incognitogesprek",
-    "addToIncognitoHint": "Uit Polder verwijderd als je weggaat"
+    "addToIncognitoHint": "Uit Polder verwijderd als je weggaat",
+    "chatFileInput": "Kies een bestand om aan dit gesprek toe te voegen",
+    "dropOverlayChat": "Sleep een bestand hierheen om het bij dit gesprek te bewaren tot het gesprek wordt verwijderd"
   },
   "filePill": {
     "group": "Bijgevoegd bestand",
@@ -37,25 +41,47 @@
     "indexing": "Indexeren…",
     "ready": "Klaar om vragen over te stellen",
     "duplicate": "Staat al in dit project",
+    "duplicateChat": "Staat al in dit gesprek",
     "failed": "Mislukt: {{ reason }}",
     "inboxFailed": "je inbox kon niet worden geopend. Voeg het bestand opnieuw toe.",
     "gone": "Het document staat niet meer in het project.",
+    "goneChat": "Het bestand staat niet meer in dit gesprek.",
+    "notRemoved": "verwijderen is niet gelukt, dus het staat nog in dit gesprek. {{ reason }}",
     "retry": "Opnieuw proberen",
     "retryLabel": "Opnieuw proberen om {{ name }} toe te voegen",
     "removeLabel": "{{ name }} uit deze lijst halen",
+    "deleteLabel": "{{ name }} uit dit gesprek verwijderen",
     "cancelLabel": "{{ name }} niet toevoegen",
     "notReplaced": "{{ name }} is toegevoegd, maar het oudere document dat het vervangt kon niet worden verwijderd. Het staat nog in project {{ project }}; verwijder het daar als je het niet meer nodig hebt.",
     "notReplacedMany": "{{ name }} is toegevoegd, maar {{ count }} oudere documenten die het vervangt konden niet worden verwijderd. Ze staan nog in project {{ project }}; verwijder ze daar als je ze niet meer nodig hebt.",
+    "notReplacedChat": "{{ name }} is toegevoegd, maar het oudere bestand dat het vervangt kon niet worden verwijderd. Het staat nog in dit gesprek; verwijder het als je het niet meer nodig hebt.",
+    "notReplacedChatMany": "{{ name }} is toegevoegd, maar {{ count }} oudere bestanden die het vervangt konden niet worden verwijderd. Ze staan nog in dit gesprek; verwijder ze als je ze niet meer nodig hebt.",
+    "conflictChat": "Dit gesprek heeft al een bestand met de naam {{ name }}, met een andere inhoud. Het oude bestand vervangen door dit bestand (aanbevolen), of beide houden?",
+    "conflictChatMany": "Dit gesprek heeft al {{ count }} bestanden met de naam {{ name }}, met een andere inhoud. Die {{ count }} bestanden vervangen door dit bestand (aanbevolen), of ze allemaal houden?",
     "announce": {
       "started": "{{ name }} wordt geüpload naar project {{ project }}.",
       "ready": "{{ name }} is klaar om over te vragen.",
       "duplicate": "{{ name }} staat al in project {{ project }}.",
       "readyElsewhere": "{{ name }} staat klaar in project {{ project }}. Kies dat project onder \"Antwoord uit\" om erover te vragen.",
       "sharedStarted": "{{ name }} wordt toegevoegd aan de gedeelde documenten.",
-      "sharedReady": "{{ name }} staat in de gedeelde documenten en is klaar om naar te vragen."
+      "sharedReady": "{{ name }} staat in de gedeelde documenten en is klaar om naar te vragen.",
+      "chatStarted": "{{ name }} wordt toegevoegd aan dit gesprek.",
+      "chatDuplicate": "{{ name }} staat al in dit gesprek.",
+      "chatRemoved": "{{ name }} is uit dit gesprek verwijderd."
     },
     "waiting": "Wacht op de volgende indexering",
-    "indexingFiles": "Indexeren… {{ done }} van {{ total }} bestanden"
+    "indexingFiles": "Indexeren… {{ done }} van {{ total }} bestanden",
+    "chatNotReady": "dit gesprek is niet geladen. Open het opnieuw en voeg het bestand dan toe.",
+    "error": {
+      "documentLimit": "Dit gesprek bevat het maximale aantal bestanden. Verwijder een bestand om er een toe te voegen.",
+      "storageLimit": "Je bestanden hebben de opslaglimiet bereikt. Verwijder bestanden uit je gesprekken of projecten om ruimte vrij te maken.",
+      "tooLarge": "Het bestand is te groot voor een gesprek. Een beheerder kan de limiet veranderen onder Beheer → Instellingen.",
+      "typeNotAllowed": "Dit bestandstype kan niet aan een gesprek worden toegevoegd.",
+      "documentNotFound": "Dit bestand staat niet meer in dit gesprek.",
+      "projectNotFound": "De bestanden van dit gesprek bestaan niet meer.",
+      "agentUnavailable": "De documentenservice is niet bereikbaar. Er is niets gewijzigd. Probeer het later opnieuw.",
+      "agentError": "De documentenservice had een probleem. Probeer het later opnieuw."
+    }
   },
   "loading": {
     "label": "Bezig met antwoord opstellen..."
@@ -74,6 +100,7 @@
   },
   "thinking": {
     "aria": "Bezig met antwoord opstellen",
+    "readingFile": "Het bestand wordt gelezen…",
     "phase": {
       "gatewayStart": "Vraag begrepen...",
       "confluenceFetching": "Confluence doorzoeken...",
@@ -91,6 +118,9 @@
       "incognitoFetching": "Je incognitobestanden doorzoeken...",
       "incognitoDone": "Incognitobestanden gelezen",
       "incognitoSkipped": "Incognitobestanden overgeslagen",
+      "conversationFetching": "De bestanden van dit gesprek doorzoeken...",
+      "conversationDone": "Bestanden van dit gesprek gelezen",
+      "conversationSkipped": "Bestanden van dit gesprek overgeslagen",
       "fusionStart": "Antwoorden combineren...",
       "fusionStreaming": "Antwoord opstellen...",
       "calculationStart": "Berekening begrijpen...",
@@ -133,7 +163,8 @@
     "moreImages": "{{ count }} meer afbeeldingen",
     "type": {
       "filesystem": "Bestand",
-      "project": "Project"
+      "project": "Project",
+      "conversation": "Dit gesprek"
     }
   },
   "citationPanel": {
@@ -179,7 +210,9 @@
       "weeks": "{{ count }} weken geleden",
       "oneMonth": "1 maand geleden",
       "months": "{{ count }} maanden geleden"
-    }
+    },
+    "deleteFilesFailed": "De bestanden van dit gesprek konden niet worden verwijderd. Probeer het later opnieuw.",
+    "deleteFailed": "Het gesprek kon niet worden verwijderd. Probeer het later opnieuw."
   },
   "project": {
     "label": "Antwoord uit",

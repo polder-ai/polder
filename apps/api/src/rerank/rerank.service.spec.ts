@@ -1,9 +1,18 @@
 /**
  * Unit tests for RerankService — covers enabled/disabled, fallback on
- * client error, top-K truncation and reordering against the input snippets.
+ * client error, top-K truncation and reordering against the input snippets,
+ * and `topKAfterRerank` as RerankModule resolves it (with the
+ * POLDER_RERANK_TOP_K_AFTER_RERANK override; #413).
  */
 
+import { resolve } from 'node:path';
+
+import { ConfigModule } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
 import type { Snippet } from '@polder-ai/shared-types';
+
+import { loadConfig } from '../config/configuration';
+import { RerankModule } from './rerank.module';
 
 import { RERANK_SCORE_KEY, RerankService } from './rerank.service';
 import { RerankClient } from './rerank.client';
@@ -151,5 +160,39 @@ describe('RerankService', () => {
     expect(out.applied).toBe(false);
     expect(out.fallbackReason).toBe('empty-ranking');
     expect(out.snippets).toEqual(snippets);
+  });
+});
+
+describe('RerankService.topKAfterRerank (#413)', () => {
+  /** The service as RerankModule builds it from the platform config loaded with `env`. */
+  async function fromModule(overrides: NodeJS.ProcessEnv): Promise<RerankService> {
+    const cwd = resolve(__dirname, '..', '..');
+    // The example file, never a local polder.yaml (topKAfterRerank 5 there).
+    const env = { POLDER_CONFIG: resolve(cwd, '..', '..', 'polder.example.yaml'), ...overrides };
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          ignoreEnvFile: true,
+          load: [() => loadConfig({ env, cwd, warn: () => undefined })],
+        }),
+        RerankModule,
+      ],
+    }).compile();
+    return moduleRef.get(RerankService);
+  }
+
+  it('is the configured rerank.topKAfterRerank', () => {
+    const client = { rerank: jest.fn() } as unknown as RerankClient;
+    expect(new RerankService(client, { ...enabledCfg, topKAfterRerank: 7 }).topKAfterRerank).toBe(
+      7,
+    );
+  });
+
+  it('follows the POLDER_RERANK_TOP_K_AFTER_RERANK override, like the rerank service', async () => {
+    const plain = await fromModule({});
+    const overridden = await fromModule({ POLDER_RERANK_TOP_K_AFTER_RERANK: '3' });
+    expect(plain.topKAfterRerank).toBe(5);
+    expect(overridden.topKAfterRerank).toBe(3);
   });
 });

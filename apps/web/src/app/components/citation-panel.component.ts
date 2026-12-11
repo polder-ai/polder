@@ -53,7 +53,12 @@ import { LanguageService } from '../i18n/language.service';
 import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
 import { currentFocus, restoreFocus, trapTabKey } from './dialog-focus.util';
 import type { SnippetImageRef } from './image-lightbox.component';
-import { filesystemHref, mediaThumbSrcset, resolveMediaThumbUrl } from './source-link.util';
+import {
+  filesystemHref,
+  isOwnDocument,
+  mediaThumbSrcset,
+  resolveMediaThumbUrl,
+} from './source-link.util';
 
 @Component({
   selector: 'pl-citation-panel',
@@ -421,10 +426,10 @@ export class CitationPanelComponent {
   /** True from the render that showed the panel until the one that closed it. */
   private shown = false;
 
-  /** Images of the snippet; a project document shows none in beta.1. */
+  /** Images of the snippet; a project document (or a file of this chat) shows none in beta.1. */
   readonly images = computed<SnippetImage[]>(() => {
     const s = this.snippet();
-    return s && s.source !== 'project' ? (s.images ?? []) : [];
+    return s && !isOwnDocument(s) ? (s.images ?? []) : [];
   });
 
   /** False when the user's role does not grant the snippet's source (roles on): placeholders then. */
@@ -472,6 +477,8 @@ export class CitationPanelComponent {
         return this.i18n.translate('common.sources.filesystem');
       case 'project':
         return this.i18n.translate('common.sources.project');
+      case 'conversation':
+        return this.i18n.translate('common.sources.conversation');
       default:
         return s.source;
     }
@@ -492,8 +499,8 @@ export class CitationPanelComponent {
    * the agent-provided url unchanged. */
   readonly openHref = computed(() => {
     const s = this.snippet();
-    if (!s || s.source === 'project') {
-      // A project document has no link to the original in beta.1.
+    if (!s || isOwnDocument(s)) {
+      // A project document (or a file of this chat) has no link to the original in beta.1.
       return '';
     }
     if (s.source === 'filesystem') {

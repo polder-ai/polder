@@ -261,6 +261,56 @@ describe('ProjectsService', () => {
     expect(service.projects()[0]?.documentCount).toBe(0);
   });
 
+  describe("a chat's own project (#413)", () => {
+    const TID = '0b9a8c7d-6e5f-4a3b-8c2d-1e0f9a8b7c6d';
+    const CHAT = '5c4b3a29-1807-4f6e-8d5c-4b3a29180716';
+
+    it('finds or makes it with a POST without body, and keeps it out of the list', async () => {
+      const result = firstValueFrom(service.conversation(TID));
+      const req = http.expectOne(`${BASE}/conversations/${TID}`);
+      expect(req.request.method).toBe('POST');
+      expect(req.request.body).toBeNull();
+      req.flush(
+        { project: project({ id: CHAT, name: 'Chat' }) },
+        { status: 201, statusText: 'Created' },
+      );
+      expect((await result).project.id).toBe(CHAT);
+      expect(service.projects()).toEqual([]);
+
+      // An upload into it, or a delete in it, does not put it in the list either.
+      const upload = firstValueFrom(service.upload(CHAT, new File(['x'], 'a.txt')));
+      http
+        .expectOne(`${BASE}/${CHAT}/documents`)
+        .flush({ document: document_({ projectId: CHAT }), project: project({ id: CHAT }) });
+      await upload;
+      const removal = firstValueFrom(service.removeDocument(CHAT, DID));
+      http
+        .expectOne(`${BASE}/${CHAT}/documents/${DID}`)
+        .flush({ id: DID, project: project({ id: CHAT }) });
+      await removal;
+      expect(service.projects()).toEqual([]);
+    });
+
+    it('reads it with its documents by thread, encoded, and keeps it out of the list', async () => {
+      const result = firstValueFrom(service.conversationDetail('a/b'));
+      const req = http.expectOne(`${BASE}/conversations/a%2Fb`);
+      expect(req.request.method).toBe('GET');
+      req.flush({ project: project({ id: CHAT }), documents: [document_({ projectId: CHAT })] });
+      expect((await result).documents).toHaveLength(1);
+      expect(service.projects()).toEqual([]);
+    });
+
+    it('fails with the 404 while the chat has no files', async () => {
+      const result = firstValueFrom(service.conversationDetail(TID)).catch((e: unknown) => e);
+      http
+        .expectOne(`${BASE}/conversations/${TID}`)
+        .flush({ code: 'project_not_found' }, { status: 404, statusText: 'Not Found' });
+      const err = (await result) as HttpErrorResponse;
+      expect(err).toBeInstanceOf(HttpErrorResponse);
+      expect(err.status).toBe(404);
+    });
+  });
+
   it('encodes ids into the path', async () => {
     const result = firstValueFrom(service.detail('a/b c')).catch(() => undefined);
     http.expectOne(`${BASE}/a%2Fb%20c`).flush(null, { status: 404, statusText: 'Not Found' });

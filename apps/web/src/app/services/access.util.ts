@@ -143,11 +143,12 @@ export function featureGate(access: CurrentAccess, feature: AccessFeature): Feat
 
 /**
  * Whether the user may use `source`; always true without access control.
- * A `project` or `incognito` snippet is the user's own document: no role
- * grants it, and its media is never granted (their images are not served).
+ * A `project`, `incognito` or `conversation` snippet is the user's own
+ * document: no role grants it, and its media is never granted (their images
+ * are not served).
  */
 export function sourceGranted(access: CurrentAccess, source: RetrievalSource): boolean {
-  if (source === 'project' || source === 'incognito') {
+  if (source === 'project' || source === 'incognito' || source === 'conversation') {
     return false;
   }
   return !access || access.sources.includes(source);

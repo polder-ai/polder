@@ -143,7 +143,7 @@ describe('ChatInputComponent controls', () => {
       it('offers both entries, the project one naming the selected project', async () => {
         await build({ projectUpload: true, projectName: 'Contracts' });
         expect(menuTexts()).toEqual([
-          'Use in this chat only (not saved)',
+          'Analyze a PDF (not saved)',
           'Add to project Contracts (only you)',
         ]);
         expect(q('composer-add-to-project')!.getAttribute('aria-disabled')).toBeNull();
@@ -328,7 +328,7 @@ describe('ChatInputComponent controls', () => {
       it('is offered last, saying everyone can see it, only with sharedUpload', async () => {
         await build({ projectUpload: true, projectName: 'HR', sharedUpload: true });
         expect(menuTexts()).toEqual([
-          'Use in this chat only (not saved)',
+          'Analyze a PDF (not saved)',
           'Add to project HR (only you)',
           'Add to shared documents (everyone can see it)',
         ]);
@@ -399,6 +399,113 @@ describe('ChatInputComponent controls', () => {
       Object.defineProperty(drop, 'dataTransfer', { value: { files: [file], types: ['Files'] } });
       root().querySelector('form.composer')!.dispatchEvent(drop);
       expect(attached).toEqual([file]);
+    });
+
+    describe('add to this chat (#413)', () => {
+      let toChat: File[];
+
+      async function buildChat(inputs: Record<string, unknown> = {}): Promise<void> {
+        await build({ chatFilesEnabled: true, projectAccept: '.pdf,.txt', ...inputs });
+        toChat = [];
+        fixture.componentInstance.attachToChat.subscribe((file) => toChat.push(file));
+      }
+
+      /** Each item's label, and its hint after a " | ". */
+      function menuTexts(): string[] {
+        return Array.from(root().querySelectorAll('[role="menuitem"]')).map((el) => {
+          const parts = el.querySelectorAll('.menu-item-text > span');
+          return parts.length > 0
+            ? Array.from(parts, (part) => part.textContent?.trim() ?? '').join(' | ')
+            : (el.textContent?.trim() ?? '');
+        });
+      }
+
+      function drop(file: File): void {
+        const event = new Event('drop', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'dataTransfer', {
+          value: { files: [file], types: ['Files'] },
+        });
+        root().querySelector('form.composer')!.dispatchEvent(event);
+      }
+
+      it('comes first, with its hint, before "Analyze a PDF (not saved)"', async () => {
+        await buildChat({ projectUpload: true, projectName: 'Contracts' });
+        expect(menuTexts()).toEqual([
+          'Add to this chat (only you) | Kept with this chat until the chat is deleted',
+          'Analyze a PDF (not saved)',
+          'Add to project Contracts (only you)',
+        ]);
+      });
+
+      it('says the same in Dutch', async () => {
+        await buildChat();
+        TestBed.inject(LanguageService).set('nl');
+        await render();
+        expect(menuTexts()).toEqual([
+          'Toevoegen aan dit gesprek (alleen jij) | Blijft bij dit gesprek tot het gesprek wordt verwijderd',
+          'PDF analyseren (niet bewaard)',
+        ]);
+        localStorage.removeItem(LANG_STORAGE_KEY);
+      });
+
+      it('opens its own file input, limited to what a project takes, and emits attachToChat', async () => {
+        await buildChat();
+        const input = q<HTMLInputElement>('composer-chat-file-input')!;
+        expect(input.tabIndex).toBe(-1);
+        expect(input.getAttribute('accept')).toBe('.pdf,.txt');
+        expect(input.getAttribute('aria-label')).toBe('Choose a file to add to this chat');
+        let opened = 0;
+        input.click = () => {
+          opened++;
+        };
+        q<HTMLButtonElement>('composer-more')!.click();
+        await render();
+        q<HTMLButtonElement>('composer-add-to-chat')!.click();
+        expect(opened).toBe(1);
+
+        const file = new File(['x'], 'notes.txt');
+        Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+        input.dispatchEvent(new Event('change'));
+        expect(toChat).toEqual([file]);
+        expect(attached).toEqual([]);
+      });
+
+      it('says while dragging that the file is kept with the chat until it is deleted', async () => {
+        await buildChat();
+        const enter = new Event('dragenter', { bubbles: true, cancelable: true });
+        Object.defineProperty(enter, 'dataTransfer', { value: { types: ['Files'] } });
+        root().querySelector('form.composer')!.dispatchEvent(enter);
+        await render();
+        expect(root().querySelector('.drop-overlay')?.textContent?.trim()).toBe(
+          'Drop a file to keep it with this chat until the chat is deleted',
+        );
+      });
+
+      it('takes a dropped file, also without the document tools', async () => {
+        await buildChat({ attachEnabled: false });
+        const file = new File(['%PDF'], 'a.pdf', { type: 'application/pdf' });
+        drop(file);
+        expect(toChat).toEqual([file]);
+        expect(attached).toEqual([]);
+      });
+
+      it('is never offered in an incognito chat, which keeps its own menu and drop', async () => {
+        await buildChat({ incognito: true, attachEnabled: false, projectUpload: true });
+        expect(q('composer-add-to-chat')).toBeNull();
+        expect(q('composer-chat-file-input')).toBeNull();
+        expect(menuTexts()).toEqual([
+          'Add to this incognito chat | Deleted from Polder when you leave',
+        ]);
+        drop(new File(['%PDF'], 'a.pdf', { type: 'application/pdf' }));
+        expect(toChat).toEqual([]);
+        expect(attached).toEqual([]);
+      });
+
+      it('leaves the analyze-only menu, with the new label, when chat files are off', async () => {
+        await build();
+        expect(q('composer-add-to-chat')).toBeNull();
+        expect(q('composer-attach')!.textContent?.trim()).toBe('Analyze a PDF (not saved)');
+      });
     });
   });
 

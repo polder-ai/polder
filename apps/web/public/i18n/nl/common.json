@@ -13,7 +13,8 @@
     "jira": "Jira",
     "filesystem": "Bestanden",
     "project": "Project",
-    "incognito": "Incognitobestanden"
+    "incognito": "Incognitobestanden",
+    "conversation": "Dit gesprek"
   },
   "features": {
     "localChat": "vragen stellen",

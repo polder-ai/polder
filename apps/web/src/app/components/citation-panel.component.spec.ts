@@ -172,6 +172,17 @@ describe('CitationPanelComponent', () => {
     expect(root.querySelector('[data-testid="image-unavailable"]')).toBeNull();
   });
 
+  it('shows a file of this chat (#413) as "This chat", with no link, path or images', async () => {
+    host.snippet.set({ ...PROJECT_DOC, id: 'cnv-1-4', source: 'conversation' });
+    await render();
+    expect(q('.snippet-title').textContent?.trim()).toBe('Contract.pdf');
+    expect(q('.snippet-source').textContent?.trim()).toBe('This chat');
+    expect(root.querySelector('.snippet-link')).toBeNull();
+    expect(root.querySelector('[href]')).toBeNull();
+    expect(root.querySelector('img')).toBeNull();
+    expect(root.querySelector('[data-testid="image-unavailable"]')).toBeNull();
+  });
+
   it('clears the bound snippet when the close button is clicked', () => {
     host.snippet.set(SNIPPET);
     fixture.detectChanges();

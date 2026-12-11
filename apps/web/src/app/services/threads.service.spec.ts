@@ -75,6 +75,15 @@ describe('ThreadsService', () => {
     expect(svc.activeThreadId()).toBe('new');
   });
 
+  it('adoptThread puts a thread made elsewhere on top and selects it, without a call (#413)', () => {
+    apiSpy.listThreads.mockReturnValue(of({ threads: [] }));
+    const svc = TestBed.inject(ThreadsService);
+    svc.adoptThread(thread('made', 'New chat', 5));
+    expect(svc.threads().map((t) => t.id)).toEqual(['made']);
+    expect(svc.activeThreadId()).toBe('made');
+    expect(apiSpy.createThread).not.toHaveBeenCalled();
+  });
+
   it('renameThread is optimistic and rolls back on failure', () => {
     apiSpy.listThreads.mockReturnValue(of({ threads: [thread('a', 'Old', 1)] }));
     const svc = TestBed.inject(ThreadsService);
@@ -96,6 +105,64 @@ describe('ThreadsService', () => {
     svc.deleteThread('a').subscribe();
     expect(svc.threads().some((t) => t.id === 'a')).toBe(false);
     expect(svc.activeThreadId()).toBeNull();
+  });
+
+  describe('a delete that fails (#413: the chat has files and the agent is down)', () => {
+    function failWith(status: number, code: string): void {
+      apiSpy.deleteThread.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status, error: { code, message: 'x' } })),
+      );
+    }
+
+    it.each([
+      [503, 'project_agent_unavailable'],
+      [502, 'project_agent_error'],
+    ])('keeps the chat on screen and says its files could not go (%s %s)', (status, code) => {
+      apiSpy.listThreads.mockReturnValue(of({ threads: [thread('a', 'A'), thread('b', 'B')] }));
+      failWith(status, code);
+      const svc = TestBed.inject(ThreadsService);
+      svc.loadThreads();
+      svc.selectThread('a');
+
+      svc.deleteThread('a').subscribe({ error: () => undefined });
+      expect(svc.activeThreadId()).toBe('a');
+      expect(
+        svc
+          .threads()
+          .map((t) => t.id)
+          .sort(),
+      ).toEqual(['a', 'b']);
+      expect(svc.deleteNotice()).toEqual({ key: 'chat.sidebar.deleteFilesFailed' });
+      svc.dismissDeleteNotice();
+      expect(svc.deleteNotice()).toBeNull();
+    });
+
+    it('says the chat could not be deleted for any other failure', () => {
+      apiSpy.listThreads.mockReturnValue(of({ threads: [thread('a', 'A')] }));
+      failWith(500, 'internal_error');
+      const svc = TestBed.inject(ThreadsService);
+      svc.loadThreads();
+      svc.selectThread('a');
+      svc.deleteThread('a').subscribe({ error: () => undefined });
+      expect(svc.activeThreadId()).toBe('a');
+      expect(svc.deleteNotice()).toEqual({ key: 'chat.sidebar.deleteFailed' });
+    });
+
+    it('lets the active thread go only once the delete succeeded', () => {
+      apiSpy.listThreads.mockReturnValue(of({ threads: [thread('a', 'A')] }));
+      const answer = new Subject<void>();
+      apiSpy.deleteThread.mockReturnValue(answer.asObservable());
+      const svc = TestBed.inject(ThreadsService);
+      svc.loadThreads();
+      svc.selectThread('a');
+      svc.deleteThread('a').subscribe();
+      expect(svc.threads()).toEqual([]);
+      expect(svc.activeThreadId()).toBe('a');
+      answer.next();
+      answer.complete();
+      expect(svc.activeThreadId()).toBeNull();
+      expect(svc.deleteNotice()).toBeNull();
+    });
   });
 
   it('onChatDoneWithThread refreshes the list and selects the thread', () => {

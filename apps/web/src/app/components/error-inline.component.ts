@@ -135,7 +135,10 @@ export class ErrorInlineComponent {
   /** "Source X was skipped", with the source's display name when it is a known agent. */
   readonly agentSkipText = computed<I18nText>(() => {
     const src = this.state().source ?? '';
-    const known = src === 'project' || (AGENT_SOURCES as readonly string[]).includes(src);
+    const known =
+      src === 'project' ||
+      src === 'conversation' ||
+      (AGENT_SOURCES as readonly string[]).includes(src);
     return i18nText('errors.chat.agentSkipped', {
       source: known ? i18nText(sourceNameKey(src as RetrievalSource)) : src,
     });

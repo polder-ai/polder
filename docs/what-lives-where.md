@@ -96,12 +96,16 @@ and resolve against the repository root. The models come from `target_path` in
 
 The documents you upload into a [project](projects.md) live in a folder of their own for each
 project, under the `projects.dir` setting of the filesystem agent (`data/projects` by default).
-In the table above that is the Projects row. Two rules follow from it:
+In the table above that is the Projects row. These rules follow from it:
 
 - **The shared file index never includes them.** The pipeline scan always skips the projects
   folder, even when a source root contains it, for example when you index your home folder and
   the data directory is inside it. Project uploads are never classified into the shared domains,
   and a question asked without a project never searches them.
+- **Files of a chat live there too.** A file added to a [chat](chat-files.md) is stored in a
+  hidden project folder of its own, and stays until the chat is deleted. A backup or a sync
+  service that holds the data directory includes it. The extracted text is stored in `threads.db`
+  as the snippets of the answers.
 - **The gateway keeps the names.** The project name, its owner, and the display name of each
   document are in `threads.db`. The filesystem agent only knows ids. Deleting a project in the
   web app removes both sides. If you delete a project's folder by hand, the project stays in the
