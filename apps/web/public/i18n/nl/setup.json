@@ -128,6 +128,7 @@
       "skipWait": "Toch verdergaan",
       "startMenu": "{{ product }} aan het Startmenu toevoegen, zodat Windows Zoeken het vindt",
       "startMenuFailed": "{{ product }} kon niet aan het Startmenu worden toegevoegd. Haal het vinkje weg om zonder af te ronden:",
+      "startMenuBusy": "De snelkoppeling in het Startmenu kon niet worden gemaakt, omdat er nog een andere installatiestap bezig is. Probeer het zo meteen opnieuw, of haal het vinkje weg om zonder snelkoppeling af te ronden.",
       "benchmark": {
         "body": "Optioneel: test hoe snel deze computer het taalmodel van het profiel draait. Dit duurt hooguit vijf minuten, gebruikt alleen de modellen die al op deze computer staan en verandert niets.",
         "start": "Deze computer testen",

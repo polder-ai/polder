@@ -105,6 +105,13 @@ interface ActionError {
 
 /** How often the finish step asks for the Start menu shortcut job before it gives up waiting. */
 const SHORTCUT_MAX_POLLS = 200;
+/** How run-all's text starts when it refuses a job because another one runs (tools/setup_jobs.py). */
+const BUSY_REASON_PREFIX = 'another setup job runs';
+
+/** Whether run-all refused the job because another job runs (not because Polder is stopping). */
+function isBusyRefusal(err: SetupApiError): boolean {
+  return err.serverMessage?.startsWith(BUSY_REASON_PREFIX) ?? false;
+}
 /** How often the finish step asks for the computer test (#313); run-all ends it within minutes. */
 const BENCHMARK_MAX_POLLS = 600;
 
@@ -685,10 +692,15 @@ function restartedServices(job: SetupJob): string[] {
                       type="checkbox"
                       data-testid="start-menu-shortcut"
                       [checked]="shortcutWanted()"
-                      (change)="shortcutWanted.set($any($event.target).checked)"
+                      (change)="setShortcutWanted($any($event.target).checked)"
                     />
                     <span>{{ 'setup.steps.finish.startMenu' | transloco: params() }}</span>
                   </label>
+                }
+                @if (shortcutBusy()) {
+                  <div class="banner error" role="alert" data-testid="start-menu-busy">
+                    {{ 'setup.steps.finish.startMenuBusy' | transloco }}
+                  </div>
                 }
                 @if (shortcutError(); as error) {
                   <div class="banner error" role="alert" data-testid="start-menu-failed">
@@ -1232,6 +1244,8 @@ export class SetupPageComponent {
   });
   /** Why the Start menu shortcut job failed (run-all's text); setup is not finished then. */
   protected readonly shortcutError = signal<string | null>(null);
+  /** run-all refused the Start menu shortcut job (409): another setup job still runs. */
+  protected readonly shortcutBusy = signal(false);
   /** run-all restarted the documents agent after the folder change: it reads the new folder. */
   protected readonly agentRestarted = signal(false);
   /** The folder changed but the agent still reads the previous one: indexing waits (#224). */
@@ -1696,6 +1710,11 @@ export class SetupPageComponent {
     });
   }
 
+  protected setShortcutWanted(wanted: boolean): void {
+    this.shortcutWanted.set(wanted);
+    this.shortcutBusy.set(false);
+  }
+
   /**
    * Runs the Start menu shortcut job when run-all offers it and the box is ticked, and waits for
    * it: run-all runs one job at a time, so the reload would be refused while it runs. False when
@@ -1703,10 +1722,22 @@ export class SetupPageComponent {
    */
   private async addStartMenuShortcut(): Promise<boolean> {
     this.shortcutError.set(null);
+    this.shortcutBusy.set(false);
     if (!this.status()?.startMenuShortcut || !this.shortcutWanted() || this.shortcutDone()) {
       return true;
     }
-    const ref = await this.api.startMenuShortcut(this.abort.signal);
+    let ref: SetupJobRef;
+    try {
+      ref = await this.api.startMenuShortcut(this.abort.signal);
+    } catch (err) {
+      // 409 because another setup job runs: the hint says to retry or to untick the box. Any other
+      // refusal (run-all is stopping) goes the normal way.
+      if (err instanceof SetupApiError && err.status === 409 && isBusyRefusal(err)) {
+        this.shortcutBusy.set(true);
+        return false;
+      }
+      throw err;
+    }
     let job = await this.api.job(ref.id, this.abort.signal);
     for (let polls = 0; job.state === 'running' && polls < SHORTCUT_MAX_POLLS; polls++) {
       await new Promise((resolve) => setTimeout(resolve, this.intervals.job));
