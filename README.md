@@ -5,6 +5,7 @@
 <p align="center">
   <a href="https://github.com/polder-ai/polder/releases"><img src="https://img.shields.io/github/v/release/polder-ai/polder?include_prereleases&amp;sort=semver&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/polder-ai/polder" alt="License: Apache-2.0"></a>
+  <a href="https://www.bestpractices.dev/projects/18104"><img src="https://www.bestpractices.dev/projects/18104/badge" alt="OpenSSF Best Practices"></a>
 </p>
 
 Polder is a local-first, self-hosted AI platform for organizations that want to use large language

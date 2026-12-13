@@ -297,9 +297,9 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [ ] After an update, the setup wizard offers the missing model of the recorded profile, so a Mac
       on `apple-silicon-32gb` gets Qwen3.5-9B without deleting `state.json`
       ([#422](https://github.com/polder-ai/polder/issues/422))
-- [ ] The OpenSSF Best Practices badge, and a better OpenSSF Scorecard result, moved from beta.4.
-      The release carries its build provenance since beta.4; the Best Practices self-assessment is
-      still to be filled in ([#217](https://github.com/polder-ai/polder/issues/217))
+- [ ] A better OpenSSF Scorecard result, moved from beta.4. The OpenSSF Best Practices badge is
+      passing since 2026-12-13 and shown in the README; left is a Scorecard score of 7 or higher,
+      then its badge ([#217](https://github.com/polder-ai/polder/issues/217))
 - [ ] Answers, from a beta tester's results on beta.3:
     - [ ] Under **All sources**, say when a count or a total is based on the five best sources only,
           and point to a project ([#418](https://github.com/polder-ai/polder/issues/418))
