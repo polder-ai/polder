@@ -283,6 +283,9 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [ ] Errors from a setup job are shown in the page language. Job step names and the reason for a
       refused folder path are translated since beta.4
       ([#261](https://github.com/polder-ai/polder/issues/261))
+- [ ] The setup wizard asks for the answer language, prefilled with the page language. Until then a
+      new installation answers in English, also when the web app is in Dutch
+      ([#431](https://github.com/polder-ai/polder/issues/431))
 - [ ] Questions about a Mermaid diagram get an answer, and the chat draws Mermaid blocks
       ([#362](https://github.com/polder-ai/polder/issues/362))
 - [ ] Two checks of the published downloads, moved from beta.4: the macOS bundle in a clean
