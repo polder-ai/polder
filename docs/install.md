@@ -40,7 +40,7 @@ instead. It uses a Git checkout.
    release on this page.
 2. Under **Assets**, download the ZIP for your system and the `.sha256` file next to it. The
    names look like this, where `<release>` is the release tag without the `v`, for example
-   `0.1.0-beta.3`:
+   `0.1.0-beta.4`:
 
     | System | ZIP | Checksum file |
     |---|---|---|
@@ -487,6 +487,22 @@ interrupts it, the file `logs/tray/tray.log` in the [data folder](#where-your-da
 The new version uses the same data folder, so your configuration, models, and indices stay
 ([ADR 0007](adr/0007-per-user-data-directory.md)). Polder does not check for updates by itself.
 Watch the releases page for new versions.
+
+Updating from 0.1.0-beta.3 to 0.1.0-beta.4 needs one extra step only on a Mac that uses the
+`apple-silicon-32gb` profile. That profile now runs Qwen3.5-9B, a model file that beta.3 did not
+download. Without it, Polder starts without its answer model: the start notes that the model is
+missing, and the chat says the local answer model is not available. The setup wizard does not
+offer the download by itself yet ([#422](https://github.com/polder-ai/polder/issues/422)), so:
+
+1. Stop Polder.
+2. In your data folder (see the table above), delete `state.json`. Polder records the hardware
+   profile there. Your settings, documents folder, index, and chats are kept elsewhere and stay.
+3. Start Polder from the new folder. The setup wizard opens at **Hardware**.
+4. Choose `apple-silicon-32gb`, or the profile the wizard recommends, and install its models in
+   the **Models** step: a download, or an offline model pack
+   ([Model downloads](operations/model-downloads.md)).
+
+Other profiles keep their models.
 
 ## Uninstall
 
