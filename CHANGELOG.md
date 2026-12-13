@@ -60,7 +60,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - New `apple-silicon-48gb` and `apple-silicon-64gb` profiles give Macs with 48 GB or more a larger
   language model, and `apple-silicon-32gb` now uses Qwen3.5-9B. A Mac keeps its recorded profile
   until you choose again. Measured on one 64 GB Mac. Upgrading: a Mac on `apple-silicon-32gb` needs
-  the new model file; see [Model downloads](docs/operations/model-downloads.md) (#280).
+  the new model file. The setup wizard does not offer it by itself yet (#422); the
+  [install guide](docs/install.md#update) gives the steps (#280).
 
 ### Changed
 

@@ -294,6 +294,9 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       ([#359](https://github.com/polder-ai/polder/issues/359)), and on an iPhone, with an input
       method, with real Word and Excel files, after an upgrade, and for uploads to a shared folder
       ([#417](https://github.com/polder-ai/polder/issues/417))
+- [ ] After an update, the setup wizard offers the missing model of the recorded profile, so a Mac
+      on `apple-silicon-32gb` gets Qwen3.5-9B without deleting `state.json`
+      ([#422](https://github.com/polder-ai/polder/issues/422))
 - [ ] Answers, from a beta tester's results on beta.3:
     - [ ] Under **All sources**, say when a count or a total is based on the five best sources only,
           and point to a project ([#418](https://github.com/polder-ai/polder/issues/418))
