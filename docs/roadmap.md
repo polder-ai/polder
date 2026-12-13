@@ -46,10 +46,9 @@ What is still open for 0.1.0 is listed under [0.1.0-rc.1](#010-rc1-release-candi
 **Goal:** a person who has never opened a terminal installs one file, starts Polder, and gets a
 cited answer. Work is tracked in the
 [beta.1 milestone](https://github.com/polder-ai/polder/milestone/1),
-[beta.2 milestone](https://github.com/polder-ai/polder/milestone/2), and
-[beta.3 milestone](https://github.com/polder-ai/polder/milestone/3) (all done) and the
-[beta.4 milestone](https://github.com/polder-ai/polder/milestone/4) (done except one item,
-[#217](https://github.com/polder-ai/polder/issues/217)). The decisions behind it are in
+[beta.2 milestone](https://github.com/polder-ai/polder/milestone/2),
+[beta.3 milestone](https://github.com/polder-ai/polder/milestone/3), and
+[beta.4 milestone](https://github.com/polder-ai/polder/milestone/4) (all done). The decisions behind it are in
 [ADR 0006](adr/0006-packaging-and-desktop-shell.md) and
 [ADR 0014](adr/0014-signing-and-distribution.md).
 
@@ -180,8 +179,8 @@ In detail:
 ### beta.4: find and control Polder, upload from the chat
 
 Shipped in 0.1.0-beta.4 on 2026-12-13. The
-[beta.4 milestone](https://github.com/polder-ai/polder/milestone/4) holds the issues. One item,
-the OpenSSF Best Practices badge, is done when the release is published.
+[beta.4 milestone](https://github.com/polder-ai/polder/milestone/4) holds the issues. The OpenSSF
+Best Practices badge moved to 0.1.0-rc.1.
 
 New in short:
 
@@ -262,9 +261,9 @@ In detail:
 - [x] Three test fixes ([#262](https://github.com/polder-ai/polder/issues/262),
       [#264](https://github.com/polder-ai/polder/issues/264),
       [#270](https://github.com/polder-ai/polder/issues/270))
-- [ ] The OpenSSF Best Practices badge, and a better OpenSSF Scorecard result. The release now
-      carries its build provenance as a file Scorecard can find; the rest is done when the release
-      is published ([#217](https://github.com/polder-ai/polder/issues/217))
+- [x] The release carries its build provenance as a file Scorecard can find. The OpenSSF Best
+      Practices badge and a better Scorecard result moved to 0.1.0-rc.1
+      ([#217](https://github.com/polder-ai/polder/issues/217))
 
 ## 0.1.0-rc.1: release candidate
 
@@ -290,13 +289,17 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       standard account, and a Microsoft Defender scan of the Windows bundle on a computer where
       Defender is the active antivirus ([#277](https://github.com/polder-ai/polder/issues/277),
       [#278](https://github.com/polder-ai/polder/issues/278))
-- [ ] Manual checks that beta.4 has not had yet: on Windows and Linux
-      ([#359](https://github.com/polder-ai/polder/issues/359)), and on an iPhone, with an input
+- [ ] Manual checks that beta.4 has not had yet: a second review of the last calculation fixes
+      ([#359](https://github.com/polder-ai/polder/issues/359); its Windows and Linux checks passed
+      on 2026-12-13), and on an iPhone, with an input
       method, with real Word and Excel files, after an upgrade, and for uploads to a shared folder
       ([#417](https://github.com/polder-ai/polder/issues/417))
 - [ ] After an update, the setup wizard offers the missing model of the recorded profile, so a Mac
       on `apple-silicon-32gb` gets Qwen3.5-9B without deleting `state.json`
       ([#422](https://github.com/polder-ai/polder/issues/422))
+- [ ] The OpenSSF Best Practices badge, and a better OpenSSF Scorecard result, moved from beta.4.
+      The release carries its build provenance since beta.4; the Best Practices self-assessment is
+      still to be filled in ([#217](https://github.com/polder-ai/polder/issues/217))
 - [ ] Answers, from a beta tester's results on beta.3:
     - [ ] Under **All sources**, say when a count or a total is based on the five best sources only,
           and point to a project ([#418](https://github.com/polder-ai/polder/issues/418))
