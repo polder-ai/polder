@@ -353,6 +353,8 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       fallback answers ([#284](https://github.com/polder-ai/polder/issues/284))
 - [ ] Generic OpenID Connect discovery and claim-to-role mapping ([#285](https://github.com/polder-ai/polder/issues/285))
 - [ ] System profile for NVIDIA GPUs ([#286](https://github.com/polder-ai/polder/issues/286))
+- [ ] System profile for CPU-only machines with 32 GB or more, so they no longer fall back to the
+      4B model of `cpu-16gb` ([#429](https://github.com/polder-ai/polder/issues/429))
 - [ ] Signed Windows builds through SignPath Foundation, once the project meets its requirements
       ([ADR 0014](adr/0014-signing-and-distribution.md)). macOS builds stay unsigned until launch ([#287](https://github.com/polder-ai/polder/issues/287))
 - [ ] System profiles verified and measured on real hardware ([#288](https://github.com/polder-ai/polder/issues/288))
