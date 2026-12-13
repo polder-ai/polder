@@ -294,6 +294,13 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       ([#359](https://github.com/polder-ai/polder/issues/359)), and on an iPhone, with an input
       method, with real Word and Excel files, after an upgrade, and for uploads to a shared folder
       ([#417](https://github.com/polder-ai/polder/issues/417))
+- [ ] Answers, from a beta tester's results on beta.3:
+    - [ ] Under **All sources**, say when a count or a total is based on the five best sources only,
+          and point to a project ([#418](https://github.com/polder-ai/polder/issues/418))
+    - [ ] The small model adds a "the sources only cover…" sentence to nearly every answer
+          ([#419](https://github.com/polder-ai/polder/issues/419))
+    - [ ] A previous answer in the same chat is treated as a source, so repeated questions
+          contradict each other ([#420](https://github.com/polder-ai/polder/issues/420))
 - [ ] Projects and uploads, found while testing beta.4:
     - [ ] Keep a minimum piece of text per source, and give profiles with a 16384-token context a
           matching budget ([#381](https://github.com/polder-ai/polder/issues/381))
