@@ -179,7 +179,7 @@ In detail:
 
 ### beta.4: find and control Polder, upload from the chat
 
-Shipped in 0.1.0-beta.4 on 2026-12-12. The
+Shipped in 0.1.0-beta.4 on 2026-12-13. The
 [beta.4 milestone](https://github.com/polder-ai/polder/milestone/4) holds the issues. One item,
 the OpenSSF Best Practices badge, is done when the release is published.
 
