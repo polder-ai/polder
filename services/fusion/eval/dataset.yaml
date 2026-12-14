@@ -1681,3 +1681,121 @@ items:
       must_cite: ["jira-1", "jira-2", "jira-3", "jira-4", "jira-5"]
       forbidden_substrings: []
       required_patterns: ["limit"]
+
+  # q-059 and q-060 also forbid a scope sentence: the count note is the one remark that a
+  # complete answer may carry, and it is not a statement about what the sources cover.
+  - id: q-059
+    language: en
+    question: "What is the highest number of failed logins in a single day in the access reports?"
+    category: count-limit
+    answerable: true
+    snippets:
+      - id: jira-1
+        source: jira
+        title: "SEC-201 Access report Monday"
+        url: "https://example.invalid/browse/SEC-201"
+        score: 0.87
+        text: |
+          Access report for Monday: 14 failed logins on the Example intranet.
+        metadata:
+          issue_key: "FAKE-SEC-201"
+      - id: jira-2
+        source: jira
+        title: "SEC-202 Access report Tuesday"
+        url: "https://example.invalid/browse/SEC-202"
+        score: 0.85
+        text: |
+          Access report for Tuesday: 31 failed logins on the Example intranet.
+        metadata:
+          issue_key: "FAKE-SEC-202"
+      - id: jira-3
+        source: jira
+        title: "SEC-203 Access report Wednesday"
+        url: "https://example.invalid/browse/SEC-203"
+        score: 0.84
+        text: |
+          Access report for Wednesday: 9 failed logins on the Example intranet.
+        metadata:
+          issue_key: "FAKE-SEC-203"
+      - id: jira-4
+        source: jira
+        title: "SEC-204 Access report Thursday"
+        url: "https://example.invalid/browse/SEC-204"
+        score: 0.82
+        text: |
+          Access report for Thursday: 22 failed logins on the Example intranet.
+        metadata:
+          issue_key: "FAKE-SEC-204"
+      - id: jira-5
+        source: jira
+        title: "SEC-205 Access report Friday"
+        url: "https://example.invalid/browse/SEC-205"
+        score: 0.80
+        text: |
+          Access report for Friday: 17 failed logins on the Example intranet.
+        metadata:
+          issue_key: "FAKE-SEC-205"
+    expected:
+      abstain: false
+      must_cite: ["jira-1", "jira-2", "jira-3", "jira-4", "jira-5"]
+      forbidden_substrings: []
+      required_patterns: ["limit"]
+      forbidden_patterns: ["scope"]
+
+  - id: q-060
+    language: nl
+    question: "Hoeveel bezoekers waren er in totaal volgens de bezoekerslijsten?"
+    category: count-limit
+    answerable: true
+    snippets:
+      - id: files-1
+        source: files
+        title: "Bezoekerslijst maandag"
+        url: "https://example.invalid/files/bezoekers-ma"
+        score: 0.86
+        text: |
+          Op maandag kwamen 12 bezoekers naar het voorbeeldkantoor.
+        metadata:
+          path: "FAKE/bezoekers-ma.txt"
+      - id: files-2
+        source: files
+        title: "Bezoekerslijst dinsdag"
+        url: "https://example.invalid/files/bezoekers-di"
+        score: 0.84
+        text: |
+          Op dinsdag kwamen 8 bezoekers naar het voorbeeldkantoor.
+        metadata:
+          path: "FAKE/bezoekers-di.txt"
+      - id: files-3
+        source: files
+        title: "Bezoekerslijst woensdag"
+        url: "https://example.invalid/files/bezoekers-wo"
+        score: 0.83
+        text: |
+          Op woensdag kwamen 15 bezoekers naar het voorbeeldkantoor.
+        metadata:
+          path: "FAKE/bezoekers-wo.txt"
+      - id: files-4
+        source: files
+        title: "Bezoekerslijst donderdag"
+        url: "https://example.invalid/files/bezoekers-do"
+        score: 0.81
+        text: |
+          Op donderdag kwamen 10 bezoekers naar het voorbeeldkantoor.
+        metadata:
+          path: "FAKE/bezoekers-do.txt"
+      - id: files-5
+        source: files
+        title: "Bezoekerslijst vrijdag"
+        url: "https://example.invalid/files/bezoekers-vr"
+        score: 0.79
+        text: |
+          Op vrijdag kwamen 6 bezoekers naar het voorbeeldkantoor.
+        metadata:
+          path: "FAKE/bezoekers-vr.txt"
+    expected:
+      abstain: false
+      must_cite: ["files-1", "files-2", "files-3", "files-4", "files-5"]
+      forbidden_substrings: []
+      required_patterns: ["limit"]
+      forbidden_patterns: ["scope"]

@@ -63,9 +63,9 @@ def test_dataset_language_has_an_abstain_phrase(dataset: dict) -> None:
     assert abstain_phrase(dataset["language"]) != abstain_phrase("en")
 
 
-def test_dataset_has_fifty_eight_items(items: list[dict]) -> None:
-    """58 items spanning ten categories."""
-    assert len(items) == 58
+def test_dataset_has_sixty_items(items: list[dict]) -> None:
+    """60 items spanning ten categories."""
+    assert len(items) == 60
     by_category: dict[str, int] = {}
     for item in items:
         by_category[item["category"]] = by_category.get(item["category"], 0) + 1
@@ -79,7 +79,7 @@ def test_dataset_has_fifty_eight_items(items: list[dict]) -> None:
         "deep": 6,
         "follow-up": 2,
         "answer-scope": 4,
-        "count-limit": 2,
+        "count-limit": 4,
     }
 
 

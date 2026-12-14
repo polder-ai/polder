@@ -8,7 +8,7 @@ snippets. It does not measure retrieval: the agents are never queried.
 
 | File | Purpose |
 |---|---|
-| `eval/dataset.yaml` | 58 synthetic items. All URLs use the reserved domain `example.invalid`. |
+| `eval/dataset.yaml` | 60 synthetic items. All URLs use the reserved domain `example.invalid`. |
 | `eval/decline_patterns.yaml` | Plain-text decline patterns per language (see [How a decline is detected](#how-a-decline-is-detected)). |
 | `eval/answer_patterns.yaml` | Plain-text answer-form patterns per group and language (see [Answer form](#answer-form)). |
 | `eval/run_eval.py` | HTTP runner. Sends each item to `POST /synthesize` and writes `eval/last-run.json`. |
@@ -33,7 +33,7 @@ body, and ticket in the set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorb
 | `deep` | 6 | Plausible but synthetic deep domain questions, two per source. |
 | `follow-up` | 2 | A follow-up with a misleading previous answer in `thread_summary` (#420). The answer must not repeat its claims (`forbidden_substrings`) or refer to an earlier answer. |
 | `answer-scope` | 4 | A complete answer must not add a sentence on what the sources cover; a partial answer must name the part that stays unanswered (#419). |
-| `count-limit` | 2 | A counting question whose matching snippets fill the limit of five sources. The answer must say that it rests on the sources shown, or point to Calculate in a project (#418). |
+| `count-limit` | 4 | A counting question whose matching snippets fill the limit of five sources. The answer must say that it rests on the sources shown, or point to Calculate in a project (#418); two items also forbid a `scope` sentence. Under "All sources" the model's count caveat and the gateway's coverage note ("This answer uses the 5 best-matching documents...") can both appear; the eval measures the model's answer only, so it sees the first. |
 
 ## Metrics and thresholds
 
@@ -228,7 +228,7 @@ question show whether citing is stable, but they are a smoke test, not a statist
   together with the per-item answers. The alternative to patterns is the relevance gate
   `fusion.minRerankScore` (see [README.md](README.md#relevance-gate)); this set's snippets carry
   no rerank scores, so the gate never fires here.
-- **Small N.** 58 items are enough as a smoke alarm, not for statistical significance. Swings of
+- **Small N.** 60 items are enough as a smoke alarm, not for statistical significance. Swings of
   a few percentage points between runs are normal.
 - **Not deterministic.** The runner does not pin the sampling temperature, so results vary
   slightly between runs.
