@@ -376,6 +376,43 @@ def test_a_failed_write_is_refused_without_the_path_in_the_log(
     assert not any(record.exc_info for record in caplog.records)
 
 
+@pytest.mark.parametrize(
+    ("code", "status"), [(errno.ENOSPC, 507), (errno.EIO, 409), (errno.EACCES, 409)]
+)
+@pytest.mark.parametrize("step", ["open", "sniff"])
+@dir_fd_only
+def test_a_failed_staging_write_is_refused_without_the_path_in_the_log(
+    client, settings, monkeypatch, caplog, code, status, step
+):
+    secret = "/srv/secret-share/staging/4fad7e92.part"
+
+    def fail(*args, **kwargs):
+        raise OSError(code, os.strerror(code), secret)
+
+    if step == "open":
+        real_open = open
+
+        def failing_open(path, mode="r", *args, **kwargs):
+            if str(path).endswith(".part"):
+                fail()
+            return real_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(uploads_api, "open", failing_open, raising=False)
+    else:
+        monkeypatch.setattr(uploads_api, "sniff_matches_extension", fail)
+    caplog.set_level(logging.DEBUG)
+    response = _put(client)
+    assert response.status_code == status
+    assert response.json() == {"detail": "write_failed"}
+    assert not _folder(settings).exists()  # nothing reached the documents folder
+    staging = _staging(settings)
+    assert not staging.exists() or not any(staging.iterdir())  # no staging file stays
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(errno.errorcode[code] in message for message in messages)
+    assert not any("secret-share" in message for message in messages)
+    assert not any(record.exc_info for record in caplog.records)
+
+
 @dir_fd_only
 def test_a_failed_record_removes_the_file_and_a_failed_removal_logs_only_the_id(
     client, settings, monkeypatch, caplog

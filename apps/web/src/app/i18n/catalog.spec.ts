@@ -53,6 +53,7 @@ function params(text: string): string[] {
  */
 const PRODUCT_KEYS = [
   'admin.preview.admission.no',
+  'admin.settings.signOutHint',
   'auth.blocked.body',
   'auth.blocked.title',
   'auth.login.loggedOut.body',

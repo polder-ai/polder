@@ -208,6 +208,12 @@ parsers:
     log_hits: true                        # counts only, never the match itself
   min_file_size_bytes: 128                # skip near-empty files
   max_concurrent_parse: 4                 # parallel parse worker processes (hashing + OCR)
+  # Every file is parsed in a child process that is ended when it runs longer than
+  # file_timeout_s seconds or uses more than file_memory_limit_mb megabytes (0 = no
+  # memory cap). The file then becomes an error row that is not parsed again until
+  # it or its parser version changes (or `polder-filesystem-pipeline --retry-failed`).
+  file_timeout_s: 600
+  file_memory_limit_mb: 2048
   # OCR fallback for image-only documents (scans, screenshots, vector PDFs).
   # Needs the Tesseract binary and the traineddata for each language. Without
   # the binary OCR is skipped with one warning per run.
@@ -280,6 +286,11 @@ classifier:
   # server with the answers to questions, so keep this low. backend ollama:
   # keep it <= OLLAMA_NUM_PARALLEL on the Ollama host.
   max_concurrent_classify: 2
+  # Runs in a row in which the classifier may fail on one file (a server that
+  # answers with an error; an unreachable server does not count) before that file
+  # is stored in the fallback domain as final, until its content changes. Until
+  # then each run tries it again.
+  max_failed_classifications: 3
   excerpt_chars: 3000                     # content excerpt sent to the LLM
   keyword_pre_pass: true                  # cheap keyword/path match before any LLM call
   num_ctx: 8192                           # backend ollama only; 0 = Ollama's default

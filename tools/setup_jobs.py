@@ -586,12 +586,21 @@ _KEY_LINE = re.compile(r"""^\s*-\s*key:\s*["']?(?P<key>[^"'#\s]+)["']?\s*(#.*)?$
 _PATH_LINE = re.compile(r"^(?P<indent>\s*)path:\s*\S")
 _ITEM_LINE = re.compile(r"^\s*-\s")
 
-#: SHA-256 of ``agents/filesystem/config.example.yaml`` as 0.1.0-beta.1 and 0.1.0-beta.2 shipped
-#: it (the same bytes at both tags, ``\n`` line ends). Setup copied it to the agent's config.yaml
-#: and updates keep that copy, so it still counts as untouched, also with a folder this job set
-#: (#308). Any other difference makes it edited: write_root replaces the whole file.
+#: SHA-256 of ``agents/filesystem/config.example.yaml`` as each release since 0.1.0-beta.1 shipped
+#: it: beta.1 and beta.2 (the same bytes at both tags), beta.3, and beta.4, all with ``\n`` line
+#: ends. Setup copied it to the agent's config.yaml and updates keep that copy, so it still counts
+#: as untouched, also with a folder this job set (#308). Any other difference makes it edited:
+#: write_root replaces the whole file. Pin the digest of the example of every release before the
+#: example changes (``git show <tag>:agents/filesystem/config.example.yaml | sha256sum``).
 _EARLIER_EXAMPLE_SHA256 = frozenset(
-    {"ee5145c30f90947f3d72b422d1fcd7f04fbec8713792f0813e25d9893f46dc83"}
+    {
+        # 0.1.0-beta.1 and 0.1.0-beta.2
+        "ee5145c30f90947f3d72b422d1fcd7f04fbec8713792f0813e25d9893f46dc83",
+        # 0.1.0-beta.3
+        "54f6409df1524b05f87d5a992774b25a82e6aa13577d90e082a09ccc03be51e5",
+        # 0.1.0-beta.4
+        "9f1e7dd3ce7d313a901aeabe82109462e7d6acb1584b1c57dc2f76d5ee4d2b80",
+    }
 )
 #: The root ``path:`` line of those examples, put back before hashing a copy.
 _EARLIER_EXAMPLE_ROOT_LINE = '      path: "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}"\n'
@@ -671,7 +680,7 @@ def root_state(current: bytes | None, example: bytes) -> tuple[str, str | None]:
 
     ``missing`` (no config), ``sample`` (the example, untouched: the sample corpus), ``set`` (the
     example with a folder this job set), or ``edited`` (changed by hand: the job leaves it alone).
-    The example that 0.1.0-beta.1 and beta.2 shipped counts as the example too (#308).
+    The examples that 0.1.0-beta.1 to beta.4 shipped count as the example too (#308).
     """
     if current is None:
         return "missing", None

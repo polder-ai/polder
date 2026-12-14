@@ -498,47 +498,74 @@ def test_the_root_state_says_whether_the_job_may_rewrite():
     assert setup_jobs.root_state(b"\xff not yaml: [", example) == ("edited", None)
 
 
-# The example 0.1.0-beta.1 and beta.2 shipped (the same bytes at both tags), which setup copied
-# and updates keep (#308). The fixture is that file as released.
-EARLIER = Path(__file__).resolve().parent / "fixtures" / "filesystem-config.example.beta2.yaml"
+# The examples earlier releases shipped (beta.1 and beta.2 the same bytes at both tags), which
+# setup copied and updates keep (#308). The fixtures are those files as released.
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+EARLIER_FILES = {
+    "beta2": FIXTURES / "filesystem-config.example.beta2.yaml",
+    "beta3": FIXTURES / "filesystem-config.example.beta3.yaml",
+    "beta4": FIXTURES / "filesystem-config.example.beta4.yaml",
+}
 SAMPLE_PATH = "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}"
 
 
-def _earlier() -> str:
-    return EARLIER.read_bytes().decode("utf-8")
+@pytest.fixture(params=sorted(EARLIER_FILES))
+def earlier(request) -> str:
+    """The example of one earlier release, as released."""
+    return EARLIER_FILES[request.param].read_bytes().decode("utf-8")
 
 
 def _crlf(text: str) -> str:
     return text.replace("\n", "\r\n")
 
 
-def test_the_fixture_is_the_pinned_earlier_example():
-    digest = hashlib.sha256(EARLIER.read_bytes()).hexdigest()
-    assert digest in setup_jobs._EARLIER_EXAMPLE_SHA256
-    assert setup_jobs._EARLIER_EXAMPLE_ROOT_LINE in _earlier()
+def test_every_fixture_is_a_pinned_earlier_example_and_every_pin_has_a_fixture():
+    digests = {hashlib.sha256(path.read_bytes()).hexdigest() for path in EARLIER_FILES.values()}
+    assert digests == setup_jobs._EARLIER_EXAMPLE_SHA256
+
+
+def test_an_update_from_any_release_replaces_the_shipped_example(tmp_path, earlier):
+    """The real example of this checkout takes the place of every released one (#308, #383)."""
+    shipped = REPO_ROOT / "agents" / "filesystem" / "config.example.yaml"
+    assert hashlib.sha256(shipped.read_bytes()).hexdigest() not in (
+        setup_jobs._EARLIER_EXAMPLE_SHA256
+    )
+    target = tmp_path / "config.yaml"
+    target.write_bytes(setup_jobs.set_root(earlier, "/srv/first").encode("utf-8"))
+
+    setup_jobs.write_root(target, shipped, "/srv/documents")
+
+    expected = setup_jobs.set_root(shipped.read_bytes().decode("utf-8"), "/srv/documents")
+    assert target.read_text(encoding="utf-8") == expected
+
+
+def test_an_earlier_example_has_the_sample_root_line(earlier):
+    assert setup_jobs._EARLIER_EXAMPLE_ROOT_LINE in earlier
 
 
 @pytest.mark.parametrize("ends", [str, _crlf], ids=["lf", "crlf"])
-def test_an_untouched_earlier_example_is_the_sample(ends):
+def test_an_untouched_earlier_example_is_the_sample(earlier, ends):
     current = EXAMPLE.encode("utf-8")
 
-    state = setup_jobs.root_state(ends(_earlier()).encode("utf-8"), current)
+    state = setup_jobs.root_state(ends(earlier).encode("utf-8"), current)
 
     assert state == ("sample", SAMPLE_PATH)
 
 
 @pytest.mark.parametrize("ends", [str, _crlf], ids=["lf", "crlf"])
-def test_an_earlier_example_with_a_set_folder_is_set(ends):
-    own = ends(setup_jobs.set_root(_earlier(), "/srv/documents")).encode("utf-8")
+def test_an_earlier_example_with_a_set_folder_is_set(earlier, ends):
+    own = ends(setup_jobs.set_root(earlier, "/srv/documents")).encode("utf-8")
 
     assert setup_jobs.root_state(own, EXAMPLE.encode("utf-8")) == ("set", "/srv/documents")
 
 
 @pytest.mark.parametrize("folder", [None, "/srv/first"], ids=["sample", "set"])
 @pytest.mark.parametrize("ends", [str, _crlf], ids=["lf", "crlf"])
-def test_an_earlier_example_is_replaced_by_the_current_one(install, tmp_path, folder, ends):
+def test_an_earlier_example_is_replaced_by_the_current_one(
+    install, tmp_path, folder, ends, earlier
+):
     target = tmp_path / "config.yaml"
-    old = _earlier() if folder is None else setup_jobs.set_root(_earlier(), folder)
+    old = earlier if folder is None else setup_jobs.set_root(earlier, folder)
     target.write_bytes(ends(old).encode("utf-8"))
     example = install / "agents" / "filesystem" / "config.example.yaml"
 
@@ -563,8 +590,8 @@ def _set(text: str) -> str:
         ),
         lambda t: t + "\n",
         lambda t: t[:-1],
-        # The by-hand fix of the project file types (PowerShell's Set-Content writes CRLF).
-        lambda t: _crlf(t.replace('"md", "html"]', '"md", "html", "doc", "xls"]')),
+        # A by-hand edit saved with CRLF line ends (PowerShell's Set-Content writes CRLF).
+        lambda t: _crlf(t.replace('language: "en"', 'language: "nl"')),
     ],
     ids=[
         "language",
@@ -572,12 +599,12 @@ def _set(text: str) -> str:
         "root-comment",
         "extra-newline",
         "no-final-newline",
-        "doc-xls-added",
+        "crlf-edit",
     ],
 )
-def test_an_earlier_example_with_any_other_change_is_edited(install, tmp_path, change):
-    changed = change(_earlier())
-    assert changed != _earlier()
+def test_an_earlier_example_with_any_other_change_is_edited(install, tmp_path, change, earlier):
+    changed = change(earlier)
+    assert changed != earlier
     raw = changed.encode("utf-8")
     target = tmp_path / "config.yaml"
     target.write_bytes(raw)

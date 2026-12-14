@@ -303,7 +303,7 @@
     "save": "Opslaan",
     "saved": "Opgeslagen.",
     "signOut": "Afmelden bij beheer",
-    "signOutHint": "Beëindigt de beheersessie in elke browser. Start Polder opnieuw met het startprogramma voor een nieuwe aanmeldlink (of voer tools/admin-url.py uit in een ontwikkelkopie)."
+    "signOutHint": "Beëindigt de beheersessie in elke browser. Start {{ product }} opnieuw met het startprogramma voor een nieuwe aanmeldlink (of voer tools/admin-url.py uit in een ontwikkelkopie)."
   },
   "indexing": {
     "title": "Indexeren",
