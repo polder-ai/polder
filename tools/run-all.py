@@ -1239,7 +1239,8 @@ def verify_model_pin(name: str, model: str, path: Path, inventory: Path | None =
     try:
         outcome = model_pin.verify_model(path, pin)
     except model_pin.ModelPinError as exc:
-        raise model_pin.ModelPinError(f"{name}: {exc}") from exc
+        # The same class: a mismatch stays recognizable for Service.start.
+        raise type(exc)(f"{name}: {exc}") from exc
     if outcome == "hashed-unstamped":
         warn(
             f"{name}: could not write the verification stamp beside {path.name}; "
@@ -1768,7 +1769,15 @@ class Service:
             try:
                 self.resolved.before_restart()
             except (OSError, ValueError) as exc:
-                err(f"{exc} ({self.name} is not restarted)")
+                # A model that does not match its pin stays wrong: no backoff, no hashing it
+                # again every time. Anything else (a file that cannot be read now) is retried.
+                permanent = isinstance(exc, model_pin.ModelPinMismatch)
+                tail = " and stays down" if permanent else ""
+                message = f"{exc} ({self.name} is not restarted{tail})"
+                err(message)
+                self._note_refusal(message)
+                if permanent:
+                    self.gave_up = True
                 self.proc = None
                 return False
         self._started_before = True
@@ -1837,16 +1846,27 @@ class Service:
         text = error_line(line)
         if not text:
             return
+        shown = self._redacted(text)
+        with self._error_lock:
+            if generation == self._generation:
+                self.last_error = shown
+                self._error_generation = generation
+
+    def _redacted(self, text: str) -> str:
         if self._redactor is None:
             self._redactor = last_error_redactor()
         # Cut first: some redaction patterns are slow on a very long line, and this runs on the
         # pump thread, which must keep draining the child's pipe.
         text = mask_run_secrets(text)[: 2 * LAST_ERROR_MAX_CHARS]
-        shown = diagnostics.withhold_or_redact(text, self._redactor, LAST_ERROR_MAX_CHARS)
+        return diagnostics.withhold_or_redact(text, self._redactor, LAST_ERROR_MAX_CHARS)
+
+    def _note_refusal(self, message: str) -> None:
+        """Keep why a restart was refused as the last error of a new generation, not a stale one."""
+        shown = self._redacted(message)
         with self._error_lock:
-            if generation == self._generation:
-                self.last_error = shown
-                self._error_generation = generation
+            self._generation += 1
+            self.last_error = shown
+            self._error_generation = self._generation
 
     def last_error_report(self) -> tuple[str, bool]:
         """``last_error``, and whether a process before the current one printed it."""
@@ -2588,6 +2608,8 @@ def _wait_for_exit(
 
 def _on_exit(r: Service, rc: int | None, clock: Callable[[], float]) -> None:
     """React to a child that stopped: report it and schedule a restart if due."""
+    if r.gave_up:  # a refused restart (model pin) already said so: no backoff for it
+        return
     if not r.policy.on_failure or rc == 0:
         # rc 0 is a deliberate exit; policy "no" means no supervision.
         warn(f"{r.name}: exited early with rc={rc}")
@@ -3903,6 +3925,12 @@ def stop_after_console(
     return report
 
 
+# How a skip reason starts when the service could not be resolved (a missing llama-server or
+# model, a model that does not match its pin). `polder start` reads it as
+# polder_launcher.cli.CONFIG_PROBLEM_PREFIX (#388); change both together.
+CONFIG_PROBLEM_PREFIX = "configuration problem: "
+
+
 @dataclass
 class Planned:
     """The services to start, and the ones skipped with the reason why."""
@@ -3964,8 +3992,8 @@ def plan_services(services_to_run: list[tuple[str, dict[str, Any]]], detached: b
         try:
             resolved = resolve_command(name, spec)
         except (FileNotFoundError, ValueError, KeyError) as exc:
-            err(f"{name}: configuration problem: {exc}")
-            skip_reasons[name] = f"configuration problem: {exc}"
+            err(f"{name}: {CONFIG_PROBLEM_PREFIX}{exc}")
+            skip_reasons[name] = f"{CONFIG_PROBLEM_PREFIX}{exc}"
             continue
         runners.append(Service(name, resolved, policy, new_group=detached))
     return Planned(runners, skipped, skip_reasons)

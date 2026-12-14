@@ -1273,7 +1273,11 @@ def test_start_names_every_service_run_all_refused(installation, starting, monke
     starting.services = _waits_for("running", "ok")
     starting.skipped += [
         {"name": "inference", "reason": f"configuration problem: {PIN_REFUSED}"},
-        {"name": "embedding-shared", "reason": "configuration problem: model not found"},
+        {
+            "name": "embedding-shared",
+            "reason": "configuration problem: embedding-shared: model not found at "
+            "/srv/polder/models/embedding.gguf",
+        },
     ]
     recorder = Recorder()
 
@@ -1283,8 +1287,10 @@ def test_start_names_every_service_run_all_refused(installation, starting, monke
 
     assert code == cli.EXIT_FAILED
     assert "Polder started, but not inference and embedding-shared:" in recorder.lines
-    assert "  embedding-shared: model not found" not in recorder.lines
-    assert "  model not found" in recorder.lines
+    assert f"  {PIN_REFUSED}" in recorder.lines
+    assert "  embedding-shared: model not found at /srv/polder/models/embedding.gguf" in (
+        recorder.lines
+    )
     assert "Polder keeps running without them, so you can look:" in recorder.text
 
 

@@ -84,7 +84,8 @@ FAILED_STATES = ("restarting", "stays down")
 #: How run-all's `skipped` reason of a service starts when it could not resolve the service's
 #: command: a missing llama-server or model, or a model that does not match its pin (#388).
 #: Unlike the other skips (no config file, another program serves it, not needed), nothing
-#: chose it: the service should run and does not.
+#: chose it: the service should run and does not. The same text as CONFIG_PROBLEM_PREFIX in
+#: tools/run-all.py, which tools/tests/test_model_pin.py checks against this one.
 CONFIG_PROBLEM_PREFIX = "configuration problem: "
 #: A packaged installation prepares its data directory with the helpers of setup.
 SETUP_TOOL = Path("tools") / "setup.py"

@@ -327,15 +327,15 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       ([#385](https://github.com/polder-ai/polder/issues/385)), and check that the gateway never
       logs questions, answers, or document text ([#397](https://github.com/polder-ai/polder/issues/397))
 - [ ] Start and setup:
-    - [ ] Verify the model pin again when run-all restarts llama-server after a crash
+    - [x] Verify the model pin again when run-all restarts llama-server after a crash
           ([#382](https://github.com/polder-ai/polder/issues/382))
-    - [ ] `polder start` says "Polder is ready" when the model pin was refused
+    - [x] `polder start` says "Polder is ready" when the model pin was refused
           ([#388](https://github.com/polder-ai/polder/issues/388))
     - [ ] Add the new filesystem agent keys to `config.example.yaml`, so profiles can set them
           ([#383](https://github.com/polder-ai/polder/issues/383))
     - [ ] The hardware recommendation and the llama.cpp warning are in English on the Dutch setup
           page ([#391](https://github.com/polder-ai/polder/issues/391))
-    - [ ] The Windows fix texts of `polder doctor` should say `.\Polder.cmd`, so they run in
+    - [x] The Windows fix texts of `polder doctor` should say `.\Polder.cmd`, so they run in
           PowerShell ([#393](https://github.com/polder-ai/polder/issues/393))
     - [ ] `Polder.app` follow-ups, such as build numbers that tell betas apart
           ([#394](https://github.com/polder-ai/polder/issues/394))

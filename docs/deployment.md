@@ -135,7 +135,9 @@ uv run python tools/setup-ollama.py --profile cpu-16gb              # optional: 
   again when the stamp is missing or differs. The stamp is a speed-up, not a signature: whoever
   can write the models folder can write the stamp. The check runs at every start by run-all,
   also when the restart policy brings a crashed server back: a model that changed meanwhile is
-  refused, and the restart goes through the usual backoff.
+  refused, and the service stays down until the model is replaced and Polder is started again or
+  its configuration is reloaded (a model that cannot be read at that moment goes through the usual
+  backoff).
 - `hf` snapshots go into the Hugging Face cache at a pinned revision, file by file, each checked
   against the SHA256 its `files:` list pins. Downloads contact only an allow-list of Hugging
   Face hosts and resume after an interruption; a machine without internet imports an offline

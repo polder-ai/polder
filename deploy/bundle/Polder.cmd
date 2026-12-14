@@ -1,9 +1,9 @@
 @echo off
 rem Polder for Windows (installed bundle): double-click this file to start Polder and open it in
 rem your browser. Polder keeps running in the background after this window closes.
-rem From a terminal in this folder: `Polder.cmd stop`, `Polder.cmd status`, `Polder.cmd doctor`,
-rem `Polder.cmd shortcut` (add Polder to your Start menu; `--remove` takes it out again).
-rem `Polder.cmd tray` shows Polder's status icon in the taskbar's notification area.
+rem From a terminal in this folder: `.\Polder.cmd stop`, `.\Polder.cmd status`, `.\Polder.cmd doctor`,
+rem `.\Polder.cmd shortcut` (add Polder to your Start menu; `--remove` takes it out again).
+rem `.\Polder.cmd tray` shows Polder's status icon in the taskbar's notification area.
 rem Runs the Python that comes with Polder; nothing is downloaded or installed from here.
 setlocal
 cd /d "%~dp0"
