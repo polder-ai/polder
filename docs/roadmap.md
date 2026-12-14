@@ -272,7 +272,9 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [ ] Agent contract v1 and registry: `agent.yaml` manifest, HTTP API (OpenAPI), shared contract test
       suite, and a `Document` type with required metadata (timestamps, author, source URL, access
       list). Agents are still listed in the gateway ([#281](https://github.com/polder-ai/polder/issues/281))
-- [ ] Evaluation sets per agent (synthetic corpus and questions) and an end-to-end citation check ([#282](https://github.com/polder-ai/polder/issues/282))
+- [ ] Evaluation sets per agent (synthetic corpus and questions) and an end-to-end citation check,
+      with retrieval measures (recall@k, MRR, nDCG) that later retrieval changes are judged against
+      ([#282](https://github.com/polder-ai/polder/issues/282))
 - [ ] Documentation for non-developers that assumes no terminal. The unsigned-build steps are in the
       [install guide](install.md) ([#283](https://github.com/polder-ai/polder/issues/283))
 - [ ] Calculations over a project's documents: the average, total, lowest, highest and change of a
@@ -361,6 +363,10 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [ ] Signed Windows builds through SignPath Foundation, once the project meets its requirements
       ([ADR 0014](adr/0014-signing-and-distribution.md)). macOS builds stay unsigned until launch ([#287](https://github.com/polder-ai/polder/issues/287))
 - [ ] System profiles verified and measured on real hardware ([#288](https://github.com/polder-ai/polder/issues/288))
+- [ ] A follow-up question in a chat is rewritten into a standalone search query before retrieval,
+      so "and what does that cost?" finds the subject of the conversation ([#433](https://github.com/polder-ai/polder/issues/433))
+- [ ] Measure and use KV-cache reuse of the fixed system prompt for a faster first token
+      ([#434](https://github.com/polder-ai/polder/issues/434))
 
 ## 0.2.0: monitoring and domain packs
 
@@ -374,6 +380,11 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       default ([#295](https://github.com/polder-ai/polder/issues/295))
 - [ ] Hybrid retrieval (BM25 plus dense with reciprocal rank fusion) ([#296](https://github.com/polder-ai/polder/issues/296))
 - [ ] Structure-aware parsing: tables and heading paths preserved in chunks ([#297](https://github.com/polder-ai/polder/issues/297))
+- [ ] The neighboring chunks of a hit are added within the context budget, so an answer that spans
+      two chunks is complete ([#435](https://github.com/polder-ai/polder/issues/435))
+- [ ] Retrieval filtered by a period or file type named in the question ([#437](https://github.com/polder-ai/polder/issues/437))
+- [ ] ADR: the model plans once, the code executes, and the model is asked again only for a new
+      decision ([#436](https://github.com/polder-ai/polder/issues/436))
 - [ ] Optional local embedding- or LLM-based guardrails ([#298](https://github.com/polder-ai/polder/issues/298))
 - [ ] Answer feedback (opt-in) that flows back into the evaluation sets ([#299](https://github.com/polder-ai/polder/issues/299))
 - [ ] Bounded concurrency with backpressure, request deadlines, and schema-constrained decoding for
@@ -394,3 +405,22 @@ Not tied to a release yet. [Milestone](https://github.com/polder-ai/polder/miles
 - [ ] Helm chart ([#304](https://github.com/polder-ai/polder/issues/304))
 - [ ] Notifications from the status icon: Polder stopped unexpectedly, indexing finished with errors
       ([#412](https://github.com/polder-ai/polder/issues/412))
+- [ ] Agentic retrieval: search, check the evidence, and search again within a bound, after query
+      and model routing ([#438](https://github.com/polder-ai/polder/issues/438))
+- [ ] Load a LoRA adapter per domain pack; training stays outside Polder ([#439](https://github.com/polder-ai/polder/issues/439))
+- [ ] Switch large shards to an HNSW index, only when exact search gets measurably slow
+      ([#440](https://github.com/polder-ai/polder/issues/440))
+
+## Considered and not planned
+
+Ideas that were reviewed on 2026-12-14 and dropped for now, with the reason. Each can come back
+when the reason no longer holds; open a discussion with the new facts.
+
+| Idea | Why not now | What would change that |
+|---|---|---|
+| HyDE: search with a drafted answer instead of the question | Every question would first cost a full drafted answer, seconds on a 16 GB machine, and an invented draft pulls retrieval the wrong way. Rewriting follow-up questions ([#433](https://github.com/polder-ai/polder/issues/433)) fixes the real gap more cheaply. | The evaluation of [#282](https://github.com/polder-ai/polder/issues/282) shows misses that neither rewriting nor hybrid retrieval fixes. |
+| GraphRAG: a knowledge graph of entities and relations | Building the graph takes a model call per document part at ingest, hours on local hardware, and again after every change. Calculations over project documents ([#319](https://github.com/polder-ai/polder/issues/319)) cover the most asked case in code. | Questions about relations between people or systems become common, and a small local model can extract them fast enough. |
+| pgvector or another database server | Polder runs without a database server; FAISS shards and SQLite fit a local app. | A server deployment for many users needs one shared index. |
+| Fine-tuning a model (LoRA or QLoRA) inside Polder | Training needs memory for activations and optimizer state that most Polder machines lack, and a good training set; retrieval and prompts give more for questions about documents. Loading an adapter trained elsewhere stays possible ([#439](https://github.com/polder-ai/polder/issues/439)). | A domain pack has a training set and an evaluation that shows a clear gain. |
+| JEPA and other new model architectures | Research architectures with no local text models that Polder's runtime can serve; they solve no problem Polder has today. | Such models appear in GGUF and beat the current models on Polder's evaluations. |
+| LLM-written context per chunk (full contextual retrieval) | One model call per chunk at ingest, hours on local hardware. The light version, heading path and date in the chunk, is part of [#297](https://github.com/polder-ai/polder/issues/297). | Ingest becomes fast enough, or the evaluation shows the light version falls short. |
