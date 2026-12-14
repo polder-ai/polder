@@ -277,9 +277,10 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       ([#282](https://github.com/polder-ai/polder/issues/282))
 - [ ] Documentation for non-developers that assumes no terminal. The unsigned-build steps are in the
       [install guide](install.md) ([#283](https://github.com/polder-ai/polder/issues/283))
-- [ ] Calculations over a project's documents: the average, total, lowest, highest and change of a
-      value across every document, computed in code, with a cited value per document. A first
-      version is in beta.4; a question that does not name the figure still gets a misleading answer
+- [x] Calculations over a project's documents: the average, total, lowest, highest and change of a
+      value across every document, computed in code, with a cited value per document. A question
+      that does not name the figure is asked to name it, and the answer follows the page language
+      while no answer language is saved
       ([#319](https://github.com/polder-ai/polder/issues/319); proposed design in
       [ADR 0023](adr/0023-calculations-over-project-documents.md))
 - [x] Errors from a setup job are shown in the page language. Job step names and the reason for a

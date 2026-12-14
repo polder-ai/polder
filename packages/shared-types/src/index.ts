@@ -162,6 +162,17 @@ export interface AskRequest {
   projectId?: string;
   /** See AskMode; `answer` when omitted. `calculate` needs `projectId`. */
   mode?: AskMode;
+  /**
+   * The language of the page that asks (#319). Only a calculation (`mode`
+   * `calculate`) uses it, for its fixed texts and its number notation (`0,214`
+   * in `nl`), and only while no answer language is saved (Administration →
+   * Settings, or the setup wizard): a saved one wins, and without either the
+   * platform `language` of polder.yaml applies. A fixed answer of `mode`
+   * `answer` is shown in the page language by its `answerCode` already. One of
+   * APP_LANGUAGES, else a 400 `invalid_request` (`field` `language`). An older
+   * gateway ignores it.
+   */
+  language?: AppLanguage;
 }
 
 export interface Citation {
@@ -730,8 +741,12 @@ export function isCalculationNote(value: unknown): value is CalculationNote {
  *   - `mixed_currency`, `mixed_unit`: the values are in different currencies
  *     or units, which are never mixed;
  *   - `no_values`: no document had a value for the item;
+ *   - `measure_missing`: the question named no measure ("the average of X"),
+ *     and documents hold more than one value for the item (a price per kg and
+ *     a price per ton), so none could be chosen; the answer asks to name it;
  *   - `period_unsupported`: the question limits the calculation to some
- *     periods, which v1 does not do;
+ *     periods, which v1 does not do (a question that counts every document,
+ *     "over the four periods" of four, is not such a limit);
  *   - `too_many_documents`: the project holds more documents than one
  *     calculation reads (the agent's limit);
  *   - `change_order_unclear`, `change_needs_two_values`: only `change` was
@@ -742,6 +757,7 @@ export const CALCULATION_REFUSALS = [
   'mixed_currency',
   'mixed_unit',
   'no_values',
+  'measure_missing',
   'period_unsupported',
   'too_many_documents',
   'change_order_unclear',

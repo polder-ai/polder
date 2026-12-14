@@ -9,6 +9,11 @@ is no opt-in for a remote server here. Neither call ever carries document text:
   pattern of ``classifier.openai_backend``); without it, ``json_object``. Code checks every
   field afterwards: the item must occur in the question, the operations must be known, and a
   period filter is refused (``period_unsupported``) because v1 computes over every document.
+  Code also reads what the question says about the periods (:func:`period_scope`): a count
+  that equals the number of documents ("over de vier periodes" with four) or "all periods" is
+  every document, whatever the model said; a count of periods or lists that does not is a
+  selection, refused even when the model missed it. A measure of only calculation words
+  ("het gemiddelde") is no measure.
 * :func:`explain` sends the request and the computed figures, with placeholders such as
   ``{lowest_document}`` where a figure belongs to a document: the agent never knows a
   document's name, the gateway fills them in. The answer is checked
@@ -29,6 +34,7 @@ import logging
 import re
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any, Final
 from urllib.parse import urlparse
 
@@ -40,9 +46,20 @@ from polder_agent_filesystem.projects.calculation.numbers import COMMA, DOT, fin
 from polder_agent_filesystem.projects.calculation.rows import (
     contains_phrase,
     measure_words,
+    normalize,
     words,
 )
-from polder_agent_filesystem.projects.calculation.vocabulary import SYNONYM_GROUPS
+from polder_agent_filesystem.projects.calculation.vocabulary import (
+    ALL_WORDS,
+    DOCUMENT_NOUNS,
+    MONTH_WORDS,
+    NUMBER_WORDS,
+    OPERATION_WORDS,
+    PERIOD_WORDS,
+    STOP_WORDS,
+    SYNONYM_GROUPS,
+    TIME_NOUNS,
+)
 from polder_sdk.inference_client import AsyncInferenceClient, InferenceError
 from polder_sdk.locale import Catalog, load_catalog
 from polder_sdk.net import is_loopback
@@ -59,6 +76,15 @@ _TEMPERATURE: Final = 0.0
 
 REFUSAL_REQUEST_UNCLEAR: Final = "request_unclear"
 REFUSAL_PERIOD_UNSUPPORTED: Final = "period_unsupported"
+
+#: What a question says about its periods (:func:`period_scope`).
+SCOPE_ALL: Final = "all"
+SCOPE_SOME: Final = "some"
+#: The longest count of documents written in digits ("over de 13 periodes").
+_MAX_COUNT_DIGITS: Final = 3
+#: A word between a count and its noun that keeps the noun: "13 price lists".
+_NOUN_MODIFIERS: Final = frozenset({"price", "prijs"})
+_YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 
 #: Characters and strings an explanation may not contain: links, markdown, markup.
 _FORBIDDEN: Final = ("[", "]", "<", ">", "`", "*", "|", "#", "://", "www.")
@@ -174,8 +200,73 @@ def _measure_in_question(measure: str, question: str) -> bool:
     )
 
 
-def validate_request(data: dict[str, Any] | None, question: str) -> CalculationRequest | str:
-    """The request in ``data`` (the model's answer), or the refusal code it amounts to."""
+def _count(word: str) -> int | None:
+    if word.isdigit() and len(word) <= _MAX_COUNT_DIGITS:
+        return int(word)
+    return NUMBER_WORDS.get(word)
+
+
+def _names_a_period(found: list[str], text: str) -> bool:
+    """True when the words name a particular period: a year, a month, "period 3"."""
+    if _YEAR.search(text) or any(w in MONTH_WORDS for w in found):
+        return True
+    nouns = DOCUMENT_NOUNS | TIME_NOUNS | PERIOD_WORDS
+    return any(w in nouns and nxt.isdigit() for w, nxt in pairwise(found))
+
+
+def period_scope(question: str, documents: int | None, item: str = "") -> str | None:
+    """What ``question`` says about the periods it covers, given ``documents`` documents.
+
+    - :data:`SCOPE_ALL`: it counts as many periods, lists, documents, weeks or months as there
+      are documents ("over de vier periodes" with four), or speaks of all of them ("all
+      periods", "elke periode"), and names no particular period (a year, a month, "period 3");
+    - :data:`SCOPE_SOME`: it counts periods, lists, documents or files, and not as many as
+      there are documents ("the first three periods" of thirteen);
+    - None: it says neither (or counts weeks or months that do not match, which may still be
+      every document: thirteen four-weekly lists make twelve months); the model's
+      ``period_filter`` stands.
+
+    ``item`` is left out first, so a name such as "Batch 2024" names no period.
+    """
+    text = normalize(question)
+    needle = normalize(item)
+    if needle:  # as whole words: an item "A" leaves "average" alone
+        text = re.sub(rf"(?<![^\W_]){re.escape(needle)}(?![^\W_])", " ", text)
+    found = words(text)
+    counts: list[tuple[str, int]] = []
+    covers_all = False
+    for index, word in enumerate(found):
+        if word not in DOCUMENT_NOUNS and word not in TIME_NOUNS:
+            continue
+        at = index - 1
+        if at >= 1 and found[at] in _NOUN_MODIFIERS:  # "13 price lists"
+            at -= 1
+        before = found[at] if at >= 0 else ""
+        count = _count(before)
+        if count is not None:
+            counts.append((word, count))
+        elif before in ALL_WORDS or (
+            before in STOP_WORDS and at >= 1 and found[at - 1] in ALL_WORDS
+        ):
+            covers_all = True  # "all periods", "all the periods", "elke periode"
+    if counts and documents is not None:
+        if any(n != documents and noun in DOCUMENT_NOUNS for noun, n in counts):
+            return SCOPE_SOME
+        if any(n != documents for _, n in counts):
+            return None
+        covers_all = True
+    if covers_all and not _names_a_period(found, text):
+        return SCOPE_ALL
+    return None
+
+
+def validate_request(
+    data: dict[str, Any] | None, question: str, documents: int | None = None
+) -> CalculationRequest | str:
+    """The request in ``data`` (the model's answer), or the refusal code it amounts to.
+
+    ``documents``: how many documents the calculation reads, for :func:`period_scope`.
+    """
     if data is None:
         return REFUSAL_REQUEST_UNCLEAR
     item, measure, operations = data.get("item"), data.get("measure"), data.get("operations")
@@ -188,7 +279,8 @@ def validate_request(data: dict[str, Any] | None, question: str) -> CalculationR
         return REFUSAL_REQUEST_UNCLEAR
     if not operations or not all(isinstance(op, str) and op in OPERATIONS for op in operations):
         return REFUSAL_REQUEST_UNCLEAR
-    if data.get("period_filter") is True:
+    scope = period_scope(question, documents, item)
+    if scope == SCOPE_SOME or (data.get("period_filter") is True and scope != SCOPE_ALL):
         return REFUSAL_PERIOD_UNSUPPORTED
     # A measure the model gave must hold up: dropping it would read whatever single number a
     # row holds, which may be another measure than the one asked for.
@@ -197,6 +289,10 @@ def validate_request(data: dict[str, Any] | None, question: str) -> CalculationR
         return REFUSAL_REQUEST_UNCLEAR
     if isinstance(measure, str):
         measure = " ".join(measure.split())
+        # "het gemiddelde" is the calculation, not a figure: the question named no measure.
+        named = measure_words(measure)
+        if named and all(w in OPERATION_WORDS for w in named):
+            measure = ""
         if measure:
             if (
                 len(measure) > MAX_PHRASE_CHARS
@@ -213,11 +309,13 @@ async def parse_request(
     research: ResearchConfig,
     config: ProjectsCalculationConfig,
     *,
+    documents: int | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> CalculationRequest | str:
     """Turn ``question`` into a request (one model call, the question only).
 
     Returns the request or a refusal code (``request_unclear``, ``period_unsupported``).
+    ``documents`` is the number of documents the calculation reads (see :func:`period_scope`).
 
     Raises:
         ModelUnavailable: no loopback model URL, or the server did not answer.
@@ -245,7 +343,7 @@ async def parse_request(
         extra_body={"response_format": response_format},
         client=client,
     )
-    return validate_request(_json_object(text), question)
+    return validate_request(_json_object(text), question, documents)
 
 
 # --- explanation -----------------------------------------------------------------------------

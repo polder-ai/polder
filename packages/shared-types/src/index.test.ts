@@ -610,6 +610,9 @@ describe('calculations over a project (#319, ADR 0023)', () => {
       mode: 'calculate',
     };
     expect(req.mode).toBe('calculate');
+    // The page language, for the calculation's texts and number notation.
+    const dutch: AskRequest = { ...req, language: 'nl' };
+    expect(dutch.language).toBe('nl');
   });
 
   it('lists the operations, row statuses and refusals, each with a guard', () => {
@@ -632,6 +635,7 @@ describe('calculations over a project (#319, ADR 0023)', () => {
       'mixed_currency',
       'mixed_unit',
       'no_values',
+      'measure_missing',
       'period_unsupported',
       'too_many_documents',
       'change_order_unclear',

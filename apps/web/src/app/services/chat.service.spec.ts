@@ -542,12 +542,25 @@ describe('ChatService (streaming)', () => {
           question: 'average price?',
           projectId: PROJECT_ID,
           mode: 'calculate',
+          language: 'en',
         });
         svc.submit('and the notes?');
         expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({
           question: 'and the notes?',
           projectId: PROJECT_ID,
         });
+      });
+
+      it('sends the page language with a calculation, so its texts and numbers follow it', async () => {
+        TestBed.inject(LanguageService).set('nl');
+        const svc = await serviceWith(CALC_ON);
+        svc.selectProject(PROJECT_ID);
+        svc.submit('gemiddelde prijs?', 'calculate');
+        expect(apiSpy.streamChat.mock.lastCall![0]).toMatchObject({
+          mode: 'calculate',
+          language: 'nl',
+        });
+        localStorage.removeItem(LANG_STORAGE_KEY);
       });
 
       it('keeps the reading progress of the calculation, and clears it when the answer ends', async () => {

@@ -229,3 +229,130 @@ PERIOD_WORDS: Final = frozenset(
         "nr",
     }
 )
+
+#: Words of a calculation, not of a figure: a measure of only these ("het gemiddelde") names
+#: no measure. "total" is not one of them: a "Total" column is a figure of its own.
+OPERATION_WORDS: Final = frozenset(
+    {
+        # en
+        "average",
+        "mean",
+        "avg",
+        "lowest",
+        "highest",
+        "minimum",
+        "maximum",
+        "min",
+        "max",
+        "sum",
+        # nl
+        "gemiddelde",
+        "gemiddeld",
+        "gem",
+        "laagste",
+        "hoogste",
+        "som",
+    }
+)
+
+#: Words for the documents of a project as a question counts them ("over the four periods",
+#: "over de 13 prijslijsten") or covers them all ("over all periods"): one per document.
+DOCUMENT_NOUNS: Final = frozenset(
+    {
+        # en
+        "period",
+        "periods",
+        "list",
+        "lists",
+        "pricelist",
+        "pricelists",
+        "document",
+        "documents",
+        "file",
+        "files",
+        # nl
+        "periode",
+        "periodes",
+        "perioden",
+        "lijst",
+        "lijsten",
+        "prijslijst",
+        "prijslijsten",
+        "documenten",
+        "bestand",
+        "bestanden",
+    }
+)
+
+#: Time spans a question can count ("over the four weeks"): one per document only when the
+#: count says so, since 13 four-weekly lists also make "12 months".
+TIME_NOUNS: Final = frozenset(
+    {
+        # en
+        "week",
+        "weeks",
+        "month",
+        "months",
+        "quarter",
+        "quarters",
+        "year",
+        "years",
+        # nl
+        "weken",
+        "maand",
+        "maanden",
+        "kwartaal",
+        "kwartalen",
+        "jaar",
+        "jaren",
+    }
+)
+
+#: Number words, by value, for a count of periods ("the four periods", "de vier periodes").
+NUMBER_WORDS: Final = {
+    # en
+    "two": 2,
+    "both": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+    # nl
+    "twee": 2,
+    "beide": 2,
+    "drie": 3,
+    "vier": 4,
+    "vijf": 5,
+    "zes": 6,
+    "zeven": 7,
+    "acht": 8,
+    "negen": 9,
+    "tien": 10,
+    "elf": 11,
+    "twaalf": 12,
+    "dertien": 13,
+    "veertien": 14,
+    "vijftien": 15,
+    "zestien": 16,
+    "zeventien": 17,
+    "achttien": 18,
+    "negentien": 19,
+    "twintig": 20,
+}
+
+#: Words that cover every period: "all periods", "elke periode".
+ALL_WORDS: Final = frozenset({"all", "every", "each", "alle", "elke", "iedere", "ieder"})

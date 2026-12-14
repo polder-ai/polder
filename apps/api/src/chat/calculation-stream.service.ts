@@ -24,6 +24,9 @@
  * is stored with its snippets (persistLiveSnippets, so a document deleted meanwhile leaves no
  * snippet).
  *
+ * The answer's language (texts, number notation, the agent's explanation) is the saved answer
+ * language, else the page's (`AskRequest.language`), else polder.yaml's (answerLanguage).
+ *
  * No model sees document text here: the agent reads the values, computes the figures in code
  * and writes at most a short explanation with placeholders for document names.
  *
@@ -53,7 +56,12 @@ import type {
   StreamEvent,
 } from '@polder-ai/shared-types';
 
-import { DEFAULT_LANGUAGE, GATEWAY_LANGUAGE, type Language } from '../common/answer-texts';
+import {
+  DEFAULT_LANGUAGE,
+  GATEWAY_LANGUAGE,
+  type Language,
+  SAVED_LANGUAGE,
+} from '../common/answer-texts';
 import { readSetting, type SettingSource } from '../common/setting-source';
 import {
   type AgentCalculationEvent,
@@ -151,9 +159,23 @@ export class CalculationStreamService {
     private readonly projects: ProjectsService,
     private readonly agent: ProjectsAgentClient,
     private readonly threads: ThreadsService,
-    /** Language of the answer and of the agent's explanation, read per request. */
+    /** The platform language: the answer's when none is saved and the page sent none. */
     @Inject(GATEWAY_LANGUAGE) private readonly language: SettingSource<Language> = DEFAULT_LANGUAGE,
+    /** The answer language an admin saved, which wins over the page's; read per request. */
+    @Inject(SAVED_LANGUAGE)
+    private readonly savedLanguage: () => Language | undefined = () => undefined,
   ) {}
+
+  /**
+   * The language of the answer, its numbers (`0,214` in `nl`) and the agent's explanation: the
+   * answer language an admin saved (Administration → Settings, or the setup wizard), else the
+   * language of the page that asks (`AskRequest.language`), else the platform `language` of
+   * polder.yaml. A fresh installation with a Dutch page so answers in Dutch, as the web app
+   * shows a fixed answer of an ordinary question in the page language (by its `answerCode`).
+   */
+  private answerLanguage(req: CalculationRequest): Language {
+    return this.savedLanguage() ?? req.language ?? readSetting(this.language);
+  }
 
   /**
    * Starts the calculation (steps 1 to 4 of the file comment) and resolves to its stream.
@@ -172,7 +194,7 @@ export class CalculationStreamService {
     }
     const listed = await this.projects.calculationTargets(userId, req.projectId);
     const { targets, ordered } = orderByPeriod(listed);
-    const language = readSetting(this.language);
+    const language = this.answerLanguage(req);
     const abort = new AbortController();
     let events: AsyncGenerator<AgentCalculationEvent> | null = null;
     if (targets.length > 0) {

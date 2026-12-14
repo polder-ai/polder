@@ -51,7 +51,8 @@
  *
  * Calculations (#319): `submit(question, 'calculate')` sends the question with
  * `mode: 'calculate'` (it needs the selected project; the gateway refuses it
- * without one). `progress` holds the `{done, total}` of the latest
+ * without one) and the page language, which the calculation's texts and
+ * numbers follow while no answer language is saved. `progress` holds the `{done, total}` of the latest
  * `calculation.reading` phase for the thinking indicator ("7 of 13 read"), and
  * a retry repeats the mode of the question it repeats.
  *
@@ -96,6 +97,7 @@ import type {
 import { STREAM_ERROR_CODES } from '@polder-ai/shared-types';
 
 import { bodyCode, errorText, streamErrorText } from '../i18n/error-texts';
+import { DEFAULT_LANG, isAppLang } from '../i18n/i18n.config';
 import { type I18nText, i18nText } from '../i18n/i18n-text';
 import type { ChatMessage, ChatMessageRole } from '../models/chat-message.model';
 import { AccessDeniedError, CURRENT_ACCESS, accessDeniedText, askBlockedText } from './access.util';
@@ -620,6 +622,12 @@ export class ChatService {
     this.finalizeStream();
   }
 
+  /** The language the page shows now. */
+  private pageLanguage(): AskRequest['language'] {
+    const lang = this.i18n.getActiveLang();
+    return isAppLang(lang) ? lang : DEFAULT_LANG;
+  }
+
   /** Sends the turn's question and streams the answer into its placeholder. */
   private sendTurn(question: string, mode: AskMode, turn: Turn): void {
     const { userMsg, assistantMsg } = turn;
@@ -631,7 +639,7 @@ export class ChatService {
       question,
       ...(activeThread ? { threadId: activeThread } : {}),
       ...(projectId ? { projectId } : {}),
-      ...(mode === 'calculate' ? { mode } : {}),
+      ...(mode === 'calculate' ? { mode, language: this.pageLanguage() } : {}),
     };
     const ac = turn.abort;
 

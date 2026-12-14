@@ -22,13 +22,28 @@
  * answer where it asked for a calculation. `calculate` without `projectId` is a 400
  * `calculation_requires_project`. `answer` is the default and is not copied into the result.
  *
+ * `language` (#319) is the language of the page that asks, one of APP_LANGUAGES, else a 400
+ * `invalid_request`. Only a calculation uses it (CalculationStreamService); it is accepted with
+ * every mode, so a client may always send it.
+ *
  * A validation failure is a 400 ApiErrorBody with code `invalid_request`
  * (or `project_sources_conflict`, `calculation_requires_project`) and `field` set (see
  * invalidRequestBody).
  */
 
-import { AGENT_SOURCES, PROJECT_ID_PATTERN, isAskMode } from '@polder-ai/shared-types';
-import type { AgentSource, ApiErrorBody, ApiErrorCode, AskRequest } from '@polder-ai/shared-types';
+import {
+  AGENT_SOURCES,
+  APP_LANGUAGES,
+  PROJECT_ID_PATTERN,
+  isAskMode,
+} from '@polder-ai/shared-types';
+import type {
+  AgentSource,
+  ApiErrorBody,
+  ApiErrorCode,
+  AppLanguage,
+  AskRequest,
+} from '@polder-ai/shared-types';
 
 /** What a route accepts beyond the ordinary question. */
 export interface ParseAskOptions {
@@ -157,6 +172,17 @@ export function parseAskRequest(body: unknown, options: ParseAskOptions = {}): A
       }
       out.mode = mode;
     }
+  }
+
+  if (b['language'] !== undefined) {
+    const language = b['language'];
+    if (typeof language !== 'string' || !(APP_LANGUAGES as readonly string[]).includes(language)) {
+      throw new AskRequestValidationError(
+        'language',
+        `language must be one of ${APP_LANGUAGES.join(', ')}`,
+      );
+    }
+    out.language = language as AppLanguage;
   }
 
   return out;

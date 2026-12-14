@@ -425,9 +425,14 @@ routes. Calculations are a first version and **on by default**; set
 1. **Request.** The local inference server (`research.qa_inference_url`, loopback only) turns the
    question into an item, a measure, and operations, in one schema-constrained call that carries
    only the question. Code checks the answer: the item and any measure must occur in the
-   question (a measure that does not is refused as `request_unclear`, never dropped), and a
-   question about only some periods is refused (`period_unsupported`), because this version
-   computes over every document it is given.
+   question (a measure that does not is refused as `request_unclear`, never dropped; one of only
+   calculation words, such as "gemiddelde", is no measure), and a question about only some
+   periods is refused (`period_unsupported`), because this version computes over every document
+   it is given. Code also reads the question itself: a count of periods, lists, documents or
+   weeks that equals the number of documents ("over de vier periodes" with four), or "all
+   periods" without a year, month or numbered period, covers every document, whatever the model
+   said; a count of periods, lists, documents or files that does not is refused, also when the
+   model missed it.
 2. **Values, without a model.** Only documents with status `ready` are read; the others get
    `not_ready`. An `.xlsx` is read from its stored original in the parse isolation child process
    (the memory and time limits of `parsers`, and the parser's archive checks): each cell's number,
@@ -461,7 +466,9 @@ routes. Calculations are a first version and **on by default**; set
    x 1.000").
 3. **Result and explanation.** Code computes the figures. Two currencies or units are refused; a
    value without a currency or unit next to values with one is left out (`currency_unknown`,
-   `unit_unknown`). `change` is computed only when the gateway sends `ordered: true` (the
+   `unit_unknown`). With no value left the refusal is `no_values`, or `measure_missing` when the
+   request named no measure and a document held more than one value that could be meant (a
+   price per kg and a price per ton): the answer then asks to name the figure. `change` is computed only when the gateway sends `ordered: true` (the
    documents are in period order); otherwise it is left out with the note
    `change_order_unclear`. The gateway always writes the figures itself. With `explain` on (off
    by default), one more model call gets only the computed figures, never a document name, and
@@ -509,7 +516,7 @@ A result holds:
 - `currency`, `unit`, `documentsUsed`, `documentsTotal`, `explanation`, and `notes`:
   `change_order_unclear` or `change_needs_two_values` when the change was left out.
 - `refusal`: `null`, or `request_unclear`, `period_unsupported`, `too_many_documents`,
-  `no_values`, `mixed_currency`, `mixed_unit`, `change_order_unclear`, or
+  `no_values`, `measure_missing`, `mixed_currency`, `mixed_unit`, `change_order_unclear`, or
   `change_needs_two_values` (the last two when only the change was asked). A refusal before the
   documents are read has no rows.
 

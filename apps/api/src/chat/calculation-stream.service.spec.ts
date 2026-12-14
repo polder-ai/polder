@@ -9,8 +9,8 @@
  * projects_disabled, 403 documents, 404 project_not_found, 409 calculation_unavailable while the
  * agent does not calculate, 429 calculation_busy from the agent) is plain JSON before any SSE
  * header, with nothing stored and never an ordinary answer; the calculation.* phases with the
- * reading progress; the documents sent in period order with `ordered` and the platform
- * language; the Markdown answer, its snippets and citations in the done event and the thread,
+ * reading progress; the documents sent in period order with `ordered` and the answer
+ * language (the saved one, else the page's, else the platform's); the Markdown answer, its snippets and citations in the done event and the thread,
  * with the summary on the done event only; time limit and an unavailable model end the stream
  * with their codes and the thread, and store no answer; Stop aborts the agent's request; a
  * document deleted while calculating leaves no snippet in the thread; and parseAskRequest's
@@ -175,13 +175,15 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
     if (ds?.isInitialized) await ds.destroy();
   });
 
-  async function boot(enabled = true, language: Language = 'en'): Promise<void> {
+  /** `language`: the platform language; `saved`: the answer language an admin saved. */
+  async function boot(enabled = true, language: Language = 'en', saved?: Language): Promise<void> {
     const served = projectsOn(ds, agent, threads, { enabled });
     calculations = new CalculationStreamService(
       served,
       { startCalculation } as unknown as ProjectsAgentClient,
       threads,
       () => language,
+      () => saved,
     );
     chatStream = jest.fn(() => {
       throw new Error('a calculation reached ChatStreamService');
@@ -439,6 +441,47 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
     ]);
   });
 
+  describe('the answer language (#319: a Dutch page on a fresh installation)', () => {
+    async function answerIn(body: Record<string, unknown>): Promise<string> {
+      const { projectId } = await seed(['period-1.xlsx', 'period-2.xlsx']);
+      const res = await post({ question: QUESTION, projectId, mode: 'calculate', ...body });
+      const events = parseSse(res.text);
+      return events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+    }
+
+    it("follows the page's language while no answer language is saved, numbers included", async () => {
+      await boot(true, 'en');
+      const text = await answerIn({ language: 'nl' });
+      expect(calculate.mock.calls[0][1].language).toBe('nl');
+      expect(text).toContain('| Document | Waarde | Bron |');
+      expect(text).toContain('| period-1.xlsx | € 0,20 / kg | [prj-0-0] |');
+      expect(text).toContain('2 van 2 documenten gebruikt.');
+      expect(text.endsWith(`*${CALCULATION_TEXTS.nl.firstVersion}*`)).toBe(true);
+    });
+
+    it('keeps the answer language an admin saved, whatever the page', async () => {
+      await boot(true, 'nl', 'en');
+      const text = await answerIn({ language: 'nl' });
+      expect(calculate.mock.calls[0][1].language).toBe('en');
+      expect(text).toContain('| period-1.xlsx | € 0.20 / kg | [prj-0-0] |');
+      expect(text.endsWith(`*${CALCULATION_TEXTS.en.firstVersion}*`)).toBe(true);
+    });
+
+    it('uses the platform language when the page sends none', async () => {
+      await boot(true, 'nl');
+      const text = await answerIn({});
+      expect(calculate.mock.calls[0][1].language).toBe('nl');
+      expect(text).toContain('| period-1.xlsx | € 0,20 / kg | [prj-0-0] |');
+    });
+
+    it('refuses a language it has no texts for, before any SSE header', async () => {
+      await boot();
+      const { projectId } = await seed(['a.xlsx']);
+      const res = await post({ question: QUESTION, projectId, mode: 'calculate', language: 'de' });
+      await expectRefused(res, 400, { code: 'invalid_request', field: 'language' });
+    });
+  });
+
   it.each([
     ['the time limit', 'calculation_time_limit'],
     ["the gateway's time limit", 'calculation_time_limit'],
@@ -586,6 +629,21 @@ describe('parseAskRequest: mode', () => {
       parseAskRequest({ question: 'q', projectId, mode: 'calculate' }, { calculate: true }),
     ).toEqual({ question: 'q', projectId, mode: 'calculate' });
     expect(parseAskRequest({ question: 'q', mode: 'answer' })).toEqual({ question: 'q' });
+  });
+
+  it("keeps the page's language when it is one with texts, and refuses any other", () => {
+    expect(
+      parseAskRequest(
+        { question: 'q', projectId, mode: 'calculate', language: 'nl' },
+        { calculate: true },
+      ),
+    ).toEqual({ question: 'q', projectId, mode: 'calculate', language: 'nl' });
+    for (const language of ['de', 'NL', '', 1, null]) {
+      expect(refusal({ question: 'q', language })).toMatchObject({
+        code: 'invalid_request',
+        field: 'language',
+      });
+    }
   });
 
   it('refuses calculate on a route without it, without a project, and an unknown mode', () => {

@@ -522,6 +522,25 @@ describe('buildCalculationAnswer', () => {
         .text,
     ).toBe(`None of the 13 documents in this project gives a value for the item.\n\n${NOTES.en}`);
   });
+
+  it('asks to name the figure when the question named none (measure_missing), in en and nl', () => {
+    const { targets } = thirteen();
+    const noMeasure = result({
+      refusal: 'measure_missing',
+      request: { item: 'Example grain A', measure: null, operations: ['average'] },
+      rows: thirteen().rows.map((row) => ({ ...row, status: 'ambiguous', value: null })),
+    });
+    expect(buildCalculationAnswer(noMeasure, targets, PID, 'en').text).toBe(
+      'The documents give more than one figure for Example grain A, and the question does not ' +
+        'say which one to calculate. Name the figure, for example: "What is the average price ' +
+        `of Example grain A?"\n\n${NOTES.en}`,
+    );
+    expect(buildCalculationAnswer(noMeasure, targets, PID, 'nl').text).toBe(
+      'De documenten geven meer dan één getal voor Example grain A, en de vraag zegt niet welk ' +
+        'ik moet berekenen. Noem het getal, bijvoorbeeld: "Wat is de gemiddelde prijs van ' +
+        `Example grain A?"\n\n${NOTES.nl}`,
+    );
+  });
 });
 
 describe('formatting helpers', () => {

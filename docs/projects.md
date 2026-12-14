@@ -219,14 +219,20 @@ periods is not possible. Check the figures against the sources.
 2. Open the "+" menu and choose **Calculate**. A "Calculate" label appears in the box. Without a
    selected project the item is unavailable.
 3. Ask your question, for example "What is the average price of Example grain A?" or "How much did
-   it rise from the first period to the last?"
+   it rise from the first period to the last?" Name the figure you mean ("the average *price* of
+   Example grain A"): when a document holds more than one figure for the item, such as a price per
+   kg and a price per ton, Polder cannot choose one for you and asks you to name it.
 
 While Polder reads the documents, the chat shows how far it is, such as "7 of 13 read". Stop
 cancels the calculation. The label applies to one question: the next one is an ordinary question
 again, unless you choose **Calculate** once more.
 
 Polder can calculate the average, the total, the lowest and the highest value (with the
-documents it is in), and the change from the first to the last period. The order of the periods
+documents it is in), and the change from the first to the last period. A calculation always
+covers every document in the project. A question that names them all in other words, such as
+"over all periods" or "over de vier periodes" in a project of four documents, is calculated as
+usual; one that counts fewer periods or lists than the project holds ("over the first three
+periods") is refused. The order of the periods
 comes from the period or date in the documents' names, such as `Price list P3.xlsx`,
 `periode 03.pdf`, `week 12.docx`, `2026-01.xlsx` or `prices January 2026.pdf`. A number without
 a period word (`Supplier 3`) is not a period. When the names do not give one clear order (a name
@@ -240,6 +246,10 @@ shift the values; hidden sheets, rows and columns are not read. In text, Dutch n
 `1.234,5`) and English notation (`0.214`, `1,234.5`) are both read; each document's other numbers
 tell which one it uses. Negative amounts such as `-500`, `500-` and `(500)` are read as
 negative.
+
+The answer is in the answer language an administrator chose (in the setup wizard or under
+**Administration → Settings**). While none is chosen, it is in the language of the page you ask
+from, with the numbers written that way too: `0,214` on a Dutch page, `0.214` on an English one.
 
 The answer has three parts:
 
@@ -275,6 +285,9 @@ Polder gives no result, and says why, when:
 - the question does not say clearly what to calculate;
 - the documents give the values in different currencies or different units;
 - no document has a value;
+- the question does not name the figure ("the average of Example grain A") and the documents hold
+  more than one figure for the item, such as a price per kg and a price per ton: name the figure,
+  for example "the average price of Example grain A";
 - the question asks about some of the periods only (not possible yet: ask about all documents);
 - only the change was asked, and the documents' names do not give the order of the periods, or
   fewer than two documents have a value;

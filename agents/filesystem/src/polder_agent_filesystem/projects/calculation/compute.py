@@ -13,7 +13,10 @@ Currencies and units are never mixed:
   ``currency_unknown`` (likewise ``unit_unknown``). The figures then hold only values that
   name the same currency and unit.
 
-Without any value left there is nothing to compute (``no_values``).
+Without any value left there is nothing to compute (``no_values``). When the request named no
+measure and a document held more than one value that could be meant (``ambiguous``: a row with
+a price per kg and a price per ton), the refusal is ``measure_missing`` instead: the values are
+there, but the question did not say which one to take.
 
 "change" is the last used value minus the first, with the percentage against the first value
 (none when that is 0). It needs the documents in a known order (``ordered``: the gateway sorted
@@ -32,6 +35,7 @@ from typing import Final
 
 from polder_agent_filesystem.projects.calculation.numbers import decimals_of, display
 from polder_agent_filesystem.projects.calculation.rows import (
+    AMBIGUOUS,
     CURRENCY_UNKNOWN,
     UNIT_UNKNOWN,
     USED,
@@ -47,6 +51,7 @@ PRECISION: Final = 50
 REFUSAL_MIXED_CURRENCY: Final = "mixed_currency"
 REFUSAL_MIXED_UNIT: Final = "mixed_unit"
 REFUSAL_NO_VALUES: Final = "no_values"
+REFUSAL_MEASURE_MISSING: Final = "measure_missing"
 
 #: Notes, and refusals when change was the only operation.
 NOTE_CHANGE_ORDER_UNCLEAR: Final = "change_order_unclear"
@@ -131,8 +136,13 @@ def compute(
     display_decimals: int,
     percent_decimals: int,
     language: str,
+    measure_named: bool = True,
 ) -> Outcome:
-    """The results of ``operations`` over the ``used`` rows (see the module docstring)."""
+    """The results of ``operations`` over the ``used`` rows (see the module docstring).
+
+    ``measure_named``: the request named the measure; without one, documents with several
+    values turn ``no_values`` into ``measure_missing``.
+    """
     first_used = [r for r in rows if r.status == USED and r.value is not None]
     currencies = {r.currency for r in first_used if r.currency}
     units = {r.unit for r in first_used if r.unit}
@@ -144,7 +154,10 @@ def compute(
     used = [r for r in checked if r.status == USED and r.value is not None]
     outcome = Outcome(checked, used=len(used))
     if not used:
-        outcome.refusal = REFUSAL_NO_VALUES
+        several = any(r.status == AMBIGUOUS for r in checked)
+        outcome.refusal = (
+            REFUSAL_MEASURE_MISSING if several and not measure_named else REFUSAL_NO_VALUES
+        )
         return outcome
     outcome.currency = next(iter(currencies), None)
     outcome.unit = next(iter(units), None)

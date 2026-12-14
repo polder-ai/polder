@@ -23,6 +23,7 @@ from openpyxl import Workbook
 from pytest_httpx import HTTPXMock
 
 from polder_agent_filesystem.projects.calculation import service as service_module
+from polder_agent_filesystem.projects.calculation.compute import Row, compute
 from polder_agent_filesystem.projects.calculation.model import (
     REFUSAL_PERIOD_UNSUPPORTED,
     REFUSAL_REQUEST_UNCLEAR,
@@ -483,11 +484,84 @@ def test_change_needs_the_period_order(settings, client, model):
         ({**REQUEST, "clear": False}, REFUSAL_REQUEST_UNCLEAR),
         ({**REQUEST, "operations": "average"}, REFUSAL_REQUEST_UNCLEAR),
         (None, REFUSAL_REQUEST_UNCLEAR),  # no JSON at all
-        ({**REQUEST, "period_filter": True}, REFUSAL_PERIOD_UNSUPPORTED),
     ],
 )
 def test_requests_that_cannot_be_computed_are_refused(answer, expected):
     assert validate_request(answer, QUESTION) == expected
+
+
+#: The request of a question about the average price of Example grain A, with a period filter.
+FILTERED = {**REQUEST, "measure": "", "operations": ["average"], "period_filter": True}
+
+
+@pytest.mark.parametrize(
+    ("question", "period_filter", "documents"),
+    [
+        # Every document, counted (#319: "over de vier periodes" in a project of four).
+        ("Wat is de gemiddelde prijs van Example grain A over de vier periodes?", True, 4),
+        ("What is the average price of Example grain A over the four periods?", True, 4),
+        ("What is the average price of Example grain A over all 13 price lists?", True, 13),
+        ("Wat is de gemiddelde prijs van Example grain A in beide periodes?", True, 2),
+        ("Wat is de gemiddelde prijs van Example grain A over de vier weken?", True, 4),
+        # Every document, in other words.
+        ("Wat is de gemiddelde prijs van Example grain A over alle periodes?", True, 4),
+        ("What is the average price of Example grain A over all the periods?", True, 4),
+        ("Wat is de gemiddelde prijs van Example grain A in elke periode?", True, 4),
+        # A count of months need not be one per document: the model's "no filter" stands.
+        ("Wat is de gemiddelde prijs van Example grain A over 12 maanden?", False, 13),
+        # A year in the item's name is no period, and the item goes as whole words only.
+        ("What is the average price of Example grain 2024 over all periods?", True, 4),
+        ("What is the average price of P over each period?", True, 4),
+    ],
+)
+def test_a_question_over_every_document_is_not_a_selection(question, period_filter, documents):
+    answer = {**FILTERED, "period_filter": period_filter}
+    if "2024" in question:
+        answer["item"] = "Example grain 2024"
+    elif " P " in question:
+        answer["item"] = "P"
+    request = validate_request(answer, question, documents)
+    assert isinstance(request, CalculationRequest), request
+
+
+@pytest.mark.parametrize(
+    ("question", "period_filter", "documents"),
+    [
+        # The model saw a filter, and the question names a period.
+        ("What is the total of Example grain A in April?", True, 13),
+        ("Wat is de gemiddelde prijs van Example grain A in periode 3?", True, 13),
+        # "All periods", but of one year.
+        ("Wat is de gemiddelde prijs van Example grain A over alle periodes van 2024?", True, 13),
+        ("What is the average price of Example grain A over all periods?", True, None),
+        # A count that is not every document, even when the model missed it.
+        ("Wat is de gemiddelde prijs van Example grain A over de drie periodes?", False, 4),
+        ("What is the average price of Example grain A over the first 3 periods?", False, 13),
+        ("What is the average price of Example grain A over the last two lists?", True, 13),
+        # Weeks that are not one per document, and the model saw a filter.
+        ("Wat is de gemiddelde prijs van Example grain A over de vier weken?", True, 13),
+    ],
+)
+def test_a_question_about_some_periods_is_refused(question, period_filter, documents):
+    answer = {**FILTERED, "period_filter": period_filter}
+    if "all periods?" in question:
+        # Without the number of documents a count cannot be checked; "all periods" still is.
+        assert isinstance(validate_request(answer, question, documents), CalculationRequest)
+        return
+    assert validate_request(answer, question, documents) == REFUSAL_PERIOD_UNSUPPORTED
+
+
+def test_over_the_four_periods_of_four_documents_is_calculated(settings, client, model):
+    for n, price in enumerate(PRICES[:4], start=1):
+        add_document(settings, doc_id(n), text_list(price.replace(".", ",")), ext="pdf")
+    model.request = {**REQUEST, "period_filter": True}
+    question = "Wat is de gemiddelde prijs per kg van Example grain A over de vier periodes?"
+    result = _result(_events(_post(client, ids=IDS[:4], question=question, language="nl")))
+    assert result["refusal"] is None
+    assert result["documentsUsed"] == 4
+    # Three of the four is a selection, refused before any document is read.
+    events = _events(_post(client, ids=IDS[:3], question=question, language="nl"))
+    assert [e["type"] for e in events] == ["result"]
+    assert _result(events)["refusal"] == "period_unsupported"
 
 
 def test_a_valid_request_is_cleaned_up():
@@ -506,6 +580,82 @@ def test_a_valid_request_is_cleaned_up():
     assert validate_request({**REQUEST, "measure": "  "}, QUESTION) == CalculationRequest(
         "Example grain A", None, ("average", "min", "max", "change")
     )
+
+
+@pytest.mark.parametrize(
+    ("question", "measure"),
+    [
+        ("Wat is het gemiddelde van Example grain A?", "gemiddelde"),
+        ("What is the average of Example grain A?", "average"),
+        ("What are the lowest and the highest of Example grain A?", "lowest highest"),
+    ],
+)
+def test_a_measure_of_calculation_words_only_is_no_measure(question, measure):
+    answer = {**REQUEST, "measure": measure, "operations": ["average"]}
+    assert validate_request(answer, question) == CalculationRequest(
+        "Example grain A", None, ("average",)
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "language", "measure"),
+    [
+        ("Wat is het gemiddelde van Example grain A?", "nl", ""),
+        ("Wat is het gemiddelde van Example grain A?", "nl", "gemiddelde"),
+        ("What is the average of Example grain A?", "en", ""),
+    ],
+)
+def test_a_question_that_does_not_name_the_figure_asks_for_it(
+    settings, client, model, question, language, measure
+):
+    # Every list holds a price per kg and a price per ton for the item (#319, Windows check):
+    # without a measure no column can be chosen, which is not "no document gives a value".
+    add_price_workbooks(settings)
+    model.request = {**REQUEST, "measure": measure, "operations": ["average"]}
+    result = _result(_events(_post(client, question=question, language=language)))
+    assert result["refusal"] == "measure_missing"
+    assert [r["status"] for r in result["rows"]] == ["ambiguous"] * 13
+    assert (result["results"], result["documentsUsed"]) == ([], 0)
+    # Named, the same lists give the average.
+    model.request = {**REQUEST, "operations": ["average"]}
+    result = _result(_events(_post(client, question=QUESTION, language=language)))
+    assert (result["refusal"], _figures(result)["average"]["value"]) == (None, "0.214")
+
+
+def test_without_a_measure_a_document_with_one_value_is_used(settings, client, model):
+    add_document(settings, doc_id(1), "Example grain A: € 0,205 per kg", ext="txt")
+    model.request = {**REQUEST, "measure": "", "operations": ["average"]}
+    question = "Wat is het gemiddelde van Example grain A?"
+    result = _result(_events(_post(client, ids=IDS[:1], question=question, language="nl")))
+    assert (result["refusal"], _figures(result)["average"]["value"]) == (None, "0.205")
+
+
+def _row(status: str, value: str | None = None) -> Row:
+    return Row(doc_id(1), status, Decimal(value) if value else None)
+
+
+@pytest.mark.parametrize(
+    ("rows", "measure_named", "expected"),
+    [
+        ([_row("ambiguous"), _row("not_found")], False, "measure_missing"),
+        ([_row("ambiguous")], True, "no_values"),  # the measure was named: not the cause
+        ([_row("not_found"), _row("unreadable")], False, "no_values"),  # no value at all
+        ([_row("ambiguous"), _row("used", "0.2")], False, None),  # a result, with a reason
+    ],
+)
+def test_measure_missing_only_without_a_measure_and_with_several_values(
+    rows, measure_named, expected
+):
+    outcome = compute(
+        rows,
+        ["average"],
+        ordered=True,
+        display_decimals=2,
+        percent_decimals=1,
+        language="en",
+        measure_named=measure_named,
+    )
+    assert outcome.refusal == expected
 
 
 @pytest.mark.parametrize(

@@ -13,7 +13,8 @@
  *   pronoun, so it reads right for every configured gender.
  * - The languages are the ones fusion ships a catalog for.
  * - CALCULATION_TEXTS are the sentences around a calculation's figures (#319, ADR 0023): see
- *   chat/calculation-answer.ts, which fills them in.
+ *   chat/calculation-answer.ts, which fills them in. A calculation picks its language itself
+ *   (the saved one, else the page's, see CalculationStreamService).
  *
  * No runtime imports: configuration.ts imports this file, and the TypeORM CLI loads that.
  */
@@ -218,6 +219,10 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
         'The documents give {item} in different currencies, so I did not calculate a result.',
       mixed_unit: 'The documents give {item} in different units, so I did not calculate a result.',
       no_values: 'None of the {total} documents in this project gives a value for {item}.',
+      measure_missing:
+        'The documents give more than one figure for {item}, and the question does not say ' +
+        'which one to calculate. Name the figure, for example: "What is the average price of ' +
+        '{item}?"',
       period_unsupported:
         'A calculation over some of the periods is not possible yet. Ask about all documents ' +
         'in the project instead.',
@@ -283,6 +288,9 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
       mixed_unit:
         'De documenten geven {item} in verschillende eenheden, dus ik heb geen uitkomst berekend.',
       no_values: 'Geen van de {total} documenten in dit project geeft een waarde voor {item}.',
+      measure_missing:
+        'De documenten geven meer dan één getal voor {item}, en de vraag zegt niet welk ik moet ' +
+        'berekenen. Noem het getal, bijvoorbeeld: "Wat is de gemiddelde prijs van {item}?"',
       period_unsupported:
         'Een berekening over een deel van de perioden kan nog niet. Vraag het over alle ' +
         'documenten in het project.',

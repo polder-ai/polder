@@ -2,7 +2,8 @@
 
 The steps, all within ``projects.calculation.time_limit_s`` from the start:
 
-1. turn the question into a request (:func:`model.parse_request`; the question only);
+1. turn the question into a request (:func:`model.parse_request`; the question only, checked
+   against the number of documents for a question about some of the periods);
 2. read each document, one at a time, with a ``progress`` event after each (no model):
 
    - only a ``ready`` document counts: one still in work is ``not_ready``, a failed one
@@ -12,7 +13,8 @@ The steps, all within ``projects.calculation.time_limit_s`` from the start:
    - a ``pdf``, ``docx``, ``txt`` or ``md`` is read from its extracted text (:mod:`.rows`);
    - any other type is ``unsupported_type`` in this version;
 
-3. compute (:func:`compute.compute`);
+3. compute (:func:`compute.compute`; without a measure, documents with several values make
+   ``measure_missing``);
 4. explain (:func:`model.explain`; the figures only, with placeholders for documents).
 
 Reading runs in one worker thread per calculation, which also owns the parse process (the
@@ -367,7 +369,11 @@ class CalculationService:
             try:
                 async with asyncio.timeout(remaining()):
                     parsed = await parse_request(
-                        question, self.settings.research, self.config, client=self._client
+                        question,
+                        self.settings.research,
+                        self.config,
+                        documents=total,
+                        client=self._client,
                     )
             except TimeoutError:
                 raise _TimeLimit from None
@@ -425,6 +431,7 @@ class CalculationService:
                 display_decimals=self.config.display_decimals,
                 percent_decimals=self.config.percent_decimals,
                 language=language,
+                measure_named=request.measure is not None,
             )
             explanation: str | None = None
             if outcome.refusal is None:
