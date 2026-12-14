@@ -337,14 +337,14 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           page ([#391](https://github.com/polder-ai/polder/issues/391))
     - [x] The Windows fix texts of `polder doctor` should say `.\Polder.cmd`, so they run in
           PowerShell ([#393](https://github.com/polder-ai/polder/issues/393))
-    - [ ] `Polder.app` follow-ups, such as build numbers that tell betas apart
+    - [x] `Polder.app` follow-ups, such as build numbers that tell betas apart
           ([#394](https://github.com/polder-ai/polder/issues/394))
 - [ ] Web app:
     - [ ] Clean up the chat's error states after a reload and after switching threads
           ([#389](https://github.com/polder-ai/polder/issues/389))
     - [x] The sign-out hint in Administration says "Polder" when the product has its own name
           ([#390](https://github.com/polder-ai/polder/issues/390))
-    - [ ] Bring the `chat-routes` bundle back under its size warning
+    - [x] Bring the `chat-routes` bundle back under its size warning
           ([#398](https://github.com/polder-ai/polder/issues/398))
 - [ ] Housekeeping: fix the open Dependabot alerts for `minimatch` and `css-what`
       ([#392](https://github.com/polder-ai/polder/issues/392)), and fix the flaky tests on Windows
