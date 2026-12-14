@@ -335,3 +335,10 @@ def test_the_unversioned_search_and_ask_keep_their_shapes(agent: _Agent) -> None
     sources = agent.client.post("/ask", json={"question": "q"}).json()["sources"]
     assert sources[0]["snippet"].startswith("### manual.docx")
     assert "document" not in sources[0]
+
+
+@pytest.mark.parametrize("route", ["/v1/search", "/v1/ask"])
+@pytest.mark.parametrize("shards", [["x" * 129], [""], ["x"] * 101])
+def test_shard_bounds_are_enforced(agent: _Agent, route: str, shards: list[str]) -> None:
+    key = "query" if route == "/v1/search" else "question"
+    assert agent.client.post(route, json={key: "q", "shards": shards}).status_code == 422

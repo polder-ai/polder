@@ -54,7 +54,12 @@ _UNKNOWN_ID = "unknown"
 #: The search default of the unversioned routes, kept for /v1 so both answer alike.
 DEFAULT_TOP_K = 5
 
-Shard = Annotated[str, StringConstraints(min_length=1)]
+#: Bounds from the contract's ``Shards`` schema.
+SHARD_MAX_LENGTH = 128
+SHARDS_MAX_ITEMS = 100
+
+Shard = Annotated[str, StringConstraints(min_length=1, max_length=SHARD_MAX_LENGTH)]
+Shards = Annotated[list[Shard], Field(max_length=SHARDS_MAX_ITEMS)]
 Text = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
 
 
@@ -63,7 +68,7 @@ class SearchRequestV1(BaseModel):
 
     query: Text
     top_k: int = Field(default=DEFAULT_TOP_K, ge=1, le=50)
-    shards: list[Shard] | None = None
+    shards: Shards | None = None
 
 
 class AskRequestV1(BaseModel):
@@ -71,7 +76,7 @@ class AskRequestV1(BaseModel):
 
     question: Text
     top_k: int = Field(default=DEFAULT_TOP_K, ge=1, le=20)
-    shards: list[Shard] | None = None
+    shards: Shards | None = None
 
 
 def agent_version() -> str:

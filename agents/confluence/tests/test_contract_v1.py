@@ -282,7 +282,7 @@ def test_ask_without_hits_answers_without_sources(agent: _Agent) -> None:
     assert body["answer"]  # the catalog's no-sources answer, not an empty string
 
 
-SECRET_ERROR = "backend exploded at http://10.0.0.1:9999 with the prompt text"
+SECRET_ERROR = "backend exploded at http://192.0.2.10:9999 with the prompt text"
 
 
 class _FailingSynthesizer:
