@@ -143,7 +143,10 @@ describe('/api/projects over HTTP', () => {
       threads,
       () => maxFileSizeMb,
     );
-    budget = new UploadMemoryBudget({ maxUploadMemoryMb: over.maxUploadMemoryMb });
+    budget = new UploadMemoryBudget({
+      maxUploadMemoryMb: over.maxUploadMemoryMb,
+      uploadTimeoutMs: over.uploadTimeoutMs,
+    });
     const moduleRef = await Test.createTestingModule({
       controllers: [ProjectsController],
       providers: [
@@ -632,6 +635,53 @@ describe('/api/projects over HTTP', () => {
       expect(budget.bytesInFlight).toBe(0);
     });
 
+    /** A complete multipart body with one file part, as a browser sends it. */
+    function multipartBody(name: string, bytes: Buffer): Buffer {
+      return Buffer.concat([
+        Buffer.from(
+          `--synthetic\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\n` +
+            'Content-Type: application/octet-stream\r\n\r\n',
+        ),
+        bytes,
+        Buffer.from('\r\n--synthetic--\r\n'),
+      ]);
+    }
+
+    it('a client gone after its whole body keeps the reservation until the handler ends', async () => {
+      const pid = await createProject();
+      let unblock: () => void = () => undefined;
+      const blocked = new Promise<void>((resolve) => (unblock = resolve));
+      const store = agent.putDocument.getMockImplementation();
+      agent.putDocument.mockImplementationOnce(async (...args: unknown[]) => {
+        await blocked;
+        return store?.(...args);
+      });
+      const server = app.getHttpServer() as Server;
+      await listening();
+      const socketClosed = new Promise<void>((resolve) =>
+        server.once('connection', (socket) => socket.once('close', () => resolve())),
+      );
+      const body = multipartBody('a.pdf', syntheticFile('pdf', 'gone'));
+      const { req, response } = await raw(`/api/projects/${pid}/documents`, {
+        'content-type': 'multipart/form-data; boundary=synthetic',
+        'content-length': body.length,
+      });
+      response.catch(() => undefined);
+      try {
+        req.end(body);
+        // The body is in and the handler holds it, waiting for the agent.
+        await until(() => agent.putDocument.mock.calls.length === 1);
+        req.destroy();
+        await socketClosed;
+        expect(budget.uploadsInFlight).toBe(1);
+        expect(budget.bytesInFlight).toBe(body.length);
+      } finally {
+        unblock();
+      }
+      await until(() => budget.uploadsInFlight === 0);
+      expect(budget.bytesInFlight).toBe(0);
+    });
+
     it('411 without a Content-Length, 413 for one far above the cap, before the body', async () => {
       const pid = await createProject();
       const upload = jest.spyOn(svc, 'upload');
@@ -659,6 +709,44 @@ describe('/api/projects over HTTP', () => {
       expect(JSON.parse(claimed.body)).toMatchObject({ code: 'project_file_too_large' });
       expect(upload).not.toHaveBeenCalled();
       expect(budget.uploadsInFlight).toBe(0);
+    });
+  });
+
+  describe('the body timeout of uploads (#386, projects.uploadTimeoutMs)', () => {
+    beforeEach(() => boot({ uploadTimeoutMs: 100 }));
+
+    it('cuts off a client whose body does not arrive in time and releases its reservation', async () => {
+      const pid = await createProject();
+      const upload = jest.spyOn(svc, 'upload');
+      const server = app.getHttpServer() as Server;
+      if (!server.listening) {
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      }
+      const { port } = server.address() as AddressInfo;
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: `/api/projects/${pid}/documents`,
+        headers: {
+          'content-type': 'multipart/form-data; boundary=synthetic',
+          'content-length': 8000,
+        },
+      });
+      const outcome = new Promise<string>((resolve) => {
+        req.on('response', (res) => resolve(`HTTP ${res.statusCode}`));
+        req.on('error', (err: NodeJS.ErrnoException) => resolve(err.code ?? err.message));
+      });
+      req.write(
+        '--synthetic\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n' +
+          'Content-Type: text/plain\r\n\r\nslow',
+      );
+      // The rest of the body never comes: the gateway closes the connection.
+      expect(await outcome).toBe('ECONNRESET');
+      expect(budget.uploadsInFlight).toBe(0);
+      expect(budget.bytesInFlight).toBe(0);
+      expect(upload).not.toHaveBeenCalled();
+      req.destroy();
     });
   });
 

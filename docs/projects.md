@@ -92,8 +92,11 @@ document. **Cancel** adds nothing.
 Replace checks the [limits](#limits) as if the old documents were already gone. If none of them
 can be deleted and the project or your storage is then over a limit, the new file is removed
 again and the page shows the limit message. If some were deleted and another stayed, the new
-file stays too, so a replace never leaves you with less than you had. Your storage can then be
-over the limit: delete the old document that stayed before you add more.
+file stays too, so a replace never leaves you with less than you had. The same holds when Polder
+cannot tell whether an old document was deleted, for example when the filesystem agent did not
+answer in time and its document list cannot be read either. The project can then hold more
+documents than `projects.maxDocumentsPerProject`, or your storage can be over
+`projects.maxBytesPerUser`: delete the old document that stayed before you add more.
 
 Two names count as the same when they differ only in upper and lower case or in how the
 characters are encoded (Unicode NFKC, so an accented letter typed as one character or as a letter
@@ -324,7 +327,8 @@ for how the copy works), then restart Polder.
 | `projects.maxDocumentsPerProject` | `200` | Documents in one project |
 | `projects.maxProjectsPerUser` | `50` | Projects per user |
 | `projects.maxBytesPerUser` | `1073741824` (1 GiB) | Total size of one user's documents |
-| `projects.maxUploadMemoryMb` | `256` | Megabytes that the files being uploaded right now may hold in the gateway's memory together, across all users and across projects, chat files and incognito chats. An upload that does not fit is refused with 503 `upload_busy` before it is read; try again in a moment. One upload larger than this is accepted only while no other upload runs. |
+| `projects.maxUploadMemoryMb` | `256` | Megabytes that the files being uploaded right now may hold in the gateway's memory together, across all users and across projects, chat files, incognito chats and document analysis (`/api/documents/extract`). One user's uploads may hold at most half of it. An upload that does not fit is refused with 503 `upload_busy` before it is read; try again in a moment. One upload larger than this (or than half of it, for one user) is accepted only while no other upload runs (of that user). The logo upload under **Administration** is not counted: it is small and for administrators only. |
+| `projects.uploadTimeoutMs` | `120000` | Milliseconds a client has to send the whole of one upload once it was accepted into `projects.maxUploadMemoryMb`. A slower upload is cut off (the connection is closed) and its memory freed, so a slow client cannot hold its share for long. |
 | `projects.timeoutMs` | `30000` | Timeout of one call to the filesystem agent |
 | `projects.topK` | `8` | Passages taken from the project for each question (1 to 50) |
 | `projects.maxSources` | `16` | A project with more documents than `topK` gets up to this many passages, so each document can be represented (1 to 50) |

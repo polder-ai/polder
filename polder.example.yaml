@@ -367,10 +367,14 @@ projects:
   maxProjectsPerUser: 50
   # Bytes all of one user's documents may take together (1 GiB).
   maxBytesPerUser: 1073741824
-  # Megabytes the files being uploaded right now (projects, chat files, incognito) may hold in
-  # the gateway's memory together, across all users. An upload that does not fit is refused
-  # with HTTP 503 and can be tried again; one larger than this is accepted only on its own.
+  # Megabytes the files being uploaded right now (projects, chat files, incognito, document
+  # analysis) may hold in the gateway's memory together, across all users; one user's uploads at
+  # most half of it. An upload that does not fit is refused with HTTP 503 and can be tried
+  # again; one larger than this (or than half, for one user) is accepted only on its own.
   maxUploadMemoryMb: 256
+  # Milliseconds a client has to send the whole of one accepted upload; a slower one is cut off
+  # and its memory freed.
+  uploadTimeoutMs: 120000
   # Timeout of one call to the agent's project routes, in milliseconds.
   timeoutMs: 30000
   # Hits requested per question asked of a project (1 to 50).

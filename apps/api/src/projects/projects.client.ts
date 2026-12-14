@@ -61,7 +61,15 @@ import {
 
 /** The agent cannot be reached, does not serve projects (503), or the gateway has no token. */
 export class ProjectsAgentUnavailableError extends Error {
-  constructor(reason: string, cause?: unknown) {
+  constructor(
+    /**
+     * `no projects token` (nothing sent), `HTTP 503` (the agent answered and did nothing), or
+     * `unreachable`: a refused or lost connection or a timeout, after which a change the request
+     * asked for may or may not have happened.
+     */
+    public readonly reason: string,
+    cause?: unknown,
+  ) {
     super(`filesystem agent projects unavailable: ${reason}`);
     this.name = 'ProjectsAgentUnavailableError';
     if (cause !== undefined) {

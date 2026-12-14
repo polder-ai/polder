@@ -369,6 +369,14 @@ export interface ProjectsConfig {
    * specs build by hand, which then get DEFAULT_PROJECT_MAX_UPLOAD_MEMORY_MB.
    */
   maxUploadMemoryMb?: number;
+  /**
+   * Milliseconds a client has to send the whole body of one upload once it was admitted to the
+   * memory budget (#386); a slower one is cut off and its reservation released. Below Node's
+   * request timeout (300 s), which bounds every request. validateProjects always sets it; absent
+   * only in configurations that specs build by hand, which then get
+   * DEFAULT_PROJECT_UPLOAD_TIMEOUT_MS.
+   */
+  uploadTimeoutMs?: number;
 }
 
 /**
@@ -574,6 +582,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     scoreFloor: 'number',
     calculateTimeoutMs: 'number',
     maxUploadMemoryMb: 'number',
+    uploadTimeoutMs: 'number',
   },
   incognito: {
     enabled: 'boolean',
@@ -1468,6 +1477,12 @@ export const DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS = 150_000;
  */
 export const DEFAULT_PROJECT_MAX_UPLOAD_MEMORY_MB = 256;
 
+/**
+ * Default of projects.uploadTimeoutMs: 120 s, enough for the largest file
+ * (PROJECT_MAX_FILE_SIZE_MB_CEILING) at about 7 Mbit/s, and well below Node's request timeout.
+ */
+export const DEFAULT_PROJECT_UPLOAD_TIMEOUT_MS = 120_000;
+
 /** Default of projects.maxBytesPerUser: 1 GiB. */
 export const DEFAULT_PROJECT_MAX_BYTES_PER_USER = 1024 * 1024 * 1024;
 
@@ -1549,6 +1564,7 @@ function validateProjects(p: Section): ProjectsConfig {
       POSITIVE_INT,
     ),
     maxUploadMemoryMb: p.num('maxUploadMemoryMb', DEFAULT_PROJECT_MAX_UPLOAD_MEMORY_MB, POSITIVE),
+    uploadTimeoutMs: p.num('uploadTimeoutMs', DEFAULT_PROJECT_UPLOAD_TIMEOUT_MS, POSITIVE_INT),
   };
 }
 

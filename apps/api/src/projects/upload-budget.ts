@@ -1,22 +1,36 @@
 /**
  * The memory budget of uploads in flight (#386). Multer keeps every upload of the project,
- * chat-file (/api/uploads) and incognito routes in memory (memory storage), up to the runtime
- * setting `projects.maxFileSizeMb` (at most 100 MiB) each. Without a budget, many parallel large
+ * chat-file (/api/uploads), incognito and document-tools (/api/documents/extract) routes in
+ * memory (memory storage), up to the route's size cap each. Without a budget, many parallel large
  * uploads could exhaust the gateway's memory, so:
  *
  *   - UploadMemoryBudget: one per gateway process (ProjectsModule exports it), the bytes that
  *     admitted uploads may hold together: `projects.maxUploadMemoryMb`. An upload is admitted
  *     while the sum stays within it; an upload larger than the whole budget only while no other
  *     upload is in flight, so a small budget never blocks the largest allowed file forever.
- *   - UploadMemoryInterceptor: bound after the size-cap interceptor and before the
+ *     One user's uploads (keyed by the authenticated user id, `req.userId`) may hold at most
+ *     half of the budget together, with the same exception for one upload on its own, so a
+ *     single user cannot hold the whole budget with slow uploads.
+ *   - UploadMemoryInterceptor: bound after the route's size-cap interceptor and before the
  *     FileInterceptor, so it runs before multer reads a byte of the body. It reserves the
  *     request's Content-Length (Node's parser never delivers more body than that), refuses
  *     a request without one (411 `invalid_request`), one whose Content-Length is above the size
- *     cap plus the multipart framing (413 `project_file_too_large`, so a client cannot claim a
- *     huge length to hold the budget), and one that does not fit (503 `upload_busy`). The
- *     reservation is released exactly once: when the handler's observable ends (success,
- *     error, multer's refusal) or when the response closes (also a client abort), whichever
- *     comes first.
+ *     cap plus the multipart framing (413, so a client cannot claim a huge length to hold the
+ *     budget), one whose connection is already gone (400 `invalid_request`), and one that does
+ *     not fit (503 `upload_busy`). The project routes read the cap ProjectUploadLimitInterceptor
+ *     put on the request; another route subclasses the interceptor and overrides `capBytes`,
+ *     `framingBytes` and `tooLarge` (DocumentUploadMemoryInterceptor).
+ *   - The body must arrive within `projects.uploadTimeoutMs` of the admission; otherwise the
+ *     connection is closed and the reservation released, so a slow client cannot hold its share
+ *     for long.
+ *
+ * The reservation is released exactly once: when the handler's observable ends (success, error,
+ * multer's refusal), when the response closes before the whole body was received (a client
+ * abort: multer then fails the request, so no handler holds the bytes), or at the body timeout,
+ * whichever comes first. A client that goes away after its whole body arrived keeps the
+ * reservation until the handler ends: the handler still holds the buffer (it may wait in the
+ * per-user queue and then send it to the agent), and every step after the body is bounded by its
+ * own timeout.
  *
  * The budget counts body bytes. Multer's buffer and the copy sent to the agent can briefly hold
  * more than that, so the budget is a bound on the number and size of uploads in flight rather
@@ -26,15 +40,21 @@
 import {
   type CallHandler,
   ExecutionContext,
+  type HttpException,
   Inject,
   Injectable,
+  InternalServerErrorException,
   Logger,
   type NestInterceptor,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { type Observable, finalize } from 'rxjs';
 
-import { DEFAULT_PROJECT_MAX_UPLOAD_MEMORY_MB, type ProjectsConfig } from '../config/configuration';
+import {
+  DEFAULT_PROJECT_MAX_UPLOAD_MEMORY_MB,
+  DEFAULT_PROJECT_UPLOAD_TIMEOUT_MS,
+  type ProjectsConfig,
+} from '../config/configuration';
 
 import { projectError, projectFileTooLarge } from './projects.errors';
 import { projectUploadLimits } from './projects.guards';
@@ -52,16 +72,30 @@ export const MULTIPART_FRAMING_ALLOWANCE = 64 * 1024;
 /** Releases one reservation; calling it again does nothing. */
 export type UploadRelease = () => void;
 
+/** The bytes and uploads one holder (the whole gateway, or one user) has in flight. */
+interface Held {
+  bytes: number;
+  uploads: number;
+}
+
 @Injectable()
 export class UploadMemoryBudget {
   private readonly limit: number;
 
-  private bytes = 0;
+  private readonly userLimit: number;
 
-  private uploads = 0;
+  private readonly timeoutMs: number;
 
-  constructor(@Inject(PROJECTS_CONFIG) cfg: Pick<ProjectsConfig, 'maxUploadMemoryMb'>) {
+  private readonly total: Held = { bytes: 0, uploads: 0 };
+
+  private readonly users = new Map<string, Held>();
+
+  constructor(
+    @Inject(PROJECTS_CONFIG) cfg: Pick<ProjectsConfig, 'maxUploadMemoryMb' | 'uploadTimeoutMs'>,
+  ) {
     this.limit = Math.floor((cfg.maxUploadMemoryMb ?? DEFAULT_PROJECT_MAX_UPLOAD_MEMORY_MB) * MIB);
+    this.userLimit = Math.floor(this.limit / 2);
+    this.timeoutMs = cfg.uploadTimeoutMs ?? DEFAULT_PROJECT_UPLOAD_TIMEOUT_MS;
   }
 
   /** The budget in bytes. */
@@ -69,33 +103,61 @@ export class UploadMemoryBudget {
     return this.limit;
   }
 
+  /** The bytes one user's uploads may hold together: half of the budget. */
+  get userLimitBytes(): number {
+    return this.userLimit;
+  }
+
+  /** Milliseconds an admitted upload has to deliver its whole body. */
+  get receiveTimeoutMs(): number {
+    return this.timeoutMs;
+  }
+
   /** The bytes that admitted uploads hold now. */
   get bytesInFlight(): number {
-    return this.bytes;
+    return this.total.bytes;
   }
 
   /** The uploads admitted and not yet released. */
   get uploadsInFlight(): number {
-    return this.uploads;
+    return this.total.uploads;
+  }
+
+  /** The bytes that `userId`'s admitted uploads hold now. */
+  userBytesInFlight(userId: string): number {
+    return this.users.get(userId)?.bytes ?? 0;
   }
 
   /**
-   * Reserves `bytes` and returns its release, or null when they do not fit. An upload larger
-   * than the whole budget fits only while nothing else is in flight.
+   * Reserves `bytes` for `userId` and returns its release, or null when they do not fit: in the
+   * budget, or in the user's half of it. An upload larger than the budget (or the user's half)
+   * fits only while nothing else (of that user) is in flight.
    */
-  tryReserve(bytes: number): UploadRelease | null {
+  tryReserve(bytes: number, userId: string): UploadRelease | null {
     if (!Number.isSafeInteger(bytes) || bytes < 0) return null;
-    if (this.uploads > 0 && this.bytes + bytes > this.limit) return null;
-    this.bytes += bytes;
-    this.uploads += 1;
+    const user = this.users.get(userId) ?? { bytes: 0, uploads: 0 };
+    if (!fits(this.total, bytes, this.limit) || !fits(user, bytes, this.userLimit)) return null;
+    this.total.bytes += bytes;
+    this.total.uploads += 1;
+    user.bytes += bytes;
+    user.uploads += 1;
+    this.users.set(userId, user);
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.bytes -= bytes;
-      this.uploads -= 1;
+      this.total.bytes -= bytes;
+      this.total.uploads -= 1;
+      user.bytes -= bytes;
+      user.uploads -= 1;
+      if (user.uploads === 0) this.users.delete(userId);
     };
   }
+}
+
+/** True when `bytes` more fit next to what `held` holds, or `held` holds nothing. */
+function fits(held: Held, bytes: number, limit: number): boolean {
+  return held.uploads === 0 || held.bytes + bytes <= limit;
 }
 
 /** The request's Content-Length, or null when it is absent or not a plain decimal number. */
@@ -108,6 +170,9 @@ function contentLength(req: Request): number | null {
 export const uploadLengthRequired = () =>
   projectError(411, 'invalid_request', 'An upload needs a Content-Length header.');
 
+export const uploadInterrupted = () =>
+  projectError(400, 'invalid_request', 'The upload was interrupted before it arrived.');
+
 export const uploadBusy = () =>
   projectError(
     503,
@@ -117,33 +182,80 @@ export const uploadBusy = () =>
 
 @Injectable()
 export class UploadMemoryInterceptor implements NestInterceptor {
-  private readonly logger = new Logger(UploadMemoryInterceptor.name);
+  protected readonly logger = new Logger(UploadMemoryInterceptor.name);
 
   constructor(private readonly budget: UploadMemoryBudget) {}
 
+  /** The route's size cap of the file, in bytes: the project routes' runtime setting. */
+  protected capBytes(req: Request): number {
+    return projectUploadLimits(req).fileSize;
+  }
+
+  /** The bytes a body may hold besides the file: the boundaries, part headers and fields. */
+  protected framingBytes(): number {
+    return MULTIPART_FRAMING_ALLOWANCE;
+  }
+
+  /** The route's 413 for a Content-Length above the cap plus the framing. */
+  protected tooLarge(capBytes: number): HttpException {
+    return projectFileTooLarge(Math.round((capBytes / MIB) * 100) / 100);
+  }
+
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const http = context.switchToHttp();
-    const req = http.getRequest<Request>();
+    const req = http.getRequest<Request & { userId?: string }>();
     const res = http.getResponse<Response>();
+    const userId = req.userId;
+    if (!userId) {
+      throw new InternalServerErrorException(
+        'UploadMemoryInterceptor used without IdentityMiddleware in the request pipeline',
+      );
+    }
     const length = contentLength(req);
     if (length === null) throw uploadLengthRequired();
-    const cap = projectUploadLimits(req).fileSize;
-    if (length > cap + MULTIPART_FRAMING_ALLOWANCE) {
-      throw projectFileTooLarge(Math.round((cap / MIB) * 100) / 100);
-    }
-    const release = this.budget.tryReserve(length);
-    if (release === null) {
+    const cap = this.capBytes(req);
+    if (length > cap + this.framingBytes()) throw this.tooLarge(cap);
+    // A connection that went away before its body was in: multer would wait for a body that
+    // never comes. (A body that some parser already read to its end is destroyed too, and fine.)
+    if (req.destroyed && !req.readableEnded) throw uploadInterrupted();
+    const reserved = this.budget.tryReserve(length, userId);
+    if (reserved === null) {
       this.logger.warn({
         msg: 'upload refused: the memory budget of uploads in flight is used up',
+        userId,
         bytes: length,
         bytesInFlight: this.budget.bytesInFlight,
         uploadsInFlight: this.budget.uploadsInFlight,
         limitBytes: this.budget.limitBytes,
+        userBytesInFlight: this.budget.userBytesInFlight(userId),
+        userLimitBytes: this.budget.userLimitBytes,
       });
       throw uploadBusy();
     }
-    res.once('close', release);
-    if (req.destroyed) release();
+    const timeoutMs = this.budget.receiveTimeoutMs;
+    let timer: NodeJS.Timeout | undefined;
+    const release: UploadRelease = () => {
+      clearTimeout(timer);
+      reserved();
+    };
+    timer = setTimeout(() => {
+      if (req.readableEnded) return;
+      this.logger.warn({
+        msg: 'upload cut off: the body did not arrive within projects.uploadTimeoutMs',
+        userId,
+        bytes: length,
+        timeoutMs,
+      });
+      release();
+      req.destroy();
+    }, timeoutMs);
+    timer.unref();
+    req.once('end', () => clearTimeout(timer));
+    // Before the whole body is in, a closed connection fails the request in multer, so nothing
+    // holds the bytes. After it, the handler does until it ends (finalize).
+    res.once('close', () => {
+      if (!req.readableEnded) release();
+    });
     try {
       return next.handle().pipe(finalize(release));
     } catch (err) {

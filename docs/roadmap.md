@@ -315,9 +315,9 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [ ] Projects and uploads, found while testing beta.4:
     - [ ] Keep a minimum piece of text per source, and give profiles with a 16384-token context a
           matching budget ([#381](https://github.com/polder-ai/polder/issues/381))
-    - [ ] Replacing a document can remove the new version when deleting an old one fails
+    - [x] Replacing a document can remove the new version when deleting an old one fails
           ([#384](https://github.com/polder-ai/polder/issues/384))
-    - [ ] Limit the memory that parallel project uploads use, and pin `multer` directly
+    - [x] Limit the memory that parallel project uploads use, and pin `multer` directly
           ([#386](https://github.com/polder-ai/polder/issues/386))
     - [x] An I/O error while a file is staged ends as a 500 error with a traceback that names the
           staging path ([#387](https://github.com/polder-ai/polder/issues/387))

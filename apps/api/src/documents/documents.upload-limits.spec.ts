@@ -2,7 +2,10 @@
  * POST /api/documents/extract through the real FileInterceptor (multer + busboy): the
  * multipart limits refuse extra files, extra fields, extra parts and oversized fields before
  * the service sees the upload; an unexpected failure is a generic 500 that never echoes the
- * error's message (which can name paths or hosts), with the detail in the log.
+ * error's message (which can name paths or hosts), with the detail in the log. The upload is
+ * under the gateway's memory budget of uploads in flight (#386) with the route's own cap: 503
+ * `upload_busy` when it does not fit, 413 `document_too_large` for a Content-Length above the cap
+ * plus the framing, both before multer reads the body, and the reservation released after.
  */
 
 import { INestApplication, Logger } from '@nestjs/common';
@@ -14,7 +17,14 @@ import { AccessPolicyService } from '../access/access-policy.service';
 import { accessHarness, testSettings } from '../access/access.test-utils';
 import type { AccessHarness } from '../access/access.test-utils';
 
-import { DocumentsController, EXTRACT_MULTIPART_LIMITS } from './documents.controller';
+import { UploadMemoryBudget } from '../projects/upload-budget';
+
+import {
+  DocumentsController,
+  DocumentUploadMemoryInterceptor,
+  EXTRACT_FILE_SIZE_CAP,
+  EXTRACT_MULTIPART_LIMITS,
+} from './documents.controller';
 import { DocumentsService } from './documents.service';
 import { DOCUMENT_TOOLS_CONFIG } from './documents.tokens';
 
@@ -37,6 +47,7 @@ describe('POST /api/documents/extract — multipart limits and errors', () => {
   let app: INestApplication;
   let extract: jest.Mock;
   let logError: jest.SpyInstance;
+  let budget: UploadMemoryBudget;
 
   beforeAll(() => {
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -48,6 +59,7 @@ describe('POST /api/documents/extract — multipart limits and errors', () => {
     logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     h = await accessHarness(testSettings({ access: { enabled: false } }));
     extract = jest.fn().mockResolvedValue({ jobId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
+    budget = new UploadMemoryBudget({ maxUploadMemoryMb: 1 });
     const moduleRef = await Test.createTestingModule({
       controllers: [DocumentsController],
       providers: [
@@ -57,6 +69,8 @@ describe('POST /api/documents/extract — multipart limits and errors', () => {
         },
         { provide: DOCUMENT_TOOLS_CONFIG, useValue: {} },
         { provide: AccessPolicyService, useValue: h.policy },
+        { provide: UploadMemoryBudget, useValue: budget },
+        DocumentUploadMemoryInterceptor,
       ],
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });
@@ -89,6 +103,39 @@ describe('POST /api/documents/extract — multipart limits and errors', () => {
       .attach('file', PDF, 'x.pdf');
     expect(res.status).toBe(201);
     expect(extract).toHaveBeenCalledTimes(1);
+  });
+
+  it('reserves the upload in the memory budget and releases it afterwards (#386)', async () => {
+    const reserve = jest.spyOn(budget, 'tryReserve');
+    const res = await post().field('tool_id', 'pdf-provenance').attach('file', PDF, 'x.pdf');
+    expect(res.status).toBe(201);
+    expect(reserve).toHaveBeenCalledWith(expect.any(Number), 'user-a');
+    expect(budget.uploadsInFlight).toBe(0);
+  });
+
+  it('503 upload_busy before multer reads the body when the budget is held (#386)', async () => {
+    const held = budget.tryReserve(budget.limitBytes, 'user-b');
+    try {
+      const res = await post().field('tool_id', 'pdf-provenance').attach('file', PDF, 'x.pdf');
+      expect(res.status).toBe(503);
+      expect(res.body).toMatchObject({ statusCode: 503, code: 'upload_busy' });
+      expect(extract).not.toHaveBeenCalled();
+    } finally {
+      held?.();
+    }
+    expect(budget.uploadsInFlight).toBe(0);
+  });
+
+  it('413 document_too_large for a Content-Length above the cap plus the framing (#386)', async () => {
+    const res = await post()
+      .set('content-type', 'multipart/form-data; boundary=synthetic')
+      .set('content-length', String(EXTRACT_FILE_SIZE_CAP + 256 * 1024))
+      .send('--synthetic--\r\n')
+      .catch((err: { response?: request.Response }) => err.response);
+    expect(res?.status).toBe(413);
+    expect(res?.body).toMatchObject({ code: 'document_too_large' });
+    expect(extract).not.toHaveBeenCalled();
+    expect(budget.uploadsInFlight).toBe(0);
   });
 
   it('refuses a third field', async () => {
