@@ -414,9 +414,11 @@ components:
         Absent or null: the agent routes the query. An empty list: every shard. Otherwise only
         the listed shards.
       type: [array, "null"]
+      maxItems: 100
       items:
         type: string
         minLength: 1
+        maxLength: 128
     SearchRequest:
       type: object
       required: [query]
