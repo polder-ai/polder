@@ -57,8 +57,9 @@ The document's outcome (:meth:`RowMatcher.extract_blocks`):
   :func:`is_scale_note`). Other text in the document is not checked;
 - ``unreadable``: the value would come from a formula without a saved result;
 - ``unit_unknown``: the header, line or a title above gives a price for another quantity than
-  one ("per 100 kg", :func:`~.numbers.price_bases`, or "100 kg" in a unit column or, for a
-  value without a unit of its own, anywhere in its row), a title contradicts the unit of the header
+  one ("per 100 kg", :func:`~.numbers.price_bases`, or a number other than 1 in a unit column,
+  "100", "100 kg" or "100 zakken", or, for a value without a unit of its own, "100 kg"
+  anywhere in its row), a title contradicts the unit of the header
   or row, or the titles name two units and neither header nor row says which;
 - ``currency_unknown``: the same two cases for the currency;
 - ``used``: one value, with its currency and unit.
@@ -86,6 +87,7 @@ from polder_agent_filesystem.projects.calculation.numbers import (
     decimal_mark,
     find_numbers,
     has_quantity,
+    is_count,
     is_quantity,
     marked_units,
     number_marks,
@@ -444,16 +446,29 @@ def _is_unit_column(label: str) -> bool:
     return bool(found & UNIT_COLUMN_WORDS) and found <= allowed
 
 
-def _prices_a_quantity(text: str, column_label: str, *, labeled: bool) -> bool:
+#: A header that gives a price per a unit ("Price per ton", "Prijs/kg"): its numbers are prices.
+_PER_UNITS = "|".join(re.escape(u) for u in sorted(_UNIT_KEYS, key=len, reverse=True))
+_PER_UNIT_LABEL = re.compile(rf"(?:/\s*|(?<![^\W_])per\s+)(?:{_PER_UNITS})(?![^\W_])", re.I)
+
+
+def _prices_a_quantity(cell: Cell, column_label: str, *, labeled: bool) -> bool:
     """True when a cell next to a value says it is the price of another quantity than one.
 
     ``labeled``: the value's own header or cell names its unit ("Price per kg"). A unit column
-    saying "100 kg" then still counts, but a pack size ("Bag 25 kg", or "25 kg" in a pack or
-    content column) does not. A value without a unit of its own is taken to be the price of a
-    quantity that stands alone in its row, or anywhere in its unit column.
+    holding a number other than 1 then still counts, with or without a unit word ("100",
+    "100 kg", "100 zakken", a number cell 100), but a pack size ("Bag 25 kg", or "25 kg" in a
+    pack or content column) does not. A value without a unit of its own is taken to be the
+    price of a quantity that stands alone in its row, or anywhere in its unit column. The
+    numbers under "Price per ton" are prices, not price bases.
     """
+    text = cell.text
     if _is_unit_column(column_label):
-        return is_quantity(text) or (not labeled and has_quantity(text))
+        if cell.number is not None and cell.number.value == 1:
+            return False  # "1", "1 kg", a number cell 1 shown as "1.000"
+        counted = not _PER_UNIT_LABEL.search(column_label) and (
+            cell.number is not None or is_count(text)
+        )
+        return counted or is_quantity(text) or (not labeled and has_quantity(text))
     return not labeled and is_quantity(text)
 
 
@@ -845,7 +860,7 @@ class RowMatcher:
         )
         labeled = bool(number.unit or units_in(label))
         other_quantity = any(
-            _prices_a_quantity(other.text, labels.get(c, ""), labeled=labeled)
+            _prices_a_quantity(other, labels.get(c, ""), labeled=labeled)
             for c, other in enumerate(row)
             if c not in item_columns and c != column
         )

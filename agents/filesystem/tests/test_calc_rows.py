@@ -883,3 +883,64 @@ def test_a_workbook_unit_column_with_a_quantity_leaves_the_document_out(tmp_path
         sheet.append(["Example grain B", "kg", 0.25])
 
     assert _outcome(_workbook(tmp_path, build), "prijs")[0] == UNIT_UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("header", "cell"),
+    [
+        ("Per", "100"),
+        ("Prijseenheid", "1000"),
+        ("Eenheid", "100 st"),
+        ("Per", "1.000 st"),
+        ("Unit", "100 zakken"),
+        ("Unit", "100 ltr"),
+        ("Unit", "100 kgs"),
+        ("Unit", "100 lb"),
+        ("Unit", "per 100"),
+    ],
+)
+@pytest.mark.parametrize("price", ["Price", "Price per kg"])
+def test_a_number_in_a_unit_column_is_a_price_basis_with_or_without_a_known_unit(
+    header, cell, price
+):
+    found = _found(f"| Item | {price} | {header} |\n| Wheat | 24,50 | {cell} |", "price", "Wheat")
+    assert (found.status, found.value) == (UNIT_UNKNOWN, None)
+
+
+@pytest.mark.parametrize("cell", ["1", "1 kg", "1 zak", "per kg", "kg", "1,00"])
+def test_one_unit_in_a_unit_column_is_still_the_price_of_one(cell):
+    found = _found(f"| Item | Price | Per |\n| Wheat | 24,50 | {cell} |", "price", "Wheat")
+    assert (found.status, found.value) == (USED, Decimal("24.50"))
+
+
+@pytest.mark.parametrize("other", ["Price per ton", "Prijs per ton", "Per ton", "Prijs/ton"])
+def test_a_price_per_unit_column_next_to_the_value_is_no_price_basis(other):
+    found = _found(f"Item | Price per kg | {other}\n{ITEM} | 0,25 | 250")
+    assert (found.status, found.value) == (USED, Decimal("0.25"))
+
+
+@pytest.mark.parametrize(
+    ("per", "number_format", "status"),
+    [(100, "General", UNIT_UNKNOWN), (1, "General", USED), (1, "0.000", USED)],
+)
+def test_a_workbook_number_cell_in_a_unit_column_is_a_price_basis(
+    tmp_path, per, number_format, status
+):
+    def build(sheet):
+        sheet.append(["Item", "Price", "Per"])
+        sheet.append([ITEM, 24.5, per])
+        sheet["C2"].number_format = number_format
+
+    assert _outcome(_workbook(tmp_path, build))[0] == status
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "Delivery 15,00 EUR 8.30 uur",
+        "Fertilizer 12,50 EUR 2.5 kg bag",
+    ],
+)
+def test_a_number_after_another_amount_s_currency_does_not_decide_a_price(other):
+    found = _found(f"Wheat price 1.234 per ton\n{other}", "price", "Wheat")
+    assert found.status == AMBIGUOUS_NUMBER

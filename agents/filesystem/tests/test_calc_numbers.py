@@ -129,11 +129,21 @@ def test_amounts_decide_the_decimal_mark_only_when_they_agree():
         "Prijslijst versie 2.1",
         "1.5 m",
         "1.5 € 20",  # the currency belongs to the number after it
+        "Kosten 12,50 EUR 8.30",  # the currency could be either number's
+        "Delivery 15,00 EUR 8.30 uur",
+        "Fertilizer 12,50 EUR 2.5 kg bag",
         "Korting 2,5%",
     ],
 )
 def test_a_number_that_is_no_amount_shows_no_notation(text):
     assert amount_marks([text]) == frozenset()
+
+
+def test_a_currency_between_two_numbers_makes_neither_an_amount():
+    assert amount_marks(["Kosten 12,50 EUR 8.30"]) == frozenset()
+    assert amount_marks(["€ 12,50 € 8.30"]) == {COMMA}  # the second € may end the first amount
+    assert amount_marks(["12,- EUR 8.30"]) == {COMMA}
+    assert amount_marks(["Delivery EUR 8.30 uur"]) == {DOT}  # a currency on its own still counts
 
 
 def test_the_numbers_of_a_column_show_their_notation_without_a_currency():
