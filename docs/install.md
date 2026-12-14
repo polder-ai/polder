@@ -6,6 +6,9 @@ Git, or a compiler. On Windows you need no terminal. On macOS you run one comman
 once, before the first start (see [macOS: Gatekeeper and
 quarantine](#macos-gatekeeper-and-quarantine)).
 
+If you have never opened a terminal, follow [Polder without a terminal](no-terminal.md): it
+shows each task by clicking, and says where one pasted line is still needed.
+
 If you want to work on Polder itself, follow the [first-answer tutorial](first-answer.md)
 instead. It uses a Git checkout.
 
