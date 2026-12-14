@@ -3414,8 +3414,10 @@ class SupervisorControl:
         plan = setup_jobs.plan_job(kind, args, context)
         if kind in setup_jobs.INSTALLING_KINDS and self.mode != "setup":
             # Admitted by submit_job only to install the recorded profile's missing models
-            # (#422): once they are in place, the services start again with them.
-            plan = replace(plan, reload_after=True)
+            # (#422): once they are in place, the services start again with them. The profile
+            # is recorded already, with its own `chosen` and hardware: a repair keeps both.
+            steps = tuple(step for step in plan.steps if step.name != "record")
+            plan = replace(plan, steps=steps, reload_after=True)
         return plan
 
     @staticmethod
@@ -3509,7 +3511,9 @@ class SupervisorControl:
 
         Asks run()'s loop for a reload, as POST /reload does, and returns at once; GET
         /status's `reload` tells how it went. Unlike POST /reload it runs in running mode and
-        while its own job still counts as running. Raises when no reload can start.
+        while its own job still counts as running. Raises when no reload can start: also while an
+        index run is active, because a reload stops every index run and a running Polder keeps
+        indexing through it (the job then fails and asks for a restart).
         """
         problem = self._reload_refusal()
         with self._lock:
@@ -3517,6 +3521,8 @@ class SupervisorControl:
                 problem = "Polder is stopping"
             if problem is None and self._reloading:
                 problem = "a reload is already under way"
+            if problem is None and any(run.running for run in self.index_runs.values()):
+                problem = "an index run is active; a reload would stop it"
             if problem is not None:
                 raise RuntimeError(problem)
             self._reloading = True

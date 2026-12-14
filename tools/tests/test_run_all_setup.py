@@ -434,7 +434,9 @@ def test_a_running_polder_installs_the_missing_models_of_the_recorded_profile(
     assert control.submit_job(kind, args)[0] == 202
     assert asked == ["cpu-16gb"]
     assert plans[0].reload_after is True, "the services start again with the new models"
-    assert [step.name for step in plans[0].steps][-2:] == ["configs", "record"]
+    names = [step.name for step in plans[0].steps]
+    assert names[-1] == "configs"
+    assert "record" not in names, "the recorded profile keeps its `chosen` and its hardware"
 
 
 @pytest.mark.parametrize("kind", ["download-models", "import-pack"])
@@ -653,6 +655,29 @@ def test_the_reload_hook_refuses_while_stopping(children):
     with pytest.raises(RuntimeError, match="stopping"):
         control.reload_after_repair()
     assert control.status()[1]["reload"]["state"] == "idle"
+
+
+def test_the_reload_hook_refuses_while_an_index_run_is_active(children):
+    # A reload stops every index run: a repair must not kill indexing; the job fails with
+    # RELOAD_FAILED and asks for a restart instead.
+    started, events = children
+    control = _control([GATEWAY], setup_mode=False, reselect=lambda: pytest.fail("no"))
+    run = _service("pipeline")
+    assert run.start()
+    control.index_runs["agent"] = run
+
+    with pytest.raises(RuntimeError, match="index run is active"):
+        control.reload_after_repair()
+
+    assert control.status()[1]["reload"]["state"] == "idle"
+    assert run.running, "the index run was not stopped"
+    assert events == []
+    control.handle_reload()  # nothing was requested
+    assert run.running
+
+    started[-1].rc = 0  # the run finished: the hook may ask for the reload now
+    control.reload_after_repair()
+    assert control.status()[1]["reload"]["state"] == "running"
 
 
 def test_reload_is_refused_while_a_setup_job_runs(children, monkeypatch):
