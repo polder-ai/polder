@@ -286,7 +286,9 @@ describe('the gateway logs no question, answer or document text (#397)', () => {
         );
 
       await expectSafe500();
-      expect(logged()).toContain('NOT NULL constraint failed');
+      // Driver errors are logged by name (and code) only: the message can quote a value.
+      expect(logged()).toContain('QueryFailedError');
+      expect(logged()).not.toContain('NOT NULL constraint failed');
     });
 
     it('a parse error of an upstream answer', async () => {
