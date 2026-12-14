@@ -16,6 +16,11 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
   OCR'd with Tesseract (optionally with a second pass by a local vision model). A marker at the
   image position, `[image: name — OCR excerpt]`, puts the OCR text in place in the document
   text; PDF text is split into `[page N]` blocks.
+- **Mermaid diagrams:** a closed ```` ```mermaid ```` block (in practice in a Markdown file) stays
+  in one chunk, fences included, so a question about the diagram retrieves all of it (#362). A
+  block longer than `embeddings.chunk_diagram_max_chars` (default 6000 characters; `0` = off) is
+  chunked like other text. See `rag/diagram_chunks.py` and
+  [Diagrams in answers](../../docs/diagrams.md).
 - **Metadata:** modification and creation dates, the root-relative path, and a link back to the
   file (`file://`, UNC, or drive path).
 
@@ -659,6 +664,8 @@ projects token and answer 503 (`projects_unavailable`) whenever the `/projects` 
 - The memory cap on parsing is best effort on macOS, and on Linux and macOS a stopped parse does
   not end a LibreOffice or Tesseract process it started (see
   [Parse limits and failed files](#parse-limits-and-failed-files)).
+- A diagram drawn in a PDF or an image gives no text (or only loose labels), so questions about it
+  find nothing. A Mermaid diagram in the Markdown file the PDF was made from does work.
 - OCR needs Tesseract; without it those files are skipped with a warning. OCR of scanned PDFs
   also needs the AGPL-licensed `pdf-fallback-agpl` extra (see above).
 

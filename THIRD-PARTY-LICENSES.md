@@ -21,7 +21,7 @@ uv run python tools/third_party_licenses.py
 
 - **LGPL packages:** `pycountry`. Polder uses LGPL packages only as unmodified libraries that are installed as separate packages and imported dynamically; it neither modifies nor vendors them.
 - **Strong copyleft (GPL or AGPL):** `pymupdf` (Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License). These are optional extras that are never installed by default; installing one makes the combined work subject to its license. See the README of the package that declares the extra.
-- **License UNKNOWN:** `cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`, `httpx2-jsfetch`, `nvidia-cublas`, `nvidia-cuda-cccl`, `nvidia-cuda-cupti`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`, `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`, `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`, `triton`.
+- **License UNKNOWN:** `cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`, `httpx2-jsfetch`, `khroma`, `nvidia-cublas`, `nvidia-cuda-cccl`, `nvidia-cuda-cupti`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`, `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`, `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`, `triton`.
 - **Model weights** are not part of Polder and are not listed here; each model keeps its own license (see `tools/models.yaml`).
 - **Third-party product names** such as Confluence and Jira are trademarks of their owners; see [NOTICE](NOTICE).
 
@@ -406,32 +406,142 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | @angular/forms | 22.3.0 | MIT | https://github.com/angular/angular#readme |
 | @angular/platform-browser | 22.3.0 | MIT | https://github.com/angular/angular#readme |
 | @angular/router | 22.3.0 | MIT | https://github.com/angular/angular/tree/main/packages/router |
+| @antfu/install-pkg | 2.1.0 | MIT | https://github.com/antfu-collective/install-pkg#readme |
 | @babel/code-frame | 7.29.7 | MIT | https://babel.dev/docs/en/next/babel-code-frame |
 | @babel/helper-validator-identifier | 7.29.7 | MIT | https://github.com/babel/babel#readme |
+| @braintree/sanitize-url | 7.1.2 | MIT | https://github.com/braintree/sanitize-url#readme |
+| @chevrotain/cst-dts-gen | 13.2.0 | Apache-2.0 | https://github.com/Chevrotain/chevrotain#readme |
+| @chevrotain/gast | 13.2.0 | Apache-2.0 | https://github.com/Chevrotain/chevrotain#readme |
+| @chevrotain/regexp-to-ast | 13.2.0 | Apache-2.0 | https://github.com/Chevrotain/chevrotain#readme |
+| @chevrotain/types | 13.2.0 | Apache-2.0 | https://chevrotain.io/documentation/ |
+| @chevrotain/utils | 13.2.0 | Apache-2.0 | https://github.com/Chevrotain/chevrotain#readme |
+| @iconify/types | 2.0.0 | MIT | https://github.com/iconify/iconify |
+| @iconify/utils | 3.1.8 | MIT | https://iconify.design/docs/libraries/utils/ |
 | @jsverse/transloco | 8.4.0 | MIT | https://jsverse.gitbook.io/transloco/ |
 | @jsverse/transloco-utils | 8.4.0 | MIT | https://jsverse.github.io/transloco/ |
 | @jsverse/utils | 1.0.0-beta.5 | MIT | https://github.com/jsverse/utils#readme |
 | @material/material-color-utilities | 0.3.0 | Apache-2.0 | https://github.com/material-foundation/material-color-utilities/tree/main/typescript |
+| @mermaid-js/parser | 2.0.1 | MIT | https://github.com/mermaid-js/mermaid/tree/develop/packages/mermaid/parser/#readme |
 | @standard-schema/spec | 1.1.0 | MIT | https://standardschema.dev |
+| @types/d3 | 7.4.3 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3 |
+| @types/d3-array | 3.2.2 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-array |
+| @types/d3-axis | 3.0.6 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-axis |
+| @types/d3-brush | 3.0.6 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-brush |
+| @types/d3-chord | 3.0.6 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-chord |
+| @types/d3-color | 3.1.3 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-color |
+| @types/d3-contour | 3.0.6 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-contour |
+| @types/d3-delaunay | 6.0.4 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-delaunay |
+| @types/d3-dispatch | 3.0.7 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-dispatch |
+| @types/d3-drag | 3.0.7 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-drag |
+| @types/d3-dsv | 3.0.7 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-dsv |
+| @types/d3-ease | 3.0.2 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-ease |
+| @types/d3-fetch | 3.0.7 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-fetch |
+| @types/d3-force | 3.0.10 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-force |
+| @types/d3-format | 3.0.4 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-format |
+| @types/d3-geo | 3.1.1 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-geo |
+| @types/d3-hierarchy | 3.1.7 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-hierarchy |
+| @types/d3-interpolate | 3.0.4 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-interpolate |
+| @types/d3-path | 3.1.1 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-path |
+| @types/d3-polygon | 3.0.2 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-polygon |
+| @types/d3-quadtree | 3.0.6 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-quadtree |
+| @types/d3-random | 3.0.4 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-random |
+| @types/d3-scale | 4.0.9 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-scale |
+| @types/d3-scale-chromatic | 3.1.0 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-scale-chromatic |
+| @types/d3-selection | 3.0.14 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-selection |
+| @types/d3-shape | 3.2.0 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-shape |
+| @types/d3-time | 3.0.4 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-time |
+| @types/d3-time-format | 4.0.3 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-time-format |
+| @types/d3-timer | 3.0.2 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-timer |
+| @types/d3-transition | 3.0.9 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-transition |
+| @types/d3-zoom | 3.0.9 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-zoom |
+| @types/geojson | 7946.0.16 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/geojson |
+| @types/trusted-types | 2.0.7 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/trusted-types |
+| @upsetjs/venn.js | 2.0.0 | MIT | https://github.com/upsetjs/venn.js |
 | argparse | 2.0.1 | Python-2.0 | https://github.com/nodeca/argparse#readme |
 | callsites | 3.1.0 | MIT | https://github.com/sindresorhus/callsites#readme |
+| chevrotain | 13.2.0 | Apache-2.0 | https://chevrotain.io/docs/ |
+| commander | 15.1.0, 7.2.0 | MIT | https://github.com/tj/commander.js#readme |
+| cose-base | 1.0.3, 2.2.0 | MIT | https://github.com/iVis-at-Bilkent/cose-base#readme |
 | cosmiconfig | 8.3.6 | MIT | https://github.com/cosmiconfig/cosmiconfig#readme |
+| cytoscape | 3.35.1 | MIT | http://js.cytoscape.org |
+| cytoscape-cose-bilkent | 4.1.0 | MIT | https://github.com/cytoscape/cytoscape.js-cose-bilkent |
+| cytoscape-fcose | 2.2.0 | MIT | https://github.com/iVis-at-Bilkent/cytoscape.js-fcose |
+| d3 | 7.9.2 | ISC | https://d3js.org |
+| d3-array | 3.2.5 | ISC | https://d3js.org/d3-array/ |
+| d3-array | 2.12.1 | BSD-3-Clause | https://d3js.org/d3-array/ |
+| d3-axis | 3.0.1 | ISC | https://d3js.org/d3-axis/ |
+| d3-brush | 3.0.1 | ISC | https://d3js.org/d3-brush/ |
+| d3-chord | 3.0.2 | ISC | https://d3js.org/d3-chord/ |
+| d3-color | 3.1.1 | ISC | https://d3js.org/d3-color/ |
+| d3-contour | 4.0.3 | ISC | https://d3js.org/d3-contour/ |
+| d3-delaunay | 6.0.6 | ISC | https://github.com/d3/d3-delaunay |
+| d3-dispatch | 3.0.2 | ISC | https://d3js.org/d3-dispatch/ |
+| d3-drag | 3.0.1 | ISC | https://d3js.org/d3-drag/ |
+| d3-dsv | 3.0.2 | ISC | https://d3js.org/d3-dsv/ |
+| d3-ease | 3.0.2 | BSD-3-Clause | https://d3js.org/d3-ease/ |
+| d3-fetch | 3.0.2 | ISC | https://d3js.org/d3-fetch/ |
+| d3-force | 3.0.1 | ISC | https://d3js.org/d3-force/ |
+| d3-format | 3.1.3 | ISC | https://d3js.org/d3-format/ |
+| d3-geo | 3.1.2 | ISC | https://d3js.org/d3-geo/ |
+| d3-hierarchy | 3.1.3 | ISC | https://d3js.org/d3-hierarchy/ |
+| d3-interpolate | 3.0.2 | ISC | https://d3js.org/d3-interpolate/ |
+| d3-path | 3.1.1 | ISC | https://d3js.org/d3-path/ |
+| d3-path | 1.0.9 | BSD-3-Clause | https://d3js.org/d3-path/ |
+| d3-polygon | 3.0.2 | ISC | https://d3js.org/d3-polygon/ |
+| d3-quadtree | 3.0.2 | ISC | https://d3js.org/d3-quadtree/ |
+| d3-random | 3.0.2 | ISC | https://d3js.org/d3-random/ |
+| d3-sankey | 0.12.3 | BSD-3-Clause | https://github.com/d3/d3-sankey |
+| d3-scale | 4.0.3 | ISC | https://d3js.org/d3-scale/ |
+| d3-scale-chromatic | 3.1.1 | ISC | https://d3js.org/d3-scale-chromatic/ |
+| d3-selection | 3.0.1 | ISC | https://d3js.org/d3-selection/ |
+| d3-shape | 3.2.1 | ISC | https://d3js.org/d3-shape/ |
+| d3-shape | 1.3.7 | BSD-3-Clause | https://d3js.org/d3-shape/ |
+| d3-time | 3.1.1 | ISC | https://d3js.org/d3-time/ |
+| d3-time-format | 4.1.1 | ISC | https://d3js.org/d3-time-format/ |
+| d3-timer | 3.0.2 | ISC | https://d3js.org/d3-timer/ |
+| d3-transition | 3.0.2 | ISC | https://d3js.org/d3-transition/ |
+| d3-zoom | 3.0.1 | ISC | https://d3js.org/d3-zoom/ |
+| dagre-d3-es | 7.0.14 | MIT | https://github.com/tbo47/dagre-es#readme |
+| dayjs | 1.11.23 | MIT | https://day.js.org |
+| delaunator | 5.1.0 | ISC | https://github.com/mapbox/delaunator#readme |
+| dompurify | 3.5.1 | (MPL-2.0 OR Apache-2.0) | https://github.com/cure53/DOMPurify |
 | error-ex | 1.3.4 | MIT | https://github.com/qix-/node-error-ex#readme |
+| es-toolkit | 1.53.1 | MIT | https://es-toolkit.dev |
+| hachure-fill | 0.5.2 | MIT | https://github.com/pshihn/hachure-fill#readme |
 | highlight.js | 11.12.0 | BSD-3-Clause | https://highlightjs.org/ |
+| iconv-lite | 0.6.3 | MIT | https://github.com/ashtuchkin/iconv-lite |
 | import-fresh | 3.3.1 | MIT | https://github.com/sindresorhus/import-fresh#readme |
+| import-meta-resolve | 4.2.0 | MIT | https://github.com/wooorm/import-meta-resolve#readme |
+| internmap | 1.0.1, 2.0.3 | ISC | https://github.com/mbostock/internmap/ |
 | is-arrayish | 0.2.1 | MIT | https://github.com/qix-/node-is-arrayish#readme |
 | js-tokens | 4.0.0 | MIT | https://github.com/lydell/js-tokens#readme |
 | js-yaml | 4.3.2 | MIT | https://github.com/nodeca/js-yaml#readme |
 | json-parse-even-better-errors | 2.3.1 | MIT | https://github.com/npm/json-parse-even-better-errors#readme |
+| katex | 0.18.10 | MIT | https://katex.org |
+| khroma | 2.1.0 | **UNKNOWN** | https://github.com/fabiospampinato/khroma#readme |
+| layout-base | 1.0.2, 2.0.1 | MIT | https://github.com/iVis-at-Bilkent/layout-base#readme |
 | lines-and-columns | 1.2.4 | MIT | https://github.com/eventualbuddha/lines-and-columns#readme |
-| marked | 18.3.0 | MIT | https://marked.js.org |
+| lodash-es | 4.18.1 | MIT | https://lodash.com/custom-builds |
+| marked | 16.4.2, 18.3.0 | MIT | https://marked.js.org |
 | marked-highlight | 2.2.4 | MIT | https://github.com/markedjs/marked-highlight#readme |
+| mermaid | 12.4.1 | MIT | https://github.com/mermaid-js/mermaid#readme |
+| package-manager-detector | 1.10.0 | MIT | https://github.com/made-in-common/package-manager-detector#readme |
 | parent-module | 1.0.1 | MIT | https://github.com/sindresorhus/parent-module#readme |
 | parse-json | 5.2.0 | MIT | https://github.com/sindresorhus/parse-json#readme |
+| path-data-parser | 0.1.0 | MIT | https://github.com/pshihn/path-data-parser#readme |
 | path-type | 4.0.0 | MIT | https://github.com/sindresorhus/path-type#readme |
 | picocolors | 1.1.1 | ISC | https://github.com/alexeyraspopov/picocolors#readme |
+| points-on-curve | 0.2.0 | MIT | https://github.com/pshihn/bezier-points#readme |
+| points-on-path | 0.2.1 | MIT | https://github.com/pshihn/points-on-path#readme |
 | resolve-from | 4.0.0 | MIT | https://github.com/sindresorhus/resolve-from#readme |
+| robust-predicates | 3.0.3 | Unlicense | https://github.com/mourner/robust-predicates#readme |
+| roughjs | 4.6.6 | MIT | https://roughjs.com |
+| rw | 1.3.3 | BSD-3-Clause | https://github.com/mbostock/rw |
 | rxjs | 7.8.2 | Apache-2.0 | https://rxjs.dev |
+| safer-buffer | 2.1.2 | MIT | https://github.com/ChALkeR/safer-buffer#readme |
+| stylis | 4.4.0 | MIT | https://github.com/thysultan/stylis.js |
+| tinyexec | 1.3.1 | MIT | https://github.com/tinylibs/tinyexec#readme |
+| ts-dedent | 2.3.0 | MIT | https://github.com/tamino-martinius/node-ts-dedent#readme |
 | tslib | 2.8.1, 2.9.1 | 0BSD | https://www.typescriptlang.org/ |
 | typescript | 6.0.3 | Apache-2.0 | https://www.typescriptlang.org/ |
 | zod | 4.6.7 | MIT | https://zod.dev |

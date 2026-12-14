@@ -35,3 +35,7 @@ overrides:
   # Angular build (beasties, css-select): GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942,
   # GHSA-9j36-46c5-8qff.
   "css-what@<8.1.0": ">=8.1.0 <9"
+  # Left out, not patched: mermaid (apps/web) imports elkjs only for a diagram that asks for the
+  # ELK layout. It is 1.5 MB and licensed EPL-2.0 OR GPL-3.0-or-later. apps/web/angular.json
+  # lists it under externalDependencies, so such a diagram stays a code block (#362).
+  elkjs: "-"

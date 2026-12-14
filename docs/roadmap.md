@@ -289,8 +289,10 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [ ] The setup wizard asks for the answer language, prefilled with the page language. Until then a
       new installation answers in English, also when the web app is in Dutch
       ([#431](https://github.com/polder-ai/polder/issues/431))
-- [ ] Questions about a Mermaid diagram get an answer, and the chat draws Mermaid blocks
-      ([#362](https://github.com/polder-ai/polder/issues/362))
+- [x] Questions about a Mermaid diagram get an answer, and the chat draws Mermaid blocks: a
+      Mermaid block in a Markdown source stays in one chunk. Diagrams in a PDF or an image are not
+      read ([#362](https://github.com/polder-ai/polder/issues/362),
+      [Diagrams in answers](diagrams.md))
 - [ ] Two checks of the published downloads, moved from beta.4: the macOS bundle in a clean
       standard account, and a Microsoft Defender scan of the Windows bundle on a computer where
       Defender is the active antivirus ([#277](https://github.com/polder-ai/polder/issues/277),

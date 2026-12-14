@@ -325,6 +325,7 @@ embeddings:
   chunk_max_chars: 2000
   chunk_overlap_chars: 200
   chunk_pack_chars: 1200            # merge short paragraphs (checklists, lists) up to ~300 tokens; 0 = off
+  chunk_diagram_max_chars: 6000     # a Mermaid diagram up to this size stays in one chunk; 0 = split as text
   index_dir: "data"                       # shards: <index_prefix>_<DOMAIN>.faiss + metadata JSON
   index_prefix: "fsdocs"
   embed_in_pipeline: false                # keep false: embedding runs in the rebuild subprocess

@@ -447,6 +447,12 @@ class EmbeddingsConfig:
     # Merge consecutive short paragraphs up to this many characters (0 = off). See
     # polder_sdk.chunking.pack_chunks; changing it re-embeds the affected documents.
     chunk_pack_chars: int = 0
+    # A Mermaid diagram in a Markdown source (a ```mermaid block) up to this many characters
+    # stays in one chunk, whatever chunk_max_chars says, so a question about the diagram
+    # retrieves all of it (#362). A longer block is chunked like other text; 0 = never keep
+    # whole. 6000 characters fits fusion's token_budget_per_source (2000 tokens) with a margin.
+    # See rag.diagram_chunks; changing it re-embeds the affected documents.
+    chunk_diagram_max_chars: int = 6000
     index_dir: str = "data"
     index_prefix: str = "fsdocs"
     embed_in_pipeline: bool = False

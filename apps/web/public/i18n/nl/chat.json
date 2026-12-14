@@ -143,6 +143,10 @@
     "interrupted": "Antwoord onvolledig — het genereren is voortijdig gestopt. De bronnen hieronder zijn wel compleet.",
     "uncited": "Dit antwoord kon niet aan een bron worden gekoppeld. Controleer het voordat je erop vertrouwt."
   },
+  "diagram": {
+    "label": "Diagram",
+    "showCode": "Code tonen"
+  },
   "image": {
     "open": "Open afbeelding {{ name }}",
     "alt": "Afbeelding",

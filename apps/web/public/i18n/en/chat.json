@@ -143,6 +143,10 @@
     "interrupted": "Answer incomplete — generation stopped early. The sources below are complete.",
     "uncited": "This answer could not be linked to a source. Check it before you rely on it."
   },
+  "diagram": {
+    "label": "Diagram",
+    "showCode": "Show code"
+  },
   "image": {
     "open": "Open image {{ name }}",
     "alt": "Image",
