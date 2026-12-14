@@ -20,7 +20,7 @@
 #   pnpm          `pnpm --filter <filter> run <script>` from the repository root; an empty
 #                 filter runs a root script. Binary: pnpm on PATH, then corepack.
 #   llama-server  llama.cpp's server: `--model <model> --host 127.0.0.1 --port <port>
-#                 --no-slots --no-webui --no-cors-credentials` plus `extra_args`, and this
+#                 --no-slots --no-ui --no-cors-credentials` plus `extra_args`, and this
 #                 run's random API key in LLAMA_API_KEY (environment, never argv; the `uv`
 #                 services get it as POLDER_LLAMA_API_KEY; run.json holds it like the control
 #                 token). `model` is relative to the repository root; a

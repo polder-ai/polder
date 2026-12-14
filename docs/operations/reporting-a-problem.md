@@ -14,7 +14,7 @@ uv run python tools/diagnostics.py
 ```
 
 A downloaded bundle has no uv, and this page does not describe the tool for it. Paste the output
-of `Polder.cmd doctor` (Windows) or `./Polder.command doctor` (macOS) into the form instead, and
+of `.\Polder.cmd doctor` (Windows) or `./Polder.command doctor` (macOS) into the form instead, and
 read it first. See [Install Polder](../install.md#troubleshooting).
 
 It prints one JSON document on your screen. Nothing is sent anywhere. Paste it into the

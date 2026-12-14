@@ -296,7 +296,7 @@ LLAMA_SERVER_KEY_ENV = "LLAMA_API_KEY"
 # Added to every llama-server's argv before `extra_args` (so an operator can turn them back on
 # there): no /slots monitoring endpoint (it shows the prompts being processed), no web UI, and
 # no CORS credentials (llama-server then stops reflecting the request's Origin).
-LLAMA_SERVER_HARDENING_ARGS = ("--no-slots", "--no-webui", "--no-cors-credentials")
+LLAMA_SERVER_HARDENING_ARGS = ("--no-slots", "--no-ui", "--no-cors-credentials")
 # llama-server flags whose value is a secret; run-all's "starting" line shows `<redacted>`.
 _SECRET_ARG_FLAGS = ("--api-key",)
 # The bearer token of the document-tools service (#120). Without one, any local process could
@@ -550,6 +550,10 @@ class ResolvedCommand:
     # Likewise for this run's projects token (see projects_token()), for a spec with
     # `projects_token: true`.
     projects_token_env: str = ""
+    # Run by Service.start() before every start after the first: the first follows the
+    # resolution that already did the same check. llama-server uses it to check its model against
+    # the pin again at a crash restart (#382). Raises ValueError or OSError to refuse the start.
+    before_restart: Callable[[], None] | None = field(default=None, compare=False, repr=False)
 
 
 # tools/setup-llama.py installs llama.cpp under install_dir (tools/llama.yaml) and records the
@@ -1198,7 +1202,11 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     # `--api-key-file` in extra_args adds keys of the operator's own: llama-server accepts those
     # and this one (b11803), so they cannot lock the platform's own services out.
     return ResolvedCommand(
-        cmd=cmd, cwd=REPO_ROOT, env=spec.get("env") or {}, llama_key_env=LLAMA_SERVER_KEY_ENV
+        cmd=cmd,
+        cwd=REPO_ROOT,
+        env=spec.get("env") or {},
+        llama_key_env=LLAMA_SERVER_KEY_ENV,
+        before_restart=lambda: verify_model_pin(name, settings.model, model),
     )
 
 
@@ -1738,6 +1746,9 @@ class Service:
         self._error_generation = 0
         self._error_lock = threading.Lock()
         self._redactor: diagnostics.Redactor | None = None
+        # False until the first start: the resolution just before it did the checks that
+        # `resolved.before_restart` repeats at every later start.
+        self._started_before = False
         # True when a cmd.exe wrapper runs the service (pnpm on Windows).
         self.shell_wrapped = False
         self.policy = policy or RestartPolicy()
@@ -1753,6 +1764,14 @@ class Service:
 
     def start(self) -> bool:
         """Start the child; False when it could not be started at all."""
+        if self._started_before and self.resolved.before_restart is not None:
+            try:
+                self.resolved.before_restart()
+            except (OSError, ValueError) as exc:
+                err(f"{exc} ({self.name} is not restarted)")
+                self.proc = None
+                return False
+        self._started_before = True
         full_env = child_env(self.resolved)
         info(f"starting {self.name}: {loggable_cmd(self.resolved.cmd)}")
         # shell=False everywhere: argv is already a list. On Windows a `.cmd` shim

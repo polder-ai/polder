@@ -25,7 +25,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from polder_launcher import logo
-from polder_launcher.layout import BUNDLE_COMMAND_WINDOWS, Installation, LauncherError
+from polder_launcher.layout import (
+    BUNDLE_COMMAND_WINDOWS,
+    BUNDLE_ENTRY_WINDOWS,
+    Installation,
+    LauncherError,
+)
 from polder_launcher.runall import Runner
 
 SHORTCUT_NAME = "Polder.lnk"
@@ -201,7 +206,7 @@ def remove(installation: Installation, *, platform: str, run: Runner) -> Path | 
             f"the Start menu shortcut {path} starts {starts}, "
             f"not this Polder ({installation.root / BUNDLE_COMMAND_WINDOWS}), so it was left "
             "in place. Run the remove command in the folder it starts, or run "
-            f"`{BUNDLE_COMMAND_WINDOWS} shortcut` here first to point it at this folder."
+            f"`{BUNDLE_ENTRY_WINDOWS} shortcut` here first to point it at this folder."
         )
     try:
         path.unlink()

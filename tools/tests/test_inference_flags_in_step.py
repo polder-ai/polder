@@ -35,7 +35,7 @@ SHARED_FLAGS = (
     "--jinja",
     "--reasoning",
     "--no-slots",
-    "--no-webui",
+    "--no-ui",
     "--no-cors-credentials",
 )
 

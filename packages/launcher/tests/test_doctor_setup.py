@@ -102,7 +102,9 @@ def _no_probe():
 # --- the entry ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("windows", "entry"), [(True, "Polder.cmd"), (False, "./Polder.command")])
+@pytest.mark.parametrize(
+    ("windows", "entry"), [(True, r".\Polder.cmd"), (False, "./Polder.command")]
+)
 def test_a_bundle_names_its_double_click_entry(bundle, windows, entry):
     assert doctor.bundle_entry(bundle, windows=windows) == entry
 

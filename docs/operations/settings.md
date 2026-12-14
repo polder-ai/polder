@@ -93,7 +93,7 @@ the upload. Both are recorded in the audit log, and both are refused while the s
 [locked](#lock-the-settings).
 
 On Windows, the status icon in the taskbar shows the new logo within a minute, and the Start menu
-shortcut shows it after you run `Polder.cmd shortcut` again (see
+shortcut shows it after you run `.\Polder.cmd shortcut` again (see
 [Install](../install.md#windows-start-polder-from-the-start-menu)). The icon of `Polder.app` on
 macOS does not change: Polder never modifies its own app, which a signature would forbid.
 

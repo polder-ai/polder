@@ -349,7 +349,7 @@ def test_llama_server_gets_model_loopback_port_and_extra_args(monkeypatch, tmp_p
         "--port",
         "8005",
         "--no-slots",
-        "--no-webui",
+        "--no-ui",
         "--no-cors-credentials",
         "-x",
     ]

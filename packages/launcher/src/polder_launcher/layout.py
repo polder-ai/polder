@@ -44,7 +44,10 @@ CONSOLE_LOG_NAME = "run-all.console.log"
 #: How a checkout runs the `polder` command, as the messages name it.
 CHECKOUT_COMMAND = "uv run polder"
 #: How a bundle runs it: its double-click entries (deploy/bundle/) take the command as argument.
+#: ``BUNDLE_COMMAND_WINDOWS`` is the file; messages name it as ``BUNDLE_ENTRY_WINDOWS``, with
+#: the ``.\`` PowerShell needs to run a script in the current folder (cmd.exe accepts it too).
 BUNDLE_COMMAND_WINDOWS = "Polder.cmd"
+BUNDLE_ENTRY_WINDOWS = ".\\" + BUNDLE_COMMAND_WINDOWS
 BUNDLE_COMMAND_POSIX = "./Polder.command"
 #: In a bundle, the interpreter ignores PYTHON* variables (-E: PYTHONPATH, PYTHONHOME) and the
 #: user's site-packages (-s), so another installation cannot shadow the bundle's packages. Not
@@ -170,12 +173,12 @@ class Installation:
         """How a user runs ``polder <command>`` here, for messages.
 
         ``uv run polder <command>`` in a checkout; in a bundle its entry script,
-        ``Polder.cmd <command>`` on Windows and ``./Polder.command <command>`` elsewhere.
+        ``.\\Polder.cmd <command>`` on Windows and ``./Polder.command <command>`` elsewhere.
         """
         if not self.bundle.is_bundle:
             return f"{CHECKOUT_COMMAND} {command}"
         is_windows = os.name == "nt" if windows is None else windows
-        entry = BUNDLE_COMMAND_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
+        entry = BUNDLE_ENTRY_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
         return f"{entry} {command}"
 
 

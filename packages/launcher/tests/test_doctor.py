@@ -565,14 +565,14 @@ def test_doctor_names_the_browser_setup_when_models_do_not_fit_in_a_bundle(
 
     [check] = [
         c
-        for c in doctor._profile(installation, lambda: report, "Polder.cmd")
+        for c in doctor._profile(installation, lambda: report, r".\Polder.cmd")
         if "do not fit" in c.text
     ]
 
     assert check.level == doctor.WARN
     assert check.fix == (
-        f"{ADVICE_MEMORY} Stop Polder (`Polder.cmd stop`), remove {installation.state_file}, "
-        "then start Polder with `Polder.cmd` and finish the setup in the browser; choose a "
+        f"{ADVICE_MEMORY} Stop Polder (`.\\Polder.cmd stop`), remove {installation.state_file}, "
+        "then start Polder with `.\\Polder.cmd` and finish the setup in the browser; choose a "
         "profile that fits this hardware."
     )
     assert "setup.py" not in check.fix
@@ -769,7 +769,7 @@ def test_control_and_format_characters_in_the_result_are_dropped_too(installatio
     )
     monkeypatch.setattr(doctor, "check_profile_fit", lambda *_a, **_k: hostile)
 
-    for entry in (None, "Polder.cmd"):
+    for entry in (None, r".\Polder.cmd"):
         record_profile_state("cpu-16gb", _report(10), chosen="auto", path=installation.state_file)
         [check] = [
             c

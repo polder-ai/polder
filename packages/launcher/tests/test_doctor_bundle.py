@@ -256,7 +256,7 @@ def test_other_errors_and_systems_keep_the_generic_fix(complete, error, platform
 
 @pytest.mark.parametrize(
     ("platform", "entry", "other"),
-    [("win32", "Polder.cmd", "Polder.command"), ("darwin", "./Polder.command", "Polder.cmd")],
+    [("win32", r".\Polder.cmd", "Polder.command"), ("darwin", "./Polder.command", "Polder.cmd")],
 )
 def test_the_advice_names_the_entry_of_the_system_it_is_about(complete, platform, entry, other):
     # Whatever system the doctor itself runs on.

@@ -216,6 +216,7 @@ def test_remove_leaves_a_shortcut_that_starts_another_folder(bundle, tmp_path):
         shortcut.remove(bundle, platform="win32", run=FakePowerShell(target=str(other)))
 
     assert str(other) in str(caught.value)
+    assert r"run `.\Polder.cmd shortcut` here first" in str(caught.value)
     assert _link(bundle).is_file()
 
 
@@ -288,7 +289,8 @@ def test_the_cli_adds_and_removes_the_shortcut(bundle):
     assert code == 0
     assert _link(bundle).is_file()
     assert "Start menu" in text
-    assert "--remove" in text
+    # Pasted into PowerShell in the bundle folder, a bare Polder.cmd is not found (#393).
+    assert r"To remove it: .\Polder.cmd shortcut --remove" in text
 
     code, text = _cli(bundle, ["shortcut", "--remove"], run)
     assert code == 0
@@ -312,7 +314,7 @@ def test_doctor_warns_when_the_shortcut_starts_another_folder(bundle, tmp_path):
     (check,) = checks
     assert check.level == doctor.WARN
     assert str(moved) in check.text
-    assert "Polder.cmd shortcut" in check.fix
+    assert r"`.\Polder.cmd shortcut`" in check.fix
 
 
 def test_doctor_accepts_a_shortcut_to_this_bundle(bundle):

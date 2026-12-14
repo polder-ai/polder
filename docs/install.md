@@ -371,7 +371,7 @@ folder is left in place, and the command names that folder: run the command ther
 first run `.\Polder.cmd shortcut` here to point the shortcut at this folder.
 
 The shortcut points at the install folder it was made from. After you move the folder or update to
-a new one, `Polder.cmd doctor` warns that the shortcut starts Polder from another folder; run
+a new one, `.\Polder.cmd doctor` warns that the shortcut starts Polder from another folder; run
 `.\Polder.cmd shortcut` in the new folder to point it there.
 
 ## Windows: the status icon
@@ -475,7 +475,7 @@ interrupts it, the file `logs/tray/tray.log` in the [data folder](#where-your-da
 
 ## Update
 
-1. Stop the running Polder: `Polder.cmd stop` (Windows) or `./Polder.command stop` (macOS) in the
+1. Stop the running Polder: `.\Polder.cmd stop` (Windows) or `./Polder.command stop` (macOS) in the
    **old** install folder.
 2. Optional but wise for a beta: copy your data folder somewhere safe.
 3. Download, verify, and extract the new version into a **new** folder, as above.
@@ -557,7 +557,7 @@ the command apply. While the install folder still carries the mark, `./Polder.co
 `./Polder.command doctor` explain it instead of starting the Python.
 
 **The window says "Port ... is taken by ..."** Another program, or an earlier Polder, uses a
-port that Polder needs. If it is an earlier Polder, run `Polder.cmd stop` (Windows) or
+port that Polder needs. If it is an earlier Polder, run `.\Polder.cmd stop` (Windows) or
 `./Polder.command stop` (macOS) and start again. Otherwise close the program the message names.
 
 **Polder says it is still starting.** The first start can take a few minutes. Run `status` to see

@@ -243,3 +243,89 @@ def test_run_all_starts_a_model_no_entry_covers_with_a_warning(tmp_path, monkeyp
     resolved = run_all.resolve_command("inference", {**spec, "model": "models/own.gguf"})
     assert str(models / "own.gguf") in resolved.cmd
     assert any("is not in tools/models.yaml" in w for w in warnings)
+
+
+class _Child:
+    """A Popen stand-in that stays running with no output."""
+
+    def __init__(self, cmd, **_kwargs):
+        self.cmd = cmd
+        self.stdout = iter(())
+        self.pid = 4242
+
+    def poll(self):
+        return None
+
+
+def test_every_restart_of_llama_server_checks_the_pin_again(tmp_path, monkeypatch, capsys):
+    run_all, models, _inventory, spec = _run_all_with_model(
+        tmp_path, monkeypatch, f'    sha256: "{PIN}"\n'
+    )
+    started: list[_Child] = []
+    monkeypatch.setattr(
+        run_all.subprocess,
+        "Popen",
+        lambda cmd, **kw: started.append(_Child(cmd, **kw)) or started[-1],
+    )
+    checks: list[str] = []
+    real = run_all.verify_model_pin
+
+    def counting(name, model, path, inventory=None):
+        checks.append(name)
+        return real(name, model, path, inventory)
+
+    monkeypatch.setattr(run_all, "verify_model_pin", counting)
+    resolved = run_all.resolve_command("inference", spec)
+    service = run_all.Service("inference", resolved)
+    assert checks == ["inference"], "resolving checks the pin once"
+
+    assert service.start()
+    assert checks == ["inference"], "the first start does not hash the model a second time"
+
+    # A restart after a crash: the cached command is reused, the model is checked again.
+    assert service.start()
+    assert checks == ["inference", "inference"]
+    assert len(started) == 2
+
+    # The model was replaced while llama-server ran: the restart is refused.
+    (models / "m.gguf").write_bytes(b"tampered bytes")
+    capsys.readouterr()
+    assert not service.start()
+    assert len(started) == 2, "no llama-server was started on the changed model"
+    assert service.proc is None
+    err = capsys.readouterr().err
+    assert "inference: m.gguf does not match its pinned SHA-256" in err
+    assert "inference is not restarted" in err
+
+    # The file is the pinned one again: the next restart goes through.
+    (models / "m.gguf").write_bytes(CONTENT)
+    assert service.start()
+    assert len(started) == 3
+
+
+def test_a_refused_restart_goes_through_the_crash_backoff(tmp_path, monkeypatch):
+    run_all, models, _inventory, spec = _run_all_with_model(
+        tmp_path, monkeypatch, f'    sha256: "{PIN}"\n'
+    )
+    started: list[_Child] = []
+    monkeypatch.setattr(
+        run_all.subprocess,
+        "Popen",
+        lambda cmd, **kw: started.append(_Child(cmd, **kw)) or started[-1],
+    )
+    now = [0.0]
+    policy = run_all.parse_restart_policy("inference", {"restart": "on-failure"})
+    service = run_all.Service(
+        "inference", run_all.resolve_command("inference", spec), policy, clock=lambda: now[0]
+    )
+    assert service.start()
+    (models / "m.gguf").write_bytes(b"tampered bytes")
+    service.proc = None  # the child crashed
+    run_all._on_exit(service, 1, lambda: now[0])
+    assert service.restart_pending
+
+    now[0] = 3600.0
+    run_all.supervise_tick([service], lambda: False, clock=lambda: now[0])
+
+    assert len(started) == 1, "the restart did not start llama-server"
+    assert service.restart_pending, "the refusal is a failed start: the next backoff is scheduled"

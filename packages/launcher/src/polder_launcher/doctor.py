@@ -19,7 +19,7 @@ from polder_launcher import shortcut
 from polder_launcher.client import ChannelError, ControlClient, SupervisorState, find_supervisor
 from polder_launcher.layout import (
     BUNDLE_COMMAND_POSIX,
-    BUNDLE_COMMAND_WINDOWS,
+    BUNDLE_ENTRY_WINDOWS,
     CHECKOUT_COMMAND,
     Installation,
 )
@@ -36,7 +36,7 @@ SETUP_AUTO = "python3 tools/setup.py --profile auto"
 
 
 def bundle_entry(installation: Installation, *, windows: bool | None = None) -> str | None:
-    """A bundle's double-click entry (``Polder.cmd``, ``./Polder.command``); None in a checkout.
+    """A bundle's double-click entry (``.\\Polder.cmd``, ``./Polder.command``); None in a checkout.
 
     In a bundle, setup runs in the browser (#48): the first start opens the setup wizard, so the
     advice names the entry instead of ``tools/setup.py``.
@@ -44,7 +44,7 @@ def bundle_entry(installation: Installation, *, windows: bool | None = None) -> 
     if not installation.bundle.is_bundle:
         return None
     is_windows = os.name == "nt" if windows is None else windows
-    return BUNDLE_COMMAND_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
+    return BUNDLE_ENTRY_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
 
 
 def _in_browser(entry: str, verb: str = "start") -> str:

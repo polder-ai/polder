@@ -393,7 +393,7 @@ uv run python tools/setup-llama.py --active-server    # prints JSON; "server" is
 uv run python tools/download-models.py verify --only <model name>
 export LLAMA_API_KEY="$(openssl rand -hex 16)"
 <path to llama-server> --model models/<model file>.gguf --ctx-size 16384 \
-  --n-gpu-layers 99 --host 127.0.0.1 --port 8099 --no-webui --no-slots \
+  --n-gpu-layers 99 --host 127.0.0.1 --port 8099 --no-ui --no-slots \
   --no-cors-credentials --verbose
 ```
 

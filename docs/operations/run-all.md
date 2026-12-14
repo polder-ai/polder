@@ -75,7 +75,7 @@ the internet, allow it once with `Unblock-File .\polder.ps1`, or for one PowerSh
 
 ### Windows status icon
 
-`polder tray` (`Polder.cmd tray` in a bundle) starts `polder_launcher.tray_win32` with the
+`polder tray` (`.\Polder.cmd tray` in a bundle) starts `polder_launcher.tray_win32` with the
 windowless `pythonw.exe` when there is one, in its own process outside the caller's console and
 job, so closing the terminal or stopping run-all does not end it. A named mutex per user and
 installation keeps it to one icon. Every few seconds it reads the run file and `GET /status` over
@@ -246,7 +246,7 @@ service with an API key:
 - Without the key llama-server answers only `/health` and `/v1/health`; every other route,
   `/v1/models` and `/props` included, answers 401.
 - run-all also passes `--no-slots` (no `/slots` endpoint, which shows the prompts in progress),
-  `--no-webui`, and `--no-cors-credentials` (llama-server then no longer reflects a page's
+  `--no-ui`, and `--no-cors-credentials` (llama-server then no longer reflects a page's
   `Origin`), before `extra_args`, so the opposite flag in `extra_args` turns each back on.
 - A key of your own: `--api-key-file <path>` in `extra_args` adds the keys in that file, and
   llama-server accepts them as well as run-all's key. `--api-key <key>` does the same, but puts
@@ -304,7 +304,7 @@ Each entry under `services:` has a `type`, which selects one handler in `SERVICE
 |---|---|---|
 | `uv` | `uv run --no-sync <command> <args>` | `command`, `args` |
 | `pnpm` | `pnpm --filter <filter> run <script>` | `filter` (empty = root script), `script` |
-| `llama-server` | `llama-server --model … --host 127.0.0.1 --port … --no-slots --no-webui --no-cors-credentials` | `model`, `port`, `ctx_size`, `from_profile`, `extra_args` |
+| `llama-server` | `llama-server --model … --host 127.0.0.1 --port … --no-slots --no-ui --no-cors-credentials` | `model`, `port`, `ctx_size`, `from_profile`, `extra_args` |
 | `ollama` | `ollama <args>` | `args` (default `serve`) |
 | `caddy` | `caddy run --config <caddyfile>` | `caddyfile` |
 | `command` | an explicit argv | `argv` |

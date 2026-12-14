@@ -81,6 +81,11 @@ PROGRESS_EVERY_S = 15.0
 STATE_EVERY_S = 2.0
 #: run-all's states of a service that exited: it restarts it, or its restart budget is spent.
 FAILED_STATES = ("restarting", "stays down")
+#: How run-all's `skipped` reason of a service starts when it could not resolve the service's
+#: command: a missing llama-server or model, or a model that does not match its pin (#388).
+#: Unlike the other skips (no config file, another program serves it, not needed), nothing
+#: chose it: the service should run and does not.
+CONFIG_PROBLEM_PREFIX = "configuration problem: "
 #: A packaged installation prepares its data directory with the helpers of setup.
 SETUP_TOOL = Path("tools") / "setup.py"
 _SETUP_MODULE = "polder_setup_for_launcher"
@@ -548,6 +553,10 @@ def _wait_until_ready(
         if mine and info is not None and (gateway_up or ctx.clock() >= next_state):
             next_state = ctx.clock() + STATE_EVERY_S
             body = _supervisor_status(info)
+            refused = _refused_services(body)
+            if refused:
+                _say_not_started(ctx, installation, refused)
+                return EXIT_FAILED
             gateway = _gateway_service(body)
             if gateway is not None and _answers(gateway):
                 answered.add(str(gateway.get("name")))
@@ -675,6 +684,44 @@ def _in_words(names: list[str]) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def _refused_services(body: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """The services run-all did not start for a configuration problem: (name, the problem).
+
+    A service whose model run-all refused (it does not match its pin, or is missing) is not in
+    ``services`` at all, so the states `start` waits for never show it (#388).
+    """
+    if not body:
+        return []
+    refused: list[tuple[str, str]] = []
+    for entry in body.get("skipped") or []:
+        if not isinstance(entry, dict):
+            continue
+        reason = entry.get("reason")
+        if isinstance(reason, str) and reason.startswith(CONFIG_PROBLEM_PREFIX):
+            refused.append((str(entry.get("name")), reason.removeprefix(CONFIG_PROBLEM_PREFIX)))
+    return refused
+
+
+def _say_not_started(
+    ctx: Context, installation: Installation, refused: list[tuple[str, str]]
+) -> None:
+    """Why `start` fails: run-all did not start these services, and its reason for each."""
+    names = _in_words([name for name, _reason in refused])
+    ctx.out(f"Polder started, but not {names}:")
+    for _name, reason in refused:
+        ctx.out(f"  {reason}")
+    _say_look_then_restart(ctx, installation, "it" if len(refused) == 1 else "them")
+
+
+def _say_look_then_restart(ctx: Context, installation: Installation, without: str = "it") -> None:
+    ctx.out(
+        f"Polder keeps running without {without}, so you can look: "
+        f"`{installation.polder_command('logs')}` shows what it printed, "
+        f"`{installation.polder_command('status')}` what runs. Fix the cause, then run "
+        f"`{installation.polder_command('stop')}` and start Polder again."
+    )
+
+
 def _say_start_failed(
     ctx: Context, installation: Installation, service: dict[str, Any], label: str
 ) -> None:
@@ -686,12 +733,7 @@ def _say_start_failed(
         ctx.out(f"  {error}")
     else:
         ctx.out(f"{label} could not start ({state}).")
-    ctx.out(
-        "Polder keeps running without it, so you can look: "
-        f"`{installation.polder_command('logs')}` shows what it printed, "
-        f"`{installation.polder_command('status')}` what runs. Fix the cause, then run "
-        f"`{installation.polder_command('stop')}` and start Polder again."
-    )
+    _say_look_then_restart(ctx, installation)
 
 
 def _progress(info: Any) -> list[str]:
@@ -947,7 +989,10 @@ def cmd_shortcut(args: argparse.Namespace, ctx: Context) -> int:
         return EXIT_OK
     made = shortcut.create(installation, platform=ctx.platform, run=ctx.run)
     ctx.out(f"Added Polder to the Start menu: {made.path}")
-    ctx.out("Type Polder in Windows search to start it. To remove it: Polder.cmd shortcut --remove")
+    ctx.out(
+        "Type Polder in Windows search to start it. "
+        f"To remove it: {installation.polder_command('shortcut', windows=True)} --remove"
+    )
     return EXIT_OK
 
 

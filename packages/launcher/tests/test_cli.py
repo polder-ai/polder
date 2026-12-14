@@ -104,6 +104,9 @@ class FakeSupervisor:
             {"name": "inference", "state": "running", "health": "down", "port": 8005},
             {"name": "api", "state": "running", "health": "ok", "port": 3000},
         ]
+        self.skipped: list[dict[str, str]] = [
+            {"name": "jira-agent", "reason": "agents/jira/config.yaml does not exist"}
+        ]
         self.channel = ControlChannel(self)
         if publish:
             self.publish()
@@ -139,7 +142,7 @@ class FakeSupervisor:
             },
             "gateway_url": GATEWAY,
             "services": self.services,
-            "skipped": [{"name": "jira-agent", "reason": "agents/jira/config.yaml does not exist"}],
+            "skipped": self.skipped,
             "index": [{"service": "filesystem-agent", "via": "pipeline", "state": "done", "rc": 0}],
         }
 
@@ -1230,6 +1233,79 @@ def test_start_stops_waiting_when_a_service_it_waits_for_fails_before_it_answere
     assert recorder.opened == []
     assert installation.run_file.exists(), "Polder keeps running for `polder status` and logs"
     assert not any(call.startswith("stop") for call in starting.calls)
+
+
+PIN_REFUSED = (
+    "inference: Qwen3.5-4B-Q4_K_M.gguf does not match its pinned SHA-256 in tools/models.yaml "
+    "(expected aa, got bb). The file is damaged or was replaced; download it again."
+)
+
+
+def test_start_fails_when_run_all_refused_a_model_that_does_not_match_its_pin(
+    installation, starting, monkeypatch
+):
+    """run-all skips a service it cannot resolve; the service is then not in `services` (#388)."""
+    _record(installation)
+    starting.services = _waits_for("running", "ok")  # the gateway and fusion answer
+    starting.skipped.append(
+        {"name": "inference", "reason": f"configuration problem: {PIN_REFUSED}"}
+    )
+    recorder = Recorder()
+
+    code, elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="120", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_FAILED
+    assert elapsed < 10, "the launcher waited for the timeout"
+    assert "Polder started, but not inference:" in recorder.lines
+    assert f"  {PIN_REFUSED}" in recorder.lines, "names the model and the fix (download it again)"
+    assert "Polder keeps running without it, so you can look:" in recorder.text
+    assert "`uv run polder stop`" in recorder.text
+    assert "Polder is ready" not in recorder.text
+    assert recorder.opened == []
+    assert installation.run_file.exists(), "Polder keeps running for `polder status` and logs"
+    assert not any(call.startswith("stop") for call in starting.calls)
+
+
+def test_start_names_every_service_run_all_refused(installation, starting, monkeypatch):
+    _record(installation)
+    starting.services = _waits_for("running", "ok")
+    starting.skipped += [
+        {"name": "inference", "reason": f"configuration problem: {PIN_REFUSED}"},
+        {"name": "embedding-shared", "reason": "configuration problem: model not found"},
+    ]
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="20", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_FAILED
+    assert "Polder started, but not inference and embedding-shared:" in recorder.lines
+    assert "  embedding-shared: model not found" not in recorder.lines
+    assert "  model not found" in recorder.lines
+    assert "Polder keeps running without them, so you can look:" in recorder.text
+
+
+def test_start_is_ready_when_run_all_skips_a_service_on_purpose(
+    installation, starting, monkeypatch
+):
+    """A missing config file, another program on the port, or an unneeded service is no failure."""
+    _record(installation)
+    starting.services = _waits_for("running", "ok")
+    starting.skipped += [
+        {"name": "ollama", "reason": "127.0.0.1:11434 is already served by another program"},
+        {"name": "jira-agent", "reason": "agents/jira/config.yaml does not exist"},
+    ]
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="20", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_OK
+    assert f"Polder is ready: {GATEWAY}" in recorder.lines
 
 
 def test_start_keeps_waiting_when_a_service_restarts_after_it_answered(
