@@ -286,8 +286,8 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [x] Errors from a setup job are shown in the page language. Job step names and the reason for a
       refused folder path are translated since beta.4
       ([#261](https://github.com/polder-ai/polder/issues/261))
-- [ ] The setup wizard asks for the answer language, prefilled with the page language. Until then a
-      new installation answers in English, also when the web app is in Dutch
+- [x] The setup wizard asks for the answer language, prefilled with the page language, so a new
+      installation answers in the language of the page it was set up in
       ([#431](https://github.com/polder-ai/polder/issues/431))
 - [x] Questions about a Mermaid diagram get an answer, and the chat draws Mermaid blocks: a
       Mermaid block in a Markdown source stays in one chunk. Diagrams in a PDF or an image are not
@@ -351,7 +351,7 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           ([#390](https://github.com/polder-ai/polder/issues/390))
     - [x] Bring the `chat-routes` bundle back under its size warning
           ([#398](https://github.com/polder-ai/polder/issues/398))
-- [ ] Housekeeping: fix the open Dependabot alerts for `minimatch` and `css-what`
+- [x] Housekeeping: fix the open Dependabot alerts for `minimatch` and `css-what`
       ([#392](https://github.com/polder-ai/polder/issues/392)), and fix the flaky tests on Windows
       and the macOS timing test ([#395](https://github.com/polder-ai/polder/issues/395))
 
