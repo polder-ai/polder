@@ -60,7 +60,59 @@
       "download": "download {{ download }}, about {{ disk }} free advised, about {{ minutes }} min at {{ speed }} Mbit/s",
       "choose": "Profile to use",
       "confirm": "Use this profile",
-      "none": "No hardware profile fits this computer. Try again, or see the documentation for the hardware profiles."
+      "none": "No hardware profile fits this computer. Try again, or see the documentation for the hardware profiles.",
+      "reason": {
+        "recommended": "Recommended: {{ profile }}. This computer has {{ memory }} and {{ gpu }}, so {{ because }}",
+        "noMatch": "No profile matches this computer, which has {{ memory }} and {{ gpu }}.",
+        "memory": "{{ gb }} GB of memory",
+        "memoryUnknown": "an unknown amount of memory",
+        "fitsBest": "this profile fits it best.",
+        "gpu": {
+          "none": "no graphics processor {{ product }} can use",
+          "unified": "a graphics processor that shares that memory ({{ name }})",
+          "dedicated": "a graphics processor with {{ gb }} GB of its own memory ({{ name }})",
+          "other": "a graphics processor ({{ name }})"
+        }
+      },
+      "profiles": {
+        "amd-unified-64gb": "it runs the language model and the embeddings on the graphics processor through Vulkan, which answers about two to three times faster than the processor alone.",
+        "apple-silicon-16gb": "it runs a small language model and the embeddings on the graphics processor through Metal.",
+        "apple-silicon-32gb": "it runs the language model and the embeddings on the graphics processor through Metal.",
+        "apple-silicon-48gb": "it runs a large language model and the embeddings on the graphics processor through Metal.",
+        "apple-silicon-64gb": "it runs a large language model and the embeddings on the graphics processor through Metal, and keeps room for your other apps.",
+        "cpu-16gb": "it runs the language model on the processor (on a Mac, on its graphics processor through Metal) and works on any computer with 16 GB of memory or more."
+      },
+      "warnings": {
+        "tie": "The profiles {{ profiles }} match this computer equally well; {{ profile }} is used. Make one of them more specific.",
+        "fallback": "No profile matches this computer; {{ profile }} is used as the fallback.",
+        "near_miss": "{{ profile }} fits this computer except for its memory: it is for {{ range }} and this computer shows {{ memory }}.",
+        "below_floor": "{{ profile }} is meant for at least {{ floor }} GB of memory and this computer shows {{ memory }}: expect slow answers, and large models may not fit.",
+        "backends_inferred": "llama.cpp was not asked which devices it can use, so the graphics backends were inferred from the graphics hardware.",
+        "llama_lists_no_gpu": "The installed llama.cpp build lists no graphics device although this computer has one; a build for its graphics backend may be faster.",
+        "probes_failed": "Some hardware checks failed; the recommendation may be off.",
+        "hardware_changed": "This computer's hardware changed since {{ profile }} was chosen ({{ changes }}). {{ product }} keeps {{ profile }} until you confirm a profile.",
+        "recorded_unavailable": "The recorded profile {{ profile }} is not available here; choose a profile.",
+        "recorded_differs": "This computer uses {{ profile }}; the recommendation is {{ recommended }}. Choose it below to switch."
+      },
+      "range": {
+        "between": "{{ min }}-{{ max }} GB",
+        "atLeast": "at least {{ min }} GB",
+        "atMost": "at most {{ max }} GB"
+      },
+      "shows": {
+        "gb": "{{ gb }} GB",
+        "unknown": "an unknown amount"
+      },
+      "change": {
+        "os": "operating system {{ before }} → {{ after }}",
+        "arch": "architecture {{ before }} → {{ after }}",
+        "cpu": "processor {{ before }} → {{ after }}",
+        "memory_gb": "memory {{ before }} GB → {{ after }} GB",
+        "gpus": "graphics {{ before }} → {{ after }}",
+        "none": "none",
+        "join": "{{ first }}; {{ rest }}",
+        "unknown": "details differ"
+      }
     },
     "models": {
       "title": "Install the models",
@@ -108,7 +160,11 @@
       "copyHint": "To copy the path of a folder: on Windows 11, right-click the folder and choose \"Copy as path\" (on Windows 10, hold Shift while you right-click), or select it and press Ctrl+Shift+C; on macOS, hold Option, right-click the folder, and choose \"Copy “name” as Pathname\"; on Linux, open the folder in the file manager, press Ctrl+L, and copy the path. Paste it here; quotes around the path are removed.",
       "use": "Use this folder",
       "keep": "Keep the sample documents for now",
-      "office": "{{ product }} reads older Word and Excel files (.doc, .xls) with its built-in readers. If LibreOffice is installed, you can later let {{ product }} use it for these files under Administration > Settings > Older Office files. That works only where {{ product }} can block LibreOffice's network access: on macOS, and on Linux with bubblewrap, not on Windows. {{ product }} does not switch it on by itself."
+      "office": "{{ product }} reads older Word and Excel files (.doc, .xls) with its built-in readers. If LibreOffice is installed, you can later let {{ product }} use it for these files under Administration > Settings > Older Office files. That works only where {{ product }} can block LibreOffice's network access: on macOS, and on Linux with bubblewrap, not on Windows. {{ product }} does not switch it on by itself.",
+      "warnings": {
+        "folder_on_share": "{{ path }} is on a network share: indexing is slower, and stops while the share cannot be reached.",
+        "folder_leads_to_share": "{{ path }} leads to {{ target }}, which is on a network share: indexing is slower, and stops while the share cannot be reached."
+      }
     },
     "finish": {
       "title": "Start {{ product }}",
@@ -192,6 +248,7 @@
     "rate": "{{ rate }}",
     "eta": "about {{ eta }} left",
     "failed": "This step failed:",
+    "errorText": "{{ text }}",
     "cancel": "Cancel",
     "steps": {
       "hardware": "Checking this computer.",
@@ -208,6 +265,55 @@
       "filesystem-root": "Saving the documents folder.",
       "restart": "Restarting the services.",
       "benchmark": "Testing this computer (at most a few minutes)."
+    },
+    "errors": {
+      "benchmark_models_missing": "The models of the profile {{ profile }} are not on this computer yet.",
+      "benchmark_no_profile": "Choose a profile first: no profile is recorded or recommended.",
+      "benchmark_not_serving": "The profile {{ profile }} only builds indexes and answers no questions.",
+      "configs_not_created": "The configuration file {{ path }} could not be created.",
+      "folder_contains_protected": "{{ path }} contains {{ place }} ({{ where }}), which holds {{ product }}'s own configuration and keys. Choose a folder that does not contain it.",
+      "folder_inside_protected": "{{ path }} is inside {{ place }} ({{ where }}), which holds {{ product }}'s own configuration and keys. Choose a folder outside it.",
+      "folder_leads_to_device": "{{ path }} leads to {{ target }}, a device path. Choose an ordinary folder.",
+      "folder_leads_to_share": "{{ path }} leads to {{ target }}, on a network share, which is not accepted here.",
+      "folder_leads_to_webdav": "{{ path }} leads to {{ target }}, a folder behind a web address (WebDAV), which is refused. Choose a folder on this computer or on a network share.",
+      "folder_missing": "{{ path }} does not exist. Check the path and try again.",
+      "folder_not_a_folder": "{{ path }} is not a folder.",
+      "folder_unreadable": "{{ path }} cannot be read.",
+      "job_crashed": "This step could not run.",
+      "libreoffice_check_profile": "The check profile for LibreOffice could not be written.",
+      "libreoffice_exit_status": "LibreOffice stopped with status {{ status }}.",
+      "libreoffice_no_path": "No path to LibreOffice is set.",
+      "libreoffice_not_a_file": "That path is not a file.",
+      "libreoffice_not_absolute": "The path to LibreOffice must be a full path.",
+      "libreoffice_not_executable": "That file is not a program that can be started.",
+      "libreoffice_not_found": "There is no LibreOffice program at that path.",
+      "libreoffice_not_libreoffice": "The program did not answer like LibreOffice.",
+      "libreoffice_not_on_path": "{{ name }} was not found on the PATH.",
+      "libreoffice_on_share": "LibreOffice on a network share is not used.",
+      "libreoffice_other_owner": "The program or its folder belongs to another user.",
+      "libreoffice_restart_failed": "The LibreOffice setting is saved, but the documents agent did not restart. Restart {{ product }}.",
+      "libreoffice_start_failed": "LibreOffice could not be started.",
+      "libreoffice_timeout": "LibreOffice did not answer within {{ seconds }} s and was stopped.",
+      "libreoffice_unconfined": "{{ product }} cannot block LibreOffice's network access on this computer, so LibreOffice cannot be switched on.",
+      "libreoffice_unconfined_not_started": "{{ product }} cannot block LibreOffice's network access on this computer, so LibreOffice is not started.",
+      "libreoffice_unusable_path": "That is not a usable path.",
+      "libreoffice_writable_by_others": "Other users can change the program or its folder.",
+      "libreoffice_wrong_name": "The program must be named {{ names }}, not {{ name }}.",
+      "no_profiles": "No hardware profiles were found in this installation.",
+      "pack_leads_to_device": "{{ path }} leads to {{ target }}, a device path. Give the ordinary path of the model pack.",
+      "pack_leads_to_share": "{{ path }} leads to {{ target }}, on a network share. Copy the model pack to this computer first.",
+      "pack_leads_to_webdav": "{{ path }} leads to {{ target }}, behind a web address (WebDAV), which is refused.",
+      "pack_missing": "{{ path }} does not exist or is not a file.",
+      "pack_not_zip": "{{ path }} leads to {{ target }}, which is not a .zip file.",
+      "pack_unreadable": "{{ path }} cannot be read.",
+      "reload_failed": "The models are installed, but {{ product }} could not restart its services. Restart {{ product }}.",
+      "restart_failed": "The folder is saved, but the documents agent did not restart. Restart {{ product }}.",
+      "timed_out": "This took too long and was stopped."
+    },
+    "places": {
+      "installation": "the {{ product }} installation",
+      "data_dir": "{{ product }}'s data directory",
+      "other": "a folder of {{ product }}"
     }
   },
   "path": {

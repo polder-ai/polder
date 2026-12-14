@@ -413,6 +413,8 @@ def test_a_step_past_its_time_limit_is_killed_and_the_job_fails(tmp_path):
     assert time.monotonic() - started < 15
     assert job["state"] == "failed"
     assert job["error"] == "the search for model packs did not finish within 0.5 s"
+    # The reason as a code for the page language (#261), with the limit.
+    assert (job["error_code"], job["error_params"]) == ("timed_out", {"seconds": 0.5})
     assert job["result"] is None
     assert not marker.exists()
 

@@ -442,6 +442,74 @@ describe('setup HTTP API', () => {
       });
     });
 
+    it('passes on the code of a job error with its values, checked (#261)', async () => {
+      channel.routes.set('GET /jobs/*', () => ({
+        status: 200,
+        body: {
+          id: 'j2',
+          kind: 'filesystem-root',
+          state: 'failed',
+          progress: null,
+          result: null,
+          error: 'filesystem-root: /x/gone does not exist',
+          error_code: 'folder_missing',
+          error_params: {
+            path: '/x/gone\n(typed)',
+            seconds: 2.5,
+            ok: true,
+            none: null,
+            'Bad-Name': 'dropped',
+            nested: { a: 1 },
+            list: ['a'],
+            huge: 'y'.repeat(5000),
+          },
+          started_at: '2026-11-18T10:00:00+00:00',
+          ended_at: '2026-11-18T10:00:01+00:00',
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/j2'));
+      expect(res.status).toBe(200);
+      expect(res.body.error).toBe('filesystem-root: /x/gone does not exist');
+      expect(res.body.errorCode).toBe('folder_missing');
+      expect(res.body.errorParams).toEqual({
+        path: '/x/gone (typed)',
+        seconds: 2.5,
+        ok: true,
+        none: null,
+        huge: 'y'.repeat(1024),
+      });
+      expect(res.body).not.toHaveProperty('error_code');
+      expect(res.body).not.toHaveProperty('error_params');
+    });
+
+    it('leaves out an error code of another shape, or one without an error', async () => {
+      let body: Record<string, unknown> = {
+        id: 'j3',
+        kind: 'filesystem-root',
+        state: 'failed',
+        error: 'filesystem-root: odd',
+        error_code: '<b>Folder</b>',
+        error_params: { path: '/x' },
+      };
+      channel.routes.set('GET /jobs/*', () => ({ status: 200, body }));
+      await start();
+      let res = await asAdmin(request(server()).get('/api/setup/jobs/j3'));
+      expect(res.body.error).toBe('filesystem-root: odd');
+      expect(res.body).not.toHaveProperty('errorCode');
+      expect(res.body).not.toHaveProperty('errorParams');
+
+      body = {
+        id: 'j3',
+        kind: 'filesystem-root',
+        state: 'succeeded',
+        error: null,
+        error_code: 'x',
+      };
+      res = await asAdmin(request(server()).get('/api/setup/jobs/j3'));
+      expect(res.body).not.toHaveProperty('errorCode');
+    });
+
     it('maps an unknown job to 404 `job_not_found`', async () => {
       await start();
       const res = await asAdmin(request(server()).get('/api/setup/jobs/gone'));
@@ -871,6 +939,48 @@ describe('setup HTTP API', () => {
         enforced: false,
         method: 'unknown',
         problem: 'no bwrap (here)',
+      });
+    });
+
+    it('passes on the codes of an unusable program and of a missing block (#261)', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [
+          found({
+            version: null,
+            error: 'Polder cannot block it',
+            error_code: 'libreoffice_unconfined_not_started',
+            error_params: { problem_code: 'windows', 'x-y': 1 },
+          }),
+          // A code next to a usable program, or of another shape, is dropped.
+          found({ error_code: 'libreoffice_not_found' }),
+          found({ version: null, error: 'odd', error_code: 'Not A Code' }),
+        ],
+        current: null,
+        confinement: {
+          enforced: false,
+          method: 'none',
+          problem: 'Windows offers no way',
+          problem_code: 'windows',
+        },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result.installations).toEqual([
+        {
+          path: SOFFICE,
+          version: null,
+          error: 'Polder cannot block it',
+          error_code: 'libreoffice_unconfined_not_started',
+          error_params: { problem_code: 'windows' },
+        },
+        { path: SOFFICE, version: VERSION, error: null },
+        { path: SOFFICE, version: null, error: 'odd' },
+      ]);
+      expect(res.body.result.confinement).toEqual({
+        enforced: false,
+        method: 'none',
+        problem: 'Windows offers no way',
+        problem_code: 'windows',
       });
     });
 

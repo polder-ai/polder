@@ -103,6 +103,25 @@ export interface HardwareReport {
   schema_version: number;
 }
 
+/* ---- codes for texts in the page language (#261, #391) ------------- */
+
+/**
+ * The values that go with a code: at most SETUP_MAX_CODE_PARAMS, each named as
+ * SETUP_CODE_PARAM_PATTERN. A string can be a path the administrator typed; a page shows it as
+ * plain text.
+ */
+export type SetupCodeParams = Record<string, string | number | boolean | null>;
+
+/**
+ * A warning with its code (SETUP_CODE_PATTERN), so a page can say it in its own language;
+ * `text` is the English warning, which a page shows for a code it does not know.
+ */
+export interface SetupWarningDetail {
+  code: string;
+  params: SetupCodeParams;
+  text: string;
+}
+
 /* ---- profile recommendation (polder_sdk.profile select --json) ----- */
 
 /**
@@ -119,14 +138,55 @@ export interface ProfileCandidate {
 }
 
 /**
+ * The values of the recommendation sentence (`reason_params`, #391). `gpu` says which graphics
+ * phrase applies: `none` (no graphics processor Polder can use), `unified` (shares the
+ * computer's memory), `dedicated` (with `gpu_memory_gb` of its own) or `other`. `because` is the
+ * profile's own English ending of the sentence; `role` is set for `no_match`.
+ */
+export interface ProfileReasonParams {
+  memory_gb: number | null;
+  gpu: 'none' | 'unified' | 'dedicated' | 'other';
+  gpu_name: string | null;
+  gpu_memory_gb: number | null;
+  profile?: string;
+  because?: string;
+  role?: string | null;
+}
+
+/** One field of a hardware change (`hardware_changed` warning): `gpus` holds a list of names. */
+export interface ProfileHardwareChange {
+  field: 'os' | 'arch' | 'cpu' | 'memory_gb' | 'gpus';
+  before: string | number | string[] | null;
+  after: string | number | string[] | null;
+}
+
+/**
+ * A selection warning with its code (`polder_sdk.profile.SELECTION_WARNING_CODES`) and values;
+ * `params.changes` of `hardware_changed` is a list of ProfileHardwareChange.
+ */
+export interface ProfileWarningDetail {
+  code: string;
+  params: Record<string, string | number | boolean | null | ProfileHardwareChange[]>;
+  text: string;
+}
+
+/**
  * The outcome of profile selection (`Selection.to_dict()` plus `state_file`). `profile_id` is
  * the recommendation of the match rules; `profile_to_use` is what automatic selection applies
  * now (null when the user must choose: `needs_confirmation`).
  */
 export interface ProfileRecommendation {
   profile_id: string | null;
-  /** A sentence that explains the choice in terms of memory and graphics hardware. */
+  /** A sentence that explains the choice in terms of memory and graphics hardware, in English. */
   reason: string;
+  /**
+   * `reason` as a code (`recommended` or `no_match`) with its values, for a page in another
+   * language (#391). Absent from an older SDK: a page then shows `reason`.
+   */
+  reason_code?: string;
+  reason_params?: ProfileReasonParams;
+  /** `warnings` with their codes, in the same order; absent from an older SDK. */
+  warning_details?: ProfileWarningDetail[];
   candidates: ProfileCandidate[];
   warnings: string[];
   needs_confirmation: boolean;
@@ -172,7 +232,10 @@ export interface SetupFolderResult {
   config: string;
   /** The folder it now indexes. */
   root: string;
+  /** In English. */
   warnings?: string[];
+  /** `warnings` with their codes (`folder_on_share`, `folder_leads_to_share`); absent before. */
+  warning_details?: SetupWarningDetail[];
   /**
    * The services run-all restarted so they read the new folder (the filesystem agent); empty
    * when none ran (setup mode). Absent from an older run-all, which restarts nothing.
@@ -217,6 +280,9 @@ export interface LibreOfficeInstallation {
   version: string | null;
   /** Why this program cannot be used, in English; null when it can. */
   error: string | null;
+  /** `error` as a code (SETUP_CODE_PATTERN) with its values; absent when it has none. */
+  error_code?: string;
+  error_params?: SetupCodeParams;
 }
 
 /** The stored choice (`libreoffice.json` next to the filesystem agent's config). */
@@ -240,6 +306,11 @@ export interface LibreOfficeConfinement {
   method: string;
   /** Why the block is not enforced, in English; absent when it is. */
   problem?: string;
+  /**
+   * `problem` as a code (`polder_sdk.libreoffice.CONFINEMENT_PROBLEM_CODES`); absent when it has
+   * none, or from an older run-all.
+   */
+  problem_code?: string;
 }
 
 /**
@@ -395,6 +466,13 @@ export interface SetupJob extends SetupJobRef {
   result: SetupJobResult | null;
   /** Why the job failed, in English; null otherwise. */
   error: string | null;
+  /**
+   * `error` as a code (SETUP_CODE_PATTERN), so a page can say it in its own language
+   * (`setup.job.errors.<code>` in the web app), with the values it names (#261). Present only
+   * when the job's error has a code; a page shows `error` for a code it does not know.
+   */
+  errorCode?: string;
+  errorParams?: SetupCodeParams;
   /** ISO 8601. */
   startedAt: string | null;
   endedAt: string | null;

@@ -491,6 +491,76 @@ describe('SetupPageComponent', () => {
     expect(gateway.count('POST /api/setup/hardware')).toBe(1);
   });
 
+  /** A hardware result from a newer SDK: the sentence and the warnings with their codes (#391). */
+  const CODED: SetupHardwareResult = {
+    ...HARDWARE,
+    profile_id: 'amd-unified-64gb',
+    profile_to_use: 'amd-unified-64gb',
+    candidates: [{ profile_id: 'amd-unified-64gb', score: 4, matched: ['memory'] }],
+    reason: 'Recommended: amd-unified-64gb. This computer has 96 GB of memory and more.',
+    reason_code: 'recommended',
+    reason_params: {
+      profile: 'amd-unified-64gb',
+      memory_gb: 96,
+      gpu: 'unified',
+      gpu_name: 'AMD Radeon(TM) 8060S Graphics',
+      gpu_memory_gb: null,
+      because: 'it runs the language model on the graphics processor.',
+    },
+    warnings: ['llama.cpp was not asked which devices it can use', 'something newer'],
+    warning_details: [
+      {
+        code: 'backends_inferred',
+        params: {},
+        text: 'llama.cpp was not asked which devices it can use',
+      },
+      { code: 'from_a_newer_sdk', params: {}, text: 'something newer' },
+    ],
+  };
+
+  it('shows the recommendation and the llama.cpp warning in Dutch on a Dutch page (#391)', async () => {
+    localStorage.setItem(LANG_STORAGE_KEY, 'nl');
+    gateway.status(status());
+    gateway.on('POST /api/setup/hardware', ok(job({ state: 'succeeded', result: CODED }), 202));
+    render();
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    const reason = q('recommendation-reason')!.textContent!.replace(/\s+/g, ' ').trim();
+    expect(reason).toBe(
+      'Aanbevolen: amd-unified-64gb. Deze computer heeft 96 GB geheugen en een grafische ' +
+        'processor die dat geheugen deelt (AMD Radeon(TM) 8060S Graphics), dus draaien het ' +
+        'taalmodel en de embeddings op de grafische processor via Vulkan, wat ongeveer twee tot ' +
+        'drie keer sneller antwoordt dan de processor alleen.',
+    );
+    const warnings = [...el().querySelectorAll('[data-testid="hardware-warning"]')].map((w) =>
+      w.textContent!.trim(),
+    );
+    expect(warnings[0]).toContain('llama.cpp is niet gevraagd welke apparaten het kan gebruiken');
+    // A code this page does not know shows the English text as it came.
+    expect(warnings[1]).toBe('something newer');
+  });
+
+  it('keeps the English sentence of an older SDK, and a profile it does not know (#391)', async () => {
+    gateway.status(status());
+    const other: SetupHardwareResult = {
+      ...CODED,
+      reason_params: { ...CODED.reason_params!, profile: 'my-own-profile' },
+    };
+    gateway.on('POST /api/setup/hardware', ok(job({ state: 'succeeded', result: other }), 202));
+    render();
+    await until(() => q('recommendation') !== null, 'the recommendation');
+    // English page: the profile's own English words end the sentence.
+    expect(q('recommendation-reason')!.textContent).toContain(
+      'so it runs the language model on the graphics processor.',
+    );
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    fixture!.detectChanges();
+    expect(q('recommendation-reason')!.textContent).toContain(
+      'dus past dit profiel er het best bij.',
+    );
+  });
+
   it('offers a smaller profile that can run here, marked, and keeps the recommendation selected', async () => {
     gateway.status(status());
     gateway.on(
@@ -1209,6 +1279,109 @@ describe('SetupPageComponent', () => {
     expect(q('summary-folder')!.textContent).toBe('\\\\nas\\docs');
   });
 
+  it('says a refused folder in Dutch, and clears the failed job on the next attempt (#261)', async () => {
+    localStorage.setItem(LANG_STORAGE_KEY, 'nl');
+    gateway.status(ready());
+    gateway.on('GET /api/settings', { status: 503, body: { statusCode: 503 } });
+    render();
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await until(() => step() === 'branding', 'the branding step');
+    await click('branding-skip');
+    await until(() => step() === 'folder', 'the folder step');
+
+    gateway.on(
+      'POST /api/setup/folder',
+      ok({ id: 'fs-9', kind: 'filesystem-root', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/fs-9',
+      ok(
+        job({
+          id: 'fs-9',
+          kind: 'filesystem-root',
+          state: 'failed',
+          progress: progress({
+            step: 'filesystem-root',
+            step_index: 1,
+            steps: 1,
+            file: null,
+            bytes: null,
+          }),
+          error: 'filesystem-root: /Users/example/gone does not exist',
+          errorCode: 'folder_missing',
+          errorParams: { path: '/Users/example/gone' },
+        }),
+      ),
+    );
+    type('folder-path', '/Users/example/gone');
+    await click('folder-set');
+    await until(() => q('job-error-text') !== null, 'the job error');
+    const shown = q('job-error-text')!.textContent!.trim();
+    expect(shown).toBe(
+      '/Users/example/gone bestaat niet. Controleer het pad en probeer het opnieuw.',
+    );
+    expect(shown).not.toContain('filesystem-root');
+
+    // The next attempt is refused by the gateway: only its reason shows, not the old job.
+    gateway.on('POST /api/setup/folder', {
+      status: 400,
+      body: {
+        statusCode: 400,
+        error: 'Bad Request',
+        code: 'invalid',
+        message: 'Invalid setup request: path',
+        fieldErrors: { path: 'must be an absolute path' },
+      },
+    });
+    type('folder-path', 'relative');
+    await click('folder-set');
+    await until(() => q('folder-error') !== null, 'the field error');
+    expect(q('job-error')).toBeNull();
+  });
+
+  it('shows a folder share warning in Dutch when run-all sends its code (#261)', async () => {
+    localStorage.setItem(LANG_STORAGE_KEY, 'nl');
+    gateway.status(ready());
+    gateway.on('GET /api/settings', { status: 503, body: { statusCode: 503 } });
+    render();
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await until(() => step() === 'branding', 'the branding step');
+    await click('branding-skip');
+    await until(() => step() === 'folder', 'the folder step');
+    gateway.on(
+      'POST /api/setup/folder',
+      ok({ id: 'fs-8', kind: 'filesystem-root', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/fs-8',
+      ok(
+        job({
+          id: 'fs-8',
+          kind: 'filesystem-root',
+          state: 'succeeded',
+          result: {
+            config: 'c',
+            root: '//nas.example.test/docs',
+            warnings: ['//nas.example.test/docs is on a network share'],
+            warning_details: [
+              {
+                code: 'folder_on_share',
+                params: { path: '//nas.example.test/docs' },
+                text: '//nas.example.test/docs is on a network share',
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    type('folder-path', '//nas.example.test/docs');
+    await click('folder-set');
+    await until(() => q('folder-warning') !== null, 'the warning');
+    expect(q('folder-warning')!.textContent!.trim()).toBe(
+      '//nas.example.test/docs staat op een netwerkshare: indexeren gaat trager en stopt zolang de share niet bereikbaar is.',
+    );
+  });
+
   it('sends a model pack path pasted with quotes (Windows "Copy as path") without them', async () => {
     gateway.status(status());
     await throughHardware();
@@ -1774,6 +1947,13 @@ describe('SetupPageComponent', () => {
     await until(() => q('benchmark-advice') !== null, 'the advice');
     expect(q('benchmark-numbers')!.textContent).toContain('2.4');
     expect(q('benchmark-numbers')!.textContent).toContain('61.5');
+    expect(q('benchmark-numbers')!.textContent).toContain('3,990 tokens');
+    // A Dutch page writes the numbers the Dutch way.
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    fixture!.detectChanges();
+    expect(q('benchmark-numbers')!.textContent).toContain('na 2,4 s');
+    expect(q('benchmark-numbers')!.textContent).toContain('61,5 tokens per seconde');
+    expect(q('benchmark-numbers')!.textContent).toContain('3.990 tokens');
     expect(q('benchmark-advice')!.getAttribute('data-verdict')).toBe('larger');
     expect(q('benchmark-advice')!.textContent).toContain('apple-silicon-32gb');
     // The test only recommends: nothing else was asked of the gateway.

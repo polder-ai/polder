@@ -128,7 +128,17 @@ ENV_ALLOWLIST_PREFIXES: tuple[str, ...] = ("LC_",)
 
 
 class LibreOfficeError(ValueError):
-    """A path or choice that cannot be used; the message is safe to show to an administrator."""
+    """A path or choice that cannot be used; the message is safe to show to an administrator.
+
+    ``code`` names the reason for a page that says it in its own language (the setup wizard's
+    ``setup.job.errors.<code>``), with the values it needs in ``params``; the message stays the
+    English text. An error without a code has ``code`` None.
+    """
+
+    def __init__(self, message: str, code: str | None = None, **params: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.params: dict[str, Any] = params
 
 
 def _is_windows(system: str) -> bool:
@@ -267,47 +277,63 @@ def check_binary(raw: str, *, allow_bare: bool = False) -> Path:
     and before anything runs it. Nothing is started.
     """
     if not isinstance(raw, str) or not raw.strip():
-        raise LibreOfficeError("no path to LibreOffice is set")
+        raise LibreOfficeError("no path to LibreOffice is set", "libreoffice_no_path")
     if len(raw) > MAX_PATH_CHARS or any(ord(char) < 32 for char in raw):
-        raise LibreOfficeError("that is not a usable path")
+        raise LibreOfficeError("that is not a usable path", "libreoffice_unusable_path")
     text = raw.strip()
     if allow_bare and text == Path(text).name and os.sep not in text and "/" not in text:
         found = shutil.which(text)
         if found is None:
-            raise LibreOfficeError(f"{text!r} was not found on the PATH")
+            raise LibreOfficeError(
+                f"{text!r} was not found on the PATH", "libreoffice_not_on_path", name=text
+            )
         text = found
     path = Path(text)
     if not path.is_absolute():
-        raise LibreOfficeError("the path to LibreOffice must be absolute")
+        raise LibreOfficeError(
+            "the path to LibreOffice must be absolute", "libreoffice_not_absolute"
+        )
+    names = ", ".join(BINARY_NAMES)
     if not _name_ok(path.name):
         raise LibreOfficeError(
-            "the program must be named " + ", ".join(BINARY_NAMES) + f", not {path.name!r}"
+            f"the program must be named {names}, not {path.name!r}",
+            "libreoffice_wrong_name",
+            names=names,
+            name=path.name,
         )
     if _on_network(path):
-        raise LibreOfficeError("LibreOffice on a network share is not used")
+        raise LibreOfficeError("LibreOffice on a network share is not used", "libreoffice_on_share")
     try:
         real = Path(os.path.realpath(path))
         info = real.stat()
     except OSError:
-        raise LibreOfficeError("no LibreOffice program at that path") from None
+        raise LibreOfficeError(
+            "no LibreOffice program at that path", "libreoffice_not_found"
+        ) from None
     if _on_network(real):
-        raise LibreOfficeError("LibreOffice on a network share is not used")
+        raise LibreOfficeError("LibreOffice on a network share is not used", "libreoffice_on_share")
     if not _name_ok(real.name):
         raise LibreOfficeError(
-            "the program must be named "
-            + ", ".join(BINARY_NAMES)
-            + f" after its links are followed, not {real.name!r}"
+            f"the program must be named {names} after its links are followed, not {real.name!r}",
+            "libreoffice_wrong_name",
+            names=names,
+            name=real.name,
         )
     if not stat.S_ISREG(info.st_mode):
-        raise LibreOfficeError("that path is not a file")
+        raise LibreOfficeError("that path is not a file", "libreoffice_not_a_file")
     if not os.access(real, os.X_OK):
-        raise LibreOfficeError("that file is not executable")
+        raise LibreOfficeError("that file is not executable", "libreoffice_not_executable")
     if sys.platform != "win32":
         folder = real.parent.stat()
         if not (_owner_ok(info) and _owner_ok(folder)):
-            raise LibreOfficeError("the program or its folder belongs to another user")
+            raise LibreOfficeError(
+                "the program or its folder belongs to another user", "libreoffice_other_owner"
+            )
         if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or folder.st_mode & stat.S_IWOTH:
-            raise LibreOfficeError("the program or its folder can be changed by other users")
+            raise LibreOfficeError(
+                "the program or its folder can be changed by other users",
+                "libreoffice_writable_by_others",
+            )
     return real
 
 
@@ -315,7 +341,9 @@ def parse_version(output: str) -> str:
     """The version in the output of ``soffice --version``; raises when it is not LibreOffice."""
     found = _VERSION_LINE.search(output[:_OUTPUT_CAP])
     if found is None:
-        raise LibreOfficeError("the program did not answer like LibreOffice")
+        raise LibreOfficeError(
+            "the program did not answer like LibreOffice", "libreoffice_not_libreoffice"
+        )
     return found.group(1)
 
 
@@ -646,21 +674,40 @@ class Confinement:
     """Whether LibreOffice can run without network on this computer, and how.
 
     ``method`` is ``sandbox-exec`` (macOS), ``bwrap`` (Linux) or ``none``; ``problem`` says, in
-    English, why the block is not enforced. ``prefix`` is what :func:`confine` puts in front of
-    the command line.
+    English, why the block is not enforced, and ``problem_code`` names that reason for a page
+    in another language (:data:`CONFINEMENT_PROBLEM_CODES`). ``prefix`` is what
+    :func:`confine` puts in front of the command line.
     """
 
     enforced: bool
     method: str
     problem: str | None = None
     prefix: tuple[str, ...] = field(default=(), repr=False)
+    problem_code: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """``{enforced, method, problem?}``: the ``confinement`` field of ``find-libreoffice``."""
+        """The ``confinement`` field of ``find-libreoffice``.
+
+        ``{enforced, method, problem?, problem_code?}``.
+        """
         out: dict[str, Any] = {"enforced": self.enforced, "method": self.method}
         if self.problem:
             out["problem"] = self.problem
+        if self.problem and self.problem_code:
+            out["problem_code"] = self.problem_code
         return out
+
+
+#: Why the network block is not enforced (:attr:`Confinement.problem_code`).
+CONFINEMENT_PROBLEM_CODES = (
+    "sandbox_exec_missing",
+    "bwrap_missing",
+    "windows",
+    "unsupported_system",
+    "check_failed",
+    "network_reachable",
+    "check_did_not_run",
+)
 
 
 _STATUS: Confinement | None = None
@@ -692,16 +739,24 @@ def wrapper(platform: str | None = None) -> tuple[str, tuple[str, ...]]:
     if platform == "darwin":
         tool = _trusted_tool((SANDBOX_EXEC,))
         if tool is None:
-            raise LibreOfficeError(f"{SANDBOX_EXEC} is not available")
+            raise LibreOfficeError(f"{SANDBOX_EXEC} is not available", "sandbox_exec_missing")
         return "sandbox-exec", (tool, "-p", MACOS_PROFILE)
     if platform.startswith("linux"):
         tool = _trusted_tool(BWRAP_PATHS)
         if tool is None:
-            raise LibreOfficeError("bubblewrap (bwrap) is not installed from the system's packages")
+            raise LibreOfficeError(
+                "bubblewrap (bwrap) is not installed from the system's packages", "bwrap_missing"
+            )
         return "bwrap", (tool, *BWRAP_ARGS)
     if platform == "win32":
-        raise LibreOfficeError("Windows offers no way to start a program without network")
-    raise LibreOfficeError(f"no way to start a program without network on {platform}")
+        raise LibreOfficeError(
+            "Windows offers no way to start a program without network", "windows"
+        )
+    raise LibreOfficeError(
+        f"no way to start a program without network on {platform}",
+        "unsupported_system",
+        system=platform,
+    )
 
 
 def _method_for(platform: str) -> str:
@@ -723,7 +778,7 @@ def self_test(platform: str | None = None) -> Confinement:
     try:
         method, prefix = wrapper(platform)
     except LibreOfficeError as exc:
-        return Confinement(False, _method_for(platform), str(exc))
+        return Confinement(False, _method_for(platform), str(exc), problem_code=exc.code)
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         listener.bind(("127.0.0.1", 0))
@@ -745,7 +800,9 @@ def self_test(platform: str | None = None) -> Confinement:
             connection.close()
             reached = True
     except (OSError, subprocess.SubprocessError) as exc:
-        return Confinement(False, method, f"the {method} check could not run: {exc}")
+        return Confinement(
+            False, method, f"the {method} check could not run: {exc}", problem_code="check_failed"
+        )
     finally:
         listener.close()
     answer = result.stdout[:_OUTPUT_CAP].decode("utf-8", errors="replace").strip()
@@ -754,12 +811,18 @@ def self_test(platform: str | None = None) -> Confinement:
     if reached or answer.startswith("open"):
         what = answer.removeprefix("open").strip() or "tcp"
         return Confinement(
-            False, method, f"a program started through {method} still had network ({what})"
+            False,
+            method,
+            f"a program started through {method} still had network ({what})",
+            problem_code="network_reachable",
         )
     detail = result.stderr[:_OUTPUT_CAP].decode("utf-8", errors="replace").strip()
     first = detail.splitlines()[0][:200] if detail else "no output"
     return Confinement(
-        False, method, f"{method} did not run the check (status {result.returncode}: {first})"
+        False,
+        method,
+        f"{method} did not run the check (status {result.returncode}: {first})",
+        problem_code="check_did_not_run",
     )
 
 
@@ -770,6 +833,11 @@ def confinement_status(*, refresh: bool = False) -> Confinement:
         if _STATUS is None or refresh:
             _STATUS = self_test()
         return _STATUS
+
+
+def _problem_params(status: Confinement) -> dict[str, Any]:
+    """The values of a refusal without a network block: why the block is not enforced."""
+    return {"problem_code": status.problem_code} if status.problem_code else {}
 
 
 def unconfined_message(status: Confinement) -> str:
@@ -785,7 +853,11 @@ def confine(argv: Sequence[str]) -> list[str]:
     """
     status = confinement_status()
     if not status.enforced:
-        raise LibreOfficeError(unconfined_message(status) + ", so LibreOffice is not started")
+        raise LibreOfficeError(
+            unconfined_message(status) + ", so LibreOffice is not started",
+            "libreoffice_unconfined_not_started",
+            **_problem_params(status),
+        )
     return [*status.prefix, *argv]
 
 
@@ -806,7 +878,9 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
         try:
             write_profile_settings(profile)
         except OSError as exc:
-            raise LibreOfficeError(f"the check profile could not be written: {exc}") from None
+            raise LibreOfficeError(
+                f"the check profile could not be written: {exc}", "libreoffice_check_profile"
+            ) from None
         argv = confine(
             [
                 str(binary),
@@ -827,7 +901,8 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
             )
         except OSError as exc:
             raise LibreOfficeError(
-                f"LibreOffice could not be started: {exc.strerror or exc}"
+                f"LibreOffice could not be started: {exc.strerror or exc}",
+                "libreoffice_start_failed",
             ) from None
         # A SIGTERM between Popen and this line misses the program: a window of a few bytecodes.
         _LIVE_TREES[process.pid] = process
@@ -838,14 +913,20 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
             with contextlib.suppress(subprocess.SubprocessError, OSError):
                 process.communicate(timeout=_KILL_WAIT_S)
             raise LibreOfficeError(
-                f"LibreOffice did not answer within {timeout_s:g} s and was stopped"
+                f"LibreOffice did not answer within {timeout_s:g} s and was stopped",
+                "libreoffice_timeout",
+                seconds=timeout_s,
             ) from None
         finally:
             if process.poll() is None:
                 end_process_tree(process)
             _LIVE_TREES.pop(process.pid, None)
         if process.returncode != 0:
-            raise LibreOfficeError(f"LibreOffice exited with status {process.returncode}")
+            raise LibreOfficeError(
+                f"LibreOffice exited with status {process.returncode}",
+                "libreoffice_exit_status",
+                status=process.returncode,
+            )
     return parse_version(out[:_OUTPUT_CAP].decode("utf-8", errors="replace"))
 
 
@@ -868,7 +949,11 @@ def validate(
     real = check_binary(raw, allow_bare=allow_bare)
     status = confinement_status()
     if not status.enforced:
-        raise LibreOfficeError(unconfined_message(status) + ", so it cannot be switched on")
+        raise LibreOfficeError(
+            unconfined_message(status) + ", so it cannot be switched on",
+            "libreoffice_unconfined",
+            **_problem_params(status),
+        )
     return Validated(str(real), read_version(real, timeout_s=timeout_s))
 
 

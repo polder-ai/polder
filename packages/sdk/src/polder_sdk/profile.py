@@ -1076,15 +1076,37 @@ def record_benchmark(
     return path
 
 
+#: The fields of :func:`hardware_summary` a change is named for, with their English labels.
+_CHANGE_LABELS = {
+    "os": "operating system",
+    "arch": "architecture",
+    "cpu": "processor",
+    "memory_gb": "memory",
+    "gpus": "graphics",
+}
+
+
+def hardware_change_details(
+    before: Mapping[str, Any], after: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """The differences between two :func:`hardware_summary` results as data, for translation.
+
+    One ``{"field", "before", "after"}`` per changed field, in the order of
+    :func:`hardware_changes`: ``field`` is ``os``, ``arch``, ``cpu``, ``memory_gb`` (whole GB)
+    or ``gpus`` (a list of names; empty for none).
+    """
+    details: list[dict[str, Any]] = []
+    for key in _CHANGE_LABELS:
+        old, new = before.get(key), after.get(key)
+        if old == new or key not in before:
+            continue
+        details.append({"field": key, "before": old, "after": new})
+    return details
+
+
 def hardware_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
     """Plain-English differences between two :func:`hardware_summary` results."""
-    labels = {
-        "os": "operating system",
-        "arch": "architecture",
-        "cpu": "processor",
-        "memory_gb": "memory",
-        "gpus": "graphics",
-    }
+    labels = _CHANGE_LABELS
     changes: list[str] = []
     for key, label in labels.items():
         old, new = before.get(key), after.get(key)
@@ -1146,6 +1168,18 @@ class Selection:
     fallback: bool = False
     hardware_changed: bool = False
     notices: list[str] = field(default_factory=list)
+    #: ``reason`` as a code with its values, so a page can say it in its own language:
+    #: ``recommended`` or ``no_match`` (see :func:`reason_params`).
+    reason_code: str = ""
+    reason_params: dict[str, Any] = field(default_factory=dict)
+    #: ``warnings`` as ``{"code", "params", "text"}``, in the same order; ``text`` is the
+    #: English warning. The codes are in :data:`SELECTION_WARNING_CODES`.
+    warning_details: list[dict[str, Any]] = field(default_factory=list)
+
+    def warn(self, code: str, text: str, **params: Any) -> None:
+        """Add a warning: its English ``text`` and its ``code`` with the values it names."""
+        self.warnings.append(text)
+        self.warning_details.append({"code": code, "params": params, "text": text})
 
     @property
     def profile_to_use(self) -> str | None:
@@ -1156,6 +1190,57 @@ class Selection:
 
     def to_dict(self) -> dict[str, Any]:
         return {**asdict(self), "profile_to_use": self.profile_to_use}
+
+
+#: The codes of :attr:`Selection.warning_details` (the setup wizard translates each one).
+SELECTION_WARNING_CODES = (
+    "tie",
+    "fallback",
+    "near_miss",
+    "below_floor",
+    "backends_inferred",
+    "llama_lists_no_gpu",
+    "probes_failed",
+    "hardware_changed",
+    "recorded_unavailable",
+    "recorded_differs",
+)
+
+
+def reason_params(facts: MachineFacts, profile: Profile | None) -> dict[str, Any]:
+    """The values of the recommendation sentence, for a page that says it in its own language.
+
+    ``memory_gb`` is the memory in whole GB (None: not known). ``gpu`` says which GPU phrase
+    applies: ``none``, ``unified`` (shares the computer's memory), ``dedicated`` (with its own
+    ``gpu_memory_gb``) or ``other``; ``gpu_name`` names it. With a profile: ``profile`` and
+    ``because``, the profile's own English ending of the sentence.
+    """
+    gpu = profile_gpu(facts, profile)
+    if gpu is None:
+        kind = "none"
+    elif gpu.unified:
+        kind = "unified"
+    elif gpu.memory_gb:
+        kind = "dedicated"
+    else:
+        kind = "other"
+    params: dict[str, Any] = {
+        "memory_gb": None if facts.memory_gb is None else round(facts.memory_gb),
+        "gpu": kind,
+        "gpu_name": gpu.name if gpu is not None else None,
+        "gpu_memory_gb": round(gpu.memory_gb)
+        if kind == "dedicated" and gpu and gpu.memory_gb
+        else None,
+    }
+    if profile is not None:
+        params["profile"] = profile.id
+        params["because"] = _because(profile)
+    return params
+
+
+def _because(profile: Profile) -> str:
+    because = profile.reason or "this profile fits it best."
+    return because if because.endswith((".", "!", "?")) else because + "."
 
 
 def _memory_phrase(facts: MachineFacts) -> str:
@@ -1189,12 +1274,9 @@ def profile_gpu(facts: MachineFacts, profile: Profile | None) -> GpuFacts | None
 
 def recommendation_sentence(profile: Profile, facts: MachineFacts) -> str:
     """``Recommended: <id>. This computer has N GB of memory and <GPU>, so <reason>``."""
-    because = profile.reason or "this profile fits it best."
-    if not because.endswith((".", "!", "?")):
-        because += "."
     return (
         f"Recommended: {profile.id}. This computer has {_memory_phrase(facts)} and "
-        f"{_gpu_phrase(profile_gpu(facts, profile))}, so {because}"
+        f"{_gpu_phrase(profile_gpu(facts, profile))}, so {_because(profile)}"
     )
 
 
@@ -1277,7 +1359,8 @@ def select_profile(
     every = list(profiles)
     pool = [p for p in every if role is None or p.role == role]
     by_id = {p.id: p for p in pool}
-    warnings: list[str] = []
+    # (code, English text, values) per warning, in order; see Selection.warn.
+    warnings: list[tuple[str, str, dict[str, Any]]] = []
     candidates: list[Candidate] = []
     near_misses: list[tuple[Profile, int]] = []
     for profile in pool:
@@ -1298,8 +1381,12 @@ def select_profile(
         ties = [c.profile_id for c in candidates if c.score == best]
         if len(ties) > 1:
             warnings.append(
-                f"profiles {', '.join(ties)} match this computer equally well; "
-                f"{ties[0]} is used. Make one of them more specific."
+                (
+                    "tie",
+                    f"profiles {', '.join(ties)} match this computer equally well; "
+                    f"{ties[0]} is used. Make one of them more specific.",
+                    {"profiles": ", ".join(ties), "profile": ties[0]},
+                )
             )
         else:
             ties = []
@@ -1307,7 +1394,13 @@ def select_profile(
     elif FALLBACK_PROFILE_ID in by_id:
         chosen = by_id[FALLBACK_PROFILE_ID]
         fallback = True
-        warnings.append(f"no profile matches this computer; falling back to {chosen.id}.")
+        warnings.append(
+            (
+                "fallback",
+                f"no profile matches this computer; falling back to {chosen.id}.",
+                {"profile": chosen.id},
+            )
+        )
 
     # Warn only about the nearest step up: of the near misses more specific than the choice
     # (the fallback counts as 0), the one(s) with the lowest memory floor. A 16 GB profile
@@ -1324,9 +1417,18 @@ def select_profile(
             if low == lowest:
                 memory = profile.match.get("memory_gb") or {}
                 warnings.append(
-                    f"{profile.id} fits this computer except for its memory: it is for "
-                    f"{_range_text(memory)} and this computer shows "
-                    f"{_memory_phrase(facts).removesuffix(' of memory')}."
+                    (
+                        "near_miss",
+                        f"{profile.id} fits this computer except for its memory: it is for "
+                        f"{_range_text(memory)} and this computer shows "
+                        f"{_memory_phrase(facts).removesuffix(' of memory')}.",
+                        {
+                            "profile": profile.id,
+                            "min_gb": memory.get("min"),
+                            "max_gb": memory.get("max"),
+                            "memory_gb": _whole_gb(facts),
+                        },
+                    )
                 )
 
     if chosen is None:
@@ -1335,45 +1437,71 @@ def select_profile(
             f"{_memory_phrase(facts)} and {_gpu_phrase(profile_gpu(facts, None))}. "
             "Choose one with --profile <id>."
         )
+        reason_code = "no_match"
+        reasons = {**reason_params(facts, None), "role": role}
     else:
         reason = recommendation_sentence(chosen, facts)
+        reason_code = "recommended"
+        reasons = reason_params(facts, chosen)
         floor = memory_floor(chosen)
         if floor is not None and (
             facts.memory_gb is None or facts.memory_gb + MEMORY_SLACK_GB < floor
         ):
             warnings.append(
-                f"{chosen.id} is meant for at least {floor:g} GB of memory and this computer "
-                f"shows {_memory_phrase(facts).removesuffix(' of memory')}: expect slow "
-                "answers, and large models may not fit."
+                (
+                    "below_floor",
+                    f"{chosen.id} is meant for at least {floor:g} GB of memory and this "
+                    f"computer shows {_memory_phrase(facts).removesuffix(' of memory')}: "
+                    "expect slow answers, and large models may not fit.",
+                    {"profile": chosen.id, "floor_gb": floor, "memory_gb": _whole_gb(facts)},
+                )
             )
         if "backends" in chosen.match and not facts.backends_probed:
             warnings.append(
-                "llama.cpp was not asked which devices it can use, so the graphics backends "
-                "were inferred from the graphics hardware; pass --with-llama to check."
+                (
+                    "backends_inferred",
+                    "llama.cpp was not asked which devices it can use, so the graphics "
+                    "backends were inferred from the graphics hardware; pass --with-llama "
+                    "to check.",
+                    {},
+                )
             )
     if facts.backends_probed and facts.gpus and facts.backends == {"cpu"}:
         warnings.append(
-            "the installed llama.cpp build lists no graphics device although this computer "
-            "has one; a build for its graphics backend may be faster."
+            (
+                "llama_lists_no_gpu",
+                "the installed llama.cpp build lists no graphics device although this computer "
+                "has one; a build for its graphics backend may be faster.",
+                {},
+            )
         )
 
     selection = Selection(
         profile_id=chosen.id if chosen else None,
         reason=reason,
         candidates=candidates,
-        warnings=warnings,
         fingerprint=hardware_fingerprint(report),
         ties=ties,
         fallback=fallback,
+        reason_code=reason_code,
+        reason_params=reasons,
     )
+    for code, text, params in warnings:
+        selection.warn(code, text, **params)
     if state is not None:
         _apply_state(selection, state, report, {p.id for p in every})
     if any(error.startswith(("gpu.", "memory.")) for error in report.errors):
-        selection.warnings.append(
+        selection.warn(
+            "probes_failed",
             "some hardware probes failed (see `python -m polder_sdk.hardware`); the "
-            "recommendation may be off."
+            "recommendation may be off.",
         )
     return selection
+
+
+def _whole_gb(facts: MachineFacts) -> int | None:
+    """The memory the computer shows, in whole GB as the sentences name it; None: not known."""
+    return None if facts.memory_gb is None else round(facts.memory_gb)
 
 
 def _apply_state(
@@ -1390,7 +1518,8 @@ def _apply_state(
     selection.current_profile_id = state.profile_id
     if state.fingerprint != selection.fingerprint:
         selection.hardware_changed = True
-        selection.hardware_changes = hardware_changes(state.hardware, hardware_summary(report))
+        summary = hardware_summary(report)
+        selection.hardware_changes = hardware_changes(state.hardware, summary)
         changed = "; ".join(selection.hardware_changes) or "details differ"
         if selection.profile_id == state.profile_id:
             stays = "is still the fallback" if selection.fallback else "still fits"
@@ -1400,19 +1529,27 @@ def _apply_state(
             )
             return
         selection.needs_confirmation = True
-        selection.warnings.append(
+        selection.warn(
+            "hardware_changed",
             f"this computer's hardware changed since {state.profile_id} was chosen "
-            f"({changed}). Polder keeps {state.profile_id} until you confirm a profile."
+            f"({changed}). Polder keeps {state.profile_id} until you confirm a profile.",
+            profile=state.profile_id,
+            changes=hardware_change_details(state.hardware, summary),
         )
     elif state.profile_id not in known:
         selection.needs_confirmation = True
-        selection.warnings.append(
-            f"the recorded profile {state.profile_id} is not available here; choose a profile."
+        selection.warn(
+            "recorded_unavailable",
+            f"the recorded profile {state.profile_id} is not available here; choose a profile.",
+            profile=state.profile_id,
         )
     elif selection.profile_id and state.profile_id != selection.profile_id:
-        selection.warnings.append(
+        selection.warn(
+            "recorded_differs",
             f"this computer uses {state.profile_id} (chosen {state.chosen}); the "
-            f"recommendation is {selection.profile_id}. Choose it explicitly to switch."
+            f"recommendation is {selection.profile_id}. Choose it explicitly to switch.",
+            profile=state.profile_id,
+            recommended=selection.profile_id,
         )
 
 

@@ -54,6 +54,8 @@ import {
 
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
+import { LanguageService } from '../../i18n/language.service';
+import { confinementProblemText, installationErrorText } from '../setup/setup-texts';
 import { SetupApiError, SetupApiService, serverText } from '../setup/setup-api.service';
 import { SetupJobComponent } from '../setup/setup-job.component';
 import {
@@ -148,8 +150,10 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
         @if (noNetworkBlock(); as block) {
           <p class="note" data-testid="office-no-network-block">
             {{ 'admin.libreoffice.noNetworkBlock' | transloco }}
-            @if (block.problem) {
-              <span class="muted server-text">({{ block.problem }})</span>
+            @if (blockProblem(); as why) {
+              <span class="muted server-text" data-testid="office-block-problem"
+                >({{ why | plText }})</span
+              >
             }
           </p>
         }
@@ -221,7 +225,9 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
                       {{ 'admin.libreoffice.foundVersion' | transloco: { version: item.version } }}
                     } @else {
                       {{ 'admin.libreoffice.foundUnusable' | transloco }}
-                      <span class="server-text">{{ item.error }}</span>
+                      <span class="server-text" data-testid="office-found-error">{{
+                        unusableText(item) | plText
+                      }}</span>
                     }
                   </span>
                   @if (item.version) {
@@ -378,6 +384,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
 })
 export class OfficeFilesComponent {
   private readonly api = inject(SetupApiService);
+  private readonly language = inject(LanguageService);
   private readonly intervals = inject(SETUP_POLL_INTERVALS);
   private readonly abort = new AbortController();
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -421,6 +428,17 @@ export class OfficeFilesComponent {
     const block = this.found()?.confinement;
     return block !== undefined && block.enforced === false ? block : null;
   });
+
+  /** Why the network block is not enforced, in the page language where its code is known. */
+  protected readonly blockProblem = computed(() => {
+    const block = this.noNetworkBlock();
+    return block ? confinementProblemText(block, this.language.lang()) : null;
+  });
+
+  /** Why a found program cannot be used, in the page language where its code is known (#261). */
+  protected unusableText(item: LibreOfficeInstallation): I18nText | null {
+    return installationErrorText(item, this.language.lang());
+  }
 
   protected readonly problem = computed(() =>
     this.unreadable() ? (this.found()?.problem ?? null) : null,
@@ -634,7 +652,9 @@ export class OfficeFilesComponent {
     }
     if (job.state === 'failed' && job.progress?.step === 'restart') {
       // The program was checked and the choice is saved; only the restart failed. Read it back.
-      this.outcome.set({ kind: 'restart-failed', server: serverText(job.error) });
+      // A known code says no more than the outcome's own text: run-all's English is left out.
+      const known = job.errorCode === 'libreoffice_restart_failed';
+      this.outcome.set({ kind: 'restart-failed', server: known ? null : serverText(job.error) });
       this.focusResult();
       void this.search();
       return;

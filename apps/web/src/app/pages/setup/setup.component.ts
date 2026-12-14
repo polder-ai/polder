@@ -64,6 +64,13 @@ import { SetupBrandingComponent } from './setup-branding.component';
 import { SetupJobComponent } from './setup-job.component';
 import { SetupLanguageComponent } from './setup-language.component';
 import {
+  benchmarkNumbers,
+  englishText,
+  jobErrorText,
+  recommendationText,
+  selectionWarningTexts,
+} from './setup-texts';
+import {
   PACK_SEARCH_IDLE,
   PACK_SEARCH_MAX_MS,
   type PackSearch,
@@ -282,13 +289,15 @@ function restartedServices(job: SetupJob): string[] {
                     </p>
                   }
                   <p class="server-text" data-testid="recommendation-reason">
-                    {{ result.reason }}
+                    {{ recommendation() | plText }}
                   </p>
                   @if (hardwareSummary(); as summary) {
                     <p class="muted" data-testid="hardware-summary">{{ summary }}</p>
                   }
-                  @for (warning of result.warnings; track $index) {
-                    <p class="warn-text server-text">{{ warning }}</p>
+                  @for (warning of hardwareWarnings(); track $index) {
+                    <p class="warn-text server-text" data-testid="hardware-warning">
+                      {{ warning | plText }}
+                    </p>
                   }
                 </div>
                 @if (choices().length > 0) {
@@ -670,11 +679,7 @@ function restartedServices(job: SetupJob): string[] {
                   }
                   @if (benchResult(); as r) {
                     <p data-testid="benchmark-numbers">
-                      {{
-                        'setup.steps.finish.benchmark.numbers'
-                          | transloco
-                            : { ttft: r.ttft_s, speed: r.generation_tok_s, tokens: r.prompt_tokens }
-                      }}
+                      {{ 'setup.steps.finish.benchmark.numbers' | transloco: benchNumbers()! }}
                     </p>
                     <p data-testid="benchmark-advice" [attr.data-verdict]="r.verdict">
                       @switch (r.verdict) {
@@ -701,7 +706,7 @@ function restartedServices(job: SetupJob): string[] {
                   @if (benchError(); as error) {
                     <div class="banner error" role="alert" data-testid="benchmark-failed">
                       {{ 'setup.steps.finish.benchmark.failed' | transloco }}
-                      <span class="server-text">{{ error }}</span>
+                      <span class="server-text">{{ error | plText }}</span>
                     </div>
                   }
                   <button
@@ -733,7 +738,7 @@ function restartedServices(job: SetupJob): string[] {
                 @if (shortcutError(); as error) {
                   <div class="banner error" role="alert" data-testid="start-menu-failed">
                     {{ 'setup.steps.finish.startMenuFailed' | transloco: params() }}
-                    <span class="server-text">{{ error }}</span>
+                    <span class="server-text">{{ error | plText }}</span>
                   </div>
                 }
                 <div class="actions">
@@ -916,7 +921,7 @@ function restartedServices(job: SetupJob): string[] {
         <pl-setup-job [job]="fj" />
         @for (warning of warnings(); track $index) {
           <p class="banner warn" role="status" data-testid="folder-warning">
-            <span class="server-text">{{ warning }}</span>
+            <span class="server-text">{{ warning | plText }}</span>
           </p>
         }
       }
@@ -1212,6 +1217,16 @@ export class SetupPageComponent {
   protected downloadFor(id: string | null): DownloadFigures | null {
     return downloadFigures(this.hardware(), id, this.language.lang());
   }
+  /** The recommendation sentence in the page language (#391); the SDK's English one as fallback. */
+  protected readonly recommendation = computed(() => {
+    const result = this.hardware();
+    return result ? recommendationText(result, this.language.lang()) : null;
+  });
+  /** The selection warnings in the page language where their codes are known (#391). */
+  protected readonly hardwareWarnings = computed(() => {
+    const result = this.hardware();
+    return result ? selectionWarningTexts(result, this.language.lang()) : [];
+  });
   protected readonly hardwareSummary = computed(() => {
     const hw = this.hardware()?.hardware;
     if (!hw) return null;
@@ -1229,7 +1244,9 @@ export class SetupPageComponent {
   protected readonly missingModels = computed(() => this.status()?.models.missing ?? []);
   /** A job runs that this page follows: its step hides the forms that would start another. */
   protected readonly jobRunning = computed(() => this.memory().runningJob !== null);
-  protected readonly warnings = computed(() => folderWarnings(this.folderJob()));
+  protected readonly warnings = computed(() =>
+    folderWarnings(this.folderJob(), this.language.lang()),
+  );
   /** The label after a sample-state folder path: the user's own folder when the environment sets it. */
   protected readonly folderLabelKey = computed(() =>
     this.status()?.folder?.fromEnv ? 'setup.folderFromEnv' : 'setup.folderSample',
@@ -1265,8 +1282,8 @@ export class SetupPageComponent {
   protected readonly shortcutDone = signal(false);
   /** The "Test this computer" job of this visit (#313); optional, never needed to finish. */
   protected readonly benchJob = signal<SetupJob | null>(null);
-  /** Why the computer test failed (run-all's text); a cancelled test is not a failure. */
-  protected readonly benchError = signal<string | null>(null);
+  /** Why the computer test failed; a cancelled test is not a failure. */
+  protected readonly benchError = signal<I18nText | null>(null);
   protected readonly benchRunning = computed(() => this.benchJob()?.state === 'running');
   protected readonly benchResult = computed<SetupBenchmarkResult | null>(() => {
     const job = this.benchJob();
@@ -1274,8 +1291,13 @@ export class SetupPageComponent {
       ? (job.result as SetupBenchmarkResult)
       : null;
   });
-  /** Why the Start menu shortcut job failed (run-all's text); setup is not finished then. */
-  protected readonly shortcutError = signal<string | null>(null);
+  /** The test's numbers as the page language writes them (`8,19 s` in Dutch). */
+  protected readonly benchNumbers = computed(() => {
+    const result = this.benchResult();
+    return result ? benchmarkNumbers(result, this.language.lang()) : null;
+  });
+  /** Why the Start menu shortcut job failed; setup is not finished then. */
+  protected readonly shortcutError = signal<I18nText | null>(null);
   /** run-all refused the Start menu shortcut job (409): another setup job still runs. */
   protected readonly shortcutBusy = signal(false);
   /** run-all restarted the documents agent after the folder change: it reads the new folder. */
@@ -1566,6 +1588,7 @@ export class SetupPageComponent {
   protected async download(): Promise<void> {
     const profile = this.profile();
     if (!profile || !this.confirmingDownload()) return;
+    this.modelJob.set(null);
     await this.act(async () => {
       this.follow(await this.api.download(profile, this.abort.signal));
       this.confirmingDownload.set(false);
@@ -1578,6 +1601,8 @@ export class SetupPageComponent {
     const problem = pathProblem(path);
     this.packProblem.set(problem ? i18nText(problem) : null);
     if (!profile || problem) return;
+    // A new attempt: the last job's failure no longer applies (#261).
+    this.modelJob.set(null);
     await this.act(async () => {
       this.follow(await this.api.importPack(profile, path, this.abort.signal));
     });
@@ -1719,6 +1744,8 @@ export class SetupPageComponent {
     if (problem) return;
     this.folderChangedAfterSetup.set(false);
     this.agentRestarted.set(false);
+    // A new attempt: the last job's failure no longer applies (#261).
+    this.folderJob.set(null);
     await this.act(async () => {
       this.follow(await this.api.folder(path, this.abort.signal));
     });
@@ -1783,7 +1810,7 @@ export class SetupPageComponent {
       this.shortcutDone.set(true);
       return true;
     }
-    this.shortcutError.set(job.error ?? job.state);
+    this.shortcutError.set(this.failureText(job));
     return false;
   }
 
@@ -1804,13 +1831,18 @@ export class SetupPageComponent {
         this.benchJob.set(job);
       }
       if (job.state === 'failed') {
-        this.benchError.set(job.error ?? job.state);
+        this.benchError.set(this.failureText(job));
       }
     } catch (err) {
       if (isAbort(err)) return;
       this.benchJob.set(null);
-      this.benchError.set(err instanceof Error ? err.message : String(err));
+      this.benchError.set(englishText(err instanceof Error ? err.message : String(err)));
     }
+  }
+
+  /** Why `job` ended without success: its error in the page language where its code is known. */
+  private failureText(job: SetupJob): I18nText {
+    return jobErrorText(job, this.language.lang()) ?? englishText(job.state);
   }
 
   protected cancelBenchmark(): void {

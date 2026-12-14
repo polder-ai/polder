@@ -2565,6 +2565,18 @@ export const SETUP_JOB_STATES: readonly SetupJobState[] = [
   'cancelled',
 ];
 
+/**
+ * Shape of a code that names a text for the page language: a setup job's `errorCode`, a
+ * warning's `code` (SetupWarningDetail), a LibreOffice `error_code` or `problem_code` (#261).
+ */
+export const SETUP_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** Shape of the name of a value that goes with a code (SetupCodeParams). */
+export const SETUP_CODE_PARAM_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
+
+/** At most this many values go with a code; run-all's `setup_jobs.MAX_PARAMS`. */
+export const SETUP_MAX_CODE_PARAMS = 8;
+
 /** At most this many entries in a `find-packs` result (SetupFindPacksResult). */
 export const SETUP_MAX_FOUND_PACKS = 20;
 

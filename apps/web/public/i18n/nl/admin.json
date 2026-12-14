@@ -376,6 +376,15 @@
       "images": "Afbeeldingen in .doc- en .xls-bestanden, zodat OCR de tekst erin kan lezen.",
       "old": "Bestanden uit Word 6.0/95 en Excel 5.0/95, die de eigen lezers als niet ondersteund markeren.",
       "notNeeded": "Zijn je oudere bestanden vooral platte tekst en tabellen, dan heb je het niet nodig."
+    },
+    "blockProblems": {
+      "sandbox_exec_missing": "het sandboxprogramma van macOS is niet beschikbaar",
+      "bwrap_missing": "bubblewrap (bwrap) is niet geïnstalleerd uit de pakketten van het systeem",
+      "windows": "Windows biedt geen manier om een programma zonder netwerk te starten",
+      "unsupported_system": "dit besturingssysteem biedt geen manier om een programma zonder netwerk te starten",
+      "check_failed": "de controle van de netwerkblokkade kon niet worden uitgevoerd",
+      "network_reachable": "een programma dat met de blokkade werd gestart, had toch netwerk",
+      "check_did_not_run": "de netwerkblokkade voerde de controle niet uit"
     }
   }
 }

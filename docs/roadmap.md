@@ -282,7 +282,7 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       version is in beta.4; a question that does not name the figure still gets a misleading answer
       ([#319](https://github.com/polder-ai/polder/issues/319); proposed design in
       [ADR 0023](adr/0023-calculations-over-project-documents.md))
-- [ ] Errors from a setup job are shown in the page language. Job step names and the reason for a
+- [x] Errors from a setup job are shown in the page language. Job step names and the reason for a
       refused folder path are translated since beta.4
       ([#261](https://github.com/polder-ai/polder/issues/261))
 - [ ] The setup wizard asks for the answer language, prefilled with the page language. Until then a
@@ -328,14 +328,14 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           ([#385](https://github.com/polder-ai/polder/issues/385))
     - [x] Check that the gateway never logs questions, answers, or document text
           ([#397](https://github.com/polder-ai/polder/issues/397))
-- [ ] Start and setup:
+- [x] Start and setup:
     - [x] Verify the model pin again when run-all restarts llama-server after a crash
           ([#382](https://github.com/polder-ai/polder/issues/382))
     - [x] `polder start` says "Polder is ready" when the model pin was refused
           ([#388](https://github.com/polder-ai/polder/issues/388))
     - [x] Add the new filesystem agent keys to `config.example.yaml`, so profiles can set them
           ([#383](https://github.com/polder-ai/polder/issues/383))
-    - [ ] The hardware recommendation and the llama.cpp warning are in English on the Dutch setup
+    - [x] The hardware recommendation and the llama.cpp warning are in English on the Dutch setup
           page ([#391](https://github.com/polder-ai/polder/issues/391))
     - [x] The Windows fix texts of `polder doctor` should say `.\Polder.cmd`, so they run in
           PowerShell ([#393](https://github.com/polder-ai/polder/issues/393))

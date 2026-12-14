@@ -506,7 +506,7 @@ describe('OfficeFilesComponent', () => {
     problem: 'bubblewrap (bwrap) is not installed',
   };
 
-  it('cannot switch on where Polder cannot block LibreOffice\'s network access', async () => {
+  it("cannot switch on where Polder cannot block LibreOffice's network access", async () => {
     const { el, fixture } = await setup(found({ confinement: NO_BLOCK }));
 
     expect(text(el, 'office-no-network-block')).toContain(
@@ -558,6 +558,45 @@ describe('OfficeFilesComponent', () => {
     expect(text(el, 'office-no-network-block')).toContain(
       'Polder kan de netwerktoegang van LibreOffice op deze computer niet blokkeren',
     );
+  });
+
+  it('says in Dutch why the block is missing and why a program cannot be used, by their codes (#261)', async () => {
+    const { el } = await setup(
+      found({
+        installations: [
+          {
+            path: OTHER,
+            version: null,
+            error:
+              "Polder cannot block LibreOffice's network access, so LibreOffice is not started",
+            error_code: 'libreoffice_unconfined_not_started',
+            error_params: { problem_code: 'windows' },
+          },
+        ],
+        confinement: {
+          ...NO_BLOCK,
+          method: 'none',
+          problem: 'Windows offers no way',
+          problem_code: 'windows',
+        },
+      }),
+      'nl',
+    );
+    expect(text(el, 'office-block-problem')).toBe(
+      '(Windows biedt geen manier om een programma zonder netwerk te starten)',
+    );
+    expect(text(el, 'office-found-error')).toBe(
+      'Polder AI kan de netwerktoegang van LibreOffice op deze computer niet blokkeren, dus wordt LibreOffice niet gestart.',
+    );
+  });
+
+  it('shows the English reason for a program or a block without a code it knows', async () => {
+    const { el } = await setup(
+      found({ confinement: { ...NO_BLOCK, problem_code: 'newer' } }),
+      'nl',
+    );
+    expect(text(el, 'office-block-problem')).toBe('(bubblewrap (bwrap) is not installed)');
+    expect(text(el, 'office-found-error')).toBe('LibreOffice 7.3 is too old');
   });
 });
 

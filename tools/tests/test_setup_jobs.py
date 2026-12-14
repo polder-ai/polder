@@ -1095,6 +1095,61 @@ def test_a_step_names_its_own_error(tmp_path):
     assert (job["state"], job["error"]) == ("failed", "root: edit the file yourself")
 
 
+def test_a_step_error_with_a_code_reaches_the_job_with_its_values(tmp_path):
+    """The code lets the page say the error in its language; the text stays the fallback."""
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'error': 'D:/x does not exist', 'code': 'folder_missing',\n"
+        "    'params': {'path': 'D:/x'}}))\nsys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("root", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert (job["state"], job["error"]) == ("failed", "root: D:/x does not exist")
+    assert job["error_code"] == "folder_missing"
+    assert job["error_params"] == {"path": "D:/x"}
+
+
+def test_a_code_that_breaks_the_rules_is_dropped_and_values_are_cleaned(tmp_path):
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'error': 'odd', 'code': 'Not A Code'}))\n"
+        "sys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("root", (*PY, first)),))})
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+    assert job["error"] == "root: odd"
+    assert "error_code" not in job
+    assert "error_params" not in job
+
+    many = {f"p{n}": n for n in range(20)}
+    cleaned = setup_jobs.coded(
+        "folder_missing",
+        {"path": "x" * 5000, "Bad-Name": 1, "nested": {"a": 1}, "nan": float("nan"), **many},
+    )
+    assert cleaned["code"] == "folder_missing"
+    params = cleaned["params"]
+    assert len(params) <= setup_jobs.MAX_PARAMS
+    assert params["path"] == "x" * setup_jobs.ERROR_CAP
+    assert set(params) & {"Bad-Name", "nested", "nan"} == set()
+
+
+def test_an_error_without_a_code_has_no_code_fields(tmp_path):
+    silent = _script(tmp_path, "silent.py", "import sys\nsys.exit(3)\n")
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("x", (*PY, silent)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["error"] == "x failed (exit code 3)"
+    assert "error_code" not in job
+    assert "error_params" not in job
+
+
 def _failed_with(tmp_path: Path, output: str, steps: tuple[str, ...] = ()) -> str:
     """The `error` of a job whose last step prints ``output`` (Python source) and exits 1."""
     earlier = tuple(
@@ -1404,6 +1459,7 @@ def test_a_failing_restart_hook_fails_the_job_with_restart_polder(tmp_path):
     assert job["error"] == (
         "The folder is saved, but the documents agent did not restart: restart Polder."
     )
+    assert (job["error_code"], job["error_params"]) == ("restart_failed", {})
     assert job["result"] is None
     assert job["progress"]["step"] == "restart"
 
@@ -1583,10 +1639,59 @@ def test_cancel_waits_five_seconds_then_answers_202_while_the_job_still_ends(tmp
 
 
 def test_the_folder_step_reports_a_missing_folder_as_its_error(tmp_path, capsys):
-    assert setup_jobs.main(["filesystem-root", str(tmp_path / "gone")]) == 1
+    gone = str(tmp_path / "gone")
+    assert setup_jobs.main(["filesystem-root", gone]) == 1
 
-    error = json.loads(capsys.readouterr().out.strip().splitlines()[-1])["error"]
-    assert "does not exist" in error
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert "does not exist" in event["error"]
+    # The code and the typed path, so the page can say it in its language (#261).
+    assert event["code"] == "folder_missing"
+    assert event["params"] == {"path": gone}
+
+
+def test_folder_and_pack_refusals_carry_codes(tmp_path, monkeypatch):
+    file = tmp_path / "notes.txt"
+    file.write_text("x", encoding="utf-8")
+    with pytest.raises(JobError) as caught:
+        setup_jobs.check_folder(str(file))
+    assert (caught.value.code, caught.value.params) == ("folder_not_a_folder", {"path": str(file)})
+    with pytest.raises(JobError) as caught:
+        setup_jobs.check_pack(str(tmp_path / "gone.zip"))
+    assert caught.value.code == "pack_missing"
+    with pytest.raises(JobError) as caught:
+        setup_jobs.check_pack(str(file))
+    assert caught.value.code == "pack_not_zip"
+
+    monkeypatch.setattr(setup_jobs, "_resolved", lambda path: WEBDAV)
+    with pytest.raises(JobError) as caught:
+        setup_jobs.check_folder(str(tmp_path))
+    assert caught.value.code == "folder_leads_to_webdav"
+    assert caught.value.params == {"path": str(tmp_path), "target": WEBDAV}
+
+
+def test_a_share_warning_carries_its_code_in_the_plan_and_in_the_step(
+    install, tmp_path, monkeypatch
+):
+    share = "//fileserver.example.test/team/documents"  # absolute on every OS
+    plan = setup_jobs.plan_job("filesystem-root", {"path": share}, _ctx(install))
+    assert plan.warning_details == (
+        {"code": "folder_on_share", "params": {"path": share}, "text": plan.warnings[0]},
+    )
+
+    monkeypatch.setattr(setup_jobs, "_resolved", lambda path: SHARE)
+    (warning,) = setup_jobs.folder_warnings(str(tmp_path))
+    assert warning.code == "folder_leads_to_share"
+    assert dict(warning.params) == {"path": str(tmp_path), "target": SHARE}
+    assert setup_jobs.check_folder(str(tmp_path)) == [warning.text]
+
+
+def test_plan_warning_details_join_the_result(tmp_path):
+    ok = _script(tmp_path, "ok.py", "import json\nprint(json.dumps({'result': {'root': '/d'}}))\n")
+    detail = {"code": "folder_on_share", "params": {"path": "x"}, "text": "w"}
+    plan = JobPlan("demo", (Step("root", (*PY, ok)),), warnings=("w",), warning_details=(detail,))
+    runner = _runner(tmp_path, {"demo": plan})
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+    assert job["result"] == {"root": "/d", "warnings": ["w"], "warning_details": [detail]}
 
 
 def test_the_pack_check_step(tmp_path, capsys):

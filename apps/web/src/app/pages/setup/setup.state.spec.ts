@@ -521,8 +521,42 @@ describe('profileChoices and hardwareResult', () => {
       startedAt: null,
       endedAt: null,
     };
-    expect(folderWarnings(job)).toEqual(['on a network share']);
+    expect(folderWarnings(job)).toEqual([
+      { key: 'setup.job.errorText', params: { text: 'on a network share' } },
+    ]);
     expect(folderWarnings(null)).toEqual([]);
+  });
+
+  it('reads the folder warnings by their codes where the page knows them (#261)', () => {
+    const job: SetupJob = {
+      id: 'j3',
+      kind: 'filesystem-root' as const,
+      state: 'succeeded' as const,
+      progress: null,
+      result: {
+        config: 'c',
+        root: 'r',
+        warnings: ['//nas.example.test/docs is on a network share', 'newer'],
+        warning_details: [
+          {
+            code: 'folder_on_share',
+            params: { path: '//nas.example.test/docs' },
+            text: '//nas.example.test/docs is on a network share',
+          },
+          { code: 'from_a_newer_server', params: {}, text: 'newer' },
+        ],
+      },
+      error: null,
+      startedAt: null,
+      endedAt: null,
+    };
+    expect(folderWarnings(job, 'nl')).toEqual([
+      {
+        key: 'setup.steps.folder.warnings.folder_on_share',
+        params: { path: '//nas.example.test/docs' },
+      },
+      { key: 'setup.job.errorText', params: { text: 'newer' } },
+    ]);
   });
 });
 

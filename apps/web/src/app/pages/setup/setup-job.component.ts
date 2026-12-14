@@ -6,7 +6,9 @@
  *
  * Every text from the server (the step, the file, the error) is rendered with interpolation,
  * as plain text. A step id the page knows (`setup.job.steps.<id>`) shows its translated name;
- * an unknown one (a newer server) shows as it is. The step line is a polite live region, so a
+ * an unknown one (a newer server) shows as it is. So does the error: a code the page knows
+ * (`errorCode`, `setup.job.errors.<code>`, #261) shows in the page language, any other error as
+ * run-all wrote it. The step line is a polite live region, so a
  * screen reader hears each new step without hearing every byte count; the bar carries its value
  * itself.
  */
@@ -15,12 +17,14 @@ import { Component, computed, inject, input, output } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
 import type { SetupJob } from '@polder-ai/shared-types';
 
+import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { LanguageService } from '../../i18n/language.service';
+import { jobErrorText } from './setup-texts';
 import { formatBytes, formatDuration, percentDone, stepNameKey } from './setup.state';
 
 @Component({
   selector: 'pl-setup-job',
-  imports: [TranslocoPipe],
+  imports: [TranslocoPipe, I18nTextPipe],
   template: `
     @let j = job();
     @let p = j.progress;
@@ -79,8 +83,8 @@ import { formatBytes, formatDuration, percentDone, stepNameKey } from './setup.s
       @if (j.state === 'failed') {
         <div class="error" role="alert" data-testid="job-error">
           <p>{{ 'setup.job.failed' | transloco }}</p>
-          @if (j.error) {
-            <p class="server-text" data-testid="job-error-text">{{ j.error }}</p>
+          @if (errorText(); as error) {
+            <p class="server-text" data-testid="job-error-text">{{ error | plText }}</p>
           }
         </div>
       }
@@ -146,6 +150,9 @@ export class SetupJobComponent {
     const step = this.job().progress?.step;
     return step === undefined ? null : stepNameKey(step);
   });
+
+  /** Why the job failed, in the page language when its code is known (#261). */
+  protected readonly errorText = computed(() => jobErrorText(this.job(), this.language.lang()));
 
   protected readonly percent = computed(() => {
     const p = this.job().progress;

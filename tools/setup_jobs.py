@@ -81,6 +81,7 @@ import contextlib
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import secrets
@@ -171,8 +172,66 @@ SET_LIBREOFFICE_TIMEOUT_S = libreoffice.VERSION_TIMEOUT_S + 20.0
 SHORTCUT_TIMEOUT_S = 80.0
 
 
+#: Shape of an error or warning code, and of the names of its values: a page looks the code up
+#: as ``setup.job.errors.<code>`` and shows the English text when it does not know it.
+_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_PARAM_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+#: At most this many values go with a code.
+MAX_PARAMS = 8
+
+
 class JobError(ValueError):
-    """A request run-all refuses (400), or a step that cannot do its work; safe to show."""
+    """A request run-all refuses (400), or a step that cannot do its work; safe to show.
+
+    ``code`` names the reason for a page in another language (``setup.job.errors.<code>`` in
+    the wizard), ``params`` the values it names (paths the administrator typed, numbers); the
+    message stays the English text, the fallback. Without a code, ``code`` is None.
+    """
+
+    def __init__(self, message: str, code: str | None = None, **params: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.params: dict[str, Any] = params
+
+
+def clean_params(params: object) -> dict[str, Any]:
+    """The values of a code that may travel: named as :data:`_PARAM_NAME`, at most
+    :data:`MAX_PARAMS`, each a string (capped), a finite number, a bool, or None."""
+    out: dict[str, Any] = {}
+    if not isinstance(params, Mapping):
+        return out
+    for name, value in params.items():
+        if len(out) >= MAX_PARAMS:
+            break
+        if not isinstance(name, str) or not _PARAM_NAME.fullmatch(name):
+            continue
+        if isinstance(value, str):
+            out[name] = value[:ERROR_CAP]
+        elif value is None or isinstance(value, bool | int):
+            out[name] = value
+        elif isinstance(value, float) and math.isfinite(value):
+            out[name] = round(value, 3)
+    return out
+
+
+def coded(code: object, params: object) -> dict[str, Any]:
+    """``{"code", "params"}`` for an error or warning event, or ``{}`` without a usable code."""
+    if not isinstance(code, str) or not _CODE.fullmatch(code):
+        return {}
+    return {"code": code, "params": clean_params(params)}
+
+
+@dataclass(frozen=True)
+class JobWarning:
+    """A warning a job's result carries: the English ``text``, and its ``code`` and values."""
+
+    code: str
+    text: str
+    params: Mapping[str, Any] = field(default_factory=dict)
+
+    def detail(self) -> dict[str, Any]:
+        """``{"code", "params", "text"}``, an entry of a result's ``warning_details``."""
+        return {"code": self.code, "params": clean_params(self.params), "text": self.text}
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +269,8 @@ class Step:
     #: ``timeout_error``. None: no limit (a download takes as long as it takes).
     timeout_s: float | None = None
     timeout_error: str = ""
+    #: The code of ``timeout_error`` (``setup.job.errors.<code>``).
+    timeout_code: str = "timed_out"
 
 
 @dataclass(frozen=True)
@@ -217,14 +278,17 @@ class JobPlan:
     kind: str
     steps: tuple[Step, ...]
     warnings: tuple[str, ...] = ()
+    #: ``warnings`` with their codes, in the same order (:meth:`JobWarning.detail`).
+    warning_details: tuple[dict[str, Any], ...] = ()
     #: The result of a job whose steps report none.
     result: dict[str, Any] | None = None
     #: A config the job writes (relative to the installation, `/` separated): once every step
     #: succeeded, the runner's restart hook restarts the running services whose
     #: `requires_config` names it (run-all; #224). None: nothing to restart.
     restart_services_for: str | None = None
-    #: What the job fails with when that restart fails.
+    #: What the job fails with when that restart fails, and its code.
     restart_failed: str = RESTART_FAILED
+    restart_failed_code: str = "restart_failed"
     #: Once every step succeeded, the runner's reload hook asks run-all to restart every service
     #: but the gateway with the recorded profile, as the end of setup does (#422: a model job
     #: in a running Polder). run-all sets it, never the request.
@@ -235,6 +299,10 @@ _DRIVE_ROOT = re.compile(r"^[A-Za-z]:\\")
 _SHARE_WARNING = (
     "is on a network share: indexing is slower, and stops while the share cannot be reached"
 )
+#: Where a path leads that a job refuses (:func:`_location_refusal`), as a code.
+LOCATION_CODES = ("device", "webdav", "share")
+#: The places :func:`_protected_places` names, as a code (``other`` for any other).
+PLACE_CODES = {"the Polder installation": "installation", "Polder's data directory": "data_dir"}
 
 
 @dataclass(frozen=True)
@@ -271,18 +339,33 @@ def is_unc(path: str) -> bool:
     return path_kind(path).kind == "unc"
 
 
-def _location_problem(text: str, what: str, *, share_ok: bool) -> str | None:
-    """Why the place ``text`` names is refused for the ``what``; None when it may be used."""
+def _location_refusal(text: str, what: str, *, share_ok: bool) -> tuple[str, str] | None:
+    """``(code, reason)`` when the place ``text`` names is refused for the ``what``, else None.
+
+    The code is one of :data:`LOCATION_CODES`.
+    """
     found = path_kind(text)
     if found.kind == "device":
-        return f"a device path is not accepted for the {what}; give its ordinary path"
+        return "device", f"a device path is not accepted for the {what}; give its ordinary path"
     if found.kind == "unc":
         if not found.server or "@" in found.server:
             # \\host@SSL@443\x and \\host@80\x go through WebDAV, over HTTP(S).
-            return f"a {what} behind a web address (WebDAV, `@` in the server name) is refused"
+            return (
+                "webdav",
+                f"a {what} behind a web address (WebDAV, `@` in the server name) is refused",
+            )
         if not share_ok:
-            return f"a {what} on a network share is not imported: copy it to this computer first"
+            return (
+                "share",
+                f"a {what} on a network share is not imported: copy it to this computer first",
+            )
     return None
+
+
+def _location_problem(text: str, what: str, *, share_ok: bool) -> str | None:
+    """Why the place ``text`` names is refused for the ``what``; None when it may be used."""
+    refusal = _location_refusal(text, what, share_ok=share_ok)
+    return None if refusal is None else refusal[1]
 
 
 def _resolved(path: Path) -> str:
@@ -361,11 +444,15 @@ def _libreoffice_program(value: object) -> Path:
     return path
 
 
-def _folder(value: object) -> tuple[Path, tuple[str, ...]]:
+def _folder(value: object) -> tuple[Path, tuple[JobWarning, ...]]:
     if isinstance(value, str) and "${" in value:
         raise JobError("a folder whose path holds `${` cannot be set (it reads as a variable)")
     path = _absolute(value, "folder", share_ok=True)
-    warnings = (f"{value} {_SHARE_WARNING}",) if is_unc(str(value)) else ()
+    warnings = (
+        (JobWarning("folder_on_share", f"{value} {_SHARE_WARNING}", {"path": str(value)}),)
+        if is_unc(str(value))
+        else ()
+    )
     return path, warnings
 
 
@@ -375,14 +462,22 @@ def check_pack(raw: str) -> None:
     try:
         real = _resolved(path)
     except (OSError, RuntimeError) as exc:
-        raise JobError(f"cannot read {raw}: {exc}") from exc
-    problem = _location_problem(real, "model pack", share_ok=False)
-    if problem:
-        raise JobError(f"{raw} leads to {real}: {problem}")
+        raise JobError(f"cannot read {raw}: {exc}", "pack_unreadable", path=raw) from exc
+    refusal = _location_refusal(real, "model pack", share_ok=False)
+    if refusal:
+        code, problem = refusal
+        raise JobError(
+            f"{raw} leads to {real}: {problem}", f"pack_leads_to_{code}", path=raw, target=real
+        )
     if not path.is_file():
-        raise JobError(f"{raw} does not exist or is not a file")
+        raise JobError(f"{raw} does not exist or is not a file", "pack_missing", path=raw)
     if Path(real).suffix.lower() != ".zip":
-        raise JobError(f"{raw} leads to {real}, which is not a .zip file")
+        raise JobError(
+            f"{raw} leads to {real}, which is not a .zip file",
+            "pack_not_zip",
+            path=raw,
+            target=real,
+        )
 
 
 def _protected_places(
@@ -403,7 +498,7 @@ def _same_or_inside(child: str, parent: str) -> bool:
     return inner == outer or inner.startswith(outer.rstrip("\\/") + os.sep)
 
 
-def _overlap_problem(raw: str, real: str, places: Sequence[tuple[str, Path]]) -> str | None:
+def _overlap_problem(raw: str, real: str, places: Sequence[tuple[str, Path]]) -> JobError | None:
     """Why the folder ``real`` would index one of ``places``; None when it is clear of them."""
     for what, place in places:
         try:
@@ -411,15 +506,20 @@ def _overlap_problem(raw: str, real: str, places: Sequence[tuple[str, Path]]) ->
             where = str(Path(place).resolve())
         except (OSError, RuntimeError):
             where = str(place)
+        values = {"path": raw, "place": PLACE_CODES.get(what, "other"), "where": where}
         if _same_or_inside(real, where):
-            return (
+            return JobError(
                 f"{raw} is inside {what} ({where}), which holds Polder's own configuration "
-                "and keys; choose a folder outside it"
+                "and keys; choose a folder outside it",
+                "folder_inside_protected",
+                **values,
             )
         if _same_or_inside(where, real):
-            return (
+            return JobError(
                 f"{raw} contains {what} ({where}), which holds Polder's own configuration "
-                "and keys; choose a folder that does not contain it"
+                "and keys; choose a folder that does not contain it",
+                "folder_contains_protected",
+                **values,
             )
     return None
 
@@ -429,25 +529,40 @@ def check_folder(raw: str, places: Sequence[tuple[str, Path]] | None = None) -> 
 
     A folder that is, contains, or lies inside the installation or the data directory
     (``places``, default :func:`_protected_places`) is refused: indexing it would put Polder's
-    own configs and tokens into the index.
+    own configs and tokens into the index. :func:`folder_warnings` gives the warnings with
+    their codes.
     """
+    return [warning.text for warning in folder_warnings(raw, places)]
+
+
+def folder_warnings(raw: str, places: Sequence[tuple[str, Path]] | None = None) -> list[JobWarning]:
+    """:func:`check_folder`, with the warnings as :class:`JobWarning`."""
     path = Path(raw)
     try:
         real = _resolved(path)
     except (OSError, RuntimeError) as exc:
-        raise JobError(f"cannot read {raw}: {exc}") from exc
-    problem = _location_problem(real, "folder", share_ok=True)
-    if problem:
-        raise JobError(f"{raw} leads to {real}: {problem}")
+        raise JobError(f"cannot read {raw}: {exc}", "folder_unreadable", path=raw) from exc
+    refusal = _location_refusal(real, "folder", share_ok=True)
+    if refusal:
+        code, problem = refusal
+        raise JobError(
+            f"{raw} leads to {real}: {problem}", f"folder_leads_to_{code}", path=raw, target=real
+        )
     overlap = _overlap_problem(raw, real, _protected_places() if places is None else places)
     if overlap:
-        raise JobError(overlap)
+        raise overlap
     if not path.exists():
-        raise JobError(f"{raw} does not exist")
+        raise JobError(f"{raw} does not exist", "folder_missing", path=raw)
     if not path.is_dir():
-        raise JobError(f"{raw} is not a folder")
+        raise JobError(f"{raw} is not a folder", "folder_not_a_folder", path=raw)
     if is_unc(real) and not is_unc(raw):
-        return [f"{raw} leads to {real}, which {_SHARE_WARNING}"]
+        return [
+            JobWarning(
+                "folder_leads_to_share",
+                f"{raw} leads to {real}, which {_SHARE_WARNING}",
+                {"path": raw, "target": real},
+            )
+        ]
     return []
 
 
@@ -507,6 +622,7 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
             (step,),
             restart_services_for=FILESYSTEM_CONFIG.as_posix(),
             restart_failed=LIBREOFFICE_RESTART_FAILED,
+            restart_failed_code="libreoffice_restart_failed",
         )
     if kind in ("download-models", "import-pack"):
         allowed = (
@@ -549,7 +665,8 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
         return JobPlan(
             kind,
             (step,),
-            warnings=warnings,
+            warnings=tuple(warning.text for warning in warnings),
+            warning_details=tuple(warning.detail() for warning in warnings),
             restart_services_for=FILESYSTEM_CONFIG.as_posix(),
         )
     if kind == "start-menu-shortcut":
@@ -1284,6 +1401,9 @@ class Job:
     progress: dict[str, Any] | None = None
     result: Any = None
     error: str | None = None
+    #: ``error`` as a code with its values (:func:`coded`), when the cause has one.
+    error_code: str | None = None
+    error_params: dict[str, Any] | None = None
     started_at: str = field(default_factory=_now)
     ended_at: str | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
@@ -1291,6 +1411,8 @@ class Job:
     thread: threading.Thread | None = None
     step_result: Any = None
     step_error: str | None = None
+    #: The code and values of ``step_error`` (:func:`coded`), or ``{}``.
+    step_error_code: dict[str, Any] = field(default_factory=dict)
     # The current step's first sign of what went wrong: a `failed` progress event of the
     # downloader or the pack import, and the first output line that reads as a failure.
     failed_event: str | None = None
@@ -1300,7 +1422,7 @@ class Job:
     tail: deque[str] = field(default_factory=lambda: deque(maxlen=20))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "id": self.id,
             "kind": self.kind,
             "state": self.state,
@@ -1310,6 +1432,10 @@ class Job:
             "started_at": self.started_at,
             "ended_at": self.ended_at,
         }
+        if self.error is not None and self.error_code is not None:
+            out["error_code"] = self.error_code
+            out["error_params"] = dict(self.error_params or {})
+        return out
 
 
 def job_env() -> dict[str, str]:
@@ -1444,6 +1570,8 @@ class JobRunner:
 
     def _run(self, job: Job) -> None:
         state, error, done = "succeeded", None, 0
+        # The code of `error` and its values (`coded`), when it has one.
+        code: dict[str, Any] = {}
         steps = job.plan.steps
         total = self._step_count(job)
         try:
@@ -1458,30 +1586,36 @@ class JobRunner:
                     break
                 if job.timed_out:
                     state, error = "failed", step.timeout_error or f"{step.name} took too long"
+                    code = coded(step.timeout_code, {"seconds": step.timeout_s})
                     break
                 if rc != 0:
                     state, error = "failed", self._failure(job, step, rc)
+                    code = job.step_error_code if job.step_error is not None else {}
                     break
                 done += 1
         except Exception as exc:  # the supervisor must outlive a broken job
             state, error = "failed", f"the job could not run ({type(exc).__name__})"
+            code = coded("job_crashed", {})
         # A cancel that arrives once every step is done changes nothing: the work is complete.
         if job.cancel.is_set() and done < len(steps):
-            state, error = "cancelled", "cancelled"
+            state, error, code = "cancelled", "cancelled", {}
         restarted: list[str] | None = None
         # A cancel after the last step does not skip the restart: the config is written.
         if state == "succeeded" and self._restarts(job):
             restarted, error = self._run_restart(job, total)
             if error is not None:
                 state = "failed"
+                code = coded(job.plan.restart_failed_code, {})
         if state == "succeeded" and job.plan.reload_after and self._reload is not None:
             try:
                 self._reload()
             except Exception as exc:  # a failing hook fails the job, never the supervisor
                 self._log(f"setup job {job.id} ({job.kind}): reload failed: {exc}")
-                state, error = "failed", RELOAD_FAILED
+                state, error, code = "failed", RELOAD_FAILED, coded("reload_failed", {})
         with self._lock:
             job.state, job.error, job.ended_at = state, error, _now()
+            job.error_code = code.get("code") if error is not None else None
+            job.error_params = code.get("params") if error is not None else None
             if state == "succeeded":
                 job.result = self._result(job)
                 if restarted is not None:
@@ -1511,7 +1645,7 @@ class JobRunner:
             else:
                 group["process_group"] = 0
         popen = self._popen or subprocess.Popen
-        job.step_result, job.step_error = None, None
+        job.step_result, job.step_error, job.step_error_code = None, None, {}
         job.failed_event, job.failure_line = None, None
         job.timed_out = False
         job.tail.clear()
@@ -1579,8 +1713,13 @@ class JobRunner:
                 if set(value) == {"result"}:
                     job.step_result = value["result"]
                     return
-                if set(value) == {"error"} and isinstance(value["error"], str):
+                if (
+                    "error" in value
+                    and set(value) <= {"error", "code", "params"}
+                    and isinstance(value["error"], str)
+                ):
                     job.step_error = value["error"][:ERROR_CAP]
+                    job.step_error_code = coded(value.get("code"), value.get("params"))
                     return
         job.tail.append(text[:ERROR_CAP])
         if job.failure_line is None and reads_as_failure(text):
@@ -1607,6 +1746,11 @@ class JobRunner:
         if job.plan.warnings:
             result = dict(result) if isinstance(result, dict) else {"value": result}
             result["warnings"] = [*result.get("warnings", []), *job.plan.warnings]
+            if job.plan.warning_details:
+                result["warning_details"] = [
+                    *result.get("warning_details", []),
+                    *job.plan.warning_details,
+                ]
         return result
 
     def _kill(self, proc: subprocess.Popen[str]) -> None:
@@ -1629,6 +1773,12 @@ def _emit(key: str, value: Any) -> None:
     print(json.dumps({key: value}), flush=True)
 
 
+def _emit_error(message: str, code: str | None = None, **params: Any) -> None:
+    """The step's ``{"error"}`` event, with ``code`` and ``params`` when the cause has a code."""
+    event: dict[str, Any] = {"error": message[:ERROR_CAP], **coded(code, params)}
+    print(json.dumps(event), flush=True)
+
+
 def _step_hardware(with_llama: Path | None) -> int:
     from polder_sdk.hardware import detect_hardware
     from polder_sdk.profile import (
@@ -1641,7 +1791,7 @@ def _step_hardware(with_llama: Path | None) -> int:
     path = state_file()
     profiles = load_all_profiles()
     if not profiles:
-        _emit("error", f"no profiles found in {profiles_dir()}")
+        _emit_error(f"no profiles found in {profiles_dir()}", "no_profiles")
         return 1
     report = detect_hardware(llama_server=with_llama)
     selection = select_profile(report, profiles, state=read_profile_state(path), role="serving")
@@ -1716,7 +1866,7 @@ def _step_configs(root: Path) -> int:
     setup.ensure_filesystem_config(root=root, env=env)
     target = Path(setup.filesystem_config_target(root, env))
     if not target.is_file() and not env.get(FILESYSTEM_CONFIG_ENV, "").strip():
-        _emit("error", f"could not create {target}")
+        _emit_error(f"could not create {target}", "configs_not_created", path=str(target))
         return 1
     return 0
 
@@ -1744,13 +1894,16 @@ def _step_find_libreoffice(root: Path) -> int:
     reason instead of its version, and the Administration page keeps the switch off.
     """
     confinement = libreoffice.confinement_status()
-    installations: list[dict[str, str | None]] = []
+    installations: list[dict[str, Any]] = []
     for found in libreoffice.detect()[:FIND_LIBREOFFICE_MAX]:
-        entry: dict[str, str | None] = {"path": found, "version": None, "error": None}
+        entry: dict[str, Any] = {"path": found, "version": None, "error": None}
         try:
             entry["version"] = libreoffice.read_version(Path(found))
         except libreoffice.LibreOfficeError as exc:
             entry["error"] = str(exc)
+            reason = coded(exc.code, exc.params)
+            if reason:
+                entry["error_code"], entry["error_params"] = reason["code"], reason["params"]
         installations.append(entry)
     result: dict[str, Any] = {
         "installations": installations,
@@ -1776,12 +1929,13 @@ def _step_libreoffice(root: Path, on: str | None) -> int:
 
 
 def _step_filesystem_root(root: Path, folder: str) -> int:
-    warnings = check_folder(folder)
+    warnings = folder_warnings(folder)
     setup = _load_tool(root / "tools", "setup.py", "polder_setup_for_jobs")
     target = Path(setup.filesystem_config_target(root, dict(os.environ)))
     result = write_root(target, root / FILESYSTEM_EXAMPLE, folder)
     if warnings:
-        result["warnings"] = warnings
+        result["warnings"] = [warning.text for warning in warnings]
+        result["warning_details"] = [warning.detail() for warning in warnings]
     _emit("result", result)
     return 0
 
@@ -1807,14 +1961,24 @@ def _step_benchmark(root: Path, profile_arg: str | None) -> int:
     selection = select_profile(report, profiles, state=state, role="serving")
     profile_id = profile_arg or (state.profile_id if state else None) or selection.profile_to_use
     if not profile_id:
-        _emit("error", "choose a profile first: no profile is recorded or recommended")
+        _emit_error(
+            "choose a profile first: no profile is recorded or recommended", "benchmark_no_profile"
+        )
         return 1
     profile = load_profile(profile_id)
     if profile.role != "serving":
-        _emit("error", f"profile {profile_id} is not a serving profile")
+        _emit_error(
+            f"profile {profile_id} is not a serving profile",
+            "benchmark_not_serving",
+            profile=profile_id,
+        )
         return 1
     if not installed_models_present(tools, profile_id):
-        _emit("error", f"the models of profile {profile_id} are not on this computer yet")
+        _emit_error(
+            f"the models of profile {profile_id} are not on this computer yet",
+            "benchmark_models_missing",
+            profile=profile_id,
+        )
         return 1
     fitting = [c.profile_id for c in selection.candidates]
     fitting += [c.profile_id for c in smaller_alternatives(report, profiles, exclude=fitting)]
@@ -1908,8 +2072,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             check_pack(args.pack)
             return 0
         return _step_filesystem_root(ROOT, args.folder)
-    except (JobError, ProfileError, paths.DataDirError, OSError, ValueError) as exc:
-        _emit("error", str(exc)[:ERROR_CAP])
+    except (JobError, libreoffice.LibreOfficeError) as exc:
+        _emit_error(str(exc), exc.code, **exc.params)
+        return 1
+    except (ProfileError, paths.DataDirError, OSError, ValueError) as exc:
+        _emit_error(str(exc))
         return 1
 
 

@@ -132,6 +132,13 @@ below. If the record cannot be read, setup warns once and infers them too.
 Recommended: amd-unified-64gb. This computer has 96 GB of memory and a graphics processor that shares that memory (AMD Radeon(TM) 8060S Graphics), so it runs the language model and the embeddings on the graphics processor through Vulkan, which answers about two to three times faster than the processor alone.
 ```
 
+`select --json` also gives the sentence as data, for a page in another language (#391):
+`reason_code` (`recommended` or `no_match`) with `reason_params` (`memory_gb`, `gpu` as `none`,
+`unified`, `dedicated`, or `other`, `gpu_name`, `gpu_memory_gb`, and for a recommendation the
+`profile` and its own English ending, `because`), and `warning_details`, one
+`{"code", "params", "text"}` per entry of `warnings`, in the same order. The setup wizard words
+these itself; it shows the English text for a code it does not know.
+
 How the report becomes the facts the rules check:
 
 | Rule | Comes from |

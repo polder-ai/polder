@@ -622,7 +622,15 @@ A job answers `{"id", "kind", "state", "progress", "result", "error", "started_a
 "ended_at"}`, with `state` one of `running`, `succeeded`, `failed`, or `cancelled`. `progress`
 holds the step (`step`, `step_index`, `steps`) and the fields of the last
 `--progress json` event of `download-models.py` or `model-pack.py` (`model`, `file`, `phase`,
-`bytes`, `total`, `rate`, `eta`). `POST /jobs/<id>/cancel` ends the job's step and waits up to 5
+`bytes`, `total`, `rate`, `eta`). A failed job whose cause has a code also carries `error_code`
+and `error_params` (#261): the code names the reason, such as `folder_missing` or
+`libreoffice_unconfined`, and the values are the ones it names (the path that was typed, a number
+of seconds), so the setup wizard can say it in the page language. `error` stays the English text,
+which the wizard shows for a code it does not know. A step reports such a cause as `{"error",
+"code", "params"}`; the codes are listed in `apps/web/src/app/pages/setup/setup-texts.ts`, and
+`tools/tests/test_setup_text_codes.py` keeps them, the sources, and the translations in step. A
+folder job's warnings come with codes the same way, in `warning_details`.
+`POST /jobs/<id>/cancel` ends the job's step and waits up to 5
 seconds: 200 with the final job, 202 when it is still ending, 409 when the job had already
 finished. A stop cancels a running job and waits up to 15 seconds.
 

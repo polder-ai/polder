@@ -60,7 +60,59 @@
       "download": "download {{ download }}, ongeveer {{ disk }} vrij aangeraden, ongeveer {{ minutes }} min bij {{ speed }} Mbit/s",
       "choose": "Te gebruiken profiel",
       "confirm": "Dit profiel gebruiken",
-      "none": "Geen hardwareprofiel past bij deze computer. Probeer het opnieuw, of kijk in de documentatie welke hardwareprofielen er zijn."
+      "none": "Geen hardwareprofiel past bij deze computer. Probeer het opnieuw, of kijk in de documentatie welke hardwareprofielen er zijn.",
+      "reason": {
+        "recommended": "Aanbevolen: {{ profile }}. Deze computer heeft {{ memory }} en {{ gpu }}, dus {{ because }}",
+        "noMatch": "Geen profiel past bij deze computer, die {{ memory }} en {{ gpu }} heeft.",
+        "memory": "{{ gb }} GB geheugen",
+        "memoryUnknown": "een onbekende hoeveelheid geheugen",
+        "fitsBest": "past dit profiel er het best bij.",
+        "gpu": {
+          "none": "geen grafische processor die {{ product }} kan gebruiken",
+          "unified": "een grafische processor die dat geheugen deelt ({{ name }})",
+          "dedicated": "een grafische processor met {{ gb }} GB eigen geheugen ({{ name }})",
+          "other": "een grafische processor ({{ name }})"
+        }
+      },
+      "profiles": {
+        "amd-unified-64gb": "draaien het taalmodel en de embeddings op de grafische processor via Vulkan, wat ongeveer twee tot drie keer sneller antwoordt dan de processor alleen.",
+        "apple-silicon-16gb": "draaien een klein taalmodel en de embeddings op de grafische processor via Metal.",
+        "apple-silicon-32gb": "draaien het taalmodel en de embeddings op de grafische processor via Metal.",
+        "apple-silicon-48gb": "draaien een groot taalmodel en de embeddings op de grafische processor via Metal.",
+        "apple-silicon-64gb": "draaien een groot taalmodel en de embeddings op de grafische processor via Metal, en blijft er ruimte over voor je andere apps.",
+        "cpu-16gb": "draait het taalmodel op de processor (op een Mac op de grafische processor via Metal); dit profiel werkt op elke computer met 16 GB geheugen of meer."
+      },
+      "warnings": {
+        "tie": "De profielen {{ profiles }} passen even goed bij deze computer; {{ profile }} wordt gebruikt. Maak er een specifieker.",
+        "fallback": "Geen profiel past bij deze computer; {{ profile }} wordt als terugvaloptie gebruikt.",
+        "near_miss": "{{ profile }} past bij deze computer, behalve wat het geheugen betreft: het is bedoeld voor {{ range }} en deze computer heeft {{ memory }}.",
+        "below_floor": "{{ profile }} is bedoeld voor minstens {{ floor }} GB geheugen en deze computer heeft {{ memory }}: reken op trage antwoorden, en grote modellen passen misschien niet.",
+        "backends_inferred": "llama.cpp is niet gevraagd welke apparaten het kan gebruiken, dus zijn de grafische backends afgeleid van de grafische hardware.",
+        "llama_lists_no_gpu": "De geïnstalleerde llama.cpp-build ziet geen grafisch apparaat, hoewel deze computer er een heeft; een build voor de grafische backend is misschien sneller.",
+        "probes_failed": "Sommige hardwarecontroles zijn mislukt; de aanbeveling klopt misschien niet.",
+        "hardware_changed": "De hardware van deze computer is veranderd sinds {{ profile }} werd gekozen ({{ changes }}). {{ product }} houdt {{ profile }} tot je een profiel bevestigt.",
+        "recorded_unavailable": "Het vastgelegde profiel {{ profile }} is hier niet beschikbaar; kies een profiel.",
+        "recorded_differs": "Deze computer gebruikt {{ profile }}; de aanbeveling is {{ recommended }}. Kies het hieronder om over te stappen."
+      },
+      "range": {
+        "between": "{{ min }}-{{ max }} GB",
+        "atLeast": "minstens {{ min }} GB",
+        "atMost": "hooguit {{ max }} GB"
+      },
+      "shows": {
+        "gb": "{{ gb }} GB",
+        "unknown": "een onbekende hoeveelheid"
+      },
+      "change": {
+        "os": "besturingssysteem {{ before }} → {{ after }}",
+        "arch": "architectuur {{ before }} → {{ after }}",
+        "cpu": "processor {{ before }} → {{ after }}",
+        "memory_gb": "geheugen {{ before }} GB → {{ after }} GB",
+        "gpus": "grafische hardware {{ before }} → {{ after }}",
+        "none": "geen",
+        "join": "{{ first }}; {{ rest }}",
+        "unknown": "details verschillen"
+      }
     },
     "models": {
       "title": "De modellen installeren",
@@ -108,7 +160,11 @@
       "copyHint": "Het pad van een map kopiëren: klik op Windows 11 met de rechtermuisknop op de map en kies \"Als pad kopiëren\" (houd op Windows 10 Shift ingedrukt tijdens het klikken), of selecteer de map en druk op Ctrl+Shift+C; houd op macOS Option ingedrukt, klik met de rechtermuisknop op de map en kies \"Kopieer ... als padnaam\"; open op Linux de map in de bestandsbeheerder, druk op Ctrl+L en kopieer het pad. Plak het hier; aanhalingstekens rond het pad worden verwijderd.",
       "use": "Deze map gebruiken",
       "keep": "Voorlopig de voorbeelddocumenten houden",
-      "office": "{{ product }} leest oudere Word- en Excel-bestanden (.doc, .xls) met de ingebouwde lezers. Is LibreOffice geïnstalleerd, dan kun je {{ product }} het later laten gebruiken voor deze bestanden, onder Beheer > Instellingen > Oudere Office-bestanden. Dat kan alleen waar {{ product }} de netwerktoegang van LibreOffice kan blokkeren: op macOS en op Linux met bubblewrap, niet op Windows. {{ product }} zet dit niet zelf aan."
+      "office": "{{ product }} leest oudere Word- en Excel-bestanden (.doc, .xls) met de ingebouwde lezers. Is LibreOffice geïnstalleerd, dan kun je {{ product }} het later laten gebruiken voor deze bestanden, onder Beheer > Instellingen > Oudere Office-bestanden. Dat kan alleen waar {{ product }} de netwerktoegang van LibreOffice kan blokkeren: op macOS en op Linux met bubblewrap, niet op Windows. {{ product }} zet dit niet zelf aan.",
+      "warnings": {
+        "folder_on_share": "{{ path }} staat op een netwerkshare: indexeren gaat trager en stopt zolang de share niet bereikbaar is.",
+        "folder_leads_to_share": "{{ path }} leidt naar {{ target }}, op een netwerkshare: indexeren gaat trager en stopt zolang de share niet bereikbaar is."
+      }
     },
     "finish": {
       "title": "{{ product }} starten",
@@ -192,6 +248,7 @@
     "rate": "{{ rate }}",
     "eta": "nog ongeveer {{ eta }}",
     "failed": "Deze stap is mislukt:",
+    "errorText": "{{ text }}",
     "cancel": "Annuleren",
     "steps": {
       "hardware": "Deze computer bekijken.",
@@ -208,6 +265,55 @@
       "filesystem-root": "De documentenmap opslaan.",
       "restart": "De diensten opnieuw starten.",
       "benchmark": "Deze computer testen (hooguit enkele minuten)."
+    },
+    "errors": {
+      "benchmark_models_missing": "De modellen van het profiel {{ profile }} staan nog niet op deze computer.",
+      "benchmark_no_profile": "Kies eerst een profiel: er is geen profiel vastgelegd of aanbevolen.",
+      "benchmark_not_serving": "Het profiel {{ profile }} bouwt alleen indexen en beantwoordt geen vragen.",
+      "configs_not_created": "Het configuratiebestand {{ path }} kon niet worden gemaakt.",
+      "folder_contains_protected": "{{ path }} bevat {{ place }} ({{ where }}), met de eigen configuratie en sleutels van {{ product }}. Kies een map die deze map niet bevat.",
+      "folder_inside_protected": "{{ path }} ligt in {{ place }} ({{ where }}), met de eigen configuratie en sleutels van {{ product }}. Kies een map daarbuiten.",
+      "folder_leads_to_device": "{{ path }} leidt naar {{ target }}, een apparaatpad. Kies een gewone map.",
+      "folder_leads_to_share": "{{ path }} leidt naar {{ target }}, op een netwerkshare; dat kan hier niet.",
+      "folder_leads_to_webdav": "{{ path }} leidt naar {{ target }}, een map achter een webadres (WebDAV); die wordt geweigerd. Kies een map op deze computer of op een netwerkshare.",
+      "folder_missing": "{{ path }} bestaat niet. Controleer het pad en probeer het opnieuw.",
+      "folder_not_a_folder": "{{ path }} is geen map.",
+      "folder_unreadable": "{{ path }} kan niet worden gelezen.",
+      "job_crashed": "Deze stap kon niet worden uitgevoerd.",
+      "libreoffice_check_profile": "Het controleprofiel voor LibreOffice kon niet worden geschreven.",
+      "libreoffice_exit_status": "LibreOffice stopte met status {{ status }}.",
+      "libreoffice_no_path": "Er is geen pad naar LibreOffice ingesteld.",
+      "libreoffice_not_a_file": "Dat pad is geen bestand.",
+      "libreoffice_not_absolute": "Het pad naar LibreOffice moet een volledig pad zijn.",
+      "libreoffice_not_executable": "Dat bestand is geen programma dat kan worden gestart.",
+      "libreoffice_not_found": "Op dat pad staat geen LibreOffice-programma.",
+      "libreoffice_not_libreoffice": "Het programma antwoordde niet zoals LibreOffice.",
+      "libreoffice_not_on_path": "{{ name }} is niet gevonden op het PATH.",
+      "libreoffice_on_share": "LibreOffice op een netwerkshare wordt niet gebruikt.",
+      "libreoffice_other_owner": "Het programma of de map ervan is van een andere gebruiker.",
+      "libreoffice_restart_failed": "De LibreOffice-instelling is opgeslagen, maar de documentenagent is niet opnieuw gestart. Start {{ product }} opnieuw.",
+      "libreoffice_start_failed": "LibreOffice kon niet worden gestart.",
+      "libreoffice_timeout": "LibreOffice antwoordde niet binnen {{ seconds }} s en is gestopt.",
+      "libreoffice_unconfined": "{{ product }} kan de netwerktoegang van LibreOffice op deze computer niet blokkeren, dus kan LibreOffice niet worden aangezet.",
+      "libreoffice_unconfined_not_started": "{{ product }} kan de netwerktoegang van LibreOffice op deze computer niet blokkeren, dus wordt LibreOffice niet gestart.",
+      "libreoffice_unusable_path": "Dat is geen bruikbaar pad.",
+      "libreoffice_writable_by_others": "Andere gebruikers kunnen het programma of de map ervan wijzigen.",
+      "libreoffice_wrong_name": "Het programma moet {{ names }} heten, niet {{ name }}.",
+      "no_profiles": "Er zijn geen hardwareprofielen gevonden in deze installatie.",
+      "pack_leads_to_device": "{{ path }} leidt naar {{ target }}, een apparaatpad. Geef het gewone pad van het modelpakket.",
+      "pack_leads_to_share": "{{ path }} leidt naar {{ target }}, op een netwerkshare. Kopieer het modelpakket eerst naar deze computer.",
+      "pack_leads_to_webdav": "{{ path }} leidt naar {{ target }}, achter een webadres (WebDAV); dat wordt geweigerd.",
+      "pack_missing": "{{ path }} bestaat niet of is geen bestand.",
+      "pack_not_zip": "{{ path }} leidt naar {{ target }}, en dat is geen .zip-bestand.",
+      "pack_unreadable": "{{ path }} kan niet worden gelezen.",
+      "reload_failed": "De modellen zijn geïnstalleerd, maar {{ product }} kon zijn diensten niet opnieuw starten. Start {{ product }} opnieuw.",
+      "restart_failed": "De map is opgeslagen, maar de documentenagent is niet opnieuw gestart. Start {{ product }} opnieuw.",
+      "timed_out": "Dit duurde te lang en is gestopt."
+    },
+    "places": {
+      "installation": "de installatie van {{ product }}",
+      "data_dir": "de gegevensmap van {{ product }}",
+      "other": "een map van {{ product }}"
     }
   },
   "path": {

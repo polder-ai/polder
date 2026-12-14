@@ -693,6 +693,52 @@ def test_windows_has_no_network_block():
         libreoffice.wrapper("win32")
 
 
+def test_the_reasons_have_codes_for_a_page_in_another_language(tmp_path):
+    """Each refusal names its reason as a code, so the setup pages can translate it (#261)."""
+    with pytest.raises(LibreOfficeError) as caught:
+        libreoffice.check_binary(str(tmp_path / "soffice"))
+    assert (caught.value.code, caught.value.params) == ("libreoffice_not_found", {})
+    with pytest.raises(LibreOfficeError) as caught:
+        libreoffice.check_binary(str(tmp_path / "word.exe"))
+    assert caught.value.code == "libreoffice_wrong_name"
+    assert caught.value.params == {
+        "names": ", ".join(libreoffice.BINARY_NAMES),
+        "name": "word.exe",
+    }
+    with pytest.raises(LibreOfficeError) as caught:
+        libreoffice.parse_version("nothing")
+    assert caught.value.code == "libreoffice_not_libreoffice"
+
+
+def test_a_missing_block_names_its_problem_as_a_code(monkeypatch):
+    assert libreoffice.self_test("win32").problem_code == "windows"
+    assert libreoffice.self_test("win32").to_dict()["problem_code"] == "windows"
+    monkeypatch.setattr(libreoffice, "_trusted_tool", lambda _candidates: None)
+    assert libreoffice.self_test("linux").problem_code == "bwrap_missing"
+    assert libreoffice.self_test("darwin").problem_code == "sandbox_exec_missing"
+    assert libreoffice.self_test("sunos5").problem_code == "unsupported_system"
+    for code in ("windows", "bwrap_missing", "sandbox_exec_missing", "unsupported_system"):
+        assert code in libreoffice.CONFINEMENT_PROBLEM_CODES
+    # An enforced block says nothing about a problem.
+    assert "problem_code" not in libreoffice.Confinement(True, "bwrap").to_dict()
+
+
+@posix_only
+def test_a_refusal_without_a_block_carries_the_blocks_problem_code(tmp_path, monkeypatch):
+    status = libreoffice.Confinement(
+        False, "bwrap", "bwrap is missing", problem_code="bwrap_missing"
+    )
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: status)
+    program = _script(tmp_path / "program", f'echo "{ANSWER}"\n')
+    with pytest.raises(LibreOfficeError) as caught:
+        libreoffice.validate(str(program))
+    assert caught.value.code == "libreoffice_unconfined"
+    assert caught.value.params == {"problem_code": "bwrap_missing"}
+    with pytest.raises(LibreOfficeError) as caught:
+        libreoffice.confine(["soffice"])
+    assert caught.value.code == "libreoffice_unconfined_not_started"
+
+
 def test_linux_runs_bwrap_with_a_new_network_namespace_and_no_new_session(monkeypatch):
     monkeypatch.setattr(libreoffice, "_trusted_tool", lambda candidates: candidates[0])
     method, prefix = libreoffice.wrapper("linux")

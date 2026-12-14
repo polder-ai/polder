@@ -376,6 +376,15 @@
       "images": "Pictures in .doc and .xls files, so OCR can read the text in them.",
       "old": "Files from Word 6.0/95 and Excel 5.0/95, which Polder's own readers mark as unsupported.",
       "notNeeded": "If your older files are mostly plain text and tables, you do not need it."
+    },
+    "blockProblems": {
+      "sandbox_exec_missing": "the macOS sandbox tool is not available",
+      "bwrap_missing": "bubblewrap (bwrap) is not installed from the system's packages",
+      "windows": "Windows offers no way to start a program without network",
+      "unsupported_system": "this operating system offers no way to start a program without network",
+      "check_failed": "the check of the network block could not run",
+      "network_reachable": "a program started with the block still had network",
+      "check_did_not_run": "the network block did not run the check"
     }
   }
 }

@@ -77,6 +77,58 @@ describe('SetupJobComponent step names', () => {
     expect(stepNameKey('')).toBeNull();
   });
 
+  describe('errors (#261)', () => {
+    function failed(over: Partial<SetupJob>): SetupJob {
+      return { ...job('filesystem-root'), state: 'failed', ...over };
+    }
+
+    async function errorText(lang: 'en' | 'nl', value: SetupJob): Promise<string> {
+      TestBed.inject(LanguageService).set(lang);
+      const fixture = TestBed.createComponent(SetupJobComponent);
+      fixture.componentRef.setInput('job', value);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      return root.querySelector('[data-testid="job-error-text"]')!.textContent!.trim();
+    }
+
+    const inside = failed({
+      error:
+        "filesystem-root: /srv/polder-data is inside Polder's data directory (/srv/polder-data)",
+      errorCode: 'folder_inside_protected',
+      errorParams: { path: '/srv/polder-data', place: 'data_dir', where: '/srv/polder-data' },
+    });
+
+    it('says an error with a known code in the page language, without the step id', async () => {
+      const text = await errorText('nl', inside);
+      expect(text).toBe(
+        '/srv/polder-data ligt in de gegevensmap van Polder AI (/srv/polder-data), met de eigen configuratie ' +
+          'en sleutels van Polder AI. Kies een map daarbuiten.',
+      );
+    });
+
+    it('writes a number value the way the page language does', async () => {
+      const timeout = failed({
+        error: 'LibreOffice did not answer within 12.5 s and was stopped',
+        errorCode: 'libreoffice_timeout',
+        errorParams: { seconds: 12.5 },
+      });
+      expect(await errorText('nl', timeout)).toBe(
+        'LibreOffice antwoordde niet binnen 12,5 s en is gestopt.',
+      );
+    });
+
+    it.each(['en', 'nl'] as const)(
+      'shows the English text for an unknown code or none, in %s',
+      async (lang) => {
+        const unknown = failed({ error: 'download: newer', errorCode: 'from_a_newer_server' });
+        expect(await errorText(lang, unknown)).toBe('download: newer');
+        const none = failed({ error: 'download: checksum mismatch' });
+        expect(await errorText(lang, none)).toBe('download: checksum mismatch');
+      },
+    );
+  });
+
   describe('catalogs', () => {
     const ids = (lang: 'en' | 'nl') =>
       Object.keys(

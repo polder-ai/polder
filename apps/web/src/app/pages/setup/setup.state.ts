@@ -52,6 +52,7 @@ import {
 } from '@polder-ai/shared-types';
 
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
+import { folderWarningTexts } from './setup-texts';
 
 /** How often the wizard asks for the status, in ms (2–3 s). */
 export const STATUS_POLL_MS = 2_500;
@@ -309,11 +310,13 @@ export function hardwareResult(job: SetupJob | null): SetupHardwareResult | null
   return Array.isArray(result.candidates) ? (result as SetupHardwareResult) : null;
 }
 
-/** The folder job's warnings (a network share), as run-all wrote them. */
-export function folderWarnings(job: SetupJob | null): string[] {
+/**
+ * The folder job's warnings (a network share): in the page language where run-all sent a code
+ * this page knows (#261), else as run-all wrote them.
+ */
+export function folderWarnings(job: SetupJob | null, lang = 'en'): I18nText[] {
   if (job?.kind !== 'filesystem-root' || job.result === null) return [];
-  const warnings = (job.result as { warnings?: unknown }).warnings;
-  return Array.isArray(warnings) ? warnings.filter((w): w is string => typeof w === 'string') : [];
+  return folderWarningTexts(job.result, lang);
 }
 
 /**

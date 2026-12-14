@@ -27,6 +27,13 @@ import {
 } from '@polder-ai/shared-types';
 
 import { CATALOG_FILES, TRANSLATIONS } from '../../testing/i18n-testing';
+import {
+  CONFINEMENT_PROBLEM_CODES,
+  FOLDER_WARNING_CODES,
+  PROFILE_REASON_IDS,
+  SELECTION_WARNING_CODES,
+  SETUP_JOB_ERROR_CODES,
+} from '../pages/setup/setup-texts';
 import { ADMIN_ERROR_CODES } from '../services/admin-access.service';
 import { AVAILABLE_LANGS, I18N_AREAS } from './i18n.config';
 
@@ -71,6 +78,16 @@ const PRODUCT_KEYS = [
   'setup.errors.not_ready',
   'setup.errors.timeout',
   'setup.errors.unavailable',
+  'setup.job.errors.folder_contains_protected',
+  'setup.job.errors.folder_inside_protected',
+  'setup.job.errors.libreoffice_restart_failed',
+  'setup.job.errors.libreoffice_unconfined',
+  'setup.job.errors.libreoffice_unconfined_not_started',
+  'setup.job.errors.reload_failed',
+  'setup.job.errors.restart_failed',
+  'setup.job.places.data_dir',
+  'setup.job.places.installation',
+  'setup.job.places.other',
   'setup.pageTitle',
   'setup.pollStopped',
   'setup.setUpAlready',
@@ -92,6 +109,8 @@ const PRODUCT_KEYS = [
   'setup.steps.folder.body',
   'setup.steps.folder.office',
   'setup.steps.hardware.body',
+  'setup.steps.hardware.reason.gpu.none',
+  'setup.steps.hardware.warnings.hardware_changed',
   'setup.steps.index.body',
   'setup.steps.loading.body',
   'setup.steps.models.downloadBody',
@@ -158,6 +177,11 @@ describe('translation catalogs', () => {
     ['projects.status', [...PROJECT_DOCUMENT_STATUSES]],
     ['projects.document.error', [...PROJECT_DOCUMENT_ERROR_CODES]],
     ['common.features', [...ACCESS_FEATURES]],
+    ['setup.job.errors', [...SETUP_JOB_ERROR_CODES]],
+    ['setup.steps.folder.warnings', [...FOLDER_WARNING_CODES]],
+    ['setup.steps.hardware.warnings', [...SELECTION_WARNING_CODES]],
+    ['setup.steps.hardware.profiles', [...PROFILE_REASON_IDS]],
+    ['admin.libreoffice.blockProblems', [...CONFINEMENT_PROBLEM_CODES]],
   ];
   for (const [prefix, codes] of codeKeys) {
     it(`has a text for every code under ${prefix}`, () => {
