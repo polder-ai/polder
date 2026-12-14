@@ -515,7 +515,8 @@ class ServerConfig:
     # the network.
     host: str = "127.0.0.1"
     port: int = 7777
-    # Protects the operator endpoints (POST /api/run, /api/rebuild-index).
+    # Protects the operator endpoints (POST /api/run, /api/rebuild-index, and their contract v1
+    # forms POST /v1/admin/run, /v1/admin/rebuild-index).
     # Empty disables those endpoints (they answer 403).
     api_key: str = ""
 

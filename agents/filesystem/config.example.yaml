@@ -372,8 +372,9 @@ links:
 server:
   host: "127.0.0.1"                       # loopback only; expose through the API gateway
   port: 7777
-  # Key for POST /api/run and /api/rebuild-index (X-API-Key header). Empty disables both
-  # endpoints; the pipeline CLI works without it.
+  # Key for POST /api/run and /api/rebuild-index, and for their contract v1 forms
+  # POST /v1/admin/run and /v1/admin/rebuild-index (X-API-Key header). Empty disables all
+  # four endpoints; the pipeline CLI works without it.
   api_key: "${POLDER_FILESYSTEM_API_KEY:-}"
 
 # --- Projects: private document collections uploaded through the web app ---------------

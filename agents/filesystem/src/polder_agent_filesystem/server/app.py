@@ -20,6 +20,13 @@ Endpoints:
                               token; see polder_agent_filesystem.projects.ephemeral); the
                               ephemeral directory is wiped before the first request is served
 
+The agent contract v1 (ADR 0025, docs/contracts/agent-api.openapi.yaml) is served next to the
+unversioned routes above, which the gateway still calls: POST /v1/search, POST /v1/ask,
+GET /v1/media/{media_id}, GET /v1/status (the ``index`` block), POST /v1/admin/run, and
+POST /v1/admin/rebuild-index. Each runs the same handler logic as its unversioned twin;
+polder_agent_filesystem.server.v1 maps the hits to the v1 shapes. GET /healthz also reports
+``agent``, ``version``, and ``contract``.
+
 The status page text comes from the message catalog of ``settings.language``; every value
 interpolated into its HTML is escaped. JSON responses and error details are English API text.
 """
@@ -58,6 +65,14 @@ from polder_agent_filesystem.projects.jobs import JobRunner
 from polder_agent_filesystem.rag import search as search_mod
 from polder_agent_filesystem.rag.media_filter import filter_boilerplate_images
 from polder_agent_filesystem.rag.synthesize import synthesize
+from polder_agent_filesystem.server.v1 import (
+    AGENT_ID,
+    CONTRACT,
+    AskRequestV1,
+    SearchRequestV1,
+    agent_version,
+    to_v1_hits,
+)
 from polder_agent_filesystem.storage.database import Database
 from polder_agent_filesystem.uploads.api import PATH_PREFIX as UPLOADS_PATH_PREFIX
 from polder_agent_filesystem.uploads.api import UploadsService
@@ -86,6 +101,12 @@ _ENDPOINTS = (
     "GET /status",
     "POST /api/run",
     "POST /api/rebuild-index",
+    "POST /v1/search",
+    "POST /v1/ask",
+    "GET /v1/media/{media_id}",
+    "GET /v1/status",
+    "POST /v1/admin/run",
+    "POST /v1/admin/rebuild-index",
 )
 
 
@@ -172,12 +193,26 @@ def create_app(
         if not hmac.compare_digest(provided.encode(), expected.encode()):
             raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
 
+    agent_package_version = agent_version()
+
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:
         return {
             "status": "ok",
+            # Contract v1: the gateway compares agent and contract with the manifest.
+            "agent": AGENT_ID,
+            "version": agent_package_version,
+            "contract": CONTRACT,
             "shards": search_mod.discover_shards(settings.embeddings),
             "schedule_enabled": settings.schedule.enabled,
+        }
+
+    def index_block() -> dict[str, Any]:
+        # Works for runs started by the scheduler AND by a separate pipeline process:
+        # both record their progress in the shared run row (pipeline/progress.py).
+        return {
+            **index_status(db, settings, pid_alive),
+            "uploads_folder": uploads.uploads_folder(),
         }
 
     @app.get("/status")
@@ -191,38 +226,59 @@ def create_app(
                 "enabled": settings.schedule.enabled,
                 "cron": settings.schedule.cron,
             },
-            # Works for runs started by the scheduler AND by a separate pipeline process:
-            # both record their progress in the shared run row (pipeline/progress.py).
-            "index": {
-                **index_status(db, settings, pid_alive),
-                "uploads_folder": uploads.uploads_folder(),
-            },
+            "index": index_block(),
         }
 
-    @app.post("/search")
-    async def search_endpoint(req: SearchRequest) -> dict[str, Any]:
-        hits = await asyncio.to_thread(
-            search_mod.search, req.query, settings, req.top_k, req.domains
-        )
+    @app.get("/v1/status")
+    def status_v1() -> dict[str, Any]:
+        return {"index": index_block()}
+
+    async def search_hits(
+        query: str, top_k: int, domains: list[str] | None, route: str
+    ) -> list[dict[str, Any]]:
+        hits = await asyncio.to_thread(search_mod.search, query, settings, top_k, domains)
         # Corpus dedupe on the way out: logos and letterheads shared by
         # dozens of documents are house style, not an answer to anything.
         dropped = await asyncio.to_thread(
             filter_boilerplate_images, hits, db, settings.media.boilerplate_ref_threshold
         )
         if dropped:
-            logger.info("Boilerplate filter dropped %d image(s) from /search", dropped)
-        return {"hits": hits}
+            logger.info("Boilerplate filter dropped %d image(s) from %s", dropped, route)
+        return hits
+
+    async def ask(
+        question: str, top_k: int, domains: list[str] | None
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Search and synthesize; returns the answer payload and the hits it numbers [n]."""
+        async with ask_lock:  # LLM calls are serialized
+            hits = await asyncio.to_thread(search_mod.search, question, settings, top_k, domains)
+            # synthesize() drops boilerplate images from ``hits`` in place, so the hits
+            # returned here match the sources it built.
+            result = await asyncio.to_thread(synthesize, question, hits, settings, db)
+        return result, hits
+
+    @app.post("/search")
+    async def search_endpoint(req: SearchRequest) -> dict[str, Any]:
+        return {"hits": await search_hits(req.query, req.top_k, req.domains, "/search")}
+
+    @app.post("/v1/search")
+    async def search_v1(req: SearchRequestV1) -> dict[str, Any]:
+        # ``shards`` has the meaning ``domains`` has: null routes, [] searches every shard.
+        hits = await search_hits(req.query, req.top_k, req.shards, "/v1/search")
+        return {"hits": to_v1_hits(hits)}
 
     @app.post("/ask")
     async def ask_endpoint(req: AskRequest) -> dict[str, Any]:
-        async with ask_lock:  # LLM calls are serialized
-            hits = await asyncio.to_thread(
-                search_mod.search, req.question, settings, req.top_k, req.domains
-            )
-            result = await asyncio.to_thread(synthesize, req.question, hits, settings, db)
+        result, _hits = await ask(req.question, req.top_k, req.domains)
         return result
 
+    @app.post("/v1/ask")
+    async def ask_v1(req: AskRequestV1) -> dict[str, Any]:
+        result, hits = await ask(req.question, req.top_k, req.shards)
+        return {"answer": result["answer"], "sources": to_v1_hits(hits)}
+
     @app.get("/media/{media_id}")
+    @app.get("/v1/media/{media_id}")
     async def media(media_id: str, w: str | None = None) -> Response:
         """Serve one harvested image by content hash.
 
@@ -237,7 +293,7 @@ def create_app(
         query parameter can never break an <img>. The ETag then carries the
         width, because the thumbnail is different bytes under the same id.
         """
-        if not _MEDIA_ID_RE.match(media_id):
+        if not _MEDIA_ID_RE.fullmatch(media_id):
             raise HTTPException(status_code=404, detail="Unknown media id")
         path = await asyncio.to_thread(media_store.find, media_id)
         if path is None:
@@ -269,6 +325,7 @@ def create_app(
         )
 
     @app.post("/api/run")
+    @app.post("/v1/admin/run")
     async def run_pipeline(request: Request) -> dict[str, str]:
         _check_api_key(request)
         if scheduler is None:
@@ -279,6 +336,7 @@ def create_app(
         return {"status": "started"}
 
     @app.post("/api/rebuild-index")
+    @app.post("/v1/admin/rebuild-index")
     async def rebuild_index(request: Request) -> dict[str, str]:
         _check_api_key(request)
         if scheduler is None:

@@ -1,17 +1,27 @@
-# Agent manifest (draft). The schema follows the agent contract draft in
-# docs/architecture/overview.md and may change before v0.1.
+# Agent manifest. The fields follow ADR 0025 (docs/adr/0025-agent-contract-v1-and-registry.md).
 id: filesystem
 version: 0.1.0b4
 display_name: File shares
 description: >-
   Indexes file shares (PDF, Office, HTML, structured text, and embedded images with OCR)
   into one vector shard per domain and answers search and ask requests over HTTP.
-capabilities: [search, ask, ingest, media]
+# The agent HTTP contract this agent serves (docs/contracts/agent-api.openapi.yaml): GET /healthz
+# and /v1/search, /v1/ask, /v1/media/{media_id}, /v1/status, and /v1/admin/*, per capability.
+contract: "1.0"
+# projects, uploads, and ephemeral are gateway-only: filesystem routes under the bearer token
+# below, outside the v1 description.
+capabilities: [search, ask, ingest, media, index-status, admin, projects, uploads, ephemeral]
+# Names the variable, never holds a token.
+auth:
+  token_env: POLDER_FILESYSTEM_PROJECTS_TOKEN
+  paths: [/projects, /uploads, /ephemeral]
+default_enabled: true
 shard_unit: domain
 # Default of server.port in config.example.yaml; the server binds to 127.0.0.1.
 port: 7777
-# Served by server/app.py. The other endpoints are still unversioned (/search, /ask,
-# /media/{media_id}, /status, /api/run, /api/rebuild-index) until the v1 HTTP contract lands.
+# Served by server/app.py. Deprecated by the contract, which fixes liveness at GET /healthz; kept
+# for readers that predate it. The unversioned routes (/search, /ask, /media/{media_id},
+# /status, /api/run, /api/rebuild-index) stay next to /v1 until the gateway calls only /v1.
 health: /healthz
 entrypoints:
   server: polder_agent_filesystem.cli.run_server:main

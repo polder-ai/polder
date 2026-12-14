@@ -342,8 +342,13 @@ example and that folder, which sets all of this.
   [Uploads into the documents folder](#uploads-into-the-documents-folder)). Reporting it creates
   nothing.
 
-The agent manifest is [`agent.yaml`](agent.yaml). These endpoints move under `/v1/` when the
-agent contract in `docs/architecture/overview.md` is finalized.
+The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
+([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
+[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
+`POST /v1/ask` (a `shards` filter instead of `domains`, and a `Document` on every hit),
+`GET /v1/media/{media_id}`, `GET /v1/status` (the `index` block), and `POST /v1/admin/run` and
+`POST /v1/admin/rebuild-index` (the same `X-API-Key` rule). The unversioned endpoints above stay
+until the API gateway calls only `/v1`.
 
 ## Projects
 
