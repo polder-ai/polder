@@ -44,6 +44,7 @@ from polder_fusion.config import (
     FusionSettings,
     get_assistant_settings,
     get_settings,
+    log_profile_overrides,
 )
 from polder_fusion.schema import (
     Citation,
@@ -162,6 +163,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     ``state.model`` stays None and the handlers fall back to a lazy re-probe per request.
     """
     settings = get_settings()
+    log_profile_overrides(settings)
     state.settings = settings
     state.assistant = get_assistant_settings()
     state.model = None

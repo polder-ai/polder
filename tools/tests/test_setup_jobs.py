@@ -1139,6 +1139,26 @@ def test_a_code_that_breaks_the_rules_is_dropped_and_values_are_cleaned(tmp_path
     assert set(params) & {"Bad-Name", "nested", "nan"} == set()
 
 
+def test_an_empty_step_error_does_not_lend_its_code_to_another_cause(tmp_path):
+    """An empty ``error`` is no cause (_failure skips it), so its code must not label the next."""
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'error': '', 'code': 'folder_missing', 'params': {'path': 'D:/x'}}))\n"
+        "print('ERROR: the disk is full', flush=True)\n"
+        "sys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("root", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "failed"
+    assert "folder_missing" not in job["error"]
+    assert "error_code" not in job
+    assert "error_params" not in job
+
+
 def test_an_error_without_a_code_has_no_code_fields(tmp_path):
     silent = _script(tmp_path, "silent.py", "import sys\nsys.exit(3)\n")
     runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("x", (*PY, silent)),))})

@@ -26,6 +26,7 @@ to an inference server on the same machine.
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -38,7 +39,7 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 from polder_sdk.locale import DEFAULT_LANGUAGE, load_catalog
 from polder_sdk.net import is_loopback as is_loopback  # re-exported for existing callers
 from polder_sdk.platform_config import load_section, load_value
-from polder_sdk.profile import FUSION_PROFILE_BLOCK, load_active_profile
+from polder_sdk.profile import FUSION_KEYS, FUSION_PROFILE_BLOCK, load_active_profile
 
 from .persona import (
     DEFAULT_ASSISTANT_GENDER,
@@ -46,6 +47,8 @@ from .persona import (
     AssistantGender,
     normalize_assistant_name,
 )
+
+logger = logging.getLogger(__name__)
 
 SECTION = "fusion"
 #: Platform-wide assistant persona: a top-level section of the platform config.
@@ -239,6 +242,34 @@ class FusionSettings(BaseSettings):
 def get_settings() -> FusionSettings:
     """Build a fresh settings instance (cheap; no global cache by design)."""
     return FusionSettings()
+
+
+def log_profile_overrides(settings: FusionSettings) -> None:
+    """Log, once at startup, each profile value that replaces a different ``polder.yaml`` value.
+
+    A profile overlays the ``fusion`` section silently otherwise (#381), and an admin who set
+    ``fusion.contextBudgetTokens`` in the file would not see why it does not apply. One line per
+    key, with the profile id, the key and the two numbers only. Nothing when the environment
+    sets the key (it wins over both), when the file does not set it, or when the values agree.
+    """
+    profile = load_active_profile()
+    block = profile.runtime.get(FUSION_PROFILE_BLOCK) if profile is not None else None
+    if profile is None or not isinstance(block, dict):
+        return
+    in_file = {to_snake(str(key)): value for key, value in load_section(SECTION).items()}
+    prefix = str(settings.model_config.get("env_prefix", ""))
+    for key in FUSION_KEYS:
+        ours = block.get(key)
+        theirs = in_file.get(key)
+        if ours is None or theirs is None or theirs == ours:
+            continue
+        if os.environ.get(f"{prefix}{key.upper()}"):
+            continue
+        if getattr(settings, key, None) != ours:
+            continue
+        # The file's value is never validated while the profile wins: show a number only.
+        shown = str(theirs) if isinstance(theirs, int) and not isinstance(theirs, bool) else "value"
+        logger.info("profile %s sets %s=%d over polder.yaml's %s", profile.id, key, ours, shown)
 
 
 class AssistantSettings(BaseSettings):

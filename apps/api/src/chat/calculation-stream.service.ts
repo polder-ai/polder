@@ -31,11 +31,12 @@
  * (`threadId`, as the chat does since #318) and no answer: `calculation_busy`,
  * `calculation_time_limit` (the agent's limit, or the gateway's `projects.calculateTimeoutMs`),
  * `calculation_unavailable` (the agent's model did not answer), `stream_failed` (anything
- * else). The message is a fixed English text, never the agent's.
+ * else). The message is a fixed English text, never the agent's. The thread records the failure
+ * as a message with role `error` and the code as its content (#389), before the stream completes.
  *
  * Cancellation: unsubscribing (the client pressed Stop, or left) aborts the request to the agent,
  * which stops its calculation. Nothing streams before the result, so a cancelled calculation
- * stores no answer.
+ * stores no answer (and no failure).
  *
  * Logs carry ids and counts only: never the question, a document name, a value or an excerpt.
  */
@@ -220,7 +221,7 @@ export class CalculationStreamService {
       this.run(req, requestId, started, (evt) => {
         if (!abort.signal.aborted) subscriber.next(evt);
       })
-        .catch((err: unknown) => {
+        .catch(async (err: unknown) => {
           if (abort.signal.aborted) return;
           const code = err instanceof CalculationFailedError ? err.code : 'stream_failed';
           if (!(err instanceof CalculationFailedError)) {
@@ -238,6 +239,7 @@ export class CalculationStreamService {
             threadId,
           };
           subscriber.next(ending);
+          await this.recordFailure(threadId, code);
         })
         .finally(() => subscriber.complete());
       return () => abort.abort();
@@ -361,6 +363,19 @@ export class CalculationStreamService {
     }
     await this.threads.persistMessage({ threadId, role: 'user', content: req.question });
     return threadId;
+  }
+
+  /** Records in the thread that the calculation failed with `code` (#389); never throws. */
+  private async recordFailure(threadId: string, code: CalculationErrorCode): Promise<void> {
+    try {
+      await this.threads.persistMessage({ threadId, role: 'error', content: code });
+    } catch (err) {
+      this.logger.warn({
+        msg: 'failed to record the failed calculation',
+        threadId,
+        error: err instanceof Error ? err.name : 'unknown',
+      });
+    }
   }
 
   /** Stores the answer without the snippets of documents deleted meanwhile; its id, or undefined. */

@@ -344,6 +344,13 @@ export interface Thread {
 export interface ThreadMessage {
   id: string;
   threadId: string;
+  /**
+   * `error`: the answer to the question before it failed before its first
+   * token (#389); `content` is the StreamErrorCode of the stream's `error`
+   * event (`fusion_unavailable`, `stream_failed`, ...), never upstream text.
+   * A question with neither an answer nor this row was stopped, is still
+   * being answered, or predates the row: it is no failure.
+   */
   role: 'user' | 'assistant' | 'error';
   content: string;
   createdAt: number;

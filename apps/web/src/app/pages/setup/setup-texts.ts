@@ -127,10 +127,34 @@ const PLACES: readonly string[] = ['installation', 'data_dir', 'other'];
 /** A value from the server, as a text parameter; a number as `lang` writes it. */
 type RawParams = Readonly<Record<string, unknown>>;
 
-/** A number as `lang` writes it, with at most `digits` decimals (`8.19` is `8,19` in Dutch). */
-export function formatNumber(value: number, lang: string, digits = 2): string {
-  return new Intl.NumberFormat(lang, { maximumFractionDigits: digits }).format(value);
+/**
+ * A number as `lang` writes it, with at most `digits` decimals (`8.19` is `8,19` in Dutch).
+ * Without `grouping`, no thousands separator: for a number that names something (see
+ * IDENTIFIER_PARAMS).
+ */
+export function formatNumber(value: number, lang: string, digits = 2, grouping = true): string {
+  return new Intl.NumberFormat(lang, {
+    maximumFractionDigits: digits,
+    useGrouping: grouping,
+  }).format(value);
 }
+
+/**
+ * Parameters whose number names something rather than counting it: an exit status, a port, a
+ * year, an error or process number. They are written without thousands separators (`3221225477`,
+ * not `3,221,225,477`; `2026`, not `2.026` in Dutch).
+ */
+export const IDENTIFIER_PARAMS: ReadonlySet<string> = new Set([
+  'status',
+  'port',
+  'year',
+  'code',
+  'exit_code',
+  'exitCode',
+  'rc',
+  'pid',
+  'errno',
+]);
 
 /** English text from the server, shown as it came (plain text). */
 export function englishText(text: string): I18nText {
@@ -138,8 +162,9 @@ export function englishText(text: string): I18nText {
 }
 
 /**
- * The values of a code as text parameters: strings stay, numbers are written for `lang`, a
- * boolean or null becomes empty. `product` is the page's own parameter and is never taken over.
+ * The values of a code as text parameters: strings stay, numbers are written for `lang` (one in
+ * IDENTIFIER_PARAMS without grouping), a boolean or null becomes empty. `product` is the page's
+ * own parameter and is never taken over.
  */
 function textParams(params: RawParams | undefined, lang: string): Record<string, I18nParam> {
   const out: Record<string, I18nParam> = {};
@@ -147,7 +172,7 @@ function textParams(params: RawParams | undefined, lang: string): Record<string,
     if (name === 'product') continue;
     if (typeof value === 'string') out[name] = value;
     else if (typeof value === 'number' && Number.isFinite(value)) {
-      out[name] = formatNumber(value, lang);
+      out[name] = formatNumber(value, lang, 2, !IDENTIFIER_PARAMS.has(name));
     } else out[name] = '';
   }
   return out;

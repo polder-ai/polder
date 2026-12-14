@@ -284,6 +284,24 @@ describe('ThreadsService', () => {
     expect(await svc.buildThreadSummary(t.id)).toBe(followUp);
   });
 
+  it('buildThreadSummary leaves recorded failures out and counts turns without them (#389)', async () => {
+    const { svc } = buildSvc(ds);
+    const t = await svc.create('user-a');
+    const tick = () => new Promise((r) => setTimeout(r, 2));
+    await svc.persistMessage({ threadId: t.id, role: 'user', content: 'first question' });
+    await tick();
+    await svc.persistMessage({ threadId: t.id, role: 'assistant', content: 'first answer' });
+    await tick();
+    await svc.persistMessage({ threadId: t.id, role: 'user', content: 'second question' });
+    await tick();
+    await svc.persistMessage({ threadId: t.id, role: 'error', content: 'fusion_unavailable' });
+
+    const summary = await svc.buildThreadSummary(t.id, 'And who signed it in the end?');
+    // One turn (followupContextTurns 1) is two rows; the failure row takes neither place.
+    expect(summary).toBe('Previous answer: first answer\nPrevious question: second question');
+    expect(summary).not.toContain('fusion_unavailable');
+  });
+
   describe('purgeProjectSnippets', () => {
     const PID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';

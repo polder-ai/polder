@@ -13,6 +13,7 @@ import { LANG_STORAGE_KEY } from '../../i18n/i18n.config';
 import { LanguageService } from '../../i18n/language.service';
 import { SetupJobComponent } from './setup-job.component';
 import { SETUP_STEP_IDS, stepNameKey } from './setup.state';
+import { formatNumber, IDENTIFIER_PARAMS } from './setup-texts';
 
 function job(step: string): SetupJob {
   return {
@@ -115,6 +116,26 @@ describe('SetupJobComponent step names', () => {
       });
       expect(await errorText('nl', timeout)).toBe(
         'LibreOffice antwoordde niet binnen 12,5 s en is gestopt.',
+      );
+    });
+
+    it.each([
+      ['en', 'LibreOffice stopped with status 3221225477.'],
+      ['nl', 'LibreOffice stopte met status 3221225477.'],
+    ] as const)('writes an exit status without grouping, in %s', async (lang, text) => {
+      const exited = failed({
+        error: 'LibreOffice stopped with status 3221225477',
+        errorCode: 'libreoffice_exit_status',
+        errorParams: { status: 3221225477 },
+      });
+      expect(await errorText(lang, exited)).toBe(text);
+    });
+
+    it('groups a number that counts, and never one that names something', () => {
+      expect(formatNumber(12345.5, 'nl')).toBe('12.345,5');
+      expect(formatNumber(2026, 'nl', 0, false)).toBe('2026');
+      expect([...IDENTIFIER_PARAMS]).toEqual(
+        expect.arrayContaining(['status', 'port', 'year', 'exit_code']),
       );
     });
 

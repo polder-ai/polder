@@ -402,6 +402,146 @@ describe('ChatStreamService threads integration', () => {
     expect(detail.messages.find((m) => m.role === 'user')?.uncited).toBeUndefined();
   });
 
+  describe('a failed answer is recorded in the thread (#389)', () => {
+    function harness() {
+      const threads = buildThreadsSvc(ds);
+      const fanOut$ = new Subject<FanOutEvent>();
+      const fusion$ = new Subject<FusionStreamChunk>();
+      const gateway = {
+        fanOutObservable: jest.fn().mockReturnValue(fanOut$.asObservable()),
+      } as unknown as GatewayService;
+      const fusion = {
+        synthesizeStream: jest.fn().mockReturnValue(fusion$.asObservable()),
+      } as unknown as FusionService;
+      const svc = new ChatStreamService(
+        gateway,
+        fusion,
+        passthroughRerank,
+        threads,
+        passthroughRelevance,
+      );
+      const events: StreamEvent[] = [];
+      const stream$ = svc.stream({ question: 'Which secret question?' }, 'req-f', {
+        userId: 'user-a',
+      });
+      let completed = false;
+      let harnessSub: { unsubscribe(): void } | undefined;
+      const done = new Promise<void>((resolve, reject) => {
+        const sub = stream$.subscribe({
+          next: (e) => events.push(e),
+          complete: () => {
+            completed = true;
+            resolve();
+          },
+          error: reject,
+        });
+        harnessSub = sub;
+      });
+      const retrieve = async (): Promise<void> => {
+        await new Promise((r) => setTimeout(r, 20));
+        fanOut$.next({
+          source: 'confluence',
+          phase: 'agent.confluence.done',
+          latencyMs: 1,
+          snippets: [snippet('conf-1')],
+        });
+        fanOut$.complete();
+        await new Promise((r) => setTimeout(r, 5));
+      };
+      const stored = async (): Promise<Array<[string, string]>> => {
+        const rows = await ds.getRepository(MessageEntity).find({ order: { createdAt: 'ASC' } });
+        return rows.map((m) => [m.role, m.content]);
+      };
+      return {
+        threads,
+        fanOut$,
+        fusion$,
+        events,
+        done,
+        retrieve,
+        stored,
+        isCompleted: () => completed,
+        stop: () => harnessSub?.unsubscribe(),
+      };
+    }
+
+    it('stores the code of fusion_unavailable, never the upstream text, before completing', async () => {
+      const h = harness();
+      await h.retrieve();
+      h.fusion$.error(new Error('connect ECONNREFUSED 192.0.2.1:8001'));
+      await h.done;
+
+      const error = h.events.find((e) => e.type === 'error');
+      expect(error).toMatchObject({ source: 'fusion', code: 'fusion_unavailable' });
+      // The row was stored before the stream completed: a reload right after the error finds it.
+      expect(await h.stored()).toEqual([
+        ['user', 'Which secret question?'],
+        ['error', 'fusion_unavailable'],
+      ]);
+      const threadId = (error as Extract<StreamEvent, { type: 'error' }>).threadId!;
+      const detail = await h.threads.detail('user-a', threadId);
+      expect(detail.messages.at(-1)).toMatchObject({
+        role: 'error',
+        content: 'fusion_unavailable',
+      });
+    });
+
+    it.each([
+      ['context_overflow', 'fusion_context_overflow'],
+      ['inference_failed', 'fusion_error'],
+    ] as const)(
+      'stores %s from fusion as %s and completes after the store',
+      async (fusionCode, code) => {
+        const h = harness();
+        await h.retrieve();
+        h.fusion$.next({ type: 'error', code: fusionCode, message: 'upstream said something' });
+        h.fusion$.complete();
+        await h.done;
+
+        expect(h.events.find((e) => e.type === 'error')).toMatchObject({ code });
+        expect(await h.stored()).toEqual([
+          ['user', 'Which secret question?'],
+          ['error', code],
+        ]);
+      },
+    );
+
+    it('stores stream_failed when the fan-out fails', async () => {
+      const h = harness();
+      await new Promise((r) => setTimeout(r, 20));
+      h.fanOut$.error(new Error('fan-out broke'));
+      await h.done;
+
+      expect(await h.stored()).toEqual([
+        ['user', 'Which secret question?'],
+        ['error', 'stream_failed'],
+      ]);
+    });
+
+    it('a stop before the first token stores nothing but the question', async () => {
+      const h = harness();
+      await h.retrieve();
+      h.stop();
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(h.isCompleted()).toBe(false);
+      expect(await h.stored()).toEqual([['user', 'Which secret question?']]);
+    });
+
+    it('a failure after tokens stays a partial answer, no failure row', async () => {
+      const h = harness();
+      await h.retrieve();
+      h.fusion$.next({ type: 'token', text: 'Half' });
+      h.fusion$.error(new Error('stalled'));
+      await h.done;
+
+      expect(await h.stored()).toEqual([
+        ['user', 'Which secret question?'],
+        ['assistant', 'Half'],
+      ]);
+    });
+  });
+
   describe('identity questions', () => {
     function build(language: 'en' | 'nl') {
       const threads = buildThreadsSvc(ds);

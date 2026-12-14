@@ -1590,7 +1590,7 @@ class JobRunner:
                     break
                 if rc != 0:
                     state, error = "failed", self._failure(job, step, rc)
-                    code = job.step_error_code if job.step_error is not None else {}
+                    code = job.step_error_code if job.step_error else {}
                     break
                 done += 1
         except Exception as exc:  # the supervisor must outlive a broken job

@@ -36,6 +36,16 @@
  * `fusion_context_overflow` with the gateway's own text when the question
  * drew on more text than the model's context holds (#318).
  *
+ * A stream that ends with an error before any token (fan-out `stream_failed`,
+ * `fusion_error`, `fusion_context_overflow`, `fusion_unavailable`, which
+ * covers the fusion timeout) records the failure in the thread (#389): a
+ * message with role `error` whose content is the StreamErrorCode, never the
+ * upstream text. The stream completes once that row is stored, so a reload
+ * right after the error finds it. The web app shows the failure block on a
+ * reload only for that row; a question without an answer and without that row
+ * (stopped before the first token, still answering elsewhere, a slow store)
+ * shows none. Thread summaries leave these rows out.
+ *
  * A fusion failure AFTER tokens arrived (timeout, stalled model, fusion-side
  * exception) is not fatal: the partial answer is persisted with
  * `interrupted: true` and the stream ends with a regular `done` carrying the
@@ -46,7 +56,9 @@
  * teardown (triggered by SSE client disconnect) calls abort(), which fans
  * out to the agent fetches and the fusion stream. Whatever assistant
  * content was produced up to that point is still persisted, marked
- * `interrupted`, so a reload shows it as a partial answer.
+ * `interrupted`, so a reload shows it as a partial answer. A stop before the
+ * first token stores nothing: the question stays without an answer, and is not
+ * a failure.
  *
  * Every assistant message (final, partial or cancelled) is stored without
  * the project snippets whose document was deleted while the answer was being
@@ -63,6 +75,7 @@ import type {
   ErrorEvent,
   RetrievalSource,
   Snippet,
+  StreamErrorCode,
   StreamEvent,
 } from '@polder-ai/shared-types';
 
@@ -195,6 +208,32 @@ export class ChatStreamService {
             this.logger.warn(`failed to persist assistant message: ${errorSummary(err)}`);
             return undefined;
           });
+      };
+
+      /**
+       * Records that the answer failed (#389): a role `error` row with the code only. Null when
+       * there is nothing to record (no thread bound, or the answer was already stored).
+       */
+      const recordFailureOnce = (code: StreamErrorCode): Promise<void> | null => {
+        if (alreadyPersistedAssistant || !resolvedThreadId) {
+          return null;
+        }
+        alreadyPersistedAssistant = true;
+        return this.threads
+          .persistMessage({ threadId: resolvedThreadId, role: 'error', content: code })
+          .then(() => undefined)
+          .catch((err: unknown) => {
+            this.logger.warn(`failed to record the failed answer: ${errorSummary(err)}`);
+          });
+      };
+
+      /** Completes the stream, after `recorded` settles when a failure is being stored. */
+      const completeAfter = (recorded: Promise<void> | null): void => {
+        if (recorded === null) {
+          subscriber.complete();
+        } else {
+          void recorded.then(() => subscriber.complete());
+        }
       };
 
       // Async setup: resolve thread + persist user message before kicking
@@ -350,7 +389,7 @@ export class ChatStreamService {
               subscriber.next(
                 ending({ type: 'error', source: 'fatal', code: 'stream_failed', message }),
               );
-              subscriber.complete();
+              completeAfter(recordFailureOnce('stream_failed'));
             },
           });
 
@@ -412,6 +451,8 @@ export class ChatStreamService {
           const projectTotal = await projectDocumentTotal(this.projects, req.projectId);
           // Set when fusion reports an error before any token: there is no answer to annotate.
           let fusionFailed = false;
+          // The stored failure of that error (#389); the stream completes once it settles.
+          let failureRecorded: Promise<void> | null = null;
           if (cancelled) return;
           const fusionStart = Date.now();
 
@@ -440,34 +481,30 @@ export class ChatStreamService {
             // A partial answer has no citations by construction; it is
             // marked interrupted, not uncited.
             const markUncited = uncited && !interrupted;
-            void persistAssistantOnce(
-              accumulated,
-              citations,
-              read,
-              interrupted,
-              markUncited,
-            ).then((messageId) => {
-              const done: DoneEvent = {
-                type: 'done',
-                citations,
-                snippets: read,
-                meta: this.assembleMeta(requestId, start, latencies, errors, fusionLatencyMs),
-              };
-              if (invalidCitations && invalidCitations.length > 0) {
-                done.invalidCitations = invalidCitations;
-              }
-              if (interrupted) {
-                done.interrupted = true;
-              }
-              if (markUncited) {
-                done.uncited = true;
-              }
-              if (resolvedThreadId && messageId) {
-                done.thread = { threadId: resolvedThreadId, messageId };
-              }
-              subscriber.next(done);
-              subscriber.complete();
-            });
+            void persistAssistantOnce(accumulated, citations, read, interrupted, markUncited).then(
+              (messageId) => {
+                const done: DoneEvent = {
+                  type: 'done',
+                  citations,
+                  snippets: read,
+                  meta: this.assembleMeta(requestId, start, latencies, errors, fusionLatencyMs),
+                };
+                if (invalidCitations && invalidCitations.length > 0) {
+                  done.invalidCitations = invalidCitations;
+                }
+                if (interrupted) {
+                  done.interrupted = true;
+                }
+                if (markUncited) {
+                  done.uncited = true;
+                }
+                if (resolvedThreadId && messageId) {
+                  done.thread = { threadId: resolvedThreadId, messageId };
+                }
+                subscriber.next(done);
+                subscriber.complete();
+              },
+            );
           };
 
           // Semantic relevance gate: drops the
@@ -511,14 +548,16 @@ export class ChatStreamService {
                   } else {
                     fusionFailed = true;
                     const overflow = chunk.code === 'context_overflow';
+                    const code = overflow ? 'fusion_context_overflow' : 'fusion_error';
                     subscriber.next(
                       ending({
                         type: 'error',
                         source: 'fusion',
-                        code: overflow ? 'fusion_context_overflow' : 'fusion_error',
+                        code,
                         message: overflow ? FUSION_CONTEXT_OVERFLOW_MESSAGE : message,
                       }),
                     );
+                    failureRecorded = recordFailureOnce(code);
                   }
                 }
               },
@@ -546,14 +585,14 @@ export class ChatStreamService {
                     message,
                   }),
                 );
-                subscriber.complete();
+                completeAfter(failureRecorded ?? recordFailureOnce('fusion_unavailable'));
               },
               complete: () => {
                 if (cancelled) return;
                 if (fusionFailed) {
                   // As for `fusion_unavailable`: the error event ended the answer, and there is
-                  // no answer to store or to finish with a `done` (#318).
-                  subscriber.complete();
+                  // no answer to store or to finish with a `done` (#318), only its failure (#389).
+                  completeAfter(failureRecorded);
                   return;
                 }
                 finishFusion();

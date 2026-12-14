@@ -1041,8 +1041,22 @@ describe('ChatService (streaming)', () => {
         expect(svc.messages().map((m) => m.content)).toEqual(['q', 'Yes.']);
       });
 
-      it('shows the generic block for a thread whose last question has no answer', () => {
-        threadsStub.loadDetail.mockReturnValue(history(['user', 'q']));
+      it('shows no block for a question without an answer: stopped, or still answering', () => {
+        // A stop before the first token stores nothing, an answer still streaming in another
+        // tab or not stored yet looks the same: only a recorded failure is a failure.
+        threadsStub.loadDetail.mockReturnValue(
+          history(['user', 'q1'], ['assistant', 'Yes.'], ['user', 'q2']),
+        );
+        const svc = TestBed.inject(ChatService);
+
+        svc.loadThread('t1');
+
+        expect(svc.messages().map((m) => m.content)).toEqual(['q1', 'Yes.', 'q2']);
+        expect(svc.errorState()).toBeNull();
+      });
+
+      it('shows the generic block for a recorded stream_failed', () => {
+        threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', 'stream_failed']));
         const svc = TestBed.inject(ChatService);
 
         svc.loadThread('t1');
@@ -1053,6 +1067,52 @@ describe('ChatService (streaming)', () => {
           text: { key: 'errors.stream.stream_failed' },
           detail: '',
         });
+      });
+
+      it.each(['fusion_unavailable', 'fusion_error'])(
+        'shows the fusion block for a recorded %s, as the live failure does',
+        (code) => {
+          threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', code]));
+          const svc = TestBed.inject(ChatService);
+
+          svc.loadThread('t1');
+
+          expect(svc.messages().map((m) => m.role)).toEqual(['user']);
+          expect(svc.errorState()).toEqual({
+            kind: 'fusion-unavailable',
+            text: { key: 'errors.stream.fusion_unavailable' },
+            detail: '',
+          });
+        },
+      );
+
+      it.each(['fusion_context_overflow', 'calculation_time_limit'])(
+        'shows the text of a recorded %s in the fatal block',
+        (code) => {
+          threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', code]));
+          const svc = TestBed.inject(ChatService);
+
+          svc.loadThread('t1');
+
+          expect(svc.errorState()).toEqual({
+            kind: 'fatal',
+            text: { key: `errors.stream.${code}` },
+            detail: '',
+          });
+        },
+      );
+
+      it('shows the generic block for an unknown code or the free text of an older gateway', () => {
+        const svc = TestBed.inject(ChatService);
+        for (const content of ['some_future_code', 'Something went wrong', 'no_sources_reached']) {
+          threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', content]));
+          svc.loadThread('t1');
+          expect(svc.errorState()).toEqual({
+            kind: 'fatal',
+            text: { key: 'errors.stream.stream_failed' },
+            detail: '',
+          });
+        }
       });
 
       it('shows an answer that was stored empty as that block, not as an empty answer', () => {
@@ -1093,7 +1153,7 @@ describe('ChatService (streaming)', () => {
 
       it('Retry on a reloaded failure asks again in the same thread', () => {
         activeId = 't1';
-        threadsStub.loadDetail.mockReturnValue(history(['user', 'q']));
+        threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', 'stream_failed']));
         const svc = TestBed.inject(ChatService);
         capsSubject.next({});
         svc.loadThread('t1');

@@ -755,9 +755,11 @@ def test_labeled_markers_are_repaired_in_linear_time() -> None:
     # separates them with room on both sides. CPU time of this process, best of three: wall time
     # of one run failed on a macOS runner (3.06 s against a limit of 2.2 s) with the code
     # unchanged, because the runner was busy with other jobs, not because the work grew.
-    small = _best_of(6_000)
-    large = _best_of(24_000)
-    assert large < max(small, 0.05) * 8
+    # The floor only keeps a tiny ``small`` from making the limit absurdly tight; at 0.01 s it
+    # stays far below the time of quadratic work at 40k (which grows 16x from ``small``).
+    small = _best_of(10_000)
+    large = _best_of(40_000)
+    assert large < max(small, 0.01) * 8
 
 
 # --- One-part names (issue #26) ----------------------------------------------------------------

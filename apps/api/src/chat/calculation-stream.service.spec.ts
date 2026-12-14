@@ -445,7 +445,7 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
     ['an unavailable model', 'calculation_unavailable'],
     ['an unknown agent error', 'stream_failed'],
   ])(
-    'ends with %s as a fatal error naming the thread, and stores no answer',
+    'ends with %s as a fatal error naming the thread, and stores the failure, no answer',
     async (what, code) => {
       await boot();
       const { projectId } = await seed(['a.xlsx']);
@@ -474,8 +474,13 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
         threadId: thread.id,
       });
       expect(events.some((e) => e.type === 'token' || e.type === 'done')).toBe(false);
-      // The question is stored, the answer is not.
-      expect(await stored()).toEqual({ threads: 1, messages: 1 });
+      // The question is stored, the answer is not: the failure is, with its code only (#389).
+      expect(await stored()).toEqual({ threads: 1, messages: 2 });
+      const rows = await ds.getRepository(MessageEntity).find({ order: { createdAt: 'ASC' } });
+      expect(rows.map((m) => [m.role, m.content])).toEqual([
+        ['user', QUESTION],
+        ['error', code],
+      ]);
     },
   );
 
@@ -525,6 +530,8 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(phases(events)).toEqual(['calculation.start', 'calculation.reading']);
     expect(await ds.getRepository(MessageEntity).countBy({ role: 'assistant' })).toBe(0);
+    // A stop is no failure (#389).
+    expect(await ds.getRepository(MessageEntity).countBy({ role: 'error' })).toBe(0);
   });
 
   it('stores no snippet of a document deleted while the calculation ran', async () => {

@@ -172,11 +172,11 @@ def test_wait_idle_returns_once_no_request_is_answered(channel):
 
 @pytest.mark.parametrize("send_body", [False, True], ids=["headers-only", "with-body"])
 def test_a_large_body_is_refused_unread(channel, send_body):
-    # The refusal comes before the body is read. A client that has already sent the body may
-    # then see the 413 or, once the server closes with data unread, a connection reset: Windows
-    # (ConnectionAbortedError / ConnectionResetError) and Linux both do that, and which one
-    # arrives first is a race. Either way the controller must not be reached and the channel
-    # must keep serving.
+    # The refusal comes before the body is read. A client that sent only the headers must get
+    # the 413. A client that has already sent the body may then see the 413 or, once the server
+    # closes with data unread, a connection reset: Windows (ConnectionAbortedError /
+    # ConnectionResetError) and Linux both do that, and which one arrives first is a race.
+    # Either way the controller must not be reached and the channel must keep serving.
     size = control_channel.MAX_BODY_BYTES + 1
     connection = http.client.HTTPConnection("127.0.0.1", channel.port, timeout=10)
     status = None
@@ -193,7 +193,10 @@ def test_a_large_body_is_refused_unread(channel, send_body):
     finally:
         connection.close()
 
-    assert status in (None, 413)
+    if send_body:
+        assert status in (None, 413)
+    else:
+        assert status == 413
     assert channel.controller.calls == []
     assert _request(channel, "GET", "/status")[0] == 200, "the channel keeps serving"
 

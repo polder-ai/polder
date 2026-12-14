@@ -136,6 +136,19 @@ describe('RerankService', () => {
     expect(out.fallbackReason).toMatch(/connection refused/);
   });
 
+  it('keeps upstream text out of fallbackReason (#397)', async () => {
+    const parse = new SyntaxError('Unexpected token < in JSON at position 0: <html>secret page');
+    const long = new Error(`upstream said ${'x'.repeat(500)}`);
+    for (const [err, expected] of [
+      [parse, 'SyntaxError'],
+      [long, `Error: upstream said ${'x'.repeat(186)}…`],
+    ] as const) {
+      const client = { rerank: jest.fn().mockRejectedValue(err) } as unknown as RerankClient;
+      const out = await new RerankService(client, enabledCfg).rerank('q', [snippet('a')]);
+      expect(out.fallbackReason).toBe(expected);
+    }
+  });
+
   it('drops unknown ids returned by the reranker (defensive)', async () => {
     const rerank = jest.fn().mockResolvedValue({
       ranked: [

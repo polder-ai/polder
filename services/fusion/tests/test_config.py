@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,8 @@ import yaml
 from pydantic import ValidationError
 from pydantic.alias_generators import to_snake
 
-from polder_fusion.config import FusionSettings, is_loopback
+from polder_fusion.config import FusionSettings, is_loopback, log_profile_overrides
+from polder_sdk.profile import ProfileError
 
 EXAMPLE_CONFIG = Path(__file__).resolve().parents[3] / "polder.example.yaml"
 PROFILES_DIR = EXAMPLE_CONFIG.parent / "profiles"
@@ -379,6 +381,63 @@ def test_the_profile_wins_over_the_file_and_the_environment_over_both(
     assert settings.port == 9101
     monkeypatch.setenv("POLDER_FUSION_CONTEXT_BUDGET_TOKENS", "9000")
     assert FusionSettings().context_budget_tokens == 9000
+
+
+def test_a_profile_budget_over_a_different_file_value_is_logged_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The startup line names the profile and the two numbers, nothing else (#381)."""
+    _write_config(tmp_path / "polder.yaml", "fusion:\n  contextBudgetTokens: 6000\n", monkeypatch)
+    _profile(tmp_path, monkeypatch, {"context_budget_tokens": 12800})
+    with caplog.at_level(logging.INFO, logger="polder_fusion.config"):
+        log_profile_overrides(FusionSettings())
+    lines = [r.getMessage() for r in caplog.records if r.name == "polder_fusion.config"]
+    assert lines == ["profile example-ctx sets context_budget_tokens=12800 over polder.yaml's 6000"]
+
+
+@pytest.mark.parametrize(
+    ("file_text", "env"),
+    [
+        ("fusion:\n  port: 9101\n", None),  # the file does not set it
+        ("fusion:\n  contextBudgetTokens: 12800\n", None),  # the same value
+        ("fusion:\n  contextBudgetTokens: 6000\n", "9000"),  # the environment wins over both
+    ],
+)
+def test_no_line_when_the_profile_replaces_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    file_text: str,
+    env: str | None,
+) -> None:
+    _write_config(tmp_path / "polder.yaml", file_text, monkeypatch)
+    _profile(tmp_path, monkeypatch, {"context_budget_tokens": 12800})
+    if env is not None:
+        monkeypatch.setenv("POLDER_FUSION_CONTEXT_BUDGET_TOKENS", env)
+    with caplog.at_level(logging.INFO, logger="polder_fusion.config"):
+        log_profile_overrides(FusionSettings())
+    assert [r for r in caplog.records if r.name == "polder_fusion.config"] == []
+
+
+def test_no_line_without_a_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _write_config(tmp_path / "polder.yaml", "fusion:\n  contextBudgetTokens: 6000\n", monkeypatch)
+    with caplog.at_level(logging.INFO, logger="polder_fusion.config"):
+        log_profile_overrides(FusionSettings())
+    assert [r for r in caplog.records if r.name == "polder_fusion.config"] == []
+
+
+def test_an_unknown_profile_stops_the_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A POLDER_PROFILE that names no profile file is an error, not a silent base config."""
+    folder = tmp_path / "profiles"
+    folder.mkdir()
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(folder))
+    monkeypatch.setenv("POLDER_PROFILE", "no-such-profile")
+    with pytest.raises(ProfileError):
+        FusionSettings()
 
 
 @pytest.mark.parametrize(

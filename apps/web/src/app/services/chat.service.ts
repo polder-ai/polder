@@ -27,10 +27,14 @@
  * Failures (#389): a failed answer is shown as the inline error block
  * (`errorState`), never as a message, and the block belongs to the conversation
  * it was shown for: a new chat or another thread clears it. The gateway stores
- * the question of a failed answer but no answer, so a thread that is loaded and
- * ends with a question that has no answer shows a generic `fatal` block (and an
- * answer stored empty is not shown); Retry then asks the question again in that
- * thread.
+ * the question of a failed answer and a message with role `error` whose content
+ * is the stream's error code, so a thread that is loaded and ends with that
+ * message shows the block of that code (a code it does not know, or the free
+ * text of an older gateway, shows the generic `fatal` block); an answer stored
+ * empty is not shown and shows the generic block too. A question that ends the
+ * thread without either was stopped or is still being answered (in another
+ * tab, or its answer is not stored yet): no block. Retry asks the question
+ * again in that thread.
  *
  * Roles and permissions, inert while the capabilities carry no `access`:
  *   - `askBlocked` explains why nothing can be asked (local chat not usable);
@@ -83,11 +87,13 @@ import type {
   AskMode,
   AskRequest,
   ErrorEvent,
+  StreamErrorCode,
   StreamEvent,
   StreamPhase,
   ThreadDetailResponse,
   ThreadMessage,
 } from '@polder-ai/shared-types';
+import { STREAM_ERROR_CODES } from '@polder-ai/shared-types';
 
 import { bodyCode, errorText, streamErrorText } from '../i18n/error-texts';
 import { type I18nText, i18nText } from '../i18n/i18n-text';
@@ -560,17 +566,13 @@ export class ChatService {
     return this.threads.loadDetail(id).pipe(
       tap({
         next: (history) => {
-          const { messages, failed } = restoreHistory(history.messages);
+          const { messages, failure } = restoreHistory(history.messages);
           this._messages.set(messages);
           this.bindThread(id);
-          if (failed) {
-            // The failure was not stored with the thread, only its absence: the question has no
-            // answer. Show the block the live failure shows, and retry in this thread.
-            this._errorState.set({
-              kind: 'fatal',
-              text: streamErrorText('stream_failed'),
-              detail: '',
-            });
+          if (failure) {
+            // The gateway recorded the failure: show the block the live failure showed, and
+            // retry in this thread.
+            this._errorState.set(failure);
           }
         },
         error: (err: unknown) => this._error.set(this.describeError(err)),
@@ -990,17 +992,50 @@ interface Turn {
 }
 
 /**
- * A thread's persisted history as the surface shows it. A failed answer is not stored (the
- * gateway keeps the question only), and an answer that was stored empty is no answer: neither
- * is shown as a message. When the history ends with a question that has no answer, `failed`
- * says so, so the chat shows the same error block as right after the failure (#389).
+ * A thread's persisted history as the surface shows it. A recorded failure (role `error`) and an
+ * answer that was stored empty are no answer: neither is shown as a message. When the history
+ * ends with one of them, `failure` is the error block the chat showed right after the failure
+ * (#389). A history that ends with a question alone has none: the answer was stopped before its
+ * first token, is still being made elsewhere, or is not stored yet.
  */
-function restoreHistory(stored: ThreadMessage[]): { messages: ChatMessage[]; failed: boolean } {
+function restoreHistory(stored: ThreadMessage[]): {
+  messages: ChatMessage[];
+  failure: ChatErrorState | null;
+} {
   const messages = stored
     .filter((m): m is ThreadMessage & { role: ChatMessageRole } => m.role !== 'error')
     .filter((m) => m.role === 'user' || m.content.trim().length > 0)
     .map(threadMessageToChatMessage);
-  return { messages, failed: messages.at(-1)?.role === 'user' };
+  const last = stored.at(-1);
+  let failure: ChatErrorState | null = null;
+  if (last?.role === 'error') {
+    failure = recordedFailure(last.content);
+  } else if (last?.role === 'assistant' && !last.interrupted && last.content.trim().length === 0) {
+    failure = recordedFailure(null);
+  }
+  return { messages, failure };
+}
+
+/**
+ * The error block of a recorded failure with stream error code `code`, as the live stream shows
+ * it (handleErrorEvent): a failed fusion model has its own block, other codes the `fatal` block
+ * with their text. Anything else (no code, the free text of an older gateway) is generic.
+ */
+function recordedFailure(code: string | null): ChatErrorState {
+  if (code === 'fusion_unavailable' || code === 'fusion_error') {
+    return {
+      kind: 'fusion-unavailable',
+      text: i18nText('errors.stream.fusion_unavailable'),
+      detail: '',
+    };
+  }
+  const known =
+    code !== null &&
+    code !== 'no_sources_reached' &&
+    (STREAM_ERROR_CODES as readonly string[]).includes(code)
+      ? (code as StreamErrorCode)
+      : 'stream_failed';
+  return { kind: 'fatal', text: streamErrorText(known), detail: '' };
 }
 
 /** Maps a persisted ThreadMessage to the in-memory ChatMessage shape. */
