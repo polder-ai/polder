@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from check_public_hygiene import load_denylist, scan_text
+from check_public_hygiene import load_denylist, scan_text, should_skip
 
 AT = "@"
 
@@ -83,3 +83,16 @@ def test_private_denylist_terms_and_regexes(tmp_path: Path) -> None:
     found = [(f.line, f.rule) for f in scan_text("x.md", text, terms)]
 
     assert found == [(1, "denylist[AcmeCorp]"), (2, r"denylist[re:intranet\.[a-z]+]")]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["deploy/bundle/Polder.app/Contents/Resources/Polder.icns", "x/ICON.ICNS", "a/b.png", "c.ico"],
+)
+def test_binary_image_formats_are_skipped(path: str) -> None:
+    assert should_skip(path)
+
+
+@pytest.mark.parametrize("path", ["README.md", "deploy/bundle/Polder.app/Contents/Info.plist"])
+def test_text_files_are_not_skipped(path: str) -> None:
+    assert not should_skip(path)

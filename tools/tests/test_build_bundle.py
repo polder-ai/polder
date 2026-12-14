@@ -710,7 +710,7 @@ def test_polder_app_in_a_macos_zip_has_its_keys_modes_and_launcher(tmp_path: Pat
     assert plist["CFBundleIconFile"] == "Polder.icns"
     assert plist["LSArchitecturePriority"] == ["arm64"]
     assert plist["CFBundleShortVersionString"] == "0.1.0"
-    assert plist["CFBundleVersion"] == "0.1.0"
+    assert plist["CFBundleVersion"] == "0.1.204"
     assert [modes[name] for name in APP_FILES] == [0o644, 0o755, 0o644]
     assert modes["Polder.command"] == 0o755
     assert icon.startswith(b"icns")
@@ -742,6 +742,89 @@ def test_app_version_is_numeric_dotted(release: str, expected: str) -> None:
 def test_app_version_refuses_a_name_without_a_number(release: str) -> None:
     with pytest.raises(bb.BuildError, match="numeric version"):
         bb.app_version(release)
+
+
+@pytest.mark.parametrize(
+    ("release", "expected"),
+    [
+        ("0.1.0.dev3", "0.1.3"),
+        ("0.1.0a2", "0.1.102"),
+        ("0.1.0-alpha.2", "0.1.102"),
+        ("0.1.0b4", "0.1.204"),
+        ("0.1.0-beta.4", "0.1.204"),
+        ("0.1.0b4+4fee473", "0.1.204"),
+        ("0.1.0rc1", "0.1.301"),
+        ("0.1.0-rc.1", "0.1.301"),
+        ("0.1.0b", "0.1.200"),
+        ("0.1.0", "0.1.900"),
+        ("0.1.0+4fee473", "0.1.900"),
+        ("0.1.0.post1", "0.1.900"),
+        ("0.1.1b1", "0.1.1201"),
+        ("2.10", "2.10.900"),
+        ("3", "3.0.900"),
+        ("1.2.3.4", "1.2.3900"),
+    ],
+)
+def test_app_build_encodes_the_prerelease(release: str, expected: str) -> None:
+    assert bb.app_build(release) == expected
+
+
+def test_app_build_is_up_to_three_integers_and_rises_with_the_release() -> None:
+    # Apple compares CFBundleVersion integer by integer; Polder's releases must sort in order.
+    releases = [
+        "0.1.0.dev1",
+        "0.1.0a1",
+        "0.1.0a2",
+        "0.1.0b1",
+        "0.1.0b4",
+        "0.1.0b99",
+        "0.1.0rc1",
+        "0.1.0rc2",
+        "0.1.0",
+        "0.1.1a1",
+        "0.1.1",
+        "0.2.0b1",
+        "0.2.0",
+        "1.0.0rc1",
+        "1.0.0",
+    ]
+    builds = [bb.app_build(release) for release in releases]
+
+    assert all(re.fullmatch(r"\d+(\.\d+){0,2}", build) for build in builds)
+    keys = [tuple(int(part) for part in build.split(".")) for build in builds]
+    assert keys == sorted(keys)
+    assert len(set(keys)) == len(keys)
+
+
+def test_every_beta_of_a_release_gets_its_own_build_but_one_short_version() -> None:
+    names = ["0.1.0b1", "0.1.0b2", "0.1.0-beta.3", "0.1.0b4+4fee473"]
+
+    assert {bb.app_version(name) for name in names} == {"0.1.0"}
+    assert len({bb.app_build(name) for name in names}) == len(names)
+
+
+@pytest.mark.parametrize("release", ["0.1.0b100", "0.1.0-foo", "0.1.0beta4x"])
+def test_app_build_refuses_what_it_cannot_order(release: str) -> None:
+    with pytest.raises(bb.BuildError):
+        bb.app_build(release)
+
+
+@pytest.mark.parametrize("release", ["", "dev", "v0.1.0"])
+def test_app_build_refuses_a_name_without_a_number(release: str) -> None:
+    with pytest.raises(bb.BuildError, match="numeric version"):
+        bb.app_build(release)
+
+
+def test_stamp_app_version_sets_the_short_version_and_the_build(tmp_path: Path) -> None:
+    plist = tmp_path / "Info.plist"
+    plist.write_bytes(plistlib.dumps({"CFBundleName": "Polder"}))
+
+    bb.stamp_app_version(plist, "0.1.0-beta.4")
+
+    data = plistlib.loads(plist.read_bytes())
+    assert data["CFBundleName"] == "Polder"
+    assert data["CFBundleShortVersionString"] == "0.1.0"
+    assert data["CFBundleVersion"] == "0.1.204"
 
 
 def test_the_source_plist_keeps_valid_placeholder_versions() -> None:
