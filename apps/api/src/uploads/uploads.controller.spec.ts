@@ -4,7 +4,8 @@
  * admin cookie, the OIDC admin group; 403 `upload_target_forbidden` for everyone else, before
  * multer reads the body), the Host/Origin check, `projects_disabled`, the project upload checks
  * and codes, ownership (404 `upload_not_found`), the agent's refusals (503
- * `upload_target_unavailable`, 409 `upload_changed`), and that no log line names the file.
+ * `upload_target_unavailable`, 409 `upload_target_network_share`, 409 `upload_changed`), and
+ * that no log line names the file.
  */
 
 import { INestApplication, Logger } from '@nestjs/common';
@@ -337,6 +338,16 @@ describe('/api/uploads over HTTP', () => {
       );
       expect(down.status).toBe(503);
       expect(down.body.code).toBe('project_agent_unavailable');
+    });
+
+    it('answers a permanent upload_target_network_share for a folder on a network share', async () => {
+      await start();
+      agent.putUpload.mockRejectedValue(new ProjectsAgentHttpError(409, 'remote_root'));
+      const res = await admin('post', '/api/uploads').attach('file', syntheticFile('pdf'), 'a.pdf');
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ statusCode: 409, code: 'upload_target_network_share' });
+      expect(res.body.message).toContain('network share');
+      expect(await ds!.getRepository(UploadEntity).count()).toBe(0);
     });
 
     it.each([

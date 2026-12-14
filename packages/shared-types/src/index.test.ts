@@ -391,6 +391,7 @@ describe('projects', () => {
       'upload_not_found',
       'upload_target_forbidden',
       'upload_target_unavailable',
+      'upload_target_network_share',
       'upload_changed',
       'upload_file_too_small',
     ]) {

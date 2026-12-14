@@ -2194,7 +2194,12 @@ export interface AccessAdminErrorBody {
  *   - `upload_target_unavailable` (503): the filesystem agent has no
  *     documents folder it can write to (no reachable first root, or its
  *     `uploads.subfolder` is a link, outside the root, or read-only), or
- *     writing the file there failed (disk full, no permission);
+ *     writing the file there failed (disk full, no permission); try again
+ *     after the folder is fixed;
+ *   - `upload_target_network_share` (409): the first folder of the index is
+ *     on a network share, where the filesystem agent never writes uploads (on
+ *     Windows; #251). Permanent: copy the file there by hand, or add it to a
+ *     chat or a project instead;
  *   - `upload_changed` (409): DELETE /api/uploads/:id while the file in the
  *     documents folder no longer has the uploaded content; it is not deleted;
  *   - `upload_file_too_small` (422): POST /api/uploads with a file below the
@@ -2263,6 +2268,7 @@ export const API_ERROR_CODES = [
   'upload_not_found',
   'upload_target_forbidden',
   'upload_target_unavailable',
+  'upload_target_network_share',
   'upload_changed',
   'upload_file_too_small',
   'incognito_disabled',

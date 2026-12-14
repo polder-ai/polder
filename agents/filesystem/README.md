@@ -557,7 +557,9 @@ the write:
   reparse point below the root is refused, including cloud-file placeholders (OneDrive). A root
   on a network share (a UNC path or a mapped network drive) is refused on Windows
   (`remote_root`): the file server, not this machine, keeps the share modes, and an SMB server
-  need not. A platform with neither refuses (`unsupported_platform`).
+  need not. Since that refusal is permanent, `PUT /uploads/{id}` answers it as 409 `remote_root`;
+  every other folder refusal is 409 `target_unavailable`. A platform with neither refuses
+  (`unsupported_platform`).
 - **Too small.** A body shorter than `parsers.min_file_size_bytes` is refused before it is read
   (`422 too_small`), since the scanner would skip it.
 - **Where.** Into `uploads.subfolder` (default `Polder uploads`) of the first enabled root in

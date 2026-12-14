@@ -252,6 +252,44 @@ def test_a_linked_subfolder_is_refused(client, settings, tmp_path, target):
     assert not any(elsewhere.iterdir())
 
 
+def _refuse_as_network_share(monkeypatch: pytest.MonkeyPatch, *, only_create: bool) -> None:
+    """``resolve_target`` refuses like a root on a network share (on any platform)."""
+    real = uploads_store.resolve_target
+
+    def refuse(settings: Any, *, create: bool) -> Any:
+        if create or not only_create:
+            raise uploads_store.TargetUnavailable("remote_root")
+        return real(settings, create=create)
+
+    monkeypatch.setattr(uploads_api, "resolve_target", refuse)
+
+
+def test_a_network_share_is_refused_with_its_own_detail_before_the_body(
+    client, settings, scheduler, monkeypatch
+):
+    _refuse_as_network_share(monkeypatch, only_create=False)
+    response = _put(client)
+    assert response.status_code == 409
+    # Refused by design (#251), not for now: the gateway tells the user so (#424).
+    assert response.json() == {"detail": "remote_root"}
+    assert not _folder(settings).exists()
+    assert not _staging(settings).exists()
+    assert scheduler.requests == 0
+
+
+@dir_fd_only
+def test_a_network_share_at_the_write_is_refused_with_its_own_detail(
+    client, settings, scheduler, monkeypatch
+):
+    _refuse_as_network_share(monkeypatch, only_create=True)
+    response = _put(client)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "remote_root"}
+    assert not _folder(settings).exists()
+    assert not any(_staging(settings).iterdir())
+    assert scheduler.requests == 0
+
+
 # --- a folder swapped for a link during the write or the delete -----------------------------------
 
 
@@ -1072,7 +1110,9 @@ def test_a_root_on_a_network_share_is_refused(client, settings, monkeypatch):
     with pytest.raises(_win.Unavailable) as walk:
         _win.Folder.open(Path(settings.sources.roots[1].path), ["Polder uploads"], create=True)
     assert walk.value.reason == "remote_root"
-    assert _put(client).status_code == 409
+    response = _put(client)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "remote_root"}
     assert not _folder(settings).exists()
 
 

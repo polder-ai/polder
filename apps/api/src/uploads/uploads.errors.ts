@@ -24,6 +24,19 @@ export const uploadTargetUnavailable = (): HttpException =>
     'The shared documents folder cannot take files right now.',
   );
 
+/**
+ * The documents folder is on a network share, which the filesystem agent refuses by design
+ * (agent 409 `remote_root`, #251): permanent, so 409 and not the 503 of a folder that cannot take
+ * files for now (#424).
+ */
+export const uploadTargetNetworkShare = (): HttpException =>
+  projectError(
+    409,
+    'upload_target_network_share',
+    'The shared documents folder is on a network share, so files are not added to it from here. ' +
+      'Copy the file into that folder yourself, or add it to a chat or a project.',
+  );
+
 export const uploadFileTooSmall = (): HttpException =>
   projectError(
     422,

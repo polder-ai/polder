@@ -42,6 +42,7 @@
     "upload_not_found": "This upload no longer exists.",
     "upload_target_forbidden": "Only administrators can add files to the shared documents.",
     "upload_target_unavailable": "The shared documents folder cannot take files right now. Check in Administration that the first folder of the index can be reached and written to.",
+    "upload_target_network_share": "The shared documents folder is on a network share, so files are not added to it from here. Copy the file into that folder yourself, or add it to a chat or a project.",
     "upload_changed": "The file in the shared documents folder was changed after the upload, so it was not deleted.",
     "upload_file_too_small": "This file is too small to be indexed, so it was not added to the shared documents.",
     "incognito_disabled": "Incognito chats are not available on this Polder.",

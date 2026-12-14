@@ -42,6 +42,7 @@
     "upload_not_found": "Deze upload bestaat niet meer.",
     "upload_target_forbidden": "Alleen beheerders kunnen bestanden toevoegen aan de gedeelde documenten.",
     "upload_target_unavailable": "De map met gedeelde documenten kan nu geen bestanden aannemen. Controleer in Beheer of de eerste map van de index bereikbaar en beschrijfbaar is.",
+    "upload_target_network_share": "De map met gedeelde documenten staat op een netwerkshare, daarom worden er hier geen bestanden aan toegevoegd. Kopieer het bestand zelf naar die map, of voeg het toe aan een gesprek of een project.",
     "upload_changed": "Het bestand in de map met gedeelde documenten is na de upload gewijzigd en is daarom niet verwijderd.",
     "upload_file_too_small": "Dit bestand is te klein om te indexeren en is daarom niet toegevoegd aan de gedeelde documenten.",
     "incognito_disabled": "Incognitogesprekken zijn niet beschikbaar in deze Polder.",

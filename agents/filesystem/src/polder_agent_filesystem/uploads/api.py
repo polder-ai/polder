@@ -17,6 +17,11 @@ false``, every route answers ``503 {"detail": "projects_unavailable"}`` (ADR 002
 A body shorter than ``parsers.min_file_size_bytes`` is refused before it is read
 (``422 too_small``): the scanner skips such a file, so it would never be indexed.
 
+A documents folder that cannot take the file answers ``409 target_unavailable``, before the body
+is read and again at the write; a root on a network share (refused by design on Windows, see
+:mod:`.store`) answers ``409 remote_root`` instead, so the gateway can say that the refusal is
+permanent.
+
 A write that fails on the disk (no space, no permission, a path too long) answers
 ``write_failed``: 507 when the disk or the quota is full (ENOSPC, EDQUOT), else 409. This holds
 for the staging file too. Only the errno name is logged, never the path.
@@ -114,6 +119,15 @@ _FAILED_ROW_CODES = {
 }
 
 
+#: ``TargetUnavailable`` reasons answered as their own 409 detail: refused by design, not for now.
+_PERMANENT_REFUSALS = frozenset({"remote_root"})
+
+
+def _target_refusal(reason: str) -> str:
+    """The 409 detail of a folder refusal: a permanent reason as is, else ``target_unavailable``."""
+    return reason if reason in _PERMANENT_REFUSALS else "target_unavailable"
+
+
 class RunRequester(Protocol):
     """What the upload route needs of the scheduler."""
 
@@ -173,6 +187,19 @@ class UploadsService:
         if not self.available:
             return None
         return writable_folder(self.settings)
+
+    def folder_refusal(self) -> str | None:
+        """The 409 detail that refuses an upload before its body is read; None while it could go.
+
+        Creates nothing, like :meth:`uploads_folder`.
+        """
+        if not self.available:
+            return "target_unavailable"
+        try:
+            resolve_target(self.settings, create=False)
+        except TargetUnavailable as exc:
+            return _target_refusal(exc.reason)
+        return None
 
     def queue_run(self, upload_id: str) -> None:
         if self.scheduler is None:
@@ -239,7 +266,7 @@ class UploadsService:
             target = resolve_target(self.settings, create=True)
         except TargetUnavailable as exc:
             logger.warning("Upload %s refused: documents folder unavailable (%s)", upload_id, exc)
-            raise _Refused(409, "target_unavailable") from None
+            raise _Refused(409, _target_refusal(exc.reason)) from None
         stem = stored_stem(name, extension)
         try:
             path = write_exclusive(part, target, stem, extension)
@@ -247,7 +274,7 @@ class UploadsService:
             raise _Refused(409, "name_taken") from None
         except TargetUnavailable as exc:
             logger.warning("Upload %s refused: documents folder unavailable (%s)", upload_id, exc)
-            raise _Refused(409, "target_unavailable") from None
+            raise _Refused(409, _target_refusal(exc.reason)) from None
         except OSError as exc:
             raise _write_failed(upload_id, exc, "folder") from None
         relpath = str(path.relative_to(target.root_path))
@@ -378,9 +405,10 @@ def build_router(service: UploadsService) -> APIRouter:
         name = unquote(request.headers.get(NAME_HEADER, ""), encoding="utf-8", errors="replace")
         if await asyncio.to_thread(service.records.exists, upload_id):
             raise HTTPException(status_code=409, detail="exists")
-        if await asyncio.to_thread(service.uploads_folder) is None:
+        refusal = await asyncio.to_thread(service.folder_refusal)
+        if refusal is not None:
             # Before the body is read: nothing reaches the disk for a folder that cannot take it.
-            raise HTTPException(status_code=409, detail="target_unavailable")
+            raise HTTPException(status_code=409, detail=refusal)
         part: Path | None = None
         try:
             part, sha256, size = await service.stage(upload_id, ext, request, cap)
