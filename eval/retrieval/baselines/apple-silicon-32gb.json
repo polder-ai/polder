@@ -1,8 +1,1366 @@
 {
   "format": 1,
   "profile": "apple-silicon-32gb",
-  "status": "not measured yet",
-  "measured_at": null,
-  "settings": null,
-  "agents": {}
+  "status": "measured",
+  "measured_at": "2026-12-14T18:19:21+00:00",
+  "settings": {
+    "fetch_k": 20,
+    "follow_up_mode": "as-asked",
+    "recall_k": [
+      5,
+      10
+    ],
+    "mrr_k": 10,
+    "ndcg_k": 10,
+    "span_k": 5
+  },
+  "agents": {
+    "filesystem": {
+      "all": {
+        "questions": 19,
+        "scored": 19,
+        "not_scored": 0,
+        "recall@5": 0.8947368421052632,
+        "recall@10": 0.8947368421052632,
+        "mrr": 0.8157894736842105,
+        "ndcg@10": 0.8355595520326901,
+        "span@5": 1.0
+      },
+      "kinds": {
+        "general": {
+          "questions": 4,
+          "scored": 4,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 1.0,
+          "ndcg@10": 0.9957105569766849,
+          "span@5": null
+        },
+        "exact-term": {
+          "questions": 6,
+          "scored": 6,
+          "not_scored": 0,
+          "recall@5": 0.8333333333333334,
+          "recall@10": 0.8333333333333334,
+          "mrr": 0.8333333333333334,
+          "ndcg@10": 0.8333333333333334,
+          "span@5": null
+        },
+        "follow-up": {
+          "questions": 2,
+          "scored": 2,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 0.75,
+          "ndcg@10": 0.8154648767857288,
+          "span@5": null
+        },
+        "multi-chunk": {
+          "questions": 2,
+          "scored": 2,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 1.0,
+          "ndcg@10": 1.0,
+          "span@5": 1.0
+        },
+        "period": {
+          "questions": 3,
+          "scored": 3,
+          "not_scored": 0,
+          "recall@5": 0.6666666666666666,
+          "recall@10": 0.6666666666666666,
+          "mrr": 0.6666666666666666,
+          "ndcg@10": 0.6666666666666666,
+          "span@5": null
+        },
+        "file-type": {
+          "questions": 3,
+          "scored": 3,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 0.6666666666666666,
+          "ndcg@10": 0.7539531690476383,
+          "span@5": null
+        }
+      }
+    },
+    "jira": {
+      "all": {
+        "questions": 9,
+        "scored": 9,
+        "not_scored": 0,
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.8148148148148148,
+        "ndcg@10": 0.8624288341269906,
+        "span@5": 1.0
+      },
+      "kinds": {
+        "general": {
+          "questions": 3,
+          "scored": 3,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 1.0,
+          "ndcg@10": 1.0,
+          "span@5": null
+        },
+        "exact-term": {
+          "questions": 2,
+          "scored": 2,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 0.6666666666666666,
+          "ndcg@10": 0.75,
+          "span@5": null
+        },
+        "follow-up": {
+          "questions": 1,
+          "scored": 1,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 0.5,
+          "ndcg@10": 0.6309297535714575,
+          "span@5": null
+        },
+        "multi-chunk": {
+          "questions": 1,
+          "scored": 1,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 1.0,
+          "ndcg@10": 1.0,
+          "span@5": 1.0
+        },
+        "period": {
+          "questions": 2,
+          "scored": 2,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 0.75,
+          "ndcg@10": 0.8154648767857288,
+          "span@5": null
+        }
+      }
+    },
+    "confluence": {
+      "all": {
+        "questions": 9,
+        "scored": 9,
+        "not_scored": 0,
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.9444444444444444,
+        "ndcg@10": 0.9551793565983263,
+        "span@5": 1.0
+      },
+      "kinds": {
+        "general": {
+          "questions": 2,
+          "scored": 2,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 1.0,
+          "ndcg@10": 1.0,
+          "span@5": null
+        },
+        "exact-term": {
+          "questions": 2,
+          "scored": 2,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 1.0,
+          "ndcg@10": 1.0,
+          "span@5": null
+        },
+        "follow-up": {
+          "questions": 2,
+          "scored": 2,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 0.75,
+          "ndcg@10": 0.8154648767857288,
+          "span@5": null
+        },
+        "multi-chunk": {
+          "questions": 1,
+          "scored": 1,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 1.0,
+          "ndcg@10": 1.0,
+          "span@5": 1.0
+        },
+        "period": {
+          "questions": 2,
+          "scored": 2,
+          "not_scored": 0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "mrr": 1.0,
+          "ndcg@10": 0.9828422279067397,
+          "span@5": null
+        }
+      }
+    }
+  },
+  "questions": [
+    {
+      "id": "fs-remote-allowance",
+      "agent": "filesystem",
+      "kinds": [
+        "general"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "policies/remote-work-policy.md": 1
+      },
+      "top_documents": [
+        "policies/remote-work-policy.md",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-laptop-replacement",
+      "agent": "filesystem",
+      "kinds": [
+        "general"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "policies/equipment-policy.txt": 1
+      },
+      "top_documents": [
+        "policies/equipment-policy.txt",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-badge-pickup",
+      "agent": "filesystem",
+      "kinds": [
+        "general"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 0.9828422279067397
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "hr/onboarding-checklist.txt": 1,
+        "people/team-directory.md": 3
+      },
+      "top_documents": [
+        "hr/onboarding-checklist.txt",
+        "other:2",
+        "people/team-directory.md",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-annual-discount",
+      "agent": "filesystem",
+      "kinds": [
+        "general"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "pricing/pricing-faq.md": 1,
+        "pricing/price-list-2026.json": 2
+      },
+      "top_documents": [
+        "pricing/pricing-faq.md",
+        "pricing/price-list-2026.json",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-code-rw4417",
+      "agent": "filesystem",
+      "kinds": [
+        "exact-term"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "support/error-codes-scheduling.md": 1
+      },
+      "top_documents": [
+        "support/error-codes-scheduling.md",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-code-rw5230",
+      "agent": "filesystem",
+      "kinds": [
+        "exact-term"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "support/error-codes-sync.txt": 1
+      },
+      "top_documents": [
+        "support/error-codes-sync.txt",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-sku-enterprise",
+      "agent": "filesystem",
+      "kinds": [
+        "exact-term"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "pricing/price-list-2026.json": 1
+      },
+      "top_documents": [
+        "pricing/price-list-2026.json",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-name-sample",
+      "agent": "filesystem",
+      "kinds": [
+        "exact-term"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "people/team-directory.md": 1
+      },
+      "top_documents": [
+        "people/team-directory.md",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-number-21000",
+      "agent": "filesystem",
+      "kinds": [
+        "exact-term"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 0.0,
+        "recall@10": 0.0,
+        "mrr": 0.0,
+        "ndcg@10": 0.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "meetings/minutes-2026-09-planning.md": null
+      },
+      "top_documents": [
+        "other:1",
+        "other:2"
+      ],
+      "hits": 2,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-period-june-budget",
+      "agent": "filesystem",
+      "kinds": [
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 0.0,
+        "recall@10": 0.0,
+        "mrr": 0.0,
+        "ndcg@10": 0.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "meetings/minutes-2026-06-planning.md": null
+      },
+      "top_documents": [
+        "other:1",
+        "other:2"
+      ],
+      "hits": 2,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-period-march-release",
+      "agent": "filesystem",
+      "kinds": [
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "meetings/minutes-2026-03-planning.md": 1
+      },
+      "top_documents": [
+        "meetings/minutes-2026-03-planning.md",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-period-q2-tickets",
+      "agent": "filesystem",
+      "kinds": [
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "reports/support-report-2026-q2.md": 1
+      },
+      "top_documents": [
+        "reports/support-report-2026-q2.md",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-type-json-team-price",
+      "agent": "filesystem",
+      "kinds": [
+        "file-type"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "pricing/price-list-2026.json": 2
+      },
+      "top_documents": [
+        "other:1",
+        "pricing/price-list-2026.json"
+      ],
+      "hits": 2,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-type-xml-invoice",
+      "agent": "filesystem",
+      "kinds": [
+        "file-type",
+        "exact-term"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "finance/invoice-process.xml": 1
+      },
+      "top_documents": [
+        "finance/invoice-process.xml",
+        "other:2"
+      ],
+      "hits": 2,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-type-html-android",
+      "agent": "filesystem",
+      "kinds": [
+        "file-type"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "support/known-issues.html": 2
+      },
+      "top_documents": [
+        "other:1",
+        "support/known-issues.html",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-followup-vpn-drops",
+      "agent": "filesystem",
+      "kinds": [
+        "follow-up"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "it/vpn-setup.md": 1
+      },
+      "top_documents": [
+        "it/vpn-setup.md",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-followup-sev2-ack",
+      "agent": "filesystem",
+      "kinds": [
+        "follow-up"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "it/incident-runbook.md": 2
+      },
+      "top_documents": [
+        "other:1",
+        "it/incident-runbook.md",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-span-travel",
+      "agent": "filesystem",
+      "kinds": [
+        "multi-chunk"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": true,
+      "relevant_ranks": {
+        "policies/travel-policy.md": 1
+      },
+      "top_documents": [
+        "policies/travel-policy.md",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "fs-span-incident",
+      "agent": "filesystem",
+      "kinds": [
+        "multi-chunk"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": true,
+      "relevant_ranks": {
+        "it/incident-runbook.md": 1
+      },
+      "top_documents": [
+        "it/incident-runbook.md",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "jira-csv-night-shifts",
+      "agent": "jira",
+      "kinds": [
+        "general"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "ROTA-101": 1
+      },
+      "top_documents": [
+        "ROTA-101",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "jira-payroll-cutoff",
+      "agent": "jira",
+      "kinds": [
+        "general"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "HR-302": 1
+      },
+      "top_documents": [
+        "HR-302",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "jira-vpn-keys",
+      "agent": "jira",
+      "kinds": [
+        "general"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "OPS-203": 1
+      },
+      "top_documents": [
+        "OPS-203",
+        "other:2",
+        "other:3"
+      ],
+      "hits": 8,
+      "outside_corpus": 0
+    },
+    {
+      "id": "jira-code-rw4417",
+      "agent": "jira",
+      "kinds": [
+        "exact-term"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "ROTA-102": 1
+      },
+      "top_documents": [
+        "ROTA-102",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "jira-key-rota104",
+      "agent": "jira",
+      "kinds": [
+        "exact-term"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.3333333333333333,
+        "ndcg@10": 0.5
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "ROTA-104": 3
+      },
+      "top_documents": [
+        "other:1",
+        "other:2",
+        "ROTA-104",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "jira-period-march-outage",
+      "agent": "jira",
+      "kinds": [
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "OPS-201": 1
+      },
+      "top_documents": [
+        "OPS-201",
+        "other:2",
+        "other:3"
+      ],
+      "hits": 8,
+      "outside_corpus": 0
+    },
+    {
+      "id": "jira-period-july-incident",
+      "agent": "jira",
+      "kinds": [
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "OPS-202": 2
+      },
+      "top_documents": [
+        "other:1",
+        "OPS-202",
+        "other:3"
+      ],
+      "hits": 8,
+      "outside_corpus": 0
+    },
+    {
+      "id": "jira-followup-certificate",
+      "agent": "jira",
+      "kinds": [
+        "follow-up"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "OPS-202": 2
+      },
+      "top_documents": [
+        "other:1",
+        "OPS-202",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "jira-span-perf-plan",
+      "agent": "jira",
+      "kinds": [
+        "multi-chunk"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": true,
+      "relevant_ranks": {
+        "ROTA-105": 1
+      },
+      "top_documents": [
+        "ROTA-105",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "conf-vacation-days",
+      "agent": "confluence",
+      "kinds": [
+        "general"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "910001": 1
+      },
+      "top_documents": [
+        "910001",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5"
+      ],
+      "hits": 5,
+      "outside_corpus": 0
+    },
+    {
+      "id": "conf-expense-deadline",
+      "agent": "confluence",
+      "kinds": [
+        "general"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "910002": 1
+      },
+      "top_documents": [
+        "910002",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5"
+      ],
+      "hits": 5,
+      "outside_corpus": 0
+    },
+    {
+      "id": "conf-code-rw6001",
+      "agent": "confluence",
+      "kinds": [
+        "exact-term"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "920002": 1
+      },
+      "top_documents": [
+        "920002",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5"
+      ],
+      "hits": 7,
+      "outside_corpus": 0
+    },
+    {
+      "id": "conf-adr-014",
+      "agent": "confluence",
+      "kinds": [
+        "exact-term"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "920003": 1
+      },
+      "top_documents": [
+        "920003",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 12,
+      "outside_corpus": 0
+    },
+    {
+      "id": "conf-period-q2-retro",
+      "agent": "confluence",
+      "kinds": [
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 0.9828422279067397
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "910004": 1,
+        "910010": 3
+      },
+      "top_documents": [
+        "910004",
+        "other:2",
+        "910010",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 12,
+      "outside_corpus": 0
+    },
+    {
+      "id": "conf-period-q1-retro",
+      "agent": "confluence",
+      "kinds": [
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 0.9828422279067397
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "910003": 1,
+        "910010": 3
+      },
+      "top_documents": [
+        "910003",
+        "other:2",
+        "910010",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 12,
+      "outside_corpus": 0
+    },
+    {
+      "id": "conf-followup-escalation",
+      "agent": "confluence",
+      "kinds": [
+        "follow-up"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "920004": 1
+      },
+      "top_documents": [
+        "920004",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 12,
+      "outside_corpus": 0
+    },
+    {
+      "id": "conf-followup-failed-migration",
+      "agent": "confluence",
+      "kinds": [
+        "follow-up"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "920005": 2
+      },
+      "top_documents": [
+        "other:1",
+        "920005",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 12,
+      "outside_corpus": 0
+    },
+    {
+      "id": "conf-span-release",
+      "agent": "confluence",
+      "kinds": [
+        "multi-chunk"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": true,
+      "relevant_ranks": {
+        "920001": 1
+      },
+      "top_documents": [
+        "920001",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 12,
+      "outside_corpus": 0
+    }
+  ]
 }
