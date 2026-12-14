@@ -382,6 +382,57 @@ async def test_stop_ends_the_running_jobs_at_the_same_time(tmp_path, monkeypatch
             await queue.stop()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.parametrize("loop_name", ["asyncio", "uvloop"])
+def test_a_job_leads_a_process_group_of_its_own_on_every_event_loop(
+    loop_name, tmp_path, monkeypatch
+):
+    """uvicorn runs the server on uvloop when it is installed, and uvloop has no
+    ``process_group`` argument: the job must still get a group of its own in the server's
+    session, and a cancel must end it (a live check of rc.1 found every upload stuck)."""
+    from polder_agent_filesystem.projects import jobs as jobs_mod
+
+    if loop_name == "uvloop":
+        uvloop = pytest.importorskip("uvloop")
+        factory = uvloop.new_event_loop
+    else:
+        factory = asyncio.new_event_loop
+    script = tmp_path / "leader.py"
+    script.write_text(
+        "import os, pathlib, sys, time\n"
+        "ids = (os.getpid(), os.getpgrp(), os.getsid(0))\n"
+        "pathlib.Path(sys.argv[1]).write_text(' '.join(map(str, ids)), encoding='utf-8')\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    ready = tmp_path / "ids"
+    monkeypatch.setattr(
+        jobs_mod,
+        "ingest_command",
+        lambda project_id, config_path=None: [sys.executable, str(script), str(ready)],
+    )
+
+    async def scenario() -> None:
+        assert type(asyncio.get_running_loop()).__module__.startswith(loop_name)
+        queue = ProjectJobQueue(1)
+        queue.start()
+        try:
+            queue.request(PID)
+            await _until(lambda: ready.exists() and ready.read_text(encoding="utf-8"), timeout=15)
+            pid, pgid, sid = (int(part) for part in ready.read_text(encoding="utf-8").split())
+            assert pgid == pid != os.getpgrp()  # the job leads a group of its own ...
+            assert sid == os.getsid(0)  # ... inside this process's session (ADR 0016)
+            proc = queue._running[PID]
+            assert proc is not None
+            await asyncio.wait_for(queue.cancel(PID), 10)
+            assert proc.returncode is not None
+        finally:
+            await queue.stop()
+
+    with asyncio.Runner(loop_factory=factory) as runner:
+        runner.run(scenario())
+
+
 def test_a_request_before_start_is_ignored():
     queue = ProjectJobQueue(1)
     queue.request(PID)  # no event loop, no queue: projects are not served
