@@ -8,6 +8,7 @@ what reaches it.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 from typing import Any
@@ -198,12 +199,19 @@ def test_the_setup_routes_refuse_a_browser_even_with_the_token(channel, method, 
 
 
 def test_a_job_body_over_the_cap_is_refused_unread(channel):
+    # The refusal comes before the body is read, so a client that has already sent the whole
+    # body may see the 413 or, once the server closes with data unread, a connection reset
+    # (Windows and Linux both do that; which arrives first is a race). Either way the controller
+    # must not be reached and the channel must keep serving.
     big = _json({"kind": "import-pack", "args": {"path": "x" * MAX_BODY_BYTES}})
+    status = None
+    # A reset by the refusing server before the response could be read leaves status at None.
+    with contextlib.suppress(ConnectionError, http.client.RemoteDisconnected):
+        status, _ = _request(channel, "POST", "/jobs", big)
 
-    status, _ = _request(channel, "POST", "/jobs", big)
-
-    assert status == 413
+    assert status in (None, 413)
     assert channel.controller.calls == []
+    assert _request(channel, "GET", "/status")[0] == 200, "the channel keeps serving"
 
 
 def test_a_controller_without_setup_routes_answers_not_found():

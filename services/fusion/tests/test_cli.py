@@ -33,3 +33,14 @@ def test_main_refuses_a_non_loopback_bind_address(
     with pytest.raises(SystemExit, match="loopback"):
         cli.main()
     assert served == []
+
+
+def test_main_reports_an_unknown_profile_as_invalid_configuration(
+    monkeypatch: pytest.MonkeyPatch, served: list[dict[str, Any]]
+) -> None:
+    monkeypatch.setenv("POLDER_PROFILE", "no-such-profile")
+    with pytest.raises(
+        SystemExit, match=r"polder-fusion: invalid configuration: .*no-such-profile"
+    ):
+        cli.main()
+    assert served == []

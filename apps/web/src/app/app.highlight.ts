@@ -117,7 +117,9 @@ export function isClosedFence(raw: string): boolean {
   if (!open || newline < 0) {
     return false;
   }
-  const last = body.slice(newline + 1).trim();
+  // CommonMark: a closing fence has at most three spaces of indent (a tab or four spaces make
+  // the line content), as in the indexer's diagram_chunks.py; only trailing blanks may follow.
+  const last = /^ {0,3}(\S+)[ \t]*$/.exec(body.slice(newline + 1))?.[1] ?? '';
   return last.length >= open.length && last === open[0].repeat(last.length);
 }
 

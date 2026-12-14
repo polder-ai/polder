@@ -79,6 +79,14 @@ describe('Mermaid fences in the chat renderer', () => {
     expect(renderChatMarkdown('```ts\nconst a = 1;\n```')).not.toContain(MERMAID_SOURCE_CLASS);
   });
 
+  it('does not count a tab-indented or deeply indented closing line as the closing fence', () => {
+    // CommonMark: a closing fence has at most three spaces of indent, so these lines are
+    // content and the block is still open, as the indexer (diagram_chunks.py) reads it.
+    expect(renderChatMarkdown('```mermaid\ngraph TD\n\t```')).not.toContain(MERMAID_SOURCE_CLASS);
+    expect(renderChatMarkdown('```mermaid\ngraph TD\n    ```')).not.toContain(MERMAID_SOURCE_CLASS);
+    expect(renderChatMarkdown('```mermaid\ngraph TD\n   ```')).toContain(MERMAID_SOURCE_CLASS);
+  });
+
   it('escapes the source and leaves a block over the size cap as code', () => {
     expect(renderChatMarkdown('```mermaid\nA["<b>x</b>"]\n```')).toContain(
       'A[&quot;&lt;b&gt;x&lt;/b&gt;&quot;]',

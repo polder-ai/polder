@@ -17,6 +17,7 @@ from polder_fusion.config import get_assistant_settings, get_settings
 from polder_sdk.env import UnresolvedEnvVarError
 from polder_sdk.net import loopback_hosts_only
 from polder_sdk.platform_config import PlatformConfigError, platform_config_path
+from polder_sdk.profile import ProfileError
 
 try:  # python-json-logger 3.x moved the formatter; 2.x keeps it in ``jsonlogger``
     from pythonjsonlogger import json as json_logger
@@ -37,7 +38,7 @@ def main() -> None:
     """Load the settings and serve until interrupted."""
     try:
         settings = get_settings()
-    except (ValidationError, PlatformConfigError, UnresolvedEnvVarError) as exc:
+    except (ValidationError, PlatformConfigError, UnresolvedEnvVarError, ProfileError) as exc:
         raise SystemExit(f"polder-fusion: invalid configuration: {exc}") from exc
     try:
         get_assistant_settings()

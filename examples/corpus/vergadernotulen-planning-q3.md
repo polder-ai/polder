@@ -1,9 +1,9 @@
 # Notulen planningsoverleg Q3
 
 **Datum:** dinsdag 8 juli
-**Aanwezig:** Femke Brandsma (productmanager), Joris Wiegman (engineering lead),
-Sanne Okafor (support), Daan Veenstra (finance)
-**Afwezig:** Lotte Hartog (design)
+**Aanwezig:** Jip Voorbeeld (productmanager), Kim Proef (engineering lead),
+Sam Sample (support), Max Testpersoon (finance)
+**Afwezig:** Robin Demo (design)
 
 ## Besluiten
 
@@ -17,13 +17,13 @@ Sanne Okafor (support), Daan Veenstra (finance)
 
 | Wie | Wat | Deadline |
 |---|---|---|
-| Joris | Technisch ontwerp voor de iCal-koppeling opleveren | 25 juli |
-| Sanne | Veelgestelde vragen over wisselen van diensten bijwerken | 1 augustus |
-| Daan | Offertes opvragen bij twee bureaus voor de penetratietest | 15 augustus |
-| Femke | Klantinterviews plannen, minimaal 6 | 29 augustus |
+| Kim | Technisch ontwerp voor de iCal-koppeling opleveren | 25 juli |
+| Sam | Veelgestelde vragen over wisselen van diensten bijwerken | 1 augustus |
+| Max | Offertes opvragen bij twee bureaus voor de penetratietest | 15 augustus |
+| Jip | Klantinterviews plannen, minimaal 6 | 29 augustus |
 
 ## Rondvraag
 
-Sanne meldt dat 40 procent van de supporttickets in juni over het wisselen van diensten
+Sam meldt dat 40 procent van de supporttickets in juni over het wisselen van diensten
 ging. Het team bespreekt volgende maand of een zelfbedieningsscherm daarvoor zin heeft.
 Het volgende planningsoverleg is op dinsdag 9 september.
