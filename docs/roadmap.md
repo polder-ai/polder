@@ -323,9 +323,11 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           staging path ([#387](https://github.com/polder-ai/polder/issues/387))
     - [x] Stopping or cancelling an ingest leaves a LibreOffice conversion running
           ([#396](https://github.com/polder-ai/polder/issues/396))
-- [ ] Incognito chat: label incognito sources everywhere, and add the missing page tests
-      ([#385](https://github.com/polder-ai/polder/issues/385)), and check that the gateway never
-      logs questions, answers, or document text ([#397](https://github.com/polder-ai/polder/issues/397))
+- [ ] Incognito chat:
+    - [ ] Label incognito sources everywhere, and add the missing page tests
+          ([#385](https://github.com/polder-ai/polder/issues/385))
+    - [x] Check that the gateway never logs questions, answers, or document text
+          ([#397](https://github.com/polder-ai/polder/issues/397))
 - [ ] Start and setup:
     - [x] Verify the model pin again when run-all restarts llama-server after a crash
           ([#382](https://github.com/polder-ai/polder/issues/382))

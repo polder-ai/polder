@@ -287,7 +287,7 @@ describe('AskController — project questions', () => {
     expect(JSON.stringify(res)).not.toContain('127.0.0.1');
     expect(synthesize).not.toHaveBeenCalled();
     expectNoAgentQueried();
-    expect(warn).toHaveBeenCalledWith('agent project failed: project_agent_unavailable');
+    expect(warn).toHaveBeenCalledWith('agent project failed: Error: project_agent_unavailable');
     // Question and fixed answer are stored as for agents.
     expect(await stored()).toEqual({ threads: 1, messages: 2 });
   });

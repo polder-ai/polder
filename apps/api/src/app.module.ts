@@ -26,7 +26,7 @@
  */
 
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
-import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
@@ -42,6 +42,7 @@ import {
   redactResponseForLog,
 } from './common/log-redact';
 import { httpLogLevel } from './common/http-log-level';
+import { SafeExceptionsFilter } from './common/safe-exceptions.filter';
 import { SlowRequestInterceptor } from './common/slow-request.interceptor';
 import { TrustedHostMiddleware } from './common/trusted-host.middleware';
 import { UserThrottlerGuard } from './common/user-throttler.guard';
@@ -159,6 +160,8 @@ const authModules = _bootCfg.identity.keycloak?.enabled ? [AuthModule.forRoot()]
     { provide: APP_GUARD, useClass: UserThrottlerGuard },
     // Global slow-request observability interceptor.
     { provide: APP_INTERCEPTOR, useClass: SlowRequestInterceptor },
+    // An unexpected error is logged as a summary, never whole: it can hold request content (#397).
+    { provide: APP_FILTER, useClass: SafeExceptionsFilter },
   ],
 })
 export class AppModule implements NestModule {

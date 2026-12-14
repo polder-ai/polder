@@ -18,6 +18,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import type { PolderConfig } from '../config/configuration';
+import { errorSummary } from '../media/error-summary';
 import { RerankClient } from '../rerank/rerank.client';
 
 @Injectable()
@@ -69,8 +70,7 @@ export class ThreadRelevanceService {
       }
       return threadSummary;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`relevance check failed (${message}); keeping threadSummary`);
+      this.logger.warn(`relevance check failed (${errorSummary(err)}); keeping threadSummary`);
       return threadSummary;
     }
   }

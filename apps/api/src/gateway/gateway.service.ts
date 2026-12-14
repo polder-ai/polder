@@ -33,6 +33,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Observable, Subject } from 'rxjs';
 import type { AgentSource, RetrievalSource, Snippet, StreamPhase } from '@polder-ai/shared-types';
 
+import { errorSummary } from '../media/error-summary';
+
 import { ConfluenceClient } from './confluence.client';
 import { JiraClient } from './jira.client';
 import { FilesystemClient } from './filesystem.client';
@@ -189,7 +191,8 @@ export class GatewayService {
           .catch((err: unknown) => {
             const message = err instanceof Error ? err.message : String(err);
             const latencyMs = Date.now() - (starts.get(t.source) ?? Date.now());
-            this.logger.warn(`agent ${t.source} failed: ${message}`);
+            // errorSummary: a SyntaxError of the agent's answer quotes that answer (#397).
+            this.logger.warn(`agent ${t.source} failed: ${errorSummary(err)}`);
             subject.next({
               source: t.source,
               phase: this.phaseFor(t.source, 'skipped'),

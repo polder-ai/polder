@@ -1043,12 +1043,19 @@ export class ProjectsAgentClient {
   }
 }
 
-/** The agent's `detail` code of an error answer, cut short; '' when there is none. */
+/** What an agent `detail` code looks like (`too_large`, `name_taken`, …). */
+const DETAIL_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * The agent's `detail` code of an error answer; '' when there is none or it is not a code. The
+ * code goes into error messages and logs, so free text (which could quote a file name or a
+ * question) is dropped (#397).
+ */
 async function detailOf(res: Response): Promise<string> {
   try {
     const body: unknown = await res.json();
     const detail = isRecord(body) ? body['detail'] : undefined;
-    return typeof detail === 'string' ? detail.slice(0, 64) : '';
+    return typeof detail === 'string' && DETAIL_CODE.test(detail) ? detail : '';
   } catch {
     return '';
   }

@@ -87,9 +87,11 @@ import {
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
+import { truncateForLog } from '../common/log-redact';
 import { GatewayService } from '../gateway/gateway.service';
 import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
 import { FusionService } from '../fusion/fusion.service';
+import { errorSummary } from '../media/error-summary';
 import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadRelevanceService } from '../threads/thread-relevance.service';
@@ -190,8 +192,7 @@ export class ChatStreamService {
         )
           .then((row) => row.id)
           .catch((err: unknown) => {
-            const message = err instanceof Error ? err.message : String(err);
-            this.logger.warn(`failed to persist assistant message: ${message}`);
+            this.logger.warn(`failed to persist assistant message: ${errorSummary(err)}`);
             return undefined;
           });
       };
@@ -345,7 +346,7 @@ export class ChatStreamService {
             error: (err: unknown) => {
               if (cancelled) return;
               const message = err instanceof Error ? err.message : String(err);
-              this.logger.error(`gateway fan-out failed: ${message}`);
+              this.logger.error(`gateway fan-out failed: ${errorSummary(err)}`);
               subscriber.next(
                 ending({ type: 'error', source: 'fatal', code: 'stream_failed', message }),
               );
@@ -502,7 +503,10 @@ export class ChatStreamService {
                   if (assistantBuf.length > 0) {
                     // The fusion service failed mid-answer; it closes the
                     // stream next and `complete` finishes as partial.
-                    this.logger.warn(`fusion stream interrupted mid-answer: ${message}`);
+                    // The code, not fusion's text: the log never holds upstream text (#397).
+                    this.logger.warn(
+                      `fusion stream interrupted mid-answer (${truncateForLog(chunk.code ?? 'no code', 64)})`,
+                    );
                     interrupted = true;
                   } else {
                     fusionFailed = true;
@@ -523,13 +527,13 @@ export class ChatStreamService {
                 const message = err instanceof Error ? err.message : String(err);
                 if (assistantBuf.length > 0) {
                   this.logger.warn(
-                    `fusion stream interrupted after ${assistantBuf.length} token chunk(s): ${message}`,
+                    `fusion stream interrupted after ${assistantBuf.length} token chunk(s): ${errorSummary(err)}`,
                   );
                   interrupted = true;
                   finishFusion();
                   return;
                 }
-                this.logger.warn(`fusion stream failed: ${message}`);
+                this.logger.warn(`fusion stream failed: ${errorSummary(err)}`);
                 // Route fusion connection/HTTP errors through
                 // source 'fusion' (the stream ends here). The web app
                 // shows a dedicated "fusion service unreachable"
@@ -564,7 +568,7 @@ export class ChatStreamService {
           .catch((err: unknown) => {
             if (cancelled) return;
             const message = err instanceof Error ? err.message : String(err);
-            this.logger.warn(`chat-stream setup failed: ${message}`);
+            this.logger.warn(`chat-stream setup failed: ${errorSummary(err)}`);
             subscriber.next(
               ending({ type: 'error', source: 'fatal', code: 'stream_failed', message }),
             );

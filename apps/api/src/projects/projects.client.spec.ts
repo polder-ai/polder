@@ -160,6 +160,18 @@ describe('ProjectsAgentClient', () => {
     expect(err).toMatchObject({ status, detail });
   });
 
+  it('drops a detail that is free text, not a code: it goes into error messages and logs', async () => {
+    // A detail that quotes a file name, as a validation message might (#397).
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ detail: 'cannot read Severance zebra-4711.pdf' }, 422),
+    );
+    const err = await client()
+      .putDocument(PID, DID, 'pdf', Buffer.from('abc'), 1024)
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 422, detail: '' });
+    expect((err as Error).message).not.toContain('zebra-4711');
+  });
+
   it('maps connection refused, timeouts and HTTP 503 to unavailable', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
     await expect(client().listDocuments(PID)).rejects.toBeInstanceOf(ProjectsAgentUnavailableError);

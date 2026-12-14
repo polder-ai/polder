@@ -22,6 +22,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Snippet } from '@polder-ai/shared-types';
 
 import type { RerankConfig } from '../config/configuration';
+import { errorSummary } from '../media/error-summary';
 
 import { RerankClient } from './rerank.client';
 import { RERANK_CONFIG } from './rerank.tokens';
@@ -124,7 +125,7 @@ export class RerankService {
       return { snippets: reordered, applied: true, latencyMs };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`rerank failed (${message}); falling back to raw fan-out`);
+      this.logger.warn(`rerank failed (${errorSummary(err)}); falling back to raw fan-out`);
       return {
         snippets,
         applied: false,

@@ -488,7 +488,7 @@ describe('POST /api/chat/stream — project questions', () => {
     expect(final.meta.agentErrors).toEqual({ project: 'project_agent_unavailable' });
     expect(synthesizeStream).not.toHaveBeenCalled();
     expectNoAgentQueried();
-    expect(warn).toHaveBeenCalledWith('agent project failed: project_agent_unavailable');
+    expect(warn).toHaveBeenCalledWith('agent project failed: Error: project_agent_unavailable');
     expect(await stored()).toEqual({ threads: 1, messages: 2 });
   });
 
