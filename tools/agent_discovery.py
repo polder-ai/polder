@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
+import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +33,48 @@ import yaml
 MANIFEST_NAME = "agent.yaml"
 LOCAL_CONFIG_NAME = "config.yaml"
 EXAMPLE_CONFIG_NAME = "config.example.yaml"
+
+# The gateway (apps/api/src/config/agent-manifests.ts) skips a manifest that breaks these id
+# rules, so the tools skip it too: a dev tool such as config-snapshot, checkpoint-dbs, or
+# media-stats never reports on an agent the gateway would not query. (run-all uses a static
+# inventory, not this discovery.) Keep them equal to RESERVED_AGENT_IDS, MANIFEST_ID_PATTERN,
+# MAX_AGENT_ID_LENGTH and MAX_MANIFEST_BYTES there (tools/tests/test_agent_discovery.py pins
+# it). `polder doctor` keeps a copy of its own.
+RESERVED_AGENT_IDS: tuple[str, ...] = (
+    "project",
+    "incognito",
+    "conversation",
+    "prj",
+    "inc",
+    "cnv",
+    "gateway",
+    "fusion",
+    "fatal",
+    "manifests",
+    "constructor",
+)
+AGENT_ID_PATTERN = r"[a-z][a-z0-9-]*"
+MAX_AGENT_ID_LENGTH = 40
+MAX_MANIFEST_BYTES = 64 * 1024
+
+
+class _ManifestLoader(yaml.SafeLoader):
+    """``SafeLoader`` with the YAML 1.2 core booleans, as the gateway's js-yaml reads them.
+
+    PyYAML follows YAML 1.1 and turns an unquoted ``yes``, ``no``, ``on``, or ``off`` into a
+    bool; js-yaml's core schema keeps them strings. Only ``true`` and ``false`` (in the three
+    core spellings) are booleans here, so ``id: on`` is the id ``on`` for both readers.
+    """
+
+
+_BOOL_TAG = "tag:yaml.org,2002:bool"
+_ManifestLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != _BOOL_TAG]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_ManifestLoader.add_implicit_resolver(
+    _BOOL_TAG, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
 
 
 @dataclass
@@ -55,16 +99,97 @@ def default_root() -> Path:
     return project_root()
 
 
-def discover_agents(root: Path) -> list[str]:
-    """Ids of all agents under ``<root>/agents`` (directories with an ``agent.yaml``), sorted."""
+def _has_manifest(entry: Path) -> bool:
+    """A directory with something named ``agent.yaml`` in it, whatever that something is.
+
+    Mirrors the gateway: no manifest means the folder is not an agent (and not a finding);
+    a manifest that is not a regular file or is too large is one.
+    """
+    try:
+        if not entry.is_dir():
+            return False
+        (entry / MANIFEST_NAME).lstat()
+    except OSError:
+        return False
+    return True
+
+
+def manifest_problem(agent_dir: Path) -> str:
+    """Why the gateway would skip the manifest in ``agent_dir``; empty when its id is fine.
+
+    Mirrors the gateway's skips: a linked folder (a symlink, or a Windows junction), a manifest
+    that is not a regular file or is larger than ``MAX_MANIFEST_BYTES``, one that cannot be
+    parsed, and an id that is not a string, breaks the id pattern or the length limit, is
+    reserved, or differs from the folder name. The other manifest fields (contract,
+    capabilities, port) are the gateway's to validate.
+    """
+    if agent_dir.is_symlink() or os.path.isjunction(agent_dir):
+        return "the folder is a link, not a plain directory"
+    path = agent_dir / MANIFEST_NAME
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return f"{MANIFEST_NAME} is not a regular file"
+        if info.st_size > MAX_MANIFEST_BYTES:
+            return f"{MANIFEST_NAME} is larger than {MAX_MANIFEST_BYTES} bytes"
+        with path.open("rb") as handle:
+            data = handle.read(MAX_MANIFEST_BYTES + 1)
+        if len(data) > MAX_MANIFEST_BYTES:
+            return f"{MANIFEST_NAME} is larger than {MAX_MANIFEST_BYTES} bytes"
+        manifest = yaml.load(data.decode("utf-8"), Loader=_ManifestLoader)
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+        return f"{MANIFEST_NAME} cannot be read ({type(exc).__name__})"
+    if not isinstance(manifest, dict):
+        return f"{MANIFEST_NAME} must contain a mapping at the top level"
+    agent_id = manifest.get("id")
+    if not isinstance(agent_id, str) or not agent_id.strip():
+        return "id must be a non-empty string"
+    if not re.fullmatch(AGENT_ID_PATTERN, agent_id):
+        return f"id must match {AGENT_ID_PATTERN}"
+    if len(agent_id) > MAX_AGENT_ID_LENGTH:
+        return f"id must be at most {MAX_AGENT_ID_LENGTH} characters"
+    if agent_id in RESERVED_AGENT_IDS:
+        return f'id "{agent_id}" is reserved ({", ".join(RESERVED_AGENT_IDS)})'
+    if agent_id != agent_dir.name:
+        return f'id must equal the directory name "{agent_dir.name}"'
+    return ""
+
+
+def _inspect(root: Path) -> tuple[list[str], dict[str, str]]:
+    """The valid agent ids and the skipped folders (name to reason) under ``<root>/agents``."""
     agents_dir = root / "agents"
-    if not agents_dir.is_dir():
-        return []
-    return sorted(
-        entry.name
-        for entry in agents_dir.iterdir()
-        if entry.is_dir() and (entry / MANIFEST_NAME).is_file()
-    )
+    found: list[str] = []
+    skipped: dict[str, str] = {}
+    try:
+        entries = sorted(agents_dir.iterdir(), key=lambda e: e.name)
+    except OSError:
+        return found, skipped
+    for entry in entries:
+        if not _has_manifest(entry):
+            continue
+        problem = manifest_problem(entry)
+        if problem:
+            skipped[entry.name] = problem
+        else:
+            found.append(entry.name)
+    return found, skipped
+
+
+def skipped_agents(root: Path) -> dict[str, str]:
+    """Folders under ``<root>/agents`` with an ``agent.yaml`` the gateway would skip, with why."""
+    return _inspect(root)[1]
+
+
+def discover_agents(root: Path) -> list[str]:
+    """Ids of the agents under ``<root>/agents`` (folders with a valid ``agent.yaml``), sorted.
+
+    A folder whose manifest the gateway would skip (:func:`manifest_problem`) is left out with
+    a warning.
+    """
+    found, skipped = _inspect(root)
+    for name, problem in skipped.items():
+        warn(f"skipping agents/{name}/{MANIFEST_NAME}: {problem}")
+    return found
 
 
 def select_agents(

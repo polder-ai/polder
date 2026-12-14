@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -14,6 +15,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from polder_launcher import shortcut
 from polder_launcher.client import ChannelError, ControlClient, SupervisorState, find_supervisor
@@ -687,7 +690,116 @@ def run_checks(
         checks += _service_health(installation, info, status or _ask_status, platform)
     result = preflight(installation, run_all_args, run)
     checks += _services(result, info is not None, installation.polder_command("stop"), entry)
+    checks += _agent_manifests(installation)
     checks += _start_menu(installation, run, sys.platform if platform is None else platform)
+    return checks
+
+
+#: The id rules of the gateway (apps/api/src/config/agent-manifests.ts), which skips a manifest
+#: that breaks them. Keep in sync with RESERVED_AGENT_IDS, MANIFEST_ID_PATTERN and
+#: MAX_AGENT_ID_LENGTH and MAX_MANIFEST_BYTES there, and with tools/agent_discovery.py (tests
+#: pin both). A copy: the doctor imports no code of the installation it checks (it does run its
+#: tools/run-all.py preflight as a subprocess).
+_RESERVED_AGENT_IDS = (
+    "project",
+    "incognito",
+    "conversation",
+    "prj",
+    "inc",
+    "cnv",
+    "gateway",
+    "fusion",
+    "fatal",
+    "manifests",
+    "constructor",
+)
+_AGENT_ID_PATTERN = r"[a-z][a-z0-9-]*"
+_MAX_AGENT_ID_LENGTH = 40
+_MAX_MANIFEST_BYTES = 64 * 1024
+_BOOL_TAG = "tag:yaml.org,2002:bool"
+
+
+class _ManifestLoader(yaml.SafeLoader):
+    """``SafeLoader`` with the YAML 1.2 core booleans, as the gateway's js-yaml reads them.
+
+    PyYAML turns an unquoted ``yes``, ``no``, ``on``, or ``off`` into a bool; js-yaml's core
+    schema keeps them strings. Only ``true`` and ``false`` are booleans here.
+    """
+
+
+_ManifestLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != _BOOL_TAG]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_ManifestLoader.add_implicit_resolver(
+    _BOOL_TAG, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
+
+
+def _manifest_problem(agent_dir: Path) -> str:
+    """Why the gateway would skip ``agent_dir``'s ``agent.yaml``; empty when its id is fine."""
+    if agent_dir.is_symlink() or os.path.isjunction(agent_dir):
+        return "the folder is a link, not a plain directory"
+    path = agent_dir / "agent.yaml"
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return "it is not a regular file"
+        if info.st_size > _MAX_MANIFEST_BYTES:
+            return f"it is larger than {_MAX_MANIFEST_BYTES} bytes"
+        with path.open("rb") as handle:
+            data = handle.read(_MAX_MANIFEST_BYTES + 1)
+        if len(data) > _MAX_MANIFEST_BYTES:
+            return f"it is larger than {_MAX_MANIFEST_BYTES} bytes"
+        manifest = yaml.load(data.decode("utf-8"), Loader=_ManifestLoader)
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+        return f"it cannot be read ({type(exc).__name__})"
+    if not isinstance(manifest, dict):
+        return "it must contain a mapping at the top level"
+    agent_id = manifest.get("id")
+    if not isinstance(agent_id, str) or not agent_id.strip():
+        return "id must be a non-empty string"
+    if not re.fullmatch(_AGENT_ID_PATTERN, agent_id):
+        return f"id must match {_AGENT_ID_PATTERN}"
+    if len(agent_id) > _MAX_AGENT_ID_LENGTH:
+        return f"id must be at most {_MAX_AGENT_ID_LENGTH} characters"
+    if agent_id in _RESERVED_AGENT_IDS:
+        return f'id "{agent_id}" is reserved ({", ".join(_RESERVED_AGENT_IDS)})'
+    if agent_id != agent_dir.name:
+        return f'id must equal the directory name "{agent_dir.name}"'
+    return ""
+
+
+def _agent_manifests(installation: Installation) -> list[Check]:
+    """One warning per agent manifest the gateway would skip, and why (#281).
+
+    Silent when every manifest is fine or there are none. The manifest text is data: the CLI
+    strips control characters from all output.
+    """
+    agents_dir = installation.root / "agents"
+    try:
+        entries = sorted(agents_dir.iterdir(), key=lambda entry: entry.name)
+    except OSError:
+        return []
+    checks: list[Check] = []
+    for entry in entries:
+        manifest = entry / "agent.yaml"
+        try:
+            if not entry.is_dir():
+                continue
+            manifest.lstat()  # no manifest: not an agent, as for the gateway
+        except OSError:
+            continue
+        problem = _manifest_problem(entry)
+        if problem:
+            checks.append(
+                Check(
+                    WARN,
+                    f"agents/{entry.name}/agent.yaml is skipped: {problem}.",
+                    f"Fix {manifest} (or remove the folder {entry}); until then the gateway "
+                    "does not query this agent.",
+                )
+            )
     return checks
 
 
