@@ -974,7 +974,14 @@ const CANDIDATES: Candidate[] = [
     name: 'ErrorInlineComponent',
     scenarios: ERROR_KINDS_WITH_ACTIONS.map((kind) => ({
       name: kind,
-      render: () => mount(ErrorInlineComponent, { inputs: { state: errorState(kind) } }),
+      render: () =>
+        mount(ErrorInlineComponent, {
+          inputs: { state: errorState(kind) },
+          // The answer model hint asks the setup status: stubbed, so it fetches nothing.
+          providers: [
+            { provide: SetupApiService, useValue: { status: () => Promise.reject(new Error()) } },
+          ],
+        }),
     })),
   },
   {

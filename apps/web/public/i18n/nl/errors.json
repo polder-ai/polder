@@ -148,7 +148,10 @@
       "body": "Alle bronnen werden overgeslagen of gaven een fout. Probeer het zo opnieuw."
     },
     "fusionUnavailable": {
-      "body": "Het antwoordmodel reageert nog niet. Is {{ product }} net gestart, probeer het dan zo opnieuw. Anders kan een beheerder controleren of de fusion-service draait."
+      "body": "Het antwoordmodel reageert nog niet. Is {{ product }} net gestart, probeer het dan zo opnieuw. Anders kan een beheerder controleren of de inference-service, die het antwoordmodel draait, en de fusion-service draaien.",
+      "modelMissing": "Het antwoordmodel is niet geïnstalleerd op deze computer: {{ models }}. Een update van {{ product }} gaf dit hardwareprofiel een ander model.",
+      "modelMissingUnnamed": "Het antwoordmodel is niet geïnstalleerd op deze computer. Een update van {{ product }} gaf dit hardwareprofiel een ander model.",
+      "setupLink": "Installeer het op de installatiepagina."
     },
     "fatal": {
       "body": "De vraag is niet beantwoord. Probeer het opnieuw."

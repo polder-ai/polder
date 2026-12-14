@@ -23,7 +23,9 @@ the services with `setup: true` (the gateway, which serves the setup wizard). Th
 reaches run-all through the gateway, the only service that gets the channel's address and
 token (POLDER_CONTROL_URL, POLDER_CONTROL_TOKEN): allow-listed setup jobs (/jobs, see
 tools/setup_jobs.py) record the profile, and /reload then stops every service but the
-gateway and starts the whole selection for the recorded profile.
+gateway and starts the whole selection for the recorded profile. Once set up, a model job is
+taken only for the recorded profile while its models are missing (an update gave it another
+model, #422); run-all then reloads by itself once the job succeeded.
 
 A second Ctrl+C is a hard stop. It reaches the services as well, and uvicorn then
 skips its clean shutdown: tracebacks with `CancelledError`, and SQLite may leave
@@ -3121,6 +3123,7 @@ class SupervisorControl:
             new_group=options.detached,
             log=info,
             restart=self.restart_config_readers,
+            reload=self.reload_after_repair,
         )
         # A setup job's restart request (#224), until run()'s loop takes it (handle_restart).
         self._restart_request: RestartRequest | None = None
@@ -3408,9 +3411,37 @@ class SupervisorControl:
             role=lambda profile_id: load_profile(profile_id).role,
             llama_server=_installed_llama_server,
         )
-        return setup_jobs.plan_job(kind, args, context)
+        plan = setup_jobs.plan_job(kind, args, context)
+        if kind in setup_jobs.INSTALLING_KINDS and self.mode != "setup":
+            # Admitted by submit_job only to install the recorded profile's missing models
+            # (#422): once they are in place, the services start again with them.
+            plan = replace(plan, reload_after=True)
+        return plan
+
+    @staticmethod
+    def _repair_profile() -> str | None:
+        """The recorded profile when some of its models are missing (#422), else None.
+
+        After an update gave the recorded profile another model, Polder runs without it; the
+        wizard then installs just that profile's models. A cheap look (state.json, whether the
+        files exist); anything unreadable counts as nothing to repair.
+        """
+        try:
+            recorded = read_profile_state(state_file())
+        except (ProfileError, ValueError, OSError):
+            return None
+        if recorded is None:
+            return None
+        try:
+            present = setup_jobs.installed_models_present(REPO_ROOT / "tools", recorded.profile_id)
+        except Exception:  # an unreadable inventory: the status reports it
+            return None
+        return None if present else recorded.profile_id
 
     def submit_job(self, kind: str, args: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        repair: str | None = None
+        if kind in setup_jobs.INSTALLING_KINDS and self.mode != "setup":
+            repair = self._repair_profile()  # files only: outside the lock
         with self._lock:
             if self._stopping:
                 return 409, {"error": "Polder is stopping"}
@@ -3418,11 +3449,18 @@ class SupervisorControl:
                 return 409, {"error": "Polder is restarting its services; try again shortly"}
             if kind in setup_jobs.INSTALLING_KINDS and self.mode != "setup":
                 # Models and the recorded profile change only while setup runs: a running
-                # Polder is not re-provisioned through the browser.
-                return 409, {
-                    "error": "Polder is set up already; to change the profile or the models, see "
-                    "docs/operations/setup-wizard.md"
-                }
+                # Polder is not re-provisioned through the browser. The one exception: the
+                # recorded profile's own models are missing (#422).
+                if repair is None:
+                    return 409, {
+                        "error": "Polder is set up already; to change the profile or the models, "
+                        "see docs/operations/setup-wizard.md"
+                    }
+                if args.get("profile") != repair:
+                    return 409, {
+                        "error": "Polder is set up already; only the missing models of the "
+                        f"recorded profile ({repair}) can be installed now"
+                    }
             if kind in setup_jobs.SETUP_ONLY_KINDS and self.mode != "setup":
                 # A running Polder's own models hold the memory the test would measure with.
                 return 409, {"error": "The computer test runs only during setup"}
@@ -3464,6 +3502,33 @@ class SupervisorControl:
             }
         self._reload_requested.set()
         return 202, {"status": "reloading"}
+
+    def reload_after_repair(self) -> None:
+        """The setup jobs' reload hook (a job's thread, #422): a model job in a running Polder
+        installed the recorded profile's missing models; restart the services with them.
+
+        Asks run()'s loop for a reload, as POST /reload does, and returns at once; GET
+        /status's `reload` tells how it went. Unlike POST /reload it runs in running mode and
+        while its own job still counts as running. Raises when no reload can start.
+        """
+        problem = self._reload_refusal()
+        with self._lock:
+            if problem is None and self._stopping:
+                problem = "Polder is stopping"
+            if problem is None and self._reloading:
+                problem = "a reload is already under way"
+            if problem is not None:
+                raise RuntimeError(problem)
+            self._reloading = True
+            self.reload_state = {
+                "state": "running",
+                "profile": None,
+                "error": None,
+                "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "ended_at": None,
+            }
+        info("the recorded profile's models are installed; restarting the services")
+        self._reload_requested.set()
 
     def _reload_refusal(self) -> str | None:
         """Why a reload cannot start now (a cheap look at state.json), or None."""

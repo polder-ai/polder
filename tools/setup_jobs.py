@@ -20,7 +20,9 @@ it as one-off child processes under its own supervision. This module holds both 
                         ``download-models.py verify --profile P`` (a pack need not hold every
                         file the profile needs), then the configs, then the record.
 
-  Both model jobs take only a profile whose ``role`` is ``serving``.
+  Both model jobs take only a profile whose ``role`` is ``serving``. In a running Polder run-all
+  takes them only for the recorded profile while its models are missing (an update gave it
+  another model, #422), and then restarts its services once the job succeeded (``reload_after``).
   ``filesystem-root``   point the filesystem agent at a folder (this script's ``filesystem-root``);
                         then, in a running Polder, run-all restarts the agent (the runner's
                         restart hook), so the next index run reads the new folder (#224)
@@ -116,7 +118,8 @@ KINDS = (
     "start-menu-shortcut",
     "benchmark",
 )
-#: The kinds that change the installation (models, the recorded profile): setup mode only.
+#: The kinds that change the installation (models, the recorded profile): setup mode only, and
+#: in a running Polder only for the recorded profile while its models are missing (#422).
 INSTALLING_KINDS = ("download-models", "import-pack")
 #: Changes nothing that is installed, but needs the memory a running Polder holds.
 SETUP_ONLY_KINDS = ("benchmark",)
@@ -150,6 +153,10 @@ CLOSE_WAIT_S = 15.0
 #: the hook does: the job's own steps did their work, the running services do not use it yet.
 RESTART_STEP = "restart"
 RESTART_FAILED = "The folder is saved, but the documents agent did not restart: restart Polder."
+#: Why a model job in a running Polder fails when run-all cannot restart its services (#422).
+RELOAD_FAILED = (
+    "The models are installed, but Polder could not restart its services: restart Polder."
+)
 LIBREOFFICE_RESTART_FAILED = (
     "The LibreOffice setting is saved, but the documents agent did not restart: restart Polder."
 )
@@ -218,6 +225,10 @@ class JobPlan:
     restart_services_for: str | None = None
     #: What the job fails with when that restart fails.
     restart_failed: str = RESTART_FAILED
+    #: Once every step succeeded, the runner's reload hook asks run-all to restart every service
+    #: but the gateway with the recorded profile, as the end of setup does (#422: a model job
+    #: in a running Polder). run-all sets it, never the request.
+    reload_after: bool = False
 
 
 _DRIVE_ROOT = re.compile(r"^[A-Za-z]:\\")
@@ -803,11 +814,16 @@ def _load_tool(tools: Path, filename: str, name: str) -> ModuleType:
         return module
 
 
-def installed_models_present(tools: Path, profile_id: str) -> bool:
-    """Whether every model file ``profile_id`` needs is in place (no hashing: a cheap check).
+#: The most missing model names the status lists.
+MAX_MISSING_MODELS = 8
 
-    The hashes were checked when the files arrived: a profile is recorded only after that.
-    Ollama tags are Ollama's own business and do not count.
+
+def missing_model_files(tools: Path, profile_id: str) -> list[str]:
+    """The models ``profile_id`` needs that are not in place (no hashing: a cheap check).
+
+    A GGUF file by its file name (``Qwen3.5-9B-Q4_K_M.gguf``), a Hugging Face snapshot by its
+    repository id. The hashes were checked when the files arrived: a profile is recorded only
+    after that. Ollama tags are Ollama's own business and do not count.
     """
     dm = _load_tool(tools, "download-models.py", "polder_download_models_for_jobs")
     models_dir = dm.models_location()
@@ -815,13 +831,20 @@ def installed_models_present(tools: Path, profile_id: str) -> bool:
     entries = dm.select_entries(
         dm.load_entries(tools / "models.yaml", models_dir=models_dir), profile_id
     )
+    missing: list[str] = []
     for entry in entries:
         if entry.kind == "gguf":
             if entry.target_path is None or not entry.target_path.is_file():
-                return False
+                target = entry.target_path
+                missing.append(target.name if target is not None else entry.filename or entry.name)
         elif entry.kind == "hf" and not dm.hf_snapshot_present(entry):
-            return False
-    return True
+            missing.append(entry.repo_id or entry.name)
+    return missing
+
+
+def installed_models_present(tools: Path, profile_id: str) -> bool:
+    """Whether every model file ``profile_id`` needs is in place (:func:`missing_model_files`)."""
+    return not missing_model_files(tools, profile_id)
 
 
 def _platform_config_present(root: Path, env: Mapping[str, str]) -> bool:
@@ -888,6 +911,9 @@ def setup_status(
 
     ``state`` is the first thing missing: ``models-missing`` (no profile recorded, which happens
     only once its models are verified, or its files are gone), ``configs-missing``, or ``ready``.
+    ``missing_models`` names the recorded profile's models that are not on disk (at most
+    :data:`MAX_MISSING_MODELS`), for instance after an update gave the profile another model
+    (#422); absent when none is missing or ``models_present`` decides (tests).
     ``index_started`` says whether run-all ever started an index run here (its
     ``index-state.json``). ``start_menu_shortcut`` says whether the wizard may offer the
     Start menu shortcut (a Windows bundle). ``problem`` appears when something could not be read.
@@ -901,10 +927,14 @@ def setup_status(
     except (ProfileError, paths.DataDirError, OSError) as exc:
         problems.append(str(exc))
     models = "missing"
+    missing: list[str] = []
     if profile_id:
-        check = models_present or (lambda profile: installed_models_present(tools, profile))
         try:
-            models = "verified" if check(profile_id) else "missing"
+            if models_present is not None:
+                models = "verified" if models_present(profile_id) else "missing"
+            else:
+                missing = missing_model_files(tools, profile_id)
+                models = "missing" if missing else "verified"
         except Exception as exc:  # an unreadable inventory: report, never fail the status
             problems.append(f"models: {exc}")
     setup = _load_tool(tools, "setup.py", "polder_setup_for_jobs")
@@ -943,6 +973,8 @@ def setup_status(
         "index_started": _index_started(root, env, problems),
         "start_menu_shortcut": start_menu_offered(root, platform),
     }
+    if missing:
+        status["missing_models"] = missing[:MAX_MISSING_MODELS]
     if problems:
         status["problem"] = "; ".join(problems)
     return status
@@ -1296,6 +1328,11 @@ class JobRunner:
     that config and returns the names of the services it restarted, which the result carries as
     ``restarted``; when it raises, the job fails with :data:`RESTART_FAILED`. It must return
     within a bounded time.
+
+    ``reload`` is called on the job's thread once every step of a job whose plan says
+    ``reload_after`` succeeded (#422), before the job counts as succeeded, so whoever sees the job
+    end also sees the reload under way. It only asks run-all for the reload and returns at once;
+    when it raises, the job fails with :data:`RELOAD_FAILED`.
     """
 
     def __init__(
@@ -1308,8 +1345,10 @@ class JobRunner:
         env: Callable[[], dict[str, str]] = job_env,
         popen: Callable[..., subprocess.Popen[str]] | None = None,
         restart: Callable[[str], Sequence[str]] | None = None,
+        reload: Callable[[], None] | None = None,
     ) -> None:
         self._planner = planner
+        self._reload = reload
         self._cwd = cwd
         self._new_group = new_group
         self._log = log
@@ -1435,6 +1474,12 @@ class JobRunner:
             restarted, error = self._run_restart(job, total)
             if error is not None:
                 state = "failed"
+        if state == "succeeded" and job.plan.reload_after and self._reload is not None:
+            try:
+                self._reload()
+            except Exception as exc:  # a failing hook fails the job, never the supervisor
+                self._log(f"setup job {job.id} ({job.kind}): reload failed: {exc}")
+                state, error = "failed", RELOAD_FAILED
         with self._lock:
             job.state, job.error, job.ended_at = state, error, _now()
             if state == "succeeded":

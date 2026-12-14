@@ -269,6 +269,16 @@ Once setup is finished, `/setup` shows that Polder is set up and how to change t
   page says where to set the folder, then restart Polder. If the restart fails, the page says to
   restart Polder and keeps indexing off: stop Polder (`.\Polder.cmd stop`, `./Polder.command stop`,
   or `polder stop`), start it again, then index.
+- **A model the profile misses after an update:** when an update gives the recorded profile
+  another model (0.1.0-beta.4 did so for `apple-silicon-32gb`), Polder runs without it until it is
+  installed. `start` prints the setup page's address and opens it; `/setup` then shows the
+  **Models** step for the recorded profile, with the missing files by name, instead of "set up".
+  The step works as during setup (a download only after you confirm it, or a model pack), but only
+  for the recorded profile: the supervisor refuses any other one. Once the files are verified, the
+  supervisor restarts every service but the gateway with them, as at the end of setup, and the page
+  waits until they answer. A chat question meanwhile says which model is missing and links to
+  `/setup` (for the administrator; others see the general hint). If the services do not restart,
+  the page says to restart Polder ([#422](https://github.com/polder-ai/polder/issues/422)).
 - **Hardware profile or models:** the browser does not change these after setup; the supervisor
   refuses with "Polder is set up already". In a developer checkout, run
   `python3 tools/setup.py --profile auto`. In an installed Polder, stop Polder, delete

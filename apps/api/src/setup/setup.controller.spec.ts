@@ -1252,6 +1252,44 @@ describe('setup HTTP API', () => {
       });
     });
 
+    it('names the missing models of the recorded profile in running mode (#422)', async () => {
+      const many = Array.from({ length: 12 }, (_v, n) => `model-${n}.gguf`);
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: {
+          mode: 'running',
+          setup: {
+            state: 'models-missing',
+            profile: 'apple-silicon-32gb',
+            models: 'missing',
+            missing_models: ['Qwen3.5-9B-Q4_K_M.gguf\n', 7, '', 'x'.repeat(300), ...many],
+          },
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body.channel).toEqual({ available: true, mode: 'running' });
+      expect(res.body.state).toBe('models-missing');
+      expect(res.body.profile).toEqual({ recorded: true, id: 'apple-silicon-32gb' });
+      expect(res.body.models).toEqual({
+        verified: false,
+        missing: ['Qwen3.5-9B-Q4_K_M.gguf', 'x'.repeat(128), ...many.slice(0, 6)],
+      });
+    });
+
+    it.each([
+      ['verified models', { models: 'verified', missing_models: ['a.gguf'] }],
+      ['no list', { models: 'missing', missing_models: 'a.gguf' }],
+    ])('leaves models.missing out with %s', async (_label, setup) => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: { mode: 'running', setup: { profile: 'cpu-16gb', ...setup } },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body.models).not.toHaveProperty('missing');
+    });
+
     it.each([true, false])('passes on index_started (%s)', async (started) => {
       channel.routes.set('GET /status', () => ({
         status: 200,

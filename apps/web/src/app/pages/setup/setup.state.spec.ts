@@ -46,6 +46,7 @@ import {
   percentDone,
   profileChoices,
   readJobId,
+  repairingModels,
   serviceFailures,
   servicesReady,
   splitPath,
@@ -307,6 +308,92 @@ describe('deriveStep', () => {
     ],
   ])('%s → %s', (_label, v, m, expected) => {
     expect(deriveStep(v, m)).toBe(expected);
+  });
+
+  describe('running mode, the recorded profile misses a model after an update (#422)', () => {
+    // apple-silicon-32gb recorded under beta.3; beta.4 gave it Qwen3.5-9B, not on disk.
+    const missing = (over: Partial<SetupStatus> = {}): SetupStatus =>
+      running({
+        state: 'models-missing',
+        profile: { recorded: true, id: 'apple-silicon-32gb' },
+        models: { verified: false, missing: ['Qwen3.5-9B-Q4_K_M.gguf'] },
+        services: READY_SERVICES.map((s) =>
+          s.name === 'inference' ? { ...s, state: 'stays down', health: 'down' as const } : s,
+        ),
+        ...over,
+      });
+
+    it.each<[string, StatusView, WizardMemory, string]>([
+      ['indexed before', view(missing({ indexStarted: true })), memory(), 'models'],
+      ['never indexed', view(missing({ indexStarted: false })), memory(), 'models'],
+      ['an older run-all (no indexStarted)', view(missing()), memory(), 'models'],
+      [
+        'after this page finished the setup',
+        view(missing({ reload: reload('succeeded') })),
+        memory({ finishRequested: true }),
+        'models',
+      ],
+      [
+        'the download runs (the files arrive: ready before the job ends)',
+        view(running({ indexStarted: true })),
+        memory({ runningJob: 'download-models' }),
+        'models',
+      ],
+      [
+        'the pack import runs',
+        view(missing({ indexStarted: true })),
+        memory({ runningJob: 'import-pack' }),
+        'models',
+      ],
+      [
+        'run-all reloads after the job',
+        view(running({ indexStarted: true, reload: reload('running') })),
+        memory(),
+        'finish',
+      ],
+      [
+        'the reload failed',
+        view(running({ indexStarted: true, reload: reload('failed') })),
+        memory(),
+        'finish',
+      ],
+      [
+        'reloaded, the model still loads',
+        view(running({ indexStarted: true, reload: reload('succeeded') })),
+        memory(),
+        'finish',
+      ],
+      [
+        'reloaded, everything answers, indexed before',
+        view(
+          running({ indexStarted: true, reload: reload('succeeded'), services: READY_SERVICES }),
+        ),
+        memory(),
+        'finished',
+      ],
+      [
+        'reloaded, everything answers, never indexed',
+        view(
+          running({ indexStarted: false, reload: reload('succeeded'), services: READY_SERVICES }),
+        ),
+        memory(),
+        'index',
+      ],
+      [
+        'no profile recorded (nothing to install for)',
+        view(missing({ profile: { recorded: false, id: null } })),
+        memory(),
+        'finished',
+      ],
+    ])('%s → %s', (_label, v, m, expected) => {
+      expect(deriveStep(v, m)).toBe(expected);
+    });
+
+    it('installs the recorded profile, whatever the page remembers', () => {
+      expect(modelProfile(missing(), memory({ profileId: 'cpu-16gb' }))).toBe('apple-silicon-32gb');
+      expect(repairingModels(missing())).toBe(true);
+      expect(repairingModels(status())).toBe(false);
+    });
   });
 
   it('keeps the last status when a later request fails', () => {

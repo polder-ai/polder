@@ -2557,6 +2557,9 @@ export const SETUP_JOB_STATES: readonly SetupJobState[] = [
 /** At most this many entries in a `find-packs` result (SetupFindPacksResult). */
 export const SETUP_MAX_FOUND_PACKS = 20;
 
+/** At most this many names in `SetupStatus.models.missing` (run-all's `MAX_MISSING_MODELS`). */
+export const SETUP_MAX_MISSING_MODELS = 8;
+
 /** At most this many installations in a `find-libreoffice` result (SetupFindLibreOfficeResult). */
 export const SETUP_MAX_FOUND_LIBREOFFICE = 8;
 

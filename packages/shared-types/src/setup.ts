@@ -445,8 +445,13 @@ export interface SetupStatus {
   state: SetupProgressState | null;
   /** The profile choice in `state.json` (ADR 0010). */
   profile: { recorded: boolean; id: string | null };
-  /** Whether the recorded profile's models are present and verified. */
-  models: { verified: boolean | null };
+  /**
+   * Whether the recorded profile's models are present and verified. `missing` names the ones
+   * that are not on disk (a GGUF file name, a Hugging Face repository id; at most
+   * SETUP_MAX_MISSING_MODELS), for instance after an update gave the profile another model
+   * (#422); absent when none is missing or run-all did not say.
+   */
+  models: { verified: boolean | null; missing?: string[] };
   /** Whether the configuration files exist. */
   configs: { present: boolean | null };
   /**

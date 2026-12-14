@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 from typing import Any
 
@@ -649,6 +650,72 @@ def test_a_fresh_install_has_nothing(install, tmp_path):
         "index_started": False,
         "start_menu_shortcut": False,
     }
+
+
+def test_the_status_names_the_missing_models_of_the_recorded_profile(
+    install, tmp_path, monkeypatch
+):
+    # #422: an update gave the recorded profile a model that is not on disk.
+    data = tmp_path / "data"
+    _record(data, "apple-silicon-32gb")
+    asked: list[str] = []
+
+    def missing(tools: Path, profile: str) -> list[str]:
+        asked.append(profile)
+        return [f"model-{n}.gguf" for n in range(setup_jobs.MAX_MISSING_MODELS + 2)]
+
+    monkeypatch.setattr(setup_jobs, "missing_model_files", missing)
+
+    status = setup_jobs.setup_status(install, {"POLDER_DATA_DIR": str(data)}, tools_dir=TOOLS_DIR)
+
+    assert asked == ["apple-silicon-32gb"]
+    assert (status["state"], status["profile"], status["models"]) == (
+        "models-missing",
+        "apple-silicon-32gb",
+        "missing",
+    )
+    assert status["missing_models"] == [
+        f"model-{n}.gguf" for n in range(setup_jobs.MAX_MISSING_MODELS)
+    ]
+
+
+def test_the_status_lists_no_missing_models_when_all_are_there(install, tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    _record(data)
+    monkeypatch.setattr(setup_jobs, "missing_model_files", lambda tools, profile: [])
+
+    status = setup_jobs.setup_status(install, {"POLDER_DATA_DIR": str(data)}, tools_dir=TOOLS_DIR)
+
+    assert status["models"] == "verified"
+    assert "missing_models" not in status
+
+
+def test_missing_model_files_names_gguf_files_and_snapshots(tmp_path, monkeypatch):
+    present = tmp_path / "present.gguf"
+    present.write_bytes(b"x")
+    entries = [
+        types.SimpleNamespace(kind="gguf", target_path=present, filename="", name="a"),
+        types.SimpleNamespace(
+            kind="gguf", target_path=tmp_path / "Model-9B.gguf", filename="", name="b"
+        ),
+        types.SimpleNamespace(kind="hf", repo_id="example/tokenizer", name="c"),
+        types.SimpleNamespace(kind="hf", repo_id="example/cached", name="d"),
+        types.SimpleNamespace(kind="ollama", name="e"),
+    ]
+    tool = types.SimpleNamespace(
+        models_location=lambda: None,
+        use_models_location=lambda models_dir: None,
+        load_entries=lambda path, models_dir=None: entries,
+        select_entries=lambda all_entries, profile: all_entries,
+        hf_snapshot_present=lambda entry: entry.repo_id == "example/cached",
+    )
+    monkeypatch.setattr(setup_jobs, "_load_tool", lambda tools, filename, name: tool)
+
+    assert setup_jobs.missing_model_files(TOOLS_DIR, "p") == [
+        "Model-9B.gguf",
+        "example/tokenizer",
+    ]
+    assert setup_jobs.installed_models_present(TOOLS_DIR, "p") is False
 
 
 def test_index_started_follows_the_marker_run_all_writes(install, tmp_path):
@@ -1349,6 +1416,73 @@ def test_without_a_hook_the_job_ends_after_its_steps(tmp_path):
 
     assert job["result"] == {"root": "/d"}, "no `restarted`: nothing was restarted"
     assert job["progress"]["steps"] == 1
+
+
+# ---------------------------------------------------------------------------
+# The reload hook: a model job in a running Polder (#422)
+# ---------------------------------------------------------------------------
+
+
+def _reloading(
+    tmp_path: Path, plan: JobPlan, fail: bool = False
+) -> tuple[JobRunner, list[dict[str, Any]]]:
+    """A runner whose reload hook records the job as it is when the hook runs."""
+    box: list[JobRunner] = []
+    seen: list[dict[str, Any]] = []
+
+    def hook() -> None:
+        runner = box[0]
+        seen.append(runner.get(next(iter(runner._jobs)))[1])
+        if fail:
+            raise RuntimeError("Polder is stopping")
+
+    box.append(_runner(tmp_path, {"demo": plan}, reload=hook))
+    return box[0], seen
+
+
+def test_a_model_job_that_reloads_asks_for_it_before_it_counts_as_succeeded(tmp_path):
+    ok = _script(tmp_path, "ok.py", "print('done')\n")
+    plan = JobPlan(
+        "demo", (Step("download", (*PY, ok)),), result={"profile": "p"}, reload_after=True
+    )
+    runner, seen = _reloading(tmp_path, plan)
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "succeeded", job
+    assert job["result"] == {"profile": "p"}
+    assert len(seen) == 1
+    assert seen[0]["state"] == "running", "whoever sees the job end sees the reload under way"
+
+
+def test_a_failed_model_job_never_reloads(tmp_path):
+    failing = _script(tmp_path, "failing.py", "import sys\nprint('ERROR: no')\nsys.exit(1)\n")
+    plan = JobPlan("demo", (Step("download", (*PY, failing)),), reload_after=True)
+    runner, seen = _reloading(tmp_path, plan)
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "failed"
+    assert seen == []
+
+
+def test_a_plan_without_reload_after_never_reloads(tmp_path):
+    ok = _script(tmp_path, "ok.py", "print('done')\n")
+    runner, seen = _reloading(tmp_path, JobPlan("demo", (Step("download", (*PY, ok)),)))
+
+    assert _wait(runner, runner.submit("demo", {})[1]["id"])["state"] == "succeeded"
+    assert seen == []
+
+
+def test_a_reload_that_cannot_start_fails_the_job_with_restart_polder(tmp_path):
+    ok = _script(tmp_path, "ok.py", "print('done')\n")
+    plan = JobPlan("demo", (Step("download", (*PY, ok)),), reload_after=True)
+    runner, seen = _reloading(tmp_path, plan, fail=True)
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert len(seen) == 1
+    assert (job["state"], job["error"]) == ("failed", setup_jobs.RELOAD_FAILED)
 
 
 def test_running_kind_names_the_job_that_runs(tmp_path):

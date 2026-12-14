@@ -1023,6 +1023,96 @@ describe('SetupPageComponent', () => {
     expect(q('change-later')!.textContent).toContain('Administration → Settings');
   });
 
+  it('installs the missing model of the recorded profile in a running Polder (#422)', async () => {
+    // apple-silicon-32gb recorded under beta.3; beta.4 gave it a model that is not on disk.
+    const inferenceDown = READY_SERVICES.map((s) =>
+      s.name === 'inference' ? { ...s, state: 'stays down', health: 'down' as const } : s,
+    );
+    let phase: 'missing' | 'reloading' | 'reloaded' | 'answering' = 'missing';
+    gateway.status(() => {
+      if (phase === 'missing') {
+        return running({
+          state: 'models-missing',
+          profile: { recorded: true, id: 'apple-silicon-32gb' },
+          models: { verified: false, missing: ['Qwen3.5-9B-Q4_K_M.gguf'] },
+          indexStarted: true,
+          services: inferenceDown,
+        });
+      }
+      const state = phase === 'reloading' ? 'running' : 'succeeded';
+      return running({
+        profile: { recorded: true, id: 'apple-silicon-32gb' },
+        indexStarted: true,
+        reload: { state, profile: null, error: null, startedAt: null, endedAt: null },
+        services: phase === 'answering' ? READY_SERVICES : inferenceDown,
+      });
+    });
+    gateway.on('POST /api/setup/models/find-packs', ok(job({ kind: 'find-packs' }), 202));
+    render();
+
+    await until(() => step() === 'models', 'the models step, not "set up"');
+    expect(q('models-profile')!.textContent).toBe('apple-silicon-32gb');
+    expect(q('models-repair')!.textContent).toContain('uses another model for this profile');
+    expect(q('models-missing')!.textContent).toBe('Qwen3.5-9B-Q4_K_M.gguf');
+    expect(q('models-back')).toBeNull();
+    expect(gateway.count('POST /api/setup/hardware')).toBe(0);
+
+    gateway.on(
+      'POST /api/setup/models/download',
+      ok({ id: 'dl-1', kind: 'download-models', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/dl-1',
+      ok(job({ id: 'dl-1', kind: 'download-models', progress: progress() })),
+    );
+    await click('download');
+    await click('download-confirm');
+    const [download] = gateway.calls.filter((c) => c.path === '/api/setup/models/download');
+    expect(download?.body).toEqual({
+      profileId: 'apple-silicon-32gb',
+      acceptLicenses: [],
+      confirmNetwork: true,
+    });
+    await until(() => q('job-bytes') !== null, 'the progress');
+
+    // The job ends; run-all restarts the services by itself (no POST /finish from the page).
+    phase = 'reloading';
+    gateway.on(
+      'GET /api/setup/jobs/dl-1',
+      ok(job({ id: 'dl-1', kind: 'download-models', state: 'succeeded' })),
+    );
+    await until(() => step() === 'finish', 'the services restarting');
+    expect(q('services')).not.toBeNull();
+    phase = 'reloaded';
+    await sleep(STATUS_MS * 3);
+    fixture!.detectChanges();
+    expect(step()).toBe('finish');
+    phase = 'answering';
+    await until(() => step() === 'finished', 'set up again');
+    expect(gateway.count('POST /api/setup/finish')).toBe(0);
+  });
+
+  it('says to restart Polder when the services did not restart after the models (#422)', async () => {
+    gateway.status(
+      running({
+        indexStarted: true,
+        reload: {
+          state: 'failed',
+          profile: null,
+          error: 'no profile is recorded yet',
+          startedAt: null,
+          endedAt: null,
+        },
+      }),
+    );
+    render();
+
+    await until(() => q('reload-failed') !== null, 'the reload failure');
+    expect(step()).toBe('finish');
+    expect(q('reload-failed')!.textContent).toContain('no profile is recorded yet');
+    expect(q('reload-failed')!.textContent).toContain('The models are installed. Stop Polder AI');
+  });
+
   /* ---- server texts are text ------------------------------------------------------- */
 
   it('renders every server text as plain text, never as HTML', async () => {

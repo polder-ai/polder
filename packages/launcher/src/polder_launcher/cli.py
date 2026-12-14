@@ -534,6 +534,8 @@ def _wait_until_ready(
     pending: list[str] = []
     # Whether the gateway's health check was asked (the run file is this launch's).
     gateway_asked = gateway_up = False
+    # The models the recorded profile misses, as the supervisor's last answer says (#422).
+    missing: list[str] | None = None
     while ctx.clock() < deadline:
         rc = proc.poll()
         if rc is not None:
@@ -572,6 +574,7 @@ def _wait_until_ready(
                 _say_start_failed(ctx, installation, gateway, f"The gateway ({name})")
                 return EXIT_FAILED
             if body is not None:
+                missing = _missing_models(body)
                 # Setup mode runs only the gateway; nothing else is waited for.
                 waits = [] if setup else _start_waits(body)
                 pending = []
@@ -590,7 +593,11 @@ def _wait_until_ready(
                 ctx.out(f"Polder is ready: {url}")
             else:
                 ctx.out("Polder runs (no gateway on this machine).")
-            _open(ctx, installation, url, args.no_browser, setup)
+            if missing is not None and url:
+                # An update gave the recorded profile another model: the wizard installs it.
+                names = f" ({_in_words(missing)})" if missing else ""
+                ctx.out(f"Open {url}{SETUP_PAGE.lstrip('/')} to install the missing model{names}.")
+            _open(ctx, installation, url, args.no_browser, setup or missing is not None)
             if setup:
                 ctx.out(
                     "Finish the setup in your browser; stop Polder with "
@@ -618,6 +625,25 @@ def _wait_until_ready(
         f"`{installation.polder_command('logs')}` what it prints."
     )
     return EXIT_FAILED
+
+
+#: The most missing model names a start names.
+MAX_MISSING_NAMED = 4
+
+
+def _missing_models(body: dict[str, Any]) -> list[str] | None:
+    """The recorded profile's models that are not on disk while Polder runs, as the supervisor's
+    status names them (possibly none by name); None when nothing is missing (#422)."""
+    setup = body.get("setup")
+    if body.get("mode") != "running" or not isinstance(setup, dict):
+        return None
+    if setup.get("state") != "models-missing" or not setup.get("profile"):
+        return None
+    names = setup.get("missing_models")
+    if not isinstance(names, list):
+        return []
+    named = [printable(name).strip()[:128] for name in names if isinstance(name, str)]
+    return [name for name in named if name][:MAX_MISSING_NAMED]
 
 
 def _supervisor_status(info: RunInfo) -> dict[str, Any] | None:

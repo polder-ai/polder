@@ -148,7 +148,10 @@
       "body": "All sources were skipped or returned an error. Try again shortly."
     },
     "fusionUnavailable": {
-      "body": "The answer model does not respond yet. If {{ product }} just started, try again in a moment. Otherwise an administrator can check whether the fusion service is running."
+      "body": "The answer model does not respond yet. If {{ product }} just started, try again in a moment. Otherwise an administrator can check whether the inference service, which runs the answer model, and the fusion service are running.",
+      "modelMissing": "The answer model is not installed on this computer: {{ models }}. An update of {{ product }} gave this hardware profile another model.",
+      "modelMissingUnnamed": "The answer model is not installed on this computer. An update of {{ product }} gave this hardware profile another model.",
+      "setupLink": "Install it on the setup page."
     },
     "fatal": {
       "body": "The question was not answered. Try again."

@@ -8,7 +8,9 @@
  *                 a model pack from a path on this computer, typed or chosen from the packs
  *                 the step finds by itself (POST /api/setup/models/find-packs, read-only; an
  *                 older Polder that cannot search shows the path field only, without an
- *                 error); the job's progress and errors
+ *                 error); the job's progress and errors. Also in a running Polder whose
+ *                 recorded profile misses a model after an update (#422): then for that
+ *                 profile only, and run-all restarts the services by itself afterwards
  *   3. branding   optional: names, colors through the contrast gate, the logo
  *   4. folder     POST /api/setup/folder, or keep the sample documents; its warnings
  *   5. finish     the answer language (PUT /api/settings, #431), POST /api/setup/finish, then
@@ -90,6 +92,7 @@ import {
   pollFailure,
   profileChoices,
   readJobId,
+  repairingModels,
   requiredServices,
   serviceFailures,
   splitPath,
@@ -356,6 +359,14 @@ function restartedServices(job: SetupJob): string[] {
                   <code data-testid="models-profile">{{ id }}</code>
                 </p>
               }
+              @if (repairing()) {
+                <p data-testid="models-repair">
+                  {{ 'setup.steps.models.repair' | transloco: params() }}
+                  @for (name of missingModels(); track $index) {
+                    <code data-testid="models-missing">{{ name }}</code>
+                  }
+                </p>
+              }
               @if (status()?.state === 'configs-missing') {
                 <p class="muted">{{ 'setup.steps.models.configsMissing' | transloco }}</p>
               }
@@ -525,7 +536,7 @@ function restartedServices(job: SetupJob): string[] {
                     </form>
                   </section>
                 </div>
-                @if (status()?.state !== 'configs-missing') {
+                @if (status()?.state !== 'configs-missing' && !repairing()) {
                   <button type="button" class="link" data-testid="models-back" (click)="back()">
                     {{ 'setup.steps.models.back' | transloco }}
                   </button>
@@ -572,6 +583,17 @@ function restartedServices(job: SetupJob): string[] {
             @case ('finish') {
               @let reload = status()?.reload;
               @if (status()?.channel?.mode === 'running') {
+                @if (reload?.state === 'failed') {
+                  <div class="banner error" role="alert" data-testid="reload-failed">
+                    {{ 'setup.steps.finish.failed' | transloco }}
+                    @if (reload?.error; as error) {
+                      <span class="server-text">{{ error }}</span>
+                    }
+                    <pl-code-text
+                      [text]="'setup.steps.finish.restartAfterModels' | transloco: params()"
+                    />
+                  </div>
+                }
                 <p>{{ 'setup.steps.finish.waiting' | transloco }}</p>
                 <ul class="services" data-testid="services">
                   @for (entry of services(); track entry.name) {
@@ -669,7 +691,9 @@ function restartedServices(job: SetupJob): string[] {
                           }}
                         }
                         @default {
-                          {{ 'setup.steps.finish.benchmark.keep' | transloco: { profile: r.profile } }}
+                          {{
+                            'setup.steps.finish.benchmark.keep' | transloco: { profile: r.profile }
+                          }}
                         }
                       }
                     </p>
@@ -1199,6 +1223,10 @@ export class SetupPageComponent {
   });
 
   protected readonly profile = computed(() => modelProfile(this.status(), this.memory()));
+  /** The model step installs what the recorded profile misses in a running Polder (#422). */
+  protected readonly repairing = computed(() => repairingModels(this.status()));
+  /** The recorded profile's models that are not on disk, as run-all names them. */
+  protected readonly missingModels = computed(() => this.status()?.models.missing ?? []);
   /** A job runs that this page follows: its step hides the forms that would start another. */
   protected readonly jobRunning = computed(() => this.memory().runningJob !== null);
   protected readonly warnings = computed(() => folderWarnings(this.folderJob()));

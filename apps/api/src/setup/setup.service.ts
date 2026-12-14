@@ -82,6 +82,7 @@ import {
   SETUP_JOB_STATES,
   SETUP_MAX_FOUND_LIBREOFFICE,
   SETUP_MAX_FOUND_PACKS,
+  SETUP_MAX_MISSING_MODELS,
   SETUP_PROFILE_ID_PATTERN,
   libreOfficeProgramProblem,
   pathProblem,
@@ -393,6 +394,15 @@ function text(value: unknown, max = 1024): string | null {
   return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, max);
 }
 
+/** Model names as run-all lists them: printable, at most SETUP_MAX_MISSING_MODELS of them. */
+function missingModels(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((name) => capped(printable(typeof name === 'string' ? name : '').trim(), 128))
+    .filter((name) => name.length > 0)
+    .slice(0, SETUP_MAX_MISSING_MODELS);
+}
+
 function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | null {
   return (allowed as readonly unknown[]).includes(value) ? (value as T) : null;
 }
@@ -424,6 +434,9 @@ function toStatus(body: Record<string, unknown>): SetupStatus {
     status.models = {
       verified: models === 'verified' ? true : models === 'missing' ? false : null,
     };
+    // The recorded profile's models that are not on disk (#422); an older run-all does not say.
+    const missing = missingModels(setup['missing_models']);
+    if (status.models.verified === false && missing.length > 0) status.models.missing = missing;
     status.configs = { present: typeof setup['configs'] === 'boolean' ? setup['configs'] : null };
     const root = setup['filesystem_root'];
     if (isRecord(root)) {

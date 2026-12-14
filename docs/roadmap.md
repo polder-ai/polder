@@ -299,7 +299,7 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       on 2026-12-13), and on an iPhone, with an input
       method, with real Word and Excel files, after an upgrade, and for uploads to a shared folder
       ([#417](https://github.com/polder-ai/polder/issues/417))
-- [ ] After an update, the setup wizard offers the missing model of the recorded profile, so a Mac
+- [x] After an update, the setup wizard offers the missing model of the recorded profile, so a Mac
       on `apple-silicon-32gb` gets Qwen3.5-9B without deleting `state.json`
       ([#422](https://github.com/polder-ai/polder/issues/422))
 - [ ] A better OpenSSF Scorecard result, moved from beta.4. The OpenSSF Best Practices badge is

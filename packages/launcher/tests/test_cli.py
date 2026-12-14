@@ -1210,6 +1210,86 @@ def test_start_is_ready_once_the_services_it_waits_for_answer(installation, star
     assert ready >= seen[1], "not ready before the second status"
 
 
+def _with_setup(fake: FakeSupervisor, mode: str, setup: dict[str, Any]) -> None:
+    """``fake``'s status also says run-all's mode and its derived setup status."""
+    original = fake.status
+
+    def status() -> tuple[int, dict[str, Any]]:
+        code, body = original()
+        return code, {**body, "mode": mode, "setup": setup}
+
+    fake.status = status  # type: ignore[method-assign]
+
+
+def _open_calls(monkeypatch) -> list[tuple[str, bool]]:
+    """The gateway address `start` opens, and whether it leads to the setup page."""
+    calls: list[tuple[str, bool]] = []
+
+    def record(ctx, installation, url, no_browser, setup=False):
+        calls.append((url, setup))
+
+    monkeypatch.setattr(cli, "_open", record)
+    return calls
+
+
+def test_start_says_where_to_install_the_missing_model_of_the_profile(
+    installation, starting, monkeypatch
+):
+    # #422: an update gave the recorded profile a model that is not on disk.
+    _record(installation)
+    starting.services = _waits_for("running", "ok")
+    _with_setup(
+        starting,
+        "running",
+        {
+            "state": "models-missing",
+            "profile": "apple-silicon-32gb",
+            "models": "missing",
+            "missing_models": ["Qwen3.5-9B-Q4_K_M.gguf\x1b[31m"],
+        },
+    )
+    opened = _open_calls(monkeypatch)
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="20", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_OK
+    ready = recorder.lines.index(f"Polder is ready: {GATEWAY}")
+    assert recorder.lines[ready + 1] == (
+        f"Open {GATEWAY}setup to install the missing model (Qwen3.5-9B-Q4_K_M.gguf[31m)."
+    )
+    assert opened == [(GATEWAY, True)], "the browser opens the setup wizard"
+
+
+@pytest.mark.parametrize(
+    ("mode", "setup"),
+    [
+        ("running", {"state": "ready", "profile": "cpu-16gb", "models": "verified"}),
+        ("setup", {"state": "models-missing", "profile": None, "models": "missing"}),
+        ("running", {"state": "models-missing", "profile": None, "models": "missing"}),
+    ],
+    ids=["models-there", "setup-mode", "no-profile"],
+)
+def test_start_says_nothing_about_models_when_none_is_missing(
+    installation, starting, monkeypatch, mode, setup
+):
+    _record(installation)
+    starting.services = _waits_for("running", "ok")
+    _with_setup(starting, mode, setup)
+    opened = _open_calls(monkeypatch)
+    recorder = Recorder()
+
+    code, _elapsed = _start_with(
+        installation, recorder, starting, monkeypatch, timeout="20", gateway_answers=True
+    )
+
+    assert code == cli.EXIT_OK
+    assert "missing model" not in recorder.text
+    assert opened == [(GATEWAY, False)]
+
+
 @pytest.mark.parametrize("state", ["restarting", "stays down"])
 def test_start_stops_waiting_when_a_service_it_waits_for_fails_before_it_answered(
     installation, starting, monkeypatch, state

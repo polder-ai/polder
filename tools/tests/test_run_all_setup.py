@@ -389,8 +389,21 @@ def test_no_job_while_stopping(children):
     assert control.submit_job("hardware", {}) == (409, {"error": "Polder is stopping"})
 
 
+def _models_present(monkeypatch, present: bool) -> list[str]:
+    """Whether the recorded profile's models are on disk; the profiles asked, in order."""
+    asked: list[str] = []
+
+    def check(tools: Path, profile: str) -> bool:
+        asked.append(profile)
+        return present
+
+    monkeypatch.setattr(run_all.setup_jobs, "installed_models_present", check)
+    return asked
+
+
 @pytest.mark.parametrize("kind", ["download-models", "import-pack"])
-def test_model_jobs_run_only_in_setup_mode(children, kind):
+def test_model_jobs_run_only_in_setup_mode(children, kind, monkeypatch):
+    _models_present(monkeypatch, True)
     control = _control([GATEWAY], setup_mode=False)
     control.jobs.submit = lambda *a: pytest.fail("must not start")  # type: ignore[method-assign]
 
@@ -398,6 +411,65 @@ def test_model_jobs_run_only_in_setup_mode(children, kind):
 
     assert code == 409
     assert "set up already" in body["error"]
+
+
+@pytest.mark.parametrize("kind", ["download-models", "import-pack"])
+def test_a_running_polder_installs_the_missing_models_of_the_recorded_profile(
+    children, kind, monkeypatch
+):
+    # #422: an update gave the recorded profile (cpu-16gb here) a model that is not on disk.
+    asked = _models_present(monkeypatch, False)
+    control = _control([GATEWAY], setup_mode=False)
+    plans: list[Any] = []
+
+    def submit(k: str, args: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        plans.append(control.plan_job(k, args))  # planned for real, never started
+        return 202, {"id": "0123456789abcdef", "kind": k, "state": "running"}
+
+    control.jobs.submit = submit  # type: ignore[method-assign]
+    args: dict[str, Any] = {"profile": "cpu-16gb"}
+    if kind == "import-pack":
+        args["path"] = str(Path(TOOLS_DIR.anchor) / "polder-models-cpu-16gb.zip")
+
+    assert control.submit_job(kind, args)[0] == 202
+    assert asked == ["cpu-16gb"]
+    assert plans[0].reload_after is True, "the services start again with the new models"
+    assert [step.name for step in plans[0].steps][-2:] == ["configs", "record"]
+
+
+@pytest.mark.parametrize("kind", ["download-models", "import-pack"])
+def test_a_running_polder_installs_no_other_profile(children, kind, monkeypatch):
+    _models_present(monkeypatch, False)
+    control = _control([GATEWAY], setup_mode=False)
+    control.jobs.submit = lambda *a: pytest.fail("must not start")  # type: ignore[method-assign]
+
+    code, body = control.submit_job(kind, {"profile": "apple-silicon-32gb"})
+
+    assert code == 409
+    assert "missing models of the recorded profile (cpu-16gb)" in body["error"]
+
+
+def test_a_running_polder_without_a_recorded_profile_installs_nothing(
+    children, recorded, monkeypatch
+):
+    recorded.unlink()
+    asked = _models_present(monkeypatch, False)
+    control = _control([GATEWAY], setup_mode=False)
+    control.jobs.submit = lambda *a: pytest.fail("must not start")  # type: ignore[method-assign]
+
+    code, body = control.submit_job("download-models", {"profile": "cpu-16gb"})
+
+    assert code == 409
+    assert "set up already" in body["error"]
+    assert asked == []
+
+
+def test_model_jobs_in_setup_mode_leave_the_reload_to_the_wizard(children):
+    control = _control([GATEWAY], setup_mode=True)
+
+    plan = control.plan_job("download-models", {"profile": "cpu-16gb", "accept_licenses": []})
+
+    assert plan.reload_after is False
 
 
 @pytest.mark.parametrize("kind", ["hardware", "filesystem-root"])
@@ -547,6 +619,40 @@ def test_reload_runs_only_in_setup_mode(children):
 
     assert code == 409
     assert "set up already" in body["error"]
+
+
+def test_after_the_missing_models_run_all_reloads_in_running_mode(children, monkeypatch):
+    # #422: the job's reload hook, then one pass of run()'s loop.
+    started, events = children
+    monkeypatch.setattr(run_all.setup_jobs, "setup_status", lambda root, env, **kw: {})
+    full = [_spec("inference", 8005), _spec("fusion", 8001), _spec("api", 3000, gateway=True)]
+    control = _control(full, setup_mode=False, reselect=lambda: ("cpu-16gb", full))
+    _start_all(control)
+    old_inference, _old_fusion, gateway_child = started
+    assert control.reload()[0] == 409, "POST /reload itself stays setup only"
+
+    control.reload_after_repair()
+
+    assert control.status()[1]["reload"]["state"] == "running"
+    assert control.submit_job("hardware", {})[0] == 409, "no job while the services restart"
+    control.handle_reload()
+    status = control.status()[1]
+    assert status["reload"]["state"] == "succeeded"
+    assert status["reload"]["profile"] == "cpu-16gb"
+    assert status["mode"] == "running"
+    assert old_inference.rc is not None, "the inference server without its model was stopped"
+    assert [child.name for child in started[3:]] == ["inference", "fusion"]
+    assert gateway_child.rc is None, "the gateway keeps running"
+    assert not [e for e in events if e[1] == "api"]
+
+
+def test_the_reload_hook_refuses_while_stopping(children):
+    control = _control([GATEWAY], setup_mode=False, reselect=lambda: pytest.fail("no"))
+    control.begin_stop()
+
+    with pytest.raises(RuntimeError, match="stopping"):
+        control.reload_after_repair()
+    assert control.status()[1]["reload"]["state"] == "idle"
 
 
 def test_reload_is_refused_while_a_setup_job_runs(children, monkeypatch):

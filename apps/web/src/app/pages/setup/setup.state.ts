@@ -19,6 +19,9 @@
  *     configs missing        models (the model step creates the configs)
  *     ready                  branding, folder, finish (a folder set already skips both)
  *   running mode:
+ *     a model job runs       models
+ *     a reload runs/failed   finish (run-all reloads by itself after the missing models)
+ *     models missing         models: the recorded profile's (an update changed its model, #422)
  *     finished in this run   finish until the services answer, then index, then done
  *     never indexed          the same: run-all says no index run ever started (indexStarted)
  *     otherwise              finished: setup was done before
@@ -168,6 +171,13 @@ export function deriveStep(view: StatusView, memory: WizardMemory): SetupStep {
   const reload = status.reload?.state ?? null;
   if (status.channel.mode === 'running') {
     if (memory.runningJob === 'filesystem-root') return 'finished';
+    // #422: an update gave the recorded profile another model, which is not on disk. The model
+    // step installs it; run-all then restarts the services by itself (a reload in running mode).
+    if (memory.runningJob === 'download-models' || memory.runningJob === 'import-pack') {
+      return 'models';
+    }
+    if (reload === 'running' || reload === 'failed') return 'finish';
+    if (status.state === 'models-missing' && status.profile.recorded) return 'models';
     // Finished by this page, or by this run of Polder (a page opened during the reload).
     const justFinished = memory.finishRequested || reload === 'succeeded';
     // run-all says no index run ever started (an older run-all does not say: undefined), so
@@ -199,9 +209,21 @@ export function deriveStep(view: StatusView, memory: WizardMemory): SetupStep {
   return memory.profileId ? 'models' : 'hardware';
 }
 
-/** The profile the model step installs: the confirmed one, else the one recorded already. */
+/**
+ * The profile the model step installs: the confirmed one, else the one recorded already. In
+ * running mode always the recorded one: run-all installs no other there (#422).
+ */
 export function modelProfile(status: SetupStatus | null, memory: WizardMemory): string | null {
+  if (status?.channel.mode === 'running') return status.profile.id;
   return memory.profileId ?? status?.profile.id ?? null;
+}
+
+/**
+ * Whether the model step only installs what the recorded profile misses in a running Polder
+ * (#422): an update gave the profile another model.
+ */
+export function repairingModels(status: SetupStatus | null): boolean {
+  return status?.channel.mode === 'running' && status.profile.recorded;
 }
 
 /** The required services as the status lists them; a missing one is null. */
