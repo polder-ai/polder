@@ -548,7 +548,7 @@ describe('V1AgentClient — health gate', () => {
   ])('%s: the agent is skipped without a search', async (_label, healthReply, message) => {
     const calls = mockAgent('jira', () => json({ hits: [] }), healthReply);
     await expect(new V1AgentClient(cfg('jira')).search('q')).rejects.toThrow(
-      new RegExp(`^${message.replace(/[.()]/g, '\\$&')}$`),
+      new RegExp(`^${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`),
     );
     expect(calls.map((c) => c.url)).toEqual([`${ENDPOINT}/healthz`]);
   });

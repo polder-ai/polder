@@ -488,8 +488,9 @@ def test_a_job_ends_at_once_when_its_parent_is_not_the_server(
 
 
 def _wait_ready(path: Path, timeout: float = 30.0) -> str:
+    # The child creates the file before it writes to it: wait for the text, not for the name.
     deadline = time.monotonic() + timeout
-    while not path.exists():
+    while not (path.exists() and path.read_text(encoding="utf-8")):
         if time.monotonic() > deadline:
             pytest.fail(f"{path.name} was not written")
         time.sleep(0.05)
