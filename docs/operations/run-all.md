@@ -742,9 +742,12 @@ How a service is asked, per OS and mode:
 | Linux, macOS | `SIGTERM` to the service's own process group (uv and its Python, pnpm and its node) | `SIGTERM` to the service, which uv and pnpm pass on |
 | Windows | `CTRL_BREAK` to the service's own process group, in run-all's hidden console | Ctrl+C to the whole console, exactly like pressing it, then the Ctrl+C path above |
 
-A process that a service moves into a process group of its own can survive a normal `polder stop`
-while run-all is alive; that is a known limitation. After a crash, the session lets
-[the cleanup](#leftover-processes) reach it.
+A process that a service moves into a process group of its own is not reached by the signal to the
+service's group, so it has to end itself. The file-share agent's project and incognito ingest
+jobs do: each checks about ten times a second whether the agent that started it is still its
+parent, and once it is not, it ends its parse processes and their LibreOffice conversions, then
+itself. `polder stop` can therefore return while such a job still runs for up to about a second.
+After a crash, the session lets [the cleanup](#leftover-processes) reach these processes too.
 
 uvicorn treats `SIGTERM` and `CTRL_BREAK` like Ctrl+C. `SIGTERM` sent to run-all itself (for
 example by `kill` or launchd) runs the same protocol, and so does the exit of the process named by

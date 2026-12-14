@@ -72,7 +72,8 @@ def run_rebuild_subprocess(
     """Run the index rebuild synchronously in a separate process (fork-safety).
 
     Inside :func:`~polder_agent_filesystem.processor.isolation.children_end_first_on_sigterm`
-    (the pipeline command) a ``SIGTERM`` to this process reaches the rebuild too.
+    (the pipeline command) a ``SIGTERM`` to this process reaches the rebuild too, and ``SIGKILL``
+    follows when the rebuild has not ended within that block's grace.
     """
     with subprocess.Popen(rebuild_command(config_path, extra_args)) as proc, sigterm_reaches(proc):
         try:

@@ -321,7 +321,7 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           ([#386](https://github.com/polder-ai/polder/issues/386))
     - [x] An I/O error while a file is staged ends as a 500 error with a traceback that names the
           staging path ([#387](https://github.com/polder-ai/polder/issues/387))
-    - [ ] Stopping or cancelling an ingest leaves a LibreOffice conversion running
+    - [x] Stopping or cancelling an ingest leaves a LibreOffice conversion running
           ([#396](https://github.com/polder-ai/polder/issues/396))
 - [ ] Incognito chat: label incognito sources everywhere, and add the missing page tests
       ([#385](https://github.com/polder-ai/polder/issues/385)), and check that the gateway never

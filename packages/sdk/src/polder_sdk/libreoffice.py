@@ -419,13 +419,15 @@ def _group_gone(pgid: int) -> bool:
 def end_process_tree(process: subprocess.Popen[bytes], *, grace_s: float = TERM_GRACE_S) -> None:
     """End ``process`` and everything it started.
 
-    ``process`` must have been started in its own session (POSIX, ``start_new_session=True``) or
-    process group (Windows, ``CREATE_NEW_PROCESS_GROUP``): :func:`spawn_options` gives the
-    arguments. POSIX sends ``SIGTERM`` to the group, so a process in it can end what it started
-    elsewhere (:func:`end_live_trees`), and ``SIGKILL`` to what is left after ``grace_s``;
-    Windows runs ``taskkill /T /F``. Only ``.pid``, ``.kill()`` and, when present, ``.poll()``
-    are used, so an :class:`asyncio.subprocess.Process` works too. The group is signalled only
-    while it still has a member: its id cannot belong to another process then.
+    ``process`` must lead a process group of its own: on POSIX ``process_group=0`` is enough, a
+    session of its own (``start_new_session=True``, as :func:`spawn_options` gives) works too; on
+    Windows ``CREATE_NEW_PROCESS_GROUP`` (:func:`spawn_options`). POSIX sends ``SIGTERM`` to the
+    group, so a process in it can end what it started elsewhere (:func:`end_live_trees`), and
+    ``SIGKILL`` to what is left after ``grace_s``; Windows runs ``taskkill /T /F``. Only
+    ``.pid``, ``.kill()`` and, when present, ``.poll()`` are used, so an
+    :class:`asyncio.subprocess.Process` works too. The group is signalled only while it still has
+    a member: its id cannot belong to another process then. It is never this process's own group:
+    a ``process`` whose id names that group is killed alone.
     """
     if sys.platform == "win32":
         with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -437,6 +439,10 @@ def end_process_tree(process: subprocess.Popen[bytes], *, grace_s: float = TERM_
             )
     else:
         pgid = process.pid
+        if pgid == os.getpgrp():  # a signal to the group would end this process too
+            with contextlib.suppress(OSError):
+                process.kill()
+            return
         with contextlib.suppress(OSError):
             os.killpg(pgid, signal.SIGTERM)
         poll = getattr(process, "poll", None)  # reaps the leader, so an ended group reads as gone

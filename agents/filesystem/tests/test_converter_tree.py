@@ -298,11 +298,12 @@ def test_a_job_whose_server_is_killed_ends_libreoffice(tmp_path, bystander):
             server.wait()
 
 
-def _pipeline(tmp_path: Path, work: Path, mode: str) -> Path:
+def _pipeline(tmp_path: Path, work: Path, mode: str, *, stubborn: bool = False) -> Path:
     """The real pipeline command (``run_pipeline.main``) whose parse or rebuild never ends.
 
     ``parse``: the pass runs a fake conversion in a parse process. ``rebuild``: ``--rebuild-only``
-    starts a rebuild that writes its process id into ``work`` and waits.
+    starts a rebuild that writes its process id into ``work`` and waits; with ``stubborn`` it
+    ignores ``SIGTERM``.
     """
     script = tmp_path / "pipeline.py"
     script.write_text(
@@ -328,8 +329,9 @@ def _pipeline(tmp_path: Path, work: Path, mode: str) -> Path:
                         pool.run(WORK)
 
             REBUILD = (
-                "import os, pathlib, sys, time\\n"
-                "pathlib.Path(sys.argv[1], 'rebuild.pid').write_text(str(os.getpid()))\\n"
+                "import os, pathlib, signal, sys, time\\n"
+                + ("signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n" if {stubborn!r} else "")
+                + "pathlib.Path(sys.argv[1], 'rebuild.pid').write_text(str(os.getpid()))\\n"
                 "time.sleep(300)\\n"
             )
 
@@ -383,3 +385,112 @@ def test_a_sigterm_to_the_pipeline_command_alone_ends_its_children(tmp_path, bys
         if pipeline.poll() is None:
             os.killpg(pipeline.pid, 9)
             pipeline.wait()
+
+
+def test_a_rebuild_that_ignores_sigterm_gets_sigkill_after_the_grace(tmp_path, bystander):
+    """The pipeline command does not leave a stubborn rebuild running (#396 review)."""
+    work = tmp_path / "work"
+    work.mkdir()
+    pipeline = subprocess.Popen(
+        [sys.executable, str(_pipeline(tmp_path, work, "rebuild", stubborn=True))],
+        process_group=0,
+    )
+    rebuild = 0
+    try:
+        rebuild = _pid(work / "rebuild.pid")
+        pipeline.terminate()
+        pipeline.wait(30)
+        assert _ended(rebuild), "the rebuild outlived the pipeline command"
+        assert bystander.poll() is None
+    finally:
+        _kill(*(pid for pid in (rebuild,) if pid))
+        if pipeline.poll() is None:
+            os.killpg(pipeline.pid, 9)
+            pipeline.wait()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="waitid without reaping")
+def test_the_pipeline_command_ends_as_soon_as_its_rebuild_has_ended(tmp_path):
+    """No sleep through the whole grace: ``Popen.wait`` cannot be used inside the handler."""
+    from polder_agent_filesystem.processor import isolation
+
+    work = tmp_path / "work"
+    work.mkdir()
+    pipeline = subprocess.Popen(
+        [sys.executable, str(_pipeline(tmp_path, work, "rebuild"))], process_group=0
+    )
+    rebuild = 0
+    try:
+        rebuild = _pid(work / "rebuild.pid")
+        time.sleep(0.2)  # the rebuild is inside its sleep
+        started = time.monotonic()
+        pipeline.terminate()
+        pipeline.wait(30)
+        assert time.monotonic() - started < isolation._TERM_WAIT_S * 0.8
+        assert _ended(rebuild)
+    finally:
+        _kill(*(pid for pid in (rebuild,) if pid))
+        if pipeline.poll() is None:
+            os.killpg(pipeline.pid, 9)
+            pipeline.wait()
+
+
+def _sleeping_ingest(tmp_path: Path, ready: Path) -> Path:
+    """The real ingest command whose work only says it started and sleeps."""
+    script = tmp_path / "sleeping_ingest.py"
+    script.write_text(
+        textwrap.dedent(
+            f"""
+            import pathlib, time
+            from polder_agent_filesystem import config, logging_config
+            from polder_agent_filesystem.cli import project_ingest
+            from polder_agent_filesystem.projects import ingest
+
+            def work(settings, project_id):
+                pathlib.Path({str(ready)!r}).write_text("ready", encoding="utf-8")
+                time.sleep(300)
+
+            config.load_config = lambda path=None: config.Settings()
+            logging_config.setup_logging = lambda cfg: None
+            ingest.ingest_project = work
+
+            if __name__ == "__main__":
+                project_ingest.main(["--project", {SID!r}])
+            """
+        ),
+        encoding="utf-8",
+    )
+    return script
+
+
+@pytest.mark.parametrize("parent_is_server", [False, True])
+def test_a_job_ends_at_once_when_its_parent_is_not_the_server(
+    tmp_path, bystander, parent_is_server
+):
+    """A server gone before the job's watch started: the job's parent is not the one given."""
+    ready = tmp_path / "ready"
+    server_pid = os.getpid() if parent_is_server else bystander.pid
+    env = {**os.environ, jobs_mod.PARENT_PID_ENV: str(server_pid)}
+    job = subprocess.Popen(
+        [sys.executable, str(_sleeping_ingest(tmp_path, ready))], env=env, process_group=0
+    )
+    try:
+        if parent_is_server:
+            assert _wait_ready(ready) == "ready"
+            time.sleep(0.5)  # several watch intervals
+            assert job.poll() is None, "a job whose server runs ended itself"
+        else:
+            assert job.wait(30) == -signal.SIGTERM
+    finally:
+        if job.poll() is None:
+            os.killpg(job.pid, 9)
+            job.wait()
+
+
+def _wait_ready(path: Path, timeout: float = 30.0) -> str:
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        if time.monotonic() > deadline:
+            pytest.fail(f"{path.name} was not written")
+        time.sleep(0.05)
+    return path.read_text(encoding="utf-8")

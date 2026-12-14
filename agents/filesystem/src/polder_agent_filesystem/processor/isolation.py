@@ -114,6 +114,8 @@ _EXIT_WAIT_S = 5.0
 #: Seconds a child gets after ``SIGTERM`` to end its conversions before it gets ``SIGKILL``. Below
 #: ``polder_sdk.libreoffice.TERM_GRACE_S``, the grace the server gives an ingest job.
 _TERM_WAIT_S = 1.0
+#: Seconds between two looks at a forwarded child (:func:`sigterm_reaches`) while it ends.
+_FORWARD_POLL_S = 0.02
 
 #: Log records one task may send to the parent; the rest are dropped and counted (issue #244).
 _MAX_RECORDS_PER_TASK = 1000
@@ -486,22 +488,61 @@ def sigterm_reaches(process: subprocess.Popen[bytes]) -> Iterator[None]:
         _FORWARD_TERM.pop(process.pid, None)
 
 
-def _watch_parent(stop: threading.Event, interval_s: float) -> None:
-    """Send ``SIGTERM`` to this process once its parent is gone (until ``stop`` is set).
+def _watch_parent(stop: threading.Event, interval_s: float, parent: int) -> None:
+    """Send ``SIGTERM`` to this process once its parent is no longer ``parent`` (until ``stop``).
 
     A parent that ends hands its children to another process (``init``, ``launchd`` or a
-    subreaper), so a changed parent process id means it is gone.
+    subreaper), so a parent process id other than ``parent`` means it is gone. The first check
+    runs at once: a parent that was gone before the watch started is caught too.
     """
-    parent = os.getppid()
-    while not stop.wait(interval_s):
-        if os.getppid() != parent:
-            os.kill(os.getpid(), signal.SIGTERM)
+    while os.getppid() == parent:
+        if stop.wait(interval_s):
             return
+    if not stop.is_set():
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _has_ended(process: subprocess.Popen[bytes]) -> bool:
+    """True once ``process`` (a child of this one) has ended; it is not reaped here.
+
+    For a ``SIGTERM`` handler: the main thread may be inside ``process.wait()``, which holds the
+    lock that ``Popen.wait(timeout)`` and ``Popen.poll()`` need, so they would only report it as
+    running. Linux asks the kernel without reaping (``waitid`` with ``WNOWAIT``), so the id cannot
+    pass to another process before the ``SIGKILL`` that may follow. Elsewhere ``kill(pid, 0)``
+    sees an ended child that was not reaped as running: the grace runs out, and the ``SIGKILL``
+    then reaches a child that has ended (no effect).
+    """
+    if process.returncode is not None:
+        return True  # reaped: its id may be another process's now
+    try:
+        if sys.platform == "linux":
+            flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+            return os.waitid(os.P_PID, process.pid, flags) is not None
+        os.kill(process.pid, 0)
+    except (ChildProcessError, ProcessLookupError, PermissionError):
+        return True  # reaped already, gone, or the id is another user's: never signal it
+    except OSError:
+        return False  # cannot tell: the grace runs out, then SIGKILL as for a running one
+    return False
+
+
+def _end_forwarded(others: tuple[subprocess.Popen[bytes], ...], deadline: float) -> None:
+    """Wait until ``deadline`` for ``others`` to end after ``SIGTERM``, then ``SIGKILL`` the rest.
+
+    ``Popen.kill`` sends nothing to a process it has already reaped.
+    """
+    running = [other for other in others if not _has_ended(other)]
+    while running and time.monotonic() < deadline:
+        time.sleep(_FORWARD_POLL_S)
+        running = [other for other in running if not _has_ended(other)]
+    for other in running:
+        with contextlib.suppress(OSError):
+            other.kill()
 
 
 @contextlib.contextmanager
 def children_end_first_on_sigterm(
-    wait_s: float = _TERM_WAIT_S, *, with_parent: bool = False
+    wait_s: float = _TERM_WAIT_S, *, parent: int | None = None
 ) -> Iterator[None]:
     """POSIX, main thread: on ``SIGTERM`` pass it to the children, wait, then end by it.
 
@@ -509,10 +550,13 @@ def children_end_first_on_sigterm(
     (:func:`_end_conversions_on_sigterm`); the processes registered with :func:`sigterm_reaches`
     get it too. This process waits up to ``wait_s`` for all of them before it ends: on Linux its
     end kills the parse children at once (``PR_SET_PDEATHSIG``), which would leave their
-    conversions running. With ``with_parent`` this process also sends itself ``SIGTERM`` once its
-    parent is gone (checked every ``_WATCH_INTERVAL_S``): a project ingest job runs in a process
-    group of its own, which a kill of the server's group does not reach. The previous handler is
-    back when the block ends. Elsewhere (Windows, another thread) it changes nothing.
+    conversions running. A registered process still running after ``wait_s`` gets ``SIGKILL``.
+    With ``parent`` (a process id) this process also sends itself ``SIGTERM`` once its parent is
+    not ``parent`` (checked at once, then every ``_WATCH_INTERVAL_S``): a project ingest job runs
+    in a process group of its own, which a kill of the server's group does not reach, and the
+    server's process id comes from the server, so a server that was gone before this block
+    started is noticed too. The previous handler is back when the block ends. Elsewhere
+    (Windows, another thread) it changes nothing.
     """
     if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
         yield
@@ -532,19 +576,17 @@ def children_end_first_on_sigterm(
             for child in children:
                 with contextlib.suppress(OSError, ValueError, AssertionError):
                     child.join(max(0.0, deadline - time.monotonic()))
-            for other in others:
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    other.wait(max(0.0, deadline - time.monotonic()))
+            _end_forwarded(others, deadline)
         finally:  # whatever failed above, this process still ends
             signal.signal(signum, signal.SIG_DFL)
             os.kill(os.getpid(), signum)
 
     previous = signal.signal(signal.SIGTERM, on_term)
     stop = threading.Event()
-    if with_parent:
+    if parent is not None:
         threading.Thread(
             target=_watch_parent,
-            args=(stop, _WATCH_INTERVAL_S),
+            args=(stop, _WATCH_INTERVAL_S, parent),
             name="polder-parent-watch",
             daemon=True,
         ).start()

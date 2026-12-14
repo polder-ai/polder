@@ -25,9 +25,11 @@ whole tree: the group first gets ``SIGTERM`` and, after ``polder_sdk.libreoffice
 ``SIGKILL``. In the grace the job's parse processes kill the LibreOffice conversions they run,
 which sit in sessions of their own that the group signal does not reach
 (``processor/isolation.py``). The job also ends itself when the server is gone, since a kill of
-the server's group no longer reaches it (``cli/project_ingest.py``). On Windows a queue built with
-``kill_tree`` (incognito sessions, so no parser child keeps a session file open after the session
-was deleted) starts each job in a process group of its own and ends the tree with
+the server's group no longer reaches it: the server puts its process id in the job's environment
+(:data:`PARENT_PID_ENV`), and a job whose parent is another process ends at once, also when the
+server was gone before the job got to its check (``cli/project_ingest.py``). On Windows a queue
+built with ``kill_tree`` (incognito sessions, so no parser child keeps a session file open after
+the session was deleted) starts each job in a process group of its own and ends the tree with
 ``taskkill /T``; any other queue kills the job alone, and the parse processes' job object ends
 what they started.
 """
@@ -65,6 +67,10 @@ JobEnv = Callable[[str], Mapping[str, str]]
 
 #: How long cancel() waits for a job to end before it gives up waiting.
 CANCEL_WAIT_S = 30.0
+
+#: Environment variable with the process id of the server that started a job: the job ends
+#: itself once its parent is another process (``cli/project_ingest.py``).
+PARENT_PID_ENV = "POLDER_JOB_PARENT_PID"
 
 
 def ingest_command(project_id: str, config_path: str | None = None) -> list[str]:
@@ -155,11 +161,13 @@ class ProjectJobQueue:
         ]
 
     async def stop(self) -> None:
-        """Stop the workers and kill running jobs (their documents are queued again at start)."""
+        """Stop the workers and kill running jobs (their documents are queued again at start).
+
+        The jobs are ended at the same time, so a stop takes one grace, not one per job.
+        """
         self._stopping = True
         self._cancelled.update(self._running)  # a deliberate kill, not the documents' fault
-        for project_id in list(self._running):
-            await self._kill(project_id)
+        await asyncio.gather(*(self._kill(project_id) for project_id in list(self._running)))
         for task in self._workers:
             task.cancel()
         for task in self._workers:
@@ -283,6 +291,7 @@ class ProjectJobQueue:
         env = child_environment(self._drop_env)
         if self._job_env is not None:
             env.update(await asyncio.to_thread(self._job_env, project_id))
+        env[PARENT_PID_ENV] = str(os.getpid())
         group: dict[str, Any] = _group_options() if self._kill_tree else {}
         proc = await asyncio.create_subprocess_exec(
             *cmd,

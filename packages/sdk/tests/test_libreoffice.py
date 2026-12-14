@@ -489,6 +489,25 @@ def test_end_process_tree_sends_sigterm_first_and_sigkill_after_the_grace(tmp_pa
 
 
 @posix_only
+def test_end_process_tree_never_signals_the_callers_own_group(monkeypatch):
+    """A process whose id names this process's group is killed alone (#396 review)."""
+    signalled: list[tuple[int, int]] = []
+    monkeypatch.setattr(libreoffice.os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)))
+
+    class Leader:
+        pid = os.getpgrp()
+        killed = False
+
+        def kill(self) -> None:
+            self.killed = True
+
+    leader = Leader()
+    libreoffice.end_process_tree(leader, grace_s=0.1)  # type: ignore[arg-type]
+    assert signalled == []
+    assert leader.killed
+
+
+@posix_only
 def test_end_process_tree_stops_waiting_once_the_group_has_ended(tmp_path):
     process = subprocess.Popen(["sleep", "60"], **libreoffice.spawn_options())
     started = time.monotonic()
