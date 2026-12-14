@@ -1296,7 +1296,7 @@ export function validate(
     const spec: AgentEndpointConfig = {
       endpoint: a.str('endpoint', `http://127.0.0.1:${port}`),
       timeoutMs: a.num('timeoutMs', 90_000, POSITIVE),
-      topK: a.num('topK', 5, AGENT_TOP_K),
+      topK: a.num('topK', 10, AGENT_TOP_K),
     };
     if (a.has('scoreFloor')) spec.scoreFloor = a.num('scoreFloor', 0);
     return spec;
@@ -1306,6 +1306,7 @@ export function validate(
     jira: agent('jira', 9999),
     filesystem: agent('filesystem', 7777),
   };
+  warnWhenCoverageNoteCannotAppear(agents, rerank.topKAfterRerank);
 
   // ---- threads ----
   const t = new Section('threads', cfg['threads']);
@@ -1504,6 +1505,26 @@ const SHIPPED_PROJECT_EXTENSIONS_BETA_2: readonly string[] = [
 let shippedExtensionsNoticeLogged = false;
 /** The same for the notice that projects.maxFileSizeMb was lowered to the ceiling. */
 let fileSizeCeilingNoticeLogged = false;
+
+/** The same for the notice that no agent asks for more hits than rerank keeps. */
+let coverageNoteNoticeLogged = false;
+
+/**
+ * The All-sources coverage note (#418) needs rerank to leave out a document that was found. When
+ * no agent asks for more hits than `rerank.topKAfterRerank` keeps, that never happens: say so once.
+ */
+function warnWhenCoverageNoteCannotAppear(
+  agents: PolderConfig['agents'],
+  topKAfterRerank: number,
+): void {
+  const highest = Math.max(...Object.values(agents).map((a) => a.topK));
+  if (highest > topKAfterRerank || coverageNoteNoticeLogged) return;
+  coverageNoteNoticeLogged = true;
+  logger.warn(
+    `No agent asks for more hits (agents.*.topK, at most ${highest}) than rerank.topKAfterRerank ` +
+      `keeps (${topKAfterRerank}): the All-sources coverage note cannot appear. Raise agents.*.topK.`,
+  );
+}
 
 /**
  * projects.maxFileSizeMb: a positive number, lowered to PROJECT_MAX_FILE_SIZE_MB_CEILING with a

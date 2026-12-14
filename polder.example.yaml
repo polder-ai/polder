@@ -230,20 +230,21 @@ agents:
     endpoint: http://127.0.0.1:7777
     # Search timeout in milliseconds.
     timeoutMs: 90000
-    # Hits requested per question (1 to 50).
-    topK: 5
+    # Hits requested per question (1 to 50). Keep it above rerank.topKAfterRerank: rerank can only
+    # leave out a found document, and so show the All-sources coverage note, when it gets more.
+    topK: 10
     # Drop hits scoring below this before rerank; leave out to keep every hit.
     # scoreFloor: 0.2
   # Wiki agent: same keys as filesystem.
   confluence:
     endpoint: http://127.0.0.1:8888
     timeoutMs: 90000
-    topK: 5
+    topK: 10
   # Issue-tracker agent: same keys as filesystem.
   jira:
     endpoint: http://127.0.0.1:9999
     timeoutMs: 90000
-    topK: 5
+    topK: 10
 
 # --- API gateway: chat threads ------------------------------------------------------------
 threads:

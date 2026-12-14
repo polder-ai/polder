@@ -196,10 +196,12 @@ the value from the profile applies, not the one in `polder.yaml`. Set
 `POLDER_FUSION_CONTEXT_BUDGET_TOKENS` to override it.
 
 Under "All sources", Polder keeps only the best passages of all sources together
-(`rerank.topKAfterRerank`, 5 by default). When that leaves out documents the search found, the
-answer ends with a sentence such as "This answer uses the 5 best-matching documents; more
-documents were found." How many documents match in all is not known there, so a count, a total,
-or a maximum in such an answer can be incomplete. Ask it in a project instead, or use a
+(`rerank.topKAfterRerank`, 5 by default). Each agent is asked for more hits than that
+(`agents.<id>.topK`, 10 by default), so rerank has a document to leave out. When that leaves out
+documents the search found, the answer ends with a sentence such as "This answer uses the 5
+best-matching documents; more documents were found." How many documents match in all is not known
+there, so a count, a total, or a maximum in such an answer can be incomplete. Ask it in a project
+instead, or use a
 [calculation](#calculations).
 
 As with every answer, check what matters: a small local model can be wrong, and it can answer

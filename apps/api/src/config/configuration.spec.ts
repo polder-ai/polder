@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { Logger } from '@nestjs/common';
 import * as yaml from 'js-yaml';
 import {
   PROJECT_DOCUMENT_EXTENSIONS,
@@ -58,9 +59,9 @@ function loadRaw(): Record<string, unknown> {
     web: { host: '127.0.0.1', port: 4200 },
     fusion: { host: '127.0.0.1', port: 8001, tokenBudgetPerSource: 2000 },
     agents: {
-      confluence: { endpoint: 'http://127.0.0.1:8888', timeoutMs: 90_000, topK: 5 },
-      jira: { endpoint: 'http://127.0.0.1:9999', timeoutMs: 90_000, topK: 5 },
-      filesystem: { endpoint: 'http://127.0.0.1:7777', timeoutMs: 90_000, topK: 5 },
+      confluence: { endpoint: 'http://127.0.0.1:8888', timeoutMs: 90_000, topK: 10 },
+      jira: { endpoint: 'http://127.0.0.1:9999', timeoutMs: 90_000, topK: 10 },
+      filesystem: { endpoint: 'http://127.0.0.1:7777', timeoutMs: 90_000, topK: 10 },
     },
     threads: { databasePath: 'data/threads.db' },
     identity: {
@@ -152,7 +153,7 @@ describe('validate()', () => {
       expect(cfg.agents.filesystem).toEqual({
         endpoint: 'http://127.0.0.1:7777',
         timeoutMs: 90_000,
-        topK: 5,
+        topK: 10,
       });
       expect(cfg.agents.confluence.endpoint).toBe('http://127.0.0.1:8888');
       expect(cfg.agents.jira.endpoint).toBe('http://127.0.0.1:9999');
@@ -614,6 +615,26 @@ describe('validate()', () => {
       const raw = loadRaw();
       (raw['agents'] as Record<string, Record<string, unknown>>)['jira']['topK'] = 50;
       expect(validate(raw, 'dev', ROOT).agents.jira.topK).toBe(50);
+    });
+
+    it('warns once when no agent asks for more hits than rerank keeps', () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        validate(loadRaw(), 'dev', ROOT);
+        expect(warn).not.toHaveBeenCalled();
+        const raw = loadRaw();
+        for (const agent of Object.values(
+          raw['agents'] as Record<string, Record<string, unknown>>,
+        )) {
+          agent['topK'] = 5;
+        }
+        validate(raw, 'dev', ROOT);
+        validate(raw, 'dev', ROOT);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0]).toContain('the All-sources coverage note cannot appear');
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it('rejects a section that is not a mapping', () => {
