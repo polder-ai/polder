@@ -67,10 +67,13 @@ its error limit. Angular counts raw (minified, not compressed) bytes, with 1 kB 
 | ----------------------- | ------- | ------ | --------------------------------------------------------------------------------------- |
 | `initial`               | 420 kB  | 500 kB | The code and styles every visit downloads: 17% (warning) and 39% (error) above baseline |
 | `anyScript`             | 430 kB  | 500 kB | A backstop per script; it also covers `main`, the largest one                           |
-| `bundle` `chat-routes`  | 290 kB  | 340 kB | The lazy chat chunk (Markdown rendering and code highlighting) has its own limit        |
+| `bundle` `chat-routes`  | 320 kB  | 340 kB | The lazy chat chunk (Markdown rendering and code highlighting) has its own limit        |
 | `bundle` `admin-routes` | 150 kB  | 170 kB | The lazy administration chunk has its own limit                                         |
 
 The lazy limits are the measured size times 1.2 (warning) and 1.4 (error), rounded up to 10 kB.
+The `chat-routes` limits are the exception: the chunk grew from 240 kB to 306 kB (marked 69 kB,
+highlight.js 50 kB with five languages, the rest the chat components), so its warning was raised
+to 320 kB and its error stays at 340 kB (#398). Lower the warning again when the chunk shrinks.
 The production build also writes `dist/web/browser-stats.json`, next to `browser/` and not inside
 it, so the web server never serves it. A `bundle` budget matches a chunk by name, and the name
 comes from the entry file (`chat.routes.ts` becomes `chat-routes`); when a route file is renamed,

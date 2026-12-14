@@ -51,7 +51,7 @@
                 {
                   "type": "bundle",
                   "name": "chat-routes",
-                  "maximumWarning": "290kb",
+                  "maximumWarning": "320kb",
                   "maximumError": "340kb"
                 },
                 {
