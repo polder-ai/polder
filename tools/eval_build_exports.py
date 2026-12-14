@@ -47,7 +47,7 @@ CONFLUENCE_PACKAGE = "com.atlassian.confluence.pages"
 #: A Confluence space key; it becomes part of a file name, so nothing else gets through.
 SPACE_KEY = re.compile(r"[A-Z][A-Z0-9]{0,31}")
 #: Characters XML 1.0 does not allow, which ElementTree would write unchanged.
-_XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_XML_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 class CorpusError(Exception):
