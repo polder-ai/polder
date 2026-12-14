@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import time
 
 import pytest
@@ -724,22 +725,39 @@ def _labeled_marker_workload(n: int) -> float:
         "[" + "x" * n + ":fs-0-0]",  # too long
         "[Cite: (fs-0-0) " * n,
     ]
-    started = time.perf_counter()
+    started = time.process_time()
     for answer in answers:
         repair_answer(answer, LABEL_SNIPPETS)
         stream = AnswerFilter(LABEL_SNIPPETS)
         for start in range(0, len(answer), 7):
             stream.feed(answer[start : start + 7])
         stream.flush()
-    return time.perf_counter() - started
+    return time.process_time() - started
+
+
+def _best_of(n: int, runs: int = 3) -> float:
+    """The fastest of ``runs`` workloads, with the garbage collector paused while it runs.
+
+    The fastest run is the one least disturbed by the machine: a pause or a busy neighbor on a
+    shared CI runner only ever makes a run slower, never faster.
+    """
+    gc.collect()
+    gc.disable()
+    try:
+        return min(_labeled_marker_workload(n) for _ in range(runs))
+    finally:
+        gc.enable()
 
 
 def test_labeled_markers_are_repaired_in_linear_time() -> None:
-    # Compare growth, not wall time: CI runners with coverage are many times slower than a
-    # laptop. Linear work grows about 4x for 4x the input; quadratic work grows about 16x.
-    small = _labeled_marker_workload(10_000)
-    large = _labeled_marker_workload(40_000)
-    assert large < max(small, 0.01) * 8
+    # Compare growth, not time: CI runners with coverage are many times slower than a laptop.
+    # Linear work grows about 4x for 4x the input; quadratic work grows about 16x, so 8x
+    # separates them with room on both sides. CPU time of this process, best of three: wall time
+    # of one run failed on a macOS runner (3.06 s against a limit of 2.2 s) with the code
+    # unchanged, because the runner was busy with other jobs, not because the work grew.
+    small = _best_of(6_000)
+    large = _best_of(24_000)
+    assert large < max(small, 0.05) * 8
 
 
 # --- One-part names (issue #26) ----------------------------------------------------------------

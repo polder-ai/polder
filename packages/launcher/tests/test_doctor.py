@@ -28,8 +28,7 @@ from polder_sdk.runfile import RunInfo, write_run_file
 REPO = Path(__file__).resolve().parents[3]
 
 
-@pytest.fixture
-def installation(tmp_path) -> Installation:
+def _make_installation(tmp_path: Path) -> Installation:
     root = tmp_path / "polder"
     (root / "tools").mkdir(parents=True)
     (root / "tools" / "run-all.py").write_text("# stub\n", encoding="utf-8")
@@ -37,6 +36,24 @@ def installation(tmp_path) -> Installation:
     data = tmp_path / "data"
     paths.ensure_private_dir(data)  # owner-only, also on Windows (a protected access list)
     return Installation(root=root, env={"POLDER_DATA_DIR": str(data)})
+
+
+@pytest.fixture
+def installation(tmp_path, monkeypatch) -> Installation:
+    # Nothing here may depend on the machine or on what an earlier test left behind. On Windows
+    # the owner-only folder is made by `icacls` (a subprocess with a 15 s timeout) and read back
+    # from the real access list; on a loaded runner that failed now and then, and the doctor
+    # then reported a data directory problem in a test about something else. These tests stub
+    # both steps; the one test of the real access list builds its own installation. The home
+    # folder is a temporary one so that a `uv` in the developer's `~/.local/bin` is not found.
+    monkeypatch.setattr(paths, "_UNRESTRICTED", {})
+    monkeypatch.setattr(paths, "_restrict_to_owner", lambda folder: "")
+    monkeypatch.setattr(paths, "_folder_access_problems", lambda folder: [])
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return _make_installation(tmp_path)
 
 
 def _preflight(*services: dict[str, Any], rc: int = 0, stderr: str = ""):
@@ -839,7 +856,9 @@ def test_on_windows_a_data_dir_open_to_others_is_a_problem_with_a_windows_fix(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="access lists are Windows-only")
-def test_on_windows_a_private_data_dir_is_checked_and_ok(installation):
+def test_on_windows_a_private_data_dir_is_checked_and_ok(tmp_path):
+    # The real access list: no stubs, so this one needs `icacls` to work.
+    installation = _make_installation(tmp_path)
     checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
 
     [check] = [c for c in checks if c.text.startswith("data directory")]
