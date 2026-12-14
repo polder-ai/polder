@@ -502,7 +502,6 @@ FILTERED = {**REQUEST, "measure": "", "operations": ["average"], "period_filter"
         ("What is the average price of Example grain A over the four periods?", True, 4),
         ("What is the average price of Example grain A over all 13 price lists?", True, 13),
         ("Wat is de gemiddelde prijs van Example grain A in beide periodes?", True, 2),
-        ("Wat is de gemiddelde prijs van Example grain A over de vier weken?", True, 4),
         # Every document, in other words.
         ("Wat is de gemiddelde prijs van Example grain A over alle periodes?", True, 4),
         ("What is the average price of Example grain A over all the periods?", True, 4),
@@ -539,6 +538,37 @@ def test_a_question_over_every_document_is_not_a_selection(question, period_filt
         ("What is the average price of Example grain A over the last two lists?", True, 13),
         # Weeks that are not one per document, and the model saw a filter.
         ("Wat is de gemiddelde prijs van Example grain A over de vier weken?", True, 13),
+        # A count of weeks never makes it every document, even when it matches (one
+        # four-weekly list has four weeks too): the model's filter stands.
+        ("Wat is de gemiddelde prijs van Example grain A over de vier weken?", True, 4),
+        ("What is the average price of Example grain A over the four months?", True, 4),
+        ("What is the average price of Example grain A in every week?", True, 4),
+        # "All periods", narrowed: the model's filter stands.
+        (
+            "Wat is de gemiddelde prijs van Example grain A over alle periodes behalve de eerste?",
+            True,
+            4,
+        ),
+        ("What is the average price of Example grain A for each week in Q3?", True, 13),
+        (
+            "Wat is de gemiddelde prijs van Example grain A over alle periodes tot periode drie?",
+            True,
+            4,
+        ),
+        ("What is the average price of Example grain A over all periods except the last?", True, 4),
+        (
+            "What is the average price of Example grain A over the four periods since the 2nd?",
+            True,
+            4,
+        ),
+        ("Wat is de gemiddelde prijs van Example grain A over alle periodes in de zomer?", True, 4),
+        ("Wat is de gemiddelde prijs van Example grain A over alle periodes van H1?", True, 4),
+        (
+            "What is the average price of Example grain A in the third of all periods listed?",
+            True,
+            4,
+        ),
+        ("Wat is de gemiddelde prijs van Example grain A over alle periodes na de 3e?", True, 4),
     ],
 )
 def test_a_question_about_some_periods_is_refused(question, period_filter, documents):
@@ -640,7 +670,11 @@ def _row(status: str, value: str | None = None) -> Row:
         ([_row("ambiguous"), _row("not_found")], False, "measure_missing"),
         ([_row("ambiguous")], True, "no_values"),  # the measure was named: not the cause
         ([_row("not_found"), _row("unreadable")], False, "no_values"),  # no value at all
-        ([_row("ambiguous"), _row("used", "0.2")], False, None),  # a result, with a reason
+        # One document with several values is enough: figures over the others would look
+        # complete while they are not.
+        ([_row("ambiguous"), _row("used", "0.2")], False, "measure_missing"),
+        ([_row("used", "0.2"), _row("used", "0.3"), _row("ambiguous")], False, "measure_missing"),
+        ([_row("ambiguous"), _row("used", "0.2")], True, None),  # named: a result, with a reason
     ],
 )
 def test_measure_missing_only_without_a_measure_and_with_several_values(

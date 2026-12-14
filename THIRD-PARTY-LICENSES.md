@@ -4,9 +4,11 @@
 
 This file lists the third-party software that a Polder installation depends on and the
 license each package declares. It is generated, not legal advice: a package is listed
-with the license its own metadata declares, and **UNKNOWN** means the package declares
-none or was not installed where this file was generated (for example the NVIDIA CUDA
-wheels that only install on Linux, or a package that no installed extra needed).
+with the license its own metadata declares (for a few Node packages whose metadata
+declares none, the license their license file states; the tool names them), and
+**UNKNOWN** means the package declares none or was not installed where this file was
+generated (for example the NVIDIA CUDA wheels that only install on Linux, or a package
+that no installed extra needed).
 Polder itself is licensed under Apache-2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
 
 To regenerate it after a dependency change, from the repository root:
@@ -21,7 +23,7 @@ uv run python tools/third_party_licenses.py
 
 - **LGPL packages:** `pycountry`. Polder uses LGPL packages only as unmodified libraries that are installed as separate packages and imported dynamically; it neither modifies nor vendors them.
 - **Strong copyleft (GPL or AGPL):** `pymupdf` (Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License). These are optional extras that are never installed by default; installing one makes the combined work subject to its license. See the README of the package that declares the extra.
-- **License UNKNOWN:** `cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`, `httpx2-jsfetch`, `khroma`, `nvidia-cublas`, `nvidia-cuda-cccl`, `nvidia-cuda-cupti`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`, `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`, `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`, `triton`.
+- **License UNKNOWN:** `cuda-bindings`, `cuda-pathfinder`, `cuda-toolkit`, `httpx2-jsfetch`, `nvidia-cublas`, `nvidia-cuda-cccl`, `nvidia-cuda-cupti`, `nvidia-cuda-nvrtc`, `nvidia-cuda-runtime`, `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`, `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`, `triton`.
 - **Model weights** are not part of Polder and are not listed here; each model keeps its own license (see `tools/models.yaml`).
 - **Third-party product names** such as Confluence and Jira are trademarks of their owners; see [NOTICE](NOTICE).
 
@@ -518,7 +520,7 @@ From `pnpm licenses list --prod` for each app. Development tools and the build c
 | js-yaml | 4.3.2 | MIT | https://github.com/nodeca/js-yaml#readme |
 | json-parse-even-better-errors | 2.3.1 | MIT | https://github.com/npm/json-parse-even-better-errors#readme |
 | katex | 0.18.10 | MIT | https://katex.org |
-| khroma | 2.1.0 | **UNKNOWN** | https://github.com/fabiospampinato/khroma#readme |
+| khroma | 2.1.0 | MIT | https://github.com/fabiospampinato/khroma#readme |
 | layout-base | 1.0.2, 2.0.1 | MIT | https://github.com/iVis-at-Bilkent/layout-base#readme |
 | lines-and-columns | 1.2.4 | MIT | https://github.com/eventualbuddha/lines-and-columns#readme |
 | lodash-es | 4.18.1 | MIT | https://lodash.com/custom-builds |

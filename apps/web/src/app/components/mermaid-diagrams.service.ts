@@ -7,19 +7,29 @@
  * toggle. A block that does not parse, or a library that does not load, stays a code block.
  *
  * Loading: mermaid and DOMPurify are dynamic imports, so they ship as their own chunks (bundled,
- * no CDN) and load the first time an answer holds a closed Mermaid block. Mermaid only lays out
- * text into SVG; it fetches nothing (no fonts, no icon packs: none is registered). Its optional
- * ELK layout is not shipped (`elkjs` is removed in pnpm-workspace.yaml and external in
- * angular.json): a diagram that asks for it fails to load that chunk and stays code.
+ * no CDN) and load the first time an answer holds a closed Mermaid block. No font or icon pack
+ * is registered. Its optional ELK layout is not shipped (`elkjs` is removed in
+ * pnpm-workspace.yaml and external in angular.json): a diagram that asks for it fails to load
+ * that chunk and stays code.
  *
- * The source is untrusted: it comes from documents and from the model. Hence:
+ * The source is untrusted: it comes from documents and from the model. Mermaid lays out in a
+ * temporary element of the live page, before DOMPurify sees its output, and some of its syntax
+ * makes the browser load a URL right then: an image shape (`A@{ img: "…" }` does
+ * `new Image().src = …`), a sequence actor's `properties` icon (an `<image>`), and CSS in
+ * `style`/`classDef`/`linkStyle` lines or C4 `Update*Style` values (the diagram's `<style>`).
+ * Hence:
+ *   - `isUnsafeDiagramSource` refuses such a source before mermaid sees it, and the block stays
+ *     code: shape data with an `img` key, a URL (`http:`, `https:`, `//`, `data:`) in shape data
+ *     or in a `click`/`href`/`link`/`properties` line, and `url(`, `image-set`, `image(` or a
+ *     backslash (a CSS escape) in a style line, a C4 style call, a directive or front matter;
  *   - mermaid runs with `securityLevel: 'strict'` (no click handlers, links, or HTML in labels)
  *     and `htmlLabels: false` (labels are SVG text, no `<foreignObject>`), and a diagram's own
  *     `%%{init}%%` or front matter cannot change those settings (`secure`);
  *   - its SVG passes DOMPurify with the SVG profile in this file's own DOMPurify instance:
- *     no `<a>`, `<foreignObject>`, `<image>`, event handlers or scripts, no reference other than
- *     to an element of the diagram itself (`#id`), and no `url()` or `@import` in CSS that leaves
- *     the diagram;
+ *     no `<a>`, `<foreignObject>`, `<image>`, event handlers or scripts, and no reference other
+ *     than to an element of the diagram itself (`#id`). An attribute, and a `<style>` element,
+ *     whose CSS could load something (`url()` to anything but `#id`, `image-set()`, `image()`,
+ *     `cross-fade()`, `element()`, `src()`, `@import`, or any backslash escape) is dropped whole;
  *   - the sanitized SVG is inserted as nodes (never as an HTML string) into a shadow root, so
  *     the diagram's `<style>` cannot reach the rest of the page.
  * The app's Content-Security-Policy (img-src and font-src 'self') blocks remote loads as a last
@@ -84,36 +94,103 @@ const CANVAS_STYLE =
   ' svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }';
 
 /** A `url(...)` that points anywhere but at an element of the diagram (`url(#id)`). */
-const FOREIGN_URL = /url\(\s*(?!['"]?#)[^)]*\)/gi;
-const CSS_IMPORT = /@import[^;]*;?/gi;
+const FOREIGN_URL = /url\(\s*(?!['"]?#)/i;
+/**
+ * CSS that can load a resource, or hide one: other image functions, `@import`, and any backslash
+ * (an escape such as `u\72l(` spells `url(` past a pattern).
+ */
+const LOADING_CSS =
+  /\\|image-set\s*\(|\bimage\s*\(|cross-fade\s*\(|\belement\s*\(|\bsrc\s*\(|@import/i;
 
 /** True when a reference attribute points outside the diagram. */
 function isForeignReference(value: string): boolean {
   return !value.trim().startsWith('#');
 }
 
-/** CSS without remote references: `url()` to anything but `#id` and `@import` are removed. */
-export function stripForeignCss(css: string): string {
-  return css.replace(CSS_IMPORT, '').replace(FOREIGN_URL, 'none');
+/** True when CSS (a `<style>`, a `style` or presentation attribute) could load something. */
+export function isForeignCss(css: string): boolean {
+  return FOREIGN_URL.test(css) || LOADING_CSS.test(css);
+}
+
+// Source checks, run before mermaid sees a diagram. Mermaid draws in the live page before its
+// SVG is sanitized, so a diagram that would load a URL while it is laid out stays code.
+
+/** Shape data (`A@{ … }`) with an `img` key: an image node, loaded with `new Image()`. */
+const SHAPE_DATA_IMG = /@\{[\s\S]*?["']?\bimg["']?\s*:/i;
+/** In shape data: the word `img` in any form, or a backslash (a YAML escape can spell a key). */
+const SHAPE_DATA_SUSPECT = /\bimg\b|\\/i;
+/** A URL that leaves the page: a scheme the browser fetches, or a (back)slash pair. */
+const URL_TOKEN = /https?:|data:|[\\/]{2}/i;
+/** A directive whose argument is a link or an icon source. */
+const LINK_LINE = /^\s*(?:click|href|link|links|properties)\b/i;
+/** A line whose value becomes CSS: style, class and link styles, C4 style calls, directives. */
+const STYLE_LINE =
+  /^\s*(?:style|classDef|linkStyle|cssClass)\b|%%\{|Update\w*Style\s*\(|\$(?:bg|border|font)Color/i;
+const STYLE_FUNCTION = /url\s*\(|image-set|image\s*\(|cross-fade|element\s*\(|src\s*\(|\\/i;
+
+/** The parts of `source` inside shape data (`@{ … }`), as mermaid's lexer reads them. */
+function shapeData(source: string): string[] {
+  const parts: string[] = [];
+  let start = source.indexOf('@{');
+  while (start >= 0) {
+    let i = start + 2;
+    let quoted = false;
+    for (; i < source.length; i++) {
+      const ch = source[i];
+      if (ch === '"') {
+        quoted = !quoted;
+      } else if (ch === '}' && !quoted) {
+        break;
+      }
+    }
+    parts.push(source.slice(start + 2, i));
+    start = source.indexOf('@{', i);
+  }
+  return parts;
+}
+
+/** The front matter of `source` (between its first two `---` lines), or ''. */
+function frontMatter(source: string): string {
+  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(source);
+  return match ? match[1] : '';
+}
+
+/**
+ * True when drawing `source` could make the browser load something: such a diagram is never
+ * handed to mermaid and stays a code block. Deliberately broad; a refused diagram is still
+ * readable as code.
+ */
+export function isUnsafeDiagramSource(source: string): boolean {
+  if (SHAPE_DATA_IMG.test(source)) {
+    return true;
+  }
+  if (shapeData(source).some((data) => URL_TOKEN.test(data) || SHAPE_DATA_SUSPECT.test(data))) {
+    return true;
+  }
+  if (STYLE_FUNCTION.test(frontMatter(source))) {
+    return true;
+  }
+  return source.split('\n').some((line) => {
+    if (LINK_LINE.test(line) && (URL_TOKEN.test(line) || /\bicon\b/i.test(line))) {
+      return true;
+    }
+    return STYLE_LINE.test(line) && STYLE_FUNCTION.test(line);
+  });
 }
 
 /** A DOMPurify instance of its own: mermaid's internal one keeps its own hooks. */
 function createSvgPurifier(factory: DOMPurify): DOMPurify {
   const purify = factory(window);
-  purify.addHook('uponSanitizeElement', (node, data) => {
-    if (data.tagName === 'style') {
-      node.textContent = stripForeignCss(node.textContent ?? '');
-    }
-  });
   purify.addHook('uponSanitizeAttribute', (_node, data) => {
     const name = data.attrName;
-    if (
-      (name === 'href' || name === 'xlink:href' || name === 'src') &&
-      isForeignReference(data.attrValue)
-    ) {
+    if (name === 'href' || name === 'xlink:href' || name === 'src') {
+      if (isForeignReference(data.attrValue)) {
+        data.keepAttr = false;
+      }
+    } else if (isForeignCss(data.attrValue)) {
+      // `style`, the presentation attributes that take a URL (fill, stroke, filter, mask,
+      // clip-path, marker-*, cursor) and anything else: a value that could load is dropped.
       data.keepAttr = false;
-    } else if (name === 'style') {
-      data.attrValue = stripForeignCss(data.attrValue);
     }
   });
   return purify;
@@ -127,7 +204,17 @@ export function sanitizeDiagramSvg(purify: DOMPurify, svg: string): SVGSVGElemen
     RETURN_DOM_FRAGMENT: true,
   });
   const root = fragment?.firstElementChild;
-  return root instanceof SVGSVGElement ? root : null;
+  if (!(root instanceof SVGSVGElement)) {
+    return null;
+  }
+  // A stylesheet that could load something is dropped whole: rewriting CSS by pattern misses
+  // escapes and the other image functions.
+  for (const style of Array.from(root.querySelectorAll('style'))) {
+    if (isForeignCss(style.textContent ?? '')) {
+      style.remove();
+    }
+  }
+  return root;
 }
 
 interface Entry {
@@ -209,6 +296,10 @@ export class MermaidDiagramsService {
 
   /** The sanitized diagram of `source`; null when it does not parse or the library fails. */
   private async draw(source: string): Promise<SVGSVGElement | null> {
+    if (isUnsafeDiagramSource(source)) {
+      // Mermaid would load a URL while it lays the diagram out: it stays code, nothing loads.
+      return null;
+    }
     const id = `pl-mermaid-${++this.renderCount}`;
     try {
       const { mermaid, purify } = await this.load();

@@ -12,7 +12,8 @@ import { MarkdownComponent } from './markdown.component';
 import {
   MERMAID_LOADER,
   MermaidDiagramsService,
-  stripForeignCss,
+  isForeignCss,
+  isUnsafeDiagramSource,
   type MermaidApi,
 } from './mermaid-diagrams.service';
 
@@ -165,19 +166,174 @@ describe('MermaidDiagramsService in <markdown>', () => {
     expect(svg!.querySelector('foreignObject, foreignobject, image, img')).toBeNull();
     expect(svg!.hasAttribute('onload')).toBe(false);
     expect(markup).not.toMatch(/onclick|onload|javascript:|alert|example\.com|@import/i);
-    // What is not dangerous stays: the text, and references inside the diagram.
+    // What is not dangerous stays: the text, and references inside the diagram. The stylesheet
+    // that held a remote URL is gone whole.
     expect(svg!.textContent).toContain('ORDER');
-    expect(svg!.querySelector('style')?.textContent).toContain('url(#grad)');
+    expect(svg!.querySelector('style')).toBeNull();
     expect(svg!.querySelector('linearGradient, lineargradient')).not.toBeNull();
     // Nothing reached the page outside the shadow root.
     expect(el.querySelector('svg')).toBeNull();
   });
 
-  it('strips remote URLs and imports from CSS but keeps references to the diagram', () => {
-    expect(
-      stripForeignCss(
-        "@import 'https://example.com/a.css'; .a{fill:url( 'https://example.com/b' );stroke:url(#m)}",
+  it('keeps a stylesheet without remote references, with its references to the diagram', async () => {
+    fakeMermaid(SAFE_SVG.replace('fill: #eee;', 'fill: #eee; stroke: url(#arrow);'));
+
+    const { el } = await renderAnswer(ANSWER);
+
+    expect(diagramSvg(el)?.querySelector('style')?.textContent).toContain('url(#arrow)');
+  });
+
+  it('tells CSS that could load something from CSS that cannot', () => {
+    for (const css of [
+      '@import "https://example.com/a.css";',
+      ".a{fill:url( 'https://example.com/b' )}",
+      '.a{fill:URL(x.png)}',
+      '.a{fill:u\\72l(https://example.com/a)}',
+      '.a{fill:\\75rl(x)}',
+      '.a{background:image-set("https://example.com/a.png" 1x)}',
+      '.a{background:-webkit-image-set(url(#x) 1x)}',
+      '.a{background:image("https://example.com/a.png")}',
+      '.a{background:cross-fade(50% "https://example.com/a.png", red)}',
+      '.a{background:element(#x)}',
+      '.a{background:src("https://example.com/a.png")}',
+    ]) {
+      expect(isForeignCss(css), css).toBe(true);
+    }
+    for (const css of ['.a{fill:#eee;stroke:url(#m)}', ".a{marker-end:url('#arrow')}", '']) {
+      expect(isForeignCss(css), css).toBe(false);
+    }
+  });
+});
+
+describe('CSS bypasses in the drawn SVG', () => {
+  const svgWith = (inside: string) =>
+    '<svg id="pl-mermaid-1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+    inside +
+    '<text>KEEP</text></svg>';
+
+  it.each([
+    ['an escaped url()', '.a{fill:u\\72l(https://example.com/a.png)}'],
+    ['an escape anywhere', '.a{font-family:"\\66 oo"}'],
+    ['image-set()', '.a{background:image-set("https://example.com/a.png" 1x)}'],
+    ['image()', '.a{background:image("https://example.com/a.png")}'],
+    ['cross-fade()', '.a{background:cross-fade(50% "https://example.com/a.png", red)}'],
+    ['element()', '.a{background:element(#x)}'],
+    ['src()', '.a{background:src("https://example.com/a.png")}'],
+    ['a relative url()', '.a{fill:url(a.png)}'],
+  ])('drops a <style> with %s', async (_name, css) => {
+    fakeMermaid(svgWith(`<style>${css}</style>`));
+
+    const { el } = await renderAnswer(ANSWER);
+
+    const svg = diagramSvg(el);
+    expect(svg?.textContent).toContain('KEEP');
+    expect(svg!.querySelector('style')).toBeNull();
+  });
+
+  it.each([
+    'fill',
+    'stroke',
+    'filter',
+    'mask',
+    'clip-path',
+    'marker-start',
+    'marker-mid',
+    'marker-end',
+    // `cursor` is not in DOMPurify's SVG profile: it is dropped whatever its value.
+  ])('drops a %s attribute with a remote, escaped or image-set URL', async (attr) => {
+    fakeMermaid(
+      svgWith(
+        `<rect id="r1" ${attr}="url(https://example.com/a.png)"></rect>` +
+          `<rect id="r2" ${attr}="u\\72l(https://example.com/a.png)"></rect>` +
+          `<rect id="r3" ${attr}="image-set('https://example.com/a.png' 1x)"></rect>` +
+          `<rect id="r4" ${attr}="url(#keep)"></rect>`,
       ),
-    ).toBe(' .a{fill:none;stroke:url(#m)}');
+    );
+
+    const { el } = await renderAnswer(ANSWER);
+
+    const svg = diagramSvg(el)!;
+    for (const id of ['r1', 'r2', 'r3']) {
+      expect(svg.querySelector(`#${id}`)?.hasAttribute(attr), id).toBe(false);
+    }
+    expect(svg.querySelector('#r4')?.getAttribute(attr)).toBe('url(#keep)');
+    expect(svg.outerHTML).not.toContain('example.com');
+  });
+
+  it('drops a style attribute with an escape or another image function', async () => {
+    fakeMermaid(
+      svgWith(
+        '<rect id="r1" style="fill:u\\72l(https://example.com/a.png)"></rect>' +
+          '<rect id="r2" style="fill:cross-fade(url(#a), red)"></rect>' +
+          '<rect id="r3" style="fill:#eee"></rect>',
+      ),
+    );
+
+    const { el } = await renderAnswer(ANSWER);
+
+    const svg = diagramSvg(el)!;
+    expect(svg.querySelector('#r1')?.hasAttribute('style')).toBe(false);
+    expect(svg.querySelector('#r2')?.hasAttribute('style')).toBe(false);
+    expect(svg.querySelector('#r3')?.getAttribute('style')).toBe('fill:#eee');
+  });
+});
+
+describe('Diagram sources that would load something while mermaid lays them out', () => {
+  it.each([
+    ['an image shape', 'flowchart TD\n  A@{ img: "https://example.com/a.png", label: "x" }'],
+    ['an image shape, quoted and spaced key', "flowchart TD\n  A@{ 'IMG' :  'a.png' }"],
+    ['an image shape over lines', 'flowchart TD\n  A@{\n    shape: image\n    Img: x.png\n  }'],
+    ['a YAML-escaped key', 'flowchart TD\n  A@{ "i\\x6dg": "a.png" }'],
+    ['a URL in shape data', 'flowchart TD\n  A@{ icon: "//example.com/a" }'],
+    ['a data: URL in shape data', 'flowchart TD\n  A@{ label: "data:image/png;base64,AAAA" }'],
+    ['a click link', 'flowchart TD\n  A-->B\n  click A "https://example.com/"'],
+    ['an href link', 'flowchart TD\n  A-->B\n  click A href "//example.com/"'],
+    ['a class link', 'classDiagram\n  class A\n  link A "http://example.com/"'],
+    ['an actor icon', 'sequenceDiagram\n  participant A\n  properties A: {"icon": "a.png"}'],
+    ['a style url()', 'flowchart TD\n  A-->B\n  style A fill:url(https://example.com/a.png)'],
+    ['a classDef escape', 'flowchart TD\n  A-->B\n  classDef c fill:u\\72l(x)'],
+    ['a classDef image-set', 'flowchart TD\n  classDef c fill:image-set("a.png" 1x)'],
+    ['a linkStyle image()', 'flowchart TD\n  A-->B\n  linkStyle 0 stroke:image(a.png)'],
+    ['a C4 style', 'C4Context\n  Person(a, "A")\n  UpdateElementStyle(a, $bgColor="url(a.png)")'],
+    [
+      'a C4 border color',
+      'C4Context\n  Person(a, "A")\n  UpdateRelStyle(a, b, $borderColor="\\72")',
+    ],
+    [
+      'an escaped theme variable',
+      '%%{init: {"themeVariables": {"primaryColor": "\\u0075rl(a)"}}}%%\nflowchart TD\n  A-->B',
+    ],
+    [
+      'front matter with url()',
+      '---\nconfig:\n  themeVariables:\n    primaryColor: url(a)\n---\nflowchart TD\n  A-->B',
+    ],
+  ])('refuses %s', (_name, source) => {
+    expect(isUnsafeDiagramSource(source)).toBe(true);
+  });
+
+  it.each([
+    ['an ER diagram', 'erDiagram\n    CUSTOMER ||--o{ ORDER : places'],
+    ['shape data without an image', 'flowchart TD\n  A@{ shape: rect, label: "Start" }'],
+    [
+      'plain styles',
+      'flowchart TD\n  A-->B\n  style A fill:#f9f,stroke:#333\n  classDef c fill:#eee',
+    ],
+    ['a callback-free click', 'flowchart TD\n  A-->B\n  click A callback'],
+    ['a URL in a label', 'flowchart TD\n  A["see https://example.com/"]-->B'],
+  ])('draws %s', (_name, source) => {
+    expect(isUnsafeDiagramSource(source)).toBe(false);
+  });
+
+  it('never hands such a source to mermaid, and the block stays code', async () => {
+    const { api, loader } = fakeMermaid(SAFE_SVG);
+
+    const { el } = await renderAnswer(
+      '```mermaid\nflowchart TD\n  A@{ img: "https://example.com/a.png" }\n```',
+    );
+
+    expect(api.render).not.toHaveBeenCalled();
+    expect(loader).not.toHaveBeenCalled();
+    expect(el.querySelector('figure')).toBeNull();
+    expect(el.querySelector(`pre.${MERMAID_SOURCE_CLASS} code`)?.textContent).toContain('img');
   });
 });

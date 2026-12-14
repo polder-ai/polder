@@ -54,9 +54,9 @@ questions:
     relevant:
       pricing/price-list-2026.json: 3
 
-  - id: fs-name-kalverda
+  - id: fs-name-sample
     kinds: [exact-term]
-    question: What is Joris Kalverda responsible for?
+    question: What is Sam Sample responsible for?
     relevant:
       people/team-directory.md: 3
 

@@ -123,6 +123,60 @@ def test_a_page_in_an_unknown_space_is_refused(tmp_path):
         be.build_confluence(path, tmp_path / "out")
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["../../evil", "ENG/../X", "eng", " ENG", "E-NG", "1ENG", "A" * 33, "ENG\n", 7, ["ENG"]],
+)
+def test_a_space_key_that_is_no_confluence_key_is_refused(tmp_path, key):
+    path = tmp_path / "pages.yaml"
+    path.write_text(
+        yaml.safe_dump({"spaces": [{"key": key}], "pages": [{"id": "1", "space": key}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(be.CorpusError, match=r"must match \^\[A-Z\]"):
+        be.build_confluence(path, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+    assert not any(tmp_path.parent.glob("evil*"))
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "message"),
+    [
+        ("issues.yaml", {"projects": ["A"], "issues": [{"key": "A-1"}]}, "project #1 is not"),
+        ("issues.yaml", {"projects": [{"key": "A"}], "issues": ["A-1"]}, "issue #1 is not"),
+        (
+            "issues.yaml",
+            {"projects": [{"key": "A"}], "issues": [{"key": "A-1", "comments": ["hi"]}]},
+            "A-1 comment #1 is not",
+        ),
+        ("pages.yaml", {"spaces": ["ENG"], "pages": [{"id": "1", "space": "ENG"}]}, "space #1"),
+        ("pages.yaml", {"spaces": [{"key": "ENG"}], "pages": [["1"]]}, "page #1 is not"),
+    ],
+)
+def test_an_entry_that_is_not_a_mapping_is_refused(tmp_path, name, data, message):
+    path = tmp_path / name
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    build = be.build_jira if name == "issues.yaml" else be.build_confluence
+    with pytest.raises(be.CorpusError, match=message):
+        build(path, tmp_path / "out")
+
+
+@pytest.mark.parametrize("char", ["\x00", "\x01", "\x0b", "\x1f", "\ufffe"])
+def test_a_control_character_xml_cannot_hold_is_refused(tmp_path, char):
+    issues = {
+        "projects": [{"key": "A"}],
+        "issues": [{"key": "A-1", "comments": [{"body": f"Synthetic{char}text"}]}],
+    }
+    path = tmp_path / "issues.yaml"
+    path.write_text(yaml.safe_dump(issues), encoding="utf-8")
+    with pytest.raises(be.CorpusError, match=r"issues\.yaml\.issues\[0\]\.comments\[0\]\.body"):
+        be.build_jira(path, tmp_path / "out")
+    # Tab, newline and carriage return are fine.
+    issues["issues"][0]["comments"][0]["body"] = "Synthetic\ttext\r\nmore"
+    path.write_text(yaml.safe_dump(issues), encoding="utf-8")
+    assert be.build_jira(path, tmp_path / "out").is_file()
+
+
 def test_confluence_span_anchors_open_separate_chunks(built, tmp_path):
     """Under the example chunking (2000/200/1200), each anchor of the release question sits in its
     own chunk, within the 400 characters that the agent's /search returns per chunk."""

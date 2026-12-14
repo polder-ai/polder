@@ -34,11 +34,19 @@ def _is_mermaid(info: str) -> bool:
     return bool(words) and words[0].lower() == "mermaid"
 
 
+# A closing fence: indented like an opener (up to three spaces, no tab), then only the fence
+# characters and trailing whitespace.
+_FENCE_CLOSE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[ \t\r]*$")
+
+
 def _closes(line: str, fence: str) -> bool:
-    """True when ``line`` closes a block opened with ``fence`` (CommonMark rules)."""
-    stripped = line.strip()
-    indent = len(line) - len(line.lstrip(" "))
-    return indent <= 3 and len(stripped) >= len(fence) and stripped == fence[0] * len(stripped)
+    """True when ``line`` closes a block opened with ``fence`` (CommonMark rules).
+
+    The indent is measured as for the opener: a tab is not up to three spaces, so a
+    tab-indented fence is content of the block, not its end.
+    """
+    match = _FENCE_CLOSE.match(line)
+    return match is not None and match["fence"][0] == fence[0] and len(match["fence"]) >= len(fence)
 
 
 def split_mermaid_blocks(text: str) -> list[tuple[str, bool]]:

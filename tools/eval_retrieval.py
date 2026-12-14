@@ -29,14 +29,18 @@ The JSON report doubles as the baseline format: ``--write-baseline`` stores it a
 ``eval/retrieval/baselines/<profile>.json``, and every later run on that profile prints the
 change against it. A placeholder baseline says ``"status": "not measured yet"``.
 
-Privacy: question texts and hit texts are never printed or written; the report names questions
-by id and documents by their identifiers (path, issue key, page id). Agents must be on a loopback
-host unless ``--allow-remote``; requests never go through a proxy.
+Privacy: question texts and hit texts are never printed or written. The report names questions
+by id, judged documents by their id in the synthetic corpus, and every other document only by
+its rank (``other:3``): an agent that also indexed real files never puts a real path or title in
+a report. ``--write-baseline`` refuses a run in which any hit lies outside the corpus (the agent
+indexed more than the corpus), and the report holds no endpoint. Every agent needs an explicit
+``--endpoint``: the agent's own configuration may point at the instance with real data. Agents
+must be on a loopback host unless ``--allow-remote``; requests never go through a proxy.
 
 Usage (from the repository root)::
 
     uv run python tools/eval_retrieval.py --check-only
-    uv run python tools/eval_retrieval.py --profile apple-silicon-16gb \\
+    uv run python tools/eval_retrieval.py --profile apple-silicon-16gb --agent filesystem \\
         --endpoint filesystem=http://127.0.0.1:17777 --json retrieval.json
 
 Exit codes: 0 when every question was scored (and no measure dropped more than ``--max-drop``
@@ -303,15 +307,23 @@ def hit_matches(agent: str, hit: Mapping[str, Any], doc: str) -> bool:
 def rank_documents(
     agent: str, hits: Sequence[Mapping[str, Any]], judged: Sequence[str]
 ) -> list[str]:
-    """Hits in rank order as document ids: the judged id when a hit matches one, else its own.
+    """Hits in rank order as document ids: the judged id when a hit matches one.
 
-    Unjudged documents get an ``other:`` prefix, so they can never collide with a judged id.
+    A document counts once, at the rank of its best hit. An unjudged document is named by its
+    rank only (``other:<rank>``, 1-based): its path or title never reaches a report, and the
+    prefix can never collide with a judged id.
     """
-    ranking = []
+    keys = []
     for i, hit in enumerate(hits):
         doc = next((d for d in judged if hit_matches(agent, hit, d)), None)
-        ranking.append(doc if doc is not None else f"other:{hit_identity(agent, hit) or i}")
-    return metrics.dedupe(ranking)
+        keys.append(doc if doc is not None else f"\0{hit_identity(agent, hit) or i}")
+    ranking = metrics.dedupe(keys)
+    return [f"other:{rank}" if key.startswith("\0") else key for rank, key in enumerate(ranking, 1)]
+
+
+def outside_corpus(agent: str, hits: Sequence[Mapping[str, Any]], corpus: set[str]) -> int:
+    """How many hits match no document of the agent's synthetic corpus."""
+    return sum(1 for hit in hits if not any(hit_matches(agent, hit, doc) for doc in corpus))
 
 
 def span_complete(hits: Sequence[Mapping[str, Any]], anchors: Sequence[str], k: int) -> bool:
@@ -339,10 +351,14 @@ class QuestionResult:
     relevant_ranks: dict[str, int | None] = field(default_factory=dict)
     top_documents: list[str] = field(default_factory=list)
     hits: int = 0
+    #: Hits from no document of the corpus; None when the corpus was not given.
+    outside_corpus: int | None = None
 
 
-def score_question(question: Question, hits: Sequence[Mapping[str, Any]]) -> QuestionResult:
-    """Score the hits of one question against its judgments."""
+def score_question(
+    question: Question, hits: Sequence[Mapping[str, Any]], corpus: set[str] | None = None
+) -> QuestionResult:
+    """Score the hits of one question against its judgments (and count those outside ``corpus``)."""
     ranking = rank_documents(question.agent, hits, list(question.relevant))
     scores = {
         **{f"recall@{k}": metrics.recall_at_k(ranking, question.relevant, k) for k in RECALL_KS},
@@ -360,6 +376,7 @@ def score_question(question: Question, hits: Sequence[Mapping[str, Any]]) -> Que
         relevant_ranks=ranks,
         top_documents=ranking[:NDCG_K],
         hits=len(hits),
+        outside_corpus=None if corpus is None else outside_corpus(question.agent, hits, corpus),
     )
 
 
@@ -458,8 +475,12 @@ def run_eval(
     timeout: float,
     transport: Transport = urllib_transport,
     progress: Callable[[str], None] | None = None,
+    corpus: Mapping[str, set[str]] | None = None,
 ) -> list[QuestionResult]:
-    """Ask every question once. An agent that is down is not asked again."""
+    """Ask every question once. An agent that is down is not asked again.
+
+    ``corpus``: the document ids of each agent's corpus, to count the hits outside it.
+    """
     results: list[QuestionResult] = []
     down: set[str] = set()
     for q in questions:
@@ -475,7 +496,9 @@ def run_eval(
                     timeout=timeout,
                     transport=transport,
                 )
-                result = score_question(q, hits)
+                result = score_question(
+                    q, hits, None if corpus is None else corpus.get(q.agent, set())
+                )
             except AgentDown as exc:
                 down.add(q.agent)
                 result = QuestionResult(q.id, q.agent, list(q.kinds), "unreachable", str(exc))
@@ -501,9 +524,8 @@ def build_report(
     profile: str,
     fetch_k: int,
     follow_up_mode: str,
-    endpoints: Mapping[str, str],
 ) -> dict[str, Any]:
-    """The JSON report; the same shape is the baseline format."""
+    """The JSON report; the same shape is the baseline format. It names no endpoint."""
     return {
         "format": REPORT_FORMAT,
         "profile": profile,
@@ -517,7 +539,6 @@ def build_report(
             "ndcg_k": NDCG_K,
             "span_k": SPAN_K,
         },
-        "endpoints": dict(endpoints),
         "agents": summarize(results),
         "questions": [asdict(r) for r in results],
     }
@@ -642,16 +663,6 @@ def default_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def default_endpoint(root: Path, agent: str) -> str:
-    """``http://<server.host>:<server.port>`` from the agent's configuration, or ""."""
-    from agent_discovery import load_agent_config
-
-    server = load_agent_config(root, agent).data.get("server")
-    if not isinstance(server, dict) or not server.get("port"):
-        return ""
-    return f"http://{server.get('host') or '127.0.0.1'}:{server['port']}"
-
-
 def parse_endpoints(values: Sequence[str]) -> dict[str, str]:
     """``AGENT=URL`` pairs from the command line."""
     out: dict[str, str] = {}
@@ -700,7 +711,8 @@ def build_parser(root: Path) -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="AGENT=URL",
-        help="agent base URL (repeatable; default: server.host and server.port of its config)",
+        help="base URL of the agent that indexed the synthetic corpus (repeatable; one per "
+        "evaluated agent, required: the agent's own config may point at real data)",
     )
     parser.add_argument(
         "--profile",
@@ -740,7 +752,8 @@ def build_parser(root: Path) -> argparse.ArgumentParser:
     parser.add_argument(
         "--write-baseline",
         action="store_true",
-        help="store this run as the baseline of the profile (only when every question scored)",
+        help="store this run as the baseline of the profile (only when every question scored "
+        "and every hit came from the synthetic corpus)",
     )
     parser.add_argument("--json", type=Path, default=None, help="write the JSON report here")
     parser.add_argument("--markdown", type=Path, default=None, help="write the Markdown here")
@@ -769,11 +782,13 @@ def main(
             raise SetupError(f"no <agent>/{SET_FILE} under {set_dir}")
         questions: list[Question] = []
         problems: list[str] = []
+        corpus: dict[str, set[str]] = {}
         for agent in dict.fromkeys(agents):
             loaded = load_set(set_dir / agent / SET_FILE)
             if any(q.agent != agent for q in loaded):
                 raise SetupError(f"{set_dir / agent / SET_FILE}: 'agent' must be {agent}")
             problems += check_set(set_dir, agent, loaded)
+            corpus[agent] = corpus_ids(set_dir, agent)
             questions += loaded
         if problems:
             raise SetupError(
@@ -792,9 +807,13 @@ def main(
         given = parse_endpoints(args.endpoint)
         endpoints = {}
         for agent in dict.fromkeys(agents):
-            url = given.get(agent) or default_endpoint(root, agent)
+            url = given.get(agent, "")
             if not url:
-                raise SetupError(f"no endpoint for {agent}: pass --endpoint {agent}=URL")
+                raise SetupError(
+                    f"no endpoint for {agent}: pass --endpoint {agent}=URL of an instance that "
+                    "indexed the synthetic corpus (the agent's own configuration is not used: it "
+                    "may point at real data); or leave the agent out with --agent"
+                )
             endpoints[agent] = check_endpoint(agent, url, allow_remote=args.allow_remote)
         baseline_path = args.baseline or set_dir / BASELINES_DIR / f"{profile}.json"
         baseline = load_baseline(baseline_path)
@@ -810,13 +829,10 @@ def main(
         timeout=args.timeout,
         transport=transport,
         progress=lambda line: print(line, file=sys.stderr, flush=True),
+        corpus=corpus,
     )
     report = build_report(
-        results,
-        profile=profile,
-        fetch_k=args.fetch_k,
-        follow_up_mode=args.follow_up_mode,
-        endpoints=endpoints,
+        results, profile=profile, fetch_k=args.fetch_k, follow_up_mode=args.follow_up_mode
     )
     measured = baseline is not None and baseline.get("status") == STATUS_MEASURED
     rows = compare(report, baseline) if measured and baseline is not None else []
@@ -841,6 +857,15 @@ def main(
     if args.write_baseline:
         if not complete:
             print("Baseline not written: not every question was scored.", file=sys.stderr)
+            return 1
+        foreign = sorted({r.agent for r in results if r.outside_corpus})
+        if foreign:
+            print(
+                "Baseline not written: hits from documents outside the synthetic corpus "
+                f"({', '.join(foreign)}). Point --endpoint at an instance that indexed only "
+                "the corpus.",
+                file=sys.stderr,
+            )
             return 1
         baseline_path.parent.mkdir(parents=True, exist_ok=True)
         baseline_path.write_text(

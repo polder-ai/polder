@@ -173,12 +173,19 @@ def test_hit_matches(agent, hit, doc, match):
 
 def test_hits_become_a_deduplicated_document_ranking():
     hits = [_fs_hit("x/other.md"), _fs_hit("a/b.md"), _fs_hit("x/other.md"), {}, _fs_hit("c.md")]
+    # An unjudged document is named by its rank only, never by its path.
     assert er.rank_documents("filesystem", hits, ["a/b.md", "c.md"]) == [
-        "other:x/other.md",
+        "other:1",
         "a/b.md",
         "other:3",
         "c.md",
     ]
+
+
+def test_hits_outside_the_corpus_are_counted():
+    hits = [_fs_hit("a.md"), _fs_hit("private/plan.md"), {}]
+    assert er.outside_corpus("filesystem", hits, {"a.md", "b.md"}) == 2
+    assert er.outside_corpus("filesystem", hits[:1], {"a.md"}) == 0
 
 
 def test_span_needs_every_anchor_within_the_first_k_hits():
@@ -323,6 +330,8 @@ def test_a_run_scores_per_kind_and_keeps_texts_out(tmp_path, capsys):
     assert fs["kinds"]["general"]["recall@5"] == 1.0
     assert (report["profile"], report["status"]) == ("test-profile", er.STATUS_MEASURED)
     assert report["settings"]["fetch_k"] == 12
+    assert "endpoints" not in report
+    assert "127.0.0.1" not in json.dumps(report)
     out = capsys.readouterr()
     assert "| follow-up | 1 | 1.000 | 1.000 | 0.500 |" in out.out
     for text in (out.out, out.err, json.dumps(report)):
@@ -394,6 +403,57 @@ def test_write_then_compare_a_baseline(tmp_path, capsys):
     assert code == 1
     assert "DROP: filesystem mrr 0.750 -> 0.500" in captured.err
     assert "| general | 1 | 1.000 (+0.000) | 1.000 (+0.000) | 0.500 (-0.500) |" in captured.out
+
+
+def test_a_report_never_names_a_document_outside_the_judgments(tmp_path, capsys):
+    real = {**ANSWERS, "Where is A? 4711": [_fs_hit("Private/Salary review.md"), _fs_hit("a.md")]}
+    code, report = _run(tmp_path, FakeAgents(real))
+    assert code == 0
+    assert report["questions"][0]["top_documents"] == ["other:1", "a.md"]
+    assert report["questions"][0]["outside_corpus"] == 1
+    out = capsys.readouterr()
+    for text in (out.out, out.err, json.dumps(report)):
+        assert "Salary" not in text
+        assert "/srv/" not in text
+
+
+def test_a_baseline_is_not_written_when_a_hit_lies_outside_the_corpus(tmp_path, capsys):
+    baseline = tmp_path / "p.json"
+    real = {**ANSWERS, "What is the size of B?": [_fs_hit("b.md"), _fs_hit("Private/x.md")]}
+    code, _ = _run(
+        tmp_path,
+        FakeAgents(real),
+        "--follow-up-mode", "standalone", "--baseline", str(baseline), "--write-baseline",
+    )  # fmt: skip
+    assert code == 1
+    assert not baseline.exists()
+    err = capsys.readouterr().err
+    assert "outside the synthetic corpus (filesystem)" in err
+    assert "Private" not in err
+
+
+def test_a_baseline_holds_no_endpoint(tmp_path):
+    baseline = tmp_path / "p.json"
+    code, _ = _run(tmp_path, FakeAgents(ANSWERS), "--baseline", str(baseline), "--write-baseline")
+    assert code == 0
+    written = baseline.read_text(encoding="utf-8")
+    assert "endpoints" not in json.loads(written)
+    assert "127.0.0.1" not in written
+
+
+def test_every_agent_needs_an_explicit_endpoint(tmp_path, capsys, monkeypatch):
+    # The agent's own configuration may point at the instance with real data: never used.
+    def config_read(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("the agent configuration was read")
+
+    import agent_discovery
+
+    monkeypatch.setattr(agent_discovery, "load_agent_config", config_read)
+    agents = FakeAgents(ANSWERS)
+    code = er.main(["--sets", str(_write_set(tmp_path)), "--profile", "p"], transport=agents)
+    assert code == 2
+    assert "no endpoint for filesystem: pass --endpoint filesystem=URL" in capsys.readouterr().err
+    assert agents.requests == []
 
 
 def test_a_baseline_is_not_written_from_an_incomplete_run(tmp_path):

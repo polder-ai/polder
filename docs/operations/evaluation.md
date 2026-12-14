@@ -38,7 +38,9 @@ The Jira and Confluence agents index export ZIPs, not a live server. `tools/eval
 writes a Jira system backup and one Confluence space export per space from the YAML files, with an
 `entities.xml` that the agents' own parsers read. So all three agents index the corpus offline,
 through their normal pipelines. The ZIPs hold no attachments, so the media path is not measured
-here; `eval-media.py` covers it.
+here; `eval-media.py` covers it. The tool refuses a corpus whose space key is not a Confluence
+key (`^[A-Z][A-Z0-9]{0,31}$`, since it becomes part of a file name), an entry that is not a
+mapping, and a text with a control character that XML does not allow.
 
 ### Question format
 
@@ -78,7 +80,7 @@ Each question carries one or more kinds, so the results can be read per kind:
 | Kind | What the question does | Judges |
 |---|---|---|
 | `general` | Asks in plain words | The baseline |
-| `exact-term` | Names a code, a name, or a number (`RW-4417`, `Joris Kalverda`, `EUR 21,000`) | Hybrid retrieval (#296) |
+| `exact-term` | Names a code, a name, or a number (`RW-4417`, `Sam Sample`, `EUR 21,000`) | Hybrid retrieval (#296) |
 | `follow-up` | Only makes sense after an earlier turn ("And what do I do when it keeps disconnecting?") | Query rewriting (#433) |
 | `multi-chunk` | Needs two chunks of one document | Neighboring chunks (#435) |
 | `period` | Names a period ("the June 2026 planning meeting", "Q2 2026") | Period filters (#437) |
@@ -126,7 +128,8 @@ The JSON report is also the baseline format. Each shipped profile has a file
 A measured baseline has `"status": "measured"`, the settings of the run (`fetch_k`, the follow-up
 mode, the cut-offs), the means per agent and kind under `agents`, and the result of every
 question under `questions`: ids, ranks of the relevant documents, and the measures, never a
-question text or a hit text. Every run prints the change against the baseline of its profile in
+question text or a hit text. A document that the question does not judge is named by its rank
+only (`other:3`), never by its path or title, and the baseline holds no endpoint. Every run prints the change against the baseline of its profile in
 parentheses. `--max-drop 0.05` makes a run exit 1 when an agent's overall measure falls more than
 0.05 below the baseline.
 
@@ -198,8 +201,14 @@ not touched.
       --json "$EVAL_DIR/retrieval.json" --markdown "$EVAL_DIR/retrieval.md"
     ```
 
+    Every evaluated agent needs its `--endpoint`: the tool does not fall back to an agent's
+    configuration, which may point at the instance with your own documents. Leave an agent out
+    with `--agent` (for example `--agent filesystem` with only the filesystem endpoint).
+
     To record the baseline of the profile, run it again with `--write-baseline`: it writes
-    `eval/retrieval/baselines/$POLDER_PROFILE.json`, but only when every question was scored.
+    `eval/retrieval/baselines/$POLDER_PROFILE.json`, but only when every question was scored
+    and every hit came from a document of the synthetic corpus. A hit from any other document
+    means the agent indexed more than the corpus; the run is then refused as a baseline.
     Run it once more with `--follow-up-mode standalone` to see how much rewriting could gain.
 
 6. Stop the agents and remove the scratch folder:
@@ -214,8 +223,9 @@ instead of `~/Library/Application Support/Polder`; the other steps are the same.
 
 The exit code is 0 when every question was scored, 1 when an agent was down or answered with an
 error (or a measure dropped more than `--max-drop`), and 2 when a set or a setting is unusable.
-The report names questions by id and documents by path, issue key, or page id; it never holds a
-question or a hit text. Agents must be on a loopback host unless `--allow-remote`, and the
+The report names questions by id, judged documents by path, issue key, or page id in the
+synthetic corpus, and every other document by its rank only (`other:3`); it never holds a
+question or a hit text, nor an endpoint. Agents must be on a loopback host unless `--allow-remote`, and the
 requests never go through a proxy.
 
 ## Citation check before a release

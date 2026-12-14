@@ -13,10 +13,12 @@ Currencies and units are never mixed:
   ``currency_unknown`` (likewise ``unit_unknown``). The figures then hold only values that
   name the same currency and unit.
 
-Without any value left there is nothing to compute (``no_values``). When the request named no
-measure and a document held more than one value that could be meant (``ambiguous``: a row with
-a price per kg and a price per ton), the refusal is ``measure_missing`` instead: the values are
-there, but the question did not say which one to take.
+When the request named no measure and any document held more than one value that could be
+meant (``ambiguous``: a row with a price per kg and a price per ton), the refusal is
+``measure_missing``, even when other documents gave a single value: the values are there, but
+the question did not say which one to take, and figures over the other documents only would
+look complete while they are not. Otherwise, without any value left there is nothing to
+compute (``no_values``).
 
 "change" is the last used value minus the first, with the percentage against the first value
 (none when that is 0). It needs the documents in a known order (``ordered``: the gateway sorted
@@ -140,9 +142,11 @@ def compute(
 ) -> Outcome:
     """The results of ``operations`` over the ``used`` rows (see the module docstring).
 
-    ``measure_named``: the request named the measure; without one, documents with several
-    values turn ``no_values`` into ``measure_missing``.
+    ``measure_named``: the request named the measure; without one, any document with several
+    values refuses the calculation with ``measure_missing``.
     """
+    if not measure_named and any(r.status == AMBIGUOUS for r in rows):
+        return Outcome(list(rows), refusal=REFUSAL_MEASURE_MISSING)
     first_used = [r for r in rows if r.status == USED and r.value is not None]
     currencies = {r.currency for r in first_used if r.currency}
     units = {r.unit for r in first_used if r.unit}
@@ -154,10 +158,7 @@ def compute(
     used = [r for r in checked if r.status == USED and r.value is not None]
     outcome = Outcome(checked, used=len(used))
     if not used:
-        several = any(r.status == AMBIGUOUS for r in checked)
-        outcome.refusal = (
-            REFUSAL_MEASURE_MISSING if several and not measure_named else REFUSAL_NO_VALUES
-        )
+        outcome.refusal = REFUSAL_NO_VALUES
         return outcome
     outcome.currency = next(iter(currencies), None)
     outcome.unit = next(iter(units), None)

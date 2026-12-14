@@ -10,10 +10,13 @@ is no opt-in for a remote server here. Neither call ever carries document text:
   field afterwards: the item must occur in the question, the operations must be known, and a
   period filter is refused (``period_unsupported``) because v1 computes over every document.
   Code also reads what the question says about the periods (:func:`period_scope`): a count
-  that equals the number of documents ("over de vier periodes" with four) or "all periods" is
-  every document, whatever the model said; a count of periods or lists that does not is a
-  selection, refused even when the model missed it. A measure of only calculation words
-  ("het gemiddelde") is no measure.
+  of periods, lists or documents that equals the number of documents ("over de vier periodes"
+  with four) or "all periods" is every document, whatever the model said, unless the question
+  also holds a word that may narrow it ("behalve", "first", "Q3", "summer", "periode drie"):
+  then the model's ``period_filter`` stands. A count of weeks or months never overrides the
+  model. A count of periods or lists that is not every document is a selection, refused even
+  when the model missed it. A wrong figure is worse than a refusal. A measure of only
+  calculation words ("het gemiddelde") is no measure.
 * :func:`explain` sends the request and the computed figures, with placeholders such as
   ``{lowest_document}`` where a figure belongs to a document: the agent never knows a
   document's name, the gateway fills them in. The answer is checked
@@ -85,6 +88,91 @@ _MAX_COUNT_DIGITS: Final = 3
 #: A word between a count and its noun that keeps the noun: "13 price lists".
 _NOUN_MODIFIERS: Final = frozenset({"price", "prijs"})
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
+#: Words that may narrow "all periods" to some of them ("all periods except the first", "each
+#: week in Q3", "alle periodes tot periode drie"). With one in the question, "all" or a matching
+#: count does not override the model: a wrong figure is worse than a refusal. Kept here, with
+#: :data:`_NOUN_MODIFIERS`, because only :func:`period_scope` reads them.
+_RESTRICTING_WORDS: Final = frozenset(
+    {
+        # en
+        "except",
+        "excluding",
+        "exclude",
+        "without",
+        "but",
+        "only",
+        "first",
+        "last",
+        "latest",
+        "previous",
+        "past",
+        "recent",
+        "since",
+        "until",
+        "till",
+        "before",
+        "after",
+        "between",
+        "half",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "eighth",
+        "ninth",
+        "tenth",
+        "eleventh",
+        "twelfth",
+        "summer",
+        "winter",
+        "spring",
+        "autumn",
+        "fall",
+        # nl
+        "behalve",
+        "zonder",
+        "uitgezonderd",
+        "exclusief",
+        "excl",
+        "alleen",
+        "enkel",
+        "eerste",
+        "laatste",
+        "vorige",
+        "afgelopen",
+        "sinds",
+        "vanaf",
+        "tot",
+        "voordat",
+        "nadat",
+        "tussen",
+        "helft",
+        "halfjaar",
+        "tweede",
+        "derde",
+        "vierde",
+        "vijfde",
+        "zesde",
+        "zevende",
+        "achtste",
+        "negende",
+        "tiende",
+        "elfde",
+        "twaalfde",
+        "zomer",
+        "lente",
+        "voorjaar",
+        "herfst",
+        "najaar",
+    }
+)
+#: Quarters and halves ("q3", "h1") and ordinals in digits ("1st", "2nd", "3rd", "4th", "3e",
+#: "2de", "8ste"), as whole words.
+_RESTRICTING_TOKEN = re.compile(r"q[1-4]|h[12]|\d+(?:st|nd|rd|th|e|de|ste)")
+#: Counts that are no ordinal: "the periods both" names no period.
+_BOTH: Final = frozenset({"both", "beide"})
 
 #: Characters and strings an explanation may not contain: links, markdown, markup.
 _FORBIDDEN: Final = ("[", "]", "<", ">", "`", "*", "|", "#", "://", "www.")
@@ -207,24 +295,34 @@ def _count(word: str) -> int | None:
 
 
 def _names_a_period(found: list[str], text: str) -> bool:
-    """True when the words name a particular period: a year, a month, "period 3"."""
+    """True when the words name a particular period: a year, a month, "period 3", "periode drie"."""
     if _YEAR.search(text) or any(w in MONTH_WORDS for w in found):
         return True
     nouns = DOCUMENT_NOUNS | TIME_NOUNS | PERIOD_WORDS
-    return any(w in nouns and nxt.isdigit() for w, nxt in pairwise(found))
+    return any(
+        w in nouns and (nxt.isdigit() or (nxt in NUMBER_WORDS and nxt not in _BOTH))
+        for w, nxt in pairwise(found)
+    )
+
+
+def _may_narrow(found: list[str]) -> bool:
+    """True when a word may narrow "all periods" to some (:data:`_RESTRICTING_WORDS`)."""
+    return any(w in _RESTRICTING_WORDS or _RESTRICTING_TOKEN.fullmatch(w) for w in found)
 
 
 def period_scope(question: str, documents: int | None, item: str = "") -> str | None:
     """What ``question`` says about the periods it covers, given ``documents`` documents.
 
-    - :data:`SCOPE_ALL`: it counts as many periods, lists, documents, weeks or months as there
-      are documents ("over de vier periodes" with four), or speaks of all of them ("all
-      periods", "elke periode"), and names no particular period (a year, a month, "period 3");
+    - :data:`SCOPE_ALL`: it counts as many periods, lists, documents or files as there are
+      documents ("over de vier periodes" with four), or speaks of all of them ("all periods",
+      "elke periode"); and it names no particular period (a year, a month, "period 3",
+      "periode drie") and holds no word that may narrow it ("except", "first", "tot", "Q3",
+      "summer": :data:`_RESTRICTING_WORDS`);
     - :data:`SCOPE_SOME`: it counts periods, lists, documents or files, and not as many as
       there are documents ("the first three periods" of thirteen);
-    - None: it says neither (or counts weeks or months that do not match, which may still be
-      every document: thirteen four-weekly lists make twelve months); the model's
-      ``period_filter`` stands.
+    - None: anything else, the model's ``period_filter`` stands. Weeks, months, quarters and
+      years never make it every document, counted or not: four weeks may be four documents or
+      one, and thirteen four-weekly lists make twelve months.
 
     ``item`` is left out first, so a name such as "Batch 2024" names no period.
     """
@@ -245,8 +343,8 @@ def period_scope(question: str, documents: int | None, item: str = "") -> str | 
         count = _count(before)
         if count is not None:
             counts.append((word, count))
-        elif before in ALL_WORDS or (
-            before in STOP_WORDS and at >= 1 and found[at - 1] in ALL_WORDS
+        elif word in DOCUMENT_NOUNS and (
+            before in ALL_WORDS or (before in STOP_WORDS and at >= 1 and found[at - 1] in ALL_WORDS)
         ):
             covers_all = True  # "all periods", "all the periods", "elke periode"
     if counts and documents is not None:
@@ -254,8 +352,11 @@ def period_scope(question: str, documents: int | None, item: str = "") -> str | 
             return SCOPE_SOME
         if any(n != documents for _, n in counts):
             return None
-        covers_all = True
-    if covers_all and not _names_a_period(found, text):
+        # As many periods or lists as documents. A count of weeks or months alone is not
+        # enough: "de vier weken" of four documents may be one four-weekly list's weeks.
+        if any(noun in DOCUMENT_NOUNS for noun, _ in counts):
+            covers_all = True
+    if covers_all and not _names_a_period(found, text) and not _may_narrow(found):
         return SCOPE_ALL
     return None
 

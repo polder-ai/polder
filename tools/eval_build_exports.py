@@ -13,7 +13,10 @@ Output layout (pass the two folders to the pipelines with ``--exports-dir``)::
     <out>/jira/eval-jira-backup.zip
     <out>/confluence/Confluence-space-export-<SPACE>.zip     one per space
 
-The output is deterministic: the same corpus gives byte-identical ZIPs.
+The output is deterministic: the same corpus gives byte-identical ZIPs. A space key must look
+like a Confluence key (``^[A-Z][A-Z0-9]{0,31}$``) before it goes into a file name, every entry
+must be a mapping, and no text may hold a character XML 1.0 does not allow (a control character
+other than tab, newline and carriage return).
 
 Usage (from the repository root)::
 
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -40,10 +44,28 @@ ZIP_DATE = (2026, 1, 1, 0, 0, 0)
 JIRA_ZIP = "eval-jira-backup.zip"
 CONFLUENCE_ZIP = "Confluence-space-export-{space}.zip"
 CONFLUENCE_PACKAGE = "com.atlassian.confluence.pages"
+#: A Confluence space key; it becomes part of a file name, so nothing else gets through.
+SPACE_KEY = re.compile(r"[A-Z][A-Z0-9]{0,31}")
+#: Characters XML 1.0 does not allow, which ElementTree would write unchanged.
+_XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 class CorpusError(Exception):
     """The YAML corpus is unusable."""
+
+
+def _check_text(value: Any, where: str) -> None:
+    """Refuse a text (key or value, at any depth) with a character XML cannot hold."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _check_text(key, where)
+            _check_text(item, f"{where}.{key}")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            _check_text(item, f"{where}[{i}]")
+    elif isinstance(value, str) and _XML_ILLEGAL.search(value):
+        # The position only: the text itself is not printed.
+        raise CorpusError(f"{where}: holds a control character that XML does not allow")
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -53,7 +75,20 @@ def _load(path: Path) -> dict[str, Any]:
         raise CorpusError(f"{path}: unreadable: {exc}") from exc
     if not isinstance(data, dict):
         raise CorpusError(f"{path}: the top level must be a mapping")
+    _check_text(data, path.name)
     return data
+
+
+def _mappings(value: Any, what: str) -> list[Mapping[str, Any]]:
+    """``value`` as a list of mappings; a CorpusError for anything else."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise CorpusError(f"'{what}' must be a list")
+    for i, entry in enumerate(value, start=1):
+        if not isinstance(entry, dict):
+            raise CorpusError(f"{what} #{i} is not a mapping")
+    return value
 
 
 def _xml_bytes(root: ET.Element) -> bytes:
@@ -81,15 +116,17 @@ def jira_entities(data: Mapping[str, Any]) -> bytes:
     issues = data.get("issues") or []
     if not isinstance(projects, list) or not isinstance(issues, list) or not issues:
         raise CorpusError("issues.yaml needs 'projects:' and a non-empty 'issues:' list")
+    projects = _mappings(projects, "project")
+    issues = _mappings(issues, "issue")
     root = ET.Element("entity-engine-xml")
     project_ids: dict[str, str] = {}
-    for i, project in enumerate(projects, start=1):
-        key = str(project.get("key") or "").strip()
+    for i, entry in enumerate(projects, start=1):
+        key = str(entry.get("key") or "").strip()
         if not key:
             raise CorpusError(f"project #{i} needs a 'key'")
         project_ids[key] = str(10000 + i)
         ET.SubElement(
-            root, "Project", id=project_ids[key], key=key, name=str(project.get("name") or key)
+            root, "Project", id=project_ids[key], key=key, name=str(entry.get("name") or key)
         )
 
     lookups: dict[str, dict[str, str]] = {"IssueType": {}, "Status": {}, "Priority": {}}
@@ -131,7 +168,7 @@ def jira_entities(data: Mapping[str, Any]) -> bytes:
             updated=str(issue.get("updated") or created),
         )
         ET.SubElement(element, "description").text = str(issue.get("description") or "").strip()
-        for comment in issue.get("comments") or []:
+        for comment in _mappings(issue.get("comments"), f"{key} comment"):
             comment_id += 1
             action = ET.SubElement(
                 root,
@@ -223,9 +260,15 @@ def build_confluence(corpus: Path, out: Path) -> list[Path]:
     pages = data.get("pages") or []
     if not isinstance(spaces, list) or not isinstance(pages, list) or not pages:
         raise CorpusError("pages.yaml needs 'spaces:' and a non-empty 'pages:' list")
-    keys = [str(s.get("key") or "").strip() for s in spaces]
+    spaces = _mappings(spaces, "space")
+    pages = _mappings(pages, "page")
+    keys = [s.get("key") for s in spaces]
     if not all(keys):
         raise CorpusError("every space needs a 'key'")
+    for i, key in enumerate(keys, start=1):
+        # Checked as written: the key goes into a file name unchanged.
+        if not isinstance(key, str) or not SPACE_KEY.fullmatch(key):
+            raise CorpusError(f"space #{i}: the key must match ^[A-Z][A-Z0-9]{{0,31}}$")
     ids = [str(p.get("id") or "").strip() for p in pages]
     if not all(ids) or len(set(ids)) != len(ids):
         raise CorpusError("every page needs a unique 'id'")

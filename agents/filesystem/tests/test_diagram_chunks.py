@@ -119,6 +119,25 @@ def test_tilde_fences_longer_closers_and_the_info_string_are_recognised() -> Non
     assert "\n".join(s for s, _ in segments) == text
 
 
+@pytest.mark.parametrize("indent", ["\t", " \t", "    "])
+def test_a_fence_indented_past_three_columns_does_not_close_the_block(indent: str) -> None:
+    # CommonMark: a tab is not "up to three spaces", so it is content, as it is for the opener.
+    text = f"```mermaid\ngraph TD\n{indent}```\nA --> B\n```\nAfter"
+
+    segments = split_mermaid_blocks(text)
+
+    assert segments == [
+        (f"```mermaid\ngraph TD\n{indent}```\nA --> B\n```", True),
+        ("After", False),
+    ]
+
+
+def test_a_closing_fence_may_carry_trailing_whitespace_and_a_carriage_return() -> None:
+    text = "```mermaid\r\ngraph TD\r\n   ``` \t\r\nAfter"
+
+    assert [is_diagram for _, is_diagram in split_mermaid_blocks(text)] == [True, False]
+
+
 # --- through the index manager -------------------------------------------------------------
 
 

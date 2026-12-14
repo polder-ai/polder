@@ -3,7 +3,9 @@
 Polder can answer a question about a diagram when the diagram is text: a
 [Mermaid](https://mermaid.js.org/) block in a Markdown file, such as an `erDiagram` of database
 tables or a `flowchart` of a process. When an answer contains a Mermaid block, the chat draws it.
-Both work offline: the drawing library ships with Polder and loads nothing from the internet.
+Both work offline: the drawing library ships with Polder, and a diagram that would make the
+browser load an image, a link, or a style from a URL is left as code (see
+[Diagrams in the chat](#diagrams-in-the-chat)).
 
 ## Ask about a diagram in your documents
 
@@ -44,8 +46,16 @@ untrusted:
 
 - Mermaid runs in its strict mode: no links, click handlers, or HTML in labels. A diagram cannot
   switch that off with its own settings (`%%{init}%%` or front matter).
+- Some Mermaid syntax makes the browser load a URL while the diagram is laid out, before it can
+  be cleaned: an image node (`A@{ img: "…" }`), an icon in a sequence diagram's `properties`, and
+  CSS in `style`, `classDef`, or `linkStyle` lines and in C4 `Update…Style` calls. The chat checks
+  the text first and leaves such a block as code: shape data with an `img` key or a URL, a URL in
+  a `click`, `href`, or `link` line, and `url(`, `image-set`, `image(`, or a backslash in a style
+  line, a directive, or front matter. Mermaid never sees it.
 - The drawing is cleaned before it is shown: no scripts, event handlers, links, embedded HTML,
-  images, or references to anything outside the diagram. Its styles cannot reach the rest of the
+  images, or references to anything outside the diagram. A style or attribute whose CSS could
+  load something (a `url()` to anything but the diagram itself, `image-set()` and the other image
+  functions, `@import`, or a CSS escape) is removed whole. Its styles cannot reach the rest of the
   page.
 - The web app's Content-Security-Policy blocks images and fonts from other sites as a last layer.
 
