@@ -11,7 +11,8 @@
  *                 error); the job's progress and errors
  *   3. branding   optional: names, colors through the contrast gate, the logo
  *   4. folder     POST /api/setup/folder, or keep the sample documents; its warnings
- *   5. finish     POST /api/setup/finish, then the reload and the services in the status
+ *   5. finish     the answer language (PUT /api/settings, #431), POST /api/setup/finish, then
+ *                 the reload and the services in the status
  *   6. index      POST /api/setup/index; then on to the chat
  *
  * The step is derived from the status every time (setup.state.ts), so a reload of the page
@@ -59,6 +60,7 @@ import { CodeTextComponent } from '../admin/code-text.component';
 import { SetupApiError, SetupApiService } from './setup-api.service';
 import { SetupBrandingComponent } from './setup-branding.component';
 import { SetupJobComponent } from './setup-job.component';
+import { SetupLanguageComponent } from './setup-language.component';
 import {
   PACK_SEARCH_IDLE,
   PACK_SEARCH_MAX_MS,
@@ -162,6 +164,7 @@ function restartedServices(job: SetupJob): string[] {
     ThemeToggleComponent,
     SetupBrandingComponent,
     SetupJobComponent,
+    SetupLanguageComponent,
     IndexStatusComponent,
   ],
   template: `
@@ -631,6 +634,7 @@ function restartedServices(job: SetupJob): string[] {
                     }
                   </dd>
                 </dl>
+                <pl-setup-language />
                 <section class="benchmark" data-testid="benchmark">
                   <p>{{ 'setup.steps.finish.benchmark.body' | transloco }}</p>
                   @if (benchJob(); as bj) {
@@ -1281,6 +1285,8 @@ export class SetupPageComponent {
   });
 
   private readonly heading = viewChild<ElementRef<HTMLElement>>('stepHeading');
+  /** The finish step's answer language (#431), saved before setup finishes. */
+  private readonly answerLanguage = viewChild(SetupLanguageComponent);
 
   private readonly statusPoller: Poller;
   private readonly jobPoller: Poller;
@@ -1704,6 +1710,8 @@ export class SetupPageComponent {
 
   protected async finish(): Promise<void> {
     await this.act(async () => {
+      const language = this.answerLanguage();
+      if (language && !(await language.save())) return;
       if (!(await this.addStartMenuShortcut())) return;
       await this.api.finish(this.abort.signal);
       this.memory.update((m) => ({ ...m, finishRequested: true }));

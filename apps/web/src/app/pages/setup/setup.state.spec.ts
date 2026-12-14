@@ -6,6 +6,7 @@
  */
 
 import {
+  type AppSettingsResponse,
   SETUP_JOB_ID_PATTERN,
   type SetupHardwareResult,
   type SetupJob,
@@ -23,6 +24,7 @@ import {
   STATUS_POLL_STOPS,
   type StatusView,
   type WizardMemory,
+  answerLanguageUpdate,
   deriveStep,
   downloadFigures,
   pollFailure,
@@ -38,6 +40,7 @@ import {
   notRecommended,
   packSearchFailure,
   pastedPath,
+  proposedAnswerLanguage,
   pathProblem,
   pathReason,
   percentDone,
@@ -433,6 +436,64 @@ describe('profileChoices and hardwareResult', () => {
     };
     expect(folderWarnings(job)).toEqual(['on a network share']);
     expect(folderWarnings(null)).toEqual([]);
+  });
+});
+
+describe('the answer language (#431)', () => {
+  function settings(
+    language: 'en' | 'nl',
+    over: Partial<Pick<AppSettingsResponse, 'overridden' | 'locked'>> = {},
+  ): AppSettingsResponse {
+    return {
+      settings: {
+        branding: {
+          productName: 'Polder AI',
+          colors: {
+            light: { accent: '#1d4ed8', secondary: '#0f766e' },
+            dark: { accent: '#93c5fd', secondary: '#5eead4' },
+          },
+        },
+        assistant: { name: 'Berta', gender: 'female' },
+        language,
+        projects: { maxFileSizeMb: 25 },
+      },
+      overridden: [],
+      locked: false,
+      ...over,
+    };
+  }
+
+  it('proposes the page language while polder.yaml has the shipped en', () => {
+    expect(proposedAnswerLanguage(settings('en'), 'nl')).toBe('nl');
+    expect(proposedAnswerLanguage(settings('en'), 'en')).toBe('en');
+  });
+
+  it('keeps a saved language, also when the page shows another one', () => {
+    const saved = settings('en', { overridden: ['language'] });
+    expect(proposedAnswerLanguage(saved, 'nl')).toBe('en');
+    expect(proposedAnswerLanguage(settings('nl', { overridden: ['language'] }), 'en')).toBe('nl');
+  });
+
+  it('keeps another language than en from polder.yaml', () => {
+    expect(proposedAnswerLanguage(settings('nl'), 'en')).toBe('nl');
+  });
+
+  it('proposes the language that applies while the settings are locked', () => {
+    expect(proposedAnswerLanguage(settings('en', { locked: true }), 'nl')).toBe('en');
+  });
+
+  it('falls back to the language that applies for a page language without answers', () => {
+    expect(proposedAnswerLanguage(settings('en'), 'de')).toBe('en');
+  });
+
+  it('writes only a language that changes the one that applies, never while locked', () => {
+    expect(answerLanguageUpdate(settings('en'), 'nl')).toEqual({ language: 'nl' });
+    expect(answerLanguageUpdate(settings('nl', { overridden: ['language'] }), 'en')).toEqual({
+      language: 'en',
+    });
+    expect(answerLanguageUpdate(settings('en'), 'en')).toBeNull();
+    expect(answerLanguageUpdate(settings('nl', { overridden: ['language'] }), 'nl')).toBeNull();
+    expect(answerLanguageUpdate(settings('en', { locked: true }), 'nl')).toBeNull();
   });
 });
 

@@ -154,7 +154,7 @@
       "title": "{{ product }} is geïnstalleerd",
       "body": "De installatie is eerder afgerond. {{ product }} draait.",
       "changeTitle": "Later iets veranderen",
-      "changeBranding": "De naam, de kleuren, het logo en de assistent: Beheer → Instellingen.",
+      "changeBranding": "De naam, de kleuren, het logo, de assistent en de taal van de antwoorden: Beheer → Instellingen.",
       "changeFolder": "De documentenmap: hieronder, of later via Beheer → Documentenmap. {{ product }} start de documentenagent zelf opnieuw als je de map wijzigt.",
       "changeModels": "Het hardwareprofiel of de modellen: stop {{ product }}, verwijder `state.json` in je gegevensmap van Polder en start {{ product }} opnieuw; dan opent deze wizard. In een ontwikkelkopie: `python3 tools/setup.py --profile auto`.",
       "folderTitle": "Documentenmap",
@@ -170,6 +170,13 @@
     "look": "Logo en kleuren",
     "save": "Opslaan en verder",
     "skip": "Deze stap overslaan"
+  },
+  "language": {
+    "label": "Taal van de antwoorden",
+    "hint": "De taal waarin de assistent antwoordt, ook als iemand de webapp in een andere taal gebruikt. Je kunt dit later veranderen onder Beheer → Instellingen.",
+    "locked": "De instellingen zijn vergrendeld in polder.yaml (settings.locked), dus de taal van de antwoorden kan hier niet veranderen.",
+    "unknown": "De taal van de antwoorden kon niet worden gelezen. De installatie gaat door; stel hem later in onder Beheer → Instellingen.",
+    "failed": "De taal van de antwoorden is niet opgeslagen:"
   },
   "job": {
     "step": "Stap {{ index }} van {{ steps }}:",

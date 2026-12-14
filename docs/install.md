@@ -256,7 +256,8 @@ above, then start Polder again.
     Polder: the window explains the mark, prints the command, and waits for Return.
 
 A window prints what Polder does. After a short wait your browser opens the **setup wizard**. The
-wizard guides you through the rest of the setup, including the models; see
+wizard guides you through the rest of the setup, including the models and the language Polder
+answers in (it proposes the language of your browser); see
 [Setup wizard](operations/setup-wizard.md) for each step.
 
 Polder keeps running in the background after you close the window or the browser tab. It listens

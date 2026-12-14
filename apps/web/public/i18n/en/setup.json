@@ -154,7 +154,7 @@
       "title": "{{ product }} is set up",
       "body": "Setup was finished before. {{ product }} is running.",
       "changeTitle": "Change things later",
-      "changeBranding": "The name, colors, logo, and the assistant: Administration → Settings.",
+      "changeBranding": "The name, colors, logo, the assistant, and the answer language: Administration → Settings.",
       "changeFolder": "The documents folder: below, or later through Administration → Documents folder. {{ product }} restarts its documents agent by itself when you change it.",
       "changeModels": "The hardware profile or the models: stop {{ product }}, delete `state.json` in your Polder data folder, and start {{ product }} again; this wizard then opens. In a developer checkout, run `python3 tools/setup.py --profile auto`.",
       "folderTitle": "Documents folder",
@@ -170,6 +170,13 @@
     "look": "Logo and colors",
     "save": "Save and continue",
     "skip": "Skip this step"
+  },
+  "language": {
+    "label": "Answer language",
+    "hint": "The language the assistant answers in, also when someone uses the web app in another language. You can change it later under Administration → Settings.",
+    "locked": "Settings are locked in polder.yaml (settings.locked), so the answer language cannot be changed here.",
+    "unknown": "The answer language could not be read. Setup goes on; set it later under Administration → Settings.",
+    "failed": "The answer language was not saved:"
   },
   "job": {
     "step": "Step {{ index }} of {{ steps }}:",

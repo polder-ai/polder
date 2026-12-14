@@ -33,8 +33,12 @@
 
 import { InjectionToken } from '@angular/core';
 import {
+  APP_LANGUAGES,
   SETUP_JOB_ID_PATTERN,
   SETUP_MAX_PATH_LENGTH,
+  type AppLanguage,
+  type AppSettingsResponse,
+  type AppSettingsUpdate,
   type FoundPack,
   type SetupFindPacksResult,
   type SetupHardwareResult,
@@ -365,6 +369,49 @@ const PATH_REASONS: readonly (readonly [RegExp, string])[] = [
 export function pathReason(reason: string): I18nText {
   const known = PATH_REASONS.find(([pattern]) => pattern.test(reason));
   return i18nText(known ? known[1] : 'setup.path.refused');
+}
+
+/* ---- the answer language (#431) ------------------------------------------------------- */
+
+/** The answer language polder.example.yaml ships, and the gateway's default without one. */
+export const DEFAULT_ANSWER_LANGUAGE: AppLanguage = 'en';
+
+export function isAnswerLanguage(value: unknown): value is AppLanguage {
+  return typeof value === 'string' && (APP_LANGUAGES as readonly string[]).includes(value);
+}
+
+/**
+ * The answer language the finish step proposes, from GET /api/settings and the page language:
+ *
+ *   - a saved one (`overridden`: an admin, or this wizard before, saved it): that one, so running
+ *     the wizard again after an update keeps it;
+ *   - settings locked: the one that applies, since the wizard cannot change it;
+ *   - another language than DEFAULT_ANSWER_LANGUAGE from polder.yaml or POLDER_LANGUAGE: that one,
+ *     because someone chose it;
+ *   - otherwise (`en`, as polder.example.yaml ships, cannot be told from "not chosen"): the page
+ *     language, which follows the browser.
+ */
+export function proposedAnswerLanguage(
+  settings: AppSettingsResponse,
+  pageLang: string,
+): AppLanguage {
+  const current = settings.settings.language;
+  if (settings.locked || settings.overridden.includes('language')) return current;
+  if (current !== DEFAULT_ANSWER_LANGUAGE) return current;
+  return isAnswerLanguage(pageLang) ? pageLang : current;
+}
+
+/**
+ * The body of PUT /api/settings that saves `choice` as the platform language (the write of
+ * Administration → Settings), or null when it would change nothing: locked settings, or the
+ * language that applies already. polder.yaml then stays in charge of an unchanged language.
+ */
+export function answerLanguageUpdate(
+  settings: AppSettingsResponse,
+  choice: AppLanguage,
+): AppSettingsUpdate | null {
+  if (settings.locked || choice === settings.settings.language) return null;
+  return { language: choice };
 }
 
 /* ---- model packs on this computer ----------------------------------------------------- */

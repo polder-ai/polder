@@ -14,6 +14,9 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { TranslocoService } from '@jsverse/transloco';
 import type {
+  AppLanguage,
+  AppSettingKey,
+  AppSettingsResponse,
   FoundPack,
   SetupHardwareResult,
   SetupJob,
@@ -166,6 +169,30 @@ function progress(over: Partial<SetupJobProgress> = {}): SetupJobProgress {
 }
 
 const ok = (body: unknown, code = 200): Reply => ({ status: code, body });
+
+/** GET /api/settings as the gateway answers it, with the language that applies. */
+function appSettings(
+  language: AppLanguage,
+  overridden: AppSettingKey[] = [],
+  locked = false,
+): AppSettingsResponse {
+  return {
+    settings: {
+      branding: {
+        productName: 'Polder AI',
+        colors: {
+          light: { accent: '#1d4ed8', secondary: '#0f766e' },
+          dark: { accent: '#93c5fd', secondary: '#5eead4' },
+        },
+      },
+      assistant: { name: 'Berta', gender: 'female' },
+      language,
+      projects: { maxFileSizeMb: 25 },
+    },
+    overridden,
+    locked,
+  };
+}
 
 /** The fake gateway: one answer per `METHOD /path`, every call recorded. */
 class Gateway {
@@ -1451,6 +1478,106 @@ describe('SetupPageComponent', () => {
       '/api/setup/start-menu-shortcut',
       '/api/setup/finish',
     ]);
+  });
+
+  /* ---- the answer language (#431) ---- */
+
+  /** The finish step of a ready install, with the settings the gateway answers. */
+  async function finishStep(settings: Reply, lang: 'en' | 'nl'): Promise<void> {
+    gateway.status(ready({ folder: { state: 'set', path: '/docs' } }));
+    gateway.on('GET /api/settings', settings);
+    gateway.on('POST /api/setup/finish', ok({ reload: 'started' }, 202));
+    render();
+    TestBed.inject(LanguageService).set(lang);
+    await until(() => step() === 'finish', 'the finish step');
+  }
+
+  const answerLanguage = () => q<HTMLSelectElement>('answer-language');
+  const finished = () => gateway.calls.some((c) => c.path === '/api/setup/finish');
+  const settingsWrites = () => gateway.calls.filter((c) => c.method === 'PUT');
+
+  it('saves the page language as the answer language before it finishes, in a Dutch browser (#431)', async () => {
+    gateway.on('PUT /api/settings', () => {
+      expect(finished()).toBe(false);
+      return ok(appSettings('nl', ['language']));
+    });
+    await finishStep(ok(appSettings('en')), 'nl');
+    await until(() => answerLanguage()?.value === 'nl', 'the proposed language');
+    expect(el().textContent).toContain('Taal van de antwoorden');
+
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites().map((c) => [c.path, c.body])).toEqual([
+      ['/api/settings', { language: 'nl' }],
+    ]);
+  });
+
+  it('writes nothing for an English browser on the shipped en (#431)', async () => {
+    await finishStep(ok(appSettings('en')), 'en');
+    await until(() => answerLanguage()?.value === 'en', 'the proposed language');
+
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites()).toEqual([]);
+  });
+
+  it('saves the language the admin picks instead of the proposal (#431)', async () => {
+    gateway.on('PUT /api/settings', ok(appSettings('en', ['language'])));
+    await finishStep(ok(appSettings('nl', ['language'])), 'nl');
+    await until(() => answerLanguage()?.value === 'nl', 'the saved language');
+
+    answerLanguage()!.value = 'en';
+    answerLanguage()!.dispatchEvent(new Event('change'));
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites().map((c) => c.body)).toEqual([{ language: 'en' }]);
+  });
+
+  it('keeps a saved language on a new run of the wizard, whatever the page language (#431)', async () => {
+    await finishStep(ok(appSettings('en', ['language'])), 'nl');
+    await until(() => answerLanguage()?.value === 'en', 'the saved language');
+
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites()).toEqual([]);
+  });
+
+  it('shows the language read-only and writes nothing while settings are locked (#431)', async () => {
+    await finishStep(ok(appSettings('en', [], true)), 'nl');
+    await until(() => answerLanguage()?.value === 'en', 'the language that applies');
+    expect(answerLanguage()!.disabled).toBe(true);
+
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites()).toEqual([]);
+  });
+
+  it('stops the finish and says why when the language is refused (#431)', async () => {
+    let refuse = true;
+    gateway.on('PUT /api/settings', () =>
+      refuse ? { status: 503, body: { statusCode: 503 } } : ok(appSettings('nl', ['language'])),
+    );
+    await finishStep(ok(appSettings('en')), 'nl');
+    await until(() => answerLanguage()?.value === 'nl', 'the proposed language');
+
+    await click('finish');
+    await until(() => q('answer-language-failed') !== null, 'the failure');
+    expect(finished()).toBe(false);
+
+    refuse = false;
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites().map((c) => c.body)).toEqual([{ language: 'nl' }, { language: 'nl' }]);
+  });
+
+  it('goes on without the language when the settings cannot be read (#431)', async () => {
+    await finishStep({ status: 503, body: { statusCode: 503 } }, 'nl');
+    await until(() => q('answer-language-unknown') !== null, 'the note');
+    expect(answerLanguage()).toBeNull();
+
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites()).toEqual([]);
   });
 
   it('hints to retry or untick the box when run-all refuses the shortcut job with 409 (#234)', async () => {

@@ -31,11 +31,30 @@ routes do not exist, and the page says that the operators set up such an install
 | Models | Installs the profile's models: download them, or import a model pack. See below. | only the download |
 | Branding | Optional: product name, assistant name, logo, and the four brand colors, through the same contrast check as **Administration > Settings** ([Settings](settings.md)), and the largest file people can add to a project (25 MB by default, at most 100). | none |
 | Documents | Points the documents agent at a folder on this computer, or keeps the sample documents for now. When `POLDER_FILESYSTEM_ROOT` is set, the step shows that folder, labeled as set by the variable. | none |
-| Start | Finishes setup: the supervisor starts every service for the chosen profile. The wizard waits until the documents agent, the language model, and the embeddings answer. In a Windows install folder, a box (ticked by default) first adds Polder to your Start menu, as `.\Polder.cmd shortcut` does ([Install](../install.md#windows-start-polder-from-the-start-menu)): the supervisor writes the shortcut for its own folder, so the browser sends no path (`POST /api/setup/start-menu-shortcut`, no body). | none |
+| Start | Asks for the **answer language** (see below), then finishes setup: the supervisor starts every service for the chosen profile. The wizard waits until the documents agent, the language model, and the embeddings answer. In a Windows install folder, a box (ticked by default) first adds Polder to your Start menu, as `.\Polder.cmd shortcut` does ([Install](../install.md#windows-start-polder-from-the-start-menu)): the supervisor writes the shortcut for its own folder, so the browser sends no path (`POST /api/setup/start-menu-shortcut`, no body). | none |
 | Indexing | Starts indexing the documents folder and shows how far it is. You can ask questions while it runs. | none |
 
 Then the wizard sends you to the chat. Answers grow as documents are indexed: a question asked
 early may find more after indexing has finished.
+
+### Answer language
+
+The web app shows its texts in the browser's language, but the answers follow the platform
+`language` setting ([Settings](settings.md)). The Start step therefore asks for the **Answer
+language** (English or Dutch) and proposes one:
+
+- a language already saved under **Administration > Settings**, for example by an earlier run of
+  the wizard: that one, so running the wizard again after an update keeps it;
+- with `settings.locked: true` in `polder.yaml`: the language that applies, read-only;
+- a language other than `en` in `polder.yaml` (or `POLDER_LANGUAGE`): that one;
+- otherwise (`en`, as `polder.example.yaml` ships it): the language of the wizard page, which
+  follows the browser.
+
+**Finish setup and start** saves the choice the way **Administration > Settings** does
+(`PUT /api/settings`), so fusion's prompt and the fixed answers of the gateway follow it. It
+saves only a language that differs from the one that applies, so an unchanged `polder.yaml` value
+stays in charge. You can change the language later under **Administration > Settings**. If the
+wizard cannot read the settings, it says so and finishes without saving a language.
 
 ### Documents folder
 
@@ -228,7 +247,8 @@ computer. After setup, the services run offline.
 
 Once setup is finished, `/setup` shows that Polder is set up and how to change things:
 
-- **Product name, colors, logo, assistant:** **Administration > Settings**, at any time.
+- **Product name, colors, logo, assistant, answer language:** **Administration > Settings**, at
+  any time.
 - **Older Office files (an installed LibreOffice):** **Administration > Settings > Older Office
   files**, in single-user mode ([Settings](settings.md#older-office-files-an-installed-libreoffice)).
   The wizard itself has no step for it.
