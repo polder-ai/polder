@@ -1,0 +1,246 @@
+# 0025. Agent contract v1 and registry
+
+- **Status:** Proposed. The defaults under [Decisions to confirm](#decisions-to-confirm) are for
+  the maintainer to confirm.
+- **Date:** 2026-12-14
+
+## Context
+
+Polder has three agents: `filesystem`, `confluence`, and `jira`. Each ships an `agent.yaml`
+manifest, and the maintenance tools in `tools/` find agents through it
+(`tools/agent_discovery.py`). Everything else names the three agents in code
+([#281](https://github.com/polder-ai/polder/issues/281)):
+
+- **The gateway** has one hand-written client per agent (`apps/api/src/gateway/*.client.ts`), one
+  DI token per agent, and a fixed `agents: { confluence, jira, filesystem }` block in its
+  configuration with each default port written out.
+- **The shared types** fix the list: `AGENT_SOURCES`, the `agent.<source>.*` stream phases, and
+  the sources that access roles grant are unions of the three names.
+- **The HTTP APIs differ.** They have the same purpose and different shapes:
+
+  | | filesystem | confluence | jira |
+  |---|---|---|---|
+  | Search filter | `domains` | `space_keys` | `project_keys` |
+  | Search response | `{hits: [...]}` | `{sources: [...]}` | `{hits: [...], deeplink_base}` |
+  | Hit text | `chunk` | `snippet` (300 characters) | `chunk` |
+  | `POST /ask` | synchronous | queued; poll `GET /job/{id}` | synchronous |
+  | Liveness | `GET /healthz` | `GET /status` (queue state) | `GET /healthz` |
+  | Error body | `{detail}` | `{error}` | `{detail}` |
+
+- **Document metadata is uneven.** The filesystem agent returns `created_at` and `modified_at`;
+  Jira returns `updated` in the backup's own format and keeps the reporter in its database;
+  Confluence returns neither. No agent returns an author or an access list.
+- **Two earlier drafts disagree.** The [architecture overview](../architecture/overview.md)
+  sketches `POST /v1/search` and a snake_case `Document`. `packages/shared-types` has a camelCase
+  `SearchHit` (`docId`, `modifiedAt`) for the same route. Nothing serves or calls either.
+
+Adding a fourth agent therefore touches the gateway, the shared types, the web app, and the
+tooling ([CONTRIBUTING.md, Adding an agent](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#adding-an-agent)).
+Document-level access control ([#289](https://github.com/polder-ai/polder/issues/289)) needs an
+access list on every hit, and there is no field to carry it.
+
+## Decision
+
+**An agent is a directory under `agents/` with a manifest. Every agent serves one versioned HTTP
+API, described in OpenAPI and checked by one shared contract test suite. Every hit carries a
+common `Document`. The gateway learns which agents exist from the manifests and reaches them over
+loopback, as today.**
+
+### The manifest
+
+`agents/<id>/agent.yaml` keeps its current fields and adds three. The manifest describes the
+agent; `polder.yaml` and the agent's own configuration still decide how it runs.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Matches `AGENT_ID_PATTERN` (`^[a-z][a-z0-9-]*$`) and the directory name. The source name in snippets, access roles, stream phases, and media URLs. |
+| `display_name` | yes | Shown in the web app until a translation exists. The field the manifests already use; not renamed to `name`. |
+| `version` | yes | The agent's own version (its package version). |
+| `contract` | yes, new | The contract version the agent serves, `MAJOR.MINOR`: `"1.0"` for this ADR. |
+| `capabilities` | yes | What the agent offers. HTTP capabilities: `search` (required), `ask`, `media`, `index-status`, `admin`, and the gateway-only `projects`, `uploads`, `ephemeral`. Not HTTP: `ingest`. |
+| `port` | yes | The default port. The agent binds it on loopback; the manifest never names a host. |
+| `auth` | no, new | Routes the agent protects with a per-run bearer token: `{token_env, paths}`, for example `{token_env: POLDER_FILESYSTEM_PROJECTS_TOKEN, paths: [/projects, /uploads, /ephemeral]}`. Names the variable, never holds a token. |
+| `default_enabled` | no, new | Whether the gateway queries the agent without an `agents.<id>` block in `polder.yaml`. Default `false`; `true` for the three built-in agents, so nothing changes for an existing installation. |
+| `description`, `shard_unit`, `entrypoints`, `config_example`, `config_env`, `languages` | as today | Unchanged. |
+| `health` | deprecated | Contract v1 fixes liveness at `GET /healthz`. Read only for agents that declare no `contract`. |
+
+Unknown fields are allowed, so a newer manifest still loads in an older gateway.
+
+### Discovery
+
+- **At startup, from the installation.** The gateway reads `agents/*/agent.yaml` under the
+  project root it already resolves (`POLDER_ROOT`, else the nearest ancestor with a root marker;
+  the same rule as `polder_sdk.profile.project_root`). In a packaged build that is the bundle's
+  `agents/` folder. A configured list, `agents.manifests` in `polder.yaml`, replaces the scan for
+  deployments that keep agents elsewhere. The gateway never reads manifests from the data
+  directory or from any folder users can upload into.
+- **No network discovery.** No mDNS, no port scan, no registry service, no reload at runtime. A
+  new agent needs a gateway restart, as a configuration change does today.
+- **Where the gateway sends requests does not change.** The endpoint comes from
+  `agents.<id>.endpoint` in `polder.yaml`, else `http://127.0.0.1:<port>` from the manifest.
+  A manifest has no host field, so adding a file under `agents/` cannot make the gateway send a
+  question to another machine. Agents keep refusing non-loopback binds (`polder_sdk.net`).
+- **Which agents are queried.** A discovered agent is queried when `polder.yaml` has an
+  `agents.<id>` block without `enabled: false`, or when the manifest says `default_enabled: true`
+  and `polder.yaml` does not disable it. Access roles then decide per user, as today.
+- **Bad manifests stop nothing else.** A manifest that does not parse, has an invalid or
+  duplicate `id`, or declares a contract major the gateway does not support is skipped with one
+  error line in the log naming the file. The other agents start. `polder doctor` reports it.
+- **The running agent must agree.** The gateway checks `GET /healthz` before it queries an agent
+  and treats an agent whose `agent` or `contract` differs from its manifest as unavailable, the
+  same as one that does not answer.
+
+The supervisor (`tools/run-all.py`) and setup read the same manifests in a later step; they
+already discover agents for maintenance.
+
+### The HTTP API, v1
+
+The contract is [`docs/contracts/agent-api.openapi.yaml`](../contracts/agent-api.openapi.yaml)
+(OpenAPI 3.1). In short:
+
+| Route | Capability | Notes |
+|---|---|---|
+| `GET /healthz` | every agent | Unversioned, so a supervisor can probe an agent without knowing its contract. Returns `status`, `agent`, `version`, `contract`. |
+| `POST /v1/search` | `search`, required | `{query, top_k?, shards?}` → `{hits: [SearchHit]}`. Retrieval only. |
+| `POST /v1/ask` | `ask` | `{question, top_k?, shards?}` → `{answer, sources: [SearchHit]}`, synchronous. The gateway does not use it; it runs fusion over `/v1/search`. |
+| `GET /v1/media/{media_id}` | `media` | Image bytes by sha256, `?w=` for a thumbnail, immutable caching. Unknown and malformed ids give the same 404. |
+| `GET /v1/status` | `index-status` | `{index: {run, roots?, uploads_folder?}}`, the filesystem agent's `index` block today. |
+| `POST /v1/admin/run`, `POST /v1/admin/rebuild-index` | `admin` | `X-API-Key`; disabled (403) without a configured key, as today. |
+
+Common rules:
+
+- **snake_case on the wire**, in requests and responses, like every agent route today. The
+  gateway maps to its own camelCase types, as it does for the index status. The draft camelCase
+  `SearchHit` in `packages/shared-types` is replaced by the v1 shapes when the gateway moves to
+  `/v1`.
+- **One filter, `shards`.** It replaces `domains`, `space_keys`, and `project_keys`: absent or
+  `null` lets the agent route the query, `[]` searches every shard, a list restricts to those
+  shards. A shard is what the manifest's `shard_unit` names.
+- **One hit shape.** `n` (1-based rank, the `[n]` of a citation), `score` (higher is better,
+  comparable within one agent only), `text` (the chunk), `chunk_index`, `shard`, `document` (the
+  `Document` below), `images` (always present, maybe empty), and `extra` for agent-specific
+  values.
+- **Errors** are `{"detail": "..."}` in English with a status code; request validation is
+  FastAPI's 422. `top_k` is 1 to 50 for search and 1 to 20 for ask.
+- **`X-Request-ID`** is accepted on every route and used only for log correlation.
+- **No new authentication on read routes.** Search, ask, media, and status stay
+  unauthenticated on loopback, as today; the token rule of ADR 0017 is unchanged.
+
+### Versioning and compatibility
+
+- The contract version is `MAJOR.MINOR`. It appears in the manifest (`contract`), in
+  `GET /healthz`, and as the OpenAPI `info.version`. Routes carry the major (`/v1/`).
+- **A minor version only adds**: an optional request field, a response field, a capability, or a
+  route behind a capability. Consumers ignore response fields they do not know; agents ignore
+  request fields they do not know.
+- **A field that narrows a result needs a capability.** An agent that ignores an unknown filter
+  returns more than was asked for. A request field that restricts what an agent may return (an
+  access filter for #289, a date filter for #437) is therefore introduced with a capability, and
+  the gateway sends it only to agents that declare that capability. For other agents it filters
+  the hits itself or does not query them. The same lesson as `AskRequest` in
+  [ADR 0024](0024-files-in-a-saved-conversation.md).
+- **A breaking change is a new major** with a new prefix (`/v2/`). An agent serves both majors for
+  at least one minor release of Polder; the gateway uses the highest major that both support.
+- **The unversioned routes of today** (`/search`, `/ask`, `/job/{id}`, `/media/{id}`, `/status`,
+  `/api/run`, `/api/rebuild-index`) stay until the gateway calls only `/v1`. They are removed in
+  the next minor release after that, with a changelog entry.
+- The contract test suite checks an agent against the contract version its manifest declares.
+
+### The common Document
+
+Every hit carries the document it came from. The type is the same in the OpenAPI description, in
+`polder_sdk.document.Document` (Python), and in `AgentDocument` in `packages/shared-types`
+(TypeScript; `Document` is a DOM type there).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string, non-empty | Stable within the agent; the agent's `doc_key`. Opaque to everyone else. |
+| `title` | string | Display title. |
+| `source_url` | string or null | Where the user opens the document: an http(s) or `file:` URI, or the UNC or drive path the filesystem agent's `links` setting selects. Data, not markup: a consumer checks the scheme before it renders a link. |
+| `path` | string or null | Human-readable location: a file path, a space and page title, an issue key. |
+| `author` | string or null | The creator or reporter, as the source system records it. |
+| `created_at` | timestamp or null | RFC 3339 date and time with an offset (`2026-03-01T09:30:00Z`). A date alone is not accepted. |
+| `modified_at` | timestamp or null | Same format. |
+| `access` | object or null | Who may see the document in the source system: `{users: [...], groups: [...]}`. |
+
+- **Every field is present.** `null` means the source does not record it. That makes a forgotten
+  field a contract test failure instead of a silent gap.
+- **Access list semantics.** `null` means the source records no access list: the gateway's
+  per-source rule applies, as today. A present list is an allow-list: a user listed in `users` or
+  a member of a group in `groups` may see the document. Two empty lists mean nobody may, which
+  fails closed. Names are those of the source system. Mapping them to Polder identities and
+  filtering by them is [#289](https://github.com/polder-ai/polder/issues/289); this ADR only
+  carries them. Until #289, no consumer filters by `access`.
+- **Data, not instructions.** Titles, authors, and paths come from documents and reach prompts
+  and pages only as escaped data, like snippet text today.
+- **Logging.** Agents never log document fields above debug level, as for queries.
+
+### What stays agent-specific
+
+- **The `extra` map on a hit**: flat string, number, boolean, or null values, for example
+  `issue_key` and `status` for Jira, `space_key` and `page_id` for Confluence, `domain`,
+  `relpath`, and `extension` for file shares. The gateway passes them into `Snippet.metadata`.
+- **Projects, uploads, and incognito sessions** (ADRs 0017, 0020, 0024). These stay
+  filesystem-only routes under their bearer token, outside the v1 description. The manifest
+  declares them as capabilities so the gateway can find the agent that stores projects instead of
+  assuming `agents.filesystem`.
+- **The status page** at `GET /`, the configuration schema, `shard_unit`, ingestion, and how an
+  agent routes a query to shards.
+- **Confluence's job queue** (`POST /ask` + `GET /job/{id}`) stays as a legacy route for its own
+  page. `/v1/ask` is synchronous; the agent may still run answers one at a time.
+
+### Migration
+
+1. This ADR, the OpenAPI description, and the `Document` type in the SDK and the shared types.
+2. Each agent adds the `/v1` routes next to its current ones and fills `Document`; Confluence adds
+   `GET /healthz`. The manifests gain `contract: "1.0"` and the new fields.
+3. A contract test suite in `packages/sdk` that every agent's tests run against its FastAPI app,
+   offline.
+4. The gateway reads the manifests and uses one `/v1` client for every agent.
+   `AGENT_SOURCES`, the agent stream phases, and the access-role sources become values checked
+   against the registry instead of fixed unions.
+5. The unversioned routes are removed one minor release later.
+
+## Decisions to confirm
+
+- **`default_enabled`** keeps the three built-in agents on without configuration and keeps new
+  agents off, as CONTRIBUTING.md asks. The alternative is to require an `agents.<id>` block for
+  every agent, which changes existing installations.
+- **A skipped manifest is not fatal.** The alternative is a startup error, which is stricter but
+  lets one broken agent stop every answer.
+- **`/v1/ask` stays in the contract** as an optional capability. The gateway does not use it.
+  Leaving it out would make each agent's `/ask` agent-specific again.
+
+## Consequences
+
+- A new agent is a directory with a manifest that passes the contract tests. The gateway, the
+  shared types, and the web app no longer change for it once step 4 lands.
+- Every hit can carry an access list, so #289 can filter before ranking without another contract
+  change.
+- The agents serve two sets of routes until the gateway moves to `/v1`, which is more code to
+  keep in step for one release.
+- Some fields stay `null` for a while: Confluence has no timestamps or author in its hits today,
+  and no agent reads access lists from its source. The contract makes the gaps visible; filling
+  them is per-agent work.
+- Jira's `updated` and the filesystem agent's date-only `modified_at` fallback must be converted
+  to RFC 3339 with an offset.
+- Discovery adds no listener, no outbound call, and no network-reachable surface. Read routes on
+  loopback stay unauthenticated: any process on the machine can still search an agent, as today.
+- A manifest is trusted like code: it ships with the installation and is read only from there.
+
+## Alternatives considered
+
+- **Describe today's three APIs as v1** with one response variant per agent. Rejected: a contract
+  with three shapes still needs three clients, and the gateway would keep naming agents.
+- **Network discovery** (mDNS, a registry service, or scanning ports). Rejected: it adds a
+  listener or traffic, and any process could announce itself as an agent.
+- **Agents register with the gateway at startup.** Rejected: it needs a write route on the gateway
+  for local processes and an ordering between processes that the supervisor does not have.
+- **Keep the agent list in `polder.yaml` only.** Rejected: the configuration would repeat what
+  the manifest already says (port, capabilities, name), and the two would drift.
+- **camelCase on the agent wire**, as the shared-types draft has it. Rejected: every agent route
+  and every request field (`top_k`) is snake_case today, and the agents are Python.
+- **Optional `Document` fields** (absent when unknown). Rejected: an agent that forgets a field
+  would still pass, and #289 cannot tell "no access list" from "not implemented".
+- **Access filtering inside this ADR.** Deferred to #289, which owns the identity mapping and the
+  filter. This ADR fixes only the shape.

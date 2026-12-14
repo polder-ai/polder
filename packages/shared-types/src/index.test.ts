@@ -39,6 +39,8 @@ import {
   isProjectDocumentStatus,
   isProjectDocumentNameConflictBody,
   isProjectNameConflictChoice,
+  isAgentDocument,
+  isAgentTimestamp,
   isSearchHit,
   isSnippetId,
   isUploadStatus,
@@ -56,6 +58,7 @@ import {
   type DocumentTool,
   type DocumentToolResult,
   type RetrievalSource,
+  type AgentDocument,
   type SearchHit,
   type Snippet,
   type StreamPhase,
@@ -91,6 +94,88 @@ describe('isSearchHit', () => {
     ['a missing title', { ...hit, title: undefined }],
   ])('rejects %s', (_label, value) => {
     expect(isSearchHit(value)).toBe(false);
+  });
+});
+
+const agentDocument: AgentDocument = {
+  id: 'handbook/onboarding.md',
+  title: 'Onboarding checklist',
+  source_url: 'https://wiki.example.test/pages/42',
+  path: 'Handbook / Onboarding checklist',
+  author: 'alice',
+  created_at: '2026-03-01T09:30:00Z',
+  modified_at: '2026-03-02T10:00:00.250+01:00',
+  access: { users: ['alice'], groups: ['staff'] },
+};
+
+describe('isAgentDocument', () => {
+  it('accepts a complete document', () => {
+    expect(isAgentDocument(agentDocument)).toBe(true);
+  });
+
+  it('accepts null for every field the source may not record', () => {
+    expect(
+      isAgentDocument({
+        id: 'PROJ-12',
+        title: 'Login fails',
+        source_url: null,
+        path: null,
+        author: null,
+        created_at: null,
+        modified_at: null,
+        access: null,
+      }),
+    ).toBe(true);
+  });
+
+  it('accepts empty access lists (nobody may see it) and keys from a later minor version', () => {
+    expect(isAgentDocument({ ...agentDocument, access: { users: [], groups: [] } })).toBe(true);
+    expect(isAgentDocument({ ...agentDocument, language: 'nl' })).toBe(true);
+  });
+
+  it.each(['source_url', 'path', 'author', 'created_at', 'modified_at', 'access'])(
+    'rejects a document without %s',
+    (key) => {
+      const copy: Record<string, unknown> = { ...agentDocument };
+      delete copy[key];
+      expect(isAgentDocument(copy)).toBe(false);
+    },
+  );
+
+  it.each([
+    ['null', null],
+    ['an empty id', { ...agentDocument, id: '' }],
+    ['a numeric title', { ...agentDocument, title: 7 }],
+    ['an author list', { ...agentDocument, author: ['alice'] }],
+    ['a date without a time', { ...agentDocument, modified_at: '2026-03-02' }],
+    ['a time without an offset', { ...agentDocument, created_at: '2026-03-01T09:30:00' }],
+    ['access as a string', { ...agentDocument, access: 'staff' }],
+    ['access without groups', { ...agentDocument, access: { users: ['alice'] } }],
+    ['an empty group name', { ...agentDocument, access: { users: [], groups: [''] } }],
+  ])('rejects %s', (_label, value) => {
+    expect(isAgentDocument(value)).toBe(false);
+  });
+});
+
+describe('isAgentTimestamp', () => {
+  it.each([
+    '2026-03-01T09:30:00Z',
+    '2026-03-01T09:30:00.123456+00:00',
+    '2024-02-29T23:59:59-05:30',
+  ])('accepts %s', (value) => {
+    expect(isAgentTimestamp(value)).toBe(true);
+  });
+
+  it.each([
+    '2026-02-30T09:30:00Z',
+    '2025-02-29T09:30:00Z',
+    '2026-13-01T09:30:00Z',
+    '2026-03-01T24:00:00Z',
+    '2026-03-01 09:30:00Z',
+    '2026-03-01t09:30:00z',
+    '2026-03-01T09:30:00+24:00',
+  ])('rejects %s', (value) => {
+    expect(isAgentTimestamp(value)).toBe(false);
   });
 });
 

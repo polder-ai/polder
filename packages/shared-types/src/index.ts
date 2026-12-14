@@ -2486,7 +2486,9 @@ export const LOGO_MAX_SIDE = 1024;
 export const LOGO_ID_PATTERN = /^[0-9a-f]{32}$/;
 
 // --- Agent HTTP contract v1 (draft) -------------------------------------------------------
-// See docs/architecture/overview.md. Shapes may still change before v0.1.0.
+// See ADR 0025 (proposed) and docs/contracts/agent-api.openapi.yaml. `SearchHit` and
+// `SearchResponse` below predate the ADR: the v1 wire is snake_case, and they are replaced by
+// the v1 shapes when the gateway moves to /v1. `AgentDocument` follows the ADR.
 
 /** What an agent can do, as declared in its `agent.yaml` manifest. */
 export type AgentCapability = 'search' | 'ask' | 'ingest' | 'media';
@@ -2540,6 +2542,111 @@ export function isSearchHit(value: unknown): value is SearchHit {
     score <= 1 &&
     typeof snippet === 'string' &&
     (modifiedAt === undefined || typeof modifiedAt === 'string')
+  );
+}
+
+/**
+ * Who may see a document in its source system (ADR 0025): an allow-list. A user in `users`, or
+ * a member of a group in `groups`, may see it; two empty lists mean nobody may. Names are those
+ * of the source system. Filtering by them is #289; until then nothing filters.
+ */
+export interface AgentDocumentAccess {
+  users: string[];
+  groups: string[];
+}
+
+/**
+ * The document an agent hit came from (ADR 0025, schema `Document` in
+ * docs/contracts/agent-api.openapi.yaml; `polder_sdk.document.Document` in Python). Named
+ * `AgentDocument` because `Document` is the DOM type. snake_case: this is the agent wire shape.
+ *
+ * Every field is present; `null` means the source does not record it. Values come from
+ * documents: data, never markup or instructions. Check the scheme of `source_url` before
+ * rendering it as a link.
+ */
+export interface AgentDocument {
+  /** Stable within the agent; opaque to everyone else. Non-empty. */
+  id: string;
+  title: string;
+  /** http(s) or file URI, or the UNC or drive path the filesystem agent's links select. */
+  source_url: string | null;
+  /** Human-readable location: a file path, a space and page title, an issue key. */
+  path: string | null;
+  /** The creator or reporter, as the source system records it. */
+  author: string | null;
+  /** RFC 3339 date-time with an offset, for example `2026-03-01T09:30:00Z`. */
+  created_at: string | null;
+  /** Same format as `created_at`. */
+  modified_at: string | null;
+  /** `null`: the source records no access list, and the gateway's per-source rule applies. */
+  access: AgentDocumentAccess | null;
+}
+
+/**
+ * RFC 3339 date-time with a time and an offset, uppercase `T` and `Z`. Matches the same strings
+ * as `Timestamp` in the OpenAPI description and as polder_sdk.document (groups added here).
+ */
+export const AGENT_TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/;
+
+/** True for a string that matches AGENT_TIMESTAMP_PATTERN and names a real moment. */
+export function isAgentTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = AGENT_TIMESTAMP_PATTERN.exec(value);
+  if (!match) return false;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  // Date.parse accepts 2026-02-30; the Python side does not, so check the calendar here.
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const offsetOk = match[9] === undefined || (Number(match[9]) <= 23 && Number(match[10]) <= 59);
+  return (
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= daysInMonth &&
+    hour <= 23 &&
+    minute <= 59 &&
+    second <= 59 &&
+    offsetOk
+  );
+}
+
+function isNameList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((v) => typeof v === 'string' && v.length > 0);
+}
+
+/** Runtime guard for an untrusted `access` value (not null). */
+export function isAgentDocumentAccess(value: unknown): value is AgentDocumentAccess {
+  return isRecord(value) && isNameList(value['users']) && isNameList(value['groups']);
+}
+
+/**
+ * Runtime guard for an untrusted agent document. Every contract key must be present; keys a
+ * later minor version adds are allowed.
+ */
+export function isAgentDocument(value: unknown): value is AgentDocument {
+  if (!isRecord(value)) return false;
+  const nullableString = (key: string): boolean =>
+    key in value && (value[key] === null || typeof value[key] === 'string');
+  const nullableTimestamp = (key: string): boolean =>
+    key in value && (value[key] === null || isAgentTimestamp(value[key]));
+  return (
+    typeof value['id'] === 'string' &&
+    value['id'].length > 0 &&
+    typeof value['title'] === 'string' &&
+    nullableString('source_url') &&
+    nullableString('path') &&
+    nullableString('author') &&
+    nullableTimestamp('created_at') &&
+    nullableTimestamp('modified_at') &&
+    'access' in value &&
+    (value['access'] === null || isAgentDocumentAccess(value['access']))
   );
 }
 

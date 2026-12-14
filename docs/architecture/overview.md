@@ -109,16 +109,21 @@ Adding an agent today therefore touches the gateway, shared types, web app, and 
 [contributing guide](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#adding-an-agent)
 lists every place.
 
-**Target (draft).** An agent is only a directory under `agents/`:
+**Target (proposed in [ADR 0025](../adr/0025-agent-contract-v1-and-registry.md)).** An agent is
+only a directory under `agents/`:
 
 - The manifest is the single source of truth. The gateway, the supervisor, and setup discover
   agents from it, so no list needs editing.
-- Every agent serves the same versioned API: `POST /v1/search`, `POST /v1/ask`, `GET /healthz`,
-  `GET /v1/media/{sha256}`, and `POST /v1/admin/{run,rebuild-index}`, described in OpenAPI and
-  checked by a shared contract test suite.
+- Every agent serves the same versioned API: `GET /healthz` and `POST /v1/search`, and per
+  declared capability `POST /v1/ask`, `GET /v1/media/{sha256}`, `GET /v1/status`, and
+  `POST /v1/admin/{run,rebuild-index}`. The contract is
+  [`docs/contracts/agent-api.openapi.yaml`](../contracts/agent-api.openapi.yaml), checked by a
+  shared contract test suite. Every hit carries a common `Document` (id, title, source URL, path,
+  author, timestamps, access list); the SDK (`polder_sdk.document`) and the shared types
+  (`AgentDocument`) mirror it.
 - The SDK provides the ingestion pipeline, chunking, embedding, shard storage, routing, synthesis,
-  and the HTTP server. An agent supplies `Source.scan()`, `Parser.extract()` returning a
-  `Document(doc_key, shard_key, title, text, metadata, images, updated)`, and `Linker.url(hit)`.
+  and the HTTP server. An agent supplies `Source.scan()`, `Parser.extract()` returning the text,
+  images, and shard of a document with its `Document` metadata, and `Linker.url(hit)`.
   Today this code is largely duplicated across the three agents.
 
 ## System profiles (today)
