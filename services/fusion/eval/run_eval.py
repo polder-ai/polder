@@ -485,8 +485,12 @@ def _print_human_summary(summary: EvalSummary, results: list[ItemResult]) -> Non
     print(f"Total items             : {summary.total}")
     print(f"Answerable              : {summary.answerable}")
     print(f"Unanswerable            : {summary.unanswerable}")
-    print(f"Abstain rate            : {summary.abstain_rate * 100:.1f}%")
-    print(f"  with exact phrase     : {summary.abstain_phrase_rate * 100:.1f}%")
+    if summary.unanswerable:
+        print(f"Abstain rate            : {summary.abstain_rate * 100:.1f}%")
+        print(f"  with exact phrase     : {summary.abstain_phrase_rate * 100:.1f}%")
+    else:
+        print("Abstain rate            : n/a (no unanswerable items)")
+        print("  with exact phrase     : n/a")
     print(f"Citation correctness    : {summary.citation_correctness * 100:.1f}%")
     print(f"Forbidden substring hits: {summary.forbidden_violations}")
     print(f"Hallucination rate      : {summary.hallucination_rate * 100:.1f}%")
@@ -507,9 +511,10 @@ def _print_human_summary(summary: EvalSummary, results: list[ItemResult]) -> Non
             )
             if stats.answer_form_rate is not None:
                 extra += f" form={stats.answer_form_rate * 100:.1f}%"
+            abstain = f"{stats.abstain_rate * 100:.1f}%" if stats.unanswerable else "n/a"
             print(
                 f"  {cat:<20} n={stats.total} "
-                f"abstain={stats.abstain_rate * 100:.1f}% "
+                f"abstain={abstain} "
                 f"citation={stats.citation_correctness * 100:.1f}% "
                 f"forbidden={stats.forbidden_violations}{extra}"
             )

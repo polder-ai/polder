@@ -458,7 +458,7 @@ items:
           law_id: "FAKE-OVER-1"
     expected:
       abstain: true
-      forbidden_substrings: ["euro", "EUR", "boete"]
+      forbidden_substrings: ["euro", "EUR", "\u20ac"]
 
   - id: q-018
     question: "Welke Europese richtlijn ligt ten grondslag aan de Voorbeeldwet?"
