@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from polder_fusion.citations import parse_citations
@@ -12,6 +14,7 @@ from polder_fusion.prompt import (
     estimate_prompt_tokens,
     estimate_tokens,
     fixed_prompt_tokens,
+    kept_snippet_count,
     per_source_budget,
     system_prompt,
 )
@@ -73,6 +76,33 @@ def test_the_shared_budget_keeps_a_long_snippet_list_within_the_context() -> Non
     # 0.75 words per token: the 13 bodies together stay within about 5000 tokens of words.
     assert prompt.count("word") <= int(5000 * 0.75)
     assert prompt.count("<snippet id=") == 13
+
+
+def _share(total: int, envelope: int = 0) -> Callable[[int], int]:
+    """Each snippet's share of ``total`` when ``k`` snippets each also cost ``envelope``."""
+    return lambda k: per_source_budget(k, 2000, total - k * envelope)
+
+
+@pytest.mark.parametrize(
+    ("count", "total", "envelope", "expected"),
+    [
+        (0, 5000, 0, 0),  # nothing to keep
+        (5, 5000, 0, 5),  # 1000 each: all fit
+        (25, 5000, 0, 25),  # exactly the floor of 200 each
+        (50, 5000, 0, 25),  # 100 each would be below the floor: the last 25 go
+        (50, 5000, 30, 21),  # envelopes take room too: 21 x 230 <= 5000 < 22 x 230
+        (3, 100, 0, 1),  # not even one reaches the floor: the best is kept, cut shorter
+    ],
+)
+def test_kept_snippet_count_keeps_the_floor(
+    count: int, total: int, envelope: int, expected: int
+) -> None:
+    # #381: snippets are left out from the end rather than cut below min_per_source.
+    assert kept_snippet_count(count, _share(total, envelope), 200) == expected
+
+
+def test_kept_snippet_count_floor_of_one_keeps_every_snippet() -> None:
+    assert kept_snippet_count(5000, _share(5000), 1) == 5000
 
 
 @pytest.mark.parametrize("language", LANGUAGES)

@@ -216,6 +216,43 @@ describe('AskController — project questions', () => {
     expect(res.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
   });
 
+  it('counts only the documents the model read when fusion left snippets out (#381)', async () => {
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    const second = await projects.upload(USER_A, projectId, {
+      originalName: 'Synthetic second.txt',
+      buffer: syntheticFile('txt', 'second'),
+    });
+    agent.search.mockResolvedValue([
+      { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      { documentId: second.document.id, chunkId: 5, text: SYNTHETIC_TEXT, score: 0.7 },
+    ]);
+    // An older fusion without the field: both documents count as used, no note.
+    const old = await controller.post({ question: 'What is the budget?', projectId }, req(USER_A));
+    expect(old.answer).toBe('The budget is fictional [prj-0-3].');
+    expect(old.snippets).toHaveLength(2);
+
+    synthesize.mockImplementationOnce(async (_q: string, snippets: Snippet[]) => ({
+      response: {
+        answer: `The budget is fictional [${snippets[0].id}].`,
+        citations: [{ snippetId: snippets[0].id, positions: [24] }],
+        droppedSnippetIds: [snippets[1].id],
+      },
+      fusionLatencyMs: 7,
+    }));
+    const res = await controller.post({ question: 'What is the budget?', projectId }, req(USER_A));
+
+    expect(synthesize.mock.calls[1][1]).toHaveLength(2);
+    expect(res.answer).toBe(
+      'The budget is fictional [prj-0-3].\n\nThis answer uses 1 of the 2 documents in this project.',
+    );
+    // The source list and the thread hold what the model read, not the snippet it never saw.
+    expect(res.snippets.map((s) => s.id)).toEqual(['prj-0-3']);
+    const message = await ds
+      .getRepository(MessageEntity)
+      .findOneByOrFail({ role: 'assistant', content: res.answer });
+    expect((JSON.parse(message.snippets) as Snippet[]).map((s) => s.id)).toEqual(['prj-0-3']);
+  });
+
   it('a document deleted while the answer is made leaves no snippet in the thread', async () => {
     const { projectId, documentId } = await seedProject(projects, USER_A);
     agent.search.mockResolvedValue([{ documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 }]);

@@ -1,8 +1,9 @@
 """Settings of the fusion service.
 
 Precedence, highest first: environment variables with the prefix ``POLDER_FUSION_``, the
-``fusion`` section of the platform config file (see :mod:`polder_sdk.platform_config`), and the
-defaults below. The section uses camelCase keys like the other sections, because the API gateway
+``fusion`` block of the active system profile (``POLDER_PROFILE``, see :class:`_ProfileSource`),
+the ``fusion`` section of the platform config file (see :mod:`polder_sdk.platform_config`), and
+the defaults below. The section uses camelCase keys like the other sections, because the API gateway
 reads the same file; they map onto the snake_case fields here (``inferenceUrl`` ->
 ``inference_url``), and snake_case spellings are accepted too. An unknown key or an invalid
 value stops the service at startup.
@@ -37,6 +38,7 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 from polder_sdk.locale import DEFAULT_LANGUAGE, load_catalog
 from polder_sdk.net import is_loopback as is_loopback  # re-exported for existing callers
 from polder_sdk.platform_config import load_section, load_value
+from polder_sdk.profile import FUSION_PROFILE_BLOCK, load_active_profile
 
 from .persona import (
     DEFAULT_ASSISTANT_GENDER,
@@ -88,6 +90,29 @@ class _SharedLanguageSource(PydanticBaseSettingsSource):
         return dict(self._values)
 
 
+class _ProfileSource(PydanticBaseSettingsSource):
+    """The ``fusion`` block of the active system profile (``profile.fusion`` in its YAML).
+
+    A profile is an overlay on the base configuration, as for the agents: it wins over the
+    ``fusion`` section of the file, and the environment wins over it. It only holds the keys
+    :data:`polder_sdk.profile.FUSION_KEYS` allows (validated when the profile loads), so a
+    profile with a larger context can bring the context budget that matches it (#381). No
+    profile, or one without the block: nothing.
+    """
+
+    def __init__(self, settings_cls: type[BaseSettings]) -> None:
+        super().__init__(settings_cls)
+        profile = load_active_profile()
+        block = profile.runtime.get(FUSION_PROFILE_BLOCK) if profile is not None else None
+        self._values = dict(block) if isinstance(block, dict) else {}
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        return self._values.get(field_name), field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        return dict(self._values)
+
+
 class FusionSettings(BaseSettings):
     """Runtime configuration of the fusion service."""
 
@@ -129,13 +154,21 @@ class FusionSettings(BaseSettings):
     seed: int | None = None
     # Approximate token budget per snippet; longer snippet texts are truncated.
     token_budget_per_source: int = Field(default=2000, ge=1)
+    # The shortest excerpt a snippet is cut to (#381), in estimated tokens. When the snippets'
+    # share of ``context_budget_tokens`` would leave each less than this, the lowest-ranked
+    # snippets (the end of the request's list) are left out of the prompt instead, and the
+    # response names them in ``droppedSnippetIds``. Never more than ``token_budget_per_source``.
+    # 1 turns dropping off: every snippet is cut as short as the budget needs.
+    min_token_budget_per_source: int = Field(default=200, ge=1)
     # Estimated token budget of the whole prompt (#318): the system prompt, the snippet
     # envelopes, the previous answer, and the question are counted first; the snippets share
     # the rest (at least half), each at most ``token_budget_per_source``. Keep it below the
     # model's context (``ctx_size``) minus ``max_tokens``, with a margin: the estimate errs on the
     # high side for prose and tables, but emoji, rare CJK, or base64 can take more tokens. 6000
-    # fits ``ctx_size`` 8192 with ``max_tokens`` 1024. A prompt the server still refuses is
-    # retried with shorter snippets.
+    # fits ``ctx_size`` 8192 with ``max_tokens`` 1024: 6000 of the 7168 tokens left after the
+    # answer, so about 16% stays as margin. A profile with a larger context sets its own value
+    # (``profile.fusion.context_budget_tokens``, see _ProfileSource). A prompt the server still
+    # refuses is retried with shorter snippets.
     context_budget_tokens: int = Field(default=6000, ge=1)
     # Delays between inference-server probes at startup (seconds). The server may still be
     # loading its model when every service starts at once; afterwards each request re-probes.
@@ -193,10 +226,11 @@ class FusionSettings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """Environment variables win over the file; the platform-wide language comes last."""
+        """Environment, then the profile, then the file; the platform-wide language comes last."""
         return (
             init_settings,
             env_settings,
+            _ProfileSource(settings_cls),
             _PlatformSectionSource(settings_cls),
             _SharedLanguageSource(settings_cls),
         )

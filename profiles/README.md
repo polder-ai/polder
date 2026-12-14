@@ -175,6 +175,8 @@ profile:
   inference:
     model: qwen3.5-4b-q4_k_m  # a tools/models.yaml name (a GGUF)
     ctx_size: 8192            # context size in tokens
+  fusion:                     # optional, read by the fusion service
+    context_budget_tokens: 6000  # prompt budget that fits ctx_size (see below)
   llama:
     backend: vulkan           # selects the llama.cpp release asset (tools/llama.yaml)
     gpu_layers: 99            # run-all adds --n-gpu-layers 99 to every llama-server
@@ -204,6 +206,15 @@ whose `profiles:` must list the profile so the model download fetches it; `ctx_s
 `--ctx-size`. `tools/run-all.py` reads both for the services marked `from_profile: inference` in
 `tools/run-all.yaml`. Without the block (or one of its keys) the values there apply: Qwen3.5-4B
 Q4_K_M with 8192 tokens, the same as `cpu-16gb`.
+
+`fusion` holds the fusion settings that follow the context size: `context_budget_tokens` (a whole
+number above 0), the estimated token budget of one answer's prompt (`fusion.contextBudgetTokens`
+in `polder.yaml`). The fusion service reads it from the active profile and applies it over the
+`fusion` section of `polder.yaml`; a `POLDER_FUSION_CONTEXT_BUDGET_TOKENS` variable wins over both.
+Fusion's default of 6000 fits 8192 tokens. A profile with another `ctx_size` sets the same share
+of its own room: (`ctx_size` - `maxTokens`) x 6000 / (8192 - 1024), rounded down to a hundred,
+which is 12800 for 16384 tokens. Recompute it when you change `ctx_size` or `fusion.maxTokens`.
+The profile tests check it for every profile.
 
 `llama.gpu_layers` (a whole number, 0 or more) is the number of model layers llama.cpp offloads to
 the GPU. `tools/run-all.py` passes it as `--n-gpu-layers <value>` to every `llama-server` service it

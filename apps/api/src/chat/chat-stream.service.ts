@@ -70,9 +70,11 @@ import { IDENTITY_ANSWER_CODE, NO_RESULTS_ANSWER_CODE } from '../ask/ask.service
 import {
   afterRerank,
   conversationSearch,
-  projectCoverageNote,
+  projectCoverageText,
+  projectDocumentTotal,
   projectSearch,
   rerankTopK,
+  snippetsRead,
   sourcesCoverageNote,
 } from '../ask/project-retrieval';
 import {
@@ -399,18 +401,14 @@ export class ChatStreamService {
           let interrupted = false;
           // Fusion's `uncited` from its done chunk (strictly true).
           let uncited = false;
+          // Fusion's `droppedSnippetIds` from its done chunk: snippets the model never read (#381).
+          let droppedSnippetIds: string[] | undefined;
 
-          // Which documents the answer drew on is known before fusion starts, so the note is
-          // ready when the stream ends and nothing awaits at the end (a client that leaves in
-          // that window would otherwise have a finished answer saved as interrupted).
-          // Under All sources, the note says when rerank left out documents that were found (#418).
-          const coverageNote =
-            (await projectCoverageNote(
-              this.projects,
-              req.projectId,
-              snippets,
-              readSetting(this.language),
-            )) ?? sourcesCoverageNote(req.projectId, found, snippets, readSetting(this.language));
+          // The project's document count is fetched before fusion starts, so the note is ready
+          // when the stream ends and nothing awaits at the end (a client that leaves in that
+          // window would otherwise have a finished answer saved as interrupted). Which documents
+          // the answer drew on is only known then: fusion may leave the lowest-ranked out (#381).
+          const projectTotal = await projectDocumentTotal(this.projects, req.projectId);
           // Set when fusion reports an error before any token: there is no answer to annotate.
           let fusionFailed = false;
           if (cancelled) return;
@@ -418,14 +416,21 @@ export class ChatStreamService {
 
           const finishFusion = (): void => {
             const fusionLatencyMs = Date.now() - fusionStart;
+            const language = readSetting(this.language);
+            // The snippets the model read: the note, the source list and the thread use those.
+            const read = snippetsRead(snippets, droppedSnippetIds);
             // A project answer that used fewer documents than the project holds says so, after
-            // the model's text so every citation position stays valid (#318). Not on an
-            // interrupted, failed or empty answer.
+            // the model's text so every citation position stays valid (#318). Under All
+            // sources, the note says when rerank or fusion left out documents that were found
+            // (#418). Not on an interrupted, failed or empty answer.
+            const coverageNote =
+              projectCoverageText(req.projectId, read, projectTotal, language) ??
+              sourcesCoverageNote(req.projectId, found, read, language);
             if (
               coverageNote !== undefined &&
               !interrupted &&
               !fusionFailed &&
-              isAnswerText(assistantBuf.join(''), readSetting(this.language))
+              isAnswerText(assistantBuf.join(''), language)
             ) {
               assistantBuf.push(coverageNote);
               subscriber.next({ type: 'token', text: coverageNote });
@@ -437,14 +442,14 @@ export class ChatStreamService {
             void persistAssistantOnce(
               accumulated,
               citations,
-              snippets,
+              read,
               interrupted,
               markUncited,
             ).then((messageId) => {
               const done: DoneEvent = {
                 type: 'done',
                 citations,
-                snippets,
+                snippets: read,
                 meta: this.assembleMeta(requestId, start, latencies, errors, fusionLatencyMs),
               };
               if (invalidCitations && invalidCitations.length > 0) {
@@ -491,6 +496,7 @@ export class ChatStreamService {
                   citations = chunk.citations ?? [];
                   invalidCitations = chunk.invalidCitations;
                   uncited = chunk.uncited === true;
+                  droppedSnippetIds = chunk.droppedSnippetIds;
                 } else if (chunk.type === 'error') {
                   const message = chunk.message ?? 'fusion service error';
                   if (assistantBuf.length > 0) {

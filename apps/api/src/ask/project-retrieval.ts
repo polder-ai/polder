@@ -18,7 +18,10 @@
  *     Its hits are never cut by rerank (rerankTopK, afterRerank).
  *   - projectCoverageNote and sourcesCoverageNote: the note under an answer that used fewer
  *     documents than the project holds (#318), or, under All sources, fewer than were found
- *     (#418).
+ *     (#418). projectDocumentTotal and projectCoverageText are its two halves, for the stream,
+ *     which counts before fusion starts and writes the note when it ends.
+ *   - snippetsRead: the snippets fusion put in front of the model, without the ones it left out
+ *     for its context budget (#381); the notes, the source list and the thread use those.
  */
 
 import type { Request } from 'express';
@@ -159,10 +162,25 @@ function isConversation(s: Snippet): boolean {
 }
 
 /**
+ * The snippets the model read: `sent` (what the gateway gave fusion) without the ids fusion
+ * reports in `droppedSnippetIds` (#381). All of `sent` when fusion left none out, or predates
+ * the field.
+ */
+export function snippetsRead(
+  sent: Snippet[],
+  droppedSnippetIds: readonly string[] | null | undefined,
+): Snippet[] {
+  if (!droppedSnippetIds || droppedSnippetIds.length === 0) return sent;
+  const dropped = new Set(droppedSnippetIds);
+  return sent.filter((s) => !dropped.has(s.id));
+}
+
+/**
  * The sentence added to a project answer that used fewer documents than the project has, for
  * example "This answer uses 8 of the 13 documents in this project.", in `language`; undefined
  * when it used all of them, for a question that is not about a project, or when the count is
- * not available. Never throws: a failed count only leaves the sentence out.
+ * not available. `snippets` are the ones the model read (snippetsRead). Never throws: a failed
+ * count only leaves the sentence out.
  */
 export async function projectCoverageNote(
   projects: ProjectsService | undefined,
@@ -170,17 +188,43 @@ export async function projectCoverageNote(
   snippets: Snippet[],
   language: Language,
 ): Promise<string | undefined> {
-  if (!projects || projectId === undefined || snippets.length === 0) return undefined;
+  if (snippets.length === 0) return undefined;
+  const total = await projectDocumentTotal(projects, projectId);
+  return projectCoverageText(projectId, snippets, total, language);
+}
+
+/**
+ * The number of documents in `projectId`, for projectCoverageText; undefined for a question
+ * that is not about a project, without a ProjectsService, or when the count fails. Never throws.
+ */
+export async function projectDocumentTotal(
+  projects: ProjectsService | undefined,
+  projectId: string | undefined,
+): Promise<number | undefined> {
+  if (!projects || projectId === undefined) return undefined;
+  try {
+    return await projects.documentCount(projectId);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * projectCoverageNote's sentence from a `total` counted beforehand (projectDocumentTotal):
+ * undefined without a project, a total, or a snippet, and when `snippets` cover `total`
+ * documents.
+ */
+export function projectCoverageText(
+  projectId: string | undefined,
+  snippets: Snippet[],
+  total: number | undefined,
+  language: Language,
+): string | undefined {
+  if (projectId === undefined || total === undefined || snippets.length === 0) return undefined;
   const used = new Set<string>();
   for (const s of snippets) {
     const documentId = s.metadata?.['documentId'];
     if (s.source === 'project' && typeof documentId === 'string') used.add(documentId);
-  }
-  let total: number;
-  try {
-    total = await projects.documentCount(projectId);
-  } catch {
-    return undefined;
   }
   if (used.size >= total) return undefined;
   return coverageText(language, used.size, total);
@@ -189,7 +233,8 @@ export async function projectCoverageNote(
 /**
  * The sentence added to an answer from All sources when rerank left out documents the agents
  * found (#418), for example "This answer uses the 5 best-matching documents; more documents were
- * found.", in `language`. `found` are the snippets before rerank, `used` the ones fusion got.
+ * found.", in `language`. `found` are the snippets before rerank, `used` the ones the model
+ * read (snippetsRead: what fusion got, without the ones it left out for its budget, #381).
  * Documents are counted as the web app's source list groups them (one entry per document, see
  * documentKey). The chat's own files (`conversation`) are never cut and do not count. Undefined
  * for a project question (projectCoverageNote covers it) and when no document was left out.

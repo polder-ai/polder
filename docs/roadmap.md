@@ -312,8 +312,8 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           ([#419](https://github.com/polder-ai/polder/issues/419))
     - [x] A previous answer in the same chat is treated as a source, so repeated questions
           contradict each other ([#420](https://github.com/polder-ai/polder/issues/420))
-- [ ] Projects and uploads, found while testing beta.4:
-    - [ ] Keep a minimum piece of text per source, and give profiles with a 16384-token context a
+- [x] Projects and uploads, found while testing beta.4:
+    - [x] Keep a minimum piece of text per source, and give profiles with a 16384-token context a
           matching budget ([#381](https://github.com/polder-ai/polder/issues/381))
     - [x] Replacing a document can remove the new version when deleting an old one fails
           ([#384](https://github.com/polder-ai/polder/issues/384))

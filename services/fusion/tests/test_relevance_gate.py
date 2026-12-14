@@ -72,6 +72,7 @@ def test_synthesize_abstains_below_the_threshold_without_calling_the_model(
         "citations": [],
         "invalidCitations": None,
         "uncited": False,
+        "droppedSnippetIds": None,
     }
     assert stub.calls == []
 

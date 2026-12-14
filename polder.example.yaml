@@ -95,14 +95,20 @@ fusion:
   seed: null
   # Approximate token budget per snippet; longer snippet texts are truncated.
   tokenBudgetPerSource: 2000
+  # Shortest excerpt per snippet, in estimated tokens (at most tokenBudgetPerSource). When
+  # contextBudgetTokens cannot give every snippet this much, the lowest-ranked snippets are left
+  # out instead of cutting all of them shorter, and the answer's note counts only the documents
+  # the model read. 1 turns this off.
+  minTokenBudgetPerSource: 200
   # Estimated token budget of the whole prompt of one answer. The system prompt, the snippet
   # envelopes, the previous answer and the question count first; the snippets share the rest
   # equally (each at most tokenBudgetPerSource), so a question over many project documents stays
   # within the model's context. Keep it below the model's ctx_size minus maxTokens, with a
   # margin: the estimate errs on the high side for prose and tables, but emoji, rare CJK or
-  # base64 can take more tokens than estimated. 6000 fits ctx_size 8192 with maxTokens 1024;
-  # about 13000 fits ctx_size 16384. A prompt the inference server still refuses as too large is
-  # sent again with shorter snippets.
+  # base64 can take more tokens than estimated. 6000 fits ctx_size 8192 with maxTokens 1024.
+  # A system profile with a larger context sets its own value (profile.fusion in
+  # profiles/*.yaml), which wins over this one: 12800 for ctx_size 16384. A prompt the inference
+  # server still refuses as too large is sent again with shorter snippets.
   contextBudgetTokens: 6000
   # Seconds to wait between inference-server probes at startup ([] probes once).
   startupProbeDelaysS: [1, 2, 4, 8, 8, 8, 8]
@@ -381,7 +387,9 @@ projects:
   topK: 8
   # A project with more documents than topK gets up to this many hits, so a question about all
   # of its documents can see each of them (1 to 50). Fusion's contextBudgetTokens divides the
-  # model's context among them; the answer says when it used fewer documents than the project has.
+  # model's context among them, and leaves out the lowest-ranked hits when each would get less
+  # than fusion's minTokenBudgetPerSource; the answer says when it used fewer documents than the
+  # project has.
   maxSources: 16
   # Drop hits scoring below this before rerank; leave out to keep every hit.
   # scoreFloor: 0.2

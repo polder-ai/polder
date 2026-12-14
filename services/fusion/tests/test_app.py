@@ -298,7 +298,10 @@ def test_many_snippets_share_the_context_budget_in_the_rendered_prompt(
     make_client: Callable[..., TestClient],
     stub_cls: type[Any],
 ) -> None:
-    """#318: 13 snippets of 3000 words each reach the model within contextBudgetTokens."""
+    """#318: 13 snippets of 3000 words each reach the model within contextBudgetTokens.
+
+    Without an excerpt floor (#381 turned off with 1), so all 13 share the budget.
+    """
     seen: list[list[dict[str, str]]] = []
 
     async def _capture(_client: Any, messages: list[dict[str, str]], **_k: Any) -> str:
@@ -310,7 +313,12 @@ def test_many_snippets_share_the_context_budget_in_the_rendered_prompt(
         snippet["text"] = " ".join(["word"] * 3000)
     payload["threadSummary"] = "Q: earlier\nA: " + "x" * 3000
     monkeypatch.setattr(fusion_app.llm_mod, "generate_chat", _capture)
-    with make_client(stub_cls(), inference_mode="chat", context_budget_tokens="5000") as client:
+    with make_client(
+        stub_cls(),
+        inference_mode="chat",
+        context_budget_tokens="5000",
+        min_token_budget_per_source="1",
+    ) as client:
         assert client.post("/synthesize", json=payload).status_code == 200
     user = seen[0][1]["content"]
     assert user.count("<snippet id=") == 13

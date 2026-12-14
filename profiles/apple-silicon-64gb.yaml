@@ -47,6 +47,15 @@ profile:
     # A tools/models.yaml name. 16384 tokens of context are a small part of the budget above.
     model: qwen3.6-35b-a3b-ud-q4_k_m
     ctx_size: 16384
+  fusion:
+    # The prompt budget for ctx_size 16384 (fusion's default of 6000 fits 8192). Computed as the
+    # default was: the context minus the answer (fusion.maxTokens 1024), times the share of that
+    # room the default uses, 6000 of 8192 - 1024 = 7168 (about 84%; the rest is margin for the
+    # token estimate). The system prompt, the question and the snippet envelopes are counted
+    # inside the budget, so they need no reserve of their own:
+    # (16384 - 1024) x 6000 / 7168 = 12857, rounded down to 12800. Recompute it when you change
+    # ctx_size or fusion.maxTokens. POLDER_FUSION_CONTEXT_BUDGET_TOKENS overrides it.
+    context_budget_tokens: 12800
   llama:
     backend: metal
     # Layers offloaded to the GPU by every llama-server run-all starts.

@@ -532,6 +532,15 @@ export interface FusionResponse {
    * predates the flag omits it, which reads as false.
    */
   uncited?: boolean;
+  /**
+   * Ids of the snippets fusion left out of the prompt (#381): the last ones
+   * of `snippets` (the lowest-ranked), when its context budget could not give
+   * each snippet `fusion.minTokenBudgetPerSource` tokens. The model never read
+   * them, so the answer cites none of them and the gateway counts the
+   * documents the answer used without them. Absent or null when every snippet
+   * was read, and from a fusion service that predates the field.
+   */
+  droppedSnippetIds?: string[] | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -867,6 +876,8 @@ export interface FusionStreamChunk {
   invalidCitations?: string[];
   /** On `done`: see FusionResponse.uncited. */
   uncited?: boolean;
+  /** On `done`, only when snippets were left out: see FusionResponse.droppedSnippetIds. */
+  droppedSnippetIds?: string[];
   /** Present on `error`: fixed text, never the inference server's reply. */
   message?: string;
   /** On an `error` the model caused; absent on other errors. */

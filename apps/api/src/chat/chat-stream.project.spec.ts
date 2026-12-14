@@ -309,6 +309,64 @@ describe('POST /api/chat/stream — project questions', () => {
     expect(assistant.content).toBe(text);
   });
 
+  it('counts only the documents the model read when fusion left snippets out (#381)', async () => {
+    const dropping = (_q: string, snippets: Snippet[]): Observable<FusionStreamChunk> => {
+      const chunks: FusionStreamChunk[] = [
+        { type: 'token', text: `The budget is fictional [${snippets[0].id}].` },
+        {
+          type: 'done',
+          citations: [{ snippetId: snippets[0].id, positions: [24] }],
+          droppedSnippetIds: [snippets[1].id],
+        },
+      ];
+      return of(...chunks);
+    };
+    await boot(true, dropping);
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    const second = await projects.upload(USER_A, projectId, {
+      originalName: 'Synthetic second.txt',
+      buffer: syntheticFile('txt', 'second'),
+    });
+    agent.search.mockResolvedValue([
+      { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      { documentId: second.document.id, chunkId: 5, text: SYNTHETIC_TEXT, score: 0.7 },
+    ]);
+
+    const res = await post({ question: 'What is the budget?', projectId });
+
+    expect(synthesizeStream.mock.calls[0][1]).toHaveLength(2);
+    const events = parseSse(res.text);
+    const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+    expect(text).toBe(
+      'The budget is fictional [prj-0-3].\n\nThis answer uses 1 of the 2 documents in this project.',
+    );
+    // The source list and the thread hold what the model read, not the snippet it never saw.
+    expect(done(events).snippets.map((s) => s.id)).toEqual(['prj-0-3']);
+    const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
+    expect(assistant.content).toBe(text);
+    expect((JSON.parse(assistant.snippets) as Snippet[]).map((s) => s.id)).toEqual(['prj-0-3']);
+  });
+
+  it('an older fusion without droppedSnippetIds counts every document it was sent (#381)', async () => {
+    await boot();
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    const second = await projects.upload(USER_A, projectId, {
+      originalName: 'Synthetic second.txt',
+      buffer: syntheticFile('txt', 'second'),
+    });
+    agent.search.mockResolvedValue([
+      { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      { documentId: second.document.id, chunkId: 5, text: SYNTHETIC_TEXT, score: 0.7 },
+    ]);
+
+    const res = await post({ question: 'What is the budget?', projectId });
+
+    const events = parseSse(res.text);
+    const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+    expect(text).toBe('The budget is fictional [prj-0-3].');
+    expect(done(events).snippets).toHaveLength(2);
+  });
+
   it('adds no coverage note to an answer that failed or found nothing (#318)', async () => {
     const abstain = 'No information found in the sources.';
     const failing: StreamEvent[] = [];

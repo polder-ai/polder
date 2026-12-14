@@ -29,6 +29,7 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
+import { snippetsRead } from '../ask/project-retrieval';
 import {
   answerText,
   DEFAULT_LANGUAGE,
@@ -179,6 +180,8 @@ export class IncognitoChatService {
         let invalidCitations: string[] | undefined;
         let interrupted = false;
         let uncited = false;
+        // Snippets fusion left out of the prompt (#381): not in the source list.
+        let droppedSnippetIds: string[] | undefined;
         let failed = false;
         const fusionStart = Date.now();
 
@@ -186,7 +189,7 @@ export class IncognitoChatService {
           const done: DoneEvent = {
             type: 'done',
             citations,
-            snippets,
+            snippets: snippetsRead(snippets, droppedSnippetIds),
             meta: meta(Date.now() - fusionStart),
           };
           if (invalidCitations && invalidCitations.length > 0) {
@@ -224,6 +227,7 @@ export class IncognitoChatService {
                 citations = chunk.citations ?? [];
                 invalidCitations = chunk.invalidCitations;
                 uncited = chunk.uncited === true;
+                droppedSnippetIds = chunk.droppedSnippetIds;
               } else if (chunk.type === 'error') {
                 if (answer.length > 0) {
                   interrupted = true;

@@ -102,6 +102,11 @@ class FusionResponse(BaseModel):
     # True when the answer is a model answer (not empty, not the abstain answer) that kept no
     # valid citation after all repairs; the web app then warns that it is not linked to a source.
     uncited: bool = False
+    # Ids of the snippets left out of the prompt (#381): the lowest-ranked ones, when the context
+    # budget could not give every snippet ``min_token_budget_per_source`` tokens. The model never
+    # read them, so the answer cannot cite them; the gateway counts the documents the answer used
+    # without them. None when every snippet was read (and from a fusion that predates the field).
+    droppedSnippetIds: list[str] | None = None
 
 
 class FusionStreamChunk(BaseModel):
@@ -111,7 +116,9 @@ class FusionStreamChunk(BaseModel):
     the field alias. ``uncited`` is set on ``done`` only (see ``FusionResponse.uncited``); it is
     None, and so left out of the frame, on the other event types. ``code`` is set on an ``error``
     event that the model caused (see ``FusionErrorCode``); ``message`` is then fixed text, never
-    the inference server's reply.
+    the inference server's reply. ``dropped_snippet_ids`` (``droppedSnippetIds`` on the wire) is
+    set on ``done`` only, and only when snippets were left out (see
+    ``FusionResponse.droppedSnippetIds``).
     """
 
     type: Literal["token", "done", "error"]
@@ -119,6 +126,7 @@ class FusionStreamChunk(BaseModel):
     citations: list[Citation] | None = None
     invalid_citations: list[str] | None = Field(default=None, alias="invalidCitations")
     uncited: bool | None = None
+    dropped_snippet_ids: list[str] | None = Field(default=None, alias="droppedSnippetIds")
     message: str | None = None
     code: FusionErrorCode | None = None
 

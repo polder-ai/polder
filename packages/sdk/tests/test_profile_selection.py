@@ -631,6 +631,34 @@ def test_an_invalid_inference_block_stops_the_profile_from_loading(
         load_profile("example-v2")
 
 
+@pytest.mark.parametrize(
+    ("block", "message"),
+    [
+        ({"context_budget_tokens": 0}, "fusion.context_budget_tokens"),
+        ({"context_budget_tokens": "12800"}, "fusion.context_budget_tokens"),
+        ({"context_budget_tokens": True}, "fusion.context_budget_tokens"),
+        ({"max_tokens": 2048}, "unknown key fusion.max_tokens"),
+        ({}, "fusion"),
+        ([12800], "fusion"),
+    ],
+)
+def test_an_invalid_fusion_block_stops_the_profile_from_loading(
+    tmp_path, monkeypatch, block, message
+):
+    document = {"profile": {"id": "example-v2", "role": "serving", "fusion": block}}
+    (tmp_path / "example-v2.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(tmp_path))
+
+    with pytest.raises(ProfileError, match=message):
+        load_profile("example-v2")
+
+
+def test_the_fusion_block_is_a_runtime_block():
+    loaded = load_profile("apple-silicon-32gb")
+
+    assert loaded.runtime["fusion"] == {"context_budget_tokens": 12800}
+
+
 def test_a_v1_profile_still_loads_and_keeps_its_runtime_blocks(tmp_path, monkeypatch):
     document = {
         "profile": {

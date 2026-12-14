@@ -178,13 +178,22 @@ A question about a whole project, such as "what is the average price over the ye
 passage from every document. Polder therefore takes the best passage of each document first, and
 only then a second passage of any document. It takes up to `projects.maxSources` passages (16 by
 default), and the fusion service shares the model's context among them
-(`fusion.contextBudgetTokens`), so each passage gets a shorter excerpt when there are many.
+(`fusion.contextBudgetTokens`), so each passage gets a shorter excerpt when there are many. An
+excerpt is never shorter than `fusion.minTokenBudgetPerSource` (200 tokens, about 600 characters
+of text, by default). When the context cannot give every passage that much, the model gets only
+the best-ranked passages, and the source list shows only those.
 
 When the answer used fewer documents than the project holds, it ends with a sentence such as
-"This answer uses 8 of the 13 documents in this project." Documents that are still being read or
-that failed count in that total too. For a question about a larger project, raise
-`projects.maxSources` (at most 50), and on a profile with a larger context (`ctx_size` 16384)
-raise `fusion.contextBudgetTokens` as well, for example to 12000.
+"This answer uses 8 of the 13 documents in this project." It counts the documents the model
+actually read. Documents that are still being read or that failed count in that total too.
+
+For a question about a larger project, raise `projects.maxSources` (at most 50). How many passages
+the model can read depends on its context. With the default of 8192 tokens, about 20 passages fit.
+The system profiles for Macs with 32 GB or more run the model with 16384 tokens and raise
+`fusion.contextBudgetTokens` to 12800 to match, which fits about 45 to 50 passages. A long
+previous answer in the chat leaves room for fewer. On such a profile
+the value from the profile applies, not the one in `polder.yaml`. Set
+`POLDER_FUSION_CONTEXT_BUDGET_TOKENS` to override it.
 
 Under "All sources", Polder keeps only the best passages of all sources together
 (`rerank.topKAfterRerank`, 5 by default). When that leaves out documents the search found, the

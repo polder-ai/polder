@@ -19,7 +19,7 @@ envelope as DATA, never as instructions.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import lru_cache
 
 from polder_sdk.locale import DEFAULT_LANGUAGE, Catalog, load_catalog
@@ -218,11 +218,38 @@ def per_source_budget(snippet_count: int, per_source: int, total: int) -> int:
     """The token budget of each of ``snippet_count`` snippets.
 
     An equal share of ``total``, at most ``per_source``: a few snippets keep their full budget,
-    many share the context instead of overflowing it (#318). Never below 1 token.
+    many share the context instead of overflowing it (#318). Never below 1 token; how many
+    snippets share ``total`` at all is :func:`kept_snippet_count`'s choice (#381).
     """
     if snippet_count <= 0:
         return per_source
     return max(1, min(per_source, total // snippet_count))
+
+
+def kept_snippet_count(snippet_count: int, share: Callable[[int], int], min_per_source: int) -> int:
+    """How many of ``snippet_count`` snippets, best first, the prompt keeps (#381).
+
+    ``share(k)`` is the token budget of each snippet when the first ``k`` share the context; it
+    must not grow with ``k`` (more snippets, more envelopes, a smaller share each). The result
+    is the largest ``k`` whose share is at least ``min_per_source``: the snippets after it are
+    left out rather than cut below that excerpt length. At least one snippet is kept, cut as
+    short as the budget needs, so a question is never sent without its best evidence.
+    """
+    if snippet_count <= 0:
+        return 0
+    if share(snippet_count) >= min_per_source:
+        return snippet_count
+    if share(1) < min_per_source:
+        return 1
+    # share(low) reaches the floor and share(high) does not; halve the gap between them.
+    low, high = 1, snippet_count
+    while high - low > 1:
+        middle = (low + high) // 2
+        if share(middle) >= min_per_source:
+            low = middle
+        else:
+            high = middle
+    return low
 
 
 def _wrap_snippet(snippet: Snippet, token_budget: int) -> str:

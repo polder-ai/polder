@@ -240,6 +240,7 @@ def load_profile(profile_id: str, *, directory: Path | None = None) -> Profile:
 
     match = validate_match(header.get("match"), str(path))
     validate_inference(header.get("inference"), str(path))
+    validate_fusion(header.get(FUSION_PROFILE_BLOCK), str(path))
 
     runtime = {key: value for key, value in raw.items() if key not in ("profile", "components")}
     # The machine-level blocks (llama:, mlx:) are nested under `profile:`
@@ -574,6 +575,10 @@ MATCH_KEYS = (
 #: GPU vendors a profile can target; any other adapter (software, virtual) counts as none.
 GPU_VENDORS = tuple(vendor for vendor in MATCH_GPU_VENDORS if vendor != "none")
 INFERENCE_KEYS = ("model", "ctx_size")
+#: The runtime block under ``profile:`` that the fusion service reads (#381), and its keys: the
+#: fusion settings a profile may set because they follow its hardware (``inference.ctx_size``).
+FUSION_PROFILE_BLOCK = "fusion"
+FUSION_KEYS = ("context_budget_tokens",)
 
 
 def _is_number(value: object) -> bool:
@@ -659,6 +664,28 @@ def validate_inference(block: object, origin: str) -> None:
             not isinstance(value, int) or isinstance(value, bool) or value <= 0
         ):
             raise ProfileError(f"{origin}: inference.ctx_size must be a whole number > 0")
+
+
+def validate_fusion(block: object, origin: str) -> None:
+    """Check a profile's ``fusion`` block: ``context_budget_tokens``, a whole number > 0.
+
+    The fusion service applies the block over the ``fusion`` section of ``polder.yaml``
+    (polder_fusion.config), so an unknown key here would be a setting nobody reads.
+
+    Raises:
+        ProfileError: not a mapping, an unknown key, or a value of the wrong type.
+    """
+    if block is None:
+        return
+    if not isinstance(block, dict) or not block:
+        raise ProfileError(f"{origin}: `fusion:` must be a mapping with context_budget_tokens")
+    for key, value in block.items():
+        if key not in FUSION_KEYS:
+            raise ProfileError(
+                f"{origin}: unknown key fusion.{key}; known: {', '.join(FUSION_KEYS)}"
+            )
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ProfileError(f"{origin}: fusion.{key} must be a whole number > 0")
 
 
 def load_all_profiles() -> list[Profile]:

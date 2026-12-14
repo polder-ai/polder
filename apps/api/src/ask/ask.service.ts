@@ -49,6 +49,7 @@ import {
   projectCoverageNote,
   projectSearch,
   rerankTopK,
+  snippetsRead,
   sourcesCoverageNote,
 } from './project-retrieval';
 
@@ -173,12 +174,15 @@ export class AskService {
 
     // Strictly `true`: a fusion service that predates the flag omits it.
     const uncited = fusionRes.uncited === true;
+    // What the model read: fusion leaves the lowest-ranked snippets out when its context budget
+    // cannot give each a useful excerpt (#381). The note, the sources and the thread use those.
+    const read = snippetsRead(fusionInputSnippets, fusionRes.droppedSnippetIds);
     // A project answer that used fewer documents than the project holds says so (#318), and an
-    // answer from All sources that rerank left documents out of (#418).
+    // answer from All sources that rerank or fusion left documents out of (#418).
     const language = readSetting(this.language);
     const note = isAnswerText(fusionRes.answer, language)
-      ? ((await projectCoverageNote(this.projects, req.projectId, fusionInputSnippets, language)) ??
-        sourcesCoverageNote(req.projectId, fan.snippets, fusionInputSnippets, language))
+      ? ((await projectCoverageNote(this.projects, req.projectId, read, language)) ??
+        sourcesCoverageNote(req.projectId, fan.snippets, read, language))
       : undefined;
     if (note !== undefined) fusionRes.answer += note;
 
@@ -194,14 +198,14 @@ export class AskService {
           uncited,
         });
       await (this.projects && ctx.userId
-        ? this.projects.persistLiveSnippets(ctx.userId, fusionInputSnippets, persist)
-        : persist(fusionInputSnippets));
+        ? this.projects.persistLiveSnippets(ctx.userId, read, persist)
+        : persist(read));
     }
 
     const res = this.assemble(
       fusionRes.answer,
       fusionRes.citations ?? [],
-      fusionInputSnippets,
+      read,
       fan.latencies,
       fan.errors,
       fusionLatencyMs,
