@@ -201,11 +201,10 @@ agent adds evaluation and maintenance work, so start with a
 shows the questions it will answer that existing agents can't. New agents are disabled by default.
 
 > [!IMPORTANT]
-> Agents are not yet plain plugins. The gateway admits only the three built-in agent ids and the
-> web app still lists them by name, so adding one touches the files below. Until ADR 0025 step 4b
-> lands, the gateway logs and skips the manifest of any other id. Removing these steps is the next
-> milestone (see the [architecture overview](docs/architecture/overview.md#agents-and-the-agent-contract)).
-> Use the `jira` agent as the reference: `git grep -il jira -- ':!agents/jira'` shows every place.
+> Since ADR 0025 step 4b the gateway, the shared types, and the web app take the agents from the
+> registry: every valid manifest under `agents/` is admitted, and the web app names an agent by its
+> manifest's `display_name`. A new agent needs no change there, only the few rows of the table
+> below. Use the `jira` agent as the reference for the agent itself.
 
 ### 1. The agent itself (`agents/<id>/`)
 
@@ -234,16 +233,23 @@ ruff all use `agents/*` globs.
 
 | Where | What to add |
 |---|---|
-| `packages/shared-types/src/index.ts` | The id in `AGENT_SOURCES` and the `agent.<id>.fetching/done/skipped` stream phases |
-| `apps/api/src/config/agent-manifests.ts` | The id in `BUILTIN_AGENT_IDS`; a spec pins it equal to `AGENT_SOURCES` |
-| `apps/api/src/config/configuration.ts` | The `agents.<id>` section of the config schema (endpoint, timeout, `topK`). The default port comes from the manifest |
-| `apps/api/src/access/access.errors.ts` | The display label in `SOURCE_LABELS` |
-| `apps/web/public/i18n/{en,nl}/common.json` | `common.sources.<id>` |
-| `apps/web/public/i18n/{en,nl}/chat.json` | `chat.thinking.phase.<id>Fetching/Done/Skipped` |
-| `apps/web/src/app/components/sources-list.component.ts`, `thinking-indicator.component.ts` | The source label and phase keys |
-| `polder.example.yaml` | `agents.<id>` with endpoint, `timeoutMs`, and `topK` |
+| `polder.yaml` | An `agents.<id>` block with `enabled: true` (and `endpoint`, `timeoutMs`, `topK` where the defaults do not fit) enables the agent: `default_enabled` counts only for the built-in agents, and a block without `enabled: true` leaves it off. In `polder.example.yaml`, add the block commented out, so the agent stays off by default. The environment overrides are `POLDER_AGENTS_<ID>_*`, with the hyphens of the id as underscores |
 | `tools/run-all.yaml` | A service entry: `type: uv`, `command: polder-<id>-server`, `port`, `restart: on-failure` |
 | `tools/eval-media.py` | Only if the agent serves media: its request protocol in `SOURCES` |
+
+An id must match `AGENT_ID_PATTERN`, be at most `AGENT_ID_MAX_LENGTH` (40) characters, and must
+not be one of `RESERVED_SOURCE_IDS` (`project`, `incognito`, `conversation`, `prj`, `inc`, `cnv`,
+`gateway`, `fusion`, `fatal`, `manifests`, `constructor`); the gateway skips such a manifest. Roles grant the new agent like any other: an administrator adds it to the roles
+that should see it.
+
+Only an agent that ships with Polder as a built-in one, on by default and with translated names,
+also adds its id to `BUILTIN_AGENT_IDS` in `packages/shared-types/src/index.ts` and in
+`apps/api/src/config/agent-manifests.ts` (a spec pins them equal), its English label to
+`BUILTIN_SOURCE_LABELS` in `apps/api/src/access/access.errors.ts`, and its texts to the web app:
+`common.sources.<id>` in `apps/web/public/i18n/{en,nl}/common.json` (and those names to
+`RESERVED_DISPLAY_NAMES` in `agent-manifests.ts`; a spec pins it),
+`chat.thinking.phase.<id>Fetching/Done/Skipped` in `chat.json`, and the keys in
+`thinking-indicator.component.ts` and `sources-list.component.ts`.
 
 Optional: add the agent's overrides to the system profiles in `profiles/`, and list its modules in
 the gradual-typing override in `pyproject.toml` (`[[tool.mypy.overrides]]`) if they are not yet

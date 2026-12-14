@@ -47,7 +47,7 @@ describe('agentsWithCapability()', () => {
 describe('agentWithCapability()', () => {
   it('returns the one agent that declares the capability, without a warning', () => {
     const warn = jest.fn();
-    expect(agentWithCapability(AGENTS, 'index-status', warn)).toBe(AGENTS.filesystem);
+    expect(agentWithCapability(AGENTS, 'index-status', warn)).toBe(AGENTS['filesystem']);
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -61,7 +61,7 @@ describe('agentWithCapability()', () => {
 
   it('returns null and names the cause when no agent declares it', () => {
     const warn = jest.fn();
-    expect(agentWithCapability({ jira: AGENTS.jira }, 'projects', warn)).toBeNull();
+    expect(agentWithCapability({ jira: AGENTS['jira'] }, 'projects', warn)).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]?.[0])).toContain('no enabled agent declares the projects');
   });
@@ -70,7 +70,7 @@ describe('agentWithCapability()', () => {
     const warn = jest.fn();
     const agents: PolderConfig['agents'] = {
       jira: agent('jira', 9999, ['projects']),
-      filesystem: AGENTS.filesystem,
+      filesystem: AGENTS['filesystem'],
     };
     expect(agentWithCapability(agents, 'projects', warn)).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);

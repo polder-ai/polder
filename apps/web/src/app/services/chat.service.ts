@@ -100,7 +100,13 @@ import { bodyCode, errorText, streamErrorText } from '../i18n/error-texts';
 import { DEFAULT_LANG, isAppLang } from '../i18n/i18n.config';
 import { type I18nText, i18nText } from '../i18n/i18n-text';
 import type { ChatMessage, ChatMessageRole } from '../models/chat-message.model';
-import { AccessDeniedError, CURRENT_ACCESS, accessDeniedText, askBlockedText } from './access.util';
+import {
+  AGENT_REGISTRY,
+  AccessDeniedError,
+  CURRENT_ACCESS,
+  accessDeniedText,
+  askBlockedText,
+} from './access.util';
 import { ApiService, StreamHttpError } from './api.service';
 import { CapabilitiesService } from './capabilities.service';
 import { ThreadsService } from './threads.service';
@@ -195,6 +201,7 @@ export class ChatService {
   private readonly threads = inject(ThreadsService);
   private readonly config = inject(CapabilitiesService);
   private readonly access = inject(CURRENT_ACCESS);
+  private readonly agents = inject(AGENT_REGISTRY);
   private readonly i18n = inject(TranslocoService);
 
   /** Last thread loaded into the surface — used to skip redundant reloads. */
@@ -901,7 +908,10 @@ export class ChatService {
    */
   private handleAccessDenied(err: AccessDeniedError, question: string, ids: string[]): void {
     this._messages.update((msgs) => msgs.filter((m) => !ids.includes(m.id)));
-    this._accessNotice.set({ code: err.body.code, text: accessDeniedText(err.body) });
+    this._accessNotice.set({
+      code: err.body.code,
+      text: accessDeniedText(err.body, this.agents()),
+    });
     this._composerRestore.set({ tick: nextComposerTick(), value: question });
     this.abortInternal({ markCancelled: false });
     this.finalizeStream();

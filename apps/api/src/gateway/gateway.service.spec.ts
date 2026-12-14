@@ -70,9 +70,9 @@ describe('GatewayService.fanOut', () => {
     const result = await svc.fanOut('q', { requestId: 'r-1' });
     expect(result.snippets.map((s) => s.id).sort()).toEqual(['conf-1', 'fs-0', 'jira-1']);
     expect(result.errors).toEqual({});
-    expect(result.latencies.confluence).not.toBeNull();
-    expect(result.latencies.jira).not.toBeNull();
-    expect(result.latencies.filesystem).not.toBeNull();
+    expect(result.latencies['confluence']).not.toBeNull();
+    expect(result.latencies['jira']).not.toBeNull();
+    expect(result.latencies['filesystem']).not.toBeNull();
     // requestId propagated
     expect(confluence).toHaveBeenCalledWith('q', expect.objectContaining({ requestId: 'r-1' }));
   });
@@ -85,8 +85,8 @@ describe('GatewayService.fanOut', () => {
 
     const result = await svc.fanOut('q');
     expect(result.snippets.map((s) => s.id).sort()).toEqual(['conf-1', 'fs-0']);
-    expect(result.errors.jira).toMatch(/connection refused/);
-    expect(result.latencies.jira).toBeNull();
+    expect(result.errors['jira']).toMatch(/connection refused/);
+    expect(result.latencies['jira']).toBeNull();
   });
 
   it('honors the sources filter (only queries selected agents)', async () => {
@@ -100,8 +100,8 @@ describe('GatewayService.fanOut', () => {
     expect(jira).not.toHaveBeenCalled();
     expect(filesystem).toHaveBeenCalledTimes(1);
     expect(result.snippets).toHaveLength(1);
-    expect(result.latencies.confluence).toBeUndefined();
-    expect(result.latencies.filesystem).not.toBeNull();
+    expect(result.latencies['confluence']).toBeUndefined();
+    expect(result.latencies['filesystem']).not.toBeNull();
   });
 
   it('fanOutObservable emits per-agent fetching → done|skipped events', async () => {
@@ -167,7 +167,7 @@ describe('GatewayService.fanOut', () => {
     const svc = makeService(confluence, jira, filesystem);
 
     const result = await svc.fanOut('q');
-    expect(result.errors.confluence).toMatch(/timeout/);
+    expect(result.errors['confluence']).toMatch(/timeout/);
     expect(result.snippets).toHaveLength(0);
   });
 });
@@ -194,7 +194,7 @@ describe('GatewayService — the `project` option (a project question)', () => {
     expect(a.filesystem).not.toHaveBeenCalled();
     expect(result.snippets.map((s) => s.id)).toEqual(['prj-0-3']);
     expect(Object.keys(result.latencies)).toEqual(['project']);
-    expect(result.latencies.project).not.toBeNull();
+    expect(result.latencies['project']).not.toBeNull();
     expect(result.errors).toEqual({});
   });
 
@@ -285,7 +285,7 @@ describe('GatewayService — the `conversation` option (the files of a chat, #41
     const result = await svc.fanOut('q', { sources: ['confluence'], conversation });
 
     expect(result.snippets.map((s) => s.id)).toEqual(['conf-1']);
-    expect(result.latencies.conversation).toBeNull();
+    expect(result.latencies['conversation']).toBeNull();
     expect(result.errors).toEqual({ conversation: 'project_agent_unavailable' });
   });
 });

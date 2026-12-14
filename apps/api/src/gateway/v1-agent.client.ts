@@ -325,7 +325,7 @@ export class V1AgentClient implements AgentSearchClient {
   }
 }
 
-/** One client per enabled agent, in the order of `agents` (BUILTIN_AGENT_IDS order). */
+/** One client per enabled agent, in the order of `agents` (registry order). */
 export function createAgentClients(
   agents: Partial<Record<AgentSource, AgentConfig>>,
 ): ReadonlyMap<AgentSource, AgentSearchClient> {

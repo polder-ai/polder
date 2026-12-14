@@ -10,30 +10,97 @@
  */
 
 /**
- * Every agent source, in display order — the runtime list that request
- * validators (ask.dto, the access-admin import) and the role form derive
- * from, so a fourth agent cannot be forgotten in one of them.
+ * The agents that ship with Polder, in display order. The gateway lists them
+ * first, then any other enabled agent by id (ADR 0025). Every other part of
+ * the platform reads the enabled agents from the registry
+ * (CapabilitiesResponse.agents, AccessStatusResponse.agents) instead of a
+ * fixed list, so a new agent needs no change here.
  */
-export const AGENT_SOURCES = ['confluence', 'jira', 'filesystem'] as const;
+export const BUILTIN_AGENT_IDS = ['confluence', 'jira', 'filesystem'] as const;
 
-export type AgentSource = (typeof AGENT_SOURCES)[number];
+/** One of BUILTIN_AGENT_IDS. */
+export type BuiltinAgentId = (typeof BUILTIN_AGENT_IDS)[number];
 
 /**
- * Where a snippet came from: an agent source, `project` for a user's own
- * project documents (see "Projects" below), `incognito` for the files of
- * the caller's incognito session (ADR 0020), or `conversation` for the files
- * added to the chat (thread) the question belongs to (#413; see "Files of a
- * chat" below). Deliberately not part of AGENT_SOURCES: none is something a
- * role grants, so role forms, the access import/export and EffectiveAccess
- * keep using AgentSource.
+ * @deprecated Since ADR 0025 step 4b the agents come from the registry; use
+ * BUILTIN_AGENT_IDS for the agents that ship with Polder, and
+ * CapabilitiesResponse.agents for the enabled ones.
  */
-export type RetrievalSource = AgentSource | 'project' | 'incognito' | 'conversation';
+export const AGENT_SOURCES = BUILTIN_AGENT_IDS;
 
 /**
  * Agent ids are lowercase: a letter, then letters, digits, and hyphens. Same
  * rule as `AGENT_ID_PATTERN` in services/fusion.
  */
 export const AGENT_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
+
+/**
+ * The longest agent id, so a snippet id built from it (`<id>-<n>-<i>`) stays
+ * well below MAX_SNIPPET_ID_LENGTH.
+ */
+export const AGENT_ID_MAX_LENGTH = 40;
+
+/**
+ * Ids no agent may take: the retrieval sources that are not agents
+ * (RetrievalSource), their snippet id prefixes (`prj-1-4`, `inc-1-4`,
+ * `cnv-1-4`), and the non-agent origins of an ErrorEvent. An agent with one
+ * of these ids would be mistaken for them in snippets, stream phases, and
+ * errors, so the gateway skips its manifest. `manifests` is a key the
+ * gateway keeps for its own `agents` section, and `constructor` is the one
+ * Object.prototype name the id pattern admits.
+ */
+export const RESERVED_SOURCE_IDS = [
+  'project',
+  'incognito',
+  'conversation',
+  'prj',
+  'inc',
+  'cnv',
+  'gateway',
+  'fusion',
+  'fatal',
+  'manifests',
+  'constructor',
+] as const;
+
+/**
+ * True when `value` can be an agent id: it matches AGENT_ID_PATTERN, is at
+ * most AGENT_ID_MAX_LENGTH characters, and is not reserved.
+ */
+export function isAgentId(value: unknown): value is AgentSource {
+  return (
+    typeof value === 'string' &&
+    value.length <= AGENT_ID_MAX_LENGTH &&
+    AGENT_ID_PATTERN.test(value) &&
+    !(RESERVED_SOURCE_IDS as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * An agent id (isAgentId): one of BUILTIN_AGENT_IDS or the id of any other
+ * agent with a manifest. Which ids are valid depends on the installation, so
+ * it is a string checked against the registry at runtime, not a fixed union.
+ */
+export type AgentSource = string;
+
+/**
+ * Where a snippet came from: an agent source, `project` for a user's own
+ * project documents (see "Projects" below), `incognito` for the files of
+ * the caller's incognito session (ADR 0020), or `conversation` for the files
+ * added to the chat (thread) the question belongs to (#413; see "Files of a
+ * chat" below). None of the last three is an agent (RESERVED_SOURCE_IDS):
+ * none is something a role grants, so role forms, the access import/export
+ * and EffectiveAccess keep using AgentSource.
+ */
+export type RetrievalSource = AgentSource | 'project' | 'incognito' | 'conversation';
+
+/** A registry entry as the web app gets it: the id and the manifest's display name. */
+export interface AgentInfo {
+  /** The agent id (isAgentId). */
+  id: AgentSource;
+  /** The manifest's `display_name`. */
+  displayName: string;
+}
 
 /**
  * Shape of a snippet id, and so of a `[id]` citation marker in an answer: an
@@ -271,6 +338,14 @@ export interface CapabilitiesResponse {
    * predates them; the web app then offers no incognito chat.
    */
   incognito?: IncognitoCapability;
+  /**
+   * The enabled agents (ADR 0025), in registry order: the built-in agents in
+   * BUILTIN_AGENT_IDS order, then the others by id. The web app orders and
+   * names sources by it: its own text for a built-in id, else `displayName`.
+   * Every enabled agent, whatever this user's role grants (EffectiveAccess
+   * says that). Absent from a gateway that predates it.
+   */
+  agents?: AgentInfo[];
 }
 
 /** CapabilitiesResponse.projects: whether projects can be used, and the upload limits. */
@@ -565,6 +640,16 @@ export interface FusionResponse {
 /* Streaming SSE event contract for /api/chat/stream                   */
 /* ------------------------------------------------------------------ */
 
+/** The steps of one retrieval source in the stream. */
+export const AGENT_PHASE_STEPS = ['fetching', 'done', 'skipped'] as const;
+export type AgentPhaseStep = (typeof AGENT_PHASE_STEPS)[number];
+
+/**
+ * The phase of one retrieval source: `agent.<source>.<step>`, with an agent
+ * id from the registry (ADR 0025) or `project`, `incognito`, `conversation`.
+ */
+export type AgentStreamPhase = `agent.${string}.${AgentPhaseStep}`;
+
 /**
  * Stable phase identifiers emitted by the gateway during a streaming
  * /api/chat/stream call. `agent.<source>.*` follows the RetrievalSource: with
@@ -579,18 +664,15 @@ export interface FusionResponse {
  * `calculation.*` phases: `calculation.start` once, `calculation.reading`
  * per document read with meta `{done, total}` (numbers), and
  * `calculation.explaining` once every document is read.
+ *
+ * The agent phases follow the registry, not a fixed list: an enabled agent
+ * `wiki` streams `agent.wiki.fetching` and so on (AgentStreamPhase). The web
+ * app names a source it has no text for by its CapabilitiesResponse.agents
+ * display name.
  */
 export type StreamPhase =
   | 'gateway.start'
-  | 'agent.confluence.fetching'
-  | 'agent.confluence.done'
-  | 'agent.confluence.skipped'
-  | 'agent.jira.fetching'
-  | 'agent.jira.done'
-  | 'agent.jira.skipped'
-  | 'agent.filesystem.fetching'
-  | 'agent.filesystem.done'
-  | 'agent.filesystem.skipped'
+  | AgentStreamPhase
   | 'agent.project.fetching'
   | 'agent.project.done'
   | 'agent.project.skipped'
@@ -1754,7 +1836,7 @@ export interface EffectiveAccess {
    * matched custom roles; `default` → the default role; `none` → [].
    */
   roles: AccessRoleRef[];
-  /** Granted sources that are configured agents, in AGENT_SOURCES order. The admin role's 'all' is expanded here. */
+  /** Granted sources that are enabled agents, in registry order (CapabilitiesResponse.agents). The admin role's 'all' is expanded here. */
   sources: AgentSource[];
   /**
    * Effective switches, after the corrections: localChat is false without a
@@ -1862,9 +1944,11 @@ export interface AccessRolesResponse {
  * - label — required, ≤ ACCESS_LABEL_MAX_LENGTH chars, unique across all
  *   roles, case-insensitive (409 `duplicate`).
  * - description — ≤ ACCESS_DESCRIPTION_MAX_LENGTH chars; '' allowed.
- * - sources — distinct entries of AccessStatusResponse.agents; at least one
- *   when features.localChat is true. 'all' is valid only for, and required
- *   on, the admin role.
+ * - sources — distinct entries of AccessStatusResponse.agents, plus any
+ *   source the stored role already holds whose agent is not enabled (any
+ *   more): such a grant may stay, but cannot be added. At least one enabled
+ *   agent when features.localChat is true. 'all' is valid only for, and
+ *   required on, the admin role.
  * - features — both keys.
  * - admin role — any difference from the stored role is 400 `immutable`.
  * - default role — enabled must stay true.
@@ -1977,7 +2061,7 @@ export interface AccessStatusResponse {
   enabled: boolean;
   admission: AccessAdmission;
   roleGroupPrefixes: string[];
-  /** Agents configured under `agents`, in AGENT_SOURCES order: the only sources a role can grant. */
+  /** The enabled agents, in registry order (CapabilitiesResponse.agents): the only sources a role can grant. */
   agents: AgentSource[];
   /** The configured requiredGroup; null when SSO is off. */
   requiredGroup: string | null;

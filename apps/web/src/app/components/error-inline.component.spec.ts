@@ -11,6 +11,7 @@ import type { SetupStatus } from '@polder-ai/shared-types';
 import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
 import { i18nText } from '../i18n/i18n-text';
 import { LanguageService } from '../i18n/language.service';
+import { AGENT_REGISTRY } from '../services/access.util';
 import { BrandingService } from '../services/branding.service';
 import type { ChatErrorState } from '../services/chat.service';
 import { ErrorInlineComponent } from './error-inline.component';
@@ -86,6 +87,18 @@ describe('ErrorInlineComponent', () => {
     });
     const el = fix.nativeElement.querySelector('[data-testid="error-inline-agent-skipped"]');
     expect(text(el)).toBe('Source Files was skipped.');
+  });
+
+  it('names a skipped agent beyond the built-in ones by its registry display name', () => {
+    TestBed.inject(AGENT_REGISTRY).set([{ id: 'wiki', displayName: 'Team wiki' }]);
+    const fix = renderWith({
+      kind: 'agent-skipped',
+      text: i18nText('errors.chat.agentSkipped'),
+      detail: 'wiki down',
+      source: 'wiki',
+    });
+    const el = fix.nativeElement.querySelector('[data-testid="error-inline-agent-skipped"]');
+    expect(text(el)).toBe('Source Team wiki was skipped.');
   });
 
   it('names a skipped project by its display name', () => {

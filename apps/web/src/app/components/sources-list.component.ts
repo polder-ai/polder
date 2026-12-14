@@ -26,7 +26,12 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
 import { LanguageService } from '../i18n/language.service';
-import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
+import {
+  AGENT_REGISTRY,
+  CURRENT_ACCESS,
+  sourceGranted,
+  sourceNameText,
+} from '../services/access.util';
 import type { SnippetImageRef } from './image-lightbox.component';
 import {
   filesystemHref,
@@ -388,6 +393,7 @@ export class SourcesListComponent {
   readonly copiedKey = signal<string | null>(null);
 
   private readonly access = inject(CURRENT_ACCESS);
+  private readonly agents = inject(AGENT_REGISTRY);
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);
 
@@ -446,8 +452,11 @@ export class SourcesListComponent {
   label(s: Snippet): string {
     // Read the language so the badge follows a language switch.
     this.language.lang();
-    const key = SOURCE_LABEL_KEY[s.source];
-    return key ? this.i18n.translate(key) : s.source;
+    const key = Object.hasOwn(SOURCE_LABEL_KEY, s.source) ? SOURCE_LABEL_KEY[s.source] : undefined;
+    // Any other agent (ADR 0025): its display name from the registry.
+    return key
+      ? this.i18n.translate(key)
+      : sourceNameText((k) => this.i18n.translate(k), s.source, this.agents());
   }
 
   /** Secondary line per source type: issue key, file path, or none. */

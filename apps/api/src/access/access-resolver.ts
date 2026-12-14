@@ -20,7 +20,7 @@
  * Directory does.
  */
 
-import { ACCESS_FEATURES, AGENT_SOURCES } from '@polder-ai/shared-types';
+import { ACCESS_FEATURES } from '@polder-ai/shared-types';
 import type {
   AccessAdmission,
   AccessAdmittedVia,
@@ -33,6 +33,8 @@ import type {
   AgentSource,
   EffectiveAccess,
 } from '@polder-ai/shared-types';
+
+import { registryOrder } from '../config/agent-manifests';
 
 /**
  * Labels the seed gives the system roles; also used when the admin row is
@@ -48,7 +50,7 @@ export interface AccessPolicyInput {
   adminGroup: string | null;
   /** Every stored role: admin, default and custom. */
   roles: readonly AccessRole[];
-  /** Configured agents (config `agents`). */
+  /** The enabled agents (config `agents`, the registry), in registry order. */
   agents: readonly AgentSource[];
 }
 
@@ -180,9 +182,10 @@ export function resolveWithProvenance(input: AccessResolverInput): AccessResolut
 
   const ignored: AccessIgnoredGrant[] = [];
 
-  // Sources: union, limited to configured agents, in AGENT_SOURCES order.
+  // Sources: union, limited to the enabled agents, in registry order. A grant of an agent that
+  // is not enabled (any more) is kept in the role and listed under `ignored`.
   const configured = new Set<string>(input.agents);
-  const sources = AGENT_SOURCES.filter((s) => configured.has(s) && sourceGrants.has(s));
+  const sources = registryOrder(input.agents).filter((s) => sourceGrants.has(s));
   for (const [source, grantedBy] of sourceGrants) {
     if (!configured.has(source)) {
       ignored.push({ kind: 'source', source, reason: 'not_configured', grantedBy });
@@ -251,14 +254,13 @@ export function admittedVia(input: AdmissionInput): AccessAdmittedVia | null {
 
 /**
  * The access every user gets while access.enabled is false: all
- * configured agents and every feature. The asserts are no-ops against it.
+ * enabled agents, in registry order, and every feature. The asserts are no-ops against it.
  */
 export function legacyFullAccess(input: { agents: readonly AgentSource[] }): EffectiveAccess {
-  const configured = new Set<string>(input.agents);
   return {
     basis: 'default',
     roles: [],
-    sources: AGENT_SOURCES.filter((s) => configured.has(s)),
+    sources: registryOrder(input.agents),
     features: { localChat: true, documents: true },
     unavailable: [],
   };

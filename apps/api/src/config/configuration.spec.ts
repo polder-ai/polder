@@ -163,7 +163,7 @@ describe('validate()', () => {
         webRoot: resolve(ROOT, 'apps/web/dist/web/browser'),
       });
       expect(cfg.web).toEqual({ host: '127.0.0.1', port: 4200 });
-      expect(cfg.agents.filesystem).toEqual({
+      expect(cfg.agents['filesystem']).toEqual({
         id: 'filesystem',
         displayName: 'File shares',
         contract: '1.0',
@@ -174,8 +174,8 @@ describe('validate()', () => {
         topK: 10,
       });
       // The default endpoints come from the manifests' ports, on loopback.
-      expect(cfg.agents.confluence?.endpoint).toBe('http://127.0.0.1:8888');
-      expect(cfg.agents.jira?.endpoint).toBe('http://127.0.0.1:9999');
+      expect(cfg.agents['confluence']?.endpoint).toBe('http://127.0.0.1:8888');
+      expect(cfg.agents['jira']?.endpoint).toBe('http://127.0.0.1:9999');
       expect(cfg.identity).toEqual({
         cookieName: 'polder_uid',
         cookieMaxAgeMs: 31_536_000_000,
@@ -591,7 +591,9 @@ describe('validate()', () => {
       ],
       ['api', { throttle: {} }, /api\.throttle is not a known key/],
       ['threads', { lastn: 5 }, /threads\.lastn is not a known key/],
-      ['agents', { wiki: { endpoint: 'http://127.0.0.1:1' } }, /agents\.wiki is not a known key/],
+      ['agents', { wiki: { endpointt: 'http://127.0.0.1:1' } }, /agents\.wiki\.endpointt is not/],
+      ['agents', { Wiki: {} }, /agents\.Wiki is not a valid agent id/],
+      ['agents', { project: {} }, /agents\.project is not a valid agent id/],
       [
         'identity',
         { keycloak: { enabled: false, realm: 'polder' } },
@@ -633,7 +635,7 @@ describe('validate()', () => {
     it('accepts agents.*.topK up to 50', () => {
       const raw = loadRaw();
       (raw['agents'] as Record<string, Record<string, unknown>>)['jira']['topK'] = 50;
-      expect(validateWithAgents(raw).agents.jira?.topK).toBe(50);
+      expect(validateWithAgents(raw).agents['jira']?.topK).toBe(50);
     });
 
     it('warns once when no agent asks for more hits than rerank keeps', () => {
@@ -801,7 +803,7 @@ describe('validate()', () => {
         { manifests: [manifest(1, { defaultEnabled: false })] },
       );
       expect(Object.keys(cfg.agents)).toEqual(['jira']);
-      expect(cfg.agents.jira?.topK).toBe(7);
+      expect(cfg.agents['jira']?.topK).toBe(7);
     });
 
     it('treats an empty block as enabled with the defaults', () => {
@@ -809,7 +811,7 @@ describe('validate()', () => {
         { ...MINIMAL, agents: { jira: null } },
         { manifests: [manifest(1, { defaultEnabled: false })] },
       );
-      expect(cfg.agents.jira?.endpoint).toBe('http://127.0.0.1:9999');
+      expect(cfg.agents['jira']?.endpoint).toBe('http://127.0.0.1:9999');
     });
 
     it('leaves out an agent whose block says enabled: false, in the file or the environment', () => {
@@ -834,11 +836,11 @@ describe('validate()', () => {
 
     it('defaults the endpoint to the manifest port on loopback; the block wins', () => {
       const discovery = { manifests: [manifest(2, { port: 7001 })] };
-      expect(validateWithAgents(MINIMAL, discovery).agents.filesystem?.endpoint).toBe(
+      expect(validateWithAgents(MINIMAL, discovery).agents['filesystem']?.endpoint).toBe(
         'http://127.0.0.1:7001',
       );
       const raw = { ...MINIMAL, agents: { filesystem: { endpoint: 'http://localhost:7002' } } };
-      expect(validateWithAgents(raw, discovery).agents.filesystem?.endpoint).toBe(
+      expect(validateWithAgents(raw, discovery).agents['filesystem']?.endpoint).toBe(
         'http://localhost:7002',
       );
     });
@@ -850,9 +852,256 @@ describe('validate()', () => {
       expect(Object.keys(cfg.agents)).toEqual(['confluence', 'jira', 'filesystem']);
     });
 
-    it('keeps the known agent ids in the schema: another id is still an unknown key', () => {
-      expect(() => validateWithAgents({ ...MINIMAL, agents: { wiki: {} } })).toThrow(
-        'agents.wiki is not a known key (allowed: confluence, jira, filesystem)',
+    /** A discovered manifest of an agent that is not built in (ADR 0025 step 4b). */
+    const wiki: AgentManifest = {
+      id: 'wiki',
+      displayName: 'Team wiki',
+      version: '0.1.0',
+      contract: '1.0',
+      capabilities: ['search', 'media'],
+      port: 7300,
+      defaultEnabled: true,
+    };
+
+    it('enables another agent with agents.<id>.enabled: true, after the built-in ones', () => {
+      const cfg = validateWithAgents(
+        { ...MINIMAL, agents: { wiki: { enabled: true, topK: 12 } } },
+        { manifests: [...AGENTS.manifests, wiki] },
+      );
+      expect(Object.keys(cfg.agents)).toEqual(['confluence', 'jira', 'filesystem', 'wiki']);
+      expect(cfg.agents['wiki']).toEqual({
+        id: 'wiki',
+        displayName: 'Team wiki',
+        contract: '1.0',
+        capabilities: ['search', 'media'],
+        authTokenEnv: null,
+        endpoint: 'http://127.0.0.1:7300',
+        timeoutMs: 90_000,
+        topK: 12,
+      });
+    });
+
+    it('ignores default_enabled of another agent: without a block it is off, with a warning', () => {
+      const warn = jest.fn();
+      const cfg = validateWithAgents(MINIMAL, { manifests: [...AGENTS.manifests, wiki] }, warn);
+      expect(Object.keys(cfg.agents)).toEqual(['confluence', 'jira', 'filesystem']);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/agent wiki was discovered.*agents\.wiki/),
+      );
+    });
+
+    it.each<[string, unknown]>([
+      ['a block without enabled', { topK: 12 }],
+      ['an empty block', null],
+      ['an empty mapping', {}],
+    ])('leaves another agent off with %s, and says how to enable it', (_label, block) => {
+      const warn = jest.fn();
+      const cfg = validateWithAgents(
+        { ...MINIMAL, agents: { wiki: block } },
+        { manifests: [...AGENTS.manifests, wiki] },
+        warn,
+      );
+      expect(Object.keys(cfg.agents)).toEqual(['confluence', 'jira', 'filesystem']);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        'agent wiki was discovered (wiki/agent.yaml), but polder.yaml does not set ' +
+          'agents.wiki.enabled: true: the wiki agent is not queried. Set agents.wiki.enabled: ' +
+          'true (or POLDER_AGENTS_WIKI_ENABLED=true) to enable it.',
+      );
+    });
+
+    it('does not enable another agent from an override that only creates its block', () => {
+      const discovery = { manifests: [...AGENTS.manifests, wiki] };
+      const raw: Record<string, unknown> = { ...MINIMAL };
+      applyEnvOverrides(raw, { POLDER_AGENTS_WIKI_TOP_K: '7' }, ['wiki']);
+      expect(Object.keys(validateWithAgents(raw, discovery).agents)).not.toContain('wiki');
+      const on: Record<string, unknown> = { ...MINIMAL };
+      applyEnvOverrides(on, { POLDER_AGENTS_WIKI_ENABLED: 'true' }, ['wiki']);
+      expect(Object.keys(validateWithAgents(on, discovery).agents)).toContain('wiki');
+    });
+
+    it('leaves another agent off without a warning when its block says enabled: false', () => {
+      const warn = jest.fn();
+      const cfg = validateWithAgents(
+        { ...MINIMAL, agents: { wiki: { enabled: false } } },
+        { manifests: [...AGENTS.manifests, wiki] },
+        warn,
+      );
+      expect(Object.keys(cfg.agents)).not.toContain('wiki');
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, string]>([
+      ['wikki', 'wiki'],
+      ['wik', 'wiki'],
+      ['wkii', 'wiki'],
+      ['jirra', 'jira'],
+      ['filesytem', 'filesystem'],
+    ])('stops the boot for agents.%s, a likely typo of %s', (typo, meant) => {
+      const discovery = { manifests: [...AGENTS.manifests, wiki] };
+      expect(() =>
+        validateWithAgents({ ...MINIMAL, agents: { [typo]: { enabled: true } } }, discovery),
+      ).toThrow(
+        `agents.${typo} matches no discovered agent manifest: did you mean ${meant}? Rename ` +
+          `the block to agents.${meant}, or remove it.`,
+      );
+    });
+
+    it('only warns for a block far from every discovered id, or of a built-in id', () => {
+      const warn = jest.fn();
+      const discovery = { manifests: [manifest(1), { ...wiki, id: 'jiro', displayName: 'Jiro' }] };
+      const raw = { ...MINIMAL, agents: { archive: {}, filesystem: {} } };
+      expect(Object.keys(validateWithAgents(raw, discovery, warn).agents)).toEqual(['jira']);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^agents\.archive is configured/));
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^agents\.filesystem is configured/));
+    });
+
+    it('warns about, but boots with, an agents.<id> block of any id without a manifest', () => {
+      const warn = jest.fn();
+      const cfg = validateWithAgents({ ...MINIMAL, agents: { wiki: {} } }, AGENTS, warn);
+      expect(Object.keys(cfg.agents)).toEqual(['confluence', 'jira', 'filesystem']);
+      expect(warn).toHaveBeenCalledWith(
+        `agents.wiki is configured, but no manifest wiki/agent.yaml was discovered under ` +
+          `${ROOT}: the wiki agent is not queried`,
+      );
+    });
+
+    it.each(['constructor', 'manifests'])('refuses the reserved key agents.%s', (id) => {
+      expect(() => validateWithAgents({ ...MINIMAL, agents: { [id]: {} } })).toThrow(
+        `agents.${id} is not a valid agent id: it must match ^[a-z][a-z0-9-]*$, be at most 40 ` +
+          'characters and not be one of the reserved ids (project, incognito, conversation, ' +
+          'prj, inc, cnv, gateway, fusion, fatal, manifests, constructor)',
+      );
+    });
+
+    it('refuses an agents key above the id length limit', () => {
+      const id = 'a'.repeat(41);
+      expect(() => validateWithAgents({ ...MINIMAL, agents: { [id]: {} } })).toThrow(
+        `agents.${id} is not a valid agent id`,
+      );
+    });
+
+    it('looks a media source up as an own key only', () => {
+      // validate() takes discovery as given; the manifest parser never admits this id.
+      const ctor = { ...wiki, id: 'constructor' };
+      const warn = jest.fn();
+      const cfg = validateWithAgents(
+        { ...MINIMAL, media: { allowedSources: ['constructor'] } },
+        { manifests: [ctor] },
+        warn,
+      );
+      expect(cfg.media.allowedSources).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        'media.allowedSources entry "constructor" is not an enabled agent: ignored',
+      );
+    });
+
+    describe('addresses', () => {
+      const archive: AgentManifest = { ...wiki, id: 'archive', displayName: 'Archive', port: 7400 };
+      const discovery = { manifests: [...AGENTS.manifests, wiki, archive] };
+      const on = { enabled: true };
+
+      it('boots with every agent on a port of its own', () => {
+        const cfg = validateWithAgents(
+          { ...MINIMAL, agents: { wiki: on, archive: on } },
+          discovery,
+        );
+        expect(Object.keys(cfg.agents)).toHaveLength(5);
+      });
+
+      it('stops the boot when two enabled agents resolve to one address, naming both', () => {
+        const raw = {
+          ...MINIMAL,
+          agents: { wiki: on, archive: { enabled: true, endpoint: 'http://localhost:7300/' } },
+        };
+        expect(() => validateWithAgents(raw, discovery)).toThrow(
+          'agents.wiki.endpoint and agents.archive.endpoint resolve to the same address ' +
+            '(this machine, port 7300): each agent needs a port of its own.',
+        );
+      });
+
+      it('stops the boot when another agent takes a built-in agent port', () => {
+        const raw = {
+          ...MINIMAL,
+          agents: { wiki: { enabled: true, endpoint: 'http://[::1]:9999' } },
+        };
+        expect(() => validateWithAgents(raw, discovery)).toThrow(
+          'agents.wiki.endpoint and agents.jira.endpoint resolve to the same address',
+        );
+      });
+
+      it('lets a disabled agent share an address', () => {
+        const raw = {
+          ...MINIMAL,
+          agents: { wiki: { enabled: false, endpoint: 'http://127.0.0.1:9999' } },
+        };
+        expect(() => validateWithAgents(raw, discovery)).not.toThrow();
+      });
+
+      it.each<[string, Record<string, unknown>, string, string]>([
+        ['the gateway', {}, 'http://localhost:3000', 'the gateway (api.host, api.port)'],
+        [
+          'the gateway on a wildcard bind',
+          { api: { host: '0.0.0.0', tls: { certPath: 'c', keyPath: 'k' } } },
+          'http://127.0.0.1:3000',
+          'the gateway (api.host, api.port)',
+        ],
+        [
+          'the public URL',
+          {
+            api: { publicUrl: 'https://polder.example.test' },
+            identity: { keycloak: { enabled: true } },
+          },
+          'https://POLDER.example.test:443',
+          'the gateway (api.publicUrl)',
+        ],
+        [
+          'fusion',
+          { fusion: { port: 8101 } },
+          'http://127.0.0.1:8101',
+          'fusion (fusion.host, fusion.port)',
+        ],
+        ['rerank', {}, 'http://127.0.0.2:8004', 'rerank (rerank.host, rerank.port)'],
+        [
+          'documentTools',
+          {},
+          'http://127.0.0.1:8007',
+          'documentTools (documentTools.host, documentTools.port)',
+        ],
+      ])(
+        'stops the boot when an agent resolves to the address of %s',
+        (_label, extra, endpoint, what) => {
+          const raw = { ...MINIMAL, ...extra, agents: { wiki: { enabled: true, endpoint } } };
+          expect(() => validateWithAgents(raw, discovery)).toThrow(
+            `agents.wiki.endpoint and ${what} resolve to the same address`,
+          );
+        },
+      );
+
+      it('never puts the configured endpoint in the message', () => {
+        const raw = {
+          ...MINIMAL,
+          agents: { wiki: { enabled: true, endpoint: 'http://user:sentinel@127.0.0.1:9999' } },
+        };
+        expect(() => validateWithAgents(raw, discovery)).toThrow(
+          expect.objectContaining({ message: expect.not.stringContaining('sentinel') }),
+        );
+      });
+    });
+
+    it('accepts a discovered agent in media.allowedSources, and still rejects a typo', () => {
+      const discovery = { manifests: [...AGENTS.manifests, wiki] };
+      const on = { wiki: { enabled: true } };
+      const raw = { ...MINIMAL, agents: on, media: { allowedSources: ['wiki'] } };
+      expect(validateWithAgents(raw, discovery).media.allowedSources).toEqual(['wiki']);
+      expect(
+        validateWithAgents({ ...MINIMAL, agents: on }, discovery).media.allowedSources,
+      ).toEqual(['confluence', 'jira', 'filesystem', 'wiki']);
+      expect(() =>
+        validateWithAgents({ ...MINIMAL, media: { allowedSources: ['wikki'] } }, discovery),
+      ).toThrow(
+        'media.allowedSources entry "wikki" is not an agent this gateway knows ' +
+          '(confluence, jira, filesystem, wiki)',
       );
     });
   });
@@ -1394,6 +1643,30 @@ describe('environment overrides (POLDER_<SECTION>_<KEY>)', () => {
     });
   });
 
+  it('gives a discovered agent its variables, with the hyphens of its id as underscores', () => {
+    const env = {
+      POLDER_AGENTS_WIKI_TOP_K: '7',
+      POLDER_AGENTS_TEAM_WIKI_ENABLED: 'false',
+      POLDER_AGENTS_TEAM_WIKI_ENDPOINT: 'http://127.0.0.1:7301',
+      POLDER_AGENTS_OTHER_TOP_K: '3',
+    };
+    const raw: Record<string, unknown> = {};
+    applyEnvOverrides(raw, env, ['wiki', 'team-wiki', 'project']);
+    // `other` was not discovered, so its variable means nothing.
+    expect(raw).toEqual({
+      agents: {
+        wiki: { topK: 7 },
+        'team-wiki': { enabled: false, endpoint: 'http://127.0.0.1:7301' },
+      },
+    });
+    const without: Record<string, unknown> = {};
+    applyEnvOverrides(without, env);
+    expect(without).toEqual({});
+    expect(envOverrideName(['agents', 'team-wiki', 'scoreFloor'])).toBe(
+      'POLDER_AGENTS_TEAM_WIKI_SCORE_FLOOR',
+    );
+  });
+
   it.each([
     ['POLDER_API_PORT', 'abc', 'POLDER_API_PORT must be a number, got "abc"'],
     ['POLDER_RERANK_ENABLED', 'maybe', 'POLDER_RERANK_ENABLED must be true or false, got "maybe"'],
@@ -1432,7 +1705,7 @@ describe('loadConfig()', () => {
     expect(cfg.identity.keycloak).toBeUndefined();
     // Discovered from the repository's agents/*/agent.yaml (the root came from a marker).
     expect(Object.keys(cfg.agents)).toEqual(['confluence', 'jira', 'filesystem']);
-    expect(cfg.agents.filesystem?.endpoint).toBe('http://127.0.0.1:7777');
+    expect(cfg.agents['filesystem']?.endpoint).toBe('http://127.0.0.1:7777');
     expect(cfg.fusion.endpoint).toBe('http://127.0.0.1:8001');
     expect(cfg.rerank.endpoint).toBe('http://127.0.0.1:8004');
     expect(cfg.documentTools.endpoint).toBe('http://127.0.0.1:8007');
@@ -1624,7 +1897,7 @@ describe('loadConfig() agent discovery', () => {
     const warn = jest.fn();
     const cfg = loadConfig({ env: {}, cwd: dir, warn });
     expect(Object.keys(cfg.agents)).toEqual(['jira', 'filesystem']);
-    expect(cfg.agents.jira).toMatchObject({ id: 'jira', endpoint: 'http://127.0.0.1:9999' });
+    expect(cfg.agents['jira']).toMatchObject({ id: 'jira', endpoint: 'http://127.0.0.1:9999' });
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -1639,6 +1912,35 @@ describe('loadConfig() agent discovery', () => {
     const cfg = loadConfig({ env: { POLDER_CONFIG: config }, cwd, warn });
     expect(cfg.agents).toEqual({});
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('agent discovery skipped'));
+  });
+
+  it('enables a fourth agent with a manifest and an agents.<id> block, env overrides included', () => {
+    install(dir, ['jira']);
+    mkdirSync(join(dir, 'agents', 'team-wiki'), { recursive: true });
+    writeFileSync(
+      join(dir, 'agents', 'team-wiki', 'agent.yaml'),
+      'id: team-wiki\ndisplay_name: Team wiki\nversion: 0.1.0\ncontract: "1.0"\n' +
+        'capabilities: [search]\nport: 7300\ndefault_enabled: true\n',
+    );
+    writeFileSync(
+      join(dir, 'polder.yaml'),
+      'identity: {allowAnonymousIdentity: true}\nagents:\n  team-wiki:\n    enabled: true\n' +
+        '    topK: ${WIKI_TOP_K}\n',
+    );
+    const warn = jest.fn();
+    const cfg = loadConfig({
+      env: { WIKI_TOP_K: '4', POLDER_AGENTS_TEAM_WIKI_TIMEOUT_MS: '1500' },
+      cwd: dir,
+      warn,
+    });
+    expect(Object.keys(cfg.agents)).toEqual(['jira', 'team-wiki']);
+    expect(cfg.agents['team-wiki']).toMatchObject({
+      displayName: 'Team wiki',
+      endpoint: 'http://127.0.0.1:7300',
+      topK: 4,
+      timeoutMs: 1500,
+    });
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('reads the manifests under POLDER_ROOT', () => {

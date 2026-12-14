@@ -2,7 +2,8 @@
 name: add-agent
 description: >
   Add a new data-source agent (a plugin under agents/<id>/ that ingests one kind of source and
-  answers search and ask requests over HTTP), including the platform wiring that is still manual.
+  answers search and ask requests over HTTP), including the little platform wiring that is still
+  manual.
   Use when the user wants a new agent, connector, or data source.
 argument-hint: '[agent-id]'
 ---
@@ -18,11 +19,9 @@ empty, ask for one (lowercase, one word, named after the source type, not after 
 - Confirm that a new agent proposal exists or that the user accepts the maintenance cost. New
   agents are disabled by default.
 - List the questions the agent must answer that existing agents cannot, and the source format.
-- Use `agents/jira` as the reference. List every place the platform names an agent:
-
-  ```bash
-  git grep -il jira -- ':!agents/jira'
-  ```
+- Use `agents/jira` as the reference for the agent itself. The platform no longer names agents
+  one by one; `git grep -il jira -- ':!agents/jira'` now shows mostly the built-in agent's own
+  texts and the tools that list services.
 
 - Present the plan (files to create, files to wire, test strategy) and wait for approval.
 
@@ -37,8 +36,11 @@ empty, ask for one (lowercase, one word, named after the source type, not after 
    run the SDK contract suite, `polder_sdk.agent_contract.check_agent_contract`, against its app.
 2. The server binds to loopback only. No telemetry, no runtime downloads, no calls to third
    parties beyond the source the user configures.
-3. Wire the platform: every row of the "Platform wiring" table in `CONTRIBUTING.md` (the id in
-   `BUILTIN_AGENT_IDS` and `AGENT_SOURCES`, not a gateway client), including both locales (`en` and `nl`) in the web app.
+3. Wire the platform: every row of the "Platform wiring" table in `CONTRIBUTING.md`. A new agent
+   needs no edit of `BUILTIN_AGENT_IDS`, the shared types, the gateway, or the web app: they take
+   the agent from its manifest (ADR 0025 step 4b), and `agents.<id>.enabled: true` in
+   `polder.yaml` enables it. Only an agent that becomes a built-in one follows the extra steps below that
+   table, including both locales (`en` and `nl`) in the web app.
 4. Tests run offline on synthetic data written by the test itself. Never use a real export, and
    never read files under `agents/*/data/`, `agents/*/exports/`, or `agents/*/sample-data/`.
 5. Add a changelog fragment `changelog.d/<issue>-<slug>.added.md` (format in

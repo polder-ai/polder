@@ -123,7 +123,7 @@ describe('MediaService', () => {
     it('refuses an allowed source whose agent is not enabled, without a call', async () => {
       const client = { fetchMedia: jest.fn() } as unknown as jest.Mocked<MediaClient>;
       const agents = buildAgents();
-      delete agents.jira;
+      delete agents['jira'];
       const service = new MediaService(buildCfg(), agents, client);
       await expect(service.getMedia('jira', VALID_MEDIA_ID)).rejects.toBeInstanceOf(
         MediaValidationError,

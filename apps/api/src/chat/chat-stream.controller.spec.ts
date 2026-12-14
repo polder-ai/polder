@@ -152,8 +152,8 @@ describe('ChatStreamService.stream', () => {
     expect(last.citations).toEqual([{ snippetId: 'conf-1', positions: [0] }]);
     expect(last.snippets).toHaveLength(2);
     expect(last.meta.requestId).toBe('req-1');
-    expect(last.meta.agentLatencies.confluence).toBe(12);
-    expect(last.meta.agentErrors?.jira).toMatch(/connection refused/);
+    expect(last.meta.agentLatencies['confluence']).toBe(12);
+    expect(last.meta.agentErrors?.['jira']).toMatch(/connection refused/);
     expect(last.interrupted).toBeUndefined();
     expect(last.answerCode).toBeUndefined();
     expect(last.uncited).toBeUndefined();

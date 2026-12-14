@@ -4,22 +4,42 @@
  * directory; the shipped manifests under agents/ are read as fixtures only.
  */
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { AGENT_CAPABILITIES, AGENT_ID_PATTERN, AGENT_SOURCES } from '@polder-ai/shared-types';
+import {
+  AGENT_CAPABILITIES,
+  AGENT_ID_MAX_LENGTH,
+  AGENT_ID_PATTERN,
+  BUILTIN_AGENT_IDS as SHARED_BUILTIN_AGENT_IDS,
+  RESERVED_SOURCE_IDS,
+} from '@polder-ai/shared-types';
 
 import {
   AgentManifestError,
   BUILTIN_AGENT_IDS,
   discoverAgentManifests,
+  isValidAgentId,
   KNOWN_AGENT_CAPABILITIES,
   MANIFEST_ID_PATTERN,
+  MAX_AGENT_ID_LENGTH,
+  MAX_DISPLAY_NAME_LENGTH,
   MAX_MANIFEST_BYTES,
   parseAgentManifest,
+  registryOrder,
+  RESERVED_AGENT_IDS,
+  RESERVED_DISPLAY_NAMES,
 } from './agent-manifests';
-import { shippedManifestText as shipped } from './agent-manifests.test-utils';
+import { REPO_ROOT, shippedManifestText as shipped } from './agent-manifests.test-utils';
 
 /** A minimal valid manifest for `id`; `lines` replace fields, and `<omit>` leaves one out. */
 function manifestText(id: string, lines: Record<string, string> = {}): string {
@@ -39,8 +59,48 @@ function manifestText(id: string, lines: Record<string, string> = {}): string {
 }
 
 describe('local constants', () => {
-  it('BUILTIN_AGENT_IDS equals AGENT_SOURCES of the shared types, in order', () => {
-    expect([...BUILTIN_AGENT_IDS]).toEqual([...AGENT_SOURCES]);
+  it('BUILTIN_AGENT_IDS equals BUILTIN_AGENT_IDS of the shared types, in order', () => {
+    expect([...BUILTIN_AGENT_IDS]).toEqual([...SHARED_BUILTIN_AGENT_IDS]);
+  });
+
+  it('RESERVED_AGENT_IDS equals RESERVED_SOURCE_IDS of the shared types', () => {
+    expect([...RESERVED_AGENT_IDS]).toEqual([...RESERVED_SOURCE_IDS]);
+  });
+
+  it('isValidAgentId accepts any id of the pattern that is not reserved', () => {
+    expect(['confluence', 'wiki', 'team-wiki'].every(isValidAgentId)).toBe(true);
+    expect(['project', 'prj', 'fatal', 'Wiki', 'my_wiki', '', 7].some(isValidAgentId)).toBe(false);
+  });
+
+  it('isValidAgentId rejects manifests, constructor and an id above MAX_AGENT_ID_LENGTH', () => {
+    expect(['manifests', 'constructor'].some(isValidAgentId)).toBe(false);
+    expect(isValidAgentId('a'.repeat(MAX_AGENT_ID_LENGTH))).toBe(true);
+    expect(isValidAgentId('a'.repeat(MAX_AGENT_ID_LENGTH + 1))).toBe(false);
+  });
+
+  it('MAX_AGENT_ID_LENGTH equals AGENT_ID_MAX_LENGTH of the shared types', () => {
+    expect(MAX_AGENT_ID_LENGTH).toBe(AGENT_ID_MAX_LENGTH);
+  });
+
+  it('RESERVED_DISPLAY_NAMES holds every source name the web app ships, in every locale', () => {
+    const i18n = join(REPO_ROOT, 'apps', 'web', 'public', 'i18n');
+    for (const locale of ['en', 'nl']) {
+      const common = JSON.parse(readFileSync(join(i18n, locale, 'common.json'), 'utf-8')) as {
+        sources: Record<string, string>;
+      };
+      for (const name of Object.values(common.sources)) {
+        expect(RESERVED_DISPLAY_NAMES).toContain(name);
+      }
+    }
+  });
+
+  it('registryOrder puts the built-in agents first, then the others by id', () => {
+    expect(registryOrder(['wiki', 'filesystem', 'archive', 'confluence', 'wiki'])).toEqual([
+      'confluence',
+      'filesystem',
+      'archive',
+      'wiki',
+    ]);
   });
 
   it('KNOWN_AGENT_CAPABILITIES equals AGENT_CAPABILITIES of the shared types', () => {
@@ -94,10 +154,119 @@ describe('parseAgentManifest()', () => {
     });
   });
 
+  it('drops the built-in-only capabilities from another agent, with one warning', () => {
+    const warn = jest.fn();
+    const text = manifestText('wiki', {
+      capabilities: '[search, projects, media, uploads, ephemeral, admin]',
+    });
+    expect(parseAgentManifest(text, 'wiki', warn).capabilities).toEqual(['search', 'media']);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(
+      /^capabilities projects, uploads, ephemeral, admin are for the built-in agents only/,
+    );
+  });
+
+  it('keeps those capabilities for a built-in agent', () => {
+    const warn = jest.fn();
+    const manifest = parseAgentManifest(shipped('filesystem'), 'filesystem', warn);
+    expect(manifest.capabilities).toEqual(
+      expect.arrayContaining(['projects', 'uploads', 'ephemeral', 'admin']),
+    );
+    expect(manifest.auth?.tokenEnv).toBe('POLDER_FILESYSTEM_PROJECTS_TOKEN');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(['POLDER_WIKI_TOKEN', 'POLDER_WIKI_API_TOKEN', 'POLDER_WIKI_READ_ONLY_TOKEN'])(
+    'reads a token variable in the agent namespace: %s',
+    (name) => {
+      const text = manifestText('wiki', { auth: `{token_env: ${name}}` });
+      expect(parseAgentManifest(text, 'wiki').auth?.tokenEnv).toBe(name);
+    },
+  );
+
+  it('reads a token variable of a hyphenated id with underscores', () => {
+    const text = manifestText('team-wiki', { auth: '{token_env: POLDER_TEAM_WIKI_TOKEN}' });
+    expect(parseAgentManifest(text, 'team-wiki').auth?.tokenEnv).toBe('POLDER_TEAM_WIKI_TOKEN');
+  });
+
+  it.each<[string, string]>([
+    ['wiki', 'POLDER_FILESYSTEM_PROJECTS_TOKEN'],
+    ['wiki', 'POLDER_WIKIPEDIA_TOKEN'],
+    ['wiki', 'POLDER_ADMIN_TOKEN'],
+    ['filesystem-projects', 'POLDER_FILESYSTEM_PROJECTS_TOKEN'],
+    ['document-tools', 'POLDER_DOCUMENT_TOOLS_TOKEN'],
+    ['control', 'POLDER_CONTROL_TOKEN'],
+  ])('refuses for %s a token variable outside its own namespace: %s', (id, name) => {
+    const text = manifestText(id, { auth: `{token_env: ${name}}` });
+    expect(() => parseAgentManifest(text, id)).toThrow(/auth\.token_env must match \^POLDER_/);
+  });
+
+  it('refuses an id above MAX_AGENT_ID_LENGTH, and accepts one of that length', () => {
+    const long = 'a'.repeat(MAX_AGENT_ID_LENGTH);
+    expect(parseAgentManifest(manifestText(long), long).id).toBe(long);
+    const longer = `${long}a`;
+    expect(() => parseAgentManifest(manifestText(longer), longer)).toThrow(
+      `id must be at most ${MAX_AGENT_ID_LENGTH} characters`,
+    );
+  });
+
+  it('accepts a display_name of MAX_DISPLAY_NAME_LENGTH characters', () => {
+    const name = 'é'.repeat(MAX_DISPLAY_NAME_LENGTH);
+    const text = manifestText('wiki', { display_name: JSON.stringify(name) });
+    expect(parseAgentManifest(text, 'wiki').displayName).toBe(name);
+  });
+
+  it.each<[string, string]>([
+    ['too long', 'x'.repeat(MAX_DISPLAY_NAME_LENGTH + 1)],
+    ['a control character', 'Team\u0007wiki'],
+    ['a newline', 'Team\nwiki'],
+    ['a right-to-left override', 'Team \u202ewiki'],
+    ['a bidi isolate', 'Team \u2066wiki\u2069'],
+    ['a zero-width joiner', 'Jira\u200d'],
+    ['a line separator', 'Team\u2028wiki'],
+  ])('refuses a display_name with %s', (_label, name) => {
+    // As a YAML double-quoted string, every character outside printable ASCII escaped.
+    const quoted = [...name]
+      .map((c) =>
+        /^[\x20-\x7e]$/.test(c) && c !== '"' && c !== '\\'
+          ? c
+          : `\\u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`,
+      )
+      .join('');
+    const text = manifestText('wiki', { display_name: `"${quoted}"` });
+    expect(() => parseAgentManifest(text, 'wiki')).toThrow(AgentManifestError);
+    expect(() => parseAgentManifest(text, 'wiki')).toThrow(/^display_name must/);
+  });
+
+  it.each(['Files', 'jira', ' CONFLUENCE ', 'Bestanden', 'this chat', 'Project'])(
+    'refuses another agent named like a built-in source: %j',
+    (name) => {
+      const text = manifestText('wiki', { display_name: JSON.stringify(name) });
+      expect(() => parseAgentManifest(text, 'wiki')).toThrow(
+        /display_name must differ from the names of the built-in sources/,
+      );
+    },
+  );
+
+  it('lets a built-in agent keep any display name', () => {
+    const text = manifestText('jira', { display_name: 'Jira' });
+    expect(parseAgentManifest(text, 'jira').displayName).toBe('Jira');
+  });
+
   it.each<[string, Record<string, string>, string, RegExp]>([
     ['an id other than the directory name', {}, 'other', /id must equal the directory name/],
+    ['the reserved id manifests', { id: 'manifests' }, 'manifests', /id "manifests" is reserved/],
+    [
+      'the reserved id constructor',
+      { id: 'constructor' },
+      'constructor',
+      /id "constructor" is reserved/,
+    ],
     ['an id with capitals', { id: 'Wiki' }, 'Wiki', /id must match/],
     ['an id with an underscore', { id: 'my_wiki' }, 'my_wiki', /id must match/],
+    ['the reserved id project', { id: 'project' }, 'project', /id "project" is reserved/],
+    ['the reserved id prj', { id: 'prj' }, 'prj', /id "prj" is reserved/],
+    ['the reserved id fatal', { id: 'fatal' }, 'fatal', /id "fatal" is reserved/],
     ['a missing id', { id: '<omit>' }, 'wiki', /id must be a non-empty string/],
     ['a missing display_name', { display_name: '<omit>' }, 'wiki', /display_name/],
     ['a missing version', { version: '<omit>' }, 'wiki', /version/],
@@ -268,14 +437,56 @@ describe('discoverAgentManifests()', () => {
     );
   });
 
-  it('skips a valid manifest of an agent this gateway does not support yet', () => {
+  it('admits a valid manifest of any agent, after the built-in ones and by id (step 4b)', () => {
+    agent('wiki', manifestText('wiki', { default_enabled: 'true' }));
     agent('jira', shipped('jira'));
-    const path = agent('wiki', manifestText('wiki', { default_enabled: 'true' }));
-    expect(ids(discover())).toEqual(['jira']);
-    expect(log.warn).toHaveBeenCalledWith(
-      `skipping agent manifest ${path}: agent "wiki" is not supported by this gateway yet`,
-    );
+    agent('archive', manifestText('archive', { display_name: 'Archive' }));
+    agent('confluence', shipped('confluence'));
+    const found = discover();
+    expect(ids(found)).toEqual(['confluence', 'jira', 'archive', 'wiki']);
+    expect(found.manifests[3]).toMatchObject({
+      displayName: 'Example agent',
+      defaultEnabled: true,
+    });
+    expect(log.warn).not.toHaveBeenCalled();
     expect(log.error).not.toHaveBeenCalled();
+  });
+
+  it('skips an agent whose display name another agent before it has, ignoring case', () => {
+    agent('jira', shipped('jira'));
+    agent('archive', manifestText('archive', { display_name: 'Team wiki' }));
+    const wiki = agent('wiki', manifestText('wiki', { display_name: 'TEAM WIKI' }));
+    const issues = agent('issues', manifestText('issues', { display_name: 'jira issues' }));
+    expect(ids(discover())).toEqual(['jira', 'archive']);
+    expect(log.error).toHaveBeenCalledTimes(2);
+    expect(log.error).toHaveBeenCalledWith(
+      `skipping agent manifest ${issues}: display_name must differ from the display name of ` +
+        'the jira agent, ignoring case',
+    );
+    expect(log.error).toHaveBeenCalledWith(
+      `skipping agent manifest ${wiki}: display_name must differ from the display name of ` +
+        'the archive agent, ignoring case',
+    );
+  });
+
+  it('warns once with the file when it drops a built-in-only capability', () => {
+    const path = agent('wiki', manifestText('wiki', { capabilities: '[search, admin]' }));
+    const found = discover();
+    expect(found.manifests[0]?.capabilities).toEqual(['search']);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/: capabilities admin are for the built-in agents only/),
+    );
+    expect((log.warn.mock.calls[0][0] as string).startsWith(`agent manifest ${path}: `)).toBe(true);
+  });
+
+  it('skips a manifest with a reserved id with one error line', () => {
+    agent('jira', shipped('jira'));
+    const path = agent('project', manifestText('project'));
+    expect(ids(discover())).toEqual(['jira']);
+    expect(log.error).toHaveBeenCalledWith(
+      expect.stringContaining(`skipping agent manifest ${path}: id "project" is reserved`),
+    );
   });
 
   it('ignores files and folders without a manifest next to the agents', () => {

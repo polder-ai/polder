@@ -19,7 +19,7 @@ import { Component, computed, inject } from '@angular/core';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 
 import { LanguageService } from '../i18n/language.service';
-import { CURRENT_ACCESS, accessSummary } from '../services/access.util';
+import { AGENT_REGISTRY, CURRENT_ACCESS, accessSummary } from '../services/access.util';
 import { AuthService } from '../services/auth.service';
 
 @Component({
@@ -171,13 +171,18 @@ import { AuthService } from '../services/auth.service';
 export class AuthStatusComponent {
   protected readonly auth = inject(AuthService);
   private readonly access = inject(CURRENT_ACCESS);
+  private readonly agents = inject(AGENT_REGISTRY);
   private readonly transloco = inject(TranslocoService);
   private readonly language = inject(LanguageService);
 
   /** "My access" in one line, in the active language; null without roles. */
   protected readonly accessSummary = computed(() => {
     this.language.lang();
-    return accessSummary(this.access(), (key, params) => this.transloco.translate(key, params));
+    return accessSummary(
+      this.access(),
+      (key, params) => this.transloco.translate(key, params),
+      this.agents(),
+    );
   });
 
   protected onLogout(): void {

@@ -12,8 +12,16 @@
  *   a manifest that is not a regular file or is larger than MAX_MANIFEST_BYTES.
  * - A manifest that does not parse or breaks a rule is skipped with one error line that names
  *   the file and the rule, never its content. The other agents still load.
- * - This gateway admits the built-in agents only (BUILTIN_AGENT_IDS); another valid manifest is
- *   logged as not supported yet and skipped.
+ * - Every valid manifest is admitted, a built-in agent (BUILTIN_AGENT_IDS) or not (ADR 0025 step
+ *   4b). An id in RESERVED_AGENT_IDS breaks a rule: it would be mistaken for a source that is not
+ *   an agent (`project`, `prj`, ...) or for an error origin (`gateway`, `fusion`, `fatal`).
+ * - A manifest that is not a built-in agent's is held to more rules: its `auth.token_env` must
+ *   lie in its own namespace (`POLDER_<ID>_..._TOKEN`), the capabilities in
+ *   BUILTIN_ONLY_CAPABILITIES are dropped with a warning, and its `display_name` must differ
+ *   from the names the web app gives the built-in sources (RESERVED_DISPLAY_NAMES) and from the
+ *   display name of every agent before it in registry order.
+ * - The order is the registry order: the built-in agents in BUILTIN_AGENT_IDS order, then the
+ *   others by id. Whether an admitted agent is queried is configuration.ts's call.
  *
  * No network, no reload: a new agent needs a gateway restart. The manifest names no host, so a
  * file under `agents/` cannot point the gateway at another machine.
@@ -31,15 +39,66 @@ import { CORE_SCHEMA, load, mergeTag } from 'js-yaml';
 import type { RootOrigin } from './platform-config';
 
 /**
- * The agents this gateway can query, in AGENT_SOURCES order. Local rather than a runtime import
- * from shared-types (see ACCESS_ADMISSIONS in configuration.ts); a spec pins that it equals
- * AGENT_SOURCES.
+ * The agents that ship with Polder, in display order: the only ids whose manifest
+ * `default_enabled` counts, and the first ones in registry order. Local rather than a runtime
+ * import from shared-types (see ACCESS_ADMISSIONS in configuration.ts); a spec pins that it
+ * equals BUILTIN_AGENT_IDS of the shared types.
  */
 export const BUILTIN_AGENT_IDS = [
   'confluence',
   'jira',
   'filesystem',
 ] as const satisfies readonly AgentSource[];
+
+/**
+ * Ids no agent may take. Local for the same reason as BUILTIN_AGENT_IDS; a spec pins that it
+ * equals RESERVED_SOURCE_IDS of the shared types.
+ */
+export const RESERVED_AGENT_IDS: readonly string[] = [
+  'project',
+  'incognito',
+  'conversation',
+  'prj',
+  'inc',
+  'cnv',
+  'gateway',
+  'fusion',
+  'fatal',
+  'manifests',
+  'constructor',
+];
+
+/**
+ * `AGENT_ID_MAX_LENGTH` of the shared types (a spec pins it); local for the same reason as
+ * BUILTIN_AGENT_IDS. Keeps a snippet id (`<id>-<n>-<i>`) well below MAX_SNIPPET_ID_LENGTH.
+ */
+export const MAX_AGENT_ID_LENGTH = 40;
+
+/** True for an id in BUILTIN_AGENT_IDS. */
+export function isBuiltinAgentId(id: string): boolean {
+  return (BUILTIN_AGENT_IDS as readonly string[]).includes(id);
+}
+
+/** `isAgentId` of the shared types: the id pattern, and not reserved. */
+export function isValidAgentId(id: unknown): id is AgentSource {
+  return (
+    typeof id === 'string' &&
+    id.length <= MAX_AGENT_ID_LENGTH &&
+    MANIFEST_ID_PATTERN.test(id) &&
+    !RESERVED_AGENT_IDS.includes(id)
+  );
+}
+
+/**
+ * `ids` in registry order: the built-in ids in BUILTIN_AGENT_IDS order, then the others sorted,
+ * without duplicates.
+ */
+export function registryOrder(ids: Iterable<string>): string[] {
+  const all = new Set(ids);
+  const builtin = BUILTIN_AGENT_IDS.filter((id) => all.has(id));
+  const others = [...all].filter((id) => !isBuiltinAgentId(id)).sort();
+  return [...builtin, ...others];
+}
 
 /**
  * Every capability a manifest may declare. Local for the same reason as BUILTIN_AGENT_IDS; a
@@ -58,6 +117,45 @@ export const KNOWN_AGENT_CAPABILITIES = [
   'ephemeral',
 ] as const satisfies readonly AgentCapability[];
 
+/**
+ * Capabilities that reach the gateway's own machinery (the projects token, uploads, ephemeral
+ * files, the admin console): only a built-in agent may declare them. In any other manifest they
+ * are dropped with a warning.
+ */
+export const BUILTIN_ONLY_CAPABILITIES: readonly AgentCapability[] = [
+  'projects',
+  'uploads',
+  'ephemeral',
+  'admin',
+];
+
+/**
+ * The names the web app gives the built-in agents and the sources that are not agents, in every
+ * locale it ships (`common.sources` in apps/web/public/i18n, a spec pins it). Another agent's
+ * `display_name` may not equal one of them, ignoring case: it would pass for that source in the
+ * role form and the citations.
+ */
+export const RESERVED_DISPLAY_NAMES: readonly string[] = [
+  'Confluence',
+  'Jira',
+  'Files',
+  'Bestanden',
+  'Project',
+  'Incognito files',
+  'Incognitobestanden',
+  'This chat',
+  'Dit gesprek',
+];
+
+/** A display name is a short label: longer ones break the role form and the source chips. */
+export const MAX_DISPLAY_NAME_LENGTH = 60;
+/**
+ * Control, format (bidi overrides and isolates, zero-width characters) and line or paragraph
+ * separator characters: none belongs in a label, and a bidi override can make one read as
+ * another.
+ */
+const UNSAFE_DISPLAY_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
 export const AGENTS_DIR = 'agents';
 export const MANIFEST_NAME = 'agent.yaml';
 /** A manifest is a few dozen lines; anything near this size is not one. */
@@ -74,6 +172,43 @@ export const MANIFEST_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 const CONTRACT = /^\d+\.\d+$/;
 /** A manifest may only name a Polder token variable, never an unrelated credential. */
 const TOKEN_ENV = /^POLDER_[A-Z0-9_]+_TOKEN$/;
+/**
+ * Token variables of the platform itself. A manifest that is not a built-in agent's never names
+ * one, even when its id would put it in that agent's namespace (`document-tools`).
+ */
+const PLATFORM_TOKEN_ENVS: readonly string[] = [
+  'POLDER_ADMIN_TOKEN',
+  'POLDER_CONTROL_TOKEN',
+  'POLDER_DOCUMENT_TOOLS_TOKEN',
+];
+
+/** An agent id as an environment variable segment: upper case, hyphens as underscores. */
+function envId(id: string): string {
+  return id.toUpperCase().replace(/-/g, '_');
+}
+
+/**
+ * The token variables a manifest of `id` may name: any Polder token variable for a built-in
+ * agent, else only one in the agent's own namespace, `POLDER_<ID>_..._TOKEN`.
+ */
+export function tokenEnvPattern(id: string): RegExp {
+  return isBuiltinAgentId(id) ? TOKEN_ENV : new RegExp(`^POLDER_${envId(id)}_[A-Z0-9_]*TOKEN$`);
+}
+
+/**
+ * True when a manifest of `id` may name the variable `name`: it matches tokenEnvPattern, and for
+ * an agent that is not built in, it is no platform token and lies in no built-in agent's
+ * namespace (an id such as `filesystem-projects` would otherwise reach
+ * POLDER_FILESYSTEM_PROJECTS_TOKEN).
+ */
+function tokenEnvAllowed(id: string, name: string): boolean {
+  if (!tokenEnvPattern(id).test(name)) return false;
+  if (isBuiltinAgentId(id)) return true;
+  return (
+    !PLATFORM_TOKEN_ENVS.includes(name) &&
+    !BUILTIN_AGENT_IDS.some((builtin) => name.startsWith(`POLDER_${envId(builtin)}_`))
+  );
+}
 /** A manifest needs no aliases; a few are allowed, many are a billion-laughs attempt. */
 const MAX_ALIASES = 20;
 const MANIFEST_SCHEMA = CORE_SCHEMA.withTags(mergeTag);
@@ -92,13 +227,16 @@ export interface AgentManifest {
   capabilities: readonly AgentCapability[];
   /** The default port, bound on loopback: the default endpoint is http://127.0.0.1:<port>. */
   port: number;
-  /** `default_enabled`; configuration.ts honors it for built-in ids only. */
+  /**
+   * `default_enabled`; configuration.ts honors it for built-in ids only: any other agent needs
+   * `agents.<id>.enabled: true` (ADR 0025, "Decisions to confirm").
+   */
   defaultEnabled: boolean;
   /** Routes behind a per-run bearer token: the variable's name, never a token. */
   auth?: { tokenEnv?: string; paths: readonly string[] };
 }
 
-/** The manifests discovery admitted, in BUILTIN_AGENT_IDS order. */
+/** The manifests discovery admitted, in registry order (registryOrder). */
 export interface AgentDiscovery {
   manifests: readonly AgentManifest[];
 }
@@ -131,14 +269,17 @@ function requiredString(data: Record<string, unknown>, key: string): string {
   return value;
 }
 
-function parseAuth(value: unknown): AgentManifest['auth'] {
+function parseAuth(value: unknown, id: string): AgentManifest['auth'] {
   if (value === undefined || value === null) return undefined;
   if (!isMapping(value)) throw new AgentManifestError('auth must be a mapping');
   const auth: { tokenEnv?: string; paths: string[] } = { paths: [] };
   const tokenEnv = value['token_env'];
   if (tokenEnv !== undefined && tokenEnv !== null) {
-    if (typeof tokenEnv !== 'string' || !TOKEN_ENV.test(tokenEnv)) {
-      throw new AgentManifestError(`auth.token_env must match ${TOKEN_ENV.source}`);
+    if (typeof tokenEnv !== 'string' || !tokenEnvAllowed(id, tokenEnv)) {
+      const why = isBuiltinAgentId(id)
+        ? ''
+        : " (the agent's own namespace) and name no token of the platform or a built-in agent";
+      throw new AgentManifestError(`auth.token_env must match ${tokenEnvPattern(id).source}${why}`);
     }
     auth.tokenEnv = tokenEnv;
   }
@@ -155,11 +296,35 @@ function parseAuth(value: unknown): AgentManifest['auth'] {
   return auth;
 }
 
+/** Throws when `name` is no safe label: too long, or with a control or bidi character. */
+function checkDisplayName(name: string): void {
+  if ([...name].length > MAX_DISPLAY_NAME_LENGTH) {
+    throw new AgentManifestError(
+      `display_name must be at most ${MAX_DISPLAY_NAME_LENGTH} characters`,
+    );
+  }
+  if (UNSAFE_DISPLAY_CHARS.test(name)) {
+    throw new AgentManifestError(
+      'display_name must not contain control, bidi or other invisible formatting characters',
+    );
+  }
+}
+
+/** A display name as names are compared: trimmed, ignoring case. */
+function nameKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
 /**
  * Parses and checks the text of `agents/<dirName>/agent.yaml`. Throws AgentManifestError with
- * the broken rule; the message never quotes the text, so it is safe to log.
+ * the broken rule; the message never quotes the text, so it is safe to log. `warn` gets the
+ * notices that do not skip the manifest (a capability it may not declare), one call each.
  */
-export function parseAgentManifest(text: string, dirName: string): AgentManifest {
+export function parseAgentManifest(
+  text: string,
+  dirName: string,
+  warn: (message: string) => void = () => undefined,
+): AgentManifest {
   // js-yaml refuses a source without a document; say so without quoting it.
   if (text.split(/\r?\n/).every((line) => NO_CONTENT.test(line))) {
     throw new AgentManifestError('is empty');
@@ -184,10 +349,27 @@ export function parseAgentManifest(text: string, dirName: string): AgentManifest
   if (!MANIFEST_ID_PATTERN.test(id)) {
     throw new AgentManifestError(`id must match ${MANIFEST_ID_PATTERN.source}`);
   }
+  if (id.length > MAX_AGENT_ID_LENGTH) {
+    throw new AgentManifestError(`id must be at most ${MAX_AGENT_ID_LENGTH} characters`);
+  }
+  if (RESERVED_AGENT_IDS.includes(id)) {
+    throw new AgentManifestError(
+      `id "${id}" is reserved (${RESERVED_AGENT_IDS.join(', ')}): it names a source or an ` +
+        'error origin that is not an agent',
+    );
+  }
   if (id !== dirName) {
     throw new AgentManifestError(`id must equal the directory name "${dirName}"`);
   }
   const displayName = requiredString(data, 'display_name');
+  checkDisplayName(displayName);
+  const builtin = isBuiltinAgentId(id);
+  if (!builtin && RESERVED_DISPLAY_NAMES.some((name) => nameKey(name) === nameKey(displayName))) {
+    throw new AgentManifestError(
+      'display_name must differ from the names of the built-in sources ' +
+        `(${RESERVED_DISPLAY_NAMES.join(', ')}), ignoring case`,
+    );
+  }
   const version = requiredString(data, 'version');
 
   // A quoted string: YAML reads an unquoted 1.0 as a number.
@@ -209,9 +391,17 @@ export function parseAgentManifest(text: string, dirName: string): AgentManifest
   if (!declared.includes('search')) {
     throw new AgentManifestError('capabilities must include search');
   }
-  const capabilities = [...new Set(declared as string[])].filter((c): c is AgentCapability =>
+  const known = [...new Set(declared as string[])].filter((c): c is AgentCapability =>
     (KNOWN_AGENT_CAPABILITIES as readonly string[]).includes(c),
   );
+  const refused = builtin ? [] : known.filter((c) => BUILTIN_ONLY_CAPABILITIES.includes(c));
+  if (refused.length > 0) {
+    warn(
+      `capabilities ${refused.join(', ')} are for the built-in agents only (` +
+        `${BUILTIN_AGENT_IDS.join(', ')}): ignored`,
+    );
+  }
+  const capabilities = known.filter((c) => !refused.includes(c));
 
   const port = data['port'];
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -232,7 +422,7 @@ export function parseAgentManifest(text: string, dirName: string): AgentManifest
     port,
     defaultEnabled,
   };
-  const auth = parseAuth(data['auth']);
+  const auth = parseAuth(data['auth'], id);
   if (auth !== undefined) manifest.auth = auth;
   return manifest;
 }
@@ -264,7 +454,7 @@ export interface DiscoveryOptions {
 
 /**
  * Reads `<root>/agents/<id>/agent.yaml` for every plain directory under `agents/` and returns
- * the manifests of the built-in agents that pass every rule, in BUILTIN_AGENT_IDS order.
+ * the manifests that pass every rule, in registry order (registryOrder).
  * Synchronous: it runs once in loadConfig, before the application is built. Never throws for a
  * manifest; each skipped one is one log line.
  */
@@ -324,27 +514,36 @@ export function discoverAgentManifests(root: string, options: DiscoveryOptions):
       if (bytes.byteLength > MAX_MANIFEST_BYTES) {
         throw new AgentManifestError(`is larger than ${MAX_MANIFEST_BYTES} bytes`);
       }
-      manifest = parseAgentManifest(bytes.toString('utf-8'), entry.name);
+      manifest = parseAgentManifest(bytes.toString('utf-8'), entry.name, (message) =>
+        log.warn(`agent manifest ${path}: ${message}`),
+      );
     } catch (err) {
       const reason =
         err instanceof AgentManifestError ? err.message : 'cannot be read (a file system error)';
       log.error(`skipping agent manifest ${path}: ${reason}`);
       continue;
     }
-    if (!(BUILTIN_AGENT_IDS as readonly string[]).includes(manifest.id)) {
-      log.warn(
-        `skipping agent manifest ${path}: agent "${manifest.id}" is not supported by this ` +
-          'gateway yet',
-      );
-      continue;
-    }
     // The id equals the directory name, and names in one folder are unique: no duplicates.
     found.set(manifest.id, manifest);
   }
-  return {
-    manifests: BUILTIN_AGENT_IDS.flatMap((id) => {
-      const manifest = found.get(id);
-      return manifest ? [manifest] : [];
-    }),
-  };
+  // Display names are unique, ignoring case: the first in registry order keeps its name (a
+  // built-in agent always does), a later agent with the same name is skipped.
+  const names = new Map<string, string>();
+  const manifests: AgentManifest[] = [];
+  for (const id of registryOrder(found.keys())) {
+    const manifest = found.get(id);
+    if (manifest === undefined) continue;
+    const key = nameKey(manifest.displayName);
+    const taken = names.get(key);
+    if (taken !== undefined && !isBuiltinAgentId(id)) {
+      log.error(
+        `skipping agent manifest ${join(agentsDir, id, MANIFEST_NAME)}: display_name must ` +
+          `differ from the display name of the ${taken} agent, ignoring case`,
+      );
+      continue;
+    }
+    if (taken === undefined) names.set(key, id);
+    manifests.push(manifest);
+  }
+  return { manifests };
 }

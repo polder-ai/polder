@@ -99,7 +99,7 @@ describe('projectsAgentFactory', () => {
       jira: agent('jira', 9999, ['projects', 'uploads', 'ephemeral']),
       filesystem: agent('filesystem', 7777, ['media']),
     };
-    expect(projectsAgentFactory(agents)).toBe(agents.jira);
+    expect(projectsAgentFactory(agents)).toBe(agents['jira']);
     expect(warn).not.toHaveBeenCalled();
   });
 

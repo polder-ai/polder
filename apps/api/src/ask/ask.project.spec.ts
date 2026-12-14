@@ -181,7 +181,7 @@ describe('AskController — project questions', () => {
     expect(res.snippets).toEqual([expected]);
     expect(res.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
     expect(Object.keys(res.meta.agentLatencies)).toEqual(['project']);
-    expect(typeof res.meta.agentLatencies.project).toBe('number');
+    expect(typeof res.meta.agentLatencies['project']).toBe('number');
     expect(res.meta.agentErrors).toBeUndefined();
     expect(res.answerCode).toBeUndefined();
 

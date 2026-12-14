@@ -44,9 +44,21 @@ export function testSettings(
     requiredGroup: REQUIRED_GROUP,
     adminGroup: ADMIN_GROUP,
     agents: ['confluence', 'jira', 'filesystem'],
+    agentInfo: (rest.agents ?? ['confluence', 'jira', 'filesystem']).map((id) => ({
+      id,
+      displayName: TEST_AGENT_NAMES[id] ?? id,
+    })),
     ...rest,
   };
 }
+
+/** Display names testSettings() gives the agents; another id is named by itself. */
+export const TEST_AGENT_NAMES: Readonly<Record<string, string>> = {
+  confluence: 'Confluence wiki',
+  jira: 'Jira issues',
+  filesystem: 'File shares',
+  wiki: 'Team wiki',
+};
 
 export interface AccessHarness {
   ds: DataSource;

@@ -39,6 +39,7 @@ import type {
   AccessRoleRef,
   AccessRoleSaveResponse,
   AccessStatusResponse,
+  AgentInfo,
   AgentSource,
   EffectiveAccess,
   UpsertAccessRoleRequest,
@@ -199,23 +200,41 @@ export class AccessPolicyService {
     const out: AgentSource[] = [];
     for (const source of requested) {
       if (!access.sources.includes(source)) {
-        this.deny(AccessDeniedException.source(source), req);
+        this.deny(AccessDeniedException.source(source, this.displayName(source)), req);
       }
       if (!out.includes(source)) out.push(source);
     }
     return out;
   }
 
+  /** Refuses a caller without an access role (403 no_access_role); logs the denial. */
+  assertAdmitted(access: EffectiveAccess, req?: Request): void {
+    if (access.basis === 'none') this.deny(AccessDeniedException.noAccessRole(), req);
+  }
+
   /** 403 `source_not_granted` unless `source` is granted (media). */
   assertSource(access: EffectiveAccess, source: string, req?: Request): void {
     this.assertAdmitted(access, req);
-    if (!access.sources.includes(source as AgentSource)) {
-      this.deny(AccessDeniedException.source(source as AgentSource), req);
+    if (!access.sources.includes(source)) {
+      this.deny(AccessDeniedException.source(source, this.displayName(source)), req);
     }
   }
 
-  private assertAdmitted(access: EffectiveAccess, req?: Request): void {
-    if (access.basis === 'none') this.deny(AccessDeniedException.noAccessRole(), req);
+  /**
+   * The enabled agents with their display names, in registry order (CapabilitiesResponse.agents):
+   * every enabled agent, whatever a role grants.
+   */
+  agentInfo(): AgentInfo[] {
+    return this.settings.agentInfo.map((a) => ({ ...a }));
+  }
+
+  /** The enabled agent ids, in registry order: the names a question or a media request may use. */
+  agentIds(): readonly AgentSource[] {
+    return this.settings.agents;
+  }
+
+  private displayName(source: string): string | undefined {
+    return this.settings.agentInfo.find((a) => a.id === source)?.displayName;
   }
 
   /** Logs a denial (sub, route, code, feature/source — never request content) and throws it. */

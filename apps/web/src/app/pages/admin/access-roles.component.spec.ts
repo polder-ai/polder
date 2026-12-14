@@ -24,6 +24,7 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { TRANSLATIONS } from '../../../testing/i18n-testing';
+import { AGENT_REGISTRY } from '../../services/access.util';
 import { AdminAccessError, AdminAccessService } from '../../services/admin-access.service';
 import { AccessRolesPageComponent } from './access-roles.component';
 
@@ -506,16 +507,28 @@ describe('AccessRolesPageComponent', () => {
       expect(page.blocked()).toBe('');
     });
 
-    it('marks an agent that is no longer configured and blocks saving until it is unticked', async () => {
+    it('marks an agent that is no longer configured and lets the stored grant stay, as the API does', async () => {
       const page = await setup({
         status: async () => wire({ ...STATUS, agents: ['confluence', 'jira'] }),
       });
       await page.openRole('Standard');
       const files = all(page.el, '.check').find((c) => text(c).startsWith('Files'))!;
       expect(text(files)).toBe('Files (not configured)');
-      expect(page.blocked()).toBe('Files is no longer a configured source; untick it.');
+      expect(page.blocked()).toBe('');
+      // Unticked and ticked again: still the grant the stored role holds.
+      await page.tick(files.querySelector('input')!);
       await page.tick(files.querySelector('input')!);
       expect(page.blocked()).toBe('');
+    });
+
+    it('needs a configured source for local chat: a stale grant does not count', async () => {
+      const page = await setup({
+        status: async () => wire({ ...STATUS, agents: ['confluence', 'jira'] }),
+      });
+      await page.openRole('Standard');
+      await page.tick(checkbox(page.el, 'Confluence'));
+      await page.tick(checkbox(page.el, 'Jira'));
+      expect(page.blocked()).toBe('Choose at least one source for local chat.');
     });
   });
 
@@ -558,6 +571,31 @@ describe('AccessRolesPageComponent', () => {
       // Opening another role drops the notices of this one.
       await page.openRole('Quality');
       expect(page.el.querySelector('[data-testid="save-notices"]')).toBeNull();
+    });
+
+    it('offers and sends an agent beyond the built-in ones, named from the registry', async () => {
+      const page = await setup({
+        status: async () =>
+          wire({ ...STATUS, agents: ['confluence', 'jira', 'filesystem', 'wiki'] }),
+      });
+      TestBed.inject(AGENT_REGISTRY).set([
+        { id: 'confluence', displayName: 'Confluence wiki' },
+        { id: 'jira', displayName: 'Jira issues' },
+        { id: 'filesystem', displayName: 'File shares' },
+        { id: 'wiki', displayName: 'Team wiki' },
+      ]);
+      await page.openRole('HSE-manager');
+      // Built-in agents keep the app's own names; the fourth one has its manifest name and its id.
+      expect(all(page.el, '.check').map(text).slice(0, 4)).toEqual([
+        'Confluence',
+        'Jira',
+        'Files',
+        'Team wiki (wiki)',
+      ]);
+      await page.tick(checkbox(page.el, 'Team wiki (wiki)'));
+      await page.click(page.saveButton());
+      const [, body] = callsTo(page.calls, 'updateRole')[0] as [string, { sources: string[] }];
+      expect(body.sources).toEqual(['filesystem', 'wiki']);
     });
 
     it('switches a custom role on with Active', async () => {

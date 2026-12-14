@@ -133,7 +133,7 @@ export function gatewayWithoutAgents(): { gateway: GatewayService; agents: Agent
   const refuse = (): jest.Mock =>
     jest.fn().mockRejectedValue(new Error('an agent was queried for a project question'));
   const agents: AgentSpies = { confluence: refuse(), jira: refuse(), filesystem: refuse() };
-  const gateway = new GatewayService(agentClients(agents));
+  const gateway = new GatewayService(agentClients({ ...agents }));
   return { gateway, agents };
 }
 

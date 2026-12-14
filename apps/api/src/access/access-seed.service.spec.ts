@@ -137,6 +137,71 @@ describe('AccessSeedService', () => {
     await bare.destroy();
   });
 
+  describe('a Standard role seeded while no agent was enabled', () => {
+    async function bootWithoutAgents(): Promise<AccessHarness> {
+      const empty = await accessHarness(testSettings({ agents: [] }), { ds: h.ds, seeded: false });
+      expect(empty.seed.seed(1_000)).toEqual(['admin', 'default']);
+      expect((await empty.policy.listRoles())[1]).toMatchObject({ sources: [], version: 1 });
+      return empty;
+    }
+
+    it('gets the enabled agents on the first boot that has some, with an audit row', async () => {
+      await bootWithoutAgents();
+      const later = await accessHarness(testSettings({ agents: ['jira', 'wiki'] }), {
+        ds: h.ds,
+        seeded: false,
+      });
+      expect((await later.policy.forGroups(['Polder_Users'])).features.localChat).toBe(false);
+      expect(later.seed.seed(2_000)).toEqual(['default']);
+
+      const def = (await later.policy.listRoles())[1]!;
+      expect(def).toMatchObject({
+        sources: ['jira', 'wiki'],
+        version: 2,
+        updatedAt: 2_000,
+        updatedBy: 'system',
+      });
+      const access = await later.policy.forGroups(['Polder_Users']);
+      expect(access.sources).toEqual(['jira', 'wiki']);
+      expect(access.features.localChat).toBe(true);
+      const rows = await auditRows(h.ds);
+      expect(rows.map((r) => [r.action, r.actorSub, r.targetLabel])).toContainEqual([
+        'role.updated',
+        'system',
+        'Standard',
+      ]);
+      // Filled once: the next boot changes nothing.
+      expect(later.seed.seed(3_000)).toEqual([]);
+    });
+
+    it('is left alone once an admin has edited it', async () => {
+      const empty = await bootWithoutAgents();
+      const def = (await empty.policy.listRoles())[1]!;
+      await empty.policy.updateRole(
+        def.id,
+        { ...def, sources: [], features: { localChat: false, documents: false } },
+        ACTOR,
+      );
+      const later = await accessHarness(testSettings(), { ds: h.ds, seeded: false });
+      expect(later.seed.seed()).toEqual([]);
+      expect((await later.policy.listRoles())[1]).toMatchObject({ sources: [], version: 2 });
+    });
+
+    it('does not add a new agent to a Standard role that already has sources', async () => {
+      h.seed.seed();
+      const wiki = await accessHarness(
+        testSettings({ agents: ['confluence', 'jira', 'filesystem', 'wiki'] }),
+        { ds: h.ds, seeded: false },
+      );
+      expect(wiki.seed.seed()).toEqual([]);
+      expect((await wiki.policy.listRoles())[1]!.sources).toEqual([
+        'confluence',
+        'jira',
+        'filesystem',
+      ]);
+    });
+  });
+
   describe('seedRoles', () => {
     it('gives Standard exactly the configured agents', () => {
       const rows = seedRoles(testSettings({ agents: ['jira', 'filesystem'] }), 0);

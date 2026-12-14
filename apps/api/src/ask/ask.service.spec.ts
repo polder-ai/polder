@@ -204,8 +204,8 @@ describe('AskService', () => {
     expect(res.citations).toHaveLength(1);
     expect(res.snippets).toHaveLength(2);
     expect(res.meta.fusionLatencyMs).toBe(250);
-    expect(res.meta.agentLatencies.filesystem).toBeNull();
-    expect(res.meta.agentErrors?.filesystem).toMatch(/connection refused/);
+    expect(res.meta.agentLatencies['filesystem']).toBeNull();
+    expect(res.meta.agentErrors?.['filesystem']).toMatch(/connection refused/);
     expect(fusion.synthesize).toHaveBeenCalledWith('q', snippets, 'req-2', undefined);
   });
 

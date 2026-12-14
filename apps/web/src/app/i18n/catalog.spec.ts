@@ -15,7 +15,7 @@
 import {
   ACCESS_DENIED_CODES,
   ACCESS_FEATURES,
-  AGENT_SOURCES,
+  BUILTIN_AGENT_IDS,
   ANSWER_CODES,
   API_ERROR_CODES,
   AUTH_CALLBACK_ERRORS,
@@ -172,7 +172,7 @@ describe('translation catalogs', () => {
     ['errors.answer', [...ANSWER_CODES]],
     ['errors.admin', [...ADMIN_ERROR_CODES]],
     ['errors.auth.forbidden', [...AUTH_FORBIDDEN_CODES]],
-    ['common.sources', [...AGENT_SOURCES, 'project', 'incognito', 'conversation']],
+    ['common.sources', [...BUILTIN_AGENT_IDS, 'project', 'incognito', 'conversation']],
     ['chat.sources.type', ['filesystem', 'project', 'conversation', 'incognito']],
     ['projects.status', [...PROJECT_DOCUMENT_STATUSES]],
     ['projects.document.error', [...PROJECT_DOCUMENT_ERROR_CODES]],

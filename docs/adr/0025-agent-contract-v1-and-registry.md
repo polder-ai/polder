@@ -82,10 +82,12 @@ Unknown fields are allowed, so a newer manifest still loads in an older gateway.
   `agents.<id>.endpoint` in `polder.yaml`, else `http://127.0.0.1:<port>` from the manifest.
   A manifest has no host field, so adding a file under `agents/` cannot make the gateway send a
   question to another machine. Agents keep refusing non-loopback binds (`polder_sdk.net`).
-- **Which agents are queried.** A discovered agent is queried when `polder.yaml` has an
-  `agents.<id>` block without `enabled: false`, or when it is a built-in agent whose manifest
-  says `default_enabled: true` and `polder.yaml` does not disable it. `default_enabled` has no
-  effect for other ids. Access roles then decide per user, as today.
+- **Which agents are queried.** A built-in agent is queried when `polder.yaml` has an
+  `agents.<id>` block without `enabled: false`, or when its manifest says
+  `default_enabled: true` and `polder.yaml` does not disable it. Any other discovered agent is
+  queried only when its block says `enabled: true`: `default_enabled` has no effect for it, and
+  neither has a block without `enabled: true`, such as one an environment override creates.
+  Access roles then decide per user, as today.
 - **Bad manifests stop nothing else.** A manifest that does not parse, has an invalid or
   duplicate `id`, or declares a contract major the gateway does not support is skipped with one
   error line in the log naming the file. The other agents start. `polder doctor` reports it.
@@ -215,6 +217,24 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
    sources become registry-checked values, display names come from the registry, and
    `agents.manifests` and per-agent environment overrides for agents beyond the built-in ones
    arrive.
+
+   Status: 4a and 4b are done, except `agents.manifests`. With 4b the gateway admits every valid
+   manifest; an id in `RESERVED_SOURCE_IDS` (`project`, `incognito`, `conversation`, `prj`,
+   `inc`, `cnv`, `gateway`, `fusion`, `fatal`, `manifests`, `constructor`) or longer than
+   `AGENT_ID_MAX_LENGTH` (40) is skipped. `AgentSource` is a string checked
+   against the enabled agents, `BUILTIN_AGENT_IDS` replaces `AGENT_SOURCES` (kept as a deprecated
+   alias), and the agent stream phases are `agent.<id>.fetching|done|skipped` for any id. The
+   capabilities response lists the enabled agents with their display names, and the web app
+   orders and names sources by it, keeping its own translations for the built-in agents. An
+   `agents.<id>` key must be a valid agent id; one without a manifest is a warning. A discovered
+   agent gets the `POLDER_AGENTS_<ID>_*` overrides, with the hyphens of its id as underscores. A
+   role keeps a grant of an agent that is no longer enabled, and the resolver ignores it until the
+   agent is back; a write can keep such a grant but not add one. A Standard role that the seed
+   wrote without sources and that nobody edited gets the enabled agents at the next boot.
+
+   Left after step 4: `agents.manifests` (a configured list of manifests instead of the scan),
+   step 5 below, and a `polder doctor` check of the install root's ACL on Windows (see
+   Consequences).
 5. The unversioned routes are removed one minor release later.
 
 ## Decisions to confirm

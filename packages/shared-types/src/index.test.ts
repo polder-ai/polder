@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   APP_SETTING_KEYS,
   AGENT_CAPABILITIES,
+  AGENT_ID_MAX_LENGTH,
   AGENT_ID_PATTERN,
   ASK_MODES,
   CALCULATION_OPERATIONS,
@@ -11,6 +12,9 @@ import {
   CALCULATION_ROW_STATUSES,
   STREAM_ERROR_CODES,
   AGENT_SOURCES,
+  AGENT_PHASE_STEPS,
+  BUILTIN_AGENT_IDS,
+  RESERVED_SOURCE_IDS,
   API_ERROR_CODES,
   DOCUMENT_TOOL_FIELD_KINDS,
   MAX_SNIPPET_ID_LENGTH,
@@ -41,11 +45,14 @@ import {
   isProjectDocumentNameConflictBody,
   isProjectNameConflictChoice,
   isAgentDocument,
+  isAgentId,
   isAgentTimestamp,
   isAgentHealth,
   isAgentSearchHit,
   isSnippetId,
   isUploadStatus,
+  type AgentInfo,
+  type AgentSource,
   type AskMeta,
   type AskRequest,
   type CalculationSummary,
@@ -299,6 +306,89 @@ describe('AGENT_ID_PATTERN', () => {
 
   it.each(['', 'Wiki', '2wiki', '-wiki', 'wiki_space', 'wiki space'])('rejects %j', (id) => {
     expect(AGENT_ID_PATTERN.test(id)).toBe(false);
+  });
+});
+
+describe('agent ids from the registry (ADR 0025 step 4b)', () => {
+  it('lists the built-in agents in display order and keeps AGENT_SOURCES as an alias', () => {
+    expect([...BUILTIN_AGENT_IDS]).toEqual(['confluence', 'jira', 'filesystem']);
+    expect(AGENT_SOURCES).toBe(BUILTIN_AGENT_IDS);
+  });
+
+  it('accepts any agent id as an AgentSource, not only the built-in ones', () => {
+    const source: AgentSource = 'wiki';
+    expect(isAgentId(source)).toBe(true);
+  });
+
+  it.each([...BUILTIN_AGENT_IDS, 'wiki', 'issues-2', 'a'])('isAgentId accepts %s', (id) => {
+    expect(isAgentId(id)).toBe(true);
+  });
+
+  it.each([...RESERVED_SOURCE_IDS])('isAgentId rejects the reserved id %s', (id) => {
+    expect(AGENT_ID_PATTERN.test(id)).toBe(true);
+    expect(isAgentId(id)).toBe(false);
+  });
+
+  it('isAgentId caps the length at AGENT_ID_MAX_LENGTH, below MAX_SNIPPET_ID_LENGTH', () => {
+    expect(isAgentId('a'.repeat(AGENT_ID_MAX_LENGTH))).toBe(true);
+    expect(isAgentId('a'.repeat(AGENT_ID_MAX_LENGTH + 1))).toBe(false);
+    expect(isSnippetId(`${'a'.repeat(AGENT_ID_MAX_LENGTH)}-9999-9999`)).toBe(true);
+  });
+
+  it('isAgentId rejects the Object.prototype name the pattern admits', () => {
+    expect(isAgentId('constructor')).toBe(false);
+  });
+
+  it.each(['', 'Wiki', '2wiki', 'wiki_space', 42, null, undefined])(
+    'isAgentId rejects %j',
+    (id) => {
+      expect(isAgentId(id)).toBe(false);
+    },
+  );
+
+  it('reserves the non-agent retrieval sources, their snippet prefixes and the error origins', () => {
+    expect([...RESERVED_SOURCE_IDS].sort()).toEqual([
+      'cnv',
+      'constructor',
+      'conversation',
+      'fatal',
+      'fusion',
+      'gateway',
+      'inc',
+      'incognito',
+      'manifests',
+      'prj',
+      'project',
+    ]);
+    for (const id of BUILTIN_AGENT_IDS) {
+      expect(RESERVED_SOURCE_IDS as readonly string[]).not.toContain(id);
+    }
+  });
+
+  it('streams the phases of any agent id', () => {
+    expect([...AGENT_PHASE_STEPS]).toEqual(['fetching', 'done', 'skipped']);
+    const phases: StreamPhase[] = [
+      'agent.wiki.fetching',
+      'agent.wiki.done',
+      'agent.wiki.skipped',
+      'agent.confluence.done',
+      'gateway.start',
+    ];
+    expect(phases).toHaveLength(5);
+    // @ts-expect-error: an agent phase ends in fetching, done or skipped.
+    const unknownStep: StreamPhase = 'agent.wiki.started';
+    expect(unknownStep).toBe('agent.wiki.started');
+  });
+
+  it('lists the enabled agents with their display names in the capabilities', () => {
+    const agents: AgentInfo[] = [
+      { id: 'confluence', displayName: 'Confluence wiki' },
+      { id: 'wiki', displayName: 'Team wiki' },
+    ];
+    const capabilities: CapabilitiesResponse = { agents };
+    expect(capabilities.agents?.map((a) => a.id)).toEqual(['confluence', 'wiki']);
+    const older: CapabilitiesResponse = {};
+    expect(older.agents).toBeUndefined();
   });
 });
 

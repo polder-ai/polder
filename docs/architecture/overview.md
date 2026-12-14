@@ -92,9 +92,11 @@ a project in the composer, the answer draws only on that project's documents, wi
 **Today.** Each agent ships an `agent.yaml` manifest (id, port, entry points, config file and
 environment variable, contract version, capabilities). The maintenance tools in `tools/` and the
 gateway discover agents from these manifests, and the gateway queries every agent through one
-client over the `/v1` routes (`POST /v1/search`, `GET /v1/media/{id}`, `GET /v1/status`). The list
-of sources (`AGENT_SOURCES` in `packages/shared-types`) is still fixed, and the agents' older
-routes, which they keep for one more release, differ:
+client over the `/v1` routes (`POST /v1/search`, `GET /v1/media/{id}`, `GET /v1/status`). The
+sources are the enabled agents of that registry, not a fixed list: an agent with a valid manifest
+and `agents.<id>.enabled: true` in `polder.yaml` is queried, granted by roles, and named by its
+manifest's display name (ADR 0025 step 4b). The agents' older routes, which they keep for one more
+release, differ:
 
 | Endpoint | filesystem | confluence | jira |
 |---|---|---|---|

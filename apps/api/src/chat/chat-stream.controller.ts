@@ -74,7 +74,7 @@ export class ChatStreamController {
 
     let parsed;
     try {
-      parsed = parseAskRequest(body, { calculate: true });
+      parsed = parseAskRequest(body, { calculate: true, knownSources: this.policy.agentIds() });
     } catch (err) {
       if (err instanceof AskRequestValidationError) {
         throw new BadRequestException(invalidRequestBody(err));

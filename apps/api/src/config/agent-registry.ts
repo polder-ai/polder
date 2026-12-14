@@ -10,7 +10,7 @@ import type { AgentCapability } from '@polder-ai/shared-types';
 
 import type { AgentConfig, PolderConfig } from './configuration';
 
-/** The enabled agents that declare `capability`, in BUILTIN_AGENT_IDS order (the map's order). */
+/** The enabled agents that declare `capability`, in registry order (the map's order). */
 export function agentsWithCapability(
   agents: PolderConfig['agents'] | undefined,
   capability: AgentCapability,

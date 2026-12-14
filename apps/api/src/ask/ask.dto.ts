@@ -5,10 +5,10 @@
  * validate manually in the controller; the global throttler already
  * protects the endpoint from abuse.
  *
- * `sources` accepts every agent source (AGENT_SOURCES, filesystem
- * included); an unknown name is a 400 here. Whether the user may query a
- * known source is the controller's check against their access (roles and
- * permissions), a 403.
+ * `sources` accepts the enabled agents (`ParseAskOptions.knownSources`, the
+ * registry of ADR 0025, filesystem included); any other name, a disabled agent
+ * included, is a 400 here. Whether the user may query a known source is the
+ * controller's check against their access (roles and permissions), a 403.
  *
  * `projectId` (ADR 0017) must have the shape of a project id
  * (PROJECT_ID_PATTERN), else a 400 `invalid_request`. Together with `sources`
@@ -31,12 +31,7 @@
  * invalidRequestBody).
  */
 
-import {
-  AGENT_SOURCES,
-  APP_LANGUAGES,
-  PROJECT_ID_PATTERN,
-  isAskMode,
-} from '@polder-ai/shared-types';
+import { APP_LANGUAGES, PROJECT_ID_PATTERN, isAskMode } from '@polder-ai/shared-types';
 import type {
   AgentSource,
   ApiErrorBody,
@@ -49,9 +44,12 @@ import type {
 export interface ParseAskOptions {
   /** The route answers `mode: 'calculate'`; without it that mode is a 400 `invalid_request`. */
   calculate?: boolean;
+  /**
+   * The enabled agent ids (AccessPolicyService.agentIds), the only names `sources` may hold.
+   * Absent: none, so any `sources` is a 400 (fail closed).
+   */
+  knownSources?: readonly AgentSource[];
 }
-
-const VALID_SOURCES: ReadonlySet<string> = new Set<string>(AGENT_SOURCES);
 
 export class AskRequestValidationError extends Error {
   constructor(
@@ -128,8 +126,9 @@ export function parseAskRequest(body: unknown, options: ParseAskOptions = {}): A
       );
     }
     const sources = b['sources'] as unknown[];
+    const known = new Set<string>(options.knownSources ?? []);
     for (const s of sources) {
-      if (typeof s !== 'string' || !VALID_SOURCES.has(s)) {
+      if (typeof s !== 'string' || !known.has(s)) {
         throw new AskRequestValidationError('sources', `unknown source: ${String(s)}`);
       }
     }

@@ -40,6 +40,7 @@ function controller(contentType: string): MediaController {
   const policy = {
     forRequest: jest.fn().mockResolvedValue({}),
     assertSource: jest.fn(),
+    agentIds: () => ['confluence', 'jira', 'filesystem'],
   } as unknown as AccessPolicyService;
   return new MediaController(service, policy);
 }
@@ -93,6 +94,7 @@ describe('MediaController security headers', () => {
     const policy = {
       forRequest: jest.fn().mockResolvedValue({}),
       assertSource: jest.fn(),
+      agentIds: () => ['confluence', 'jira', 'filesystem'],
     } as unknown as AccessPolicyService;
     const { res } = fakeRes();
     const err = await new MediaController(service, policy)
@@ -118,6 +120,7 @@ describe('MediaController security headers', () => {
     const policy = {
       forRequest: jest.fn().mockResolvedValue({}),
       assertSource: jest.fn(),
+      agentIds: () => ['confluence', 'jira', 'filesystem'],
     } as unknown as AccessPolicyService;
     const err = await new MediaController(service, policy)
       .get('confluence', MEDIA_ID, undefined, req(), fakeRes().res)

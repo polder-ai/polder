@@ -29,12 +29,20 @@
  *   SCREAMING_SNAKE_CASE and one more `_<KEY>` per nesting level, for example `POLDER_API_PORT`,
  *   `POLDER_FUSION_PORT` (the same variable the fusion service reads) or
  *   `POLDER_IDENTITY_KEYCLOAK_ISSUER`; a top-level key is `POLDER_<KEY>` (`POLDER_LANGUAGE`).
- *   Lists are JSON arrays.
+ *   Lists are JSON arrays. An agent id is a segment too, with its hyphens as underscores:
+ *   `POLDER_AGENTS_WIKI_TOP_K`, `POLDER_AGENTS_TEAM_WIKI_ENABLED` for `agents.team-wiki`. The
+ *   variables exist for the built-in agents and for every agent with a discovered manifest.
  * - Every key has a default, except that leaving the API without sign-in must be stated
  *   (`identity.allowAnonymousIdentity`).
  * - Which agents exist comes from their manifests, `<root>/agents/<id>/agent.yaml`
- *   (agent-manifests.ts, ADR 0025). `agents.<id>.enabled` (default true when the block exists)
- *   switches one off; without a block a built-in agent follows its manifest's `default_enabled`.
+ *   (agent-manifests.ts, ADR 0025). For a built-in agent `agents.<id>.enabled` (default true
+ *   when the block exists) switches it off, and without a block it follows its manifest's
+ *   `default_enabled`. Any other agent stays off until its block says `enabled: true`: a block
+ *   without it (an override such as `POLDER_AGENTS_WIKI_TOP_K` creates one) is not enough. A key
+ *   of `agents` must be a valid agent id; one without a manifest is a warning, not a boot error,
+ *   so removing an agent needs no second edit, unless it is a likely typo of a discovered id
+ *   (edit distance 2 or less), which stops the boot. Two enabled agents on one address, or an
+ *   agent on the gateway's own or a platform service's address, stop the boot too.
  *
  * Secrets never live in this object: the session key and the OIDC client secret are read from
  * the environment by the auth module.
@@ -69,8 +77,14 @@ import {
   type AgentDiscovery,
   BUILTIN_AGENT_IDS,
   discoverAgentManifests,
+  isBuiltinAgentId,
+  isValidAgentId,
   type ManifestLog,
+  MANIFEST_ID_PATTERN,
+  MAX_AGENT_ID_LENGTH,
   NO_DISCOVERY,
+  registryOrder,
+  RESERVED_AGENT_IDS,
 } from './agent-manifests';
 import { dataDir, dbDir, logsDir, relocate } from './data-dir';
 import {
@@ -501,9 +515,10 @@ export interface PolderConfig {
   fusion: FusionConfig;
   rerank: RerankConfig;
   /**
-   * The enabled agents only, in BUILTIN_AGENT_IDS order: an agent with a discovered manifest
-   * and either an `agents.<id>` block without `enabled: false`, or no block and
-   * `default_enabled: true` in its manifest.
+   * The enabled agents only, in registry order (the built-in agents in BUILTIN_AGENT_IDS order,
+   * then the others by id): an agent with a discovered manifest and either `enabled: true` in its
+   * `agents.<id>` block, or a built-in id with a block without `enabled: false`, or a built-in id
+   * without a block and `default_enabled: true` in its manifest.
    */
   agents: Partial<Record<AgentSource, AgentConfig>>;
   threads: ThreadsConfig;
@@ -532,6 +547,11 @@ const AGENT: Branch = {
   topK: 'number',
   scoreFloor: 'number',
 };
+
+/** The `agents` section for these agent ids: one AGENT block each. */
+export function agentsSchema(ids: Iterable<string>): Branch {
+  return Object.fromEntries([...ids].map((id) => [id, AGENT]));
+}
 
 const KEYCLOAK_OVERLAY: Branch = {
   issuer: 'string',
@@ -568,7 +588,8 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
       documentTools: { timeoutMs: 'number', pollIntervalMs: 'number' },
     },
   },
-  agents: { confluence: AGENT, jira: AGENT, filesystem: AGENT },
+  // The built-in agents; validate() and loadConfig() add the discovered ones (agentsSchema).
+  agents: agentsSchema(BUILTIN_AGENT_IDS),
   threads: {
     databasePath: 'string',
     lastN: 'number',
@@ -661,11 +682,18 @@ export const SHARED_READS: Readonly<Record<string, Branch>> = {
   },
 };
 
-/** camelCase or a section name → SCREAMING_SNAKE_CASE, like pydantic's to_snake().upper(). */
+/**
+ * camelCase or a section name → SCREAMING_SNAKE_CASE, like pydantic's to_snake().upper(). A
+ * hyphen, which only an agent id has (`team-wiki`), becomes an underscore: a variable name with
+ * a hyphen cannot be set from most shells. Agent ids hold no underscore and the keys of an agent
+ * block do not end in another key's name, so two paths never share a variable (applyEnvOverrides
+ * checks it anyway).
+ */
 function envSegment(key: string): string {
   return key
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
+    .replace(/-/g, '_')
     .toUpperCase();
 }
 
@@ -674,13 +702,22 @@ export function envOverrideName(path: readonly string[]): string {
   return ['POLDER', ...path.map(envSegment)].join('_');
 }
 
-/** Every leaf of the schema with its kind, as [path, kind]. */
-export function schemaLeaves(
-  sections: Readonly<Record<string, Branch | Leaf>> = {
+/**
+ * Every section the API reads, with an `agents` block for the built-in agents and for each id in
+ * `agentIds` (the discovered agents).
+ */
+function readSchema(agentIds: Iterable<string> = []): Record<string, Branch | Leaf> {
+  return {
     ...TOP_LEVEL_KEYS,
     ...API_SECTIONS,
+    agents: agentsSchema(new Set([...BUILTIN_AGENT_IDS, ...agentIds])),
     ...SHARED_READS,
-  },
+  };
+}
+
+/** Every leaf of the schema with its kind, as [path, kind]. */
+export function schemaLeaves(
+  sections: Readonly<Record<string, Branch | Leaf>> = readSchema(),
 ): [string[], Leaf][] {
   const out: [string[], Leaf][] = [];
   const walk = (node: Branch, path: string[]): void => {
@@ -737,14 +774,24 @@ function isMapping(value: unknown): value is Record<string, unknown> {
 
 /**
  * Applies `POLDER_<SECTION>_<KEY>` overrides to the raw sections, in place. An empty variable
- * counts as unset. Intermediate mappings are created as needed.
+ * counts as unset. Intermediate mappings are created as needed. `agentIds` are the agents with
+ * a discovered manifest: they get `POLDER_AGENTS_<ID>_<KEY>` variables like the built-in ones.
+ * An id that is not a valid agent id gets none.
  */
 export function applyEnvOverrides(
   raw: Record<string, unknown>,
   env: NodeJS.ProcessEnv = process.env,
+  agentIds: Iterable<string> = [],
 ): void {
-  for (const [path, kind] of schemaLeaves()) {
+  const seen = new Map<string, string>();
+  for (const [path, kind] of schemaLeaves(readSchema([...agentIds].filter(isValidAgentId)))) {
     const name = envOverrideName(path);
+    const other = seen.get(name);
+    if (other !== undefined) {
+      // Cannot happen with today's keys (see envSegment); refuse rather than guess.
+      throw new Error(`${path.join('.')} and ${other} would share the variable ${name}`);
+    }
+    seen.set(name, path.join('.'));
     const value = env[name];
     if (value === undefined || value === '') continue;
     let node = raw;
@@ -770,6 +817,26 @@ function checkKnownKeys(value: unknown, schema: Branch, path: string): void {
       );
     }
     if (typeof spec !== 'string') checkKnownKeys(child, spec, `${path}.${key}`);
+  }
+}
+
+/**
+ * The keys of `agents` are agent ids (any id, not only the built-in ones: ADR 0025 step 4b), and
+ * each block has the AGENT keys. An id that breaks the agent id rule or is reserved is a boot
+ * error; whether an agent with that id exists is validate()'s warning.
+ */
+function checkAgentKeys(value: unknown): void {
+  if (value === undefined || value === null) return;
+  if (!isMapping(value)) throw new Error('agents must be a mapping');
+  for (const [id, block] of Object.entries(value)) {
+    if (!isValidAgentId(id)) {
+      throw new Error(
+        `agents.${id} is not a valid agent id: it must match ${MANIFEST_ID_PATTERN.source}, be ` +
+          `at most ${MAX_AGENT_ID_LENGTH} characters and not be one of the reserved ids ` +
+          `(${RESERVED_AGENT_IDS.join(', ')})`,
+      );
+    }
+    checkKnownKeys(block, AGENT, `agents.${id}`);
   }
 }
 
@@ -822,8 +889,9 @@ class Section {
     this.raw = isMapping(raw) ? raw : {};
   }
 
+  /** Own keys only: an agent id such as `constructor` must not find Object.prototype. */
   private value(key: string): unknown {
-    const v = this.raw[key];
+    const v = Object.hasOwn(this.raw, key) ? this.raw[key] : undefined;
     return v === null ? undefined : v;
   }
 
@@ -836,7 +904,7 @@ class Section {
   }
 
   sub(key: string): Section {
-    return new Section(`${this.path}.${key}`, this.raw[key]);
+    return new Section(`${this.path}.${key}`, this.value(key));
   }
 
   str(key: string, fallback: string): string {
@@ -893,6 +961,95 @@ export function isLoopbackHost(host: string): boolean {
 
 function httpOrigin(host: string, port: number): string {
   return `http://${host.includes(':') ? `[${host}]` : host}:${port}`;
+}
+
+/** Names of this machine: loopback, and the wildcard binds that include it. */
+const LOCAL_HOSTS = new Set(['localhost', '::1', '0.0.0.0', '::']);
+
+/**
+ * `url` as the address it reaches, `host:port`: the host in lower case, the scheme's default
+ * port filled in, and every loopback or wildcard name as `local`, so `http://localhost:8001`
+ * and a fusion bound to 127.0.0.1:8001 compare equal. The scheme does not count: one port
+ * serves one protocol. Null for a URL that does not parse or is not http(s).
+ */
+function addressKey(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+  const local = LOCAL_HOSTS.has(host) || /^127\.\d+\.\d+\.\d+$/.test(host);
+  return `${local ? 'local' : host}:${port}`;
+}
+
+/** An addressKey as an error message shows it, never the configured URL (it may hold a secret). */
+function describeAddress(key: string): string {
+  return key.startsWith('local:') ? `this machine, port ${key.slice('local:'.length)}` : key;
+}
+
+/**
+ * Throws when two enabled agents resolve to one address, or an agent to the address of the
+ * gateway itself or of a platform service (`services`: what it is, and its origin): the gateway
+ * would send one agent's searches and media requests to another process.
+ */
+function checkAgentAddresses(
+  agents: PolderConfig['agents'],
+  services: readonly (readonly [string, string])[],
+): void {
+  const taken = new Map<string, string>();
+  for (const [what, origin] of services) {
+    const key = addressKey(origin);
+    if (key !== null && !taken.has(key)) taken.set(key, what);
+  }
+  for (const agent of Object.values(agents)) {
+    if (agent === undefined) continue;
+    const key = addressKey(agent.endpoint);
+    if (key === null) continue;
+    const other = taken.get(key);
+    if (other !== undefined) {
+      throw new Error(
+        `agents.${agent.id}.endpoint and ${other} resolve to the same address ` +
+          `(${describeAddress(key)}): each agent needs a port of its own. Set ` +
+          `agents.${agent.id}.endpoint, or change the port in its manifest.`,
+      );
+    }
+    taken.set(key, `agents.${agent.id}.endpoint`);
+  }
+}
+
+/** Levenshtein distance of `a` and `b`; ids are short, so the plain table is cheap. */
+function editDistance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost);
+    }
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+/** The most an `agents` key may differ from a discovered id and still count as its typo. */
+const AGENT_TYPO_DISTANCE = 2;
+
+/** The discovered id closest to `id` within AGENT_TYPO_DISTANCE, or undefined. */
+function likelyAgentTypo(id: string, discovered: Iterable<string>): string | undefined {
+  let best: string | undefined;
+  let bestDistance = AGENT_TYPO_DISTANCE + 1;
+  for (const candidate of discovered) {
+    const distance = editDistance(id, candidate);
+    if (distance > 0 && distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
 }
 
 function fromRoot(root: string, path: string): string {
@@ -1229,9 +1386,10 @@ export function validate(
     throw new Error('the platform config must be a mapping at the top level');
   }
   for (const [name, schema] of Object.entries(API_SECTIONS)) {
-    // access has its own messages, see validateAccess.
-    if (name !== 'access') checkKnownKeys(cfg[name], schema, name);
+    // access has its own messages, see validateAccess; agents is keyed by agent id, see below.
+    if (name !== 'access' && name !== 'agents') checkKnownKeys(cfg[name], schema, name);
   }
+  checkAgentKeys(cfg['agents']);
 
   // ---- language (top level, shared with fusion) ----
   const languageRaw = cfg['language'] ?? DEFAULT_LANGUAGE;
@@ -1332,10 +1490,16 @@ export function validate(
   const agentsRaw = new Section('agents', cfg['agents']);
   const manifests = new Map(discovery.manifests.map((m) => [m.id, m]));
   const agents: PolderConfig['agents'] = {};
-  for (const id of BUILTIN_AGENT_IDS) {
+  // Registry order; ids with a block but no manifest are visited too, for their checks.
+  const ids = registryOrder([
+    ...BUILTIN_AGENT_IDS,
+    ...manifests.keys(),
+    ...Object.keys(agentsRaw.raw),
+  ]);
+  for (const id of ids) {
     // Every block is checked, an enabled one or not, so a typo still stops the boot.
     const a = agentsRaw.sub(id);
-    const hasBlock = id in agentsRaw.raw;
+    const hasBlock = Object.hasOwn(agentsRaw.raw, id);
     const enabledInBlock = a.bool('enabled', true);
     const manifest = manifests.get(id);
     const spec: AgentEndpointConfig = {
@@ -1346,6 +1510,16 @@ export function validate(
     };
     if (a.has('scoreFloor')) spec.scoreFloor = a.num('scoreFloor', 0);
     if (manifest === undefined) {
+      // A block for an id next to a discovered one is a typo: the agent the operator meant
+      // would silently keep its defaults (or stay off), so stop the boot. A built-in id is
+      // never a typo.
+      const meant = isBuiltinAgentId(id) ? undefined : likelyAgentTypo(id, manifests.keys());
+      if (hasBlock && meant !== undefined) {
+        throw new Error(
+          `agents.${id} matches no discovered agent manifest: did you mean ${meant}? Rename ` +
+            `the block to agents.${meant}, or remove it.`,
+        );
+      }
       if (hasBlock && enabledInBlock) {
         warn(
           `agents.${id} is configured, but no manifest ${id}/agent.yaml was discovered under ` +
@@ -1354,8 +1528,24 @@ export function validate(
       }
       continue;
     }
-    // default_enabled counts for the built-in ids only, which are the only ids here.
-    if (hasBlock ? !enabledInBlock : !manifest.defaultEnabled) continue;
+    if (!isBuiltinAgentId(id)) {
+      // default_enabled counts for the built-in ids only, and a block alone does not enable
+      // another agent either: an override such as POLDER_AGENTS_<ID>_TOP_K creates one. Only an
+      // explicit `enabled: true` does.
+      if (!(a.has('enabled') && enabledInBlock)) {
+        if (!a.has('enabled')) {
+          warn(
+            `agent ${id} was discovered (${id}/agent.yaml), but polder.yaml does not set ` +
+              `agents.${id}.enabled: true: the ${id} agent is not queried. Set ` +
+              `agents.${id}.enabled: true (or ${envOverrideName(['agents', id, 'enabled'])}=true) ` +
+              'to enable it.',
+          );
+        }
+        continue;
+      }
+    } else if (hasBlock ? !enabledInBlock : !manifest.defaultEnabled) {
+      continue;
+    }
     agents[id] = {
       id,
       displayName: manifest.displayName,
@@ -1366,6 +1556,13 @@ export function validate(
     };
   }
   const enabledAgents = Object.keys(agents) as AgentSource[];
+  checkAgentAddresses(agents, [
+    ['the gateway (api.host, api.port)', httpOrigin(host, apiConfig.port)],
+    ...(publicUrl !== undefined ? [['the gateway (api.publicUrl)', publicUrl] as const] : []),
+    ['fusion (fusion.host, fusion.port)', fusion.endpoint],
+    ['rerank (rerank.host, rerank.port)', rerank.endpoint],
+    ['documentTools (documentTools.host, documentTools.port)', documentTools.endpoint],
+  ]);
   warnWhenCoverageNoteCannotAppear(agents, rerank.topKAfterRerank);
 
   // ---- threads ----
@@ -1453,19 +1650,24 @@ export function validate(
   // a typo and fails at boot rather than on first use; a known agent that is not enabled, or
   // serves no images, is dropped with a warning, so disabling an agent needs no second edit.
   const mediaRaw = new Section('media', cfg['media']);
+  // Own keys only: an id such as `constructor` must not find Object.prototype.
+  const enabledAgent = (id: AgentSource): AgentConfig | undefined =>
+    Object.hasOwn(agents, id) ? agents[id] : undefined;
   const servesMedia = (id: AgentSource): boolean =>
-    agents[id]?.capabilities.includes('media') ?? false;
+    enabledAgent(id)?.capabilities.includes('media') ?? false;
   const listedSources = mediaRaw.strs('allowedSources', enabledAgents.filter(servesMedia));
   const allowedSources: AgentSource[] = [];
+  // Known: a built-in agent or one with a discovered manifest, enabled or not.
+  const knownAgents = registryOrder([...BUILTIN_AGENT_IDS, ...manifests.keys()]);
   for (const source of listedSources) {
-    if (!(BUILTIN_AGENT_IDS as readonly string[]).includes(source)) {
+    if (!knownAgents.includes(source)) {
       throw new Error(
         `media.allowedSources entry "${source}" is not an agent this gateway knows ` +
-          `(${BUILTIN_AGENT_IDS.join(', ')})`,
+          `(${knownAgents.join(', ')})`,
       );
     }
-    const id = source as AgentSource;
-    if (agents[id] === undefined) {
+    const id: AgentSource = source;
+    if (enabledAgent(id) === undefined) {
       warn(`media.allowedSources entry "${id}" is not an enabled agent: ignored`);
     } else if (!servesMedia(id)) {
       warn(`media.allowedSources entry "${id}" does not declare the media capability: ignored`);
@@ -1590,7 +1792,7 @@ function warnWhenCoverageNoteCannotAppear(
   agents: PolderConfig['agents'],
   topKAfterRerank: number,
 ): void {
-  const topKs = Object.values(agents).map((a) => a.topK);
+  const topKs = Object.values(agents).flatMap((a) => (a ? [a.topK] : []));
   if (topKs.length === 0) return;
   const highest = Math.max(...topKs);
   if (highest > topKAfterRerank || coverageNoteNoticeLogged) return;
@@ -1797,18 +1999,29 @@ export function loadConfig(options: LookupOptions = {}): PolderConfig {
     for (const name of Object.keys(TOP_LEVEL_KEYS)) {
       if (file[name] !== undefined) raw[name] = resolveEnvRefs(file[name], env, name);
     }
-    for (const [name, schema] of Object.entries({ ...API_SECTIONS, ...SHARED_READS })) {
+    const fileAgents = isMapping(file['agents']) ? Object.keys(file['agents']) : [];
+    const sections = {
+      ...API_SECTIONS,
+      agents: agentsSchema(new Set([...BUILTIN_AGENT_IDS, ...fileAgents])),
+      ...SHARED_READS,
+    };
+    for (const [name, schema] of Object.entries(sections)) {
       if (file[name] === undefined) continue;
       // Shared sections: only the keys the API reads, so a reference elsewhere stays theirs.
       const section = name in SHARED_READS ? pick(file[name], schema) : file[name];
       raw[name] = resolveEnvRefs(section, env, name);
       coerceResolvedRefs(section, raw[name], schema, [name]);
     }
-    applyEnvOverrides(raw, env);
     const data = dataDir(env);
     // A caller that passes `warn` (a test, a tool) gets the agent notices there too.
     const log: ManifestLog = options.warn ? { warn: options.warn, error: options.warn } : ONCE_LOG;
     const discovery = discoverAgentManifests(root, { origin: resolved.origin, dataDir: data, log });
+    // After discovery: a discovered agent gets its POLDER_AGENTS_<ID>_* variables too.
+    applyEnvOverrides(
+      raw,
+      env,
+      discovery.manifests.map((m) => m.id),
+    );
     return validate(raw, runtimeMode(env), root, path, data, discovery, log.warn);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);

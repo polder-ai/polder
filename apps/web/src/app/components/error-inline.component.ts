@@ -31,12 +31,11 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { AGENT_SOURCES, type RetrievalSource } from '@polder-ai/shared-types';
 
 import { type I18nText, i18nText } from '../i18n/i18n-text';
 import { I18nTextPipe } from '../i18n/i18n-text.pipe';
 import { SetupApiService } from '../pages/setup/setup-api.service';
-import { sourceNameKey } from '../services/access.util';
+import { AGENT_REGISTRY, sourceName } from '../services/access.util';
 import { BrandingService } from '../services/branding.service';
 import type { ChatErrorState } from '../services/chat.service';
 
@@ -161,6 +160,7 @@ import type { ChatErrorState } from '../services/chat.service';
 export class ErrorInlineComponent {
   protected readonly branding = inject(BrandingService);
   private readonly setupApi = inject(SetupApiService);
+  private readonly agents = inject(AGENT_REGISTRY);
   private readonly abort = new AbortController();
 
   readonly state = input.required<ChatErrorState>();
@@ -197,16 +197,13 @@ export class ErrorInlineComponent {
     }
   }
 
-  /** "Source X was skipped", with the source's display name when it is a known agent. */
+  /**
+   * "Source X was skipped": this app's name for a built-in agent or the
+   * user's own documents, else the agent's display name from the registry,
+   * else the source as it came.
+   */
   readonly agentSkipText = computed<I18nText>(() => {
     const src = this.state().source ?? '';
-    const known =
-      src === 'project' ||
-      src === 'conversation' ||
-      src === 'incognito' ||
-      (AGENT_SOURCES as readonly string[]).includes(src);
-    return i18nText('errors.chat.agentSkipped', {
-      source: known ? i18nText(sourceNameKey(src as RetrievalSource)) : src,
-    });
+    return i18nText('errors.chat.agentSkipped', { source: sourceName(src, this.agents()) });
   });
 }

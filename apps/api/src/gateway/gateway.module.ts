@@ -2,7 +2,7 @@
  * Gateway module — wires the agent search clients and the fan-out service.
  *
  * AGENT_CLIENTS holds one V1AgentClient per enabled agent (ADR 0025), built from the `agents`
- * section of the configuration, which lists the enabled agents only, in built-in order. The
+ * section of the configuration, which lists the enabled agents only, in registry order. The
  * access policy never grants a source that is not enabled, so the fan-out does not ask.
  */
 
