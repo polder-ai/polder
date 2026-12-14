@@ -25,7 +25,7 @@ do not need to understand it. Look for the label **Needs a pasted line**.
 | Allow the unsigned app | Clicks only | **Needs a pasted line** |
 | Start | Clicks only | Clicks only |
 | Stop | Clicks, after you start the icon once with **a pasted line** | Clicks only |
-| Update | Clicks, plus the same pasted lines as an install | Clicks, plus the same pasted lines as an install |
+| Update | Clicks, plus the same pasted lines as an install, and on Windows two more (`.\Polder.cmd shortcut` and `.\Polder.cmd tray`) | Clicks, plus the same pasted lines as an install |
 | Report a problem | Clicks, after you start the icon once with **a pasted line** | Clicks only |
 
 ## Open a terminal for a pasted line
@@ -91,6 +91,10 @@ is sent anywhere.
 
         The line ends with `OK` when the file is whole. Any other result means the download is
         broken: delete both files, download them again, and do not open the ZIP.
+
+        Safari can unzip the download and delete the ZIP before you check it, so the check then
+        fails. Turn off **Open "safe" files after downloading** in Safari's **Settings**, under
+        **General**, and download the files again.
 
     If the numbers differ, delete the download and fetch it again. Do not open it. The install
     guide also describes a [second check](install.md#download-and-verify) for people who use
@@ -165,7 +169,7 @@ is sent anywhere.
        another file the first time Polder starts it.
     4. A window prints what Polder does. After a short wait your browser opens Polder.
 
-    On the last wizard step, keep **Add Polder to the Start menu** ticked. From then on you can
+    On the last wizard step, keep **Add Polder to the Start menu, so Windows search finds it** ticked. From then on you can
     press the Windows key, type `Polder`, and press Enter instead of opening the folder.
 
     If a security dialog offers no **Run anyway**, Smart App Control is blocking the beta. See
@@ -284,8 +288,12 @@ a new version over the old install folder.
         because the stored one belongs to the old folder. Choosing it replaces it. Spotlight can
         list both the old and the new Polder until you delete the old folder.
 
-7. **Delete the old install folder** when the new version works. Move it to the Trash or the
-   Recycle Bin. Never delete the data folder in this step.
+7. **Delete the old install folder** when the new version works. It is the folder of the old
+   version, `polder-<old release>` (on macOS `polder-<old release>-macos-arm64`), inside the
+   `Polder` folder you made: on your system drive on Windows, in your home folder on macOS. Move
+   it to the Recycle Bin or the Trash. Never delete the data folder in this step: that is
+   `%LOCALAPPDATA%\Polder` on Windows and `~/Library/Application Support/Polder` on macOS, a
+   different folder that also has the name `Polder`.
 
 Updating from 0.1.0-beta.3 to 0.1.0-beta.4 can need one more step for a model; see
 [Update](install.md#update).
@@ -363,7 +371,7 @@ send one. Nothing is sent from your computer by Polder: you copy text into the f
 | See how far indexing is | **Administration**, then **Indexing**. |
 | Restart Polder | The icon's **Stop**, then **Start**. |
 | Run the wizard again, to change the hardware profile or the models | Stop Polder. Open the data folder (see [Update](#update-polder), step 2) and delete the file `state.json` in it. Start Polder: the wizard opens. Models that are already there are not downloaded again. |
-| Remove Polder | Stop Polder, then delete the install folder. To also remove your models, indices, and chats, delete the data folder. On macOS, first untick **Open at Login** in the icon's menu. On Windows, first untick **Start the tray with Windows**, and delete the file `Polder.lnk` in `%APPDATA%\Microsoft\Windows\Start Menu\Programs` if you added the Start menu shortcut. See [Uninstall](install.md#uninstall). |
+| Remove Polder | Stop Polder, then delete the install folder, the `polder-<release>` folder inside your `Polder` folder (not the data folder). To also remove your models, indices, and chats, delete the data folder: `%LOCALAPPDATA%\Polder` on Windows, `~/Library/Application Support/Polder` on macOS. If you moved the models elsewhere with `paths.modelsDir` ([What lives where](what-lives-where.md)), delete that folder too. On macOS, first untick **Open at Login** in the icon's menu. On Windows, first untick **Start the tray with Windows**, and delete the file `Polder.lnk` in `%APPDATA%\Microsoft\Windows\Start Menu\Programs` if you added the Start menu shortcut. See [Uninstall](install.md#uninstall). |
 
 The **Administration** link is in the web app. It needs the administrator session that the first
 start opens for you. If the page sends you away, start Polder again: the launcher opens the page

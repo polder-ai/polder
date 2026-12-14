@@ -91,10 +91,12 @@ def _request(
         body = b""
     if body:
         sent.setdefault("Content-Type", "application/json")
-    connection.request(method, path, body=body, headers=sent)
-    response = connection.getresponse()
-    answer = json.loads(response.read() or b"{}")
-    connection.close()
+    try:
+        connection.request(method, path, body=body, headers=sent)
+        response = connection.getresponse()
+        answer = json.loads(response.read() or b"{}")
+    finally:
+        connection.close()
     return response.status, answer
 
 
@@ -206,7 +208,7 @@ def test_a_job_body_over_the_cap_is_refused_unread(channel):
     big = _json({"kind": "import-pack", "args": {"path": "x" * MAX_BODY_BYTES}})
     status = None
     # A reset by the refusing server before the response could be read leaves status at None.
-    with contextlib.suppress(ConnectionError, http.client.RemoteDisconnected):
+    with contextlib.suppress(ConnectionError):
         status, _ = _request(channel, "POST", "/jobs", big)
 
     assert status in (None, 413)

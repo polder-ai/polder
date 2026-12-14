@@ -111,16 +111,20 @@ def _parse_timestamp(value: object, field_name: str) -> datetime | None:
 
 @dataclass(frozen=True, slots=True)
 class Document:
-    """The document a search hit came from (ADR 0025)."""
+    """The document a search hit came from (ADR 0025).
+
+    Every field is required, with no defaults: an agent writes ``None`` for what its source does
+    not record, so a forgotten field is a TypeError instead of a silent gap.
+    """
 
     id: str
     title: str
-    source_url: str | None = None
-    path: str | None = None
-    author: str | None = None
-    created_at: datetime | None = None
-    modified_at: datetime | None = None
-    access: DocumentAccess | None = None
+    source_url: str | None
+    path: str | None
+    author: str | None
+    created_at: datetime | None
+    modified_at: datetime | None
+    access: DocumentAccess | None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:

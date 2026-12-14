@@ -376,7 +376,7 @@ components:
           type: [string, "null"]
     SearchHit:
       type: object
-      required: [n, score, text, shard, document, images]
+      required: [n, score, text, chunk_index, shard, document, images, extra]
       properties:
         n:
           description: 1-based rank in the response; the `[n]` of a citation.
@@ -404,7 +404,7 @@ components:
             $ref: "#/components/schemas/SearchImage"
         extra:
           description: >-
-            Agent-specific values, for example issue_key and status (Jira), space_key and page_id
+            Always present; empty when the agent has nothing to add. Agent-specific values, for example issue_key and status (Jira), space_key and page_id
             (Confluence), domain, relpath, and extension (file shares).
           type: object
           additionalProperties:

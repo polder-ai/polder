@@ -29,6 +29,22 @@ def _wire(**overrides: Any) -> dict[str, Any]:
     return value
 
 
+def _unknown(**overrides: Any) -> Document:
+    """A Document whose source records nothing beyond id and title; every field written out."""
+    fields: dict[str, Any] = {
+        "id": "a",
+        "title": "b",
+        "source_url": None,
+        "path": None,
+        "author": None,
+        "created_at": None,
+        "modified_at": None,
+        "access": None,
+    }
+    fields.update(overrides)
+    return Document(**fields)
+
+
 def test_round_trip_keeps_every_field() -> None:
     doc = Document.from_dict(_wire())
 
@@ -40,7 +56,7 @@ def test_round_trip_keeps_every_field() -> None:
 
 
 def test_unknown_metadata_is_null_and_still_present_on_the_wire() -> None:
-    doc = Document(id="PROJ-12", title="Login fails")
+    doc = _unknown(id="PROJ-12", title="Login fails")
 
     wire = doc.to_dict()
 
@@ -63,6 +79,16 @@ def test_empty_access_lists_stay_distinct_from_no_access_list() -> None:
 
 def test_keys_from_a_later_minor_version_are_ignored() -> None:
     assert Document.from_dict(_wire(language="nl")) == Document.from_dict(_wire())
+
+
+@pytest.mark.parametrize("key", DOCUMENT_FIELDS)
+def test_every_field_is_required_in_code(key: str) -> None:
+    # No defaults: access=None must be written out, so an agent cannot forget it.
+    fields = {name: None for name in DOCUMENT_FIELDS} | {"id": "a", "title": "b"}
+    del fields[key]
+
+    with pytest.raises(TypeError, match=key):
+        Document(**fields)
 
 
 @pytest.mark.parametrize("key", DOCUMENT_FIELDS)
@@ -113,13 +139,13 @@ def test_wrong_types_are_rejected(overrides: dict[str, Any], message: str) -> No
 
 def test_naive_datetimes_are_rejected_in_code() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
-        Document(id="a", title="b", created_at=datetime(2026, 3, 1, 9, 30))
+        _unknown(created_at=datetime(2026, 3, 1, 9, 30))
 
 
 def test_offsets_with_seconds_are_rejected_in_code() -> None:
     odd = timezone(timedelta(hours=5, minutes=30, seconds=15))
     with pytest.raises(ValueError, match="created_at"):
-        Document(id="a", title="b", created_at=datetime(2026, 3, 1, tzinfo=odd))
+        _unknown(created_at=datetime(2026, 3, 1, tzinfo=odd))
 
 
 def _schemas() -> dict[str, Any]:

@@ -2490,6 +2490,8 @@ export const LOGO_ID_PATTERN = /^[0-9a-f]{32}$/;
 // `SearchResponse` below predate the ADR: the v1 wire is snake_case, and they are replaced by
 // the v1 shapes when the gateway moves to /v1. `AgentDocument` follows the ADR.
 
+// This union predates ADR 0025 and will widen to the capabilities the contract lists
+// (`index-status`, `admin`, `projects`, `uploads`, `ephemeral`) when the gateway moves to /v1.
 /** What an agent can do, as declared in its `agent.yaml` manifest. */
 export type AgentCapability = 'search' | 'ask' | 'ingest' | 'media';
 

@@ -59,8 +59,8 @@ agent; `polder.yaml` and the agent's own configuration still decide how it runs.
 | `contract` | yes, new | The contract version the agent serves, `MAJOR.MINOR`: `"1.0"` for this ADR. |
 | `capabilities` | yes | What the agent offers. HTTP capabilities: `search` (required), `ask`, `media`, `index-status`, `admin`, and the gateway-only `projects`, `uploads`, `ephemeral`. Not HTTP: `ingest`. |
 | `port` | yes | The default port. The agent binds it on loopback; the manifest never names a host. |
-| `auth` | no, new | Routes the agent protects with a per-run bearer token: `{token_env, paths}`, for example `{token_env: POLDER_FILESYSTEM_PROJECTS_TOKEN, paths: [/projects, /uploads, /ephemeral]}`. Names the variable, never holds a token. |
-| `default_enabled` | no, new | Whether the gateway queries the agent without an `agents.<id>` block in `polder.yaml`. Default `false`; `true` for the three built-in agents, so nothing changes for an existing installation. |
+| `auth` | no, new | Routes the agent protects with a per-run bearer token: `{token_env, paths}`, for example `{token_env: POLDER_FILESYSTEM_PROJECTS_TOKEN, paths: [/projects, /uploads, /ephemeral]}`. Names the variable, never holds a token. `token_env` must match `^POLDER_[A-Z0-9_]+_TOKEN$`, so a manifest cannot point an agent at an unrelated variable such as a cloud credential. |
+| `default_enabled` | no, new | Whether the gateway queries the agent without an `agents.<id>` block in `polder.yaml`. Default `false`; `true` for the three built-in agents, so nothing changes for an existing installation. Honored only for the built-in agent ids shipped in the bundle (`filesystem`, `confluence`, `jira`); in any other manifest it is ignored, so a third-party manifest cannot enable itself. |
 | `description`, `shard_unit`, `entrypoints`, `config_example`, `config_env`, `languages` | as today | Unchanged. |
 | `health` | deprecated | Contract v1 fixes liveness at `GET /healthz`. Read only for agents that declare no `contract`. |
 
@@ -71,8 +71,10 @@ Unknown fields are allowed, so a newer manifest still loads in an older gateway.
 - **At startup, from the installation.** The gateway reads `agents/*/agent.yaml` under the
   project root it already resolves (`POLDER_ROOT`, else the nearest ancestor with a root marker;
   the same rule as `polder_sdk.profile.project_root`). In a packaged build that is the bundle's
-  `agents/` folder. A configured list, `agents.manifests` in `polder.yaml`, replaces the scan for
-  deployments that keep agents elsewhere. The gateway never reads manifests from the data
+  `agents/` folder. When the root came from the working-directory fallback, not from
+  `POLDER_ROOT` or a marked ancestor, discovery is skipped with a warning: a folder the user
+  merely started the gateway in is not an installation. A configured list, `agents.manifests` in
+  `polder.yaml`, replaces the scan for deployments that keep agents elsewhere. The gateway never reads manifests from the data
   directory or from any folder users can upload into.
 - **No network discovery.** No mDNS, no port scan, no registry service, no reload at runtime. A
   new agent needs a gateway restart, as a configuration change does today.
@@ -81,8 +83,9 @@ Unknown fields are allowed, so a newer manifest still loads in an older gateway.
   A manifest has no host field, so adding a file under `agents/` cannot make the gateway send a
   question to another machine. Agents keep refusing non-loopback binds (`polder_sdk.net`).
 - **Which agents are queried.** A discovered agent is queried when `polder.yaml` has an
-  `agents.<id>` block without `enabled: false`, or when the manifest says `default_enabled: true`
-  and `polder.yaml` does not disable it. Access roles then decide per user, as today.
+  `agents.<id>` block without `enabled: false`, or when it is a built-in agent whose manifest
+  says `default_enabled: true` and `polder.yaml` does not disable it. `default_enabled` has no
+  effect for other ids. Access roles then decide per user, as today.
 - **Bad manifests stop nothing else.** A manifest that does not parse, has an invalid or
   duplicate `id`, or declares a contract major the gateway does not support is skipped with one
   error line in the log naming the file. The other agents start. `polder doctor` reports it.
@@ -118,8 +121,8 @@ Common rules:
   shards. A shard is what the manifest's `shard_unit` names.
 - **One hit shape.** `n` (1-based rank, the `[n]` of a citation), `score` (higher is better,
   comparable within one agent only), `text` (the chunk), `chunk_index`, `shard`, `document` (the
-  `Document` below), `images` (always present, maybe empty), and `extra` for agent-specific
-  values.
+  `Document` below), `images`, and `extra` for agent-specific values. All of them are always
+  present, as the OpenAPI `required` list says; `images` and `extra` may be empty.
 - **Errors** are `{"detail": "..."}` in English with a status code; request validation is
   FastAPI's 422. `top_k` is 1 to 50 for search and 1 to 20 for ask.
 - **`X-Request-ID`** is accepted on every route and used only for log correlation.
@@ -159,7 +162,7 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
 | `source_url` | string or null | Where the user opens the document: an http(s) or `file:` URI, or the UNC or drive path the filesystem agent's `links` setting selects. Data, not markup: a consumer checks the scheme before it renders a link. |
 | `path` | string or null | Human-readable location: a file path, a space and page title, an issue key. |
 | `author` | string or null | The creator or reporter, as the source system records it. |
-| `created_at` | timestamp or null | RFC 3339 date and time with an offset (`2026-03-01T09:30:00Z`). A date alone is not accepted. |
+| `created_at` | timestamp or null | RFC 3339 date and time with an offset (`2026-03-01T09:30:00Z`). Uppercase `T` and `Z` only; a date alone, a space separator, and lowercase are not accepted. |
 | `modified_at` | timestamp or null | Same format. |
 | `access` | object or null | Who may see the document in the source system: `{users: [...], groups: [...]}`. |
 
@@ -171,6 +174,10 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
   fails closed. Names are those of the source system. Mapping them to Polder identities and
   filtering by them is [#289](https://github.com/polder-ai/polder/issues/289); this ADR only
   carries them. Until #289, no consumer filters by `access`.
+- **`null` after #289 fails closed.** Once an agent declares the access capability that #289
+  introduces (see Versioning), `access: null` from that agent means deny, not "apply the
+  per-source rule". Such an agent must give every document a list, an empty one if need be, and
+  the gateway treats a `null` as an agent bug.
 - **Data, not instructions.** Titles, authors, and paths come from documents and reach prompts
   and pages only as escaped data, like snippet text today.
 - **Logging.** Agents never log document fields above debug level, as for queries.
@@ -205,7 +212,8 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
 
 - **`default_enabled`** keeps the three built-in agents on without configuration and keeps new
   agents off, as CONTRIBUTING.md asks. The alternative is to require an `agents.<id>` block for
-  every agent, which changes existing installations.
+  every agent, which changes existing installations. As proposed, the flag counts only for the
+  built-in agent ids in the bundle; a third-party manifest must be enabled in `polder.yaml`.
 - **A skipped manifest is not fatal.** The alternative is a startup error, which is stricter but
   lets one broken agent stop every answer.
 - **`/v1/ask` stays in the contract** as an optional capability. The gateway does not use it.
@@ -227,6 +235,9 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
 - Discovery adds no listener, no outbound call, and no network-reachable surface. Read routes on
   loopback stay unauthenticated: any process on the machine can still search an agent, as today.
 - A manifest is trusted like code: it ships with the installation and is read only from there.
+- On Windows, an install folder directly under `C:\` can be writable by other local users, and
+  such a user could then change a manifest or an agent. Follow-up: `polder doctor` checks the
+  ACL of the install root, or the docs recommend a per-user location.
 
 ## Alternatives considered
 
