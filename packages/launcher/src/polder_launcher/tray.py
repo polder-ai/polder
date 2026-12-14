@@ -13,6 +13,9 @@ run-all outside the tray's job as ``polder start`` always does. The tray opens n
 Autostart is opt-in and per user, written and removed only on the user's request
 (:class:`Autostart`): on Windows a value under ``HKCU\\...\\CurrentVersion\\Run`` that starts the
 tray, on macOS a LaunchAgent in ``~/Library/LaunchAgents`` (:class:`LaunchAgent`, "Open at Login").
+A Windows value that starts the tray of another Polder install folder (an update unpacked into a
+new folder) is pointed at this one by ``polder start`` (:meth:`Autostart.follow`, #283); a value
+is never written where the user did not opt in.
 
 On Windows the icon starts from the logo an administrator uploaded, when there is one
 (:mod:`polder_launcher.logo`), else from the bundle's ``polder.ico``. :class:`LogoWatch` looks for a
@@ -40,7 +43,7 @@ from xml.parsers.expat import ExpatError
 
 from polder_launcher import logo
 from polder_launcher.client import ChannelError, ControlClient, Supervisor, SupervisorState
-from polder_launcher.layout import LOG_PATTERN, Installation
+from polder_launcher.layout import LOG_PATTERN, Installation, is_local_drive, may_take_over
 from polder_sdk import paths
 from polder_sdk.runfile import loopback_url
 
@@ -530,6 +533,68 @@ class Autostart:
         self.registry.set(self.command())
         return True
 
+    def follow(self) -> Path | None:
+        """Point a Windows autostart that starts the tray of an older Polder install folder at
+        this one; that folder when it did, else None (#283).
+
+        An update is unpacked into a new folder, so the stored value still starts the old one.
+        Only a value in the exact form :meth:`command` writes is changed, and only when its
+        interpreter sits where this installation's does (``runtime\\python\\pythonw.exe`` in a
+        bundle) under a folder that is gone or a Polder bundle of an older release (see
+        :func:`polder_launcher.layout.may_take_over`): a newer release takes over, an older one
+        does not take back. No value is written where there was none: autostart stays the
+        user's choice.
+        """
+        if self.platform != "win32":
+            return None
+        stored = self.registry.get()
+        if stored is None or stored == self.command():
+            return None
+        arguments = subprocess.list2cmdline(tray_command(self.installation, self.platform)[1:])
+        program = windows_program(stored, arguments)
+        if program is None or not is_local_drive(str(program)):
+            return None  # before any look at the file system: a network path must not be probed
+        other = self._install_folder(program)
+        if other is None:
+            return None
+        self.registry.set(self.command())
+        return other
+
+    def _install_folder(self, program: Path) -> Path | None:
+        """The Polder install folder whose tray ``program`` is; None when it is not one."""
+        root = self.installation.root
+        try:
+            tail = Path(tray_python(self.installation)).relative_to(root)
+        except ValueError:  # an interpreter outside the installation: nothing to compare with
+            return None
+        count = len(tail.parts)
+        if not program.is_absolute() or len(program.parts) <= count:
+            return None
+        theirs = [os.path.normcase(part) for part in program.parts[-count:]]
+        if theirs != [os.path.normcase(part) for part in tail.parts]:
+            return None
+        other = program.parents[count - 1]
+        if os.path.normcase(str(other)) == os.path.normcase(str(root)):
+            return None
+        return other if may_take_over(self.installation, other) else None
+
+
+def windows_program(command: str, arguments: str) -> Path | None:
+    """The program of a Windows command line ``<program> <arguments>`` in the form
+    :func:`subprocess.list2cmdline` writes it: the program quoted when it holds a space. None
+    when the line ends in other arguments or the program is not one plain path."""
+    suffix = " " + arguments
+    if not command.endswith(suffix):
+        return None
+    program = command[: -len(suffix)]
+    if len(program) >= 2 and program[0] == program[-1] == '"':
+        program = program[1:-1]
+    elif any(ch.isspace() for ch in program):
+        return None
+    if not program or '"' in program:
+        return None
+    return Path(program)
+
 
 @dataclass
 class TrayActions:
@@ -570,10 +635,8 @@ class TrayActions:
         if action is Action.OPEN and view.gateway_url:
             self.open_browser(view.gateway_url)
         elif action is Action.START:
-            if self.windows:
-                self._command("start")
-            else:  # the icon that asks is there already: `start` need not start another one
-                self._command("start", "--no-tray")
+            # The icon that asks is there already: `start` need not start another one.
+            self._command("start", "--no-tray")
         elif action is Action.STOP:
             self._command("stop")
         elif action is Action.INDEX:

@@ -10,6 +10,11 @@ made from it in ``<data>/launcher/`` (:mod:`polder_launcher.logo`). Else it show
 ``polder.ico``. The icon is chosen when the command runs, so after a new upload (or a reset to
 the default logo) running ``Polder.cmd shortcut`` again picks up the change.
 
+An update is unpacked into a new folder. When ``polder start`` runs from it and the user's
+``Polder.lnk`` still starts ``Polder.cmd`` of another Polder install folder, :func:`follow` points
+it at this one (#283). A shortcut is never made there: only ``polder shortcut`` and the setup
+wizard make one, on the user's request.
+
 Windows has no file API for ``.lnk`` files, so the shortcut is written and read with the Windows
 Script Host COM object through the PowerShell that ships with Windows; no new dependency. The
 paths reach PowerShell as environment variables, never inside the script text, so a folder name
@@ -30,6 +35,8 @@ from polder_launcher.layout import (
     BUNDLE_ENTRY_WINDOWS,
     Installation,
     LauncherError,
+    is_local_drive,
+    may_take_over,
 )
 from polder_launcher.runall import Runner
 
@@ -213,6 +220,39 @@ def remove(installation: Installation, *, platform: str, run: Runner) -> Path | 
     except OSError as exc:
         raise LauncherError(f"the Start menu shortcut could not be removed: {exc}") from exc
     return path
+
+
+def follow(installation: Installation, *, platform: str, run: Runner) -> Path | None:
+    """Point the user's ``Polder.lnk`` at this bundle when it starts an older Polder install
+    folder (an update in a new folder, #283); that folder when it did, else None.
+
+    Nothing happens without a shortcut, off Windows, outside a bundle, or when the shortcut
+    cannot be read. A shortcut that starts anything but ``Polder.cmd``, one on a network or
+    device path, one in a folder that still holds a Polder bundle of the same or a newer
+    release (or one whose release cannot be compared), and one in a folder that is not a
+    bundle are left alone: a newer release takes over, an older one does not take back. See
+    :func:`polder_launcher.layout.may_take_over`.
+
+    Raises:
+        LauncherError: the shortcut could not be rewritten (see :func:`create`).
+    """
+    if platform != "win32" or not installation.bundle.is_bundle:
+        return None
+    path = shortcut_path(installation.env)
+    if path is None or not path.is_file():
+        return None
+    target = read_target(path, installation.env, run)
+    if target is None or not is_local_drive(str(target)):
+        return None  # before any look at the file system: a network path must not be probed
+    if not target.is_absolute() or points_here(target, installation):
+        return None
+    if os.path.normcase(target.name) != os.path.normcase(BUNDLE_COMMAND_WINDOWS):
+        return None
+    other = target.parent
+    if not may_take_over(installation, other):
+        return None
+    create(installation, platform=platform, run=run)
+    return other
 
 
 def points_here(target: Path, installation: Installation) -> bool:

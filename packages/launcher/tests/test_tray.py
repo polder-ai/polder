@@ -10,6 +10,7 @@ uv run pytest packages/launcher/tests/test_tray.py -q
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -17,9 +18,9 @@ from typing import Any
 
 import pytest
 
-from polder_launcher import cli, tray
+from polder_launcher import cli, layout, tray
 from polder_launcher.client import ChannelError, ControlClient, Supervisor, SupervisorState
-from polder_launcher.layout import Installation
+from polder_launcher.layout import Installation, may_take_over
 from polder_launcher.tray import Action, TrayState, view_of
 from polder_sdk.runfile import RunInfo
 
@@ -244,15 +245,23 @@ def _actions(installation: Installation) -> tuple[tray.TrayActions, FakePopen, l
     return actions, popen, seen
 
 
-@pytest.mark.parametrize("action", [Action.START, Action.STOP, Action.INDEX])
+@pytest.mark.parametrize(
+    ("action", "args"),
+    [
+        # The icon that asks is there already: `start` must not start a second one (#283).
+        (Action.START, ["start", "--no-tray"]),
+        (Action.STOP, ["stop"]),
+        (Action.INDEX, ["index"]),
+    ],
+)
 def test_start_stop_and_index_run_the_polder_command_without_a_window(
-    installation: Installation, action: Action
+    installation: Installation, action: Action, args: list[str]
 ) -> None:
     actions, popen, _seen = _actions(installation)
     actions.run(action, view_of(_running(), _body()))
     [(command, kwargs)] = popen.calls
     assert command[1:4] == ["-I", "-m", "polder_launcher.cli"]
-    assert command[-1] == action.name.lower()
+    assert command[4:] == args
     assert kwargs["creationflags"] == tray.CREATE_NO_WINDOW
     assert kwargs["env"] is installation.env
 
@@ -457,3 +466,327 @@ def test_doctor_that_hangs_still_opens_the_partial_report(installation: Installa
     text = report.read_text(encoding="utf-8")
     assert text.startswith("Polder doctor: all fine")
     assert "incomplete" in text
+
+
+# ---------------------------------------------------------------------------
+# `polder start` on Windows: the icon, and an autostart that follows an update (#283)
+# ---------------------------------------------------------------------------
+
+
+def _win_icon_calls(popen: Any) -> list[tuple[list[str], dict[str, Any]]]:
+    return [call for call in popen.calls if "polder_launcher.tray_win32" in call[0]]
+
+
+def test_a_successful_start_of_a_windows_bundle_shows_the_icon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .test_tray_macos import _start
+
+    code, popen, said = _start(tmp_path, monkeypatch, ["start", "--no-browser"], platform="win32")
+
+    assert code == cli.EXIT_OK
+    [(command, kwargs)] = _win_icon_calls(popen)
+    assert command[-2:] == ["-m", "polder_launcher.tray_win32"]
+    assert kwargs["creationflags"] == tray.TRAY_CREATION_FLAGS
+    assert popen.calls[-1][0] == command, "the icon comes after run-all"
+    assert "The Polder icon is in the notification area of the taskbar." in said.lines
+
+
+@pytest.mark.parametrize(
+    ("argv", "options"),
+    [
+        pytest.param(["start", "--no-tray"], {}, id="no-tray"),
+        pytest.param(["start"], {"bundle": False}, id="checkout"),
+        pytest.param(["start"], {"ready": cli.EXIT_FAILED, "exited": 1}, id="run-all-ended"),
+    ],
+)
+def test_no_windows_icon_with_no_tray_from_a_checkout_or_after_a_failed_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], options: dict[str, Any]
+) -> None:
+    from .test_tray_macos import _start
+
+    _code, popen, said = _start(
+        tmp_path, monkeypatch, [*argv, "--no-browser"], platform="win32", **options
+    )
+
+    assert _win_icon_calls(popen) == []
+    assert "notification area" not in said.text
+
+
+TRAY_ARGS = "-I -m polder_launcher.tray_win32"
+
+
+def _marker(release: str | None) -> str:
+    """A usable ``bundle.json`` of ``release`` (no ``release`` key for None)."""
+    marker: dict[str, Any] = {
+        "version": 1,
+        "os": sys.platform,
+        "arch": "x86_64",
+        "runtime": {"python": "runtime/python"},
+    }
+    if release is not None:
+        marker["release"] = release
+    return json.dumps(marker)
+
+
+def _bundle_folder(folder: Path, *, marker: bool = True, release: str | None = "0.1.0b3") -> Path:
+    """A bundle's interpreter folder: ``runtime/python`` with python.exe and pythonw.exe."""
+    python = folder / "runtime" / "python"
+    python.mkdir(parents=True)
+    (python / "python.exe").write_bytes(b"")
+    (python / "pythonw.exe").write_bytes(b"")
+    if marker:
+        (folder / "bundle.json").write_text(_marker(release), encoding="utf-8")
+    return python / "python.exe"
+
+
+@pytest.fixture
+def updated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installation:
+    """The new install folder of an update (release 0.1.0b4), running its own interpreter."""
+    root = tmp_path / "Polder new"
+    python = _bundle_folder(root, release="0.1.0b4")
+    (root / "tools").mkdir()
+    (root / "tools" / "run-all.py").write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "executable", str(python))
+    return Installation(root=root, env={"POLDER_DATA_DIR": str(tmp_path / "data")})
+
+
+def _old_value(folder: Path) -> str:
+    return subprocess.list2cmdline([str(folder / "runtime" / "python" / "pythonw.exe")]) + (
+        " " + TRAY_ARGS
+    )
+
+
+def test_autostart_of_the_old_install_folder_follows_the_update(
+    updated: Installation, tmp_path: Path
+) -> None:
+    old = tmp_path / "Polder old"
+    _bundle_folder(old)
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+    autostart = tray.Autostart(registry, updated, platform="win32")
+
+    assert autostart.follow() == old
+    assert registry.value == autostart.command()
+    assert str(updated.root) in registry.value
+    assert autostart.follow() is None, "nothing more to do once it starts this folder"
+
+
+def test_autostart_of_a_deleted_install_folder_follows_too(
+    updated: Installation, tmp_path: Path
+) -> None:
+    registry = DictRegistry()
+    registry.value = _old_value(tmp_path / "deleted")
+    autostart = tray.Autostart(registry, updated, platform="win32")
+
+    assert autostart.follow() == tmp_path / "deleted"
+    assert registry.value == autostart.command()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(None, id="off"),
+        pytest.param("tray.exe", id="another-program"),
+        pytest.param("{python} -I -m polder_launcher.tray_win32 --debug", id="more-arguments"),
+        pytest.param("{python} -m polder_launcher.tray_win32", id="other-arguments"),
+        pytest.param("{elsewhere} " + TRAY_ARGS, id="not-in-a-bundle-layout"),
+        pytest.param("{not_polder} " + TRAY_ARGS, id="folder-without-bundle-json"),
+        pytest.param("relative/runtime/python/pythonw.exe " + TRAY_ARGS, id="relative"),
+    ],
+)
+def test_autostart_that_is_not_another_polder_install_is_left_alone(
+    updated: Installation, tmp_path: Path, value: str | None
+) -> None:
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    not_polder = tmp_path / "not-polder"
+    _bundle_folder(not_polder, marker=False)
+    registry = DictRegistry()
+    registry.value = (
+        None
+        if value is None
+        else value.format(
+            python=subprocess.list2cmdline([str(old / "runtime" / "python" / "pythonw.exe")]),
+            elsewhere=subprocess.list2cmdline([str(old / "pythonw.exe")]),
+            not_polder=subprocess.list2cmdline(
+                [str(not_polder / "runtime" / "python" / "pythonw.exe")]
+            ),
+        )
+    )
+    before = registry.value
+
+    assert tray.Autostart(registry, updated, platform="win32").follow() is None
+    assert registry.value == before
+
+
+def test_autostart_follows_only_on_windows(updated: Installation, tmp_path: Path) -> None:
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+
+    assert tray.Autostart(registry, updated, platform="darwin").follow() is None
+    assert registry.value == _old_value(old)
+
+
+@pytest.mark.parametrize(
+    "release",
+    [
+        pytest.param("0.1.0b4", id="same-release"),
+        pytest.param("0.1.0b4+4fee473", id="same-release-local-build"),
+        pytest.param("0.1.0-rc.1", id="newer-release"),
+        pytest.param("0.2.0", id="newer-minor"),
+        pytest.param(None, id="no-release"),
+        pytest.param("nightly", id="release-that-cannot-be-compared"),
+    ],
+)
+def test_autostart_of_a_live_install_that_is_not_older_is_left_alone(
+    updated: Installation, tmp_path: Path, release: str | None
+) -> None:
+    other = tmp_path / "other"
+    _bundle_folder(other, release=release)
+    registry = DictRegistry()
+    registry.value = _old_value(other)
+
+    assert tray.Autostart(registry, updated, platform="win32").follow() is None
+    assert registry.value == _old_value(other), "a newer install is never taken back"
+
+
+def test_two_live_installs_do_not_take_the_autostart_back_and_forth(
+    updated: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    older_root = tmp_path / "older"
+    python = _bundle_folder(older_root, release="0.1.0b3")
+    (older_root / "tools").mkdir()
+    (older_root / "tools" / "run-all.py").write_text("# stub\n", encoding="utf-8")
+    older = Installation(root=older_root, env=updated.env)
+    registry = DictRegistry()
+    registry.value = _old_value(older_root)
+
+    assert tray.Autostart(registry, updated, platform="win32").follow() == older_root
+    taken = registry.value
+    assert taken == tray.Autostart(registry, updated, platform="win32").command()
+    with monkeypatch.context() as during:
+        during.setattr(sys, "executable", str(python))
+        assert tray.Autostart(registry, older, platform="win32").follow() is None
+    assert registry.value == taken
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        pytest.param("//host.example.test/share/runtime/python/pythonw.exe", id="unc-slashes"),
+        pytest.param(r"\\host.example.test\share\runtime\python\pythonw.exe", id="unc"),
+        pytest.param(r"\\?\UNC\host.example.test\share\runtime\python\pythonw.exe", id="unc-long"),
+        pytest.param(r"\\.\C:\runtime\python\pythonw.exe", id="device"),  # hygiene: allow
+    ],
+)
+def test_autostart_on_a_network_path_is_left_alone_without_a_look(
+    updated: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str
+) -> None:
+    probed: list[str] = []
+    real_exists = Path.exists
+
+    def exists(self: Path, *args: Any, **kwargs: Any) -> bool:
+        if not str(self).startswith(str(tmp_path)):
+            probed.append(str(self))
+        return real_exists(self, *args, **kwargs)
+
+    real_detect = layout.detect_bundle
+
+    def detect(root: Path, **kwargs: Any) -> Any:
+        if not str(root).startswith(str(tmp_path)):
+            probed.append(str(root))
+        return real_detect(root, **kwargs)
+
+    registry = DictRegistry()
+    registry.value = f'"{program}" {TRAY_ARGS}'
+    before = registry.value
+
+    with monkeypatch.context() as during:  # undone before pytest's own clean-up looks around
+        during.setattr(Path, "exists", exists)
+        during.setattr(layout, "detect_bundle", detect)
+        assert tray.Autostart(registry, updated, platform="win32").follow() is None
+    assert probed == []
+    assert registry.value == before
+
+
+@pytest.mark.parametrize(
+    ("release", "expected"),
+    [
+        ("0.1.0b3", True),
+        ("0.1.0-beta.3", True),
+        ("0.1.0-rc.1", False),
+        ("0.1.0", False),
+        ("0.1.0b4", False),
+        ("0.0.9", True),
+        ("0.1.0a9", True),
+        ("garbage", False),
+    ],
+)
+def test_a_release_is_older_by_semver_and_pep_440(
+    updated: Installation, tmp_path: Path, release: str, expected: bool
+) -> None:
+    other = tmp_path / "other"
+    _bundle_folder(other, release=release)
+    assert may_take_over(updated, other) is expected
+
+
+def test_windows_program_reads_what_list2cmdline_writes() -> None:
+    spaced = subprocess.list2cmdline(["/srv/Polder 2/pythonw.exe", "-I"])
+    assert spaced.startswith('"'), "list2cmdline quotes a path with a space"
+    assert tray.windows_program(spaced, "-I") == Path("/srv/Polder 2/pythonw.exe")
+    assert tray.windows_program("/srv/P/pythonw.exe -I", "-I") == Path("/srv/P/pythonw.exe")
+    assert tray.windows_program("/srv/P 2/pythonw.exe -I", "-I") is None, "unquoted space"
+    assert tray.windows_program('"/srv/P"x" -I', "-I") is None
+    assert tray.windows_program("-I", "-I") is None
+
+
+def test_a_windows_start_points_the_old_autostart_at_this_folder(
+    updated: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .test_cli import FakeSupervisor, Recorder, _context
+    from .test_tray_macos import FakePopen as StartPopen
+
+    assert updated.bundle.is_bundle
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+    monkeypatch.setattr(cli, "win_registry", lambda: registry)
+    supervisor = FakeSupervisor(updated.run_file)
+    try:
+        said = Recorder()
+        ctx = _context(updated, said, popen=StartPopen(), platform="win32")
+        assert cli.main(["start", "--no-browser"], ctx) == cli.EXIT_OK
+    finally:
+        supervisor.close()
+
+    assert registry.value == tray.Autostart(registry, updated, platform="win32").command()
+    assert "The Polder icon now starts with Windows from this folder." in said.lines
+
+
+def test_a_failed_autostart_update_never_fails_the_start(
+    updated: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .test_cli import FakeSupervisor, Recorder, _context
+    from .test_tray_macos import FakePopen as StartPopen
+
+    def refused() -> tray.Registry:
+        raise OSError("access denied")
+
+    monkeypatch.setattr(cli, "win_registry", refused)
+    supervisor = FakeSupervisor(updated.run_file)
+    try:
+        said = Recorder()
+        ctx = _context(updated, said, popen=StartPopen(), platform="win32")
+        assert cli.main(["start", "--no-browser"], ctx) == cli.EXIT_OK
+    finally:
+        supervisor.close()
+
+    assert any(
+        "autostart could not be pointed at this folder (access denied)" in line
+        for line in said.lines
+    )
+    assert "The Polder icon is in the notification area of the taskbar." in said.lines

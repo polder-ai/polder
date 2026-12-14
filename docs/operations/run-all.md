@@ -75,7 +75,8 @@ the internet, allow it once with `Unblock-File .\polder.ps1`, or for one PowerSh
 
 ### Windows status icon
 
-`polder tray` (`.\Polder.cmd tray` in a bundle) starts `polder_launcher.tray_win32` with the
+`polder start` of a Windows bundle starts the icon too (`--no-tray` skips it), and so does
+`polder tray` (`.\Polder.cmd tray` in a bundle). Either starts `polder_launcher.tray_win32` with the
 windowless `pythonw.exe` when there is one, in its own process outside the caller's console and
 job, so closing the terminal or stopping run-all does not end it. A named mutex per user and
 installation keeps it to one icon. Every few seconds it reads the run file and `GET /status` over
@@ -85,7 +86,12 @@ stopped, or problem (a service that restarts or stays down, setup mode, or no an
 `doctor-report.txt` next to the logs and opened), opens the newest log, and opens the gateway
 address only when it is a loopback address. It opens no port of its own.
 `polder tray --autostart on|off` writes or removes the value `Polder tray` under
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; nothing writes it without that request.
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. `polder start` of a bundle re-points an
+existing value that starts the tray of another Polder install folder, and an existing Start menu
+shortcut likewise, when that folder is gone or its `bundle.json` names an older release than this
+bundle's (SemVer or PEP 440; a release that cannot be compared, or a network path, is left alone):
+a newer release takes over, an older one does not take back. Nothing creates either without that
+request.
 
 ### macOS status icon
 

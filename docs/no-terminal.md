@@ -24,9 +24,9 @@ do not need to understand it. Look for the label **Needs a pasted line**.
 | Check the download | **Needs a pasted line** | **Needs a pasted line** |
 | Allow the unsigned app | Clicks only | **Needs a pasted line** |
 | Start | Clicks only | Clicks only |
-| Stop | Clicks, after you start the icon once with **a pasted line** | Clicks only |
-| Update | Clicks, plus the same pasted lines as an install, and on Windows two more (`.\Polder.cmd shortcut` and `.\Polder.cmd tray`) | Clicks, plus the same pasted lines as an install |
-| Report a problem | Clicks, after you start the icon once with **a pasted line** | Clicks only |
+| Stop | Clicks only | Clicks only |
+| Update | Clicks, plus the same pasted lines as an install | Clicks, plus the same pasted lines as an install |
+| Report a problem | Clicks only | Clicks only |
 
 ## Open a terminal for a pasted line
 
@@ -168,6 +168,8 @@ is sent anywhere.
        If it shows **Open File - Security Warning**, click **Run**. You may see this again for
        another file the first time Polder starts it.
     4. A window prints what Polder does. After a short wait your browser opens Polder.
+    5. A small Polder icon appears in the notification area at the right end of the taskbar. If
+       you do not see it, click the small arrow (**Show hidden icons**).
 
     On the last wizard step, keep **Add Polder to the Start menu, so Windows search finds it** ticked. From then on you can
     press the Windows key, type `Polder`, and press Enter instead of opening the folder.
@@ -202,19 +204,13 @@ The tooltip, and the grey first line of the menu, say the state in words.
 
 === "Windows"
 
-    Windows does not show the icon by itself. **Needs a pasted line**, once, in the install
-    folder (see [Open a terminal for a pasted line](#open-a-terminal-for-a-pasted-line)):
-
-    ```powershell
-    .\Polder.cmd tray
-    ```
-
-    The icon appears in the notification area at the right end of the taskbar. If you do not see
-    it, click the small arrow (**Show hidden icons**). Right-click the icon. The menu has **Open
-    Polder**, **Start**, **Stop**, **Index the documents**, **Show the log**, **Run doctor**,
-    **Start the tray with Windows**, and **Quit**. Choose **Start the tray with Windows** once, and
-    the icon is there after every sign-in, so you never need the pasted line again. The icon stays
-    when Polder stops, so you can start Polder again from its menu.
+    The icon appears by itself every time you start Polder, in the notification area at the right
+    end of the taskbar. If you do not see it, click the small arrow (**Show hidden icons**).
+    Right-click the icon. The menu has **Open Polder**, **Start**, **Stop**, **Index the
+    documents**, **Show the log**, **Run doctor**, **Start the tray with Windows**, and **Quit**.
+    Choose **Start the tray with Windows** once, and the icon is also there after every sign-in,
+    before you start Polder. The icon stays when Polder stops, so you can start Polder again from
+    its menu. If you quit the icon, start Polder again the usual way: that brings the icon back.
 
 For more about the icon, see [Windows: the status icon](install.md#windows-the-status-icon) and
 [macOS: the status icon in the menu bar](install.md#macos-the-status-icon-in-the-menu-bar).
@@ -231,11 +227,21 @@ To stop it:
 When you choose **Quit** while Polder still runs, the icon asks whether Polder stops as well. Pick
 the option that stops Polder (**Stop Polder** on macOS, **Yes** on Windows).
 
-On Windows without the icon, **needs a pasted line**, in the install folder:
+Without the icon, start Polder again the usual way: it does not start a second copy, and it
+brings the icon back. If that does not work either, **needs a pasted line**, in the install
+folder:
 
-```powershell
-.\Polder.cmd stop
-```
+=== "Windows"
+
+    ```powershell
+    .\Polder.cmd stop
+    ```
+
+=== "macOS"
+
+    ```bash
+    ./Polder.command stop
+    ```
 
 If Polder says a port is taken at the next start, an earlier Polder still runs. Stop it as above,
 then start again.
@@ -247,7 +253,9 @@ page](https://github.com/polder-ai/polder/releases). Your documents, models, ind
 live in a separate data folder, not in the install folder, so an update keeps them. Do not extract
 a new version over the old install folder.
 
-1. **Stop Polder** as described above.
+1. **Stop Polder and close its icon.** Click the icon, choose **Quit**, and pick the option that
+   stops Polder (**Stop Polder** on macOS, **Yes** on Windows). The icon belongs to the old
+   folder; the new version shows its own icon when it starts.
 2. **Optional, wise for a beta: copy your data folder.** Open it, then copy it to a safe place:
 
     === "Windows"
@@ -267,20 +275,16 @@ a new version over the old install folder.
    **needs a pasted line** step.
 5. **Start Polder from the new folder.** It uses the same data folder, so it opens ready, with your
    settings, models, and chats. The wizard does not open again.
-6. **Point the shortcut and the icon at the new folder.** The Start menu shortcut and the
-   "start with Windows" setting still start the old folder.
+6. **Check the shortcut and the icon.**
 
     === "Windows"
 
-        **Needs a pasted line**, in the new install folder, to move the Start menu shortcut:
-
-        ```powershell
-        .\Polder.cmd shortcut
-        ```
-
-        For the icon, close the old one (right-click, **Quit**), start the new one with
-        `.\Polder.cmd tray`, and choose **Start the tray with Windows** in its menu. The setting
-        shows as off, because the stored one belongs to the old folder. Choosing it replaces it.
+        Nothing to do. The first start from the new folder moves the Start menu shortcut and the
+        **Start the tray with Windows** setting to the new folder, if you use them, and its window
+        says so. A newer version takes over from an older one, never the other way round, so
+        starting an old folder later does not move them back. If the window says instead that it could not, run `.\Polder.cmd shortcut` in the
+        new folder (a **pasted line**), or choose **Start the tray with Windows** in the icon's
+        menu.
 
     === "macOS"
 
@@ -314,10 +318,9 @@ send one. Nothing is sent from your computer by Polder: you copy text into the f
       version.
 3. **Collect the doctor report.** `doctor` checks what Polder needs and says how to fix each
    problem. Click the Polder icon and choose **Run doctor**. Polder writes a report, then opens it
-   in your text editor. This can take a minute. Without the icon on Windows, start it first (see
-   [The status icon](#the-status-icon-and-what-it-does)). Without a working icon at all, **needs
-   a pasted line**, in the install folder; the output stays in that window, so select it and copy
-   it:
+   in your text editor. This can take a minute. Without the icon, start Polder again the usual
+   way: that brings the icon back. Without a working icon at all, **needs a pasted line**, in the
+   install folder; the output stays in that window, so select it and copy it:
 
     === "Windows"
 

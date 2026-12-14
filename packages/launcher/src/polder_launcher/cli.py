@@ -3,8 +3,10 @@
     polder start [--profile ID] [--no-browser] [--no-tray]
                                                  start everything in the background, wait until
                                                  the gateway answers, open the browser; on a
-                                                 macOS bundle also show the menu bar icon while
-                                                 Polder runs
+                                                 Windows or macOS bundle also show the status
+                                                 icon while Polder runs, and on Windows point
+                                                 the Start menu shortcut and the icon's
+                                                 autostart at this folder after an update
     polder status                                what runs, and whether it answers
     polder index                                 index the documents (no second terminal)
     polder stop                                  stop cleanly, then report
@@ -391,7 +393,7 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         ctx.out(f"Polder already runs (pid {found.info.pid}){f': {url}' if url else ''}.")
         _open(ctx, installation, url, args.no_browser, setup)
         # A second double-click brings back an icon the user quit.
-        _icon_after_start(args, ctx, installation)
+        _after_start(args, ctx, installation)
         return EXIT_OK
     left, problem = _find_leftovers(ctx, found)
     if problem:
@@ -469,19 +471,73 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
     # Also after a start that is slow or lost a service: Polder still runs, and the icon shows
     # how it goes. Only a run-all that has ended gets no icon.
     if code == EXIT_OK or proc.poll() is None:
-        _icon_after_start(args, ctx, installation)
+        _after_start(args, ctx, installation)
     return code
 
 
+def _after_start(args: argparse.Namespace, ctx: Context, installation: Installation) -> None:
+    """After a start that leaves Polder running: the icon first (the PowerShell read of the
+    shortcut must not delay it), then this folder's shortcut and autostart."""
+    _icon_after_start(args, ctx, installation)
+    _follow_this_folder(ctx, installation)
+
+
+def win_registry() -> tray.Registry:
+    """The tray's value under the user's Run key (Windows only; tests replace this function)."""
+    from polder_launcher.tray_win32 import WinRegistry
+
+    return WinRegistry()
+
+
+def _follow_this_folder(ctx: Context, installation: Installation) -> None:
+    """On a Windows bundle, point the Start menu shortcut and the icon's "Start the tray with
+    Windows" at this folder when they start another Polder install folder (an update, #283).
+
+    Neither is ever made here: that stays the user's choice. A failure never fails the start;
+    it says which command or menu item does it by hand.
+    """
+    if ctx.platform != "win32" or not installation.bundle.is_bundle:
+        return
+    try:
+        moved = shortcut.follow(installation, platform=ctx.platform, run=ctx.run)
+    except Exception as exc:  # the shortcut is extra; the start went well
+        reason = printable(str(exc)) or type(exc).__name__
+        ctx.out(
+            f"Note: the Start menu shortcut could not be pointed at this folder ({reason}); "
+            f"`{installation.polder_command('shortcut', windows=True)}` tries again."
+        )
+    else:
+        if moved is not None:
+            ctx.out(f"The Start menu shortcut now starts Polder from {installation.root}.")
+    try:
+        other = tray.Autostart(win_registry(), installation, platform=ctx.platform).follow()
+    except Exception as exc:  # as above
+        reason = printable(str(exc)) or type(exc).__name__
+        ctx.out(
+            f"Note: the icon's autostart could not be pointed at this folder ({reason}); "
+            f"choose {tray.label(tray.Action.AUTOSTART, ctx.platform)} in the icon's menu."
+        )
+    else:
+        if other is not None:
+            ctx.out("The Polder icon now starts with Windows from this folder.")
+
+
+def _icon_where(platform: str) -> str:
+    if platform == "darwin":
+        return "The Polder icon is in the menu bar."
+    return "The Polder icon is in the notification area of the taskbar."
+
+
 def _icon_after_start(args: argparse.Namespace, ctx: Context, installation: Installation) -> None:
-    """After a start of a macOS bundle that leaves Polder running, show the menu bar icon (#236).
+    """After a start of a Windows or macOS bundle that leaves Polder running, show the status
+    icon (#236, #283).
 
     Not with ``--no-tray``, not from a checkout (``polder tray`` starts it there), not without a
     desktop session (a login over SSH), and not on another system. An icon that runs already
-    keeps running; the new process sees its lock and ends. A failure here never fails the start:
-    Polder runs, the icon is extra.
+    keeps running; the new process sees its lock (on Windows its mutex) and ends. A failure here
+    never fails the start: Polder runs, the icon is extra.
     """
-    if getattr(args, "no_tray", False) or ctx.platform != "darwin":
+    if getattr(args, "no_tray", False) or ctx.platform not in ICON_PLATFORMS:
         return
     if not installation.bundle.is_bundle:
         return
@@ -496,7 +552,7 @@ def _icon_after_start(args: argparse.Namespace, ctx: Context, installation: Inst
         reason = printable(str(exc)) or type(exc).__name__
         ctx.out(f"Note: the Polder icon could not be started ({reason}); Polder runs without it.")
         return
-    ctx.out("The Polder icon is in the menu bar.")
+    ctx.out(_icon_where(ctx.platform))
 
 
 def _is_mine(info: RunInfo | None, launch_id: str, proc_pid: int) -> bool:
@@ -1086,9 +1142,7 @@ def cmd_tray(args: argparse.Namespace, ctx: Context) -> int:
     if args.autostart and ctx.platform == "darwin":
         return _autostart_macos(args, ctx, installation)
     if args.autostart:
-        from polder_launcher.tray_win32 import WinRegistry
-
-        autostart = tray.Autostart(WinRegistry(), installation)
+        autostart = tray.Autostart(win_registry(), installation)
         if autostart.enabled() != (args.autostart == "on"):
             autostart.toggle()
         ctx.out(
@@ -1098,10 +1152,7 @@ def cmd_tray(args: argparse.Namespace, ctx: Context) -> int:
         )
         return EXIT_OK
     spawn_icon(ctx, installation)
-    if ctx.platform == "darwin":
-        ctx.out("The Polder icon is in the menu bar.")
-    else:
-        ctx.out("The Polder icon is in the notification area of the taskbar.")
+    ctx.out(_icon_where(ctx.platform))
     return EXIT_OK
 
 
@@ -1130,7 +1181,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument(
         "--no-tray",
         action="store_true",
-        help="(macOS bundle) do not show Polder's status icon in the menu bar",
+        help="(Windows and macOS bundle) do not show Polder's status icon",
     )
     start.add_argument(
         "--timeout",

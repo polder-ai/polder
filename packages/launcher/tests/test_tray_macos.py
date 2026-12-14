@@ -452,7 +452,6 @@ def test_a_successful_start_of_a_macos_bundle_shows_the_icon(
         pytest.param(["start", "--no-tray"], {}, id="no-tray"),
         pytest.param(["start"], {"bundle": False}, id="checkout"),
         pytest.param(["start"], {"platform": "linux"}, id="linux"),
-        pytest.param(["start"], {"platform": "win32"}, id="windows"),
         pytest.param(["start"], {"ready": cli.EXIT_FAILED, "exited": 1}, id="run-all-ended"),
         pytest.param(["start"], {"ready": cli.EXIT_NOT_RUNNING, "exited": 3}, id="port-taken"),
         pytest.param(["start"], {"gui": False}, id="no-desktop-session"),
