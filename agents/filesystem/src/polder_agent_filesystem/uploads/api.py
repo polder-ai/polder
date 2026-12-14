@@ -191,11 +191,14 @@ class UploadsService:
         part = staging / f"{upload_id}.part"
         try:
             await asyncio.to_thread(staging.mkdir, parents=True, exist_ok=True)
+        except OSError as exc:  # also a file or a dangling link at the staging path
+            raise _write_failed(upload_id, exc, "staging folder") from None
+        try:
             handle = await asyncio.to_thread(open, part, "xb")
         except FileExistsError:
             raise _Refused(409, "exists") from None
         except OSError as exc:
-            raise _write_failed(upload_id, exc, "staging") from None
+            raise _write_failed(upload_id, exc, "staging folder") from None
         digest = hashlib.sha256()
         size = 0
         try:
@@ -217,7 +220,7 @@ class UploadsService:
             raise _Refused(400, "incomplete") from None
         except OSError as exc:
             await asyncio.to_thread(_unlink_quietly, part)
-            raise _write_failed(upload_id, exc, "staging") from None
+            raise _write_failed(upload_id, exc, "staging folder") from None
         except BaseException:
             await asyncio.to_thread(part.unlink, missing_ok=True)
             raise

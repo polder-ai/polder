@@ -319,7 +319,7 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           ([#384](https://github.com/polder-ai/polder/issues/384))
     - [ ] Limit the memory that parallel project uploads use, and pin `multer` directly
           ([#386](https://github.com/polder-ai/polder/issues/386))
-    - [ ] An I/O error while a file is staged ends as a 500 error with a traceback that names the
+    - [x] An I/O error while a file is staged ends as a 500 error with a traceback that names the
           staging path ([#387](https://github.com/polder-ai/polder/issues/387))
     - [ ] Stopping or cancelling an ingest leaves a LibreOffice conversion running
           ([#396](https://github.com/polder-ai/polder/issues/396))
@@ -331,7 +331,7 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           ([#382](https://github.com/polder-ai/polder/issues/382))
     - [x] `polder start` says "Polder is ready" when the model pin was refused
           ([#388](https://github.com/polder-ai/polder/issues/388))
-    - [ ] Add the new filesystem agent keys to `config.example.yaml`, so profiles can set them
+    - [x] Add the new filesystem agent keys to `config.example.yaml`, so profiles can set them
           ([#383](https://github.com/polder-ai/polder/issues/383))
     - [ ] The hardware recommendation and the llama.cpp warning are in English on the Dutch setup
           page ([#391](https://github.com/polder-ai/polder/issues/391))
@@ -342,7 +342,7 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [ ] Web app:
     - [ ] Clean up the chat's error states after a reload and after switching threads
           ([#389](https://github.com/polder-ai/polder/issues/389))
-    - [ ] The sign-out hint in Administration says "Polder" when the product has its own name
+    - [x] The sign-out hint in Administration says "Polder" when the product has its own name
           ([#390](https://github.com/polder-ai/polder/issues/390))
     - [ ] Bring the `chat-routes` bundle back under its size warning
           ([#398](https://github.com/polder-ai/polder/issues/398))

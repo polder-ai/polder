@@ -376,10 +376,24 @@ def test_a_failed_write_is_refused_without_the_path_in_the_log(
     assert not any(record.exc_info for record in caplog.records)
 
 
+@dir_fd_only
+def test_a_file_at_the_staging_path_is_a_write_failure_not_an_existing_upload(
+    client, settings, caplog
+):
+    staging = _staging(settings)
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    staging.write_bytes(b"not a folder")
+    caplog.set_level(logging.DEBUG)
+    response = _put(client)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "write_failed"}
+    assert any("the write to the staging folder failed" in r.getMessage() for r in caplog.records)
+
+
 @pytest.mark.parametrize(
     ("code", "status"), [(errno.ENOSPC, 507), (errno.EIO, 409), (errno.EACCES, 409)]
 )
-@pytest.mark.parametrize("step", ["open", "sniff"])
+@pytest.mark.parametrize("step", ["mkdir", "open", "sniff"])
 @dir_fd_only
 def test_a_failed_staging_write_is_refused_without_the_path_in_the_log(
     client, settings, monkeypatch, caplog, code, status, step
@@ -389,7 +403,17 @@ def test_a_failed_staging_write_is_refused_without_the_path_in_the_log(
     def fail(*args, **kwargs):
         raise OSError(code, os.strerror(code), secret)
 
-    if step == "open":
+    if step == "mkdir":
+        real_mkdir = Path.mkdir
+        staging_path = _staging(settings)
+
+        def failing_mkdir(self, *args, **kwargs):
+            if self == staging_path:
+                fail()
+            return real_mkdir(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", failing_mkdir)
+    elif step == "open":
         real_open = open
 
         def failing_open(path, mode="r", *args, **kwargs):
