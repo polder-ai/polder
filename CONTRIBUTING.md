@@ -321,8 +321,21 @@ notations are the same. Leave the workspace root `pyproject.toml` (`0.0.0`, not 
    new section by hand to collapse the branch diary: one initiative is one entry, a regression
    fixed before the release is dropped, and dependency bumps are stated as the net change. Stage
    the result, including the deletions, with `git add CHANGELOG.md changelog.d`.
-5. Run the [checks](#running-the-checks-locally), commit with `git commit -s -m "chore(release): X.Y.Z"`,
-   and open a pull request with the same title.
+5. Run the [checks](#running-the-checks-locally) and the pre-release citation check. The citation
+   check needs Polder running from this branch with the sample corpus indexed, as a fresh checkout
+   does (see [Evaluation](docs/operations/evaluation.md#citation-check-before-a-release)):
+
+   ```bash
+   uv run python tools/eval_citations.py --questions eval/citations/release-questions.yaml \
+     --runs 5 --delay 2 --markdown "${TMPDIR:-/tmp}/citations.md"
+   ```
+
+   It must exit 0 (no failed request). Paste its Overall table and its multi-source coherence line
+   into the pull request and compare them with the previous release. When retrieval changed since
+   the last release, also run the
+   [retrieval evaluation](docs/operations/evaluation.md#retrieval-evaluation-per-agent) and
+   compare it with the baseline of the profile. Then commit with
+   `git commit -s -m "chore(release): X.Y.Z"` and open a pull request with the same title.
 6. After the squash merge, tag the merge commit and push the tag:
 
    ```bash

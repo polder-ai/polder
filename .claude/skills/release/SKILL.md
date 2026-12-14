@@ -59,8 +59,23 @@ file with `uv lock` and check that the diff only changes Polder package versions
 
 ## 4. Verify and commit
 
-Run `/verify` with every check, including `uv run mkdocs build --strict`. Stage the version
-bump files and `git add CHANGELOG.md changelog.d` explicitly. Commit as `chore(release): X.Y.Z`
+Run `/verify` with every check, including `uv run mkdocs build --strict`.
+
+Then the pre-release citation check (step 5 of "Cut a release" in `CONTRIBUTING.md`). It needs
+Polder running from this branch with the sample corpus indexed. When it is not running, ask the
+maintainer to start it (`uv run polder start`) or to run the check and paste the result; do not
+skip it. With Polder running:
+
+```bash
+uv run python tools/eval_citations.py --questions eval/citations/release-questions.yaml \
+  --runs 5 --delay 2 --markdown "${TMPDIR:-/tmp}/citations.md"
+```
+
+It must exit 0. Put its Overall table and multi-source coherence line in the pull request
+description, next to those of the previous release. Write the reports outside the repository;
+never commit them.
+
+Stage the version bump files and `git add CHANGELOG.md changelog.d` explicitly. Commit as `chore(release): X.Y.Z`
 with `git commit -s`; the pull request title is the same.
 
 ## 5. Hand over

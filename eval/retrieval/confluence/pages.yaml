@@ -1,0 +1,154 @@
+# Synthetic Confluence corpus for the retrieval evaluation (tools/eval_retrieval.py).
+#
+# tools/eval_build_exports.py turns this file into one space export ZIP (entities.xml) per
+# space, which the Confluence agent indexes offline: no Confluence server is needed. Everything
+# is invented; the company and product are those of examples/corpus.
+#
+# Body text: blank lines separate blocks; "## " starts a heading, lines starting with "- " form
+# a list. The agent's /search returns only the first research.chunk_char_limit characters of a
+# chunk, so the anchor phrases of a multi-chunk question open a long paragraph of their own.
+spaces:
+  - key: HANDBOOK
+    name: Employee handbook
+  - key: ENG
+    name: Engineering
+
+pages:
+  - id: "910001"
+    space: HANDBOOK
+    title: Leave and holidays
+    body: |
+      Full-time employees get 26 vacation days per calendar year. Part-time employees get the
+      same share of 26 days as their share of a full-time week.
+
+      Request leave in the time tool at least three weeks ahead for periods longer than one week,
+      and at least two working days ahead for a single day. Your team lead approves the request.
+
+      Up to five unused days move to the next year and expire on 1 July of that year.
+
+  - id: "910002"
+    space: HANDBOOK
+    title: Expense claims
+    body: |
+      Submit expense claims in the expense tool within 45 days after the costs were made. Older
+      claims are only paid with the approval of the payroll lead.
+
+      Attach a receipt for every cost. Meals on a working day away from the office are reimbursed
+      up to EUR 30 per day.
+
+  - id: "910010"
+    space: HANDBOOK
+    title: Team retrospectives
+    body: |
+      Every team holds a retrospective at the end of each quarter. The notes of each retrospective
+      are child pages of this page, with the agreed actions and their owners.
+
+  - id: "910003"
+    space: HANDBOOK
+    title: Retrospective notes Q1 2026
+    parent: "910010"
+    body: |
+      Retrospective of the first quarter of 2026, product engineering.
+
+      What went well: release 5.1 was planned in time and the load test budget was approved early.
+
+      What to improve: flaky tests blocked the pipeline almost every day. Agreed action: every flaky
+      test is quarantined within one day and fixed within one week. Owner: the engineering lead.
+
+  - id: "910004"
+    space: HANDBOOK
+    title: Retrospective notes Q2 2026
+    parent: "910010"
+    body: |
+      Retrospective of the second quarter of 2026, product engineering.
+
+      What went well: the accessibility audit was booked without delay.
+
+      What to improve: pull requests waited more than two days for a code review. Agreed action:
+      every pull request gets a first review within one working day, and each team keeps a review
+      rota. Owner: the release manager.
+
+  - id: "920001"
+    space: ENG
+    title: Release process
+    body: |
+      The release branch is cut on Tuesday morning of the release week, from the main branch, by
+      the release manager. Before the cut, the main branch must be green for the full test suite,
+      including the end-to-end tests of the web app and of both mobile apps. Features that are not
+      ready by Monday evening stay behind feature flags and are switched off in the release. After
+      the cut only fixes for problems found during the release testing go into the release branch,
+      and every such fix is first merged into the main branch and then picked into the release
+      branch, so a fix can never get lost in the next release. The release manager announces the
+      cut in the engineering channel with the list of included changes and the planned release
+      date, and support receives the same list for the release notes. Translations are frozen at
+      the cut as well: a text that changes after the cut stays in English until the next release.
+
+      Release testing runs from Tuesday to Thursday on the staging environment. Product owners
+      test the new features against their acceptance criteria, and quality assurance runs the
+      regression checklist for scheduling, exports, notifications and calendar sync. A problem
+      that blocks the release is reported in the release channel and fixed with priority; a
+      problem that does not block it becomes a normal issue for the next release. On Thursday
+      afternoon the release manager decides whether the release goes ahead on Friday, based on the
+      open blocking problems and the result of the performance test, and records the decision in
+      the release page together with the names of the people who took it.
+
+      A hotfix needs two approvals: one from the release manager and one from an engineering lead
+      who did not write the fix. A hotfix is a change that goes to production outside the normal
+      release because customers are harmed now: data is wrong, an important function is broken,
+      or a security problem is open. The hotfix branch starts from the tag of the release that is
+      in production, never from the main branch, so no unreleased work goes along. The fix is
+      tested on staging with the regression checklist of the affected area, released to all
+      customers at once, and merged back into the main branch the same day. The on-call engineer
+      watches error rates for one hour after the hotfix and rolls back when they rise.
+
+  - id: "920002"
+    space: ENG
+    title: API rate limits
+    body: |
+      The public API allows 120 requests per minute per access token, with short bursts of up to 40
+      requests per second.
+
+      When a client goes over the limit, the API answers with HTTP status 429 and the error code
+      RW-6001 in the body. The response header Retry-After says how many seconds to wait.
+
+      Customers on the Enterprise plan can ask for a higher limit through their support manager.
+
+  - id: "920003"
+    space: ENG
+    title: "ADR-014: a message queue for calendar sync"
+    body: |
+      Status: accepted. Decision: calendar sync runs through a message queue instead of direct
+      calls from the web app.
+
+      Context: during the Monday morning peak the direct calls to external calendars slowed down
+      the web app and hit the rate limits of the calendar providers.
+
+      Consequences: sync becomes asynchronous; a change can take up to two minutes to appear in the
+      external calendar. Failed messages are retried three times and then reported in the sync log.
+
+  - id: "920004"
+    space: ENG
+    title: On-call handbook
+    body: |
+      The on-call engineer carries the pager for one week, from Monday 09:00 to the next Monday
+      09:00. Pages arrive by phone call and by push message.
+
+      When the on-call engineer does not acknowledge a page within 10 minutes, the pager escalates
+      to the secondary on-call engineer, and after another 10 minutes to the engineering lead of
+      the week.
+
+      Swaps are allowed; register them in the on-call calendar before the week starts.
+
+  - id: "920005"
+    space: ENG
+    title: Database migrations guide
+    body: |
+      Database migrations follow the expand and contract pattern: first add the new structure,
+      then move the code, and only remove the old structure in a later release.
+
+      Run migrations through the deployment pipeline, never by hand on production. Every migration
+      needs a tested down step unless the release manager agreed that it cannot have one.
+
+      When a migration fails halfway, stop the deployment, do not run it again, and call the
+      release manager. The pipeline keeps the database in maintenance mode until the migration is
+      rolled back with its down step.

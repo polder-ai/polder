@@ -1,0 +1,264 @@
+# Evaluation
+
+Polder has four evaluations. Each one measures a different part of the path from question to
+answer, and all of them use synthetic data only.
+
+| Evaluation | Measures | Needs | Where |
+|---|---|---|---|
+| Retrieval per agent | Recall@5, Recall@10, MRR and nDCG@10 of each agent's `/search`, per question kind | The agents, with the evaluation corpus indexed | `tools/eval_retrieval.py`, `eval/retrieval/` |
+| Citation check | Cited, uncited and abstained answers, expected sources, multi-source coherence | A running gateway with the sample corpus | `tools/eval_citations.py`, `eval/citations/` |
+| Fusion | Abstention, citation correctness, hallucination, answer form on fixed snippets | The fusion service | `services/fusion/eval/`, described in `services/fusion/EVAL.md` |
+| Media | Whether images harvested by the agents are found | The agents | `tools/eval-media.py`, described in `eval/README.md` |
+
+This page covers the first two. Later retrieval changes, such as hybrid retrieval
+([#296](https://github.com/polder-ai/polder/issues/296)), rewriting follow-up questions
+([#433](https://github.com/polder-ai/polder/issues/433)), neighboring chunks
+([#435](https://github.com/polder-ai/polder/issues/435)) and filters on a period or a file type
+([#437](https://github.com/polder-ai/polder/issues/437)), are judged against the retrieval
+evaluation: measure before and after on the same profile.
+
+## Retrieval evaluation per agent
+
+`tools/eval_retrieval.py` asks every question of a set to the live `POST /search` of its agent.
+That is retrieval only: no reranker and no language model. It turns the hits into a ranked list
+of documents and scores the list against the graded judgments of the question.
+
+### The sets and the corpus
+
+Everything lives under `eval/retrieval/`. The corpus is fictional and belongs to the same invented
+company as the sample corpus (Kestrelbrook Software, maker of Rotawick).
+
+| Agent | Corpus | Documents | Questions |
+|---|---|---|---|
+| filesystem | `filesystem/corpus/`: Markdown, text, HTML, JSON and XML files | 20 | 19 |
+| jira | `jira/issues.yaml`: issues with descriptions and comments | 10 | 9 |
+| confluence | `confluence/pages.yaml`: pages in two spaces | 10 | 9 |
+
+The Jira and Confluence agents index export ZIPs, not a live server. `tools/eval_build_exports.py`
+writes a Jira system backup and one Confluence space export per space from the YAML files, with an
+`entities.xml` that the agents' own parsers read. So all three agents index the corpus offline,
+through their normal pipelines. The ZIPs hold no attachments, so the media path is not measured
+here; `eval-media.py` covers it.
+
+### Question format
+
+Each `eval/retrieval/<agent>/questions.yaml` names its agent and lists questions:
+
+```yaml
+agent: filesystem
+questions:
+  - id: fs-followup-vpn-drops
+    kinds: [follow-up]
+    history:
+      - How do I set up the VPN on my laptop?
+    question: And what do I do when it keeps disconnecting?
+    standalone: What should I do when the VPN connection keeps disconnecting?
+    relevant:
+      it/vpn-setup.md: 3
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Unique name of the question |
+| `question` | yes | The question as a user types it |
+| `relevant` | yes | Document id to grade: 3 holds the whole answer, 2 holds (part of) the answer, 1 is useful context. Other documents are not relevant. |
+| `kinds` | no | One or more question kinds (below); default `general` |
+| `history` | follow-up only | The earlier user turn or turns |
+| `standalone` | follow-up only | The question rewritten so it stands on its own |
+| `span` | multi-chunk only | Two or more phrases, each from a different chunk, that the answer needs |
+
+A document id is the path below `corpus/` for the filesystem agent, the issue key for Jira, and
+the page id for Confluence. `--check-only` checks every set against its corpus without asking an
+agent.
+
+### Question kinds
+
+Each question carries one or more kinds, so the results can be read per kind:
+
+| Kind | What the question does | Judges |
+|---|---|---|
+| `general` | Asks in plain words | The baseline |
+| `exact-term` | Names a code, a name, or a number (`RW-4417`, `Joris Kalverda`, `EUR 21,000`) | Hybrid retrieval (#296) |
+| `follow-up` | Only makes sense after an earlier turn ("And what do I do when it keeps disconnecting?") | Query rewriting (#433) |
+| `multi-chunk` | Needs two chunks of one document | Neighboring chunks (#435) |
+| `period` | Names a period ("the June 2026 planning meeting", "Q2 2026") | Period filters (#437) |
+| `file-type` | Names a file type ("the JSON price list", "the XML invoice workflow") | File-type filters (#437) |
+
+Every kind appears in the filesystem set; the Jira and Confluence sets cover every kind except
+`file-type`, which only the filesystem agent can tell apart.
+
+### Measures
+
+Hits are chunks. A document counts once, at the rank of its best chunk. Per question:
+
+| Measure | Definition |
+|---|---|
+| Recall@5, Recall@10 | Share of the relevant documents (grade 1 or more) among the first 5 or 10 documents |
+| MRR | `1 / rank` of the first relevant document within the first 10, else 0; averaged over the questions |
+| nDCG@10 | Discounted cumulative gain of the first 10 documents, with gain `2^grade - 1` and discount `log2(rank + 1)`, divided by the gain of the ideal order |
+| Span@5 | Multi-chunk questions only: every `span` phrase appears in the text of the first 5 hits, the hits a model gets with `research.top_k: 5` |
+
+The report gives the mean of each measure per agent, over all questions and per kind. The
+functions are in `tools/eval_metrics.py`, with hand-computed examples in its tests.
+
+A follow-up question is sent in one of three forms, set with `--follow-up-mode`:
+
+- `as-asked` (default): the question as typed. This is what an agent gets today without rewriting.
+- `concat`: the earlier turns and the question joined. A cheap form of context.
+- `standalone`: the hand-written standalone form, the upper bound of what rewriting can reach.
+
+### Baselines per profile
+
+The JSON report is also the baseline format. Each shipped profile has a file
+`eval/retrieval/baselines/<profile>.json`. Until someone measures it, it holds a placeholder:
+
+```json
+{
+  "format": 1,
+  "profile": "apple-silicon-16gb",
+  "status": "not measured yet",
+  "measured_at": null,
+  "settings": null,
+  "agents": {}
+}
+```
+
+A measured baseline has `"status": "measured"`, the settings of the run (`fetch_k`, the follow-up
+mode, the cut-offs), the means per agent and kind under `agents`, and the result of every
+question under `questions`: ids, ranks of the relevant documents, and the measures, never a
+question text or a hit text. Every run prints the change against the baseline of its profile in
+parentheses. `--max-drop 0.05` makes a run exit 1 when an agent's overall measure falls more than
+0.05 below the baseline.
+
+Measure a baseline on a quiet machine with the profile's default settings, then commit the file in
+the pull request that records it. Measure again, and commit the new file, when a change is meant
+to move retrieval.
+
+### Run it on a Mac
+
+The evaluation agents run next to a running Polder: they use its embedding server and its
+inference server (the filesystem agent classifies documents with the model), but they keep their
+own databases and indexes in a scratch folder and listen on ports of their own. Your own index is
+not touched.
+
+1. Start Polder if it is not running, and note the profile it runs with
+   (`uv run polder doctor` names it):
+
+    ```bash
+    cd ~/polder            # your checkout
+    uv run polder start
+    ```
+
+2. Prepare a scratch folder and the environment. The key and the Hugging Face cache are those of
+   the running Polder; the data directory is the scratch folder.
+
+    ```bash
+    POLDER_HOME="$HOME/Library/Application Support/Polder"
+    export EVAL_DIR="${TMPDIR:-/tmp}/polder-eval"
+    mkdir -m 700 -p "$EVAL_DIR/data"
+    export POLDER_PROFILE=apple-silicon-16gb       # the profile from step 1
+    export HF_HOME="$POLDER_HOME/models/huggingface"
+    export POLDER_LLAMA_API_KEY="$(POLDER_DATA_DIR="$POLDER_HOME" uv run python -c \
+      'from polder_sdk.net import run_file_key; print(run_file_key())')"
+    export POLDER_DATA_DIR="$EVAL_DIR/data"
+    export POLDER_FILESYSTEM_CONFIG="$PWD/agents/filesystem/config.example.yaml"
+    export POLDER_JIRA_CONFIG="$PWD/agents/jira/config.example.yaml"
+    export POLDER_CONFLUENCE_CONFIG="$PWD/agents/confluence/config.example.yaml"
+    export POLDER_FILESYSTEM_ROOT="$PWD/eval/retrieval/filesystem/corpus"
+    ```
+
+3. Index the corpus with each agent's pipeline:
+
+    ```bash
+    uv run python tools/eval_build_exports.py --out "$EVAL_DIR/exports"
+    uv run polder-filesystem-pipeline
+    uv run polder-jira-pipeline --exports-dir "$EVAL_DIR/exports/jira"
+    uv run polder-confluence-pipeline --exports-dir "$EVAL_DIR/exports/confluence"
+    ```
+
+4. Start the three agents on free ports and wait until they answer:
+
+    ```bash
+    uv run polder-filesystem-server --port 17777 > "$EVAL_DIR/filesystem.log" 2>&1 &
+    uv run polder-jira-server --port 17778 > "$EVAL_DIR/jira.log" 2>&1 &
+    uv run polder-confluence-server --port 17779 > "$EVAL_DIR/confluence.log" 2>&1 &
+    for url in http://127.0.0.1:17777/healthz http://127.0.0.1:17778/healthz \
+               http://127.0.0.1:17779/status; do
+      until curl -sf --noproxy '*' "$url" > /dev/null; do sleep 2; done
+    done
+    ```
+
+5. Run the evaluation:
+
+    ```bash
+    uv run python tools/eval_retrieval.py --profile "$POLDER_PROFILE" \
+      --endpoint filesystem=http://127.0.0.1:17777 \
+      --endpoint jira=http://127.0.0.1:17778 \
+      --endpoint confluence=http://127.0.0.1:17779 \
+      --json "$EVAL_DIR/retrieval.json" --markdown "$EVAL_DIR/retrieval.md"
+    ```
+
+    To record the baseline of the profile, run it again with `--write-baseline`: it writes
+    `eval/retrieval/baselines/$POLDER_PROFILE.json`, but only when every question was scored.
+    Run it once more with `--follow-up-mode standalone` to see how much rewriting could gain.
+
+6. Stop the agents and remove the scratch folder:
+
+    ```bash
+    kill %1 %2 %3
+    rm -rf "$EVAL_DIR"
+    ```
+
+On Linux the data directory of a running Polder is `${XDG_DATA_HOME:-$HOME/.local/share}/polder`
+instead of `~/Library/Application Support/Polder`; the other steps are the same.
+
+The exit code is 0 when every question was scored, 1 when an agent was down or answered with an
+error (or a measure dropped more than `--max-drop`), and 2 when a set or a setting is unusable.
+The report names questions by id and documents by path, issue key, or page id; it never holds a
+question or a hit text. Agents must be on a loopback host unless `--allow-remote`, and the
+requests never go through a proxy.
+
+## Citation check before a release
+
+`tools/eval_citations.py` asks a running gateway the same questions several times and counts
+cited, uncited and abstained answers. `services/fusion/EVAL.md` ("Live quickstart citation
+check") describes the outcomes and the flags. Before a release, run it with the release set
+against a gateway whose filesystem agent indexes the sample corpus, as a fresh checkout does:
+
+```bash
+uv run polder start
+uv run python tools/eval_citations.py --questions eval/citations/release-questions.yaml \
+  --runs 5 --delay 2 --markdown "${TMPDIR:-/tmp}/citations.md"
+```
+
+The release set holds the five demo questions of the sample corpus plus three questions that need
+two documents each (`match: all`). For those, an expected-source hit needs a citation of every
+expected document, and the report adds the **multi-source coherence** rate: the share of their
+runs whose cited answer draws on every expected source. The beta.4 review measured 33% for this
+on the 4B model (finding 27). Paste the Overall table and the coherence line into the release
+pull request, and compare them with the previous release. The step is part of
+[Cut a release](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#cut-a-release).
+
+## Known gaps
+
+- **Decline detection (finding 13).** The citation check counts an answer as abstained only on
+  `answerCode: no_results` or the exact abstain answer, and the fusion evaluation adds plain-text
+  decline patterns. An answer that declines and then states a figure anyway ("the sources hold no
+  X; it is 2 euro") can count as a decline there. Telling these apart needs an answer-and-claim
+  split or a model as judge; neither is built, so read the abstain rates together with the
+  answers (`--show-answers` on a synthetic set).
+- **Follow-up questions stop at the agent.** The retrieval evaluation sends to `/search`, so a
+  rewrite in the gateway is not on its path. Until rewriting runs before `/search`, the
+  `standalone` mode stands in for it.
+- **Span@5 reads hit text.** The Confluence agent returns only the first
+  `research.chunk_char_limit` characters of a chunk (400 in the example configuration), so the
+  anchor phrases of its multi-chunk question open a paragraph of their own. A profile that
+  changes chunk sizes can move the anchors into one chunk; a test checks the placement for the
+  example configuration.
+- **Periods are in names and text only.** File dates in a checkout are the checkout time, and
+  the export ZIPs carry no page dates, so the `period` questions test what the text and the file
+  names say, not date metadata.
+- **Small sets.** 37 questions over 40 documents are a regression alarm, not a benchmark. Read a
+  change of one question (0.05 to 0.1 on a kind with few questions) as noise until it repeats.
+- **One run, one machine.** Retrieval is close to deterministic, so one run per profile is enough;
+  measuring other hardware for the same profile can still differ slightly.

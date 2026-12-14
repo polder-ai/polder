@@ -1,0 +1,146 @@
+# Retrieval evaluation set for the filesystem agent (tools/eval_retrieval.py).
+#
+# Synthetic: the corpus in corpus/ belongs to the invented company of examples/corpus
+# (Kestrelbrook Software, product Rotawick). Format: docs/operations/evaluation.md.
+#
+#   relevant   document path below corpus/ -> grade (3 whole answer, 2 holds the answer,
+#              1 useful context); every other document counts as not relevant
+#   kinds      general | exact-term | follow-up | multi-chunk | period | file-type
+#   history    follow-up only: the earlier user turn(s); standalone: the rewritten question
+#   span       multi-chunk only: phrases from two different chunks that the answer needs
+#
+# File dates in a checkout are the checkout time, so a period is only in names and text.
+agent: filesystem
+questions:
+  # --- general ----------------------------------------------------------------------------
+  - id: fs-remote-allowance
+    question: How much is the home-working allowance per day?
+    relevant:
+      policies/remote-work-policy.md: 3
+
+  - id: fs-laptop-replacement
+    question: How often do employees get a new laptop?
+    relevant:
+      policies/equipment-policy.txt: 3
+
+  - id: fs-badge-pickup
+    question: Where do new employees pick up their access badge?
+    relevant:
+      hr/onboarding-checklist.txt: 3
+      people/team-directory.md: 1
+
+  - id: fs-annual-discount
+    question: Is there a discount when a customer pays for a whole year?
+    relevant:
+      pricing/pricing-faq.md: 3
+      pricing/price-list-2026.json: 2
+
+  # --- exact terms: codes, names, numbers ---------------------------------------------------
+  - id: fs-code-rw4417
+    kinds: [exact-term]
+    question: What does error RW-4417 mean?
+    relevant:
+      support/error-codes-scheduling.md: 3
+
+  - id: fs-code-rw5230
+    kinds: [exact-term]
+    question: What does error code RW-5230 mean?
+    relevant:
+      support/error-codes-sync.txt: 3
+
+  - id: fs-sku-enterprise
+    kinds: [exact-term]
+    question: Which plan has the SKU KB-RW-ENT?
+    relevant:
+      pricing/price-list-2026.json: 3
+
+  - id: fs-name-kalverda
+    kinds: [exact-term]
+    question: What is Joris Kalverda responsible for?
+    relevant:
+      people/team-directory.md: 3
+
+  - id: fs-number-21000
+    kinds: [exact-term]
+    question: What was the budget of EUR 21,000 approved for?
+    relevant:
+      meetings/minutes-2026-09-planning.md: 3
+
+  # --- a period ----------------------------------------------------------------------------
+  - id: fs-period-june-budget
+    kinds: [period]
+    question: Which budget was approved in the June 2026 planning meeting?
+    relevant:
+      meetings/minutes-2026-06-planning.md: 3
+
+  - id: fs-period-march-release
+    kinds: [period]
+    question: Which release date was agreed in the planning meeting of March 2026?
+    relevant:
+      meetings/minutes-2026-03-planning.md: 3
+
+  - id: fs-period-q2-tickets
+    kinds: [period]
+    question: How many support tickets came in during the second quarter of 2026?
+    relevant:
+      reports/support-report-2026-q2.md: 3
+
+  # --- a file type -------------------------------------------------------------------------
+  - id: fs-type-json-team-price
+    kinds: [file-type]
+    question: In the JSON price list, what does the Team plan cost per user per month?
+    relevant:
+      pricing/price-list-2026.json: 3
+
+  - id: fs-type-xml-invoice
+    kinds: [file-type, exact-term]
+    question: What does the XML invoice workflow require for invoices above EUR 2,500?
+    relevant:
+      finance/invoice-process.xml: 3
+
+  - id: fs-type-html-android
+    kinds: [file-type]
+    question: Which Android problems does the HTML known-issues page list?
+    relevant:
+      support/known-issues.html: 3
+
+  # --- follow-up questions -----------------------------------------------------------------
+  - id: fs-followup-vpn-drops
+    kinds: [follow-up]
+    history:
+      - How do I set up the VPN on my laptop?
+    question: And what do I do when it keeps disconnecting?
+    standalone: What should I do when the VPN connection keeps disconnecting?
+    relevant:
+      it/vpn-setup.md: 3
+
+  - id: fs-followup-sev2-ack
+    kinds: [follow-up]
+    history:
+      - What counts as a SEV2 incident?
+    question: How fast must it be acknowledged?
+    standalone: How fast must a SEV2 incident be acknowledged?
+    relevant:
+      it/incident-runbook.md: 3
+
+  # --- answers that span two chunks --------------------------------------------------------
+  - id: fs-span-travel
+    kinds: [multi-chunk]
+    question: >-
+      When may I travel first class by train, and what is the mileage rate when I use my own car?
+    relevant:
+      policies/travel-policy.md: 3
+    span:
+      - longer than 3 hours
+      - EUR 0.23 per kilometre
+
+  - id: fs-span-incident
+    kinds: [multi-chunk]
+    question: >-
+      What is the first thing to do when an incident starts, and when is the post-incident
+      review held?
+    relevant:
+      it/incident-runbook.md: 3
+    span:
+      - named inc-
+      - within 5 working days

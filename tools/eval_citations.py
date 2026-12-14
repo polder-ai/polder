@@ -14,6 +14,11 @@ snippet comes from that document) and the retrieval rate (any snippet does), and
 p50 / p95 of the requests that succeeded. Questions marked ``expect: abstain`` score whether the
 answer abstained.
 
+A question with ``match: all`` and two or more expected documents needs every one of them: its
+expected-source hit counts only when the answer cites each document, and its retrieval only
+when snippets of each were retrieved. Over those questions the report gives the multi-source
+coherence rate: the share of runs whose cited answer draws on every expected source.
+
 The default set is the five demo questions of examples/README.md, for the sample corpus that the
 quickstart indexes. ``--questions PATH`` reads another set (YAML or JSON)::
 
@@ -21,6 +26,10 @@ quickstart indexes. ``--questions PATH`` reads another set (YAML or JSON)::
       - id: sev1-ack
         question: How quickly must the on-call engineer acknowledge a SEV1 page?
         expected: oncall-runbook.md        # optional; a file name, path suffix, or title
+      - id: two-policies
+        question: How fast must an incident be reported, and a SEV1 page acknowledged?
+        expected: [security-incident-policy.html, oncall-runbook.md]
+        match: all                         # optional; default any: one expected document is enough
       - id: salary
         question: What is the salary range for a senior engineer?
         expect: abstain                    # optional; default: answer
@@ -125,6 +134,7 @@ class Question:
     expected: list[str] = field(default_factory=list)
     expect_abstain: bool = False
     sources: list[str] | None = None
+    match_all: bool = False
 
 
 def parse_questions(data: Any, origin: str = "question set") -> list[Question]:
@@ -154,6 +164,11 @@ def parse_questions(data: Any, origin: str = "question set") -> list[Question]:
             raise SetupError(f"{origin}: '{qid}': expected must be a name or a list of names")
         if expect == "abstain" and expected:
             raise SetupError(f"{origin}: '{qid}': an abstain question has no expected document")
+        match = str(raw.get("match") or "any").strip().lower()
+        if match not in {"any", "all"}:
+            raise SetupError(f"{origin}: '{qid}': match must be 'any' or 'all'")
+        if match == "all" and len(expected) < 2:
+            raise SetupError(f"{origin}: '{qid}': match: all needs two or more expected documents")
         sources = raw.get("sources")
         if sources is not None and (
             not isinstance(sources, list) or not all(isinstance(s, str) for s in sources)
@@ -161,7 +176,12 @@ def parse_questions(data: Any, origin: str = "question set") -> list[Question]:
             raise SetupError(f"{origin}: '{qid}': sources must be a list of agent names")
         questions.append(
             Question(
-                qid, text, [e.strip() for e in expected if e.strip()], expect == "abstain", sources
+                qid,
+                text,
+                [e.strip() for e in expected if e.strip()],
+                expect == "abstain",
+                sources,
+                match == "all",
             )
         )
     return questions
@@ -355,11 +375,13 @@ def score_response(
         answer=answer if show_answers else None,
     )
     if question.expected:
-        result.expected_hit = outcome == "cited" and any(
-            snippet_matches(s, e) for s in cited for e in question.expected
+        # match: all needs a snippet of every expected document; the default needs one of them.
+        need = all if question.match_all else any
+        result.expected_hit = outcome == "cited" and need(
+            any(snippet_matches(s, e) for s in cited) for e in question.expected
         )
-        result.expected_retrieved = any(
-            snippet_matches(s, e) for s in snippets for e in question.expected
+        result.expected_retrieved = need(
+            any(snippet_matches(s, e) for s in snippets) for e in question.expected
         )
     return result
 
@@ -433,12 +455,14 @@ def _is_correct(run: RunResult, expect_abstain: set[str]) -> bool:
 def summarize(runs: list[RunResult], questions: list[Question]) -> dict[str, Any]:
     """Counts and rates for one question's runs, or for all of them."""
     expect_abstain = {q.id for q in questions if q.expect_abstain}
+    multi_source = {q.id for q in questions if q.match_all}
     n = len(runs)
     counts = {o: sum(1 for r in runs if r.outcome == o) for o in OUTCOMES}
     answered = [r for r in runs if r.outcome != "error"]
     with_expected = [r for r in answered if r.expected_hit is not None]
     should_abstain = [r for r in answered if r.question_id in expect_abstain]
     should_answer = [r for r in answered if r.question_id not in expect_abstain]
+    coherence = [r for r in answered if r.question_id in multi_source]
     correct = sum(_is_correct(r, expect_abstain) for r in answered)
     latencies = [r.latency_ms for r in answered]
     return {
@@ -461,6 +485,10 @@ def summarize(runs: list[RunResult], questions: list[Question]) -> dict[str, Any
             sum(r.outcome == "abstained" for r in should_answer), len(should_answer)
         ),
         "correct_rate": _rate(correct, len(answered)),
+        "multi_source_runs": len(coherence),
+        "multi_source_coherence_rate": _rate(
+            sum(bool(r.expected_hit) for r in coherence), len(coherence)
+        ),
         "latency_ms_p50": percentile(latencies, 50),
         "latency_ms_p95": percentile(latencies, 95),
     }
@@ -477,6 +505,7 @@ def build_report(
             "id": q.id,
             "expect": "abstain" if q.expect_abstain else "answer",
             "expected": q.expected,
+            "match": "all" if q.match_all else "any",
             **summarize(q_runs, [q]),
         }
         if show_answers:
@@ -520,6 +549,14 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"| {_pct(o['expected_retrieved_rate'])} | {_pct(o['abstain_when_expected_rate'])} "
         f"| {_pct(o['abstain_when_answerable_rate'])} | {_pct(o['correct_rate'])} "
         f"| {_ms(o['latency_ms_p50'])} | {_ms(o['latency_ms_p95'])} |",
+    ]
+    if o["multi_source_runs"]:
+        lines += [
+            "",
+            f"Multi-source coherence: {_pct(o['multi_source_coherence_rate'])} of "
+            f"{o['multi_source_runs']} runs cite every expected source.",
+        ]
+    lines += [
         "",
         "## Per question",
         "",
@@ -528,7 +565,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for q in report["questions"]:
-        expect = "abstain" if q["expect"] == "abstain" else (", ".join(q["expected"]) or "answer")
+        joiner = " + " if q.get("match") == "all" else ", "
+        expect = "abstain" if q["expect"] == "abstain" else (joiner.join(q["expected"]) or "answer")
         lines.append(
             f"| {q['id']} | {expect} | {q['cited']} | {q['uncited']} | {q['abstained']} "
             f"| {q['error']} | {_pct(q['expected_hit_rate'])} "

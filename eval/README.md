@@ -71,3 +71,13 @@ uv run python tools/eval-media.py --endpoint-jira http://127.0.0.1:9998
 Without `--endpoint-<source>`, the tool reads `server.host` and `server.port` from the agent's
 configuration (the normal load order applies). See
 [maintenance](../docs/operations/maintenance.md) for where this fits among the other tools.
+
+## Other sets in this folder
+
+- `retrieval/`: a synthetic corpus and judged questions per agent for `tools/eval_retrieval.py`
+  (Recall@5, Recall@10, MRR and nDCG@10 per question kind), with a baseline per profile in
+  `retrieval/baselines/`.
+- `citations/release-questions.yaml`: the set that `tools/eval_citations.py` runs before a
+  release, including questions that need two sources.
+
+Both are described in [docs/operations/evaluation.md](../docs/operations/evaluation.md).

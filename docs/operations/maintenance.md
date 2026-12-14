@@ -38,6 +38,8 @@ accept `--root` to point at another installation.
 | `prune-media.py` | Delete orphaned images from the media stores | Media files (dry run by default) |
 | `media-stats.py` | Report image size and pixel distributions | Nothing |
 | `eval-media.py` | Score whether images are found through the live agents | Nothing |
+| `eval_retrieval.py` | Score the retrieval of the live agents on the synthetic evaluation sets | Reports you ask for; a baseline with `--write-baseline` |
+| `eval_build_exports.py` | Write Jira and Confluence export ZIPs of the evaluation corpus | The ZIP files |
 | `run-pipelines.py` | Run the ingest pipelines one after another | What the pipelines write |
 
 ## Configuration snapshots
@@ -247,6 +249,12 @@ uv run python tools/eval-media.py --json eval-run.json
 
 Run it after changing OCR, harvest filters, retrieval weights, or embeddings, and compare the JSON
 outputs between runs.
+
+## Retrieval evaluation
+
+`eval_retrieval.py` measures Recall@5, Recall@10, MRR and nDCG@10 per agent and per question kind
+on a synthetic corpus, against a baseline per profile. [Evaluation](evaluation.md) describes the
+sets, the measures, and the commands, including the pre-release citation check.
 
 ## Running pipelines
 

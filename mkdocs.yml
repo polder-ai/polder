@@ -47,6 +47,7 @@ nav:
       - Model downloads and packs: operations/model-downloads.md
       - Process supervisor: operations/run-all.md
       - Maintenance: operations/maintenance.md
+      - Evaluation: operations/evaluation.md
       - Hardware detection: operations/hardware-detection.md
       - Reporting a problem: operations/reporting-a-problem.md
       - Settings and admin token: operations/settings.md

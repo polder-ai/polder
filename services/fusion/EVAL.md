@@ -204,6 +204,12 @@ Useful flags:
 
 The Markdown report is printed. `--json` and `--markdown` also write it to files.
 
+A question with `match: all` and two or more expected documents needs all of them: its expected
+source counts only when the answer cites every one, and the report adds the multi-source
+coherence rate over those questions. `eval/citations/release-questions.yaml` is the set to run
+before a release: the five demo questions plus three that need two documents each (see
+[docs/operations/evaluation.md](../../docs/operations/evaluation.md#citation-check-before-a-release)).
+
 Answer texts and question texts are left out of the output unless you pass `--show-answers`, so a
 report of a private question set can be shared without the answers. The exit code is 0 when every
 request succeeded, 1 when at least one failed, and 2 when the set is unusable or `/healthz` does

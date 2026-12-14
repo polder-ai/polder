@@ -422,3 +422,69 @@ def test_a_remote_gateway_needs_allow_remote(url, capsys):
 @pytest.mark.parametrize("argv", [["--runs", "0"], ["--base-url", "ftp://127.0.0.1"]])
 def test_bad_arguments_exit_2(argv):
     assert ec.main(argv, transport=lambda *a: pytest.fail("no request expected")) == 2
+
+
+# --- Multi-source coherence and the release set --------------------------------------------------
+
+
+def test_the_release_set_starts_with_the_default_set_and_adds_multi_source_questions():
+    release = ec.load_questions(REPO / "eval" / "citations" / "release-questions.yaml")
+    default = ec.load_questions(None)
+    assert release[: len(default)] == default
+    multi = [q for q in release if q.match_all]
+    assert len(multi) >= 2
+    for q in multi:
+        assert len(q.expected) >= 2
+        for doc in q.expected:
+            assert (REPO / "examples" / "corpus" / doc).is_file()
+
+
+def test_match_all_needs_every_expected_document():
+    q = _q(expected=["a.md", "b.md"], match_all=True)
+    both = _answer(
+        "x", [_snippet("fs-1-0", "a.md"), _snippet("fs-2-0", "b.md")], ["fs-1-0", "fs-2-0"]
+    )
+    one = _answer("x", [_snippet("fs-1-0", "a.md"), _snippet("fs-2-0", "b.md")], ["fs-1-0"])
+    r_both = ec.score_response(q, both, run=1, latency_ms=1)
+    r_one = ec.score_response(q, one, run=1, latency_ms=1)
+    assert (r_both.expected_hit, r_both.expected_retrieved) == (True, True)
+    assert (r_one.expected_hit, r_one.expected_retrieved) == (False, True)
+    # Without match: all, one of the two is enough.
+    assert ec.score_response(_q(expected=["a.md", "b.md"]), one, run=1, latency_ms=1).expected_hit
+
+
+def test_the_report_gives_the_multi_source_coherence(serve, tmp_path, capsys):
+    def respond(body, n):
+        snippets = [_snippet("fs-1-0", "a.md"), _snippet("fs-2-0", "b.md")]
+        cited = ["fs-1-0", "fs-2-0"] if n % 2 else ["fs-1-0"]  # odd runs cite both
+        return 201, _answer("x", snippets, cited)
+
+    base_url, _ = serve(respond)
+    path = tmp_path / "set.yaml"
+    path.write_text(
+        "questions:\n"
+        "  - {id: ms, question: 'A and B?', expected: [a.md, b.md], match: all}\n"
+        "  - {id: single, question: 'A?', expected: a.md}\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "r.json"
+    args = ["--base-url", base_url, "--runs", "4", "--questions", str(path), "--json", str(out)]
+    assert ec.main(args) == 0
+
+    overall = json.loads(out.read_text(encoding="utf-8"))["overall"]
+    assert (overall["multi_source_runs"], overall["multi_source_coherence_rate"]) == (4, 0.5)
+    printed = capsys.readouterr().out
+    assert "Multi-source coherence: 50% of 4 runs cite every expected source." in printed
+    assert "| ms | a.md + b.md |" in printed
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"id": "a", "question": "?", "expected": ["x.md", "y.md"], "match": "most"}, "match must"),
+        ({"id": "a", "question": "?", "expected": "x.md", "match": "all"}, "two or more"),
+    ],
+)
+def test_an_unusable_match_is_refused(entry, message):
+    with pytest.raises(ec.SetupError, match=message):
+        ec.parse_questions({"questions": [entry]})
