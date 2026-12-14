@@ -64,6 +64,7 @@ const SOURCE_LABEL_KEY: Record<string, string> = {
   filesystem: 'chat.sources.type.filesystem',
   project: 'chat.sources.type.project',
   conversation: 'chat.sources.type.conversation',
+  incognito: 'chat.sources.type.incognito',
 };
 
 @Component({
@@ -513,12 +514,12 @@ export class SourcesListComponent {
   /**
    * What makes two snippets the same document: its link or path, else its
    * title. A project document (also a file of this chat) has neither link nor
-   * path, and two documents may share a name: its id (metadata.documentId)
-   * tells them apart.
+   * path, and two documents may share a name: its id (metadata.documentId, or
+   * metadata.uploadId for an incognito file) tells them apart.
    */
   private groupKey(s: Snippet): string {
     if (isOwnDocument(s)) {
-      return `${s.source}|${s.metadata?.['documentId'] ?? s.title}`;
+      return `${s.source}|${s.metadata?.['documentId'] ?? s.metadata?.['uploadId'] ?? s.title}`;
     }
     return `${s.source}|${s.url || this.path(s) || s.title}`;
   }

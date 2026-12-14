@@ -479,6 +479,8 @@ export class CitationPanelComponent {
         return this.i18n.translate('common.sources.project');
       case 'conversation':
         return this.i18n.translate('common.sources.conversation');
+      case 'incognito':
+        return this.i18n.translate('common.sources.incognito');
       default:
         return s.source;
     }

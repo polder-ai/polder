@@ -3,9 +3,9 @@
  * (roles and permissions, plan §4.6): the message's image strip, the
  * sources list and the citation panel show a X * beschikbaar" tile instead of requesting the image (the media route would
  * refuse it) — no broken image, nothing to open. Without roles, and for a
- * granted source, the thumbnails render as before. A project document never
- * shows images (none are served in beta.1), also not as placeholders, and its
- * sources row has no link.
+ * granted source, the thumbnails render as before. A document the user added
+ * (project, this chat, incognito) never shows images (none are served in
+ * beta.1), also not as placeholders, and its sources row has no link.
  */
 
 import { type WritableSignal, signal } from '@angular/core';
@@ -106,8 +106,8 @@ describe('images of a source the role no longer grants', () => {
   });
 });
 
-describe('a cited project document', () => {
-  const PROJECT: Snippet = {
+describe('a cited document the user added', () => {
+  const OWN: Snippet = {
     id: 'prj-1-0',
     source: 'project',
     title: 'Contract.pdf',
@@ -118,31 +118,39 @@ describe('a cited project document', () => {
     images: [{ id: 'img-p', url: '/api/media/project/img-p', fileName: 'scan.png' }],
   };
 
-  it('renders no image strip, no thumbnail, no placeholder and no link', async () => {
-    TestBed.configureTestingModule({
-      providers: [{ provide: CURRENT_ACCESS, useValue: signal(null) }],
-    });
-    const fixture = TestBed.createComponent(MessageComponent);
-    fixture.componentRef.setInput('message', {
-      id: 'a2',
-      role: 'assistant',
-      content: 'See [prj-1-0].',
-      createdAt: 0,
-      citations: [{ snippetId: PROJECT.id, positions: [0] }],
-      snippets: [PROJECT],
-    } satisfies ChatMessage);
-    fixture.detectChanges();
-    await new Promise<void>((resolve) => setTimeout(resolve));
-    fixture.detectChanges();
-    const root = fixture.nativeElement as HTMLElement;
-    root.querySelector<HTMLButtonElement>('.sources-toggle')?.click();
-    fixture.detectChanges();
+  it.each([
+    ['project', 'Project'],
+    ['conversation', 'This chat'],
+    ['incognito', 'Incognito file'],
+  ] as const)(
+    'renders no image strip, no thumbnail, no placeholder and no link for %s (#385)',
+    async (source, badge) => {
+      const snippet: Snippet = { ...OWN, source };
+      TestBed.configureTestingModule({
+        providers: [{ provide: CURRENT_ACCESS, useValue: signal(null) }],
+      });
+      const fixture = TestBed.createComponent(MessageComponent);
+      fixture.componentRef.setInput('message', {
+        id: 'a2',
+        role: 'assistant',
+        content: 'See [prj-1-0].',
+        createdAt: 0,
+        citations: [{ snippetId: snippet.id, positions: [0] }],
+        snippets: [snippet],
+      } satisfies ChatMessage);
+      fixture.detectChanges();
+      await new Promise<void>((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      root.querySelector<HTMLButtonElement>('.sources-toggle')?.click();
+      fixture.detectChanges();
 
-    expect(root.querySelector('[data-testid="msg-image-strip"]')).toBeNull();
-    expect(root.querySelector('img')).toBeNull();
-    expect(root.querySelector('[data-testid="image-unavailable"]')).toBeNull();
-    expect(root.querySelector('.source-title')?.textContent?.trim()).toBe('Contract.pdf');
-    expect(root.querySelector('.source-badge')?.textContent?.trim()).toBe('Project');
-    expect(root.querySelector('.source-rows a[href]')).toBeNull();
-  });
+      expect(root.querySelector('[data-testid="msg-image-strip"]')).toBeNull();
+      expect(root.querySelector('img')).toBeNull();
+      expect(root.querySelector('[data-testid="image-unavailable"]')).toBeNull();
+      expect(root.querySelector('.source-title')?.textContent?.trim()).toBe('Contract.pdf');
+      expect(root.querySelector('.source-badge')?.textContent?.trim()).toBe(badge);
+      expect(root.querySelector('.source-rows a[href]')).toBeNull();
+    },
+  );
 });

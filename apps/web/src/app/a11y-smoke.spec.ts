@@ -1015,21 +1015,6 @@ const CANDIDATES: Candidate[] = [
     name: 'MessageComponent',
     scenarios: [
       {
-        name: 'error message',
-        render: () =>
-          mount(MessageComponent, {
-            inputs: {
-              message: {
-                id: 'e1',
-                role: 'error',
-                content: 'boom',
-                errorKey: 'errors.unknown',
-                createdAt: 0,
-              },
-            },
-          }),
-      },
-      {
         name: 'answer with citations, images and open sources',
         render: () =>
           mount(MessageComponent, {

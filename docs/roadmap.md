@@ -323,8 +323,8 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           staging path ([#387](https://github.com/polder-ai/polder/issues/387))
     - [x] Stopping or cancelling an ingest leaves a LibreOffice conversion running
           ([#396](https://github.com/polder-ai/polder/issues/396))
-- [ ] Incognito chat:
-    - [ ] Label incognito sources everywhere, and add the missing page tests
+- [x] Incognito chat:
+    - [x] Label incognito sources everywhere, and add the missing page tests
           ([#385](https://github.com/polder-ai/polder/issues/385))
     - [x] Check that the gateway never logs questions, answers, or document text
           ([#397](https://github.com/polder-ai/polder/issues/397))
@@ -341,8 +341,8 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           PowerShell ([#393](https://github.com/polder-ai/polder/issues/393))
     - [x] `Polder.app` follow-ups, such as build numbers that tell betas apart
           ([#394](https://github.com/polder-ai/polder/issues/394))
-- [ ] Web app:
-    - [ ] Clean up the chat's error states after a reload and after switching threads
+- [x] Web app:
+    - [x] Clean up the chat's error states after a reload and after switching threads
           ([#389](https://github.com/polder-ai/polder/issues/389))
     - [x] The sign-out hint in Administration says "Polder" when the product has its own name
           ([#390](https://github.com/polder-ai/polder/issues/390))

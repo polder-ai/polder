@@ -203,6 +203,7 @@ export class ErrorInlineComponent {
     const known =
       src === 'project' ||
       src === 'conversation' ||
+      src === 'incognito' ||
       (AGENT_SOURCES as readonly string[]).includes(src);
     return i18nText('errors.chat.agentSkipped', {
       source: known ? i18nText(sourceNameKey(src as RetrievalSource)) : src,

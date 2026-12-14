@@ -8,7 +8,9 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import type { SetupStatus } from '@polder-ai/shared-types';
 
+import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
 import { i18nText } from '../i18n/i18n-text';
+import { LanguageService } from '../i18n/language.service';
 import { BrandingService } from '../services/branding.service';
 import type { ChatErrorState } from '../services/chat.service';
 import { ErrorInlineComponent } from './error-inline.component';
@@ -53,6 +55,7 @@ describe('ErrorInlineComponent', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    localStorage.removeItem(LANG_STORAGE_KEY);
   });
 
   async function settle(fix: { detectChanges(): void; whenStable(): Promise<unknown> }) {
@@ -94,6 +97,22 @@ describe('ErrorInlineComponent', () => {
     });
     const el = fix.nativeElement.querySelector('[data-testid="error-inline-agent-skipped"]');
     expect(text(el)).toBe('Source Project was skipped.');
+  });
+
+  it.each([
+    ['en', 'Source Incognito files was skipped.'],
+    ['nl', 'Bron Incognitobestanden overgeslagen.'],
+  ] as const)('names a skipped incognito search in %s (#385)', async (lang, expected) => {
+    TestBed.inject(LanguageService).set(lang);
+    const fix = renderWith({
+      kind: 'agent-skipped',
+      text: i18nText('errors.chat.agentSkipped'),
+      detail: 'incognito search failed',
+      source: 'incognito',
+    });
+    await settle(fix);
+    const el = fix.nativeElement.querySelector('[data-testid="error-inline-agent-skipped"]');
+    expect(text(el)).toBe(expected);
   });
 
   it('keeps an unknown source as it is', () => {

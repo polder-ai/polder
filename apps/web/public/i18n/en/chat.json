@@ -164,7 +164,8 @@
     "type": {
       "filesystem": "File",
       "project": "Project",
-      "conversation": "This chat"
+      "conversation": "This chat",
+      "incognito": "Incognito file"
     }
   },
   "citationPanel": {

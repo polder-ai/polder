@@ -14,12 +14,12 @@ import type {
   Snippet,
 } from '@polder-ai/shared-types';
 
-export type ChatMessageRole = 'user' | 'assistant' | 'error';
+export type ChatMessageRole = 'user' | 'assistant';
 
 export interface ChatMessage {
   id: string;
   role: ChatMessageRole;
-  /** The question, the (partial) answer, or the error text. */
+  /** The question, or the (partial) answer. */
   content: string;
   /** Epoch millis. */
   createdAt: number;
@@ -39,11 +39,6 @@ export interface ChatMessage {
    * The message then shows the web app's own text for the code.
    */
   answerCode?: AnswerCode;
-  /**
-   * Error messages: translation key of the text to show (under `errors.*`).
-   * `content` then holds the untranslated technical reason, if any.
-   */
-  errorKey?: string;
   /** Assistant messages that render a document-tool result card instead of an answer. */
   kind?: 'document-tool-result';
   documentToolResult?: DocumentToolResult;

@@ -13,6 +13,8 @@
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
+import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
+import { LanguageService } from '../i18n/language.service';
 import { SourcesListComponent } from './sources-list.component';
 
 function image(n: number): SnippetImage {
@@ -200,6 +202,65 @@ describe('SourcesListComponent with the files of this chat (#413)', () => {
   });
 
   it('groups by document, keeping two files with the same name apart', () => {
+    expect(root.querySelectorAll('.source-rows > li').length).toBe(2);
+  });
+});
+
+describe('SourcesListComponent with the files of an incognito chat (#385)', () => {
+  let fixture: ComponentFixture<SourcesListComponent>;
+  let root: HTMLElement;
+
+  function file(id: string, uploadId: string, title: string): Snippet {
+    return {
+      id,
+      source: 'incognito',
+      title,
+      url: '',
+      score: 0.6,
+      text: 'Clause 4 applies.',
+      metadata: { uploadId },
+      images: [{ id: `img-${id}`, url: '/api/media/incognito/x', fileName: 'x.png' }],
+    };
+  }
+
+  async function open(lang: 'en' | 'nl'): Promise<void> {
+    TestBed.configureTestingModule({ imports: [SourcesListComponent] });
+    TestBed.inject(LanguageService).set(lang);
+    fixture = TestBed.createComponent(SourcesListComponent);
+    root = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('snippets', [
+      file('inc-0-a', 'up-a', 'Contract.pdf'),
+      file('inc-1-a', 'up-a', 'Contract.pdf'),
+      file('inc-2-b', 'up-b', 'Contract.pdf'),
+    ]);
+    fixture.detectChanges();
+    (root.querySelector('.sources-toggle') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  afterEach(() => {
+    fixture.destroy();
+    localStorage.removeItem(LANG_STORAGE_KEY);
+  });
+
+  it.each([
+    ['en', 'Incognito file'],
+    ['nl', 'Incognitobestand'],
+  ] as const)('badges it in %s, by its name, with no link, copy or images', async (lang, badge) => {
+    await open(lang);
+    const row = root.querySelector('.source-rows > li') as HTMLElement;
+    expect(row.querySelector('.source-badge')?.textContent?.trim()).toBe(badge);
+    expect(row.querySelector('.source-title')?.textContent?.trim()).toBe('Contract.pdf');
+    expect(root.querySelector('[href]')).toBeNull();
+    expect(root.querySelector('.action-btn')).toBeNull();
+    expect(root.querySelector('.thumb-row')).toBeNull();
+    expect(root.querySelector('img')).toBeNull();
+  });
+
+  it('groups by upload, keeping two files with the same name apart', async () => {
+    await open('en');
     expect(root.querySelectorAll('.source-rows > li').length).toBe(2);
   });
 });

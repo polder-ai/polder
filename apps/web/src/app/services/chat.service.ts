@@ -24,6 +24,14 @@
  * an `error` event with a `threadId` (the stream then ends without `done`),
  * makes that thread the active one and refreshes the list.
  *
+ * Failures (#389): a failed answer is shown as the inline error block
+ * (`errorState`), never as a message, and the block belongs to the conversation
+ * it was shown for: a new chat or another thread clears it. The gateway stores
+ * the question of a failed answer but no answer, so a thread that is loaded and
+ * ends with a question that has no answer shows a generic `fatal` block (and an
+ * answer stored empty is not shown); Retry then asks the question again in that
+ * thread.
+ *
  * Roles and permissions, inert while the capabilities carry no `access`:
  *   - `askBlocked` explains why nothing can be asked (local chat not usable);
  *   - a policy 403 on a question (AccessDeniedError) takes the question and
@@ -83,7 +91,7 @@ import type {
 
 import { bodyCode, errorText, streamErrorText } from '../i18n/error-texts';
 import { type I18nText, i18nText } from '../i18n/i18n-text';
-import type { ChatMessage } from '../models/chat-message.model';
+import type { ChatMessage, ChatMessageRole } from '../models/chat-message.model';
 import { AccessDeniedError, CURRENT_ACCESS, accessDeniedText, askBlockedText } from './access.util';
 import { ApiService, StreamHttpError } from './api.service';
 import { CapabilitiesService } from './capabilities.service';
@@ -404,8 +412,6 @@ export class ChatService {
     }
     this._composerRestore.set({ tick: nextComposerTick(), value: '' });
     this.clearForNewChat();
-    this._errorState.set(null);
-    this._nonFatalAgents.set(new Set());
     this._incognitoSid.set(null);
     this.incognitoEnded = null;
   }
@@ -456,7 +462,6 @@ export class ChatService {
     this._error.set(null);
     this._errorState.set(null);
     this._nonFatalAgents.set(new Set());
-    this._messages.update((m) => m.filter((msg) => msg.role !== 'error'));
   }
 
   /** Retry the last user message. */
@@ -502,7 +507,7 @@ export class ChatService {
     this._messages.set([]);
     this._phase.set(null);
     this._progress.set(null);
-    this._error.set(null);
+    this.resetErrors();
     this._accessNotice.set(null);
     this.currentAssistantId = null;
     this.bindThread(null);
@@ -518,18 +523,26 @@ export class ChatService {
 
   /**
    * First half of a thread switch: an in-flight answer is cancelled (its
-   * partial text stays, marked cancelled) and the last error is cleared.
+   * partial text stays, marked cancelled) and the last error is cleared: an error
+   * block belongs to the conversation it was shown for.
    */
   private startThreadSwitch(): void {
     if (this._streaming()) {
       this.abortInternal({ markCancelled: true });
       this.finalizeStream();
     }
-    this._error.set(null);
+    this.resetErrors();
     // Another conversation is coming: the files of the one on screen go now, those of the
     // next one come with its history. `loadedThreadId` stays (the resource compares with it).
     this._threadId.set(null);
     this._surface.update((n) => n + 1);
+  }
+
+  /** Forgets the last failure and the skipped sources of the conversation on screen. */
+  private resetErrors(): void {
+    this._error.set(null);
+    this._errorState.set(null);
+    this._nonFatalAgents.set(new Set());
   }
 
   /** Binds the surface to thread `id` (null: no thread yet). */
@@ -547,8 +560,18 @@ export class ChatService {
     return this.threads.loadDetail(id).pipe(
       tap({
         next: (history) => {
-          this._messages.set(history.messages.map(threadMessageToChatMessage));
+          const { messages, failed } = restoreHistory(history.messages);
+          this._messages.set(messages);
           this.bindThread(id);
+          if (failed) {
+            // The failure was not stored with the thread, only its absence: the question has no
+            // answer. Show the block the live failure shows, and retry in this thread.
+            this._errorState.set({
+              kind: 'fatal',
+              text: streamErrorText('stream_failed'),
+              detail: '',
+            });
+          }
         },
         error: (err: unknown) => this._error.set(this.describeError(err)),
       }),
@@ -966,8 +989,22 @@ interface Turn {
   abort: AbortController;
 }
 
+/**
+ * A thread's persisted history as the surface shows it. A failed answer is not stored (the
+ * gateway keeps the question only), and an answer that was stored empty is no answer: neither
+ * is shown as a message. When the history ends with a question that has no answer, `failed`
+ * says so, so the chat shows the same error block as right after the failure (#389).
+ */
+function restoreHistory(stored: ThreadMessage[]): { messages: ChatMessage[]; failed: boolean } {
+  const messages = stored
+    .filter((m): m is ThreadMessage & { role: ChatMessageRole } => m.role !== 'error')
+    .filter((m) => m.role === 'user' || m.content.trim().length > 0)
+    .map(threadMessageToChatMessage);
+  return { messages, failed: messages.at(-1)?.role === 'user' };
+}
+
 /** Maps a persisted ThreadMessage to the in-memory ChatMessage shape. */
-function threadMessageToChatMessage(m: ThreadMessage): ChatMessage {
+function threadMessageToChatMessage(m: ThreadMessage & { role: ChatMessageRole }): ChatMessage {
   return {
     id: m.id,
     role: m.role,

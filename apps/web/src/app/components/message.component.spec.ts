@@ -13,7 +13,6 @@ import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
 import { LanguageService } from '../i18n/language.service';
 import type { ChatMessage } from '../models/chat-message.model';
 import { ASSISTANT_NAME } from '../services/assistant.util';
-import { BrandingService } from '../services/branding.service';
 import { MessageComponent } from './message.component';
 
 function makeMsg(
@@ -116,29 +115,11 @@ describe('MessageComponent', () => {
       expect(el.querySelector(authorSelector)).toBeNull();
     });
 
-    it.each(['user', 'error'] as const)('has no label on a %s message', async (role) => {
+    it('has no label on a user message', async () => {
       TestBed.inject(ASSISTANT_NAME).set('Fien');
-      const el = await render('en', makeMsg({ role, content: 'hi' }));
+      const el = await render('en', makeMsg({ role: 'user', content: 'hi' }));
       expect(el.querySelector(authorSelector)).toBeNull();
       expect(el.textContent).not.toContain('Fien');
-    });
-
-    it.each([
-      ['en', "If Acme O'Neil just started"],
-      ['nl', "Is Acme O'Neil net gestart"],
-    ] as const)('names the product in an error bubble in %s', async (lang, expected) => {
-      TestBed.inject(BrandingService).apply({
-        productName: "Acme O'Neil",
-        colors: {
-          light: { accent: '#2a7354', secondary: '#7a5810' },
-          dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
-        },
-      });
-      const el = await render(
-        lang,
-        makeMsg({ role: 'error', content: '', errorKey: 'errors.chat.fusionUnavailable.body' }),
-      );
-      expect(el.querySelector('.error-text')?.textContent).toContain(expected);
     });
   });
 
@@ -217,20 +198,6 @@ describe('MessageComponent', () => {
       fixture.detectChanges();
       expect((fixture.nativeElement as HTMLElement).querySelector(uncitedSelector)).toBeNull();
     });
-  });
-
-  it('renders error content with retry button that emits retry', () => {
-    fixture.componentRef.setInput(
-      'message',
-      makeMsg({ role: 'error', content: 'Something went wrong. Try again.' }),
-    );
-    fixture.detectChanges();
-    let retried = false;
-    component.retry.subscribe(() => (retried = true));
-    const btn = fixture.nativeElement.querySelector('.retry-btn') as HTMLButtonElement;
-    expect(btn).toBeTruthy();
-    btn.click();
-    expect(retried).toBe(true);
   });
 
   it('rewrites legacy [N] markers into clickable citation chips with aria-label', () => {

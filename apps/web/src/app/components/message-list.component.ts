@@ -81,7 +81,6 @@ export const ONBOARDING_PROMPTS: readonly string[] = [
           <pl-message
             [message]="msg"
             (citationClick)="citationClick.emit({ messageId: msg.id, ref: $event })"
-            (retry)="retry.emit()"
             (imageClick)="imageClick.emit($event)"
           />
         }

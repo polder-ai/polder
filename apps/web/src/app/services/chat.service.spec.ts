@@ -356,7 +356,7 @@ describe('ChatService (streaming)', () => {
       expect(assistant.role).toBe('assistant');
       expect(assistant.content).toBe('Project Dynamo is a');
       expect(assistant.interrupted).toBe(true);
-      expect(svc.messages().some((m) => m.role === 'error')).toBe(false);
+      expect(svc.messages().map((m) => m.role)).toEqual(['user', 'assistant']);
       expect(svc.errorState()!.kind).toBe('fatal');
     });
 
@@ -966,6 +966,167 @@ describe('ChatService (streaming)', () => {
       svc.clearError();
       expect(svc.errorState()).toBeNull();
       expect(svc.nonFatalAgents().size).toBe(0);
+    });
+
+    describe('the error block belongs to its conversation (#389)', () => {
+      function history(...rows: [role: 'user' | 'assistant' | 'error', content: string][]) {
+        return of({
+          thread: { id: 't1', title: 't1', createdAt: 0, updatedAt: 0, messageCount: rows.length },
+          messages: rows.map(([role, content], i) => ({
+            id: `m${i}`,
+            threadId: 't1',
+            role,
+            content,
+            createdAt: i + 1,
+            ...(role === 'assistant' ? { snippets: [SNIPPET] } : {}),
+          })),
+        });
+      }
+
+      const SNIPPET = {
+        id: 'conf-1',
+        source: 'confluence' as const,
+        title: 'Page',
+        url: 'https://wiki.example.test/1',
+        score: 0.9,
+        text: 'text',
+        metadata: {},
+      };
+
+      function fail(svc: ChatService): void {
+        svc.submit('hi');
+        pending[0]!.subject.next({
+          type: 'error',
+          source: 'fatal',
+          code: 'stream_failed',
+          message: 'gateway exploded',
+        });
+      }
+
+      it('a new chat takes the fatal block of the chat before it away', () => {
+        const svc = TestBed.inject(ChatService);
+        capsSubject.next({});
+        fail(svc);
+        expect(svc.errorState()?.kind).toBe('fatal');
+
+        svc.clearForNewChat();
+
+        expect(svc.errorState()).toBeNull();
+        expect(svc.error()).toBeNull();
+        expect(svc.messages()).toEqual([]);
+      });
+
+      it('a new chat takes the skipped sources of the chat before it away', () => {
+        const svc = TestBed.inject(ChatService);
+        capsSubject.next({});
+        svc.submit('hi');
+        pending[0]!.subject.next(agentError('jira', 'jira boom'));
+        expect(svc.nonFatalAgents().size).toBe(1);
+
+        svc.clearForNewChat();
+
+        expect(svc.errorState()).toBeNull();
+        expect(svc.nonFatalAgents().size).toBe(0);
+      });
+
+      it('another thread takes the fatal block away, and shows its own answer', () => {
+        const svc = TestBed.inject(ChatService);
+        capsSubject.next({});
+        fail(svc);
+        threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['assistant', 'Yes.']));
+
+        svc.loadThread('t1');
+
+        expect(svc.errorState()).toBeNull();
+        expect(svc.messages().map((m) => m.content)).toEqual(['q', 'Yes.']);
+      });
+
+      it('shows the generic block for a thread whose last question has no answer', () => {
+        threadsStub.loadDetail.mockReturnValue(history(['user', 'q']));
+        const svc = TestBed.inject(ChatService);
+
+        svc.loadThread('t1');
+
+        expect(svc.messages().map((m) => m.role)).toEqual(['user']);
+        expect(svc.errorState()).toEqual({
+          kind: 'fatal',
+          text: { key: 'errors.stream.stream_failed' },
+          detail: '',
+        });
+      });
+
+      it('shows an answer that was stored empty as that block, not as an empty answer', () => {
+        threadsStub.loadDetail.mockReturnValue(
+          history(['user', 'q1'], ['assistant', 'Yes.'], ['user', 'q2'], ['assistant', '  ']),
+        );
+        const svc = TestBed.inject(ChatService);
+
+        svc.loadThread('t1');
+
+        expect(svc.messages().map((m) => m.content)).toEqual(['q1', 'Yes.', 'q2']);
+        expect(svc.errorState()?.kind).toBe('fatal');
+      });
+
+      it('shows no block for a complete thread, and none for an empty one', () => {
+        const svc = TestBed.inject(ChatService);
+        threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['assistant', 'Yes.']));
+        svc.loadThread('t1');
+        expect(svc.errorState()).toBeNull();
+
+        threadsStub.loadDetail.mockReturnValue(history());
+        svc.loadThread('t1');
+        expect(svc.messages()).toEqual([]);
+        expect(svc.errorState()).toBeNull();
+      });
+
+      it('leaves out a stored message of the old error role', () => {
+        threadsStub.loadDetail.mockReturnValue(
+          history(['user', 'q'], ['error', 'Something went wrong'], ['assistant', 'Yes.']),
+        );
+        const svc = TestBed.inject(ChatService);
+
+        svc.loadThread('t1');
+
+        expect(svc.messages().map((m) => m.content)).toEqual(['q', 'Yes.']);
+        expect(svc.errorState()).toBeNull();
+      });
+
+      it('Retry on a reloaded failure asks again in the same thread', () => {
+        activeId = 't1';
+        threadsStub.loadDetail.mockReturnValue(history(['user', 'q']));
+        const svc = TestBed.inject(ChatService);
+        capsSubject.next({});
+        svc.loadThread('t1');
+        expect(svc.errorState()?.kind).toBe('fatal');
+
+        svc.retryLast();
+
+        expect(apiSpy.streamChat).toHaveBeenCalledTimes(1);
+        expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'q', threadId: 't1' });
+        expect(svc.errorState()).toBeNull();
+      });
+
+      it('Retry after a failure in a new chat stays in the thread the gateway made', () => {
+        const svc = TestBed.inject(ChatService);
+        capsSubject.next({});
+        svc.submit('hi');
+        activeId = null;
+        threadsStub.onChatDoneWithThread.mockImplementation((id: string) => {
+          activeId = id;
+        });
+        pending[0]!.subject.next({
+          type: 'error',
+          source: 'fusion',
+          code: 'fusion_unavailable',
+          message: 'fusion died',
+          threadId: 't9',
+        });
+        expect(svc.errorState()?.kind).toBe('fusion-unavailable');
+
+        svc.retryLast();
+
+        expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'hi', threadId: 't9' });
+      });
     });
   });
 
