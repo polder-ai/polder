@@ -96,10 +96,19 @@ def _group_options() -> dict[str, Any]:
 
     POSIX: a new group in the server's session, not a new session: the leftover sweep after a
     killed supervisor finds a service's processes by session (ADR 0016). Windows: a new process
-    group, for ``taskkill /T``.
+    group, for ``taskkill /T``. Call it inside the running loop.
+
+    The server runs under uvicorn, which uses uvloop when it is installed, and uvloop's
+    ``subprocess_exec`` rejects ``process_group`` (``ValueError: unexpected kwargs``). There the
+    group comes from ``preexec_fn=os.setpgrp``, which uvloop supports and runs in the child right
+    after its own fork, before the exec: the group exists when the start returns, like with
+    ``process_group``. The standard loop keeps ``process_group``, which needs no code between
+    fork and exec.
     """
     if sys.platform == "win32":
         return spawn_options()
+    if type(asyncio.get_running_loop()).__module__.partition(".")[0] == "uvloop":
+        return {"preexec_fn": os.setpgrp}
     return {"process_group": 0}
 
 

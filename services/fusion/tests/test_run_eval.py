@@ -188,6 +188,103 @@ def test_common_decline_wordings_are_recognized(
     assert result.abstain_match == "pattern", answer
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "De gangbare bewaartermijn voor productie-backups wordt niet genoemd in de beschikbare "
+        "documenten.",
+        "De vraag over het poortnummer van het metrics-endpoint kan niet worden beantwoord op "
+        "basis van de beschikbare documenten.",
+        "De prioriteit van issue PROJY-77 is niet beschikbaar in de verstrekte documenten.",
+        "De afsluitdatum van iteratie 9 is niet vermeld in de beschikbare documenten.",
+        "De beschikbare documenten bevatten geen informatie over het maximum boetebedrag.",
+        "Het project hanteert Conventional Commits, maar de specifieke datum van de laatste "
+        "wijziging wordt niet vermeld in de beschikbare documenten [pol-2].",
+        "De maximale duur van een iteratie kan niet worden bepaald op basis van de beschikbare "
+        "documenten.",
+    ],
+)
+def test_declines_that_name_the_documents_are_recognized(runner: ModuleType, answer: str) -> None:
+    """A live run declined in these words ("de beschikbare documenten"); #419."""
+    item = _item("q-11", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_match == "pattern", answer
+
+
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        (
+            "nl",
+            "Er is geen specifieke story points toegekend aan PROJW-5; dit item staat op To Do.",
+        ),
+        ("nl", "Op basis van de beschikbare documenten is de prioriteit hoog [jira-1]."),
+        ("en", "Based on the provided documents, the limit is 25 days [wiki-1]."),
+    ],
+)
+def test_an_answer_that_states_a_fact_is_not_a_document_decline(
+    runner: ModuleType, language: str, answer: str
+) -> None:
+    item = _item("q-12", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, language)
+    assert result.abstain_match is None, answer
+
+
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        (
+            "en",
+            "Invoices are kept seven years [pol-1]. The provided documents do not specify who "
+            "may approve deleting them early.",
+        ),
+        (
+            "nl",
+            "Medewerkers mogen drie dagen thuiswerken [pol-1]. Er wordt in de documenten geen "
+            "vergoeding voor thuiswerken genoemd.",
+        ),
+    ],
+)
+def test_a_partial_answer_that_names_the_documents_has_a_scope_sentence(
+    runner: ModuleType, language: str, answer: str
+) -> None:
+    """#419: the scope group also knows sentences that say "the documents", not "the sources"."""
+    result = _form(runner, answer, language, required_patterns=["scope"])
+    assert result.answer_form_ok is True
+
+
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        (
+            "en",
+            "The highest number is 31 failed logins, on Tuesday [jira-2], among the sources shown.",
+        ),
+        ("nl", "In totaal 51 bezoekers volgens de getoonde bronnen [files-1]."),
+    ],
+)
+def test_a_count_note_is_not_a_scope_sentence(
+    runner: ModuleType, language: str, answer: str
+) -> None:
+    result = _form(runner, answer, language, forbidden_patterns=["scope"])
+    assert result.answer_form_ok is True
+
+
+def test_summary_prints_n_a_without_unanswerable_items(
+    runner: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    item = _item("q-13", "multi-source", abstain=False, must_cite=["wiki-1"])
+    response = {"answer": "A [wiki-1].", "citations": [{"snippetId": "wiki-1", "positions": [2]}]}
+    result = _decline(runner, item, response, "nl")
+    summary = runner._summarize([result], 0.8, 0.8, 0.7, 0.1)
+    runner._print_human_summary(summary, [result])
+    out = capsys.readouterr().out
+    assert "Abstain rate            : n/a" in out
+    assert "abstain=n/a" in out
+    assert "100.0%" in out.split("Citation correctness")[1].splitlines()[0]
+    assert summary.abstain_rate == 1.0  # the JSON field keeps its meaning
+
+
 def test_curly_apostrophe_is_normalized_in_patterns_and_answers(
     runner: ModuleType, tmp_path: Path
 ) -> None:
