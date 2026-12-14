@@ -37,7 +37,7 @@ def installation(tmp_path) -> Installation:
 def _manifest(installation: Installation, folder: str, text: str) -> Path:
     agent = installation.root / "agents" / folder
     agent.mkdir(parents=True, exist_ok=True)
-    (agent / "agent.yaml").write_text(text, encoding="utf-8")
+    (agent / "agent.yaml").write_bytes(text.encode("utf-8"))  # exact bytes, also on Windows
     return agent / "agent.yaml"
 
 

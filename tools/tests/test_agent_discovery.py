@@ -73,7 +73,7 @@ def test_a_data_dir_moves_the_state_and_its_config_comes_first(root, tmp_path, m
 def _manifest(root: Path, folder: str, text: str) -> Path:
     agent = root / "agents" / folder
     agent.mkdir(parents=True, exist_ok=True)
-    (agent / "agent.yaml").write_text(text, encoding="utf-8")
+    (agent / "agent.yaml").write_bytes(text.encode("utf-8"))  # exact bytes, also on Windows
     return agent
 
 
