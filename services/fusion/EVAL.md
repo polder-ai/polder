@@ -148,7 +148,8 @@ For comparable runs, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) nex
   model adds a scope sentence again; `earlier_answer: ...` or a forbidden claim on `follow-up`
   means it treats the previous answer as a source; `missing limit` means it states a count as
   complete. The rules are paragraphs of `fusion.prompt.system` in
-  `locales/<language>/fusion.yaml`.
+  `locales/<language>/fusion.yaml`; the follow-up rule is `fusion.prompt.previous_answer_rule`,
+  added only when the request carries a previous answer.
 - **Latency rises.** Compare `maxTokens` and `tokenBudgetPerSource`, and the inference server's
   own context and thread settings.
 

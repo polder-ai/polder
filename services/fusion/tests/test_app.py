@@ -347,3 +347,28 @@ def test_a_long_previous_answer_cannot_starve_the_snippets(
     user = seen[0][1]["content"]
     # Half of 5000 tokens shared by 5 snippets: about 500 tokens (1500 characters) each, not 3.
     assert user.count("word") >= 5 * 250
+
+
+@pytest.mark.parametrize("thread_summary", [None, "Previous question: Q?\nPrevious answer: A."])
+def test_the_previous_answer_rule_follows_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+    thread_summary: str | None,
+) -> None:
+    """#446: the system prompt has the rule on <previous_answer> only when the request sends one."""
+    seen: list[list[dict[str, str]]] = []
+
+    async def _capture(_client: Any, messages: list[dict[str, str]], **_k: Any) -> str:
+        seen.append(messages)
+        return "According to [wiki-1] this holds."
+
+    payload = _payload(["wiki-1"])
+    if thread_summary is not None:
+        payload["threadSummary"] = thread_summary
+    monkeypatch.setattr(fusion_app.llm_mod, "generate_chat", _capture)
+    with make_client(stub_cls(), inference_mode="chat") as client:
+        assert client.post("/synthesize", json=payload).status_code == 200
+    system, user = seen[0]
+    assert ("<previous_answer>" in system["content"]) is (thread_summary is not None)
+    assert ("<previous_answer>" in user["content"]) is (thread_summary is not None)

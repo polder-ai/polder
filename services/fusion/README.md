@@ -172,7 +172,8 @@ request's `language`, else the configured one:
 ### Assistant persona
 
 The system prompt is the identity sentence, the grounding rules (`fusion.prompt.system`, used as
-they are), and one last paragraph:
+they are), the rule about a previous answer (`fusion.prompt.previous_answer_rule`, only when the
+request carries one), and one last paragraph:
 
 - `fusion.prompt.identity`: "You are Berta, an assistant that answers from the user's
   documents."
