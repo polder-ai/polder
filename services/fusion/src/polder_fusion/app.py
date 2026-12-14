@@ -12,7 +12,9 @@ budget cannot give every snippet that much, the lowest-ranked ones are left out 
 its context, the snippets are cut further (or more are left out) and the request is sent again,
 at most ``_CONTEXT_RETRIES`` times (#318). A model that gives no answer is an error, never an empty
 answer: ``/synthesize`` answers 502 with a ``FusionErrorCode`` and fixed text,
-``/synthesize/stream`` an ``error`` event with the same.
+``/synthesize/stream`` an ``error`` event with the same. The inference server's finish reason
+is logged and sent as ``finishReason`` (#447): ``length`` marks an answer cut off at
+``max_tokens``, which the gateway then says under it.
 """
 
 from __future__ import annotations
@@ -427,9 +429,15 @@ def _failure(exc: Exception, request_id: str, event: str) -> tuple[FusionErrorCo
 
 
 async def _complete(
-    client: AsyncInferenceClient, content: str | list[dict[str, str]], settings: FusionSettings
+    client: AsyncInferenceClient,
+    content: str | list[dict[str, str]],
+    settings: FusionSettings,
+    finish: llm_mod.FinishRecorder,
 ) -> str:
-    """One non-streaming completion over the transport ``content`` was rendered for."""
+    """One non-streaming completion over the transport ``content`` was rendered for.
+
+    ``finish`` receives the server's finish reason (#447).
+    """
     if isinstance(content, list):
         return await llm_mod.generate_chat(
             client,
@@ -438,6 +446,7 @@ async def _complete(
             stop=_STOP,
             temperature=settings.temperature,
             seed=settings.seed,
+            on_finish=finish,
         )
     return await llm_mod.generate(
         client,
@@ -446,6 +455,7 @@ async def _complete(
         stop=_STOP,
         temperature=settings.temperature,
         seed=settings.seed,
+        on_finish=finish,
     )
 
 
@@ -454,8 +464,12 @@ def _open_stream(
     content: str | list[dict[str, str]],
     settings: FusionSettings,
     cancel_event: asyncio.Event,
+    finish: llm_mod.FinishRecorder,
 ) -> AsyncGenerator[str, None]:
-    """One streaming completion over the transport ``content`` was rendered for."""
+    """One streaming completion over the transport ``content`` was rendered for.
+
+    ``finish`` receives the server's finish reason (#447), from the stream's last chunk.
+    """
     if isinstance(content, list):
         return llm_mod.generate_chat_stream(
             client,
@@ -465,6 +479,7 @@ def _open_stream(
             temperature=settings.temperature,
             seed=settings.seed,
             cancel_event=cancel_event,
+            on_finish=finish,
         )
     return llm_mod.generate_stream(
         client,
@@ -474,6 +489,7 @@ def _open_stream(
         temperature=settings.temperature,
         seed=settings.seed,
         cancel_event=cancel_event,
+        on_finish=finish,
     )
 
 
@@ -646,8 +662,9 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         # completion in flight per fusion process.
         attempt = 0
         while True:
+            finish = llm_mod.FinishRecorder()
             try:
-                raw_answer = await _complete(client, rendered.content, settings)
+                raw_answer = await _complete(client, rendered.content, settings, finish)
                 break
             except InferenceError as exc:
                 smaller = _retry_render(exc, rendered, request, settings, request_id, attempt)
@@ -705,6 +722,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "stripped_slugs": len(repaired.stripped),
             "uncited": uncited,
             "snippets_dropped": len(rendered.dropped),
+            "finish_reason": finish.reason,
         },
     )
 
@@ -714,6 +732,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         invalidCitations=reported or None,
         uncited=uncited,
         droppedSnippetIds=rendered.dropped or None,
+        finishReason=finish.reason,
     )
 
 
@@ -804,7 +823,10 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     # Only the snippets the model reads can be cited (#381). A retry starts
                     # afresh (nothing was sent yet), possibly with fewer snippets.
                     answer_filter = citations_mod.AnswerFilter(current.kept)
-                    token_iter = _open_stream(client, current.content, settings, cancel_event)
+                    finish = llm_mod.FinishRecorder()
+                    token_iter = _open_stream(
+                        client, current.content, settings, cancel_event, finish
+                    )
                     received = False
                     try:
                         async for token in token_iter:
@@ -887,6 +909,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     "stripped_slugs": len(stripped),
                     "uncited": uncited,
                     "snippets_dropped": len(current.dropped),
+                    "finish_reason": finish.reason,
                 },
             )
             yield _sse_pack(
@@ -896,6 +919,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     invalidCitations=reported or None,
                     uncited=uncited,
                     droppedSnippetIds=current.dropped or None,
+                    finishReason=finish.reason,
                 )
             )
         except Exception as exc:  # surface as a terminal SSE error event

@@ -16,6 +16,7 @@ import { settingsHarness, TEST_ACTOR } from '../settings/settings.test-utils';
 
 import {
   coverageText,
+  cutOffText,
   sourcesCoverageText,
   isAnswerText,
   stripCoverageNote,
@@ -200,6 +201,26 @@ describe('the coverage note (#318)', () => {
         const answer = `Five reports [jira-1].${sourcesCoverageText(language, used)}`;
         expect(stripCoverageNote(answer)).toBe('Five reports [jira-1].');
       }
+    }
+  });
+
+  it('has a cut-off note in en and nl that is stripped with a coverage note after it (#447)', () => {
+    expect(cutOffText('en')).toBe(
+      '\n\nThe answer was cut off at the length limit; ask about fewer documents or use Calculate in a project.',
+    );
+    expect(cutOffText('nl')).toBe(
+      '\n\nHet antwoord is afgebroken bij de lengtegrens; vraag naar minder documenten of ' +
+        'gebruik Berekenen in een project.',
+    );
+    for (const language of ['en', 'nl'] as const) {
+      const cut = `Five reports [jira-1], the sec${cutOffText(language)}`;
+      expect(stripCoverageNote(cut)).toBe('Five reports [jira-1], the sec');
+      expect(stripCoverageNote(`${cut}${coverageText(language, 8, 13)}`)).toBe(
+        'Five reports [jira-1], the sec',
+      );
+      expect(stripCoverageNote(`${cut}${sourcesCoverageText(language, 5)}`)).toBe(
+        'Five reports [jira-1], the sec',
+      );
     }
   });
 

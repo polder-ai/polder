@@ -62,6 +62,9 @@ class StubInferenceClient:
       optional ``await asyncio.sleep(per_token_delay_s)`` per token so cancellation tests can
       fire mid-stream. Each is a single generator level, so ``on_stream_close`` runs exactly
       when the caller closes the stream.
+    * ``finish_reason``, when set, is reported to the ``on_finish`` callback the way the SDK
+      reports the server's: after the text of a non-streaming reply, after the last token of a
+      stream (#447).
     * ``aclose()`` is a no-op shutdown hook.
 
     ``calls`` records which transport method ran, so tests can assert the endpoint that
@@ -78,6 +81,7 @@ class StubInferenceClient:
         per_token_delay_s: float = 0.0,
         error: Exception | None = None,
         on_stream_close: Callable[[], None] | None = None,
+        finish_reason: str | None = None,
     ) -> None:
         self._text = text
         self._healthy = healthy
@@ -85,6 +89,7 @@ class StubInferenceClient:
         self._per_token_delay_s = per_token_delay_s
         self._error = error
         self._on_stream_close = on_stream_close
+        self._finish_reason = finish_reason
         self.calls: list[str] = []
         self.call_kwargs: list[dict[str, Any]] = []
 
@@ -96,6 +101,7 @@ class StubInferenceClient:
         self.call_kwargs.append(kwargs)
         if self._error is not None:
             raise self._error
+        self._report_finish(kwargs)
         return self._text
 
     async def chat_completion(self, messages: list[dict[str, str]], **kwargs: Any) -> str:
@@ -103,6 +109,7 @@ class StubInferenceClient:
         self.call_kwargs.append(kwargs)
         if self._error is not None:
             raise self._error
+        self._report_finish(kwargs)
         return self._text
 
     async def completion_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
@@ -113,6 +120,7 @@ class StubInferenceClient:
                 if self._per_token_delay_s > 0:
                     await asyncio.sleep(self._per_token_delay_s)
                 yield token
+            self._report_finish(kwargs)
         finally:
             if self._on_stream_close is not None:
                 self._on_stream_close()
@@ -127,9 +135,15 @@ class StubInferenceClient:
                 if self._per_token_delay_s > 0:
                     await asyncio.sleep(self._per_token_delay_s)
                 yield token
+            self._report_finish(kwargs)
         finally:
             if self._on_stream_close is not None:
                 self._on_stream_close()
+
+    def _report_finish(self, kwargs: dict[str, Any]) -> None:
+        on_finish = kwargs.get("on_finish")
+        if self._finish_reason is not None and on_finish is not None:
+            on_finish(self._finish_reason)
 
     def _tokens(self) -> list[str]:
         if self._stream_tokens is not None:

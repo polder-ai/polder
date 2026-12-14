@@ -52,7 +52,8 @@ Response (`FusionResponse`):
   "citations": [{"snippetId": "wiki-1", "positions": [40]}],
   "invalidCitations": null,
   "uncited": false,
-  "droppedSnippetIds": null
+  "droppedSnippetIds": null,
+  "finishReason": "stop"
 }
 ```
 
@@ -81,6 +82,11 @@ Response (`FusionResponse`):
   and leaves them out of the source list. One snippet is always kept. The `synthesize_request`
   and `synthesize_stream_request` log lines carry `estimated_prompt_tokens` and
   `snippets_dropped` (numbers only).
+- `finishReason` is why the model stopped, as the inference server reports it: `length` when the
+  answer reached `maxTokens` (or the end of the context) and is cut off, `stop` when it ended by
+  itself or at a stop string. `null` when the server reported no reason, and on the
+  relevance-gate answer. The API gateway adds a note under a cut-off answer (#447). The
+  `synthesize_done` and `synthesize_stream_done` log lines carry it as `finish_reason`.
 - `persona` is optional: the assistant name the prompt introduces (see
   [Assistant persona](#assistant-persona)). Without it, fusion uses the configured
   `assistant.name`. An invalid name is a `422`.
@@ -102,7 +108,8 @@ Same request; the response is `text/event-stream` with one JSON event per `data:
 - `{"type": "token", "text": "..."}` for every generated chunk;
 - `{"type": "done", "citations": [...], "invalidCitations": [...], "uncited": false}` at the
   end, with citations and `uncited` computed on the complete streamed answer, and
-  `droppedSnippetIds` when snippets were left out (see `/synthesize`). Tokens get the same parenthesized-id, labeled-id, and slug
+  `droppedSnippetIds` when snippets were left out and `finishReason` when the server reported
+  one (see `/synthesize`). Tokens get the same parenthesized-id, labeled-id, and slug
   repairs as `/synthesize`, and removed slugs are listed in `invalidCitations`; a possible marker
   is held back until it is complete: an open `[` with up to 200 characters on the same line, so
   other bracketed text also waits for its `]`. Hallucinated citation-shaped markers are not removed from the

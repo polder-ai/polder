@@ -51,7 +51,7 @@ describe('IncognitoChatService', () => {
   let fusion: { synthesizeStream: jest.Mock };
   let filesystem: { search: jest.Mock };
 
-  const make = () => {
+  const make = (language: 'en' | 'nl' = 'en') => {
     const gateway = new GatewayService(
       new Map([
         ['confluence', { id: 'confluence', search: jest.fn().mockResolvedValue([]) }],
@@ -67,7 +67,7 @@ describe('IncognitoChatService', () => {
       fusion as unknown as FusionService,
       rerank,
       incognito as unknown as IncognitoService,
-      () => 'en',
+      () => language,
     );
   };
 
@@ -151,4 +151,37 @@ describe('IncognitoChatService', () => {
     expect(events.at(-1)).toMatchObject({ type: 'done', interrupted: true });
     expect(incognito.recordTurn).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'en' as const,
+      '\n\nThe answer was cut off at the length limit; ask about fewer documents or use Calculate in a project.',
+    ],
+    [
+      'nl' as const,
+      '\n\nHet antwoord is afgebroken bij de lengtegrens; vraag naar minder documenten of ' +
+        'gebruik Berekenen in een project.',
+    ],
+  ])(
+    'says under an answer fusion cut off that it was cut off (%s, #447)',
+    async (language, note) => {
+      for (const reason of ['length', 'stop', undefined] as const) {
+        incognito.recordTurn.mockClear();
+        fusionChunks = [
+          { type: 'token', text: 'The first [inc-0-1], the sec' },
+          { type: 'done', citations: [], ...(reason ? { finishReason: reason } : {}) },
+        ];
+        const events = await collect(
+          make(language).stream({ question: 'List them.' }, 'req-4', {
+            sessionId: SID,
+            sources: ['filesystem'],
+          }),
+        );
+        const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+        const expected = `The first [inc-0-1], the sec${reason === 'length' ? note : ''}`;
+        expect(text).toBe(expected);
+        expect(incognito.recordTurn).toHaveBeenCalledWith(SID, 'List them.', expected);
+      }
+    },
+  );
 });

@@ -634,7 +634,22 @@ export interface FusionResponse {
    * was read, and from a fusion service that predates the field.
    */
   droppedSnippetIds?: string[] | null;
+  /**
+   * Why the model stopped (#447): see FusionFinishReason. Absent or null when
+   * the inference server reported no reason, on the relevance-gate answer,
+   * and from a fusion service that predates the field.
+   */
+  finishReason?: FusionFinishReason | null;
 }
+
+/**
+ * Why the fusion model stopped (#447), as the inference server reports it:
+ *   - `length`: the answer reached fusion's `maxTokens` (or the end of the
+ *     context) and is cut off; the gateway adds a note under it;
+ *   - `stop`: the answer ended by itself or at a stop string.
+ * Mirrors `FinishReason` in services/fusion (llm.py).
+ */
+export type FusionFinishReason = 'stop' | 'length';
 
 /* ------------------------------------------------------------------ */
 /* Streaming SSE event contract for /api/chat/stream                   */
@@ -983,6 +998,8 @@ export interface FusionStreamChunk {
   uncited?: boolean;
   /** On `done`, only when snippets were left out: see FusionResponse.droppedSnippetIds. */
   droppedSnippetIds?: string[];
+  /** On `done`, when the inference server reported one: see FusionResponse.finishReason. */
+  finishReason?: FusionFinishReason;
   /** Present on `error`: fixed text, never the inference server's reply. */
   message?: string;
   /** On an `error` the model caused; absent on other errors. */

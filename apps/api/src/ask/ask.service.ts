@@ -17,6 +17,8 @@
  *      web app can show its own text)
  *   5. otherwise call the fusion service to synthesize a cited answer,
  *      passing threadSummary built from prior turns when applicable
+ *   5a. append the cut-off note when fusion reports the answer as cut off
+ *      (`finishReason: 'length'`, #447), then the coverage note, to the text
  *   6. persist the assistant message (with fusion's `uncited` flag) and bump
  *      thread counters; project snippets whose document was deleted while the
  *      answer was being made are left out (ProjectsService.persistLiveSnippets)
@@ -31,6 +33,7 @@ import type { AnswerCode, AskRequest, AskResponse, Snippet } from '@polder-ai/sh
 
 import {
   answerText,
+  cutOffText,
   DEFAULT_LANGUAGE,
   isAnswerText,
   GATEWAY_LANGUAGE,
@@ -179,12 +182,16 @@ export class AskService {
     const read = snippetsRead(fusionInputSnippets, fusionRes.droppedSnippetIds);
     // A project answer that used fewer documents than the project holds says so (#318), and an
     // answer from All sources that rerank or fusion left documents out of (#418).
+    // An answer the model stopped at fusion's maxTokens says so first, next to its broken last
+    // line (#447).
     const language = readSetting(this.language);
-    const note = isAnswerText(fusionRes.answer, language)
-      ? ((await projectCoverageNote(this.projects, req.projectId, read, language)) ??
-        sourcesCoverageNote(req.projectId, fan.snippets, read, language))
-      : undefined;
-    if (note !== undefined) fusionRes.answer += note;
+    if (isAnswerText(fusionRes.answer, language)) {
+      const note =
+        (await projectCoverageNote(this.projects, req.projectId, read, language)) ??
+        sourcesCoverageNote(req.projectId, fan.snippets, read, language);
+      if (fusionRes.finishReason === 'length') fusionRes.answer += cutOffText(language);
+      if (note !== undefined) fusionRes.answer += note;
+    }
 
     if (threadId) {
       const assistantThreadId = threadId;

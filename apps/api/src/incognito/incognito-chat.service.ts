@@ -22,6 +22,7 @@ import type {
   AgentSource,
   Citation,
   DoneEvent,
+  FusionFinishReason,
   IncognitoAskRequest,
   RetrievalSource,
   Snippet,
@@ -32,8 +33,10 @@ import { NO_RESULTS_ANSWER_CODE } from '../ask/ask.service';
 import { snippetsRead } from '../ask/project-retrieval';
 import {
   answerText,
+  cutOffText,
   DEFAULT_LANGUAGE,
   GATEWAY_LANGUAGE,
+  isAnswerText,
   type Language,
 } from '../common/answer-texts';
 import { readSetting, type SettingSource } from '../common/setting-source';
@@ -182,10 +185,24 @@ export class IncognitoChatService {
         let uncited = false;
         // Snippets fusion left out of the prompt (#381): not in the source list.
         let droppedSnippetIds: string[] | undefined;
+        // `length` when fusion's model stopped at its maxTokens (#447).
+        let finishReason: FusionFinishReason | undefined;
         let failed = false;
         const fusionStart = Date.now();
 
         const finish = (): void => {
+          // A cut-off answer says so, as in ChatStreamService; the note is part of the answer.
+          const language = readSetting(this.language);
+          if (
+            finishReason === 'length' &&
+            !interrupted &&
+            !failed &&
+            isAnswerText(answer.join(''), language)
+          ) {
+            const note = cutOffText(language);
+            answer.push(note);
+            subscriber.next({ type: 'token', text: note });
+          }
           const done: DoneEvent = {
             type: 'done',
             citations,
@@ -228,6 +245,7 @@ export class IncognitoChatService {
                 invalidCitations = chunk.invalidCitations;
                 uncited = chunk.uncited === true;
                 droppedSnippetIds = chunk.droppedSnippetIds;
+                finishReason = chunk.finishReason;
               } else if (chunk.type === 'error') {
                 if (answer.length > 0) {
                   interrupted = true;

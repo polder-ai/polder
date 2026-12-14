@@ -29,7 +29,10 @@
  *      emit `fusion.streaming` once, forward each token, accumulate them, then
  *      transform the terminal `done` chunk into a DoneEvent enriched with
  *      full meta + the persisted thread + messageId; fusion's `uncited` flag
- *      is passed on and persisted (never set on the `no_results` answer)
+ *      is passed on and persisted (never set on the `no_results` answer). An
+ *      answer fusion reports as cut off (`finishReason: 'length'`, #447) gets
+ *      the cut-off note after its text, before the coverage note; both are
+ *      sent as tokens and stored with the answer
  *   7. on any unrecoverable error: emit a fatal `error` event and complete
  *
  * A fusion `error` before any token is a `fusion_error`, or a
@@ -73,6 +76,7 @@ import type {
   Citation,
   DoneEvent,
   ErrorEvent,
+  FusionFinishReason,
   RetrievalSource,
   Snippet,
   StreamErrorCode,
@@ -92,6 +96,7 @@ import {
 } from '../ask/project-retrieval';
 import {
   answerText,
+  cutOffText,
   DEFAULT_LANGUAGE,
   isAnswerText,
   GATEWAY_LANGUAGE,
@@ -443,6 +448,8 @@ export class ChatStreamService {
           let uncited = false;
           // Fusion's `droppedSnippetIds` from its done chunk: snippets the model never read (#381).
           let droppedSnippetIds: string[] | undefined;
+          // Fusion's `finishReason` from its done chunk: `length` when the answer is cut off (#447).
+          let finishReason: FusionFinishReason | undefined;
 
           // The project's document count is fetched before fusion starts, so the note is ready
           // when the stream ends and nothing awaits at the end (a client that leaves in that
@@ -465,17 +472,19 @@ export class ChatStreamService {
             // the model's text so every citation position stays valid (#318). Under All
             // sources, the note says when rerank or fusion left out documents that were found
             // (#418). Not on an interrupted, failed or empty answer.
+            // An answer the model stopped at fusion's maxTokens says so first, next to its
+            // broken last line (#447).
+            const isAnswer =
+              !interrupted && !fusionFailed && isAnswerText(assistantBuf.join(''), language);
+            const notes: string[] = [];
+            if (isAnswer && finishReason === 'length') notes.push(cutOffText(language));
             const coverageNote =
               projectCoverageText(req.projectId, read, projectTotal, language) ??
               sourcesCoverageNote(req.projectId, found, read, language);
-            if (
-              coverageNote !== undefined &&
-              !interrupted &&
-              !fusionFailed &&
-              isAnswerText(assistantBuf.join(''), language)
-            ) {
-              assistantBuf.push(coverageNote);
-              subscriber.next({ type: 'token', text: coverageNote });
+            if (isAnswer && coverageNote !== undefined) notes.push(coverageNote);
+            for (const note of notes) {
+              assistantBuf.push(note);
+              subscriber.next({ type: 'token', text: note });
             }
             const accumulated = assistantBuf.join('');
             // A partial answer has no citations by construction; it is
@@ -535,6 +544,7 @@ export class ChatStreamService {
                   invalidCitations = chunk.invalidCitations;
                   uncited = chunk.uncited === true;
                   droppedSnippetIds = chunk.droppedSnippetIds;
+                  finishReason = chunk.finishReason;
                 } else if (chunk.type === 'error') {
                   const message = chunk.message ?? 'fusion service error';
                   if (assistantBuf.length > 0) {

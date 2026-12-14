@@ -117,25 +117,51 @@ export function sourcesCoverageText(language: Language, used: number): string {
 }
 
 /**
- * `text` without a trailing coverage note of any language (see coverageText and
- * sourcesCoverageText). Used where an answer is fed back to the model as history: the note
- * describes the earlier retrieval, and the model would repeat it.
+ * The note under an answer that fusion's model stopped at `fusion.maxTokens` (#447): fusion
+ * reports `finishReason: 'length'`, and the answer ends mid-sentence. "Calculate" is the name of
+ * the composer's Calculate action in the web app (chat.json `calculate`).
  */
-export function stripCoverageNote(text: string): string {
-  const templates = [
-    ...Object.values(COVERAGE_TEXTS),
-    ...Object.values(SOURCES_COVERAGE_TEXTS).flatMap((t) => [t.one, t.other]),
-  ];
-  for (const template of templates) {
-    const pattern = new RegExp(
+const CUT_OFF_TEXTS: Readonly<Record<Language, string>> = {
+  en: 'The answer was cut off at the length limit; ask about fewer documents or use Calculate in a project.',
+  nl: 'Het antwoord is afgebroken bij de lengtegrens; vraag naar minder documenten of gebruik Berekenen in een project.',
+};
+
+/**
+ * The note of CUT_OFF_TEXTS, as its own paragraph. It goes right after the model's text, before
+ * a coverage note, so it is read next to the broken last line.
+ */
+export function cutOffText(language: Language): string {
+  return `\n\n${CUT_OFF_TEXTS[language]}`;
+}
+
+/** Each note the gateway appends to an answer, as a pattern for its trailing paragraph. */
+const NOTE_PATTERNS: readonly RegExp[] = [
+  ...Object.values(COVERAGE_TEXTS),
+  ...Object.values(SOURCES_COVERAGE_TEXTS).flatMap((t) => [t.one, t.other]),
+  ...Object.values(CUT_OFF_TEXTS),
+].map(
+  (template) =>
+    new RegExp(
       `\\n\\n${template
         .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         .replace('\\{used\\}', '\\d+')
         .replace('\\{total\\}', '\\d+')}$`,
-    );
-    if (pattern.test(text)) return text.replace(pattern, '');
+    ),
+);
+
+/**
+ * `text` without the trailing notes the gateway appended, in any language: the coverage note
+ * (see coverageText and sourcesCoverageText) and the cut-off note (see cutOffText), which can
+ * both be there. Used where an answer is fed back to the model as history: the notes describe
+ * the earlier answer, and the model would repeat them.
+ */
+export function stripCoverageNote(text: string): string {
+  let stripped = text;
+  for (;;) {
+    const pattern = NOTE_PATTERNS.find((p) => p.test(stripped));
+    if (pattern === undefined) return stripped;
+    stripped = stripped.replace(pattern, '');
   }
-  return text;
 }
 
 /**

@@ -34,6 +34,7 @@ import {
   seedProject,
   threadsOn,
 } from '../ask/project-retrieval.test-utils';
+import type { Language } from '../common/answer-texts';
 import type { FusionService } from '../fusion/fusion.service';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
@@ -145,6 +146,7 @@ describe('POST /api/chat/stream — project questions', () => {
   async function boot(
     enabled = true,
     stream: (q: string, snippets: Snippet[]) => Observable<FusionStreamChunk> = answerStream(),
+    language?: Language,
   ): Promise<void> {
     const served = projectsOn(ds, agent, threads, { enabled });
     const g = gatewayWithoutAgents();
@@ -157,7 +159,7 @@ describe('POST /api/chat/stream — project questions', () => {
       passthroughRerank,
       threads,
       passthroughRelevance,
-      undefined,
+      language,
       undefined,
       served,
     );
@@ -366,6 +368,58 @@ describe('POST /api/chat/stream — project questions', () => {
     expect(text).toBe('The budget is fictional [prj-0-3].');
     expect(done(events).snippets).toHaveLength(2);
   });
+
+  it.each([
+    [
+      'en' as const,
+      '\n\nThe answer was cut off at the length limit; ask about fewer documents or use Calculate in a project.',
+      '\n\nThis answer uses 1 of the 2 documents in this project.',
+    ],
+    [
+      'nl' as const,
+      '\n\nHet antwoord is afgebroken bij de lengtegrens; vraag naar minder documenten of gebruik ' +
+        'Berekenen in een project.',
+      '\n\nDit antwoord gebruikt 1 van de 2 documenten in dit project.',
+    ],
+  ])(
+    'says under an answer fusion cut off at the length limit that it was cut off (%s, #447)',
+    async (language, cutOff, coverage) => {
+      for (const reason of ['length', 'stop', undefined] as const) {
+        const stream = (_q: string, snippets: Snippet[]): Observable<FusionStreamChunk> =>
+          of<FusionStreamChunk[]>(
+            { type: 'token', text: `The first report [${snippets[0].id}], the sec` },
+            {
+              type: 'done',
+              citations: [{ snippetId: snippets[0].id, positions: [17] }],
+              ...(reason ? { finishReason: reason } : {}),
+            },
+          );
+        await app?.close();
+        await boot(true, stream, language);
+        const { projectId, documentId } = await seedProject(projects, USER_A);
+        await projects.upload(USER_A, projectId, {
+          originalName: 'Synthetic second.txt',
+          buffer: syntheticFile('txt', 'second'),
+        });
+        agent.search.mockResolvedValue([
+          { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+        ]);
+
+        const res = await post({ question: 'List the reports.', projectId });
+
+        const events = parseSse(res.text);
+        const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+        // Only `length` adds the note: first, next to the broken line, then the coverage note.
+        const note = reason === 'length' ? cutOff : '';
+        expect(text).toBe(`The first report [prj-0-3], the sec${note}${coverage}`);
+        // Stored with the answer, as the web app shows it after a reload.
+        const assistant = await ds
+          .getRepository(MessageEntity)
+          .findOneByOrFail({ role: 'assistant', content: text });
+        expect(assistant.content).toBe(text);
+      }
+    },
+  );
 
   it('adds no coverage note to an answer that failed or found nothing (#318)', async () => {
     const abstain = 'No information found in the sources.';

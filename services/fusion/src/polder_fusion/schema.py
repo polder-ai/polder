@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
+from .llm import FinishReason
 from .persona import normalize_assistant_name
 
 #: Agent ids are lowercase: a letter, then letters, digits, and hyphens.
@@ -107,6 +108,10 @@ class FusionResponse(BaseModel):
     # read them, so the answer cannot cite them; the gateway counts the documents the answer used
     # without them. None when every snippet was read (and from a fusion that predates the field).
     droppedSnippetIds: list[str] | None = None
+    # Why the model stopped (#447): ``length`` when the answer reached ``fusion.max_tokens`` and is
+    # cut off (the gateway then says so under it), ``stop`` when it ended by itself. None when the
+    # inference server reported no reason, and on the abstain answer the relevance gate gives.
+    finishReason: FinishReason | None = None
 
 
 class FusionStreamChunk(BaseModel):
@@ -118,7 +123,8 @@ class FusionStreamChunk(BaseModel):
     event that the model caused (see ``FusionErrorCode``); ``message`` is then fixed text, never
     the inference server's reply. ``dropped_snippet_ids`` (``droppedSnippetIds`` on the wire) is
     set on ``done`` only, and only when snippets were left out (see
-    ``FusionResponse.droppedSnippetIds``).
+    ``FusionResponse.droppedSnippetIds``). ``finish_reason`` (``finishReason`` on the wire) is set
+    on ``done`` only, when the inference server reported one (see ``FusionResponse.finishReason``).
     """
 
     type: Literal["token", "done", "error"]
@@ -127,6 +133,7 @@ class FusionStreamChunk(BaseModel):
     invalid_citations: list[str] | None = Field(default=None, alias="invalidCitations")
     uncited: bool | None = None
     dropped_snippet_ids: list[str] | None = Field(default=None, alias="droppedSnippetIds")
+    finish_reason: FinishReason | None = Field(default=None, alias="finishReason")
     message: str | None = None
     code: FusionErrorCode | None = None
 

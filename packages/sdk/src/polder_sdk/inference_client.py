@@ -23,6 +23,14 @@ Prefill progress
     The chunks carry no text and the parsers skip them; they keep the connection
     alive, so the timeout measures silence instead of prefill time.
 
+Finish reason
+    Every completion method takes an optional ``on_finish`` callback. It is called with the
+    server's finish reason when the reply reports one: ``"length"`` when generation stopped at
+    ``max_tokens`` (or at the end of the context), ``"stop"`` at the end of the answer or at a
+    stop string. llama-server sends it as ``choices[0].finish_reason``, on the last chunk of a
+    stream; its native ``stop_type`` and ``stopped_limit`` fields are read as a fallback. The
+    return values stay plain text, so callers that do not pass the callback see no change.
+
 Why a shared module
     Every consumer talks to the inference server the same way: same wire
     format, same error mapping, same streaming behavior. Keeping that in one
@@ -56,7 +64,7 @@ API key
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from types import TracebackType
 from typing import Any
@@ -202,6 +210,42 @@ def _completion_text(chunk: dict[str, Any]) -> str | None:
     return text if isinstance(text, str) else None
 
 
+#: Callback that receives the server's finish reason (see "Finish reason").
+FinishCallback = Callable[[str], None]
+
+
+def _finish_reason(data: Any) -> str | None:
+    """The finish reason of a completion body or stream chunk, or None when it has none.
+
+    ``choices[0].finish_reason`` (OpenAI format, both endpoints); else llama-server's native
+    ``stop_type`` (``limit`` is ``length``, ``eos`` and ``word`` are ``stop``) or
+    ``stopped_limit``. ``truncated`` is not read: it reports a prompt that was cut, not an
+    answer.
+    """
+    if not isinstance(data, dict):
+        return None
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        reason = choices[0].get("finish_reason")
+        if isinstance(reason, str) and reason:
+            return reason
+    stop_type = data.get("stop_type")
+    if stop_type == "limit" or data.get("stopped_limit") is True:
+        return "length"
+    if stop_type in ("eos", "word"):
+        return "stop"
+    return None
+
+
+def _report_finish(data: Any, on_finish: FinishCallback | None) -> None:
+    """Call ``on_finish`` with the finish reason of ``data`` when both are there."""
+    if on_finish is None:
+        return
+    reason = _finish_reason(data)
+    if reason is not None:
+        on_finish(reason)
+
+
 # --- Sync client ------------------------------------------------------------
 
 
@@ -271,6 +315,7 @@ class InferenceClient:
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
         seed: int | None = None,
+        on_finish: FinishCallback | None = None,
     ) -> str:
         """Run a non-streaming completion and return the full assistant
         message text. Raises InferenceError on non-2xx."""
@@ -295,7 +340,9 @@ class InferenceClient:
             data = r.json()
         except json.JSONDecodeError as exc:
             raise InferenceError(f"invalid JSON: {exc}") from exc
-        return _chat_message_text(data)
+        text = _chat_message_text(data)
+        _report_finish(data, on_finish)
+        return text
 
     def chat_completion_stream(
         self,
@@ -306,6 +353,7 @@ class InferenceClient:
         stop: list[str] | None = None,
         seed: int | None = None,
         return_progress: bool = False,
+        on_finish: FinishCallback | None = None,
     ) -> Iterator[str]:
         """Yield incremental token text as the server emits it. Raises
         InferenceError on non-2xx after the connection is opened.
@@ -338,6 +386,7 @@ class InferenceClient:
                 chunk = _parse_sse_line(line)
                 if chunk is None:
                     continue
+                _report_finish(chunk, on_finish)
                 text = _delta_text(chunk)
                 if text:
                     yield text
@@ -350,6 +399,7 @@ class InferenceClient:
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
         seed: int | None = None,
+        on_finish: FinishCallback | None = None,
     ) -> str:
         """Raw /v1/completions (single prompt string). Used by callers
         that build their own structured prompt envelope and don't want
@@ -381,6 +431,7 @@ class InferenceClient:
         text = choices[0].get("text") if isinstance(choices[0], dict) else None
         if not isinstance(text, str):
             raise InferenceError("missing choices[0].text")
+        _report_finish(data, on_finish)
         return text
 
     def completion_stream(
@@ -392,6 +443,7 @@ class InferenceClient:
         stop: list[str] | None = None,
         seed: int | None = None,
         return_progress: bool = False,
+        on_finish: FinishCallback | None = None,
     ) -> Iterator[str]:
         """Streaming counterpart of completion()."""
         body = _completion_payload(
@@ -422,6 +474,7 @@ class InferenceClient:
                 chunk = _parse_sse_line(line)
                 if chunk is None:
                     continue
+                _report_finish(chunk, on_finish)
                 text = _completion_text(chunk)
                 if text:
                     yield text
@@ -494,6 +547,7 @@ class AsyncInferenceClient:
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
         seed: int | None = None,
+        on_finish: FinishCallback | None = None,
     ) -> str:
         body = _payload(
             messages,
@@ -516,7 +570,9 @@ class AsyncInferenceClient:
             data = r.json()
         except json.JSONDecodeError as exc:
             raise InferenceError(f"invalid JSON: {exc}") from exc
-        return _chat_message_text(data)
+        text = _chat_message_text(data)
+        _report_finish(data, on_finish)
+        return text
 
     async def chat_completion_stream(
         self,
@@ -527,6 +583,7 @@ class AsyncInferenceClient:
         stop: list[str] | None = None,
         seed: int | None = None,
         return_progress: bool = False,
+        on_finish: FinishCallback | None = None,
     ) -> AsyncIterator[str]:
         body = _payload(
             messages,
@@ -556,6 +613,7 @@ class AsyncInferenceClient:
                 chunk = _parse_sse_line(line)
                 if chunk is None:
                     continue
+                _report_finish(chunk, on_finish)
                 text = _delta_text(chunk)
                 if text:
                     yield text
@@ -568,6 +626,7 @@ class AsyncInferenceClient:
         temperature: float = DEFAULT_TEMPERATURE,
         stop: list[str] | None = None,
         seed: int | None = None,
+        on_finish: FinishCallback | None = None,
     ) -> str:
         """Raw /v1/completions (single prompt string)."""
         body = _completion_payload(
@@ -597,6 +656,7 @@ class AsyncInferenceClient:
         text = choices[0].get("text") if isinstance(choices[0], dict) else None
         if not isinstance(text, str):
             raise InferenceError("missing choices[0].text")
+        _report_finish(data, on_finish)
         return text
 
     async def completion_stream(
@@ -608,6 +668,7 @@ class AsyncInferenceClient:
         stop: list[str] | None = None,
         seed: int | None = None,
         return_progress: bool = False,
+        on_finish: FinishCallback | None = None,
     ) -> AsyncIterator[str]:
         """Streaming counterpart of completion()."""
         body = _completion_payload(
@@ -638,6 +699,7 @@ class AsyncInferenceClient:
                 chunk = _parse_sse_line(line)
                 if chunk is None:
                     continue
+                _report_finish(chunk, on_finish)
                 text = _completion_text(chunk)
                 if text:
                     yield text

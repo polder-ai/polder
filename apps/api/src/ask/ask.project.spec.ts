@@ -26,6 +26,7 @@ import {
   requestAs,
   testSettings,
 } from '../access/access.test-utils';
+import type { Language } from '../common/answer-texts';
 import type { FusionService } from '../fusion/fusion.service';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
@@ -97,7 +98,7 @@ describe('AskController — project questions', () => {
     if (ds?.isInitialized) await ds.destroy();
   });
 
-  function build(enabled = true): void {
+  function build(enabled = true, language?: Language): void {
     projects = projectsOn(ds, agent, threads, { enabled });
     const g = gatewayWithoutAgents();
     agents = g.agents;
@@ -114,7 +115,7 @@ describe('AskController — project questions', () => {
       fusion,
       passthroughRerank,
       threads,
-      undefined,
+      language,
       undefined,
       projects,
     );
@@ -252,6 +253,59 @@ describe('AskController — project questions', () => {
       .findOneByOrFail({ role: 'assistant', content: res.answer });
     expect((JSON.parse(message.snippets) as Snippet[]).map((s) => s.id)).toEqual(['prj-0-3']);
   });
+
+  it.each([
+    [
+      'en' as const,
+      '\n\nThe answer was cut off at the length limit; ask about fewer documents or use Calculate in a project.',
+      '\n\nThis answer uses 1 of the 2 documents in this project.',
+    ],
+    [
+      'nl' as const,
+      '\n\nHet antwoord is afgebroken bij de lengtegrens; vraag naar minder documenten of gebruik ' +
+        'Berekenen in een project.',
+      '\n\nDit antwoord gebruikt 1 van de 2 documenten in dit project.',
+    ],
+  ])(
+    'says under an answer fusion cut off at the length limit that it was cut off (%s, #447)',
+    async (language, cutOff, coverage) => {
+      build(true, language);
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      await projects.upload(USER_A, projectId, {
+        originalName: 'Synthetic second.txt',
+        buffer: syntheticFile('txt', 'second'),
+      });
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+      const answer = (finishReason: 'stop' | 'length' | null) =>
+        synthesize.mockImplementationOnce(async (_q: string, snippets: Snippet[]) => ({
+          response: {
+            answer: `The first report [${snippets[0].id}], the sec`,
+            citations: [{ snippetId: snippets[0].id, positions: [17] }],
+            finishReason,
+          },
+          fusionLatencyMs: 7,
+        }));
+
+      answer('length');
+      const res = await controller.post({ question: 'List the reports.', projectId }, req(USER_A));
+      // The cut-off note first, next to the broken line, then the coverage note.
+      expect(res.answer).toBe(`The first report [prj-0-3], the sec${cutOff}${coverage}`);
+      await ds
+        .getRepository(MessageEntity)
+        .findOneByOrFail({ role: 'assistant', content: res.answer });
+
+      for (const reason of ['stop', null] as const) {
+        answer(reason);
+        const ended = await controller.post(
+          { question: 'List the reports.', projectId },
+          req(USER_A),
+        );
+        expect(ended.answer).toBe(`The first report [prj-0-3], the sec${coverage}`);
+      }
+    },
+  );
 
   it('a document deleted while the answer is made leaves no snippet in the thread', async () => {
     const { projectId, documentId } = await seedProject(projects, USER_A);

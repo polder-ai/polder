@@ -16,9 +16,11 @@ Public API
     ``generate_stream(client, prompt, ...) -> AsyncGenerator[str, None]``
         The same over raw ``/v1/completions`` (``inference_mode: completion``).
 
-All four take ``temperature`` and ``seed``. The endpoints pass ``fusion.temperature`` and
-``fusion.seed``; the defaults here are the SDK's, for other callers. A ``seed`` of ``None`` is
-not sent.
+All four take ``temperature``, ``seed`` and ``on_finish``. The endpoints pass
+``fusion.temperature`` and ``fusion.seed``; the defaults here are the SDK's, for other callers.
+A ``seed`` of ``None`` is not sent. ``on_finish`` receives the server's finish reason (#447); the
+endpoints pass a :class:`FinishRecorder`, which keeps it as a :data:`FinishReason`, so an
+answer cut off at ``max_tokens`` can say so.
 
 Every failure propagates: an ``InferenceError`` (a non-2xx or malformed reply), a timeout, or an
 unreachable server. The endpoints turn it into an error, never into an empty answer the gateway
@@ -33,14 +35,22 @@ import logging
 import re
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
+from typing import Literal
 
-from polder_sdk.inference_client import DEFAULT_TEMPERATURE, AsyncInferenceClient, InferenceError
+from polder_sdk.inference_client import (
+    DEFAULT_TEMPERATURE,
+    AsyncInferenceClient,
+    FinishCallback,
+    InferenceError,
+)
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "AsyncInferenceClient",
     "ContextOverflow",
+    "FinishReason",
+    "FinishRecorder",
     "InferenceError",
     "context_overflow",
     "generate",
@@ -70,6 +80,7 @@ async def generate(
     stop: list[str] | None = None,
     temperature: float = DEFAULT_TEMPERATURE,
     seed: int | None = None,
+    on_finish: FinishCallback | None = None,
 ) -> str:
     """Run a non-streaming raw completion (``inference_mode: completion``).
 
@@ -78,7 +89,12 @@ async def generate(
     ``httpx.TransportError`` for a server that is gone.
     """
     return await client.completion(
-        prompt, max_tokens=max_tokens, temperature=temperature, stop=stop or None, seed=seed
+        prompt,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        stop=stop or None,
+        seed=seed,
+        on_finish=on_finish,
     )
 
 
@@ -89,6 +105,7 @@ async def generate_chat(
     stop: list[str] | None = None,
     temperature: float = DEFAULT_TEMPERATURE,
     seed: int | None = None,
+    on_finish: FinishCallback | None = None,
 ) -> str:
     """Chat counterpart of :func:`generate` (``inference_mode: chat``), with the same errors.
 
@@ -101,7 +118,29 @@ async def generate_chat(
         temperature=temperature,
         stop=stop or None,
         seed=seed,
+        on_finish=on_finish,
     )
+
+
+#: Why the model stopped (#447): ``length`` when the answer reached ``max_tokens`` (or the end of
+#: the context) and is cut off, ``stop`` when it ended by itself or at a stop string. Mirrors
+#: ``FusionFinishReason`` in ``@polder-ai/shared-types``.
+FinishReason = Literal["stop", "length"]
+
+
+class FinishRecorder:
+    """``on_finish`` callback that keeps the last finish reason the server reported.
+
+    ``reason`` is None until the server reports one (an older server, or a stream that was
+    cancelled before its last chunk). Any reason other than ``length`` counts as ``stop``: only
+    ``length`` means the answer is cut off.
+    """
+
+    def __init__(self) -> None:
+        self.reason: FinishReason | None = None
+
+    def __call__(self, raw: str) -> None:
+        self.reason = "length" if raw == "length" else "stop"
 
 
 @dataclass(frozen=True)
@@ -167,6 +206,7 @@ def generate_stream(
     temperature: float = DEFAULT_TEMPERATURE,
     seed: int | None = None,
     cancel_event: asyncio.Event | None = None,
+    on_finish: FinishCallback | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream a raw completion (``inference_mode: completion``).
 
@@ -180,6 +220,7 @@ def generate_stream(
             stop=stop or None,
             seed=seed,
             return_progress=True,
+            on_finish=on_finish,
         ),
         cancel_event,
     )
@@ -193,6 +234,7 @@ def generate_chat_stream(
     temperature: float = DEFAULT_TEMPERATURE,
     seed: int | None = None,
     cancel_event: asyncio.Event | None = None,
+    on_finish: FinishCallback | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream a chat completion (``inference_mode: chat``).
 
@@ -206,6 +248,7 @@ def generate_chat_stream(
             stop=stop or None,
             seed=seed,
             return_progress=True,
+            on_finish=on_finish,
         ),
         cancel_event,
     )
