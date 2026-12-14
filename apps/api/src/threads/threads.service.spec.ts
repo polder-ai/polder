@@ -269,6 +269,21 @@ describe('ThreadsService', () => {
     expect(summary).toContain('Previous answer: first answer');
   });
 
+  it('buildThreadSummary leaves the history out for a repeated question (#420)', async () => {
+    const { svc } = buildSvc(ds);
+    const t = await svc.create('user-a');
+    const question = 'What is the notice period of the cleaning contract?';
+    await svc.persistMessage({ threadId: t.id, role: 'user', content: question });
+    await svc.persistMessage({ threadId: t.id, role: 'assistant', content: 'Six months [c-1].' });
+    expect(
+      await svc.buildThreadSummary(t.id, 'what is the notice period of the cleaning contract'),
+    ).toBeUndefined();
+    const followUp = await svc.buildThreadSummary(t.id, 'And who has to sign the notice?');
+    expect(followUp).toContain('Previous answer: Six months [c-1].');
+    // Without the new question (older callers), the history is always there.
+    expect(await svc.buildThreadSummary(t.id)).toBe(followUp);
+  });
+
   describe('purgeProjectSnippets', () => {
     const PID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';

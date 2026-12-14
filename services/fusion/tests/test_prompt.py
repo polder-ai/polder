@@ -292,6 +292,65 @@ def test_previous_answer_cannot_close_its_envelope() -> None:
     assert "&lt;/previous_answer&gt;" in prompt
 
 
+#: A phrase of each answer-quality rule (#418, #419, #420), per language.
+ANSWER_RULES = {
+    "en": {
+        "previous_answer": "<previous_answer> only helps you understand the question.",
+        "earlier_answer": "never mention an earlier answer",
+        "partial_only": "Only when part of the question stays unanswered",
+        "complete_example": "the example answer above is complete as it is",
+        "count": "Say that it is based on the sources shown",
+        "calculate": "Calculate in a project covers all documents",
+    },
+    "nl": {
+        "previous_answer": "<previous_answer> helpt alleen om de vraag te begrijpen.",
+        "earlier_answer": "verwijs nooit naar een eerder antwoord",
+        "partial_only": "Alleen wanneer een deel van de vraag onbeantwoord",
+        "complete_example": "het voorbeeldantwoord hierboven is zo compleet",
+        "count": "Zeg dat het gebaseerd is op de getoonde bronnen",
+        "calculate": "Berekenen in een project alle documenten meeneemt",
+    },
+}
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_previous_answer_only_helps_to_understand_the_question(language: str) -> None:
+    """#420: a small model treated the previous answer as a source ("it was named in the
+    earlier version of the answer"). The rule names the envelope the prompt really uses."""
+    prompt = system_prompt(language)
+    rules = ANSWER_RULES[language]
+    assert rules["previous_answer"] in prompt
+    assert rules["earlier_answer"] in prompt
+    envelope = build_prompt("Q?", [], thread_summary="Previous answer: A.", language=language)
+    assert "<previous_answer>\n" in envelope
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_scope_sentence_is_only_for_a_partial_answer(language: str) -> None:
+    """#419: the old rule showed a scope sentence ("the sources cover X, not Y") as a template,
+    and a small model added it to nearly every answer. The rule now asks for it only when part
+    of the question stays unanswered, and points at the citation example as a complete answer.
+    """
+    prompt = system_prompt(language)
+    rules = ANSWER_RULES[language]
+    assert rules["partial_only"] in prompt
+    assert rules["complete_example"] in prompt
+    assert "the sources cover X, not Y" not in prompt
+    assert "de bronnen behandelen wel X, niet Y" not in prompt
+    # The example the rule points at comes before it.
+    assert prompt.find(CITATION_FORM_EXAMPLES[language]) < prompt.find(rules["complete_example"])
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_a_count_is_said_to_rest_on_the_sources_shown(language: str) -> None:
+    """#418: under All sources the gateway keeps only the best few snippets, so a count, total,
+    or maximum from them may be incomplete; the answer says so and points to Calculate."""
+    prompt = system_prompt(language)
+    rules = ANSWER_RULES[language]
+    assert rules["count"] in prompt
+    assert rules["calculate"] in prompt
+
+
 def test_a_snippet_is_also_cut_by_characters() -> None:
     # Numeric tables and Dutch text take more tokens per word than the word heuristic assumes.
     dense = " ".join(["1234567890123456"] * 400)  # 400 words of 16 characters

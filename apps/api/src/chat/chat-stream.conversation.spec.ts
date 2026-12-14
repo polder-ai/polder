@@ -410,6 +410,49 @@ describe('POST /api/chat/stream — the files of a chat (#413)', () => {
     );
   });
 
+  it('under All sources, says when rerank left out documents that were found (#418)', async () => {
+    confluence.mockResolvedValue([
+      confluenceSnippet(1),
+      confluenceSnippet(2),
+      confluenceSnippet(3),
+    ]);
+    const rerank = jest.fn(async (_q: string, snippets: Snippet[]) => ({
+      snippets: snippets.slice(0, 2),
+      applied: true,
+      latencyMs: 1,
+    }));
+    await boot({ rerank: { rerank, topKAfterRerank: 2 } as unknown as RerankService });
+    const threadId = (await threads.create(USER_A)).id;
+
+    const res = await post({ question: QUESTION, threadId });
+
+    const events = parseSse(res.text);
+    const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+    const note = '\n\nThis answer uses the 2 best-matching documents; more documents were found.';
+    expect(text).toBe(`An answer [conf-1].${note}`);
+    expect(done(events).citations).toEqual([{ snippetId: 'conf-1', positions: [10] }]);
+    const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
+    expect(assistant.content).toBe(text);
+    // The note describes that retrieval only: the next question's history leaves it out.
+    expect(await threads.buildThreadSummary(threadId)).toContain(
+      'Previous answer: An answer [conf-1].',
+    );
+    expect(await threads.buildThreadSummary(threadId)).not.toContain('best-matching');
+  });
+
+  it('adds no All-sources note when rerank left no document out (#418)', async () => {
+    confluence.mockResolvedValue([confluenceSnippet(1), confluenceSnippet(2)]);
+    await boot();
+    const threadId = (await threads.create(USER_A)).id;
+
+    const res = await post({ question: QUESTION, threadId });
+
+    const text = parseSse(res.text)
+      .flatMap((e) => (e.type === 'token' ? [e.text] : []))
+      .join('');
+    expect(text).toBe('An answer [conf-1].');
+  });
+
   it('a thread made before its first question takes its title from that question', async () => {
     await boot();
     const { threadId } = await chatWithFile();

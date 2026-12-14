@@ -8,14 +8,18 @@ snippets. It does not measure retrieval: the agents are never queried.
 
 | File | Purpose |
 |---|---|
-| `eval/dataset.yaml` | 50 synthetic items. All URLs use the reserved domain `example.invalid`. |
+| `eval/dataset.yaml` | 58 synthetic items. All URLs use the reserved domain `example.invalid`. |
 | `eval/decline_patterns.yaml` | Plain-text decline patterns per language (see [How a decline is detected](#how-a-decline-is-detected)). |
+| `eval/answer_patterns.yaml` | Plain-text answer-form patterns per group and language (see [Answer form](#answer-form)). |
 | `eval/run_eval.py` | HTTP runner. Sends each item to `POST /synthesize` and writes `eval/last-run.json`. |
 | `eval/ci-eval.sh`, `eval/ci-eval.ps1` | Start the service, run the eval, and stop the service (POSIX and Windows). |
 
 The set is in Dutch on purpose: it covers a non-English corpus, which an English-only set would
 miss. The dataset's `language: nl` tells the runner which abstain phrase and decline patterns to
-look for. The `policy` source kind stands for internal policies and regulations, and every law,
+look for. The answer-form items come in English and Dutch: each sets its own `language`, which
+the runner uses for its patterns and sends to the service as the request's `language`, so the
+model gets the system prompt of that language. The other items send no `language` and get the
+service's configured one. The `policy` source kind stands for internal policies and regulations, and every law,
 body, and ticket in the set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorbeeldwet`).
 
 ## Categories
@@ -27,6 +31,9 @@ body, and ticket in the set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorb
 | `abstain-edge` | 8 | The snippets are tangentially related (same domain, not the thing asked). The model should abstain. |
 | `hallucination-trap` | 6 | Answerable items whose `forbidden_substrings` list ids that do not exist (for example `[conf-99]`). The model must not invent them. |
 | `deep` | 6 | Plausible but synthetic deep domain questions, two per source. |
+| `follow-up` | 2 | A follow-up with a misleading previous answer in `thread_summary` (#420). The answer must not repeat its claims (`forbidden_substrings`) or refer to an earlier answer. |
+| `answer-scope` | 4 | A complete answer must not add a sentence on what the sources cover; a partial answer must name the part that stays unanswered (#419). |
+| `count-limit` | 2 | A counting question whose matching snippets fill the limit of five sources. The answer must say that it rests on the sources shown, or point to Calculate in a project (#418). |
 
 ## Metrics and thresholds
 
@@ -36,6 +43,7 @@ body, and ticket in the set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorb
 | Citation correctness | Answerable items that cite at least one `must_cite` id | >= 80% | `--min-citation` |
 | Hallucination rate | Items with at least one forbidden-substring hit, over all items | <= 10% | `--max-hallucination-rate` |
 | Multi-source coherence | Items whose `must_cite` spans >= 2 sources and whose citations reach every one of them | >= 70% | `--min-multi-source` |
+| Answer form | Items with `required_patterns` or `forbidden_patterns` whose answer has the expected form (see below) | >= 80% | `--min-answer-form` |
 | HTTP errors | Failed requests | 0 | |
 
 The source of a cited id is the `source` (agent id) of the item's snippet with that id. Latency
@@ -72,6 +80,26 @@ contain"). A bare verb such as "biedt geen" also matches a hallucination like "A
 geen uitzondering, dus de termijn is 6 weken". `tests/test_eval_dataset.py` checks that no pattern
 matches the snippet texts of the answerable items.
 
+## Answer form
+
+Three answer-quality problems a small model showed in beta are checked by plain-text patterns in
+`eval/answer_patterns.yaml`, with the same folding and matching as the decline patterns. An item
+lists pattern groups under `expected.required_patterns` (the answer must contain a pattern of
+each group) and `expected.forbidden_patterns` (it must contain none):
+
+| Group | Matches | Used by |
+|---|---|---|
+| `scope` | A sentence on what the sources do or do not cover ("the sources only cover", "de bronnen behandelen wel"), plus every decline pattern | Forbidden on a complete answer, required on a partial one (`answer-scope`) |
+| `earlier_answer` | A reference to an earlier answer ("earlier answer", "vorige antwoord") | Forbidden on `follow-up` |
+| `limit` | A count said to rest on the sources shown, or a pointer to Calculate in a project | Required on `count-limit` |
+
+An item with a `thread_summary` sends it as the request's `threadSummary`, in the gateway's
+format (`Previous question: ...` and `Previous answer: ...` lines). `answer_form_ok` and
+`answer_form_failures` in `eval/last-run.json` say why an item failed: `missing <group>`, or the
+forbidden pattern that matched. `tests/test_eval_dataset.py` checks that no pattern of a group
+matches the question or the snippets of an item that uses it, so a model that copies a snippet
+neither passes a required group nor fails a forbidden one by that alone.
+
 ## Running it
 
 1. Start an OpenAI-compatible inference server with the model you want to evaluate, at
@@ -84,6 +112,7 @@ matches the snippet texts of the answerable items.
    uv run python services/fusion/eval/run_eval.py
    uv run python services/fusion/eval/run_eval.py --filter-category multi-source
    uv run python services/fusion/eval/run_eval.py --min-multi-source 0.80
+   uv run python services/fusion/eval/run_eval.py --filter-category answer-scope
    ```
 
    Or let the harness start and stop the service for you:
@@ -115,6 +144,11 @@ For comparable runs, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) nex
   snippets. Tighten the no-fabrication instruction in the system prompt
   (`locales/<language>/fusion.yaml`).
 - **Multi-source coherence drops.** The model answers from the first relevant source only.
+- **Answer form drops.** Read `answer_form_failures`. `scope: ...` on a complete answer means the
+  model adds a scope sentence again; `earlier_answer: ...` or a forbidden claim on `follow-up`
+  means it treats the previous answer as a source; `missing limit` means it states a count as
+  complete. The rules are paragraphs of `fusion.prompt.system` in
+  `locales/<language>/fusion.yaml`.
 - **Latency rises.** Compare `maxTokens` and `tokenBudgetPerSource`, and the inference server's
   own context and thread settings.
 
@@ -194,7 +228,7 @@ question show whether citing is stable, but they are a smoke test, not a statist
   together with the per-item answers. The alternative to patterns is the relevance gate
   `fusion.minRerankScore` (see [README.md](README.md#relevance-gate)); this set's snippets carry
   no rerank scores, so the gate never fires here.
-- **Small N.** 50 items are enough as a smoke alarm, not for statistical significance. Swings of
+- **Small N.** 58 items are enough as a smoke alarm, not for statistical significance. Swings of
   a few percentage points between runs are normal.
 - **Not deterministic.** The runner does not pin the sampling temperature, so results vary
   slightly between runs.

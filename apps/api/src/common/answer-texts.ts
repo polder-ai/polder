@@ -90,12 +90,42 @@ export function coverageText(language: Language, used: number, total: number): s
 }
 
 /**
- * `text` without a trailing coverage note of any language (see coverageText). Used where an
- * answer is fed back to the model as history: the note describes the earlier retrieval, and the
- * model would repeat it.
+ * The note under an answer from All sources when more documents were found than the answer uses
+ * (#418): rerank keeps the best `rerank.topKAfterRerank` snippets, and a count or a total from
+ * them may be incomplete. How many documents match in all is not known (each agent returns its
+ * own top hits only), so the note says "more", not a number. `one` for a single document.
+ */
+const SOURCES_COVERAGE_TEXTS: Readonly<Record<Language, Readonly<{ one: string; other: string }>>> =
+  {
+    en: {
+      one: 'This answer uses the best-matching document; more documents were found.',
+      other: 'This answer uses the {used} best-matching documents; more documents were found.',
+    },
+    nl: {
+      one: 'Dit antwoord gebruikt het best passende document; er zijn meer documenten gevonden.',
+      other:
+        'Dit antwoord gebruikt de {used} best passende documenten; er zijn meer documenten gevonden.',
+    },
+  };
+
+/** The note of SOURCES_COVERAGE_TEXTS for `used` documents, as its own paragraph. */
+export function sourcesCoverageText(language: Language, used: number): string {
+  const texts = SOURCES_COVERAGE_TEXTS[language];
+  const text = used === 1 ? texts.one : texts.other.replace('{used}', String(used));
+  return `\n\n${text}`;
+}
+
+/**
+ * `text` without a trailing coverage note of any language (see coverageText and
+ * sourcesCoverageText). Used where an answer is fed back to the model as history: the note
+ * describes the earlier retrieval, and the model would repeat it.
  */
 export function stripCoverageNote(text: string): string {
-  for (const template of Object.values(COVERAGE_TEXTS)) {
+  const templates = [
+    ...Object.values(COVERAGE_TEXTS),
+    ...Object.values(SOURCES_COVERAGE_TEXTS).flatMap((t) => [t.one, t.other]),
+  ];
+  for (const template of templates) {
     const pattern = new RegExp(
       `\\n\\n${template
         .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

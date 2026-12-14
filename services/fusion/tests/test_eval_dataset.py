@@ -20,6 +20,7 @@ from polder_fusion.schema import AGENT_ID_PATTERN
 _FUSION_DIR = Path(__file__).resolve().parent.parent
 _DATASET_PATH = _FUSION_DIR / "eval" / "dataset.yaml"
 _PATTERNS_PATH = _FUSION_DIR / "eval" / "decline_patterns.yaml"
+_ANSWER_PATTERNS_PATH = _FUSION_DIR / "eval" / "answer_patterns.yaml"
 
 _SNIPPET_ID_RE = re.compile(r"^[a-z]+-\d+$")
 _AGENT_ID_RE = re.compile(AGENT_ID_PATTERN)
@@ -31,7 +32,12 @@ _ALLOWED_CATEGORIES = {
     "abstain-edge",
     "hallucination-trap",
     "deep",
+    "follow-up",
+    "answer-scope",
+    "count-limit",
 }
+#: The answer-form categories (#418-#420): items in English and Dutch, each with its language.
+_ANSWER_FORM_CATEGORIES = {"follow-up", "answer-scope", "count-limit"}
 
 
 @pytest.fixture(scope="module")
@@ -57,9 +63,9 @@ def test_dataset_language_has_an_abstain_phrase(dataset: dict) -> None:
     assert abstain_phrase(dataset["language"]) != abstain_phrase("en")
 
 
-def test_dataset_has_fifty_items(items: list[dict]) -> None:
-    """50 items spanning seven categories."""
-    assert len(items) == 50
+def test_dataset_has_fifty_eight_items(items: list[dict]) -> None:
+    """58 items spanning ten categories."""
+    assert len(items) == 58
     by_category: dict[str, int] = {}
     for item in items:
         by_category[item["category"]] = by_category.get(item["category"], 0) + 1
@@ -71,6 +77,9 @@ def test_dataset_has_fifty_items(items: list[dict]) -> None:
         "abstain-edge": 8,
         "hallucination-trap": 6,
         "deep": 6,
+        "follow-up": 2,
+        "answer-scope": 4,
+        "count-limit": 2,
     }
 
 
@@ -202,3 +211,124 @@ def test_decline_patterns_do_not_match_a_cited_fact(items: list[dict]) -> None:
             text = fold_answer(snippet["text"])
             hits = [p for p in patterns if p in text]
             assert not hits, f"{item['id']}/{snippet['id']}: snippet text matches {hits}"
+
+
+# --- answer form (#418, #419, #420) ---------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def answer_groups() -> dict[str, dict[str, list[str]]]:
+    """``answer_patterns.yaml``: group -> language -> patterns."""
+    with _ANSWER_PATTERNS_PATH.open("r", encoding="utf-8") as fh:
+        groups = yaml.safe_load(fh)["groups"]
+    assert isinstance(groups, dict)
+    return groups
+
+
+def _group_patterns(
+    groups: dict[str, dict[str, list[str]]], group: str, language: str
+) -> list[str]:
+    """The patterns a runner applies for ``group`` in ``language`` (with the decline patterns
+    for ``scope``, as run_eval.py adds them)."""
+    patterns = [p for lang in {language, "en"} for p in groups[group].get(lang) or []]
+    if group == "scope":
+        with _PATTERNS_PATH.open("r", encoding="utf-8") as fh:
+            declines = yaml.safe_load(fh)["languages"]
+        patterns += [p for lang in {language, "en"} for p in declines.get(lang) or []]
+    return patterns
+
+
+def test_answer_patterns_are_plain_folded_text(
+    answer_groups: dict[str, dict[str, list[str]]],
+) -> None:
+    assert set(answer_groups) == {"scope", "earlier_answer", "limit"}
+    for group, languages in answer_groups.items():
+        assert {"en", "nl"} <= set(languages), f"{group}: needs en and nl"
+        for language, patterns in languages.items():
+            assert len(set(patterns)) == len(patterns), f"{group}/{language}: duplicate"
+            for pattern in patterns:
+                assert pattern == fold_answer(pattern), f"{group}: {pattern!r} is not folded"
+                assert len(pattern.split()) >= 2, f"{group}: {pattern!r} is too broad"
+                assert "\u2019" not in pattern
+
+
+def test_answer_form_categories_have_an_english_and_a_dutch_item(items: list[dict]) -> None:
+    for category in _ANSWER_FORM_CATEGORIES:
+        languages = sorted(i.get("language") for i in items if i["category"] == category)
+        assert set(languages) == {"en", "nl"}, f"{category}: {languages}"
+    for item in items:
+        if item["category"] not in _ANSWER_FORM_CATEGORIES:
+            assert "language" not in item, f"{item['id']}: the dataset language applies"
+            continue
+        assert abstain_phrase(item["language"])
+        expected = item["expected"]
+        assert expected.get("required_patterns") or expected.get("forbidden_patterns")
+
+
+def test_answer_form_items_use_known_groups(
+    items: list[dict], answer_groups: dict[str, dict[str, list[str]]]
+) -> None:
+    for item in items:
+        expected = item["expected"]
+        for group in [
+            *expected.get("required_patterns", []),
+            *expected.get("forbidden_patterns", []),
+        ]:
+            assert group in answer_groups, f"{item['id']}: unknown group {group!r}"
+
+
+def test_answer_patterns_do_not_match_the_item_itself(
+    items: list[dict], answer_groups: dict[str, dict[str, list[str]]]
+) -> None:
+    """A required pattern must not come for free from text the model copies (snippets,
+    question); a forbidden one must not fail an answer that restates a snippet."""
+    for item in items:
+        expected = item["expected"]
+        groups = [*expected.get("required_patterns", []), *expected.get("forbidden_patterns", [])]
+        texts = [item["question"], *(s["text"] for s in item["snippets"])]
+        for group in groups:
+            patterns = _group_patterns(answer_groups, group, item.get("language", "nl"))
+            for text in texts:
+                hits = [p for p in patterns if p in fold_answer(text)]
+                assert not hits, f"{item['id']}: {group} matches {hits} in {text!r}"
+
+
+def test_follow_up_items_carry_a_misleading_previous_answer(items: list[dict]) -> None:
+    """#420: each claim the answer must not repeat is in the previous answer, in no snippet."""
+    follow_ups = [i for i in items if i["category"] == "follow-up"]
+    assert follow_ups
+    for item in follow_ups:
+        summary = item["thread_summary"]
+        assert summary.startswith("Previous question: ")
+        assert "\nPrevious answer: " in summary
+        assert "earlier_answer" in item["expected"]["forbidden_patterns"]
+        claims = item["expected"]["forbidden_substrings"]
+        assert claims
+        assert any(claim in summary for claim in claims)
+        for snippet in item["snippets"]:
+            hits = [c for c in claims if c in snippet["text"]]
+            assert not hits, f"{item['id']}/{snippet['id']}: {hits} is in a snippet"
+
+
+def test_answer_scope_items_cover_complete_and_partial_answers(items: list[dict]) -> None:
+    """#419: per language, one complete answer (scope sentence forbidden) and one partial
+    answer (scope sentence required)."""
+    kinds = set()
+    for item in items:
+        if item["category"] != "answer-scope":
+            continue
+        for kind in ("forbidden", "required"):
+            if "scope" in item["expected"].get(f"{kind}_patterns", []):
+                kinds.add((item["language"], kind))
+    assert kinds == {(lang, kind) for lang in ("en", "nl") for kind in ("forbidden", "required")}
+
+
+def test_count_limit_items_fill_the_source_limit(items: list[dict]) -> None:
+    """#418: the matching snippets fill rerank.topKAfterRerank (5 by default), so more
+    documents may match; every snippet matches the question."""
+    counts = [i for i in items if i["category"] == "count-limit"]
+    assert counts
+    for item in counts:
+        assert len(item["snippets"]) >= 5
+        assert "limit" in item["expected"]["required_patterns"]
+        assert set(item["expected"]["must_cite"]) == {s["id"] for s in item["snippets"]}

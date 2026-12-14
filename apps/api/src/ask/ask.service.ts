@@ -45,7 +45,12 @@ import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadsService } from '../threads/threads.service';
 
-import { projectCoverageNote, projectSearch, rerankTopK } from './project-retrieval';
+import {
+  projectCoverageNote,
+  projectSearch,
+  rerankTopK,
+  sourcesCoverageNote,
+} from './project-retrieval';
 
 export const NO_RESULTS_ANSWER_CODE: AnswerCode = 'no_results';
 export const IDENTITY_ANSWER_CODE: AnswerCode = 'identity';
@@ -84,7 +89,7 @@ export class AskService {
       if (req.threadId) {
         await this.threads.getOwned(ctx.userId, req.threadId);
         threadId = req.threadId;
-        threadSummary = await this.threads.buildThreadSummary(threadId);
+        threadSummary = await this.threads.buildThreadSummary(threadId, req.question);
       } else {
         const thread = await this.threads.create(
           ctx.userId,
@@ -168,10 +173,12 @@ export class AskService {
 
     // Strictly `true`: a fusion service that predates the flag omits it.
     const uncited = fusionRes.uncited === true;
-    // A project answer that used fewer documents than the project holds says so (#318).
+    // A project answer that used fewer documents than the project holds says so (#318), and an
+    // answer from All sources that rerank left documents out of (#418).
     const language = readSetting(this.language);
     const note = isAnswerText(fusionRes.answer, language)
-      ? await projectCoverageNote(this.projects, req.projectId, fusionInputSnippets, language)
+      ? ((await projectCoverageNote(this.projects, req.projectId, fusionInputSnippets, language)) ??
+        sourcesCoverageNote(req.projectId, fan.snippets, fusionInputSnippets, language))
       : undefined;
     if (note !== undefined) fusionRes.answer += note;
 

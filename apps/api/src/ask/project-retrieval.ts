@@ -16,13 +16,16 @@
  *   - conversationSearch (#413, ADR 0024): the same for the hidden project of the chat the
  *     question belongs to, as the extra `conversation` retrieval (POST /api/chat/stream only).
  *     Its hits are never cut by rerank (rerankTopK, afterRerank).
+ *   - projectCoverageNote and sourcesCoverageNote: the note under an answer that used fewer
+ *     documents than the project holds (#318), or, under All sources, fewer than were found
+ *     (#418).
  */
 
 import type { Request } from 'express';
 import type { EffectiveAccess, Snippet } from '@polder-ai/shared-types';
 
 import type { AccessPolicyService } from '../access/access-policy.service';
-import { coverageText, type Language } from '../common/answer-texts';
+import { coverageText, sourcesCoverageText, type Language } from '../common/answer-texts';
 import { mapAgentError, projectNotFound } from '../projects/projects.errors';
 import type { ProjectsService } from '../projects/projects.service';
 
@@ -181,4 +184,39 @@ export async function projectCoverageNote(
   }
   if (used.size >= total) return undefined;
   return coverageText(language, used.size, total);
+}
+
+/**
+ * The sentence added to an answer from All sources when rerank left out documents the agents
+ * found (#418), for example "This answer uses the 5 best-matching documents; more documents were
+ * found.", in `language`. `found` are the snippets before rerank, `used` the ones fusion got.
+ * Documents are counted as the web app's source list groups them (one entry per document, see
+ * documentKey). The chat's own files (`conversation`) are never cut and do not count. Undefined
+ * for a project question (projectCoverageNote covers it) and when no document was left out.
+ */
+export function sourcesCoverageNote(
+  projectId: string | undefined,
+  found: Snippet[],
+  used: Snippet[],
+  language: Language,
+): string | undefined {
+  if (projectId !== undefined) return undefined;
+  const usedDocuments = new Set(used.filter((s) => !isConversation(s)).map(documentKey));
+  if (usedDocuments.size === 0) return undefined;
+  const leftOut = found.some((s) => !isConversation(s) && !usedDocuments.has(documentKey(s)));
+  return leftOut ? sourcesCoverageText(language, usedDocuments.size) : undefined;
+}
+
+/**
+ * The document a snippet comes from, as the web app's source list groups snippets
+ * (sources-list.component.ts, groupKey): a project document by its `documentId`, any other by
+ * its link, else its path, else its title.
+ */
+function documentKey(s: Snippet): string {
+  const documentId = s.metadata?.['documentId'];
+  if (s.source === 'project' || s.source === 'conversation') {
+    return `${s.source}|${typeof documentId === 'string' ? documentId : s.title}`;
+  }
+  const path = s.metadata?.['path'];
+  return `${s.source}|${s.url || (typeof path === 'string' ? path : '') || s.title}`;
 }

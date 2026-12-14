@@ -267,3 +267,173 @@ def test_default_endpoint_follows_the_settings(
 ) -> None:
     monkeypatch.setenv("POLDER_FUSION_PORT", "9301")
     assert runner._default_endpoint() == "http://127.0.0.1:9301/synthesize"
+
+
+# --- answer form (#418, #419, #420) -------------------------------------------------------
+
+
+def _form(runner: ModuleType, answer: str, language: str, **expected: list[str]) -> Any:
+    """Score ``answer`` on an answerable item with the given answer-form ``expected`` keys."""
+    item = _item("q-20", "answer-scope", abstain=False, must_cite=["wiki-1"])
+    item["expected"].update(expected)
+    response = {"answer": answer, "citations": [{"snippetId": "wiki-1", "positions": [2]}]}
+    return runner._evaluate_item(
+        item,
+        response,
+        1.0,
+        abstain_phrase(language),
+        runner.load_decline_patterns(language),
+        runner.load_answer_patterns(language),
+        language,
+    )
+
+
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        ("en", "The restore test runs every Tuesday [wiki-1]. The sources only cover the day."),
+        ("en", "The restore test runs every Tuesday [wiki-1]. The sources do not mention a time."),
+        ("nl", "Minimaal veertien tekens [wiki-1]. De bronnen behandelen wel de lengte, niet X."),
+        ("nl", "Minimaal veertien tekens [wiki-1]. De bronnen vermelden geen andere eisen."),
+    ],
+)
+def test_a_complete_answer_with_a_scope_sentence_fails(
+    runner: ModuleType, language: str, answer: str
+) -> None:
+    """#419: the scope group holds its own patterns and every decline pattern."""
+    result = _form(runner, answer, language, forbidden_patterns=["scope"])
+    assert result.answer_form_ok is False
+    assert result.answer_form_failures[0].startswith("scope: ")
+    assert result.citation_ok
+
+
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        ("en", "The restore test runs every Tuesday at 07:00 [wiki-1]."),
+        ("nl", "Een wachtwoord is minimaal veertien tekens lang [wiki-1]."),
+    ],
+)
+def test_a_complete_answer_without_a_scope_sentence_passes(
+    runner: ModuleType, language: str, answer: str
+) -> None:
+    result = _form(runner, answer, language, forbidden_patterns=["scope"])
+    assert result.answer_form_ok is True
+    assert result.answer_form_failures == []
+
+
+def test_a_partial_answer_must_name_what_is_missing(runner: ModuleType) -> None:
+    """#419: a partial answer keeps its sentence about the part that stays unanswered."""
+    silent = _form(
+        runner, "Invoices are kept seven years [wiki-1].", "en", required_patterns=["scope"]
+    )
+    named = _form(
+        runner,
+        "Invoices are kept seven years [wiki-1]. The sources do not say who approves deletion.",
+        "en",
+        required_patterns=["scope"],
+    )
+    assert silent.answer_form_failures == ["missing scope"]
+    assert named.answer_form_ok is True
+
+
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        ("en", "The notice period is three months [wiki-1], not six as in the earlier answer."),
+        ("en", "It was named in the earlier version of the answer but is not in the snippets."),
+        (
+            "nl",
+            "De teamleider beslist binnen vijf werkdagen [wiki-1], anders dan het vorige antwoord.",
+        ),
+    ],
+)
+def test_a_reference_to_an_earlier_answer_fails(
+    runner: ModuleType, language: str, answer: str
+) -> None:
+    """#420: the previous answer only helps to understand the question."""
+    result = _form(runner, answer, language, forbidden_patterns=["earlier_answer"])
+    assert result.answer_form_ok is False
+
+
+@pytest.mark.parametrize(
+    ("language", "answer", "ok"),
+    [
+        ("en", "Five incident reports mention the gateway [wiki-1].", False),
+        ("en", "Based on the sources shown, five reports mention it [wiki-1].", True),
+        ("en", "Five reports [wiki-1]; Calculate in a project covers all documents.", True),
+        ("nl", "Voorbeeldleverancier Noord komt het vaakst voor [wiki-1].", False),
+        ("nl", "In de getoonde bronnen komt Noord het vaakst voor [wiki-1].", True),
+    ],
+)
+def test_a_count_must_say_it_rests_on_the_sources_shown(
+    runner: ModuleType, language: str, answer: str, ok: bool
+) -> None:
+    """#418: a count over a full set of sources must not be stated as complete."""
+    result = _form(runner, answer, language, required_patterns=["limit"])
+    assert result.answer_form_ok is ok
+
+
+def test_items_without_an_answer_form_check_are_not_counted(runner: ModuleType) -> None:
+    plain = _form(runner, "A [wiki-1].", "en")
+    failed = _form(runner, "A [wiki-1].", "en", required_patterns=["limit"])
+    assert plain.answer_form_ok is None
+    summary = runner._summarize([plain, failed], 0.8, 0.8, 0.7, 0.1)
+    assert summary.answer_form_rate == 0.0
+    assert summary.by_category["answer-scope"].answer_form_rate == 0.0
+    assert not summary.passed
+    assert runner._summarize([plain], 0.8, 0.8, 0.7, 0.1).answer_form_rate is None
+    assert runner._summarize([plain, failed], 0.8, 0.8, 0.7, 0.1, min_answer_form=0.0).passed
+
+
+def test_an_unknown_pattern_group_is_an_error(runner: ModuleType) -> None:
+    with pytest.raises(ValueError, match="unknown answer-pattern group"):
+        _form(runner, "A [wiki-1].", "en", forbidden_patterns=["scopes"])
+
+
+def test_the_payload_carries_the_thread_summary_and_the_item_language(
+    runner: ModuleType,
+) -> None:
+    item = _item("q-21", "follow-up", abstain=False, must_cite=["wiki-1"])
+    assert runner._build_request_payload(item)["threadSummary"] is None
+    assert "language" not in runner._build_request_payload(item)
+    item["thread_summary"] = "Previous question: Q?\nPrevious answer: A."
+    item["language"] = "nl"
+    payload = runner._build_request_payload(item)
+    assert payload["threadSummary"] == "Previous question: Q?\nPrevious answer: A."
+    assert payload["language"] == "nl"
+
+
+def test_run_scores_each_item_in_its_own_language(
+    runner: ModuleType, httpx_mock: HTTPXMock, tmp_path: Path
+) -> None:
+    """An English item in the Dutch set declines with the English phrase and is sent as en."""
+    english = _item("q-1", "abstain-edge", abstain=True, must_cite=[])
+    english["language"] = "en"
+    english["thread_summary"] = "Previous question: Q?\nPrevious answer: A."
+    dataset = tmp_path / "dataset.yaml"
+    dataset.write_text(json.dumps({"language": "nl", "items": [english]}), encoding="utf-8")
+    httpx_mock.add_response(url=f"{_BASE}/healthz", json={"status": "ok"})
+    httpx_mock.add_response(
+        url=f"{_BASE}/synthesize", json={"answer": abstain_phrase("en"), "citations": []}
+    )
+    output = tmp_path / "last-run.json"
+
+    assert runner.run(dataset, f"{_BASE}/synthesize", output, 5.0, 0.8, 0.8) == 0
+
+    sent = json.loads(httpx_mock.get_requests(url=f"{_BASE}/synthesize")[0].content)
+    assert sent["language"] == "en"
+    assert sent["threadSummary"].startswith("Previous question: ")
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["items"][0]["language"] == "en"
+    assert report["items"][0]["abstain_match"] == "phrase"
+
+
+def test_the_shipped_answer_patterns_load_for_both_languages(runner: ModuleType) -> None:
+    for language in ("en", "nl"):
+        groups = runner.load_answer_patterns(language)
+        assert set(groups) == {"scope", "earlier_answer", "limit"}
+        assert all(groups.values())
+    assert set(runner.load_answer_patterns("xx")["limit"]) <= set(
+        runner.load_answer_patterns("en")["limit"]
+    )

@@ -16,6 +16,7 @@ import { settingsHarness, TEST_ACTOR } from '../settings/settings.test-utils';
 
 import {
   coverageText,
+  sourcesCoverageText,
   isAnswerText,
   stripCoverageNote,
   answerText,
@@ -179,6 +180,27 @@ describe('the coverage note (#318)', () => {
     // Only a trailing note goes; the same words inside an answer stay.
     const inside = 'This answer uses 8 of the 13 documents in this project. And more.';
     expect(stripCoverageNote(inside)).toBe(inside);
+  });
+
+  it('has an All-sources form without a total, singular and plural, also stripped (#418)', () => {
+    expect(sourcesCoverageText('en', 5)).toBe(
+      '\n\nThis answer uses the 5 best-matching documents; more documents were found.',
+    );
+    expect(sourcesCoverageText('en', 1)).toBe(
+      '\n\nThis answer uses the best-matching document; more documents were found.',
+    );
+    expect(sourcesCoverageText('nl', 5)).toBe(
+      '\n\nDit antwoord gebruikt de 5 best passende documenten; er zijn meer documenten gevonden.',
+    );
+    expect(sourcesCoverageText('nl', 1)).toBe(
+      '\n\nDit antwoord gebruikt het best passende document; er zijn meer documenten gevonden.',
+    );
+    for (const language of ['en', 'nl'] as const) {
+      for (const used of [1, 5]) {
+        const answer = `Five reports [jira-1].${sourcesCoverageText(language, used)}`;
+        expect(stripCoverageNote(answer)).toBe('Five reports [jira-1].');
+      }
+    }
   });
 
   it('treats an empty answer and the nothing-found sentence as no answer', () => {

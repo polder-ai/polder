@@ -186,6 +186,13 @@ that failed count in that total too. For a question about a larger project, rais
 `projects.maxSources` (at most 50), and on a profile with a larger context (`ctx_size` 16384)
 raise `fusion.contextBudgetTokens` as well, for example to 12000.
 
+Under "All sources", Polder keeps only the best passages of all sources together
+(`rerank.topKAfterRerank`, 5 by default). When that leaves out documents the search found, the
+answer ends with a sentence such as "This answer uses the 5 best-matching documents; more
+documents were found." How many documents match in all is not known there, so a count, a total,
+or a maximum in such an answer can be incomplete. Ask it in a project instead, or use a
+[calculation](#calculations).
+
 As with every answer, check what matters: a small local model can be wrong, and it can answer
 without a citation. See [Known issues](known-issues.md#answers-and-sources).
 

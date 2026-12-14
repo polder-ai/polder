@@ -73,6 +73,7 @@ import {
   projectCoverageNote,
   projectSearch,
   rerankTopK,
+  sourcesCoverageNote,
 } from '../ask/project-retrieval';
 import {
   answerText,
@@ -136,6 +137,8 @@ export class ChatStreamService {
       const latencies: Partial<Record<RetrievalSource, number | null>> = {};
       const errors: Partial<Record<RetrievalSource, string>> = {};
       const snippets: Snippet[] = [];
+      // Every snippet of the fan-out, before rerank cut them: what the answer could have used.
+      let found: Snippet[] = [];
 
       // Accumulator for the assistant tokens — used both to emit the final
       // DoneEvent and to persist the assistant message (full or partial).
@@ -202,7 +205,7 @@ export class ChatStreamService {
         if (req.threadId) {
           const thread = await this.threads.getOwned(userId, req.threadId);
           resolvedThreadId = req.threadId;
-          threadSummary = await this.threads.buildThreadSummary(resolvedThreadId);
+          threadSummary = await this.threads.buildThreadSummary(resolvedThreadId, req.question);
           if (this.projects?.enabled && ctx.documents === true) {
             conversationProjectId = await this.projects.conversationProjectId(userId, req.threadId);
           }
@@ -324,6 +327,7 @@ export class ChatStreamService {
                     // The rerank service's own cut (undefined on a hand-built stub).
                     topKAfterRerank: this.rerank.topKAfterRerank,
                   });
+                  found = [...snippets];
                   snippets.splice(0, snippets.length, ...kept);
 
                   // 3b) fusion.start (after rerank so snippetCount reflects
@@ -399,12 +403,14 @@ export class ChatStreamService {
           // Which documents the answer drew on is known before fusion starts, so the note is
           // ready when the stream ends and nothing awaits at the end (a client that leaves in
           // that window would otherwise have a finished answer saved as interrupted).
-          const coverageNote = await projectCoverageNote(
-            this.projects,
-            req.projectId,
-            snippets,
-            readSetting(this.language),
-          );
+          // Under All sources, the note says when rerank left out documents that were found (#418).
+          const coverageNote =
+            (await projectCoverageNote(
+              this.projects,
+              req.projectId,
+              snippets,
+              readSetting(this.language),
+            )) ?? sourcesCoverageNote(req.projectId, found, snippets, readSetting(this.language));
           // Set when fusion reports an error before any token: there is no answer to annotate.
           let fusionFailed = false;
           if (cancelled) return;

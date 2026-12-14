@@ -37,6 +37,7 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { stripCoverageNote } from '../common/answer-texts';
+import { isRepeatQuestion } from './repeat-question';
 import type { PolderConfig, ThreadsConfig } from '../config/configuration';
 import { THREAD_REPOSITORY, MESSAGE_REPOSITORY } from '../persistence/persistence.module';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
@@ -251,8 +252,12 @@ export class ThreadsService {
    * Raw snippets are deliberately NOT included — they are already condensed
    * into the previous assistant answer, and re-feeding them would inflate
    * the prompt token budget without adding signal.
+   *
+   * Also undefined when `question` (the new question, not stored yet) repeats
+   * the previous question (#420, see repeat-question.ts): a repeated question
+   * gets a fresh answer, not one steered by the answer it had before.
    */
-  async buildThreadSummary(threadId: string): Promise<string | undefined> {
+  async buildThreadSummary(threadId: string, question?: string): Promise<string | undefined> {
     const turns = this.threadsCfg().followupContextTurns;
     if (turns <= 0) {
       return undefined;
@@ -266,6 +271,10 @@ export class ThreadsService {
       return undefined;
     }
     rows.reverse();
+    const previousQuestion = rows.filter((m) => m.role === 'user').at(-1)?.content;
+    if (question !== undefined && isRepeatQuestion(question, previousQuestion)) {
+      return undefined;
+    }
     const parts: string[] = [];
     for (let i = 0; i < rows.length; i++) {
       const m = rows[i];

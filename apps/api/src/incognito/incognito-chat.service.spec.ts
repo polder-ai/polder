@@ -110,6 +110,8 @@ describe('IncognitoChatService', () => {
     expect(done.thread).toBeUndefined();
     expect(done.snippets.map((s) => s.source).sort()).toEqual(['filesystem', 'incognito']);
     expect(fusion.synthesizeStream.mock.calls[0][3]).toBe('Previous question: before?');
+    // The new question decides whether the history goes along (#420).
+    expect(incognito.historySummary).toHaveBeenCalledWith(SID, 'What did I add?');
     expect(incognito.recordTurn).toHaveBeenCalledWith(
       SID,
       'What did I add?',

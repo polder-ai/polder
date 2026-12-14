@@ -190,6 +190,70 @@ describe('ChatStreamService threads integration', () => {
     expect(summaryArg).toContain('first answer');
   });
 
+  it('sends no threadSummary when the question repeats the previous one (#420)', async () => {
+    const threads = buildThreadsSvc(ds);
+    // Pre-seed a thread with a prior turn.
+    const t = await threads.create('user-a', 't');
+    await threads.persistMessage({
+      threadId: t.id,
+      role: 'user',
+      content: 'What is the notice period of the contract?',
+    });
+    await threads.persistMessage({
+      threadId: t.id,
+      role: 'assistant',
+      content: 'first answer',
+    });
+
+    const fanOut$ = new Subject<FanOutEvent>();
+    const fusion$ = new Subject<FusionStreamChunk>();
+    const gateway = {
+      fanOutObservable: jest.fn().mockReturnValue(fanOut$.asObservable()),
+    } as unknown as GatewayService;
+    const synthSpy = jest.fn().mockReturnValue(fusion$.asObservable());
+    const fusion = { synthesizeStream: synthSpy } as unknown as FusionService;
+    const svc = new ChatStreamService(
+      gateway,
+      fusion,
+      passthroughRerank,
+      threads,
+      passthroughRelevance,
+    );
+
+    const completed = new Promise<void>((resolve, reject) => {
+      svc
+        .stream(
+          { question: 'what is the notice period of the contract', threadId: t.id },
+          'req-3',
+          {
+            userId: 'user-a',
+          },
+        )
+        .subscribe({
+          next: () => undefined,
+          complete: resolve,
+          error: reject,
+        });
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    fanOut$.next({
+      source: 'confluence',
+      phase: 'agent.confluence.done',
+      latencyMs: 1,
+      snippets: [snippet('conf-1')],
+    });
+    fanOut$.complete();
+    await new Promise((r) => setTimeout(r, 5));
+    fusion$.next({ type: 'token', text: 'second answer' });
+    fusion$.next({ type: 'done', citations: [] });
+    fusion$.complete();
+    await completed;
+
+    expect(synthSpy).toHaveBeenCalled();
+    expect(synthSpy.mock.calls[0][3]).toBeUndefined();
+  });
+
   it('persists partial assistant content on cancellation', async () => {
     const threads = buildThreadsSvc(ds);
     const fanOut$ = new Subject<FanOutEvent>();

@@ -206,7 +206,7 @@ export class IncognitoChatService {
             req.question,
             snippets,
             requestId,
-            this.incognito.historySummary(ctx.sessionId),
+            this.incognito.historySummary(ctx.sessionId, req.question),
             controller.signal,
           )
           .subscribe({
