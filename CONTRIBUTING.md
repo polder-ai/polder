@@ -201,8 +201,9 @@ agent adds evaluation and maintenance work, so start with a
 shows the questions it will answer that existing agents can't. New agents are disabled by default.
 
 > [!IMPORTANT]
-> Agents are not yet plain plugins. The gateway and the web app still list the three built-in
-> agents by name, so adding one touches the files below. Removing these steps is the next
+> Agents are not yet plain plugins. The gateway admits only the three built-in agent ids and the
+> web app still lists them by name, so adding one touches the files below. Until ADR 0025 step 4b
+> lands, the gateway logs and skips the manifest of any other id. Removing these steps is the next
 > milestone (see the [architecture overview](docs/architecture/overview.md#agents-and-the-agent-contract)).
 > Use the `jira` agent as the reference: `git grep -il jira -- ':!agents/jira'` shows every place.
 
@@ -210,12 +211,18 @@ shows the questions it will answer that existing agents can't. New agents are di
 
 Copy the structure of `agents/jira` (the smallest agent):
 
-- `agent.yaml`: id, port, entry points, `config_env` (`POLDER_<ID>_CONFIG`), languages.
+- `agent.yaml`: id, port, entry points, `config_env` (`POLDER_<ID>_CONFIG`), languages, `contract`
+  (`"1.0"`), `default_enabled` (`false` for a new agent), `capabilities` (`media`, `index-status`,
+  `projects`, and so on; it must include `search`, or the gateway skips the manifest), and `auth`
+  (`token_env` and `paths`) when routes need a token. The gateway reads it at startup and takes
+  the default port from it.
 - `pyproject.toml`: package `polder-agent-<id>`, depends on `polder-sdk`, console scripts
   `polder-<id>-server`, `polder-<id>-pipeline`, `polder-<id>-rebuild-index`.
 - `src/polder_agent_<id>/`: config loader (same load order as the other agents), fetcher and
   parser, `rag/` (embedder, index manager, search, synthesize), `server/app.py` (loopback only,
-  `POST /search`, `POST /ask`, `GET /healthz`, `GET /media/{id}`), `cli/`, and `locales/en` plus
+  `POST /v1/search`, `GET /v1/media/{media_id}` if the agent serves media, `GET /healthz` with
+  `agent` and `contract`, plus the unversioned `POST /search`, `POST /ask`, and `GET /media/{id}`),
+  `cli/`, and `locales/en` plus
   `locales/nl`.
 - `config.example.yaml`: complete and runnable, `${ENV_VAR}` for secrets.
 - `tests/`: offline unit tests; `README.md`: what it indexes, configuration, limitations.
@@ -228,9 +235,8 @@ ruff all use `agents/*` globs.
 | Where | What to add |
 |---|---|
 | `packages/shared-types/src/index.ts` | The id in `AGENT_SOURCES` and the `agent.<id>.fetching/done/skipped` stream phases |
-| `apps/api/src/gateway/<id>.client.ts` | A client that calls the agent's `POST /search` and maps hits to `Snippet`s with ids `<prefix>-…` |
-| `apps/api/src/gateway/gateway.tokens.ts`, `gateway.module.ts`, `gateway.service.ts` | Register and call the client |
-| `apps/api/src/config/configuration.ts` | The `agents.<id>` section (endpoint, timeout, `topK`) and its default port |
+| `apps/api/src/config/agent-manifests.ts` | The id in `BUILTIN_AGENT_IDS`; a spec pins it equal to `AGENT_SOURCES` |
+| `apps/api/src/config/configuration.ts` | The `agents.<id>` section of the config schema (endpoint, timeout, `topK`). The default port comes from the manifest |
 | `apps/api/src/access/access.errors.ts` | The display label in `SOURCE_LABELS` |
 | `apps/web/public/i18n/{en,nl}/common.json` | `common.sources.<id>` |
 | `apps/web/public/i18n/{en,nl}/chat.json` | `chat.thinking.phase.<id>Fetching/Done/Skipped` |

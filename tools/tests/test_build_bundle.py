@@ -469,8 +469,10 @@ def test_project_manifest_of_the_repository(key: str, launcher: str, other: str)
         "tools/control_channel.py",
         "profiles/cpu-16gb.yaml",
         "profiles/schema.json",
+        "agents/filesystem/agent.yaml",
         "agents/filesystem/config.example.yaml",
         "agents/filesystem/domains.example.yaml",
+        "agents/jira/agent.yaml",
         "agents/jira/config.example.yaml",
         "examples/corpus/expense-policy.md",
     ):
@@ -496,8 +498,10 @@ def _fake_root(root: Path) -> Path:
     _write(root / "profiles/.env", "SECRET=1")
     _write(root / "examples/corpus/a.md")
     _write(root / "examples/corpus/notes.db")
+    _write(root / "agents/filesystem/agent.yaml")
     _write(root / "agents/filesystem/config.example.yaml")
     _write(root / "agents/filesystem/domains.example.yaml")
+    _write(root / "agents/filesystem/sub/agent.yaml")
     _write(root / "agents/filesystem/eval/labels.example.yaml")
     _write(root / "agents/filesystem/README.md")
     _write(root / "agents/filesystem/config.yaml", "private")
@@ -542,6 +546,7 @@ def test_project_manifest_leaves_out_local_and_private_files(tmp_path: Path) -> 
         "LICENSE",
         "NOTICE",
         "Polder.cmd",
+        "agents/filesystem/agent.yaml",
         "agents/filesystem/config.example.yaml",
         "agents/filesystem/domains.example.yaml",
         "examples/corpus/a.md",
@@ -882,6 +887,10 @@ def test_launcher_allowlist_refuses_another_shape(script: str, message: str) -> 
         "agents/filesystem/config.yaml",
         "agents/filesystem/domains.yaml",
         "agents/filesystem/eval/labels.example.yaml",
+        "agents/filesystem/sub/agent.yaml",
+        "agents/filesystem/data/agent.yaml",
+        "agents/agent.yaml",
+        "Agents/filesystem/Agent.yaml/x",
         "agents/filesystem/README.md",
         "agents/filesystem/data/x.txt",
         "agents/jira/exports/x.json",
@@ -925,6 +934,8 @@ def test_forbidden_reason_rejects(path: str) -> None:
         "Polder.cmd",
         "THIRD-PARTY-LICENSES.md",
         "tools/.env.example",
+        "agents/filesystem/agent.yaml",
+        "agents/filesystem/Agent.yaml",
         "agents/filesystem/config.example.yaml",
         "agents/filesystem/domains.example.yaml",
         "runtime/python/Lib/site-packages/certifi/cacert.pem",

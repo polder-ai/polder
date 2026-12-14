@@ -29,10 +29,20 @@ function buildCfg(overrides: Partial<MediaConfig> = {}): MediaConfig {
 }
 
 function buildAgents(): PolderConfig['agents'] {
+  const agent = (id: 'confluence' | 'jira' | 'filesystem', port: number) => ({
+    id,
+    displayName: id,
+    contract: '1.0',
+    capabilities: ['search', 'media'] as const,
+    authTokenEnv: null,
+    endpoint: `http://127.0.0.1:${port}`,
+    timeoutMs: 90000,
+    topK: 5,
+  });
   return {
-    confluence: { endpoint: 'http://127.0.0.1:8888', timeoutMs: 90000, topK: 5 },
-    jira: { endpoint: 'http://127.0.0.1:9999', timeoutMs: 90000, topK: 5 },
-    filesystem: { endpoint: 'http://127.0.0.1:7777', timeoutMs: 90000, topK: 5 },
+    confluence: agent('confluence', 8888),
+    jira: agent('jira', 9999),
+    filesystem: agent('filesystem', 7777),
   };
 }
 
@@ -105,6 +115,17 @@ describe('MediaService', () => {
     it('does not call the client when validation fails', async () => {
       const { service, client } = build();
       await expect(service.getMedia('not-a-source', VALID_MEDIA_ID)).rejects.toBeInstanceOf(
+        MediaValidationError,
+      );
+      expect(client.fetchMedia).not.toHaveBeenCalled();
+    });
+
+    it('refuses an allowed source whose agent is not enabled, without a call', async () => {
+      const client = { fetchMedia: jest.fn() } as unknown as jest.Mocked<MediaClient>;
+      const agents = buildAgents();
+      delete agents.jira;
+      const service = new MediaService(buildCfg(), agents, client);
+      await expect(service.getMedia('jira', VALID_MEDIA_ID)).rejects.toBeInstanceOf(
         MediaValidationError,
       );
       expect(client.fetchMedia).not.toHaveBeenCalled();

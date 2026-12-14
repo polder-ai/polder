@@ -32,6 +32,9 @@
  *   Lists are JSON arrays.
  * - Every key has a default, except that leaving the API without sign-in must be stated
  *   (`identity.allowAnonymousIdentity`).
+ * - Which agents exist comes from their manifests, `<root>/agents/<id>/agent.yaml`
+ *   (agent-manifests.ts, ADR 0025). `agents.<id>.enabled` (default true when the block exists)
+ *   switches one off; without a block a built-in agent follows its manifest's `default_enabled`.
  *
  * Secrets never live in this object: the session key and the OIDC client secret are read from
  * the environment by the auth module.
@@ -42,6 +45,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { Logger } from '@nestjs/common';
 import type {
   AccessAdmission,
+  AgentCapability,
   AgentSource,
   ProjectDocumentExtension,
 } from '@polder-ai/shared-types';
@@ -61,6 +65,13 @@ import {
   normalizeProductName,
 } from '../common/branding';
 
+import {
+  type AgentDiscovery,
+  BUILTIN_AGENT_IDS,
+  discoverAgentManifests,
+  type ManifestLog,
+  NO_DISCOVERY,
+} from './agent-manifests';
 import { dataDir, dbDir, logsDir, relocate } from './data-dir';
 import {
   type LookupOptions,
@@ -68,6 +79,7 @@ import {
   projectRoot,
   readPlatformFile,
   resolveEnvRefs,
+  resolveProjectRoot,
 } from './platform-config';
 
 export interface AgentEndpointConfig {
@@ -80,6 +92,25 @@ export interface AgentEndpointConfig {
    * question is outside their domain. Absent or null disables it.
    */
   scoreFloor?: number;
+}
+
+/**
+ * An enabled agent (ADR 0025): its `agents.<id>` block over its manifest. The endpoint is
+ * `agents.<id>.endpoint`, else http://127.0.0.1:<manifest port>.
+ */
+export interface AgentConfig extends AgentEndpointConfig {
+  id: AgentSource;
+  /** The manifest's display_name. */
+  displayName: string;
+  /** The contract version the manifest declares, `MAJOR.MINOR`. */
+  contract: string;
+  /** The manifest's capabilities this gateway knows; always includes `search`. */
+  capabilities: readonly AgentCapability[];
+  /**
+   * The environment variable the manifest names for the agent's bearer token (`auth.token_env`),
+   * or null. Only the name: the value never enters the configuration.
+   */
+  authTokenEnv: string | null;
 }
 
 export interface FusionConfig {
@@ -272,12 +303,12 @@ export interface DocumentToolsConfig {
 
 /**
  * Media proxy, GET /api/media/:source/:mediaId. Lists which agent sources the API forwards
- * image requests to; each one resolves its upstream `{endpoint}/media/{mediaId}` URL from the
- * matching `agents.<source>` block.
+ * image requests to; each one is an enabled agent with the `media` capability and resolves its
+ * upstream `{endpoint}/v1/media/{mediaId}` URL from its entry in `agents`.
  */
 export interface MediaConfig {
   allowedSources: AgentSource[];
-  /** Per-call timeout for the upstream `GET {endpoint}/media/{mediaId}` fetch. */
+  /** Per-call timeout for the upstream `GET {endpoint}/v1/media/{mediaId}` fetch. */
   timeoutMs: number;
 }
 
@@ -325,8 +356,9 @@ export const PROJECT_EXTENSIONS = [
 ] as const satisfies readonly ProjectDocumentExtension[];
 
 /**
- * Projects: private, user-uploaded document collections (ADR 0017). The filesystem agent at
- * `agents.filesystem.endpoint` stores and indexes them; the gateway keeps the names and limits.
+ * Projects: private, user-uploaded document collections (ADR 0017). The agent that declares
+ * `projects` (the filesystem agent, whose manifest auth.token_env is
+ * POLDER_FILESYSTEM_PROJECTS_TOKEN) stores and indexes them; the gateway keeps the names and limits.
  */
 export interface ProjectsConfig {
   /** false: every /api/projects route answers 404 `projects_disabled`, no capability. */
@@ -468,11 +500,12 @@ export interface PolderConfig {
   web: { host: string; port: number };
   fusion: FusionConfig;
   rerank: RerankConfig;
-  agents: {
-    confluence: AgentEndpointConfig;
-    jira: AgentEndpointConfig;
-    filesystem: AgentEndpointConfig;
-  };
+  /**
+   * The enabled agents only, in BUILTIN_AGENT_IDS order: an agent with a discovered manifest
+   * and either an `agents.<id>` block without `enabled: false`, or no block and
+   * `default_enabled: true` in its manifest.
+   */
+  agents: Partial<Record<AgentSource, AgentConfig>>;
   threads: ThreadsConfig;
   identity: IdentityConfig;
   rateLimit: RateLimitConfig;
@@ -493,6 +526,7 @@ interface Branch {
 }
 
 const AGENT: Branch = {
+  enabled: 'boolean',
   endpoint: 'string',
   timeoutMs: 'number',
   topK: 'number',
@@ -1177,7 +1211,10 @@ function validateKeycloak(identity: Section, mode: RuntimeMode): KeycloakConfig 
  * Validates the raw sections (as js-yaml parses the file, env overrides applied) and fills in
  * the defaults. Exported for tests: `loadConfig()` reads the real file off disk, so pinning
  * boot-time guards means driving the validator directly. `data` is `POLDER_DATA_DIR` (null in
- * checkout mode): the writable paths move under it (data-dir.ts).
+ * checkout mode): the writable paths move under it (data-dir.ts). `discovery` holds the agent
+ * manifests found under the root (agent-manifests.ts); without it no agent is enabled. `warn`
+ * receives the notices that do not stop the boot (an agent block without a manifest, a media
+ * source that is dropped).
  */
 export function validate(
   cfg: unknown,
@@ -1185,6 +1222,8 @@ export function validate(
   root: string = projectRoot(),
   configPath: string | null = null,
   data: string | null = null,
+  discovery: AgentDiscovery = NO_DISCOVERY,
+  warn: (message: string) => void = warnOnce,
 ): PolderConfig {
   if (!isMapping(cfg)) {
     throw new Error('the platform config must be a mapping at the top level');
@@ -1289,23 +1328,44 @@ export function validate(
     allowedMimeTypes: docRaw.strs('allowedMimeTypes', ['application/pdf']),
   };
 
-  // ---- agents ----
+  // ---- agents (ADR 0025: the manifests say which exist, the blocks which are queried) ----
   const agentsRaw = new Section('agents', cfg['agents']);
-  const agent = (name: string, port: number): AgentEndpointConfig => {
-    const a = agentsRaw.sub(name);
+  const manifests = new Map(discovery.manifests.map((m) => [m.id, m]));
+  const agents: PolderConfig['agents'] = {};
+  for (const id of BUILTIN_AGENT_IDS) {
+    // Every block is checked, an enabled one or not, so a typo still stops the boot.
+    const a = agentsRaw.sub(id);
+    const hasBlock = id in agentsRaw.raw;
+    const enabledInBlock = a.bool('enabled', true);
+    const manifest = manifests.get(id);
     const spec: AgentEndpointConfig = {
-      endpoint: a.str('endpoint', `http://127.0.0.1:${port}`),
+      // The manifest names a port, never a host: the default stays on loopback.
+      endpoint: a.str('endpoint', manifest ? `http://127.0.0.1:${manifest.port}` : ''),
       timeoutMs: a.num('timeoutMs', 90_000, POSITIVE),
       topK: a.num('topK', 10, AGENT_TOP_K),
     };
     if (a.has('scoreFloor')) spec.scoreFloor = a.num('scoreFloor', 0);
-    return spec;
-  };
-  const agents: PolderConfig['agents'] = {
-    confluence: agent('confluence', 8888),
-    jira: agent('jira', 9999),
-    filesystem: agent('filesystem', 7777),
-  };
+    if (manifest === undefined) {
+      if (hasBlock && enabledInBlock) {
+        warn(
+          `agents.${id} is configured, but no manifest ${id}/agent.yaml was discovered under ` +
+            `${root}: the ${id} agent is not queried`,
+        );
+      }
+      continue;
+    }
+    // default_enabled counts for the built-in ids only, which are the only ids here.
+    if (hasBlock ? !enabledInBlock : !manifest.defaultEnabled) continue;
+    agents[id] = {
+      id,
+      displayName: manifest.displayName,
+      contract: manifest.contract,
+      capabilities: manifest.capabilities,
+      authTokenEnv: manifest.auth?.tokenEnv ?? null,
+      ...spec,
+    };
+  }
+  const enabledAgents = Object.keys(agents) as AgentSource[];
   warnWhenCoverageNoteCannotAppear(agents, rerank.topKAfterRerank);
 
   // ---- threads ----
@@ -1389,15 +1449,28 @@ export function validate(
   };
 
   // ---- media ----
-  // Every listed source must have an agents.<source> block: that is how the proxy resolves
-  // where to forward the request, so a typo fails at boot rather than on first use.
+  // Default: every enabled agent with the media capability. An id the gateway does not know is
+  // a typo and fails at boot rather than on first use; a known agent that is not enabled, or
+  // serves no images, is dropped with a warning, so disabling an agent needs no second edit.
   const mediaRaw = new Section('media', cfg['media']);
-  const allowedSources = mediaRaw.strs('allowedSources', Object.keys(agents)) as AgentSource[];
-  for (const source of allowedSources) {
-    if (!Object.keys(agents).includes(source)) {
+  const servesMedia = (id: AgentSource): boolean =>
+    agents[id]?.capabilities.includes('media') ?? false;
+  const listedSources = mediaRaw.strs('allowedSources', enabledAgents.filter(servesMedia));
+  const allowedSources: AgentSource[] = [];
+  for (const source of listedSources) {
+    if (!(BUILTIN_AGENT_IDS as readonly string[]).includes(source)) {
       throw new Error(
-        `media.allowedSources entry "${source}" has no matching agents.${source} endpoint configured`,
+        `media.allowedSources entry "${source}" is not an agent this gateway knows ` +
+          `(${BUILTIN_AGENT_IDS.join(', ')})`,
       );
+    }
+    const id = source as AgentSource;
+    if (agents[id] === undefined) {
+      warn(`media.allowedSources entry "${id}" is not an enabled agent: ignored`);
+    } else if (!servesMedia(id)) {
+      warn(`media.allowedSources entry "${id}" does not declare the media capability: ignored`);
+    } else if (!allowedSources.includes(id)) {
+      allowedSources.push(id);
     }
   }
   const media: MediaConfig = {
@@ -1405,7 +1478,7 @@ export function validate(
     timeoutMs: mediaRaw.num('timeoutMs', 15_000, POSITIVE),
   };
 
-  // ---- projects (the filesystem agent stores them; its address is agents.filesystem) ----
+  // ---- projects (stored by the agent that declares `projects`, the filesystem agent) ----
   const projects = validateProjects(new Section('projects', cfg['projects']));
   const incognito = validateIncognito(new Section('incognito', cfg['incognito']));
 
@@ -1517,7 +1590,9 @@ function warnWhenCoverageNoteCannotAppear(
   agents: PolderConfig['agents'],
   topKAfterRerank: number,
 ): void {
-  const highest = Math.max(...Object.values(agents).map((a) => a.topK));
+  const topKs = Object.values(agents).map((a) => a.topK);
+  if (topKs.length === 0) return;
+  const highest = Math.max(...topKs);
   if (highest > topKAfterRerank || coverageNoteNoticeLogged) return;
   coverageNoteNoticeLogged = true;
   logger.warn(
@@ -1672,11 +1747,32 @@ function coerceResolvedRefs(
 
 const logger = new Logger('Config');
 
+/** Notices already logged: loadConfig runs more than once per boot (main.ts, app.module.ts). */
+const loggedNotices = new Set<string>();
+
+/** Logs `message` at `level` once per process. */
+function logOnce(level: 'warn' | 'error', message: string): void {
+  const key = `${level}:${message}`;
+  if (loggedNotices.has(key)) return;
+  loggedNotices.add(key);
+  logger[level](message);
+}
+
+function warnOnce(message: string): void {
+  logOnce('warn', message);
+}
+
+const ONCE_LOG: ManifestLog = { warn: warnOnce, error: (m) => logOnce('error', m) };
+
 /**
  * Finds, reads and validates the platform file. Errors name the file they came from.
  *
  * Without any file (no POLDER_CONFIG, polder.yaml or polder.example.yaml) the boot fails: the
  * API cannot pick an identity mode on the operator's behalf.
+ *
+ * It also discovers the agent manifests under the project root (agent-manifests.ts) and
+ * enables agents from them. Discovery and agent notices go to `options.warn` when given, else
+ * to the log, once per process.
  */
 export function loadConfig(options: LookupOptions = {}): PolderConfig {
   const env = options.env ?? process.env;
@@ -1686,7 +1782,8 @@ export function loadConfig(options: LookupOptions = {}): PolderConfig {
     cwd,
     warn: options.warn ?? ((message) => logger.warn(message)),
   });
-  const root = projectRoot({ env, cwd });
+  const resolved = resolveProjectRoot({ env, cwd });
+  const root = resolved.root;
   if (path === null) {
     throw new Error(
       `no platform config found: neither POLDER_CONFIG nor ${root}/polder.yaml or ` +
@@ -1708,7 +1805,11 @@ export function loadConfig(options: LookupOptions = {}): PolderConfig {
       coerceResolvedRefs(section, raw[name], schema, [name]);
     }
     applyEnvOverrides(raw, env);
-    return validate(raw, runtimeMode(env), root, path, dataDir(env));
+    const data = dataDir(env);
+    // A caller that passes `warn` (a test, a tool) gets the agent notices there too.
+    const log: ManifestLog = options.warn ? { warn: options.warn, error: options.warn } : ONCE_LOG;
+    const discovery = discoverAgentManifests(root, { origin: resolved.origin, dataDir: data, log });
+    return validate(raw, runtimeMode(env), root, path, data, discovery, log.warn);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(`${path}: ${reason}`, { cause: err });

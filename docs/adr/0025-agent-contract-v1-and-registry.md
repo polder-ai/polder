@@ -206,6 +206,15 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
 4. The gateway reads the manifests and uses one `/v1` client for every agent.
    `AGENT_SOURCES`, the agent stream phases, and the access-role sources become values checked
    against the registry instead of fixed unions.
+
+   Step 4 lands in two parts. Part 4a: the gateway reads the manifests at startup from the
+   installation root; one `/v1` client with a `/healthz` identity check serves every agent;
+   snippet ids are `<agent>-<n>-<chunk_index>`; the gateway-owned metadata keys are dropped from
+   `extra`; links with an unknown scheme are blanked; and the manifests of other agents are
+   logged and skipped. Part 4b: `AgentSource`, the agent stream phases, and the access-role
+   sources become registry-checked values, display names come from the registry, and
+   `agents.manifests` and per-agent environment overrides for agents beyond the built-in ones
+   arrive.
 5. The unversioned routes are removed one minor release later.
 
 ## Decisions to confirm

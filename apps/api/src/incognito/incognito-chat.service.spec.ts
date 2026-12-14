@@ -53,9 +53,11 @@ describe('IncognitoChatService', () => {
 
   const make = () => {
     const gateway = new GatewayService(
-      { search: jest.fn().mockResolvedValue([]) } as never,
-      { search: jest.fn().mockResolvedValue([]) } as never,
-      filesystem as never,
+      new Map([
+        ['confluence', { id: 'confluence', search: jest.fn().mockResolvedValue([]) }],
+        ['jira', { id: 'jira', search: jest.fn().mockResolvedValue([]) }],
+        ['filesystem', { id: 'filesystem', ...filesystem }],
+      ] as const),
     );
     const rerank = {
       rerank: jest.fn(async (_q: string, snippets: Snippet[]) => ({ snippets })),

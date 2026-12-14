@@ -1,7 +1,9 @@
 /**
  * ProjectsModule — private, user-uploaded document collections (ADR 0017):
- *   - PROJECTS_CONFIG: the `projects` section; PROJECTS_AGENT_CONFIG: `agents.filesystem`, the
- *     agent that stores and indexes the uploads;
+ *   - PROJECTS_CONFIG: the `projects` section; PROJECTS_AGENT_CONFIG: the one enabled agent
+ *     that declares the `projects` capability (ADR 0025), which stores and indexes the uploads
+ *     and serves the /uploads and /ephemeral routes too; null when none or several do (fail
+ *     closed: the project, upload and incognito routes answer 503);
  *   - PROJECTS_AGENT_AUTH: the bearer token for the agent's /projects routes, from
  *     POLDER_FILESYSTEM_PROJECTS_TOKEN (set by run-all for the agent and the gateway only).
  *     Null when absent or unusable; that is logged once at boot, without the value. The
@@ -26,7 +28,8 @@ import { Logger, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 
 import type { SettingSource } from '../common/setting-source';
-import type { PolderConfig } from '../config/configuration';
+import { agentWithCapability } from '../config/agent-registry';
+import type { AgentConfig, PolderConfig } from '../config/configuration';
 import { SettingsService } from '../settings/settings.service';
 import { ThreadsModule } from '../threads/threads.module';
 
@@ -80,6 +83,35 @@ export function projectsAuthFactory(
   return Object.freeze({ header: (): string => value });
 }
 
+/**
+ * The agent of the projects, uploads and incognito routes: the one enabled agent that declares
+ * the `projects` capability, or null when none or several do. Its manifest must also name
+ * POLDER_FILESYSTEM_PROJECTS_TOKEN as `auth.token_env`, the one variable this module reads: an
+ * agent that names another would never receive the credential, so it is not used. The cause is
+ * logged once, unless projects are turned off (`enabled` false).
+ */
+export function projectsAgentFactory(
+  agents: PolderConfig['agents'] | undefined,
+  enabled = true,
+): AgentConfig | null {
+  const agent = agentWithCapability(
+    agents,
+    'projects',
+    enabled ? (message) => logger.warn(`projects: ${message}`) : undefined,
+  );
+  if (agent !== null && agent.authTokenEnv !== PROJECTS_TOKEN_ENV) {
+    if (enabled) {
+      logger.warn(
+        `projects: the ${agent.id} agent declares the projects capability, but its manifest ` +
+          `names ${agent.authTokenEnv ?? 'no token variable'} as auth.token_env instead of ` +
+          `${PROJECTS_TOKEN_ENV}: projects are unavailable`,
+      );
+    }
+    return null;
+  }
+  return agent;
+}
+
 @Module({
   imports: [ConfigModule, ThreadsModule],
   providers: [
@@ -92,7 +124,10 @@ export function projectsAuthFactory(
       provide: PROJECTS_AGENT_CONFIG,
       inject: [ConfigService],
       useFactory: (cfg: ConfigService) =>
-        cfg.getOrThrow<PolderConfig['agents']>('agents').filesystem,
+        projectsAgentFactory(
+          cfg.getOrThrow<PolderConfig['agents']>('agents'),
+          cfg.get<PolderConfig['projects']>('projects')?.enabled,
+        ),
     },
     {
       provide: PROJECTS_AGENT_AUTH,

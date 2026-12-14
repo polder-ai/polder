@@ -223,10 +223,15 @@ web:
   port: 4200
 
 # --- API gateway: data-source agents (an unreachable agent is reported and skipped) -------
+# The gateway learns which agents exist from their manifests, agents/<id>/agent.yaml under the
+# project root (ADR 0025). The built-in agents are queried without a block here; a block below
+# overrides the defaults, and enabled: false turns an agent off.
 agents:
   # File-share agent (agents/filesystem).
   filesystem:
-    # Base URL of the agent's HTTP API.
+    # Query this agent; default true when the block exists.
+    # enabled: false
+    # Base URL of the agent's HTTP API; default http://127.0.0.1:<port in its manifest>.
     endpoint: http://127.0.0.1:7777
     # Search timeout in milliseconds.
     timeoutMs: 90000
@@ -341,7 +346,8 @@ persistence:
 
 # --- API gateway: images referenced by hits -----------------------------------------------
 media:
-  # Agents whose images the gateway proxies; each needs an agents entry.
+  # Agents whose images the gateway proxies; default: every enabled agent whose manifest
+  # declares media. A disabled agent listed here is ignored with a warning.
   allowedSources: [confluence, jira, filesystem]
   # Timeout of one image fetch, in milliseconds.
   timeoutMs: 15000

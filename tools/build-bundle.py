@@ -22,7 +22,9 @@ A bundle (ADR 0006) carries its own runtimes and the built apps; the layout and 
     apps/web/dist/web/browser/    the built web app, served by the gateway, with a ``.br`` and
                                   a ``.gz`` file next to each compressible file
     tools/                        run-all and what it, setup, and the launcher import or read
-    profiles/, polder.example.yaml, agents/<id>/*.example.yaml, examples/corpus/
+    profiles/, polder.example.yaml, examples/corpus/
+    agents/<id>/  each agent's agent.yaml manifest (the gateway reads it at startup) and its
+                                  *.example.yaml files
     LICENSE, NOTICE, THIRD-PARTY-LICENSES.md
 
 Never in a bundle: models, data, databases, indices, secrets, ``.env``, ``.git``, caches, or
@@ -176,9 +178,11 @@ TOOLS_DATA_GLOBS = ("run-all.*.yaml",)
 #: Project files and folders copied as they are (relative to the repository root).
 PROJECT_FILES = ("LICENSE", "NOTICE", "polder.example.yaml")
 PROJECT_TREES = ("profiles", "examples/corpus")
-#: What a bundle ships of each agent folder: the example files its config names (config.yaml
-#: is created from config.example.yaml, which reads domains.example.yaml).
+#: What a bundle ships of each agent folder: its manifest, which the gateway reads at startup
+#: (ADR 0025), and the example files its config names (config.yaml is created from
+#: config.example.yaml, which reads domains.example.yaml).
 AGENT_EXAMPLE_SUFFIX = ".example.yaml"
+AGENT_MANIFEST_NAME = "agent.yaml"
 LAUNCHERS = {"win32": "deploy/bundle/Polder.cmd"}
 #: The Start menu shortcut's icon at the top of a Windows bundle (``polder_launcher.shortcut``,
 #: #234): the brand mark as PNG images in an ICO header, generated once and committed.
@@ -859,9 +863,11 @@ def forbidden_reason(relative: str) -> str | None:
             return "a Python cache of the build machine"
         if lowered.endswith(FORBIDDEN_PROJECT_SUFFIXES):
             return "a key, certificate, pickle, or local configuration"
-        is_example = len(parts) == 3 and lowered.endswith(AGENT_EXAMPLE_SUFFIX)
-        if lowered_parts[0] == "agents" and not is_example:
-            return "agent files other than its *.example.yaml (local configuration)"
+        shipped = len(parts) == 3 and (
+            lowered.endswith(AGENT_EXAMPLE_SUFFIX) or lowered == AGENT_MANIFEST_NAME
+        )
+        if lowered_parts[0] == "agents" and not shipped:
+            return "agent files other than its agent.yaml and *.example.yaml (local configuration)"
     return None
 
 
@@ -1305,8 +1311,12 @@ def project_manifest(
             raise BuildError(f"{tree}/ is missing")
         for relative, path in walk_tree(base):
             add(path, f"{tree}/{relative}", required=False)
-    for example in sorted((root / "agents").glob(f"*/*{AGENT_EXAMPLE_SUFFIX}")):
-        add(example, f"agents/{example.parent.name}/{example.name}", required=False)
+    agent_files = [
+        *(root / "agents").glob(f"*/*{AGENT_EXAMPLE_SUFFIX}"),
+        *(root / "agents").glob(f"*/{AGENT_MANIFEST_NAME}"),
+    ]
+    for agent_file in sorted(set(agent_files)):
+        add(agent_file, f"agents/{agent_file.parent.name}/{agent_file.name}", required=False)
     return [ManifestEntry(source, dest) for dest, source in sorted(entries.items())]
 
 

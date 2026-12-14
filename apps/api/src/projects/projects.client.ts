@@ -1,10 +1,10 @@
 /**
- * HTTP client of the filesystem agent's /projects routes (ADR 0017): status, list, store,
+ * HTTP client of the projects agent's /projects routes (ADR 0017): status, list, store,
  * list documents, delete a document or a project, search, and calculate (#319, ADR 0023: a
  * streamed NDJSON answer, read line by line); and of its /uploads routes
  * (ADR 0020): write one file into the shared documents folder, its status, and its deletion,
- * behind the same token. The base URL is
- * `agents.filesystem.endpoint`, the timeout `projects.timeoutMs`. Project and document ids are
+ * behind the same token. The agent is the one that declares the `projects` capability
+ * (projects.module.ts); the base URL is its endpoint, the timeout `projects.timeoutMs`. Project and document ids are
  * UUIDv4 strings the gateway generated; the agent never sees a name or a user id.
  *
  * Every call carries the agent's per-run bearer token (POLDER_FILESYSTEM_PROJECTS_TOKEN,
@@ -524,15 +524,27 @@ export class ProjectsAgentClient {
   /** Set after the one warning about a refused token (once per process). */
   private refusalWarned = false;
 
+  /** The projects agent's endpoint; only used while `auth` is set. */
+  private readonly endpoint: string;
+
   constructor(
     @Inject(PROJECTS_CONFIG) private readonly cfg: ProjectsConfig,
-    @Inject(PROJECTS_AGENT_CONFIG) private readonly agent: AgentEndpointConfig,
+    /** Null when no agent serves projects (ADR 0025): projects are unavailable. */
+    @Inject(PROJECTS_AGENT_CONFIG) agent: AgentEndpointConfig | null,
     @Optional() @Inject(PROJECTS_AGENT_AUTH) auth?: ProjectsAgentAuth | null,
   ) {
+    this.endpoint = agent?.endpoint ?? '';
+    if (agent === null) {
+      if (auth) {
+        this.logger.warn('no agent serves projects, so projects are unavailable');
+      }
+      this.auth = null;
+      return;
+    }
     const loopback = isLoopbackEndpoint(agent.endpoint);
     if (auth && !loopback) {
       this.logger.warn(
-        'agents.filesystem.endpoint is not a loopback address: the gateway does not send the ' +
+        'the projects agent endpoint is not a loopback address: the gateway does not send the ' +
           'projects token there, so projects are unavailable',
       );
     }
@@ -856,7 +868,7 @@ export class ProjectsAgentClient {
     );
     let res: Response;
     try {
-      res = await fetch(`${this.agent.endpoint}${this.projectPath(projectId)}/calculate`, {
+      res = await fetch(`${this.endpoint}${this.projectPath(projectId)}/calculate`, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -1016,7 +1028,7 @@ export class ProjectsAgentClient {
     );
     let res: Response;
     try {
-      res = await fetch(`${this.agent.endpoint}${route}`, {
+      res = await fetch(`${this.endpoint}${route}`, {
         method,
         headers,
         body,

@@ -1,6 +1,6 @@
 /**
- * HTTP client for an agent's `GET /media/{mediaId}` endpoint (`?w=` for a
- * thumbnail), as served by agents/filesystem.
+ * HTTP client for an agent's `GET /v1/media/{mediaId}` endpoint (`?w=` for a
+ * thumbnail), contract v1 (ADR 0025), as served by every agent with the `media` capability.
  *
  * Buffers the full response body: the agents' image harvest caps image
  * bytes (10 MB by default), so buffering keeps the magic-byte sniff (media.service.ts) simple and
@@ -71,7 +71,7 @@ export class MediaClient {
 
     let res: Response;
     try {
-      res = await fetch(`${endpoint}/media/${encodeURIComponent(mediaId)}${query}`, {
+      res = await fetch(`${endpoint}/v1/media/${encodeURIComponent(mediaId)}${query}`, {
         method: 'GET',
         headers,
         signal,

@@ -25,6 +25,7 @@ import type { FusionStreamChunk, Snippet, StreamEvent } from '@polder-ai/shared-
 import { AccessPolicyService } from '../access/access-policy.service';
 import { ACTOR, accessHarness, customRole, testSettings } from '../access/access.test-utils';
 import {
+  agentClients,
   type FakeProjectsAgent,
   fakeProjectsAgent,
   passthroughRerank,
@@ -33,10 +34,7 @@ import {
   threadsOn,
 } from '../ask/project-retrieval.test-utils';
 import type { FusionService } from '../fusion/fusion.service';
-import type { ConfluenceClient } from '../gateway/confluence.client';
-import type { FilesystemClient } from '../gateway/filesystem.client';
 import { GatewayService } from '../gateway/gateway.service';
-import type { JiraClient } from '../gateway/jira.client';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
 import { UserEntity } from '../persistence/entities/user.entity';
@@ -167,9 +165,7 @@ describe('POST /api/chat/stream — the files of a chat (#413)', () => {
     const refuse = (): jest.Mock =>
       jest.fn().mockRejectedValue(new Error('an agent that is not granted was queried'));
     const gateway = new GatewayService(
-      { search: confluence } as unknown as ConfluenceClient,
-      { search: refuse() } as unknown as JiraClient,
-      { search: refuse() } as unknown as FilesystemClient,
+      agentClients({ confluence, jira: refuse(), filesystem: refuse() }),
     );
     synthesizeStream = jest.fn((_q: string, snippets: Snippet[]) =>
       of<FusionStreamChunk[]>(

@@ -20,13 +20,11 @@ import request from 'supertest';
 import { AskService } from '../src/ask/ask.service';
 import { ChatStreamService } from '../src/chat/chat-stream.service';
 import { SafeExceptionsFilter } from '../src/common/safe-exceptions.filter';
-import type { AgentEndpointConfig, FusionConfig, RerankConfig } from '../src/config/configuration';
+import type { AgentConfig, FusionConfig, RerankConfig } from '../src/config/configuration';
 import { FusionClient } from '../src/fusion/fusion.client';
 import { FusionService } from '../src/fusion/fusion.service';
-import { ConfluenceClient } from '../src/gateway/confluence.client';
-import { FilesystemClient } from '../src/gateway/filesystem.client';
 import { GatewayService } from '../src/gateway/gateway.service';
-import { JiraClient } from '../src/gateway/jira.client';
+import { createAgentClients } from '../src/gateway/v1-agent.client';
 import { RerankClient } from '../src/rerank/rerank.client';
 import { RerankService } from '../src/rerank/rerank.service';
 import { ThreadRelevanceService } from '../src/threads/thread-relevance.service';
@@ -46,7 +44,12 @@ const JIRA = 'http://127.0.0.1:7102';
 const RERANK = 'http://127.0.0.1:7103';
 const FUSION = 'http://127.0.0.1:7104';
 
-const agentCfg = (endpoint: string): AgentEndpointConfig => ({
+const agentCfg = (id: AgentConfig['id'], endpoint: string): AgentConfig => ({
+  id,
+  displayName: id,
+  contract: '1.0',
+  capabilities: ['search', 'media'],
+  authTokenEnv: null,
   endpoint,
   timeoutMs: 2000,
   topK: 5,
@@ -91,6 +94,10 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+function health(agent: string): Response {
+  return json({ status: 'ok', agent, version: '1.0.0', contract: '1.0' });
+}
+
 function text(body: string, status = 200): Response {
   return new Response(body, { status, headers: { 'content-type': 'text/plain' } });
 }
@@ -111,6 +118,7 @@ function echoingValidationError(): Response {
 describe('the gateway logs no question, answer or document text (#397)', () => {
   let calls: unknown[][];
   let fusionReply: () => Response;
+  let jiraReply: () => Response;
 
   beforeEach(() => {
     calls = [];
@@ -120,25 +128,48 @@ describe('the gateway logs no question, answer or document text (#397)', () => {
       });
     }
     fusionReply = () => sseFrames({ type: 'token', text: ANSWER }, { type: 'done', citations: [] });
+    jiraReply = () => text(`${DOC} ${Q}`);
     jest.spyOn(global, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url === `${FS}/healthz`) return health('filesystem');
+      if (url === `${JIRA}/healthz`) return health('jira');
       if (url.startsWith(FS)) {
         return json({
           hits: [
             {
-              title: 'Reorganization',
-              domain: 'hr',
-              relpath: 'hr/plan.md',
-              abspath: '/srv/docs/hr/plan.md',
-              extension: 'md',
-              chunk: DOC_TEXT,
+              n: 1,
               score: 0.9,
+              text: DOC_TEXT,
+              chunk_index: 0,
+              shard: 'hr',
+              document: {
+                id: 'file:0001',
+                title: 'Reorganization',
+                source_url: null,
+                path: '/srv/docs/hr/plan.md',
+                author: null,
+                created_at: null,
+                modified_at: null,
+                access: null,
+              },
+              images: [],
+              extra: { domain: 'hr', relpath: 'hr/plan.md', extension: 'md' },
+            },
+            // Breaks the contract (no document): dropped with a count, its text never logged.
+            {
+              n: 2,
+              score: 0.8,
+              text: DOC_TEXT,
+              chunk_index: 1,
+              shard: 'hr',
+              images: [],
+              extra: {},
             },
           ],
         });
       }
       // An agent and the reranker that answer with text instead of JSON: the parse error quotes it.
-      if (url.startsWith(JIRA)) return text(`${DOC} ${Q}`);
+      if (url.startsWith(JIRA)) return jiraReply();
       if (url.startsWith(RERANK)) return text(`${DOC} ${Q}`);
       if (url.startsWith(FUSION)) return fusionReply();
       throw new Error(`unexpected fetch in a test: ${url}`);
@@ -160,9 +191,11 @@ describe('the gateway logs no question, answer or document text (#397)', () => {
 
   const gateway = (): GatewayService =>
     new GatewayService(
-      new ConfluenceClient(agentCfg('http://127.0.0.1:7100')),
-      new JiraClient(agentCfg(JIRA)),
-      new FilesystemClient(agentCfg(FS)),
+      createAgentClients({
+        confluence: agentCfg('confluence', 'http://127.0.0.1:7100'),
+        jira: agentCfg('jira', JIRA),
+        filesystem: agentCfg('filesystem', FS),
+      }),
     );
   const fusion = (): FusionService => new FusionService(new FusionClient(fusionCfg));
   const rerank = (): RerankService => new RerankService(new RerankClient(rerankCfg), rerankCfg);
@@ -191,8 +224,17 @@ describe('the gateway logs no question, answer or document text (#397)', () => {
     // The path ran: the answer streamed, and the failures were logged by type.
     expect(events).toContainEqual({ type: 'token', text: ANSWER });
     const all = logged();
-    expect(all).toContain('agent jira failed: SyntaxError');
+    expect(all).toContain('agent jira failed: Error: jira /v1/search returned an invalid body');
+    expect(all).toContain('filesystem: dropped 1/2 hit(s)');
     expect(all).toContain('rerank failed (SyntaxError)');
+    expectNoSentinel();
+  });
+
+  it('chat stream: an agent refuses the search with a 422 that quotes it', async () => {
+    jiraReply = echoingValidationError;
+    await chatStream();
+
+    expect(logged()).toContain('agent jira failed: Error: jira /v1/search returned HTTP 422');
     expectNoSentinel();
   });
 

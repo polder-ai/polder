@@ -5,7 +5,7 @@
  * - Assistant messages: Markdown via `<markdown>` (MarkdownComponent), with inline citation
  *   markers swapped for clickable buttons that emit `citationClick`. Two
  *   marker shapes are supported: snippet-id markers as emitted by the fusion
- *   LLM (`[fs-2-19]`, `[jira-PROJ-385-0]`, `[conf-1]`) — numbered
+ *   LLM (`[filesystem-2-19]`, `[jira-3-0]`, `[confluence-1-0]`) — numbered
  *   FE-side by order of first appearance — and legacy numeric `[N]` markers
  *   from older persisted answers. A collapsible "Sources (N)" footer
  *   (SourcesListComponent) lists the underlying documents once snippets

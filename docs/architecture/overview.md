@@ -57,8 +57,8 @@
 ### Question flow (today)
 
 1. The web app posts to `/api/chat/stream`. The gateway checks the session and the caller's role.
-2. The gateway calls `POST /search` on every agent the role allows, in parallel, with a timeout
-   per agent (`agents.<id>.timeoutMs`, `topK` per agent).
+2. The gateway calls `POST /v1/search` on every enabled agent the role allows, in parallel, with a
+   timeout per agent (`agents.<id>.timeoutMs`, `topK` per agent).
 3. Hits go to `POST /rerank`; when rerank is down, the gateway keeps the original order.
 4. The top hits go to fusion `POST /synthesize/stream`. Fusion escapes every snippet, the
    question, and the previous answer before they reach the prompt, streams tokens from the
@@ -90,9 +90,11 @@ a project in the composer, the answer draws only on that project's documents, wi
 ## Agents and the agent contract
 
 **Today.** Each agent ships an `agent.yaml` manifest (id, port, entry points, config file and
-environment variable). The maintenance tools in `tools/` discover agents from these manifests.
-The gateway, however, still has one hand-written client per agent and a fixed list of sources
-(`AGENT_SOURCES` in `packages/shared-types`), and the agents' HTTP APIs differ:
+environment variable, contract version, capabilities). The maintenance tools in `tools/` and the
+gateway discover agents from these manifests, and the gateway queries every agent through one
+client over the `/v1` routes (`POST /v1/search`, `GET /v1/media/{id}`, `GET /v1/status`). The list
+of sources (`AGENT_SOURCES` in `packages/shared-types`) is still fixed, and the agents' older
+routes, which they keep for one more release, differ:
 
 | Endpoint | filesystem | confluence | jira |
 |---|---|---|---|

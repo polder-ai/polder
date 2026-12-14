@@ -288,7 +288,8 @@ the environment as `POLDER_FILESYSTEM_PROJECTS_TOKEN` to the services with `proj
 (in the shipped inventory `filesystem-agent` and the gateway, `api`), never logged, and not in the
 run file or in `--list`. run-all drops an inherited value and does not take it from `.env`.
 Without a valid token the agent still starts, logs one warning, and answers every `/projects`
-route 503. The gateway sends the token only to a loopback `agents.filesystem.endpoint`. Without
+route 503. The gateway sends the token only to a loopback endpoint of the agent that declares projects
+(`agents.<id>.endpoint`; `agents.<id>.enabled: false` turns an agent off). Without
 a token the web app hides projects and the gateway answers 503 where it would call the agent.
 A token the agent refuses (the two did not start from the same run) also hides them in the web
 app; the gateway logs one warning and answers other calls 502. To run the agent and the

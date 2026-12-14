@@ -38,7 +38,7 @@ export const AGENT_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 /**
  * Shape of a snippet id, and so of a `[id]` citation marker in an answer: an
  * id prefix in agent-id form, a hyphen, optional alphanumeric segments, and a
- * numeric tail (`conf-1`, `fs-2-19`, `jira-ABC-385-0`). Any prefix matches, so
+ * numeric tail (`confluence-1-0`, `filesystem-2-19`, `jira-3-0`). Any prefix matches, so
  * a new agent needs no change here. Same rule as `CITATION_ID` in
  * services/fusion (citations.py).
  */
@@ -54,8 +54,8 @@ export function isSnippetId(token: string): boolean {
 
 export interface Snippet {
   /**
-   * Synthetic id assigned by the gateway, e.g. "conf-1", "jira-PROJ-12-0",
-   * "fs-2-19", "prj-1-4", "inc-1-4", "cnv-1-4". Always matches SNIPPET_ID_PATTERN.
+   * Synthetic id assigned by the gateway, e.g. "confluence-1-0", "jira-3-0",
+   * "filesystem-2-19", "prj-1-4", "inc-1-4", "cnv-1-4". Always matches SNIPPET_ID_PATTERN.
    */
   id: string;
   source: RetrievalSource;
@@ -2485,66 +2485,34 @@ export const LOGO_MAX_SIDE = 1024;
 /** An asset id: what `logoId` holds and the asset URL names. */
 export const LOGO_ID_PATTERN = /^[0-9a-f]{32}$/;
 
-// --- Agent HTTP contract v1 (draft) -------------------------------------------------------
-// See ADR 0025 (proposed) and docs/contracts/agent-api.openapi.yaml. `SearchHit` and
-// `SearchResponse` below predate the ADR: the v1 wire is snake_case, and they are replaced by
-// the v1 shapes when the gateway moves to /v1. `AgentDocument` follows the ADR.
+// --- Agent HTTP contract v1 -------------------------------------------------------------
+// See ADR 0025 (proposed) and docs/contracts/agent-api.openapi.yaml. The wire is snake_case;
+// polder_sdk.agent_contract checks the same shapes in Python. Values in these shapes come from
+// documents: data, never markup or instructions.
 
-// This union predates ADR 0025 and will widen to the capabilities the contract lists
-// (`index-status`, `admin`, `projects`, `uploads`, `ephemeral`) when the gateway moves to /v1.
+/**
+ * Every capability an agent may declare in its `agent.yaml` manifest (ADR 0025, "The manifest").
+ * HTTP: `search` (required), `ask`, `media`, `index-status`, `admin`; gateway-only: `projects`,
+ * `uploads`, `ephemeral`; not HTTP: `ingest`. A later minor version may add capabilities, so a
+ * consumer ignores a manifest value it does not know instead of rejecting the manifest.
+ */
+export const AGENT_CAPABILITIES = [
+  'search',
+  'ask',
+  'ingest',
+  'media',
+  'index-status',
+  'admin',
+  'projects',
+  'uploads',
+  'ephemeral',
+] as const;
+
 /** What an agent can do, as declared in its `agent.yaml` manifest. */
-export type AgentCapability = 'search' | 'ask' | 'ingest' | 'media';
-
-/** One retrieved passage, in the same shape for every agent. */
-export interface SearchHit {
-  /** 1-based rank within the response; used for `[n]` citations. */
-  n: number;
-  /** Stable document identifier within the agent. */
-  docId: string;
-  /** Shard the hit came from (for example, a wiki space or a project key). */
-  shard: string;
-  title: string;
-  /** Deep link to the source document, if the agent can build one. */
-  url?: string;
-  /** Final score after boosts, in [0, 1]. */
-  score: number;
-  snippet: string;
-  /** ISO 8601 timestamp of the source document's last modification. */
-  modifiedAt?: string;
-}
-
-/** Response of `POST /v1/search`. */
-export interface SearchResponse {
-  hits: SearchHit[];
-  meta: {
-    agentId: string;
-    /** Shards that routing selected for this query. */
-    routedShards: string[];
-  };
-}
+export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** Runtime guard for untrusted agent responses. */
-export function isSearchHit(value: unknown): value is SearchHit {
-  if (!isRecord(value)) return false;
-  const { n, docId, shard, title, url, score, snippet, modifiedAt } = value;
-  return (
-    typeof n === 'number' &&
-    Number.isInteger(n) &&
-    n >= 1 &&
-    typeof docId === 'string' &&
-    typeof shard === 'string' &&
-    typeof title === 'string' &&
-    (url === undefined || typeof url === 'string') &&
-    typeof score === 'number' &&
-    score >= 0 &&
-    score <= 1 &&
-    typeof snippet === 'string' &&
-    (modifiedAt === undefined || typeof modifiedAt === 'string')
-  );
 }
 
 /**
@@ -2649,6 +2617,146 @@ export function isAgentDocument(value: unknown): value is AgentDocument {
     nullableTimestamp('modified_at') &&
     'access' in value &&
     (value['access'] === null || isAgentDocumentAccess(value['access']))
+  );
+}
+
+/** A media id: the sha256 of the image bytes, as 64 lowercase hex digits. */
+export const AGENT_MEDIA_ID_PATTERN = /^[a-f0-9]{64}$/;
+
+/** A contract version, `MAJOR.MINOR` (for example `1.0`). */
+export const AGENT_CONTRACT_PATTERN = /^[0-9]+\.[0-9]+$/;
+
+/** An image from the document a hit came from (schema `SearchImage`). */
+export interface AgentSearchImage {
+  /** Matches AGENT_MEDIA_ID_PATTERN; served by `GET /v1/media/{media_id}`. */
+  media_id: string;
+  file_name?: string | null;
+  mime?: string | null;
+  /** A short description, such as an OCR excerpt. */
+  caption?: string | null;
+  /** Pixels, at least 1. */
+  width?: number | null;
+  height?: number | null;
+  /** A link to the image in its source system; check its scheme before rendering it. */
+  source_url?: string | null;
+}
+
+/** An agent-specific value in `extra`: a JSON scalar. */
+export type AgentSearchHitExtraValue = string | number | boolean | null;
+
+/** One retrieved chunk with the document it came from (schema `SearchHit`). */
+export interface AgentSearchHit {
+  /** 1-based rank in the response; the `[n]` of a citation. */
+  n: number;
+  /** Higher is more relevant. Comparable only within one agent. */
+  score: number;
+  /** The chunk text. */
+  text: string;
+  /** Position of the chunk within its document, from 0. */
+  chunk_index: number;
+  /** The shard the hit came from, in the unit the manifest's `shard_unit` names. */
+  shard: string;
+  document: AgentDocument;
+  /** Always present; empty when the document has no images. */
+  images: AgentSearchImage[];
+  /** Always present; empty when the agent has nothing to add (issue_key, space_key, ...). */
+  extra: Record<string, AgentSearchHitExtraValue>;
+}
+
+/** Response of `POST /v1/search` (schema `SearchResponse`): the hits, best first. */
+export interface AgentSearchResponse {
+  hits: AgentSearchHit[];
+}
+
+/** Response of `GET /healthz` (schema `Health`). */
+export interface AgentHealth {
+  status: 'ok';
+  /** The manifest id; matches AGENT_ID_PATTERN. */
+  agent: string;
+  /** The agent's own version. */
+  version: string;
+  /** The contract version the agent serves; matches AGENT_CONTRACT_PATTERN. */
+  contract: string;
+  /** The shards the agent can search. */
+  shards?: string[];
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function isOptionalNullable(
+  record: Record<string, unknown>,
+  key: string,
+  check: (value: unknown) => boolean,
+): boolean {
+  const value = record[key];
+  return value === undefined || value === null || check(value);
+}
+
+/** Runtime guard for an untrusted image entry of a hit. Unknown keys are allowed. */
+function isAgentSearchImage(value: unknown): value is AgentSearchImage {
+  if (!isRecord(value)) return false;
+  const mediaId = value['media_id'];
+  const isString = (v: unknown): boolean => typeof v === 'string';
+  const isSize = (v: unknown): boolean => isNonNegativeInteger(v) && v >= 1;
+  return (
+    typeof mediaId === 'string' &&
+    AGENT_MEDIA_ID_PATTERN.test(mediaId) &&
+    isOptionalNullable(value, 'file_name', isString) &&
+    isOptionalNullable(value, 'mime', isString) &&
+    isOptionalNullable(value, 'caption', isString) &&
+    isOptionalNullable(value, 'source_url', isString) &&
+    isOptionalNullable(value, 'width', isSize) &&
+    isOptionalNullable(value, 'height', isSize)
+  );
+}
+
+function isExtraValue(value: unknown): value is AgentSearchHitExtraValue {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  );
+}
+
+/**
+ * Runtime guard for one untrusted agent hit. Every contract key must be present (`images` and
+ * `extra` may be empty, never absent); keys a later minor version adds are allowed. Rank order
+ * across a response (`n` = 1, 2, 3, ...) is the caller's check.
+ */
+export function isAgentSearchHit(value: unknown): value is AgentSearchHit {
+  if (!isRecord(value)) return false;
+  const { n, score, text, chunk_index, shard, document, images, extra } = value;
+  return (
+    isNonNegativeInteger(n) &&
+    n >= 1 &&
+    typeof score === 'number' &&
+    Number.isFinite(score) &&
+    typeof text === 'string' &&
+    isNonNegativeInteger(chunk_index) &&
+    typeof shard === 'string' &&
+    isAgentDocument(document) &&
+    Array.isArray(images) &&
+    images.every(isAgentSearchImage) &&
+    isRecord(extra) &&
+    Object.values(extra).every(isExtraValue)
+  );
+}
+
+/** Runtime guard for an untrusted `GET /healthz` body. Unknown keys are allowed. */
+export function isAgentHealth(value: unknown): value is AgentHealth {
+  if (!isRecord(value)) return false;
+  const { status, agent, version, contract, shards } = value;
+  return (
+    status === 'ok' &&
+    typeof agent === 'string' &&
+    AGENT_ID_PATTERN.test(agent) &&
+    typeof version === 'string' &&
+    typeof contract === 'string' &&
+    AGENT_CONTRACT_PATTERN.test(contract) &&
+    (shards === undefined || (Array.isArray(shards) && shards.every((s) => typeof s === 'string')))
   );
 }
 

@@ -1274,7 +1274,7 @@ export class ChatPageComponent implements OnDestroy {
     if (!msg || !msg.snippets) {
       return;
     }
-    // Id-style markers ([fs-2-19], [jira-PROJ-385-0]) join directly on
+    // Id-style markers ([filesystem-2-19], [jira-3-0]) join directly on
     // Snippet.id — the marker text IS the id. An unresolvable click is a
     // no-op so it never closes a panel that is already open.
     if (payload.ref.id) {

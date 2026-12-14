@@ -30,11 +30,15 @@ empty, ask for one (lowercase, one word, named after the source type, not after 
 
 1. Create `agents/<id>/` with the structure of `agents/jira`: `agent.yaml`, `pyproject.toml`,
    `src/polder_agent_<id>/`, a complete `config.example.yaml` with `${ENV_VAR}` for secrets,
-   `tests/`, and `README.md`.
+   `tests/`, and `README.md`. The manifest declares `contract: "1.0"`, `default_enabled: false`,
+   the `capabilities` the agent serves (they must include `search`), and `auth` when routes need a
+   token. The server answers `POST /v1/search`, `GET /v1/media/{media_id}` if it serves media, and
+   `GET /healthz` with `agent` and `contract`; the gateway has one client for every agent. The agent's tests
+   run the SDK contract suite, `polder_sdk.agent_contract.check_agent_contract`, against its app.
 2. The server binds to loopback only. No telemetry, no runtime downloads, no calls to third
    parties beyond the source the user configures.
-3. Wire the platform: every row of the "Platform wiring" table in `CONTRIBUTING.md`, including
-   both locales (`en` and `nl`) in the web app.
+3. Wire the platform: every row of the "Platform wiring" table in `CONTRIBUTING.md` (the id in
+   `BUILTIN_AGENT_IDS` and `AGENT_SOURCES`, not a gateway client), including both locales (`en` and `nl`) in the web app.
 4. Tests run offline on synthetic data written by the test itself. Never use a real export, and
    never read files under `agents/*/data/`, `agents/*/exports/`, or `agents/*/sample-data/`.
 5. Add a changelog fragment `changelog.d/<issue>-<slug>.added.md` (format in

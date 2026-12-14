@@ -113,6 +113,15 @@ describe('ProjectsAgentClient', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('makes no call when no agent serves projects: unavailable, with one warning', async () => {
+    const c = new ProjectsAgentClient(cfg, null, auth);
+    expect(c.configured).toBe(false);
+    await expect(c.listProjects()).rejects.toBeInstanceOf(ProjectsAgentUnavailableError);
+    expect(await c.status()).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('never sends the token off loopback: unavailable, with one warning', async () => {
     const c = client({ ...agent, endpoint: 'http://agent.example.test:7777' });
     expect(c.configured).toBe(false);

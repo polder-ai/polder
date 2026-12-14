@@ -1,6 +1,6 @@
 /**
- * IndexStatusService and IndexStatusClient against the `index` block of the filesystem agent's
- * `GET /status` (issue #225), with fetch mocked: the four run states and no run, the agent
+ * IndexStatusService and IndexStatusClient against the `index` block of the index-status
+ * agent's `GET /v1/status` (issue #225, ADR 0025), with fetch mocked: the four run states and no run, the agent
  * unreachable, timed out or answering 503/500/not JSON, malformed blocks of several shapes, the
  * run error cleaned and cut, the other keys of `/status` dropped, and a warning only when the
  * agent's state changes. The answers are synthetic.
@@ -106,10 +106,10 @@ describe('IndexStatusService', () => {
         },
       });
 
-      // GET {endpoint}/status, no credential, the request id passed on, a timeout signal.
+      // GET {endpoint}/v1/status, no credential, the request id passed on, a timeout signal.
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-      expect(url).toBe('http://127.0.0.1:7777/status');
+      expect(url).toBe('http://127.0.0.1:7777/v1/status');
       expect(init.method).toBe('GET');
       expect(init.redirect).toBe('error');
       expect(init.signal).toBeInstanceOf(AbortSignal);
@@ -241,6 +241,13 @@ describe('IndexStatusService', () => {
           }),
       );
       expect(await fast.status()).toStrictEqual({ agent: 'unavailable', status: null });
+    });
+
+    it('answers unavailable without a call when no index-status agent is enabled', async () => {
+      fetchMock = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no call'));
+      const disabled = new IndexStatusService(new IndexStatusClient(null));
+      expect(await disabled.status()).toStrictEqual({ agent: 'unavailable', status: null });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('answers unavailable on HTTP 503', async () => {
