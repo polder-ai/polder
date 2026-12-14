@@ -362,6 +362,13 @@ export interface ProjectsConfig {
    * that specs build by hand, which then get DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS.
    */
   calculateTimeoutMs?: number;
+  /**
+   * Megabytes that the uploads in flight (projects, chat files, incognito) may hold in the
+   * gateway's memory together, across all users (#386); an upload that does not fit is refused
+   * with 503 `upload_busy`. validateProjects always sets it; absent only in configurations that
+   * specs build by hand, which then get DEFAULT_PROJECT_MAX_UPLOAD_MEMORY_MB.
+   */
+  maxUploadMemoryMb?: number;
 }
 
 /**
@@ -566,6 +573,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     maxSources: 'number',
     scoreFloor: 'number',
     calculateTimeoutMs: 'number',
+    maxUploadMemoryMb: 'number',
   },
   incognito: {
     enabled: 'boolean',
@@ -1454,6 +1462,12 @@ export const PROJECT_MAX_FILE_SIZE_MB_CEILING = 100;
  */
 export const DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS = 150_000;
 
+/**
+ * Default of projects.maxUploadMemoryMb: 256 MiB, room for two uploads of the largest file
+ * (PROJECT_MAX_FILE_SIZE_MB_CEILING) or ten of the default 25 MB at once.
+ */
+export const DEFAULT_PROJECT_MAX_UPLOAD_MEMORY_MB = 256;
+
 /** Default of projects.maxBytesPerUser: 1 GiB. */
 export const DEFAULT_PROJECT_MAX_BYTES_PER_USER = 1024 * 1024 * 1024;
 
@@ -1534,6 +1548,7 @@ function validateProjects(p: Section): ProjectsConfig {
       DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS,
       POSITIVE_INT,
     ),
+    maxUploadMemoryMb: p.num('maxUploadMemoryMb', DEFAULT_PROJECT_MAX_UPLOAD_MEMORY_MB, POSITIVE),
   };
 }
 

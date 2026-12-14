@@ -120,6 +120,7 @@ Chat files follow the limits of [projects](projects.md#limits), with one excepti
 | `projects.maxFileSizeMb` (or the value saved under **Administration > Settings**) | Yes |
 | `projects.allowedExtensions` | Yes |
 | `projects.maxDocumentsPerProject` | Yes, for the files of one chat |
+| `projects.maxUploadMemoryMb` | Yes. It is shared by every upload of the gateway; one that does not fit gets 503 `upload_busy`. |
 
 ## What stays where
 

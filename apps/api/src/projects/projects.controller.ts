@@ -22,7 +22,9 @@
  * `@RequireFeature('documents')` (403 AccessDeniedBody), then on the upload ProjectOwnerGuard
  * (404 `project_not_found`). All of them run before the FileInterceptor, so a refused upload is
  * never buffered. ProjectUploadLimitInterceptor then gives multer the size cap that applies now
- * (the runtime setting `projects.maxFileSizeMb`). Every route checks ownership in
+ * (the runtime setting `projects.maxFileSizeMb`), and UploadMemoryInterceptor reserves the body
+ * in the memory budget of uploads in flight (#386: 503 `upload_busy` when it does not fit, 411
+ * without a Content-Length). Every route checks ownership in
  * ProjectsService too. Errors are ApiErrorBody objects with a `project_*` code; the routes of a
  * chat's project also answer 404 `thread_not_found` for an unknown thread or one of another
  * user. They are declared before the `:pid` routes, so `conversations/documents` can never be
@@ -76,6 +78,7 @@ import {
   projectUploadLimits,
 } from './projects.guards';
 import { ProjectsService } from './projects.service';
+import { UploadMemoryInterceptor } from './upload-budget';
 
 /** Reads a request body's `name` without trusting the body's shape. */
 function nameOf(body: unknown): unknown {
@@ -168,9 +171,11 @@ export class ProjectsController {
   @HttpCode(202)
   @UseGuards(ProjectOwnerGuard)
   @UseFilters(ProjectUploadTooLargeFilter)
-  // In this order: the limit interceptor sets the cap that the FileInterceptor's limits read.
+  // In this order: the limit interceptor sets the cap that the FileInterceptor's limits read;
+  // the memory budget (#386) reserves the body before multer reads it.
   @UseInterceptors(
     ProjectUploadLimitInterceptor,
+    UploadMemoryInterceptor,
     FileInterceptor(PROJECT_UPLOAD_FIELD, {
       limits: projectUploadLimits,
       // Browsers send the file name as raw UTF-8; busboy's default would read it as latin1.

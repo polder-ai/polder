@@ -1029,6 +1029,44 @@ describe('ProjectsService', () => {
         expect(logged()).toContain('a replaced document stayed and a limit is broken');
       });
 
+      it('#384: one old version deleted and one stayed above the limit: the new one stays', async () => {
+        const first = syntheticFile('pdf', 'a'.repeat(2000));
+        const second = syntheticFile('pdf', 'b'.repeat(2000));
+        const next = syntheticFile('pdf', 'n'.repeat(4000));
+        // Room for both old versions, and for the new one without them; not for the new one
+        // next to the second.
+        const svc = service({ maxBytesPerUser: first.length + second.length + 100 });
+        const p = await svc.create('user-a', 'Docs');
+        const one = await svc.upload('user-a', p.id, upload('a.pdf', first));
+        const two = await svc.upload('user-a', p.id, upload('a.pdf', second), {}, 'keep');
+        agent.deleteDocument.mockImplementation(async (_pid: string, did: string) => {
+          if (did === two.document.id) throw new ProjectsAgentUnavailableError('unreachable');
+          return held.delete(did);
+        });
+
+        const res = await svc.upload('user-a', p.id, upload('a.pdf', next), {}, 'replace');
+
+        // The first old version is gone: removing the new one would leave less than before.
+        expect(res).toMatchObject({
+          outcome: 'replaced',
+          replacedDocumentIds: [one.document.id],
+          notReplacedDocumentIds: [two.document.id],
+          project: { documentCount: 2, totalBytes: second.length + next.length },
+        });
+        expect(await rowIds(p.id)).toEqual([two.document.id, res.document.id].sort());
+        expect(held.has(res.document.id)).toBe(true);
+        expect(agent.deleteDocument).not.toHaveBeenCalledWith(
+          p.id,
+          res.document.id,
+          expect.anything(),
+        );
+        expect(logged()).toContain('project upload kept above a limit');
+        // Above the limit now: the next upload that does not replace anything is refused.
+        expect(
+          await errorOf(svc.upload('user-a', p.id, upload('c.pdf', syntheticFile('pdf', 9)))),
+        ).toMatchObject({ status: 409, code: 'project_storage_limit_reached' });
+      });
+
       it('the new document goes from the gateway even when the agent cannot delete it', async () => {
         const svc = service({ maxDocumentsPerProject: 1 });
         const p = await svc.create('user-a', 'Docs');

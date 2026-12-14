@@ -384,6 +384,7 @@ describe('validate()', () => {
         maxSources: 16,
         scoreFloor: null,
         calculateTimeoutMs: 150_000,
+        maxUploadMemoryMb: 256,
       });
     });
 
@@ -407,6 +408,7 @@ describe('validate()', () => {
             maxSources: 12,
             scoreFloor: 0.25,
             calculateTimeoutMs: 60_000,
+            maxUploadMemoryMb: 64,
           },
         },
         'dev',
@@ -424,6 +426,7 @@ describe('validate()', () => {
         maxSources: 12,
         scoreFloor: 0.25,
         calculateTimeoutMs: 60_000,
+        maxUploadMemoryMb: 64,
       });
     });
 
@@ -494,6 +497,7 @@ describe('validate()', () => {
         /projects\.maxDocumentsPerProject must be a positive integer/,
       ],
       [{ maxBytesPerUser: 1.5 }, /projects\.maxBytesPerUser must be a positive integer/],
+      [{ maxUploadMemoryMb: 0 }, /projects\.maxUploadMemoryMb must be a positive number/],
       [{ enabled: 'no' }, /projects\.enabled must be true or false/],
       [{ enable: true }, /projects\.enable is not a known key/],
     ])('stops the boot on %j', (projects, why) => {

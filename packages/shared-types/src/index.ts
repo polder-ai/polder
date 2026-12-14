@@ -2205,6 +2205,13 @@ export interface AccessAdminErrorBody {
  *   - `upload_file_too_small` (422): POST /api/uploads with a file below the
  *     filesystem agent's `parsers.min_file_size_bytes`, which the index run
  *     would skip; nothing was written;
+ *   - `upload_busy` (503): an upload to /api/projects/:pid/documents,
+ *     /api/uploads or /api/incognito/sessions/:sid/uploads while the uploads
+ *     in flight already hold the gateway's memory budget for them
+ *     (`projects.maxUploadMemoryMb`); nothing was read or stored, try again
+ *     in a moment. On those routes a request without a Content-Length is 411
+ *     `invalid_request`, and one whose Content-Length is far above the size
+ *     cap is 413 `project_file_too_large` before the body is read;
  *   - `incognito_disabled` (404): any /api/incognito route while
  *     `incognito.enabled` or `projects.enabled` is false (ADR 0020);
  *   - `incognito_session_not_found` (404): an unknown or ended incognito
@@ -2271,6 +2278,7 @@ export const API_ERROR_CODES = [
   'upload_target_network_share',
   'upload_changed',
   'upload_file_too_small',
+  'upload_busy',
   'incognito_disabled',
   'incognito_session_not_found',
   'incognito_session_limit_reached',

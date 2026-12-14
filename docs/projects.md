@@ -89,9 +89,11 @@ version only. If the filesystem agent cannot delete an old document, it stays in
 page says so, and you can delete it yourself. **Keep both** adds the file next to the old
 document. **Cancel** adds nothing.
 
-Replace checks the [limits](#limits) as if the old documents were already gone. If one of them
-cannot be deleted and the project or your storage is then over a limit, the new file is removed
-again and the page shows the limit message.
+Replace checks the [limits](#limits) as if the old documents were already gone. If none of them
+can be deleted and the project or your storage is then over a limit, the new file is removed
+again and the page shows the limit message. If some were deleted and another stayed, the new
+file stays too, so a replace never leaves you with less than you had. Your storage can then be
+over the limit: delete the old document that stayed before you add more.
 
 Two names count as the same when they differ only in upper and lower case or in how the
 characters are encoded (Unicode NFKC, so an accented letter typed as one character or as a letter
@@ -322,6 +324,7 @@ for how the copy works), then restart Polder.
 | `projects.maxDocumentsPerProject` | `200` | Documents in one project |
 | `projects.maxProjectsPerUser` | `50` | Projects per user |
 | `projects.maxBytesPerUser` | `1073741824` (1 GiB) | Total size of one user's documents |
+| `projects.maxUploadMemoryMb` | `256` | Megabytes that the files being uploaded right now may hold in the gateway's memory together, across all users and across projects, chat files and incognito chats. An upload that does not fit is refused with 503 `upload_busy` before it is read; try again in a moment. One upload larger than this is accepted only while no other upload runs. |
 | `projects.timeoutMs` | `30000` | Timeout of one call to the filesystem agent |
 | `projects.topK` | `8` | Passages taken from the project for each question (1 to 50) |
 | `projects.maxSources` | `16` | A project with more documents than `topK` gets up to this many passages, so each document can be represented (1 to 50) |

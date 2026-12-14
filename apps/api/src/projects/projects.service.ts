@@ -14,7 +14,8 @@
  *     ids → (one user at a time:) same content already in the project → same name →
  *     per-project and per-user limits → document id (UUIDv4) → row → raw bytes to the agent →
  *     replaced documents deleted → limits again when a replaced document stayed. A refused or
- *     failed store removes the row again.
+ *     failed store removes the row again. A replace never leaves the project with less than it
+ *     held (#384): the new document is only removed again while every old version stayed.
  *   - Duplicates (#314), within one project only: an upload whose sha256 a document of the
  *     project already has is not stored again (outcome `duplicate`), unless every such
  *     document has failed: then it is stored and replaces them. One with the name of a
@@ -711,7 +712,10 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
    * A document that cannot be deleted stays and is listed in `notReplacedDocumentIds`. The
    * limits were checked as if the replaced documents were gone; when one stayed and the
    * project or the user is now above a limit, the new document is removed again and the
-   * limit's 409 is the answer.
+   * limit's 409 is the answer, but only when no replaced document was deleted: when some were,
+   * removing the new version would leave the project with less than before (#384), so it stays,
+   * the answer is the partial `replaced` with `notReplacedDocumentIds`, and the user is above
+   * the limit (no more uploads fit) until they delete what stayed.
    */
   async upload(
     userId: string,
@@ -855,23 +859,36 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
       }
       project.updatedAt = Date.now();
       await this.projects.update({ id: projectId }, { updatedAt: project.updatedAt });
-      if (notReplaced.length > 0) {
-        // The limits counted the replaced documents as gone; one stayed.
-        const broken = await this.limitBroken(userId, projectId);
-        if (broken) {
-          await this.discardStored(userId, projectId, row.id, options);
-          this.logger.warn({
-            msg: 'project upload removed again: a replaced document stayed and a limit is broken',
-            userId,
-            projectId,
-            documentId: row.id,
-            sizeBytes: size,
-            sha256: digest,
-            replaced: replaced.length,
-            notReplaced: notReplaced.length,
-          });
-          throw broken;
-        }
+      // The limits counted the replaced documents as gone; one stayed. Removing the new document
+      // again is only safe while no old version is gone: otherwise the project would end up with
+      // less than it held before the upload (#384).
+      const broken = notReplaced.length > 0 ? await this.limitBroken(userId, projectId) : null;
+      if (broken && replaced.length > 0) {
+        this.logger.warn({
+          msg: 'project upload kept above a limit: a replaced document stayed and another is gone',
+          userId,
+          projectId,
+          documentId: row.id,
+          sizeBytes: size,
+          sha256: digest,
+          replaced: replaced.length,
+          notReplaced: notReplaced.length,
+          limit: (broken.getResponse() as { code?: unknown }).code,
+        });
+      } else if (broken) {
+        // Every old version stayed: without the new one the project is as it was.
+        await this.discardStored(userId, projectId, row.id, options);
+        this.logger.warn({
+          msg: 'project upload removed again: a replaced document stayed and a limit is broken',
+          userId,
+          projectId,
+          documentId: row.id,
+          sizeBytes: size,
+          sha256: digest,
+          replaced: replaced.length,
+          notReplaced: notReplaced.length,
+        });
+        throw broken;
       }
       this.logger.log({
         msg: 'project upload accepted',

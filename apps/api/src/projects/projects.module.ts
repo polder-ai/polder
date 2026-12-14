@@ -11,7 +11,10 @@
  *     (SettingsService, from the global SettingsModule), so the largest upload follows
  *     Administration → Settings without a restart;
  *   - ProjectsAgentClient, ProjectsService, ProjectsController (/api/projects/**), and
- *     ProjectUploadLimitInterceptor, which hands the upload's size cap to multer.
+ *     ProjectUploadLimitInterceptor, which hands the upload's size cap to multer;
+ *   - UploadMemoryBudget and UploadMemoryInterceptor (#386): the one memory budget of the
+ *     uploads in flight on the project, chat-file and incognito routes
+ *     (`projects.maxUploadMemoryMb`), exported so those modules share this instance.
  *
  * ProjectsService is exported for the capabilities route and for chat and ask
  * (`requireProject`, `searchProject`); ProjectsAgentClient, PROJECTS_CONFIG, ProjectsEnabledGuard
@@ -35,6 +38,7 @@ import {
   ProjectUploadLimitInterceptor,
 } from './projects.guards';
 import { ProjectsService } from './projects.service';
+import { UploadMemoryBudget, UploadMemoryInterceptor } from './upload-budget';
 import {
   PROJECT_MAX_FILE_SIZE_MB,
   PROJECTS_AGENT_AUTH,
@@ -109,6 +113,8 @@ export function projectsAuthFactory(
     ProjectsEnabledGuard,
     ProjectOwnerGuard,
     ProjectUploadLimitInterceptor,
+    UploadMemoryBudget,
+    UploadMemoryInterceptor,
   ],
   controllers: [ProjectsController],
   exports: [
@@ -120,6 +126,9 @@ export function projectsAuthFactory(
     ProjectUploadLimitInterceptor,
     // For IncognitoModule (ADR 0020): the size cap without ProjectsService.
     PROJECT_MAX_FILE_SIZE_MB,
+    // For UploadsModule and IncognitoModule: one memory budget for every upload route (#386).
+    UploadMemoryBudget,
+    UploadMemoryInterceptor,
   ],
 })
 export class ProjectsModule {}

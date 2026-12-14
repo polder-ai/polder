@@ -33,6 +33,7 @@ import {
 import { projectsDisabled } from '../projects/projects.errors';
 import { ProjectsEnabledGuard, ProjectUploadLimitInterceptor } from '../projects/projects.guards';
 import { ProjectsService } from '../projects/projects.service';
+import { UploadMemoryBudget, UploadMemoryInterceptor } from '../projects/upload-budget';
 import { syntheticFile } from '../projects/projects.test-utils';
 import { SettingsModule } from '../settings/settings.module';
 import { testConfig } from '../settings/settings.test-utils';
@@ -173,6 +174,8 @@ describe('/api/uploads over HTTP', () => {
         },
         ProjectsEnabledGuard,
         ProjectUploadLimitInterceptor,
+        { provide: UploadMemoryBudget, useValue: new UploadMemoryBudget({}) },
+        UploadMemoryInterceptor,
         TrustedRequestGuard,
         RoleGuard,
         UploadsAdminGuard,
