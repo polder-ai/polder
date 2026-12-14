@@ -33,10 +33,11 @@ which a signal to the child's process group does not reach. A child is therefore
 ``SIGTERM`` first: it then kills the process group of every conversion it still runs
 (``end_live_trees``) and ends; ``SIGKILL`` follows after ``_TERM_WAIT_S`` for a child that does
 not get to its handler (a C call that holds the GIL). A process that runs parse children wraps its
-work in :func:`children_end_first_on_sigterm`, so a ``SIGTERM`` to it (an incognito session that
-ends, ``polder stop``) reaches its children before it ends: on Linux its end would kill them at
-once (``PR_SET_PDEATHSIG``), before they ended their conversions. Tesseract stays in the child's
-process group and runs with its own time limit (``parsers.ocr.timeout_s``).
+work in :func:`children_end_first_on_sigterm`, so a ``SIGTERM`` to it (a project or incognito
+job that is cancelled or stopped, ``polder stop`` during a pipeline run) reaches its children
+before it ends: on Linux its end would kill them at once (``PR_SET_PDEATHSIG``), before they ended
+their conversions. Tesseract stays in the child's process group and runs with its own time limit
+(``parsers.ocr.timeout_s``).
 
 Every child gets a private temporary directory, made by the parent (``tempfile.mkdtemp``, so only
 this user can read it) and set as ``TMPDIR``/``TEMP``/``TMP`` and ``tempfile.tempdir`` in the
@@ -73,6 +74,7 @@ import os
 import pickle
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -464,13 +466,52 @@ def _end_conversions_on_sigterm() -> None:
     signal.signal(signal.SIGTERM, on_term)
 
 
-@contextlib.contextmanager
-def children_end_first_on_sigterm(wait_s: float = _TERM_WAIT_S) -> Iterator[None]:
-    """POSIX, main thread: on ``SIGTERM`` pass it to the parse children, wait, then end by it.
+#: Other child processes (not parse children) that a ``SIGTERM`` to this process is passed on to
+#: by :func:`children_end_first_on_sigterm`, by process id. Plain dict operations only, so the
+#: signal handler can read it at any moment.
+_FORWARD_TERM: dict[int, subprocess.Popen[bytes]] = {}
 
-    The children end their conversions on ``SIGTERM`` (:func:`_end_conversions_on_sigterm`). This
-    process waits up to ``wait_s`` for them before it ends: on Linux its end kills them at once
-    (``PR_SET_PDEATHSIG``), which would leave their conversions running. The previous handler is
+
+@contextlib.contextmanager
+def sigterm_reaches(process: subprocess.Popen[bytes]) -> Iterator[None]:
+    """While the block runs, :func:`children_end_first_on_sigterm` passes ``SIGTERM`` on to it.
+
+    For a child that is not a parse child, such as the index rebuild the pipeline command
+    starts: a ``SIGTERM`` to the command alone would otherwise leave it running.
+    """
+    _FORWARD_TERM[process.pid] = process
+    try:
+        yield
+    finally:
+        _FORWARD_TERM.pop(process.pid, None)
+
+
+def _watch_parent(stop: threading.Event, interval_s: float) -> None:
+    """Send ``SIGTERM`` to this process once its parent is gone (until ``stop`` is set).
+
+    A parent that ends hands its children to another process (``init``, ``launchd`` or a
+    subreaper), so a changed parent process id means it is gone.
+    """
+    parent = os.getppid()
+    while not stop.wait(interval_s):
+        if os.getppid() != parent:
+            os.kill(os.getpid(), signal.SIGTERM)
+            return
+
+
+@contextlib.contextmanager
+def children_end_first_on_sigterm(
+    wait_s: float = _TERM_WAIT_S, *, with_parent: bool = False
+) -> Iterator[None]:
+    """POSIX, main thread: on ``SIGTERM`` pass it to the children, wait, then end by it.
+
+    The parse children end their conversions on ``SIGTERM``
+    (:func:`_end_conversions_on_sigterm`); the processes registered with :func:`sigterm_reaches`
+    get it too. This process waits up to ``wait_s`` for all of them before it ends: on Linux its
+    end kills the parse children at once (``PR_SET_PDEATHSIG``), which would leave their
+    conversions running. With ``with_parent`` this process also sends itself ``SIGTERM`` once its
+    parent is gone (checked every ``_WATCH_INTERVAL_S``): a project ingest job runs in a process
+    group of its own, which a kill of the server's group does not reach. The previous handler is
     back when the block ends. Elsewhere (Windows, another thread) it changes nothing.
     """
     if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
@@ -483,18 +524,34 @@ def children_end_first_on_sigterm(wait_s: float = _TERM_WAIT_S) -> Iterator[None
             for child in children:
                 with contextlib.suppress(OSError, ValueError):
                     child.terminate()
+            others = tuple(_FORWARD_TERM.values())
+            for other in others:
+                with contextlib.suppress(OSError):
+                    other.terminate()
             deadline = time.monotonic() + wait_s
             for child in children:
                 with contextlib.suppress(OSError, ValueError, AssertionError):
                     child.join(max(0.0, deadline - time.monotonic()))
+            for other in others:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    other.wait(max(0.0, deadline - time.monotonic()))
         finally:  # whatever failed above, this process still ends
             signal.signal(signum, signal.SIG_DFL)
             os.kill(os.getpid(), signum)
 
     previous = signal.signal(signal.SIGTERM, on_term)
+    stop = threading.Event()
+    if with_parent:
+        threading.Thread(
+            target=_watch_parent,
+            args=(stop, _WATCH_INTERVAL_S),
+            name="polder-parent-watch",
+            daemon=True,
+        ).start()
     try:
         yield
     finally:
+        stop.set()
         signal.signal(signal.SIGTERM, previous)
 
 

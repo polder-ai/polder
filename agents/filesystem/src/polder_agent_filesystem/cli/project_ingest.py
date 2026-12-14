@@ -66,8 +66,10 @@ def main(argv: list[str] | None = None) -> None:
         settings = session_settings(settings)
     setup_logging(settings.logging)
     try:
-        # A cancelled job gets SIGTERM: the parse children end their LibreOffice runs first.
-        with children_end_first_on_sigterm():
+        # A cancelled job gets SIGTERM: the parse children end their LibreOffice runs first. The
+        # job runs in a process group of its own, so it also ends that way once the server is
+        # gone (a kill of the server's group does not reach it).
+        with children_end_first_on_sigterm(with_parent=True):
             ingest_project(settings, args.project)
     except Exception as exc:
         if args.ephemeral:

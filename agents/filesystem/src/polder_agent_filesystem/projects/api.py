@@ -183,7 +183,8 @@ class ProjectsService:
     ) -> None:
         """``report_state`` False leaves the log lines about the token to the main service.
 
-        ``kill_job_tree`` ends a killed ingest job's child processes too.
+        ``kill_job_tree`` ends a killed ingest job's child processes on Windows too; on Linux
+        and macOS every job queue does (``projects/jobs.py``).
         """
         self.settings = settings
         self.config = settings.projects

@@ -19,12 +19,17 @@ A job is one run of ``polder-filesystem-project-ingest --project <id>`` in a sub
 
 The subprocess runs without the projects token in its environment. Its stdout and stderr go to
 the null device: it logs to the agent's log file itself, and nothing it prints is buffered here.
-A queue built with ``kill_tree`` starts each job in its own process group (POSIX session) and
-ends the whole tree on a kill: incognito sessions use it, so no parser child keeps a session
-file open after the session was deleted. On Linux and macOS the group first gets ``SIGTERM``
-and, after ``polder_sdk.libreoffice.TERM_GRACE_S``, ``SIGKILL``: in the grace the job's parse
-processes kill the LibreOffice conversions they run, which sit in sessions of their own that the
-group signal does not reach (``processor/isolation.py``).
+On Linux and macOS every job runs in a process group of its own, inside the server's session (so
+the leftover sweep of ADR 0016 still finds it), and a kill (cancel, stop, time limit) ends the
+whole tree: the group first gets ``SIGTERM`` and, after ``polder_sdk.libreoffice.TERM_GRACE_S``,
+``SIGKILL``. In the grace the job's parse processes kill the LibreOffice conversions they run,
+which sit in sessions of their own that the group signal does not reach
+(``processor/isolation.py``). The job also ends itself when the server is gone, since a kill of
+the server's group no longer reaches it (``cli/project_ingest.py``). On Windows a queue built with
+``kill_tree`` (incognito sessions, so no parser child keeps a session file open after the session
+was deleted) starts each job in a process group of its own and ends the tree with
+``taskkill /T``; any other queue kills the job alone, and the parse processes' job object ends
+what they started.
 """
 
 from __future__ import annotations
@@ -80,6 +85,18 @@ def child_environment(
     return env
 
 
+def _group_options() -> dict[str, Any]:
+    """Process arguments that put a job in a process group of its own.
+
+    POSIX: a new group in the server's session, not a new session: the leftover sweep after a
+    killed supervisor finds a service's processes by session (ADR 0016). Windows: a new process
+    group, for ``taskkill /T``.
+    """
+    if sys.platform == "win32":
+        return spawn_options()
+    return {"process_group": 0}
+
+
 class ProjectJobQueue:
     """See the module docstring. Start it inside the event loop that serves requests."""
 
@@ -100,7 +117,8 @@ class ProjectJobQueue:
         """``timeout_s`` limits the subprocess, per document when ``job_size`` is given.
 
         ``extra_args`` go on every job's command line, ``job_env`` adds to its environment.
-        ``kill_tree`` ends a killed job's child processes too (see the module docstring).
+        ``kill_tree`` ends a killed job's child processes too on Windows; on Linux and macOS every
+        queue does (see the module docstring).
         A ``runner`` (tests) runs without a limit: it cannot be killed.
         """
         self._max = max(1, max_concurrent)
@@ -112,7 +130,7 @@ class ProjectJobQueue:
         self._after_job = after_job
         self._extra_args = extra_args
         self._job_env = job_env
-        self._kill_tree = kill_tree
+        self._kill_tree = kill_tree or sys.platform != "win32"
         self._stopping = False
         self._queue: asyncio.Queue[str] | None = None
         self._waiting: set[str] = set()
@@ -265,7 +283,7 @@ class ProjectJobQueue:
         env = child_environment(self._drop_env)
         if self._job_env is not None:
             env.update(await asyncio.to_thread(self._job_env, project_id))
-        group: dict[str, Any] = spawn_options() if self._kill_tree else {}
+        group: dict[str, Any] = _group_options() if self._kill_tree else {}
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.DEVNULL,

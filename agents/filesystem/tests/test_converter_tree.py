@@ -3,9 +3,10 @@
 ``polder_sdk.libreoffice.run_tree`` starts every conversion in a session of its own, which a
 signal to the parse process's group does not reach. These tests run a fake soffice (a shell that
 starts a child, as soffice starts soffice.bin) and check that both its processes are gone once
-the parse process is stopped at its time limit, or once an incognito job is cancelled, and that
-a process of someone else's is left alone. Linux and macOS only: Windows ends the tree with
-``taskkill /T`` and the parse processes' job object.
+the parse process is stopped at its time limit, once a project or incognito job is cancelled or
+stopped, once the server that started a job is gone, or once the pipeline command gets
+``SIGTERM`` (#396), and that a process of someone else's is left alone. Linux and macOS only:
+Windows ends the tree with ``taskkill /T`` and the parse processes' job object.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -169,3 +171,215 @@ def test_a_sigterm_to_the_job_alone_reaches_its_parse_processes(tmp_path, bystan
         if job.poll() is None:
             os.killpg(job.pid, 9)
             job.wait()
+
+
+# --- #396: every project job, the server's end, the pipeline command ---------------------------
+
+
+def _real_ingest(tmp_path: Path, work: Path) -> Path:
+    """The real ingest command (``project_ingest.main``); only its work is a fake conversion."""
+    script = tmp_path / "real_ingest.py"
+    script.write_text(
+        textwrap.dedent(
+            f"""
+            import sys
+            sys.path.insert(0, {str(TESTS_DIR)!r})
+            import fs_parse_fakes
+            from polder_agent_filesystem import config, logging_config
+            from polder_agent_filesystem.cli import project_ingest
+            from polder_agent_filesystem.processor.isolation import ParseLimits, ParseProcesses
+            from polder_agent_filesystem.projects import ingest
+
+            def convert(settings, project_id):
+                limits = ParseLimits(timeout_s=600)
+                with ParseProcesses(fs_parse_fakes.convert_in_own_session, limits) as pool:
+                    pool.run({str(work)!r})
+
+            config.load_config = lambda path=None: config.Settings()
+            logging_config.setup_logging = lambda cfg: None
+            ingest.ingest_project = convert
+
+            if __name__ == "__main__":
+                project_ingest.main(["--project", {SID!r}])
+            """
+        ),
+        encoding="utf-8",
+    )
+    return script
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["cancel", "stop"])
+async def test_a_project_job_that_is_cancelled_or_stopped_ends_libreoffice(
+    tmp_path, monkeypatch, bystander, how
+):
+    """A project queue (no ``kill_tree``): DELETE of a project, a cancel, a server shutdown."""
+    work = tmp_path / "work"
+    work.mkdir()
+    ingest = _real_ingest(tmp_path, work)
+    monkeypatch.setattr(
+        jobs_mod, "ingest_command", lambda project_id, config_path=None: [sys.executable, ingest]
+    )
+    queue = ProjectJobQueue(1)
+    queue.start()
+    leader = child = 0
+    try:
+        queue.request(SID)
+        leader, child = await asyncio.to_thread(_pids, work)
+        if how == "cancel":
+            await asyncio.wait_for(queue.cancel(SID), 30)
+        else:
+            await asyncio.wait_for(queue.stop(), 30)
+        assert await asyncio.to_thread(_ended, leader, child), "LibreOffice outlived the job"
+        assert bystander.poll() is None
+    finally:
+        await queue.stop()
+        _kill(*(pid for pid in (leader, child) if pid))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kill_tree", [False, True])
+async def test_a_job_runs_in_a_group_of_its_own_inside_the_servers_session(
+    tmp_path, monkeypatch, kill_tree
+):
+    """Its own group, so a kill reaches its whole tree; the server's session, for ADR 0016."""
+    script = tmp_path / "sleeper.py"
+    script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    monkeypatch.setattr(
+        jobs_mod, "ingest_command", lambda project_id, config_path=None: [sys.executable, script]
+    )
+    queue = ProjectJobQueue(1, kill_tree=kill_tree)
+    queue.start()
+    try:
+        queue.request(SID)
+        deadline = time.monotonic() + 10
+        while queue._running.get(SID) is None:
+            assert time.monotonic() < deadline, "the job did not start"
+            await asyncio.sleep(0.01)
+        proc = queue._running[SID]
+        assert proc is not None
+        assert os.getpgid(proc.pid) == proc.pid
+        assert os.getsid(proc.pid) == os.getsid(0)
+    finally:
+        await queue.stop()
+
+
+def test_a_job_whose_server_is_killed_ends_libreoffice(tmp_path, bystander):
+    """A kill of the server's group (a hard stop) does not reach the job's group: it ends itself."""
+    work = tmp_path / "work"
+    work.mkdir()
+    ingest = _real_ingest(tmp_path, work)
+    job_pid_file = tmp_path / "job.pid"
+    server = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib, subprocess, sys, time\n"
+            "job = subprocess.Popen([sys.executable, sys.argv[1]], process_group=0)\n"
+            "pathlib.Path(sys.argv[2]).write_text(str(job.pid), encoding='utf-8')\n"
+            "time.sleep(300)\n",
+            str(ingest),
+            str(job_pid_file),
+        ],
+        process_group=0,
+    )
+    leader = child = job = 0
+    try:
+        leader, child = _pids(work)
+        job = int(job_pid_file.read_text(encoding="utf-8"))
+        os.killpg(server.pid, signal.SIGKILL)
+        server.wait(10)
+        assert _ended(job, leader, child), "the job or LibreOffice outlived the server"
+        assert bystander.poll() is None
+    finally:
+        _kill(*(pid for pid in (job, leader, child) if pid))
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+
+
+def _pipeline(tmp_path: Path, work: Path, mode: str) -> Path:
+    """The real pipeline command (``run_pipeline.main``) whose parse or rebuild never ends.
+
+    ``parse``: the pass runs a fake conversion in a parse process. ``rebuild``: ``--rebuild-only``
+    starts a rebuild that writes its process id into ``work`` and waits.
+    """
+    script = tmp_path / "pipeline.py"
+    script.write_text(
+        textwrap.dedent(
+            f"""
+            import sys
+            sys.path.insert(0, {str(TESTS_DIR)!r})
+            import fs_parse_fakes
+            from polder_agent_filesystem import config, logging_config
+            from polder_agent_filesystem.cli import run_pipeline
+            from polder_agent_filesystem.pipeline import orchestrator, scheduler
+            from polder_agent_filesystem.processor.isolation import ParseLimits, ParseProcesses
+
+            WORK = {str(work)!r}
+
+            class Orchestrator:
+                def __init__(self, settings, db):
+                    pass
+
+                def run(self, **kwargs):
+                    limits = ParseLimits(timeout_s=600)
+                    with ParseProcesses(fs_parse_fakes.convert_in_own_session, limits) as pool:
+                        pool.run(WORK)
+
+            REBUILD = (
+                "import os, pathlib, sys, time\\n"
+                "pathlib.Path(sys.argv[1], 'rebuild.pid').write_text(str(os.getpid()))\\n"
+                "time.sleep(300)\\n"
+            )
+
+            def settings(path=None):
+                s = config.Settings()
+                s.storage.database_path = {str(tmp_path / "pipeline.sqlite")!r}
+                return s
+
+            config.load_config = settings
+            logging_config.setup_logging = lambda cfg: None
+            orchestrator.PipelineOrchestrator = Orchestrator
+            scheduler.rebuild_command = lambda *a, **k: [sys.executable, "-c", REBUILD, WORK]
+
+            if __name__ == "__main__":
+                run_pipeline.main(["--no-rebuild"] if {mode!r} == "parse" else ["--rebuild-only"])
+            """
+        ),
+        encoding="utf-8",
+    )
+    return script
+
+
+def _pid(path: Path, timeout: float = 30.0) -> int:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return int(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if time.monotonic() > deadline:
+                pytest.fail(f"{path.name} was not written")
+            time.sleep(0.05)
+
+
+@pytest.mark.parametrize("mode", ["parse", "rebuild"])
+def test_a_sigterm_to_the_pipeline_command_alone_ends_its_children(tmp_path, bystander, mode):
+    """`polder stop` of a console run signals the command only: its children end with it."""
+    work = tmp_path / "work"
+    work.mkdir()
+    pipeline = subprocess.Popen(
+        [sys.executable, str(_pipeline(tmp_path, work, mode))], process_group=0
+    )
+    pids: tuple[int, ...] = ()
+    try:
+        pids = _pids(work) if mode == "parse" else (_pid(work / "rebuild.pid"),)
+        pipeline.terminate()  # this process only, not its group
+        pipeline.wait(30)
+        assert _ended(*pids), "a child of the pipeline command outlived it"
+        assert bystander.poll() is None
+    finally:
+        _kill(*pids)
+        if pipeline.poll() is None:
+            os.killpg(pipeline.pid, 9)
+            pipeline.wait()

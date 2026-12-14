@@ -24,6 +24,7 @@ from apscheduler.triggers.cron import CronTrigger
 from polder_agent_filesystem.config import Settings
 from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
 from polder_agent_filesystem.pipeline.progress import record_rebuild_exit
+from polder_agent_filesystem.processor.isolation import sigterm_reaches
 from polder_agent_filesystem.storage.database import Database
 
 logger = logging.getLogger("filesystem.scheduler")
@@ -68,9 +69,17 @@ def rebuild_command(
 def run_rebuild_subprocess(
     config_path: str | Path | None = None, extra_args: list[str] | None = None
 ) -> int:
-    """Run the index rebuild synchronously in a separate process (fork-safety)."""
-    proc = subprocess.run(rebuild_command(config_path, extra_args), check=False)
-    return proc.returncode
+    """Run the index rebuild synchronously in a separate process (fork-safety).
+
+    Inside :func:`~polder_agent_filesystem.processor.isolation.children_end_first_on_sigterm`
+    (the pipeline command) a ``SIGTERM`` to this process reaches the rebuild too.
+    """
+    with subprocess.Popen(rebuild_command(config_path, extra_args)) as proc, sigterm_reaches(proc):
+        try:
+            return proc.wait()
+        except BaseException:  # as subprocess.run: Ctrl+C or an error does not leave it running
+            proc.kill()
+            raise
 
 
 class PipelineScheduler:
