@@ -108,6 +108,7 @@ describe('MermaidDiagramsService in <markdown>', () => {
         securityLevel: 'strict',
         htmlLabels: false,
         startOnLoad: false,
+        layout: 'dagre',
         secure: expect.arrayContaining(['securityLevel', 'htmlLabels', 'flowchart', 'themeCSS']),
       }),
     );

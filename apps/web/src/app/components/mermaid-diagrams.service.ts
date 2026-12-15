@@ -71,6 +71,10 @@ export const MERMAID_CONFIG: MermaidConfig = {
   flowchart: { htmlLabels: false },
   suppressErrorRendering: true,
   theme: 'default',
+  // Mermaid 12 lays out with ELK by default, which this build does not ship (the stub rejects):
+  // without this every flowchart, ER and state diagram would stay code. A diagram that asks for
+  // ELK itself still stays code.
+  layout: 'dagre',
   secure: [
     'secure',
     'securityLevel',
