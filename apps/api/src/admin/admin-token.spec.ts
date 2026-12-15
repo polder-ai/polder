@@ -2,8 +2,8 @@
  * The admin token: POLDER_ADMIN_TOKEN wins, else the file in POLDER_DATA_DIR or next to the
  * threads database, created once with mode 0600 (the mode checks are skipped on Windows, which
  * has no POSIX modes: there the owner-only access list is checked with fake icacls, whoami and
- * PowerShell runs (PowerShell only for the owner of an existing token file, #453), and once for
- * real on a Windows host).
+ * POLDER_PYTHON runs (the Python check only for the owner of an existing token file; never
+ * PowerShell, #453), and once for real on a Windows host, with the repository's Python).
  */
 
 import fs, {
@@ -21,12 +21,13 @@ import fs, {
   linkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import {
   ADMINISTRATORS_SID,
   ADMIN_TOKEN_FILE,
   MKDIR_TRUSTEES,
+  PYTHON_ENV,
   type RunProgram,
   adminTokenPath,
   generateAdminToken,
@@ -35,9 +36,10 @@ import {
   parseDacl,
   parseIcaclsSave,
   parseSddl,
+  parseWinacl,
   powershellPath,
+  pythonPath,
   readDacl,
-  readSddl,
   restrictToOwner,
   runWithoutShell,
   whoamiPath,
@@ -60,7 +62,74 @@ const LIMIT = ['/inheritance:r', '/remove:g', '*S-1-5-18', '*S-1-5-32-544', '*S-
 const BUILTIN_ADMIN_SID = 'S-1-5-21-1000000001-1000000002-1000000003-500';
 /** This computer's built-in Guest (RID 501), which SDDL writes as `LG`. */
 const GUEST_SID = 'S-1-5-21-1000000001-1000000002-1000000003-501';
-const WIN_ENV = { SystemRoot: 'D:\\WinRoot', USERNAME: 'alex', USERDOMAIN: 'EXAMPLE' }; // hygiene: allow
+/** A stand-in for the installation's Python: an existing file the fake runner answers for. */
+const PYTHON_DIR = mkdtempSync(join(tmpdir(), 'polder-python-'));
+const FAKE_PYTHON = join(PYTHON_DIR, 'python.exe');
+writeFileSync(FAKE_PYTHON, '');
+afterAll(() => rmSync(PYTHON_DIR, { recursive: true, force: true }));
+const WIN_ENV = {
+  SystemRoot: 'D:\\WinRoot', // hygiene: allow
+  USERNAME: 'alex',
+  USERDOMAIN: 'EXAMPLE',
+  [PYTHON_ENV]: FAKE_PYTHON,
+};
+/** The arguments the gateway passes its Python for `path`. */
+const winaclArgs = (path: string): string[] => ['-I', '-m', 'polder_sdk.winacl', path];
+
+/**
+ * On a Windows host, the gateway checks an existing token file with the installation's Python:
+ * here POLDER_PYTHON when set, else the repository's virtual environment (`uv sync`). Elsewhere
+ * nothing.
+ */
+const HOST_ENV: Record<string, string> =
+  process.platform === 'win32'
+    ? {
+        [PYTHON_ENV]:
+          process.env[PYTHON_ENV] ??
+          resolve(process.cwd(), '..', '..', '.venv', 'Scripts', 'python.exe'),
+      }
+    : {};
+
+/**
+ * Test only, never in the gateway (#453): Windows PowerShell prints the owner, group and access
+ * list of `path` as SDDL with .NET types, the path in the environment. The real-host specs use it
+ * to see the owner by another route than the one under test.
+ */
+function readSddl(path: string, env: NodeJS.ProcessEnv, run: RunProgram): string | null {
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    '$p = $env:POLDER_ACL_PATH',
+    "$s = [System.Security.AccessControl.AccessControlSections]'Owner, Group, Access'",
+    '$a = if ([System.IO.Directory]::Exists($p)) ' +
+      '{ [System.Security.AccessControl.DirectorySecurity]::new($p, $s) } ' +
+      'else { [System.Security.AccessControl.FileSecurity]::new($p, $s) }',
+    '$a.GetSecurityDescriptorSddlForm($s)',
+  ].join('; ');
+  const result = run(
+    powershellPath(env),
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
+    { POLDER_ACL_PATH: path },
+  );
+  const sddl = (result.stdout ?? '').trim();
+  if (result.error || result.status !== 0 || !sddl.startsWith('O:')) return null;
+  return sddl;
+}
+
+/**
+ * What the fake POLDER_PYTHON prints for a file whose security descriptor is `sddl`, as
+ * polder_sdk.winacl would: `owned_by_you` when the owner is the account (`sid`, or `LA` for the
+ * built-in Administrator) or, for an elevated member, Administrators (the token's default
+ * owner); the DACL part; the account's SID. Text that is not `O:…D:…` is printed as is.
+ */
+function winaclOutput(sddl: string, sid: string, admin: boolean): string {
+  const owner = /^O:(S-1-[0-9-]+|[A-Z]{2})/.exec(sddl)?.[1];
+  const at = sddl.indexOf('D:');
+  if (owner === undefined || at < 0) return sddl;
+  const ownerSid =
+    owner === 'BA' ? ADMINISTRATORS_SID : owner === 'LA' && sid.endsWith('-500') ? sid : owner;
+  const owned = ownerSid === sid || (admin && ownerSid === ADMINISTRATORS_SID);
+  return `${JSON.stringify({ owned_by_you: owned, dacl: sddl.slice(at), sid })}\r\n`;
+}
 
 /** `name` is the /user line's account name, `<domain or computer>\\<user>`. */
 function whoamiOutput(admin = false, sid = USER_SID, name = 'EXAMPLE\\alex'): string {
@@ -126,14 +195,15 @@ const isLimit = (args: readonly string[]): boolean =>
   args[1] !== '/save' && args[1] !== '/setowner';
 
 /**
- * Fake whoami, PowerShell (readSddl, for an existing token file only) and icacls. icacls that
+ * Fake whoami, POLDER_PYTHON (polder_sdk.winacl, for an existing token file only) and icacls; a
+ * PowerShell start fails the spec (#453). icacls that
  * limits a path exits with `icacls`, or per call `icaclsStatus(n)` for the n-th such call
  * (0-based); `/setowner` exits with `setowner`; `/save <file>` writes `stagingDacl` for a
  * staging folder and `dacl` for anything else to that file as icacls does (both owner-only by
- * default; null: icacls fails and writes nothing). readSddl answers `sddl` (owner-only by
- * default; null: PowerShell fails). `onIcacls` (limit calls) and `onGetAcl` (readSddl) run
- * first, to play another account acting at that moment. `sid` and `name` are the account whoami
- * reports.
+ * default; null: icacls fails and writes nothing). The Python check answers for `sddl`
+ * (winaclOutput; owner-only by default; null: Python exits 2), or prints `winacl` as is when set.
+ * `onIcacls` (limit calls) and `onGetAcl` (the Python check) run first, to play another account
+ * acting at that moment. `sid` and `name` are the account whoami reports.
  */
 function fakeWindows(
   options: {
@@ -142,6 +212,7 @@ function fakeWindows(
     sid?: string;
     name?: string;
     sddl?: string | null;
+    winacl?: string;
     dacl?: string | null;
     stagingDacl?: string | null;
     icacls?: number;
@@ -160,10 +231,17 @@ function fakeWindows(
         : { status: 0, stdout: whoamiOutput(options.admin, options.sid, options.name) };
     }
     if (command === powershellPath(WIN_ENV)) {
-      const target = extraEnv?.['POLDER_ACL_PATH'] ?? '';
-      options.onGetAcl?.(target);
+      throw new Error('the gateway started PowerShell (#453)');
+    }
+    if (command === FAKE_PYTHON) {
+      options.onGetAcl?.(args[3] ?? '');
+      if (options.winacl !== undefined) return { status: 0, stdout: options.winacl };
       const sddl = options.sddl === undefined ? OWNER_ONLY_SDDL : options.sddl;
-      return sddl === null ? { status: 1, stdout: '' } : { status: 0, stdout: `${sddl}\r\n` };
+      if (sddl === null) return { status: 2, stdout: '' };
+      return {
+        status: 0,
+        stdout: winaclOutput(sddl, options.sid ?? USER_SID, options.admin ?? false),
+      };
     }
     if (command !== icaclsPath(WIN_ENV)) return { status: 9009 };
     const path = args[0] ?? '';
@@ -225,7 +303,7 @@ describe('admin token', () => {
   it('creates the file once, then reads it back', () => {
     const warnings: string[] = [];
     const first = loadOrCreateAdminToken({
-      env: {},
+      env: { ...HOST_ENV },
       databasePath: db,
       warn: (message) => warnings.push(message),
     });
@@ -233,7 +311,7 @@ describe('admin token', () => {
     expect(first.path).toBe(join(dir, 'state', ADMIN_TOKEN_FILE));
     expect(readFileSync(first.path!, 'utf-8').trim()).toBe(first.value);
 
-    const second = loadOrCreateAdminToken({ env: {}, databasePath: db });
+    const second = loadOrCreateAdminToken({ env: { ...HOST_ENV }, databasePath: db });
     expect(second).toEqual({ value: first.value, source: 'file', path: first.path });
   });
 
@@ -493,7 +571,7 @@ describe('admin token', () => {
       const planted = generateAdminToken();
       const warn = jest.fn();
       const fake = fakeWindows({
-        // Right after readSddl approved the file, another account puts its own in place.
+        // Right after the Python check approved the file, another account puts its own in place.
         onGetAcl: (target) => {
           if (target !== path) return;
           renameSync(path, `${path}.old`);
@@ -586,16 +664,17 @@ describe('admin token', () => {
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('SECURITY'));
     });
 
-    it('reads an owner-only file as is, the path passed in the environment', () => {
+    it("reads an owner-only file as is, checked with the installation's Python", () => {
       const value = generateAdminToken();
       writeFileSync(join(dir, ADMIN_TOKEN_FILE), `${value}\n`);
       const fake = fakeWindows();
       const token = load(fake, dir);
       expect(token).toEqual({ value, source: 'file', path: join(dir, ADMIN_TOKEN_FILE) });
       expect(icaclsCalls(fake)).toEqual([]);
-      const ps = fake.calls.find((c) => c.command === powershellPath(WIN_ENV));
-      expect(ps?.extraEnv).toEqual({ POLDER_ACL_PATH: join(dir, ADMIN_TOKEN_FILE) });
-      expect(ps?.args.join(' ')).not.toContain(dir);
+      const python = fake.calls.filter((c) => c.command === FAKE_PYTHON);
+      expect(python).toEqual([
+        { command: FAKE_PYTHON, args: winaclArgs(join(dir, ADMIN_TOKEN_FILE)) },
+      ]);
     });
 
     it('refuses a file owned by another account', () => {
@@ -647,9 +726,13 @@ describe('admin token', () => {
     });
 
     it.each([
-      ['PowerShell fails or is blocked', { sddl: null }],
+      ['the Python check fails or is blocked', { sddl: null }],
       ['whoami fails', { whoami: false }],
-      ['the SDDL does not parse', { sddl: 'garbage' }],
+      ['the output is not JSON', { winacl: 'garbage' }],
+      [
+        'the check ran as another account',
+        { winacl: JSON.stringify({ owned_by_you: true, dacl: OWNER_ONLY_DACL, sid: OTHER_SID }) },
+      ],
     ])('fails closed when the owner cannot be checked: %s', (_label, options) => {
       const value = generateAdminToken();
       writeFileSync(join(dir, ADMIN_TOKEN_FILE), value);
@@ -671,21 +754,6 @@ describe('admin token', () => {
       expect(windowsUser(WIN_ENV, plain)).toEqual({ sid: USER_SID, admin: false, aliases: [] });
       expect(windowsUser(WIN_ENV, () => ({ status: 1 }))).toBeNull();
       expect(windowsUser(WIN_ENV, () => ({ status: 0, stdout: '"x","y"' }))).toBeNull();
-    });
-
-    it('reads an access list without a cmdlet, the path in the environment', () => {
-      // A cmdlet (Get-Acl) is loaded through PSModulePath, which PowerShell 7 points at its own
-      // modules for every program it starts: Windows PowerShell then cannot load it.
-      const fake = fakeWindows();
-      const path = join(dir, 'a folder');
-      expect(readSddl(path, WIN_ENV, fake.run)).toBe(OWNER_ONLY_SDDL);
-      const [call] = fake.calls;
-      expect(call?.command).toBe(powershellPath(WIN_ENV));
-      expect(call?.extraEnv).toEqual({ POLDER_ACL_PATH: path });
-      const command = call?.args.at(-1) ?? '';
-      expect(command).not.toContain(path);
-      expect(command).not.toMatch(/\b(?:Get|Set|Import|New)-[A-Z]/);
-      expect(command).toContain('GetSecurityDescriptorSddlForm');
     });
 
     it.each([
@@ -935,6 +1003,121 @@ describe('admin token', () => {
       });
     });
 
+    describe("the owner check with the installation's Python (#453)", () => {
+      const existing = (): string => {
+        const value = generateAdminToken();
+        writeFileSync(join(dir, ADMIN_TOKEN_FILE), `${value}\n`);
+        return value;
+      };
+
+      it.each([
+        ['unset', { [PYTHON_ENV]: undefined }],
+        ['empty', { [PYTHON_ENV]: '' }],
+        ['relative', { [PYTHON_ENV]: 'python.exe' }],
+        ['missing', { [PYTHON_ENV]: join(PYTHON_DIR, 'missing', 'python.exe') }],
+        ['a folder', { [PYTHON_ENV]: PYTHON_DIR }],
+        ['padded with spaces', { [PYTHON_ENV]: ` ${FAKE_PYTHON}` }],
+      ])('POLDER_PYTHON %s: unknown, the token stays in memory', (_label, env) => {
+        const value = existing();
+        const fake = fakeWindows();
+        const warn = jest.fn();
+        const token = load(fake, dir, warn, env);
+        expect(token.source).toBe('memory');
+        expect(token.value).not.toBe(value);
+        // Nothing is started in its place: no Python through PATH, no PowerShell.
+        expect(fake.calls.map((c) => c.command)).toEqual([whoamiPath(WIN_ENV)]);
+        expect(readFileSync(join(dir, ADMIN_TOKEN_FILE), 'utf-8').trim()).toBe(value);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(/^SECURITY: .*cannot be read .*POLDER_PYTHON/),
+        );
+      });
+
+      it('accepts only an absolute path to an existing file', () => {
+        expect(pythonPath({ [PYTHON_ENV]: FAKE_PYTHON })).toBe(FAKE_PYTHON);
+        expect(pythonPath({})).toBeNull();
+        expect(pythonPath({ [PYTHON_ENV]: 'python' })).toBeNull();
+        expect(pythonPath({ [PYTHON_ENV]: PYTHON_DIR })).toBeNull();
+      });
+
+      it('a private file: read', () => {
+        const value = existing();
+        expect(load(fakeWindows(), dir).value).toBe(value);
+      });
+
+      it('an exposed file: replaced', () => {
+        const value = existing();
+        const fake = fakeWindows({ sddl: `O:${USER_SID}G:DUD:AI(A;ID;FA;;;WD)` });
+        const token = load(fake, dir);
+        expect(token.source).toBe('generated');
+        expect(token.value).not.toBe(value);
+      });
+
+      it('a file owned by another account: refused', () => {
+        existing();
+        const winacl = JSON.stringify({
+          owned_by_you: false,
+          dacl: OWNER_ONLY_DACL,
+          sid: USER_SID,
+        });
+        expect(() => load(fakeWindows({ winacl }), dir)).toThrow(/belongs to another user/);
+      });
+
+      const good = { owned_by_you: true, dacl: OWNER_ONLY_DACL, sid: USER_SID };
+      it.each([
+        ['empty output', ''],
+        ['not JSON', 'O:BAD:P(A;;FA;;;BA)'],
+        ['an array', JSON.stringify([good])],
+        ['null', 'null'],
+        ['two lines', `${JSON.stringify(good)}\n${JSON.stringify(good)}`],
+        ['an extra key', JSON.stringify({ ...good, owner: USER_SID })],
+        ['a missing key', JSON.stringify({ dacl: good.dacl, sid: good.sid })],
+        ['owned_by_you as a string', JSON.stringify({ ...good, owned_by_you: 'true' })],
+        ['a DACL that is not D:', JSON.stringify({ ...good, dacl: `O:${USER_SID}` })],
+        ['a sid that is not a SID', JSON.stringify({ ...good, sid: 'alex' })],
+      ])('fails closed on malformed output: %s', (_label, winacl) => {
+        expect(parseWinacl(winacl)).toBeNull();
+        const value = existing();
+        const token = load(fakeWindows({ winacl }), dir, jest.fn());
+        expect(token.source).toBe('memory');
+        expect(token.value).not.toBe(value);
+      });
+
+      it('reads well-formed output, a trailing line break included', () => {
+        expect(parseWinacl(`${JSON.stringify(good)}\r\n`)).toEqual(good);
+      });
+
+      it('a sid other than whoami says: unknown, not trusted', () => {
+        const value = existing();
+        const winacl = JSON.stringify({ ...good, sid: OTHER_SID });
+        const token = load(fakeWindows({ winacl }), dir, jest.fn());
+        expect(token.source).toBe('memory');
+        expect(token.value).not.toBe(value);
+      });
+
+      it.each([
+        ['no token file yet', null],
+        ['a private file', OWNER_ONLY_SDDL],
+        ['an exposed file', `O:${USER_SID}G:DUD:AI(A;ID;FA;;;WD)`],
+        ['a file the check cannot read', 'unreadable'],
+        ['a file owned by another account', `O:${OTHER_SID}G:DUD:PAI(A;;FA;;;${USER_SID})`],
+      ])('starts no PowerShell on any path: %s', (_label, sddl) => {
+        if (sddl !== null) existing();
+        const fake = fakeWindows(sddl === 'unreadable' ? { sddl: null } : sddl ? { sddl } : {});
+        try {
+          load(fake, dir, jest.fn());
+        } catch {
+          // Another account's file stops the boot; what counts here is what was started.
+        }
+        const started = fake.calls.map((c) => c.command.toLowerCase());
+        expect(started.some((c) => c.endsWith('powershell.exe') || c.endsWith('pwsh.exe'))).toBe(
+          false,
+        );
+        expect(fake.calls.filter((c) => c.command === FAKE_PYTHON)).toHaveLength(
+          sddl === null ? 0 : 1,
+        );
+      });
+    });
+
     /**
      * The real access list grants only this user, read as the gateway reads it: the user also by
      * alias (a runner may run as the built-in Administrator, `LA`), and the owner the user or,
@@ -965,7 +1148,7 @@ describe('admin token', () => {
         writeFileSync(path, `${old}\n`);
         const warnings: string[] = [];
         const token = loadOrCreateAdminToken({
-          env: { ...process.env, POLDER_DATA_DIR: dir, POLDER_ADMIN_TOKEN: '' },
+          env: { ...process.env, ...HOST_ENV, POLDER_DATA_DIR: dir, POLDER_ADMIN_TOKEN: '' },
           databasePath: db,
           warn: (message) => warnings.push(message),
         });

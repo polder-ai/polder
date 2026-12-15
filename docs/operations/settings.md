@@ -310,13 +310,16 @@ The token is only ever used from a file that only you can read:
   points to), creates the token file inside it (so
   the file is private from the moment it exists), and then links the file into place and removes
   the staging folder. Folders left by a crash are removed at the next start. A folder the gateway
-  creates for its data gets the same owner-only permissions. The first start and the check of
-  the data folder start no PowerShell. When it reads an existing file, though, which is every
-  start after the first, it still runs one hidden Windows PowerShell to read the file's owner
-  before it reads the token (no other built-in tool prints a file's owner; what replaces it is
-  pending in #453), and antivirus software may flag that. The owner must be you (or the
-  Administrators group, when you are a member, for files an elevated process wrote), else the
-  gateway refuses to start. One case these checks cannot cover: an account with Modify on the
+  creates for its data gets the same owner-only permissions. The gateway never starts
+  PowerShell. Before it reads an existing file, which is every start after the first, it checks
+  the file's owner and permissions with Polder's own Python (`<POLDER_PYTHON> -I -m
+  polder_sdk.winacl <file>`, which reads them through the Windows API; no built-in tool but
+  PowerShell prints a file's owner). `tools/run-all.py`, which `polder start` runs, sets
+  `POLDER_PYTHON` to its own Python for the gateway only. A gateway started some other way, or
+  with a `POLDER_PYTHON` that is not the absolute path of a file, cannot check the file and keeps
+  the token in memory (see **Fail closed**). The owner must be you (or the Administrators group,
+  when the gateway runs elevated, for files an elevated process wrote), else the gateway refuses
+  to start. One case these checks cannot cover: an account with Modify on the
   data folder that opened the staging folder before the gateway made it private keeps that
   access, so it can still rename the staging folder away and put its own in its place (and Full
   Control on the data folder allows that at any time). Until the gateway creates the staging
@@ -339,7 +342,8 @@ The token is only ever used from a file that only you can read:
   program and restart the gateway.
 - **Fail closed.** When the gateway cannot make a new file private, cannot replace an exposed
   one, or cannot read an existing file's owner and permissions (for example because `whoami`,
-  `icacls`, or PowerShell is blocked by AppLocker or WDAC), it does not use the file. It logs a
+  `icacls`, or Polder's Python is blocked by AppLocker or WDAC, or `POLDER_PYTHON` is not set),
+  it does not use the file. It logs a
   `SECURITY:` warning and keeps a token in memory for that run only; sign-in links from the tool
   do not work then. Fix the folder's permissions (or allow those tools), or set
   `POLDER_ADMIN_TOKEN`.

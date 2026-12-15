@@ -1011,6 +1011,23 @@ else:
         raise OSError("access lists exist on Windows only")
 
 
+def owned_by_you(path: Path) -> bool:
+    """Windows: whether this process's user (or its token's default owner) owns ``path``.
+
+    For :mod:`polder_sdk.winacl`. Raises OSError when the owner or the account cannot be read,
+    and always off Windows.
+    """
+    return _owned_by_you(path)
+
+
+def dacl_sddl(path: Path) -> str:
+    """Windows: the DACL of ``path`` as SDDL (``D:…``). For :mod:`polder_sdk.winacl`.
+
+    Raises OSError when it cannot be read, and always off Windows.
+    """
+    return _dacl_sddl(path)
+
+
 # ---------------------------------------------------------------------------
 # Is a process still running?
 # ---------------------------------------------------------------------------

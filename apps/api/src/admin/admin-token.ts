@@ -27,22 +27,23 @@
  *
  * A file that is not a regular file (a symlink, a directory), belongs to another user, or holds
  * an invalid token stops the boot: the operator decides, not the gateway. On Windows the owner
- * must be the user's SID or, for a member of Administrators, that group (an elevated process's
- * files belong to it). A token file that others could read (POSIX: group or other bits; Windows:
- * an allow entry for any other account) is never used again: the gateway writes a new token in
- * its place, with a SECURITY warning.
+ * must be the user's SID or the default owner of the gateway's process token (Administrators for
+ * an elevated member: an elevated process's files belong to that group). A token file that
+ * others could read (POSIX: group or other bits; Windows: an allow entry for any other account)
+ * is never used again: the gateway writes a new token in its place, with a SECURITY warning.
  *
  * The token is never used from a file that others can read or that cannot be checked (ADR 0011:
  * "readable by the current user only"). On Windows, when the owner-only access list cannot be
- * set, or the owner and access list of an existing file cannot be read (whoami or PowerShell
- * blocked), the gateway warns (SECURITY) and keeps a token in memory for this run instead.
+ * set, or the owner and access list of an existing file cannot be read (whoami or the Python
+ * check failing or blocked, no usable POLDER_PYTHON), the gateway warns (SECURITY) and keeps a
+ * token in memory for this run instead.
  *
- * Windows tools: `whoami.exe` and `icacls.exe` only, except for the owner of an existing token
- * file, which no in-box tool but PowerShell reads (ownerAndDaclWithPowerShell). So the first
- * start (no token file yet) and the data-folder check (persistence.module.ts) start no
- * PowerShell, but every start that finds an existing token file still runs one hidden Windows
- * PowerShell to read that file's owner, which antivirus software may flag. What replaces it is
- * pending in #453.
+ * Windows tools: `whoami.exe` and `icacls.exe` by absolute path, and for the owner of an existing
+ * token file, which no in-box tool but PowerShell prints, the installation's own Python
+ * (ownerAndDaclWithPython): `POLDER_PYTHON -I -m polder_sdk.winacl <file>`, which reads owner and
+ * access list in-process with ctypes. tools/run-all.py sets POLDER_PYTHON for the gateway only;
+ * a gateway started without it (or with a relative or missing path) cannot check an existing
+ * token file and keeps a token in memory. No gateway path starts PowerShell (#453).
  */
 
 import { spawnSync } from 'node:child_process';
@@ -60,6 +61,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  statSync,
   rmdirSync,
   rmSync,
   unlinkSync,
@@ -67,7 +69,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, win32 } from 'node:path';
+import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 
 export const ADMIN_TOKEN_ENV = 'POLDER_ADMIN_TOKEN';
 export const DATA_DIR_ENV = 'POLDER_DATA_DIR';
@@ -101,8 +103,8 @@ export interface AdminTokenOptions {
   platform?: NodeJS.Platform;
   warn?: (message: string) => void;
   /**
-   * Windows only: runs `icacls.exe`, `whoami.exe` and (for an existing token file only)
-   * `powershell.exe` by absolute path (default: runWithoutShell).
+   * Windows only: runs `icacls.exe` and `whoami.exe` by absolute path and (for an existing token
+   * file only) POLDER_PYTHON (default: runWithoutShell).
    */
   run?: RunProgram;
   /** POSIX only: the current user id (default: process.getuid()). */
@@ -147,7 +149,10 @@ export function whoamiPath(env: NodeJS.ProcessEnv): string {
   return win32.join(systemRoot(env), 'System32', 'whoami.exe');
 }
 
-/** Windows PowerShell by absolute path (see systemRoot); for ownerAndDaclWithPowerShell only. */
+/**
+ * Windows PowerShell by absolute path (see systemRoot). The gateway never starts it (#453); the
+ * specs use it to check that no path does.
+ */
 export function powershellPath(env: NodeJS.ProcessEnv): string {
   return win32.join(systemRoot(env), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 }
@@ -413,7 +418,7 @@ export function parseIcaclsSave(buffer: Buffer): string | null {
  * afterwards. Null when icacls fails, when the saved file is not a regular file with one link
  * (lstat: a symbolic link or a hard link to another file is never read), or when its output is
  * not exactly one object with a DACL (see parseIcaclsSave). icacls saves no owner: see
- * ownerAndDaclWithPowerShell for that. `onLink`: pass `/L`, so a symbolic link or junction at
+ * ownerAndDaclWithPython for that. `onLink`: pass `/L`, so a symbolic link or junction at
  * `path` is read itself, never the folder it points to (the token's staging folder).
  */
 export function readDacl(
@@ -463,56 +468,79 @@ export function daclGrantsOthersOf(
   return parseDacl(dacl, user.sid, alsoAllowed, user.aliases)?.grantsOthers ?? null;
 }
 
+/** The variable that names the installation's own Python (absolute; set by tools/run-all.py). */
+export const PYTHON_ENV = 'POLDER_PYTHON';
+
 /**
- * Owner and access list of an existing token file for `user`; null when they cannot be read:
- * no SID, PowerShell blocked or failing, or SDDL that does not parse.
- *
- * The only place the gateway still starts PowerShell (#453): no in-box tool but PowerShell
- * prints a file's owner, and the owner rule (ownedBy) needs it. What replaces it is open in
- * #453 (step A5); keep every other check on icacls.
+ * POLDER_PYTHON when it is an absolute path to an existing regular file, else null (unset,
+ * relative, missing, or a folder): never looked up through PATH or the working directory.
  */
-export function ownerAndDaclWithPowerShell(
+export function pythonPath(env: NodeJS.ProcessEnv): string | null {
+  const raw = env[PYTHON_ENV] ?? '';
+  if (raw === '' || raw !== raw.trim() || !isAbsolute(raw)) return null;
+  try {
+    return statSync(raw).isFile() ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What `python -m polder_sdk.winacl <path>` prints: exactly these three keys. */
+interface WinaclAnswer {
+  owned_by_you: boolean;
+  dacl: string;
+  sid: string;
+}
+
+/**
+ * Reads the one JSON line of polder_sdk.winacl strictly: a single object with exactly the keys
+ * `owned_by_you` (boolean), `dacl` (SDDL starting with `D:`) and `sid` (`S-1-…`), nothing else
+ * on the output. Null on anything else (fail closed).
+ */
+export function parseWinacl(stdout: string): WinaclAnswer | null {
+  const text = stdout.trim();
+  if (text === '' || /[\r\n]/.test(text)) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const keys = Object.keys(raw).sort();
+  if (keys.join(',') !== 'dacl,owned_by_you,sid') return null;
+  const { owned_by_you: owned, dacl, sid } = raw as Record<string, unknown>;
+  if (typeof owned !== 'boolean' || typeof dacl !== 'string' || typeof sid !== 'string') {
+    return null;
+  }
+  if (!dacl.startsWith('D:') || !/^S-1-[0-9]+(-[0-9]+)+$/.test(sid)) return null;
+  return { owned_by_you: owned, dacl, sid };
+}
+
+/**
+ * Owner and access list of an existing token file for `user`, read by the installation's own
+ * Python (pythonPath): `<POLDER_PYTHON> -I -m polder_sdk.winacl <path>`, without a shell, hidden,
+ * with the usual timeout (runWithoutShell). Null when they cannot be read: no SID, no usable
+ * POLDER_PYTHON, Python failing or blocked, output that does not parse (parseWinacl), a `sid`
+ * other than whoami's (the check ran as another account), or a DACL that does not parse
+ * (parseDacl). `owned` follows polder_sdk.runfile.owned_by_you: the owner is this user or the
+ * token's default owner (Administrators for an elevated member). Never PowerShell (#453).
+ */
+export function ownerAndDaclWithPython(
   path: string,
   user: WindowsUser | null,
   env: NodeJS.ProcessEnv,
   run: RunProgram,
-): WindowsAcl | null {
+): { owned: boolean; grantsOthers: boolean } | null {
   if (user === null) return null;
-  const sddl = readSddl(path, env, run);
-  return sddl === null ? null : parseSddl(sddl, user.sid, [], user.aliases);
-}
-
-/**
- * Windows PowerShell reads the owner, group and access list of `$env:POLDER_ACL_PATH` and prints
- * them as SDDL, with .NET types only (what `Get-Acl` returns, without the cmdlet). A cmdlet such
- * as Get-Acl is loaded from a module found through PSModulePath, and a gateway started from
- * PowerShell 7 inherits a PSModulePath that lists PowerShell 7's own modules first: Windows
- * PowerShell then fails to load Microsoft.PowerShell.Security ("CouldNotAutoloadMatchingModule").
- */
-const READ_SDDL_COMMAND = [
-  "$ErrorActionPreference = 'Stop'",
-  '$p = $env:POLDER_ACL_PATH',
-  "$s = [System.Security.AccessControl.AccessControlSections]'Owner, Group, Access'",
-  '$a = if ([System.IO.Directory]::Exists($p)) ' +
-    '{ [System.Security.AccessControl.DirectorySecurity]::new($p, $s) } ' +
-    'else { [System.Security.AccessControl.FileSecurity]::new($p, $s) }',
-  '$a.GetSecurityDescriptorSddlForm($s)',
-].join('; ');
-
-/**
- * The SDDL of `path` (owner, group, access list) from Windows PowerShell, without a cmdlet (see
- * READ_SDDL_COMMAND). The path travels in an environment variable, never in the command text.
- * Null when PowerShell fails or prints no SDDL. Only for ownerAndDaclWithPowerShell (#453).
- */
-export function readSddl(path: string, env: NodeJS.ProcessEnv, run: RunProgram): string | null {
-  const result = run(
-    powershellPath(env),
-    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', READ_SDDL_COMMAND],
-    { POLDER_ACL_PATH: path },
-  );
-  const sddl = (result.stdout ?? '').trim();
-  if (result.error || result.status !== 0 || !sddl.startsWith('O:')) return null;
-  return sddl;
+  const python = pythonPath(env);
+  if (python === null) return null;
+  const result = run(python, ['-I', '-m', 'polder_sdk.winacl', path]);
+  if (result.error || result.status !== 0) return null;
+  const answer = parseWinacl(result.stdout ?? '');
+  if (answer === null || answer.sid !== user.sid) return null;
+  const dacl = parseDacl(answer.dacl, user.sid, [], user.aliases);
+  return dacl === null ? null : { owned: answer.owned_by_you, grantsOthers: dacl.grantsOthers };
 }
 
 /** What the Windows checks of one loadOrCreateAdminToken call share; whoami runs once. */
@@ -551,16 +579,17 @@ function limitFileToUser(path: string, ctx: WindowsContext): boolean {
 /**
  * Windows: the state of the existing token file `path`. `private`: owned by this user and
  * readable by this user only. `exposed`: owned by this user, but others may read it. `unknown`:
- * its owner and access list cannot be read (no SID, PowerShell blocked or failing); the caller
- * then does not trust the file, since a token planted by someone else would pass unseen. Throws
- * when the file belongs to someone else. Reads the owner with PowerShell (#453, step A5).
+ * its owner and access list cannot be read (no SID, no usable POLDER_PYTHON, the Python check
+ * failing or blocked); the caller then does not trust the file, since a token planted by someone
+ * else would pass unseen. Throws when the file belongs to someone else. Reads the owner with the
+ * installation's own Python (ownerAndDaclWithPython, #453 step A5).
  */
 function existingWindowsFile(path: string, ctx: WindowsContext): 'private' | 'exposed' | 'unknown' {
   const user = ctx.user();
-  const acl = ownerAndDaclWithPowerShell(path, user, ctx.env, ctx.run);
+  const acl = ownerAndDaclWithPython(path, user, ctx.env, ctx.run);
   if (user === null || acl === null) return 'unknown';
-  if (!ownedBy(acl.owner, user)) {
-    ctx.warn(`admin token ${path} belongs to ${acl.owner}, not to this user; refused`);
+  if (!acl.owned) {
+    ctx.warn(`admin token ${path} belongs to another account, not to this user; refused`);
     throw new Error(`admin token ${path} belongs to another user; remove it and restart`);
   }
   return acl.grantsOthers ? 'exposed' : 'private';
@@ -690,11 +719,6 @@ function stagingProblem(staging: string, user: WindowsUser, ctx: WindowsContext)
     return `its staging folder ${staging} is not private to this account (it may have been swapped)`;
   }
   return null;
-}
-
-/** The owner rule: the user's SID, or Administrators for a member (elevated processes). */
-function ownedBy(owner: string, user: WindowsUser): boolean {
-  return owner === user.sid || (user.admin && owner === ADMINISTRATORS_SID);
 }
 
 /** Exactly the staging folders writeWindowsTokenFile makes. */
@@ -865,7 +889,8 @@ export function loadOrCreateAdminToken(options: AdminTokenOptions): AdminToken {
       return memoryToken(
         path,
         warn,
-        'its owner and permissions cannot be read (whoami or PowerShell failed or is blocked)',
+        'its owner and permissions cannot be read (whoami or the Python check failed or is ' +
+          `blocked, or ${PYTHON_ENV} is not the absolute path of a file)`,
       );
     }
     if (state === 'exposed') return rotate();

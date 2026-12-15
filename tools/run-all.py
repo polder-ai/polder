@@ -314,6 +314,10 @@ ENV_DOCUMENT_TOOLS_TOKEN = "POLDER_DOCUMENT_TOOLS_TOKEN"
 # `projects_token: true` (in the shipped inventory: the filesystem agent and the API gateway,
 # which sends it). Never logged, never on argv, not in run.json; a restart or a reload keeps it.
 ENV_FILESYSTEM_PROJECTS_TOKEN = "POLDER_FILESYSTEM_PROJECTS_TOKEN"
+# The gateway (`gateway: true`) gets the absolute path of this run's own Python here: on
+# Windows it runs `<python> -I -m polder_sdk.winacl <file>` to read the owner and access list of
+# an existing admin token file in-process, instead of starting PowerShell (#453). Not a secret.
+ENV_POLDER_PYTHON = "POLDER_PYTHON"
 # Variables run-all sets for each run itself; main() drops inherited ones and the .env file
 # cannot set them.
 RUN_OWNED_ENV = frozenset(
@@ -552,6 +556,9 @@ class ResolvedCommand:
     # Likewise for this run's projects token (see projects_token()), for a spec with
     # `projects_token: true`.
     projects_token_env: str = ""
+    # The variable under which the child gets this Python's absolute path (ENV_POLDER_PYTHON);
+    # "" = none. Set by resolve_command() for the gateway (`gateway: true`), added at the start.
+    python_env: str = ""
     # Run by Service.start() before every start after the first: the first follows the
     # resolution that already did the same check. llama-server uses it to check its model against
     # the pin again at a crash restart (#382). Raises ValueError or OSError to refuse the start.
@@ -1414,7 +1421,8 @@ def resolve_command(name: str, spec: dict[str, Any]) -> ResolvedCommand:
 
     A spec with `document_tools_token: true` gets this run's document-tools token when it starts
     (ResolvedCommand.document_tools_token_env), and one with `projects_token: true` this run's
-    projects token (ResolvedCommand.projects_token_env), whatever its type.
+    projects token (ResolvedCommand.projects_token_env), whatever its type. The gateway
+    (`gateway: true`) gets this Python's absolute path as POLDER_PYTHON (#453).
     """
     spec_type = spec.get("type")
     handler = SERVICE_TYPES.get(str(spec_type))
@@ -1434,6 +1442,8 @@ def resolve_command(name: str, spec: dict[str, Any]) -> ResolvedCommand:
         resolved = replace(resolved, document_tools_token_env=ENV_DOCUMENT_TOOLS_TOKEN)
     if wants_projects_token:
         resolved = replace(resolved, projects_token_env=ENV_FILESYSTEM_PROJECTS_TOKEN)
+    if spec.get("gateway") is True:
+        resolved = replace(resolved, python_env=ENV_POLDER_PYTHON)
     return resolved
 
 
@@ -1626,9 +1636,13 @@ def child_env(resolved: ResolvedCommand) -> dict[str, str]:
     """The environment a child starts with: run-all's own, the service's `env`, the loopback
     names in NO_PROXY, this run's llama-server API key under ``resolved.llama_key_env``, this
     run's document-tools token under ``resolved.document_tools_token_env``, and this run's
-    projects token under ``resolved.projects_token_env`` (all last, so a service's `env` cannot
-    replace them)."""
+    projects token under ``resolved.projects_token_env``, and this Python's absolute path under
+    ``resolved.python_env`` (all last, so a service's `env` cannot replace them). The path is
+    absolute but not resolved: a virtual environment's python is a link whose target lacks
+    polder_sdk."""
     env = {**os.environ, **resolved.env}
+    if resolved.python_env and sys.executable:
+        env[resolved.python_env] = os.path.abspath(sys.executable)
     if resolved.llama_key_env:
         env[resolved.llama_key_env] = llama_api_key()
     if resolved.document_tools_token_env:
