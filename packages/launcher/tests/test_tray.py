@@ -10,6 +10,7 @@ uv run pytest packages/launcher/tests/test_tray.py -q
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import subprocess
 import sys
@@ -18,9 +19,9 @@ from typing import Any
 
 import pytest
 
-from polder_launcher import cli, layout, tray
+from polder_launcher import cli, layout, shortcut, tray
 from polder_launcher.client import ChannelError, ControlClient, Supervisor, SupervisorState
-from polder_launcher.layout import Installation, may_take_over
+from polder_launcher.layout import Installation, LauncherError, may_take_over
 from polder_launcher.tray import Action, TrayState, view_of
 from polder_sdk.runfile import RunInfo
 
@@ -469,7 +470,7 @@ def test_doctor_that_hangs_still_opens_the_partial_report(installation: Installa
 
 
 # ---------------------------------------------------------------------------
-# `polder start` on Windows: the icon, and an autostart that follows an update (#283)
+# `polder start` on Windows: the icon, and an autostart of an older install folder (#283, #453)
 # ---------------------------------------------------------------------------
 
 
@@ -743,9 +744,28 @@ def test_windows_program_reads_what_list2cmdline_writes() -> None:
     assert tray.windows_program("-I", "-I") is None
 
 
-def test_a_windows_start_points_the_old_autostart_at_this_folder(
+def test_autostart_stale_folder_only_reads(updated: Installation, tmp_path: Path) -> None:
+    old = tmp_path / "Polder old"
+    _bundle_folder(old)
+
+    class ReadOnly(DictRegistry):
+        def set(self, command: str) -> None:
+            raise AssertionError("stale_folder must not write")
+
+        def delete(self) -> None:
+            raise AssertionError("stale_folder must not write")
+
+    registry = ReadOnly()
+    registry.value = _old_value(old)
+
+    assert tray.Autostart(registry, updated, platform="win32").stale_folder() == old
+    assert registry.value == _old_value(old)
+
+
+def test_a_windows_start_names_the_old_autostart_and_leaves_it(
     updated: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """#453: the start never rewrites the Run value; it says how to point it here."""
     from .test_cli import FakeSupervisor, Recorder, _context
     from .test_tray_macos import FakePopen as StartPopen
 
@@ -763,11 +783,15 @@ def test_a_windows_start_points_the_old_autostart_at_this_folder(
     finally:
         supervisor.close()
 
-    assert registry.value == tray.Autostart(registry, updated, platform="win32").command()
-    assert "The Polder icon now starts with Windows from this folder." in said.lines
+    assert registry.value == _old_value(old), "the start did not touch the Run value"
+    note = next(line for line in said.lines if line.startswith("Note:"))
+    assert f"the icon's autostart still starts Polder from {old}." in note
+    assert '"Use this folder for the shortcut and autostart"' in note
+    assert r"`.\Polder.cmd tray --autostart on`" in note
+    assert "shortcut`" not in note, "the shortcut is not stale here"
 
 
-def test_a_failed_autostart_update_never_fails_the_start(
+def test_a_registry_that_cannot_be_read_never_fails_the_start(
     updated: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from .test_cli import FakeSupervisor, Recorder, _context
@@ -785,8 +809,168 @@ def test_a_failed_autostart_update_never_fails_the_start(
     finally:
         supervisor.close()
 
-    assert any(
-        "autostart could not be pointed at this folder (access denied)" in line
-        for line in said.lines
-    )
+    assert not any(line.startswith("Note:") for line in said.lines)
     assert "The Polder icon is in the notification area of the taskbar." in said.lines
+
+
+# ---------------------------------------------------------------------------
+# "Use this folder for the shortcut and autostart" (#453)
+# ---------------------------------------------------------------------------
+
+
+def _with_start_menu(installation: Installation, tmp_path: Path) -> Installation:
+    appdata = tmp_path / "AppData" / "Roaming"
+    appdata.joinpath("Microsoft", "Windows", "Start Menu", "Programs").mkdir(parents=True)
+    return Installation(root=installation.root, env={**installation.env, "APPDATA": str(appdata)})
+
+
+def _link_of(installation: Installation) -> Path:
+    path = shortcut.shortcut_path(installation.env)
+    assert path is not None
+    return path
+
+
+def _lnk_writer(calls: list[shortcut.Shortcut]) -> shortcut.Writer:
+    from .test_lnk import build_lnk
+
+    def write(made: shortcut.Shortcut) -> None:
+        calls.append(made)
+        made.path.write_bytes(build_lnk(str(made.target)))
+
+    return write
+
+
+def test_the_item_is_on_the_windows_menu_only() -> None:
+    assert Action.USE_THIS_FOLDER in tray.menu("win32")
+    assert Action.USE_THIS_FOLDER not in tray.menu("darwin")
+    assert tray.label(Action.USE_THIS_FOLDER, "win32") == (
+        "Use this folder for the shortcut and autostart"
+    )
+    view = view_of(Supervisor(SupervisorState.NONE), None)
+    darwin = [e.action for e in tray.menu_entries(view, False, "darwin", True) if e is not None]
+    assert Action.USE_THIS_FOLDER not in darwin
+
+
+@pytest.mark.parametrize("offered", [False, True])
+def test_the_item_is_enabled_only_when_there_is_something_to_take_over(offered: bool) -> None:
+    for view in (
+        view_of(Supervisor(SupervisorState.NONE), None),
+        view_of(_running(), _body(_service("gateway"))),
+    ):
+        entries = tray.menu_entries(view, False, "win32", use_this_folder=offered)
+        (entry,) = [e for e in entries if e is not None and e.action is Action.USE_THIS_FOLDER]
+        assert entry.enabled is offered
+        assert Action.USE_THIS_FOLDER not in view.enabled, "the status never enables it"
+
+
+def test_other_folders_names_both_and_changes_nothing(
+    updated: Installation, tmp_path: Path
+) -> None:
+    from .test_lnk import build_lnk
+
+    installation = _with_start_menu(updated, tmp_path)
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    (old / "Polder.cmd").write_text("@echo off\r\n", encoding="utf-8")
+    link = build_lnk(str(old / "Polder.cmd"))
+    _link_of(installation).write_bytes(link)
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+
+    found = tray.other_folders(installation, lambda: registry, "win32")
+
+    assert found == tray.OtherFolders(shortcut=old, autostart=old)
+    assert found
+    assert _link_of(installation).read_bytes() == link
+    assert registry.value == _old_value(old)
+    assert not tray.other_folders(installation, lambda: registry, "darwin")
+
+
+def test_use_this_folder_points_both_here(updated: Installation, tmp_path: Path) -> None:
+    from .test_lnk import build_lnk
+
+    installation = _with_start_menu(updated, tmp_path)
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    _link_of(installation).write_bytes(build_lnk(str(old / "Polder.cmd")))
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+    calls: list[shortcut.Shortcut] = []
+
+    moved = tray.use_this_folder(installation, registry, "win32", write=_lnk_writer(calls))
+
+    assert moved == tray.OtherFolders(shortcut=old, autostart=old)
+    assert [made.target for made in calls] == [installation.root / "Polder.cmd"]
+    assert registry.value == tray.Autostart(registry, installation, platform="win32").command()
+    assert not tray.other_folders(installation, lambda: registry, "win32"), "nothing left"
+    assert tray.moved_text(moved, installation.root).splitlines() == [
+        f"The Start menu shortcut now starts Polder from {installation.root}.",
+        f"The Polder icon now starts with Windows from {installation.root}.",
+    ]
+
+
+def test_use_this_folder_never_makes_either(updated: Installation, tmp_path: Path) -> None:
+    installation = _with_start_menu(updated, tmp_path)
+    registry = DictRegistry()
+    calls: list[shortcut.Shortcut] = []
+
+    moved = tray.use_this_folder(installation, registry, "win32", write=_lnk_writer(calls))
+
+    assert not moved
+    assert calls == []
+    assert registry.value is None
+    assert not _link_of(installation).exists()
+    assert tray.moved_text(moved, installation.root).startswith("Nothing to change")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(OSError("access denied"), id="os-error"),
+        pytest.param(ctypes.ArgumentError("access denied"), id="ctypes"),
+        pytest.param(ImportError("access denied"), id="import"),
+    ],
+)
+def test_a_failed_shortcut_still_moves_the_autostart(
+    updated: Installation, tmp_path: Path, error: Exception
+) -> None:
+    from .test_lnk import build_lnk
+
+    installation = _with_start_menu(updated, tmp_path)
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    _link_of(installation).write_bytes(build_lnk(str(old / "Polder.cmd")))
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+
+    def denied(made: shortcut.Shortcut) -> None:
+        raise error
+
+    with pytest.raises(LauncherError, match="could not be written: access denied"):
+        tray.use_this_folder(installation, registry, "win32", write=denied)
+
+    assert registry.value == tray.Autostart(registry, installation, platform="win32").command()
+
+
+def test_a_failed_autostart_still_moves_the_shortcut(updated: Installation, tmp_path: Path) -> None:
+    from .test_lnk import build_lnk
+
+    installation = _with_start_menu(updated, tmp_path)
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    _link_of(installation).write_bytes(build_lnk(str(old / "Polder.cmd")))
+
+    class Denied(DictRegistry):
+        def set(self, command: str) -> None:
+            raise PermissionError("access denied")
+
+    registry = Denied()
+    registry.value = _old_value(old)
+    calls: list[shortcut.Shortcut] = []
+
+    with pytest.raises(LauncherError, match="autostart could not be changed: access denied"):
+        tray.use_this_folder(installation, registry, "win32", write=_lnk_writer(calls))
+
+    assert [made.target for made in calls] == [installation.root / "Polder.cmd"]
+    assert shortcut.read_target(_link_of(installation)) == installation.root / "Polder.cmd"
+    assert registry.value == _old_value(old), "the Run value is as it was"

@@ -2,7 +2,7 @@
 
 The job takes no arguments, so nothing from the request reaches the command line; its step runs
 the launcher's own shortcut code for this installation. Offline: synthetic folders, the
-launcher's ``create`` replaced by a recorder, no PowerShell.
+launcher's ``create`` replaced by a recorder, no COM call and no other program.
 
     uv run pytest tools/tests/test_setup_jobs_shortcut.py -q
 """
@@ -102,7 +102,9 @@ def test_the_step_writes_the_shortcut_of_this_installation(tmp_path, monkeypatch
     root = _root(tmp_path, bundle_os="win32")
     calls: list[tuple[Installation, str]] = []
 
-    def create(installation: Installation, *, platform: str, run: Any) -> shortcut.Shortcut:
+    def create(
+        installation: Installation, *, platform: str, write: Any = None
+    ) -> shortcut.Shortcut:
         calls.append((installation, platform))
         return shortcut.Shortcut(
             path=tmp_path / "Polder.lnk",
@@ -122,7 +124,9 @@ def test_the_step_writes_the_shortcut_of_this_installation(tmp_path, monkeypatch
 def test_a_failed_shortcut_fails_the_step_with_its_reason(tmp_path, monkeypatch, capsys):
     root = _root(tmp_path, bundle_os="win32")
 
-    def create(installation: Installation, *, platform: str, run: Any) -> shortcut.Shortcut:
+    def create(
+        installation: Installation, *, platform: str, write: Any = None
+    ) -> shortcut.Shortcut:
         raise LauncherError("the Start menu folder does not exist: X")
 
     monkeypatch.setattr(shortcut, "create", create)

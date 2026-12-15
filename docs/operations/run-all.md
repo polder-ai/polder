@@ -86,11 +86,21 @@ stopped, or problem (a service that restarts or stays down, setup mode, or no an
 `doctor-report.txt` next to the logs and opened), opens the newest log, and opens the gateway
 address only when it is a loopback address. It opens no port of its own.
 `polder tray --autostart on|off` writes or removes the value `Polder tray` under
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. `polder start` of a bundle re-points an
-existing value that starts the tray of another Polder install folder, and an existing Start menu
-shortcut likewise, when that folder is gone or its `bundle.json` names an older release than this
-bundle's (SemVer or PEP 440; a release that cannot be compared, or a network path, is left alone):
-a newer release takes over, an older one does not take back. Nothing creates either without that
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. When an existing value starts the tray
+of another Polder install folder, or an existing Start menu shortcut starts its `Polder.cmd`, and
+that folder is gone or its `bundle.json` names an older release than this bundle's (SemVer or PEP
+440; a release that cannot be compared, or a network path, is left alone), `polder start` of a
+bundle prints a note that names the folder. It only reads the shortcut (a pure-Python `.lnk`
+reader) and the value; it rewrites neither, as unrequested rewrites of a shortcut or a Run value
+look like persistence to security software (#453). A Start menu folder redirected to a network
+share (a UNC path in `APPDATA`) is not looked at; a mapped drive letter counts as local, as only
+the text of the path is checked. The tray's menu item "Use this folder for the
+shortcut and autostart" is enabled in exactly that case and re-points both: a newer release takes
+over, an older one does not take back. The tray looks on its polling thread, so opening the menu
+reads nothing. For a bundle on a mapped drive or a share, Windows saves the shortcut's target only
+in network form; `polder shortcut`, its `--remove`, and doctor compare that text with the bundle
+folder and never look it up. The shortcut is written in process through the Shell's
+`IShellLinkW` COM object, without starting another program. Nothing creates either without that
 request.
 
 ### macOS status icon

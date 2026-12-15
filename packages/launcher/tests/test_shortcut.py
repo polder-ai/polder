@@ -1,7 +1,9 @@
 """Tests for the Windows Start menu shortcut (#234): `polder shortcut` and its doctor check.
 
-PowerShell is never started: a fake runner records the call. A temporary folder stands in for
-``%APPDATA%``, so the user's real Start menu is never touched.
+No program is started and no COM object is created: a fake writer records each shortcut and
+writes a real ``.lnk`` file (built as in ``test_lnk``), which the launcher then reads back with
+:mod:`polder_launcher.lnk`. A temporary folder stands in for ``%APPDATA%``, so the user's real
+Start menu is never touched. One test, on Windows only, writes a shortcut through COM.
 
 uv run pytest packages/launcher/tests/test_shortcut.py -q
 """
@@ -9,7 +11,9 @@ uv run pytest packages/launcher/tests/test_shortcut.py -q
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
+import os
 import sqlite3
 import struct
 import subprocess
@@ -20,35 +24,53 @@ from typing import Any
 
 import pytest
 
-from polder_launcher import cli, doctor, layout, shortcut
+from polder_launcher import cli, doctor, layout, lnk, shortcut
 from polder_launcher.layout import Installation, LauncherError
+
+from .test_lnk import build_lnk, network_link_info
 
 REPO = Path(__file__).resolve().parents[3]
 PROGRAMS = ("Microsoft", "Windows", "Start Menu", "Programs")
 
 
-class FakePowerShell:
-    """Records each call and answers the read script with ``target``.
+class FakeWriter:
+    """Records each shortcut it is asked to write and writes a real ``.lnk`` for it.
 
-    The write script creates the file and remembers its target, as a real shortcut would;
-    ``saves_as`` makes it remember another target instead (a write that did not take).
+    ``saves_as`` makes the file start another target instead (a write that did not take);
+    ``error`` makes the write fail. ``network`` writes the target only in network form, as
+    ``IShellLinkW`` does for a bundle on a mapped drive or a share.
     """
 
-    def __init__(self, target: str = "", returncode: int = 0, saves_as: str | None = None) -> None:
-        self.calls: list[tuple[list[str], dict[str, str]]] = []
-        self.target = target
-        self.returncode = returncode
+    def __init__(
+        self,
+        saves_as: str | None = None,
+        error: BaseException | None = None,
+        *,
+        network: bool = False,
+    ) -> None:
+        self.calls: list[shortcut.Shortcut] = []
         self.saves_as = saves_as
+        self.error = error
+        self.network = network
 
-    def __call__(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        env = kwargs["env"]
-        self.calls.append((command, env))
-        if self.returncode == 0 and "Save()" in command[-1]:
-            Path(env["POLDER_LNK"]).write_bytes(b"lnk")
-            self.target = env["POLDER_LNK_TARGET"] if self.saves_as is None else self.saves_as
-        return subprocess.CompletedProcess(
-            command, self.returncode, stdout=f"{self.target}\r\n", stderr="denied\n"
+    def __call__(self, made: shortcut.Shortcut) -> None:
+        self.calls.append(made)
+        if self.error is not None:
+            raise self.error
+        target = str(made.target) if self.saves_as is None else self.saves_as
+        made.path.write_bytes(
+            build_lnk(
+                None if self.network else target,
+                link_info=network_link_info(target, "") if self.network else None,
+                working_dir=str(made.working_dir),
+                icon_location=None if made.icon is None else str(made.icon),
+                description=made.description,
+            )
         )
+
+
+def _never_write(made: shortcut.Shortcut) -> None:
+    raise AssertionError(f"nothing may write the shortcut here: {made.path}")
 
 
 def _bundle(root: Path, appdata: Path, *, icon: bool = True) -> Installation:
@@ -79,33 +101,52 @@ def _link(installation: Installation) -> Path:
     return Path(installation.env["APPDATA"]).joinpath(*PROGRAMS, "Polder.lnk")
 
 
+def _existing(installation: Installation, target: str | Path) -> bytes:
+    """An existing ``Polder.lnk`` that starts ``target``; returns its bytes."""
+    data = build_lnk(str(target), working_dir=str(Path(target).parent))
+    _link(installation).write_bytes(data)
+    return data
+
+
 def test_the_shortcut_starts_polder_cmd_in_the_bundle_folder_with_its_icon(bundle):
-    run = FakePowerShell()
+    write = FakeWriter()
 
-    made = shortcut.create(bundle, platform="win32", run=run)
+    made = shortcut.create(bundle, platform="win32", write=write)
 
-    (command, env), (_read, read_env) = run.calls
-    assert read_env["POLDER_LNK"] == str(_link(bundle)), "create reads back what it wrote"
-    assert command[0] == str(
-        Path(bundle.env["SystemRoot"], "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-    )
-    assert command[1:4] == ["-NoProfile", "-NonInteractive", "-Command"]
-    assert env["POLDER_LNK"] == str(_link(bundle)) == str(made.path)
-    assert env["POLDER_LNK_TARGET"] == str(bundle.root / "Polder.cmd")
-    assert env["POLDER_LNK_DIR"] == str(bundle.root)
-    assert env["POLDER_LNK_ICON"] == str(bundle.root / "polder.ico")
-    # Paths reach PowerShell as data, never inside the script: a quote cannot change it.
-    assert str(bundle.root) not in command[-1]
-    assert "WScript.Shell" in command[-1]
+    assert write.calls == [made]
+    assert made.path == _link(bundle)
+    assert made.target == bundle.root / "Polder.cmd"
+    assert made.working_dir == bundle.root
+    assert made.icon == bundle.root / "polder.ico"
+    assert made.description == "Start Polder"
+    assert shortcut.read_target(made.path) == bundle.root / "Polder.cmd", "read back"
+
+
+def test_writing_and_reading_the_shortcut_start_no_program(bundle, tmp_path, monkeypatch):
+    """#453: no hidden PowerShell (or any child process) writes or reads ``Polder.lnk``."""
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(f"a program was started: {args}")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(subprocess, "run", refuse)
+    shortcut.create(bundle, platform="win32", write=FakeWriter())
+    assert shortcut.remove(bundle, platform="win32") == _link(bundle)
+    _existing(bundle, _old_bundle(tmp_path))
+    assert shortcut.stale_target(bundle, platform="win32") == tmp_path / "polder-old"
+    assert doctor._start_menu(bundle, "win32")[0].level == doctor.WARN
 
 
 def test_without_an_icon_file_the_shortcut_names_none(tmp_path):
     installation = _bundle(tmp_path / "b", tmp_path / "AppData", icon=False)
-    run = FakePowerShell()
+    write = FakeWriter()
 
-    shortcut.create(installation, platform="win32", run=run)
+    shortcut.create(installation, platform="win32", write=write)
 
-    assert run.calls[0][1]["POLDER_LNK_ICON"] == ""
+    assert write.calls[0].icon is None
+    link = lnk.read(_link(installation))
+    assert link is not None
+    assert link.icon_location is None
 
 
 LOGO_ID = "0123456789abcdef0123456789abcdef"
@@ -140,27 +181,27 @@ def test_the_shortcut_shows_an_uploaded_logo(bundle, tmp_path):
     folder = tmp_path / "data" / "launcher"
     folder.mkdir()
     (folder / f"logo-{'f' * 32}.ico").write_bytes(b"an earlier logo")
-    run = FakePowerShell()
+    write = FakeWriter()
 
-    made = shortcut.create(installation, platform="win32", run=run)
+    made = shortcut.create(installation, platform="win32", write=write)
 
     icon = folder / f"logo-{LOGO_ID}.ico"
     assert made.icon == icon
-    assert run.calls[0][1]["POLDER_LNK_ICON"] == str(icon)
+    assert write.calls[0].icon == icon
     assert icon.read_bytes()[:4] == b"\x00\x00\x01\x00"
     assert sorted(p.name for p in folder.iterdir()) == [icon.name], "the earlier icon is gone"
 
 
 def test_a_passing_failure_keeps_the_icon_of_the_current_logo(bundle, tmp_path, monkeypatch):
     installation = _with_logo(bundle, tmp_path / "data")
-    run = FakePowerShell()
-    first = shortcut.create(installation, platform="win32", run=run)
+    write = FakeWriter()
+    first = shortcut.create(installation, platform="win32", write=write)
     assert first.icon is not None
     assert first.icon.is_file()
     (tmp_path / "data" / "launcher" / f"logo-{'f' * 32}.ico").write_bytes(b"an earlier logo")
     monkeypatch.setattr(shortcut.logo, "logo_icon", lambda data_dir: None)  # fails this time
 
-    made = shortcut.create(installation, platform="win32", run=run)
+    made = shortcut.create(installation, platform="win32", write=write)
 
     assert made.icon == bundle.root / "polder.ico"
     assert first.icon.is_file(), "the current logo's icon is not deleted"
@@ -169,22 +210,57 @@ def test_a_passing_failure_keeps_the_icon_of_the_current_logo(bundle, tmp_path, 
 
 def test_a_logo_that_fails_the_check_leaves_polder_ico(bundle, tmp_path):
     installation = _with_logo(bundle, tmp_path / "data", valid=False)
-    run = FakePowerShell()
+    write = FakeWriter()
 
-    shortcut.create(installation, platform="win32", run=run)
+    shortcut.create(installation, platform="win32", write=write)
 
-    assert run.calls[0][1]["POLDER_LNK_ICON"] == str(bundle.root / "polder.ico")
+    assert write.calls[0].icon == bundle.root / "polder.ico"
 
 
-def test_a_failed_powershell_call_is_reported(bundle):
+def test_a_failed_write_is_reported(bundle):
     with pytest.raises(LauncherError, match="could not be written: denied"):
-        shortcut.create(bundle, platform="win32", run=FakePowerShell(returncode=1))
+        shortcut.create(bundle, platform="win32", write=FakeWriter(error=OSError("denied")))
+    failed = LauncherError("the Start menu shortcut could not be written: Save (0x80070005)")
+    with pytest.raises(LauncherError, match=r"Save \(0x80070005\)"):
+        shortcut.create(bundle, platform="win32", write=FakeWriter(error=failed))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(ctypes.ArgumentError("argument 2: wrong type"), id="ctypes"),
+        pytest.param(ImportError("no COM here"), id="import"),
+        pytest.param(RuntimeError(), id="no-message"),
+    ],
+)
+def test_any_failure_of_the_writer_is_a_launcher_error(bundle, error):
+    with pytest.raises(LauncherError, match="could not be written: ") as caught:
+        shortcut.create(bundle, platform="win32", write=FakeWriter(error=error))
+
+    assert caught.value.__cause__ is error
+    assert (str(error) or type(error).__name__) in str(caught.value)
+
+
+def test_a_writer_that_cannot_be_loaded_is_a_launcher_error(bundle, monkeypatch, capsys):
+    def missing() -> shortcut.Writer:
+        raise ImportError("the Start menu shortcut is written only on Windows")
+
+    monkeypatch.setattr(shortcut, "windows_writer", missing)
+
+    with pytest.raises(LauncherError, match=r"could not be written: .*only on Windows"):
+        shortcut.create(bundle, platform="win32")
+    code, _text = _cli(bundle, ["shortcut"], None)
+
+    assert code == cli.EXIT_FAILED
+    err = capsys.readouterr().err
+    assert "polder: the Start menu shortcut could not be written" in err
+    assert "Traceback" not in err
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_only_windows_gets_a_shortcut(bundle, platform):
     with pytest.raises(LauncherError, match="only on Windows"):
-        shortcut.create(bundle, platform=platform, run=FakePowerShell())
+        shortcut.create(bundle, platform=platform, write=_never_write)
 
 
 def test_a_checkout_gets_no_shortcut(tmp_path):
@@ -193,27 +269,26 @@ def test_a_checkout_gets_no_shortcut(tmp_path):
     installation = Installation(root=root, env={"APPDATA": str(tmp_path)})
 
     with pytest.raises(LauncherError, match="bundle"):
-        shortcut.create(installation, platform="win32", run=FakePowerShell())
+        shortcut.create(installation, platform="win32", write=_never_write)
 
 
 def test_remove_deletes_the_shortcut_and_nothing_else(bundle):
     folder = _link(bundle).parent
     (folder / "Other.lnk").write_bytes(b"other")
-    run = FakePowerShell()
-    shortcut.create(bundle, platform="win32", run=run)
+    shortcut.create(bundle, platform="win32", write=FakeWriter())
 
-    assert shortcut.remove(bundle, platform="win32", run=run) == _link(bundle)
+    assert shortcut.remove(bundle, platform="win32") == _link(bundle)
 
     assert sorted(p.name for p in folder.iterdir()) == ["Other.lnk"]
-    assert shortcut.remove(bundle, platform="win32", run=run) is None
+    assert shortcut.remove(bundle, platform="win32") is None
 
 
 def test_remove_leaves_a_shortcut_that_starts_another_folder(bundle, tmp_path):
-    _link(bundle).write_bytes(b"lnk")
     other = tmp_path / "other Polder" / "Polder.cmd"
+    _existing(bundle, other)
 
     with pytest.raises(LauncherError, match="left in place") as caught:
-        shortcut.remove(bundle, platform="win32", run=FakePowerShell(target=str(other)))
+        shortcut.remove(bundle, platform="win32")
 
     assert str(other) in str(caught.value)
     assert r"run `.\Polder.cmd shortcut` here first" in str(caught.value)
@@ -224,18 +299,18 @@ def test_remove_leaves_a_shortcut_it_cannot_read(bundle):
     _link(bundle).write_bytes(b"lnk")
 
     with pytest.raises(LauncherError, match="could not be read"):
-        shortcut.remove(bundle, platform="win32", run=FakePowerShell(returncode=1))
+        shortcut.remove(bundle, platform="win32")
 
     assert _link(bundle).is_file()
 
 
 def test_remove_ignores_case_in_the_target(bundle):
-    _link(bundle).write_bytes(b"lnk")
     target = str(bundle.root / "Polder.cmd")
     if sys.platform == "win32":
         target = target.upper()
+    _existing(bundle, target)
 
-    assert shortcut.remove(bundle, platform="win32", run=FakePowerShell(target=target))
+    assert shortcut.remove(bundle, platform="win32")
     assert not _link(bundle).exists()
 
 
@@ -244,7 +319,7 @@ def test_remove_runs_only_on_windows(bundle, platform):
     _link(bundle).write_bytes(b"lnk")
 
     with pytest.raises(LauncherError, match="only on Windows"):
-        shortcut.remove(bundle, platform=platform, run=FakePowerShell())
+        shortcut.remove(bundle, platform=platform)
 
 
 def test_remove_runs_only_for_a_bundle(tmp_path):
@@ -253,46 +328,129 @@ def test_remove_runs_only_for_a_bundle(tmp_path):
     installation = Installation(root=root, env={"APPDATA": str(tmp_path)})
 
     with pytest.raises(LauncherError, match="bundle"):
-        shortcut.remove(installation, platform="win32", run=FakePowerShell())
+        shortcut.remove(installation, platform="win32")
 
 
 def test_create_fails_when_the_saved_shortcut_starts_something_else(bundle, tmp_path):
     elsewhere = str(tmp_path / "elsewhere" / "Polder.cmd")
 
     with pytest.raises(LauncherError, match="does not start") as caught:
-        shortcut.create(bundle, platform="win32", run=FakePowerShell(saves_as=elsewhere))
+        shortcut.create(bundle, platform="win32", write=FakeWriter(saves_as=elsewhere))
 
     assert elsewhere in str(caught.value)
 
 
-def test_powershell_does_not_get_the_module_path_of_powershell_7(bundle):
-    env = {**bundle.env, "PSModulePath": r"PowerShell\7\Modules", "KEEP": "1"}
-    installation = Installation(root=bundle.root, env=env)
-    run = FakePowerShell()
+def test_create_fails_when_the_saved_file_is_not_a_shortcut(bundle):
+    def garbage(made: shortcut.Shortcut) -> None:
+        made.path.write_bytes(b"lnk")
 
-    shortcut.create(installation, platform="win32", run=run)
-
-    for _command, call_env in run.calls:
-        assert not any(key.upper() == "PSMODULEPATH" for key in call_env)
-        assert call_env["KEEP"] == "1"
+    with pytest.raises(LauncherError, match="nothing that could be read"):
+        shortcut.create(bundle, platform="win32", write=garbage)
 
 
-def _cli(installation: Installation, argv: list[str], run: FakePowerShell) -> tuple[int, str]:
+# ---------------------------------------------------------------------------
+# A bundle on a mapped drive or a share: IShellLinkW writes only the network form
+# ---------------------------------------------------------------------------
+
+
+def test_a_shortcut_written_in_network_form_is_accepted(bundle):
+    write = FakeWriter(network=True)
+
+    made = shortcut.create(bundle, platform="win32", write=write)
+
+    assert shortcut.read_target(made.path) is None, "no local path to look at"
+    assert shortcut.read_started(made.path) == str(bundle.root / "Polder.cmd")
+    assert doctor._start_menu(bundle, "win32")[0].level == doctor.OK
+    assert shortcut.remove(bundle, platform="win32") == made.path
+    assert not made.path.exists()
+
+
+def test_a_network_form_that_starts_elsewhere_is_left_and_named(bundle):
+    elsewhere = r"Z:\Polder\Polder.cmd"  # hygiene: allow
+    _link(bundle).write_bytes(build_lnk(None, link_info=network_link_info(elsewhere, "")))
+
+    with pytest.raises(LauncherError, match="left in place") as caught:
+        shortcut.remove(bundle, platform="win32")
+    (check,) = doctor._start_menu(bundle, "win32")
+
+    assert elsewhere in str(caught.value)
+    assert _link(bundle).is_file()
+    assert check.level == doctor.WARN
+    assert elsewhere in check.text
+    with pytest.raises(LauncherError, match="does not start"):
+        shortcut.create(bundle, platform="win32", write=FakeWriter(elsewhere, network=True))
+
+
+@pytest.mark.parametrize("device", [None, "Z:"], ids=["unc-share", "mapped-drive"])
+def test_a_network_form_is_never_taken_over_or_probed(bundle, tmp_path, monkeypatch, device):
+    share = r"\\host.example.test\share"
+    data = build_lnk(None, link_info=network_link_info(share, r"old\Polder.cmd", device=device))
+    _link(bundle).write_bytes(data)
+    probed: list[str] = []
+    real_exists = Path.exists
+
+    def exists(self: Path, *args: Any, **kwargs: Any) -> bool:
+        if not str(self).startswith(str(tmp_path)):
+            probed.append(str(self))
+        return real_exists(self, *args, **kwargs)
+
+    with monkeypatch.context() as during:
+        during.setattr(Path, "exists", exists)
+        assert shortcut.stale_target(bundle, platform="win32") is None
+        assert shortcut.follow(bundle, platform="win32", write=_never_write) is None
+    assert probed == []
+
+
+def test_a_start_menu_folder_on_a_share_is_not_looked_at(bundle, tmp_path, monkeypatch):
+    """``APPDATA`` redirected to a UNC share: no shortcut check at a start or in the tray."""
+    from polder_launcher import tray
+
+    appdata = r"\\host.example.test\profiles\me\AppData\Roaming"
+    redirected = Installation(root=bundle.root, env={**bundle.env, "APPDATA": appdata})
+    looked: list[str] = []
+    real_is_file = Path.is_file
+
+    def is_file(self: Path) -> bool:
+        if "host.example.test" in str(self):
+            looked.append(str(self))
+        return real_is_file(self)
+
+    with monkeypatch.context() as during:
+        during.setattr(Path, "is_file", is_file)
+        assert shortcut.stale_target(redirected, platform="win32") is None
+        assert not tray.other_folders(redirected, lambda: _NoRegistry(), "win32")
+    assert looked == []
+
+
+class _NoRegistry:
+    def get(self) -> str | None:
+        return None
+
+    def set(self, command: str) -> None:
+        raise AssertionError("nothing may write the Run value here")
+
+    def delete(self) -> None:
+        raise AssertionError("nothing may delete the Run value here")
+
+
+def _cli(installation: Installation, argv: list[str], write: Any) -> tuple[int, str]:
     out: list[str] = []
-    ctx = cli.Context(load=lambda: installation, run=run, out=out.append, platform="win32")
+    ctx = cli.Context(
+        load=lambda: installation, out=out.append, platform="win32", write_shortcut=write
+    )
     return cli.main(argv, ctx), "\n".join(out)
 
 
 def test_the_cli_adds_and_removes_the_shortcut(bundle):
-    run = FakePowerShell()
-    code, text = _cli(bundle, ["shortcut"], run)
+    write = FakeWriter()
+    code, text = _cli(bundle, ["shortcut"], write)
     assert code == 0
     assert _link(bundle).is_file()
     assert "Start menu" in text
     # Pasted into PowerShell in the bundle folder, a bare Polder.cmd is not found (#393).
     assert r"To remove it: .\Polder.cmd shortcut --remove" in text
 
-    code, text = _cli(bundle, ["shortcut", "--remove"], run)
+    code, text = _cli(bundle, ["shortcut", "--remove"], _never_write)
     assert code == 0
     assert not _link(bundle).exists()
     assert "Removed" in text
@@ -305,11 +463,23 @@ def test_the_bundle_entry_passes_shortcut_to_the_launcher():
     assert " shortcut)" in commands, "without it, `Polder.cmd shortcut` would start Polder"
 
 
-def test_doctor_warns_when_the_shortcut_starts_another_folder(bundle, tmp_path):
-    _link(bundle).write_bytes(b"lnk")
-    moved = tmp_path / "old place" / "Polder.cmd"
+def test_the_cli_points_a_shortcut_of_another_folder_here(bundle, tmp_path):
+    """The explicit `polder shortcut` still rewrites the shortcut for this folder (#453)."""
+    _existing(bundle, _old_bundle(tmp_path))
+    write = FakeWriter()
 
-    checks = doctor._start_menu(bundle, FakePowerShell(target=str(moved)), "win32")
+    code, _text = _cli(bundle, ["shortcut"], write)
+
+    assert code == 0
+    assert len(write.calls) == 1
+    assert shortcut.read_target(_link(bundle)) == bundle.root / "Polder.cmd"
+
+
+def test_doctor_warns_when_the_shortcut_starts_another_folder(bundle, tmp_path):
+    moved = tmp_path / "old place" / "Polder.cmd"
+    _existing(bundle, moved)
+
+    checks = doctor._start_menu(bundle, "win32")
 
     (check,) = checks
     assert check.level == doctor.WARN
@@ -317,27 +487,32 @@ def test_doctor_warns_when_the_shortcut_starts_another_folder(bundle, tmp_path):
     assert r"`.\Polder.cmd shortcut`" in check.fix
 
 
-def test_doctor_accepts_a_shortcut_to_this_bundle(bundle):
+def test_doctor_warns_when_the_shortcut_cannot_be_read(bundle):
     _link(bundle).write_bytes(b"lnk")
-    run = FakePowerShell(target=str(bundle.root / "Polder.cmd"))
 
-    (check,) = doctor._start_menu(bundle, run, "win32")
+    (check,) = doctor._start_menu(bundle, "win32")
+
+    assert check.level == doctor.WARN
+    assert "could not be read" in check.text
+
+
+def test_doctor_accepts_a_shortcut_to_this_bundle(bundle):
+    _existing(bundle, bundle.root / "Polder.cmd")
+
+    (check,) = doctor._start_menu(bundle, "win32")
 
     assert check.level == doctor.OK
-    assert run.calls[0][1]["POLDER_LNK"] == str(_link(bundle))
 
 
 def test_doctor_says_nothing_without_a_shortcut_or_off_windows(bundle):
-    def never(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("PowerShell must not run")
-
-    assert doctor._start_menu(bundle, never, "win32") == []
+    assert doctor._start_menu(bundle, "win32") == []
     _link(bundle).write_bytes(b"lnk")
-    assert doctor._start_menu(bundle, never, "linux") == []
+    assert doctor._start_menu(bundle, "linux") == []
 
 
 # ---------------------------------------------------------------------------
-# A start from a new install folder points an existing shortcut at it (#283)
+# A shortcut that still starts an older install folder (#283): found by reading only, and
+# pointed here only on the user's choice (#453)
 # ---------------------------------------------------------------------------
 
 
@@ -360,25 +535,33 @@ def _old_bundle(tmp_path: Path, release: str | None = "0.1.0b3", name: str = "po
 
 
 @pytest.mark.parametrize("gone", [False, True], ids=["old-folder-still-there", "old-folder-gone"])
+def test_the_stale_target_is_the_old_install_folder_and_only_read(bundle, tmp_path, gone):
+    old = _old_bundle(tmp_path) if not gone else tmp_path / "deleted" / "Polder.cmd"
+    before = _existing(bundle, old)
+
+    assert shortcut.stale_target(bundle, platform="win32") == old.parent
+
+    assert _link(bundle).read_bytes() == before, "looking never changes the shortcut"
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["old-folder-still-there", "old-folder-gone"])
 def test_follow_points_a_shortcut_of_the_old_install_folder_here(bundle, tmp_path, gone):
     old = _old_bundle(tmp_path) if not gone else tmp_path / "deleted" / "Polder.cmd"
-    _link(bundle).write_bytes(b"lnk")
-    run = FakePowerShell(target=str(old))
+    _existing(bundle, old)
+    write = FakeWriter()
 
-    assert shortcut.follow(bundle, platform="win32", run=run) == old.parent
+    assert shortcut.follow(bundle, platform="win32", write=write) == old.parent
 
-    written = next(env for command, env in run.calls if "Save()" in command[-1])
-    assert written["POLDER_LNK"] == str(_link(bundle))
-    assert written["POLDER_LNK_TARGET"] == str(bundle.root / "Polder.cmd")
-    assert written["POLDER_LNK_DIR"] == str(bundle.root)
+    (written,) = write.calls
+    assert written.path == _link(bundle)
+    assert written.target == bundle.root / "Polder.cmd"
+    assert written.working_dir == bundle.root
+    assert shortcut.stale_target(bundle, platform="win32") is None, "nothing more to do"
 
 
 def test_follow_never_makes_a_shortcut(bundle):
-    run = FakePowerShell()
-
-    assert shortcut.follow(bundle, platform="win32", run=run) is None
-
-    assert run.calls == [], "without Polder.lnk not even PowerShell runs"
+    assert shortcut.stale_target(bundle, platform="win32") is None
+    assert shortcut.follow(bundle, platform="win32", write=_never_write) is None
     assert not _link(bundle).exists()
 
 
@@ -396,7 +579,7 @@ def test_follow_never_makes_a_shortcut(bundle):
         pytest.param("Polder.cmd", id="relative"),
     ],
 )
-def test_follow_leaves_a_shortcut_that_does_not_start_another_polder(bundle, tmp_path, target):
+def test_a_shortcut_that_does_not_start_another_polder_is_not_taken_over(bundle, tmp_path, target):
     other = _old_bundle(tmp_path).parent
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -405,7 +588,6 @@ def test_follow_leaves_a_shortcut_that_does_not_start_another_polder(bundle, tmp
     broken.mkdir()
     (broken / "bundle.json").write_text("{}", encoding="utf-8")
     (broken / "Polder.cmd").write_text("@echo off\r\n", encoding="utf-8")
-    _link(bundle).write_bytes(b"lnk")
     value = target.format(
         here=bundle.root / "Polder.cmd",
         other=other,
@@ -416,11 +598,10 @@ def test_follow_leaves_a_shortcut_that_does_not_start_another_polder(bundle, tmp
         unreleased=_old_bundle(tmp_path, None, "unreleased").parent,
         odd=_old_bundle(tmp_path, "nightly", "odd").parent,
     )
-    run = FakePowerShell(target=str(Path(value)))
+    _existing(bundle, str(Path(value)))
 
-    assert shortcut.follow(bundle, platform="win32", run=run) is None
-
-    assert not any("Save()" in command[-1] for command, _env in run.calls)
+    assert shortcut.stale_target(bundle, platform="win32") is None
+    assert shortcut.follow(bundle, platform="win32", write=_never_write) is None
 
 
 @pytest.mark.parametrize(
@@ -432,9 +613,7 @@ def test_follow_leaves_a_shortcut_that_does_not_start_another_polder(bundle, tmp
         pytest.param(r"\\.\C:\polder\Polder.cmd", id="device"),  # hygiene: allow
     ],
 )
-def test_follow_leaves_a_network_path_alone_without_probing_it(
-    bundle, tmp_path, monkeypatch, target
-):
+def test_a_network_path_is_left_alone_without_probing_it(bundle, tmp_path, monkeypatch, target):
     probed: list[str] = []
     real_exists = Path.exists
     real_detect = layout.detect_bundle
@@ -449,23 +628,21 @@ def test_follow_leaves_a_network_path_alone_without_probing_it(
             probed.append(str(root))
         return real_detect(root, **kwargs)
 
-    _link(bundle).write_bytes(b"lnk")
-    run = FakePowerShell(target=target)
+    _link(bundle).write_bytes(build_lnk(target))
     with monkeypatch.context() as during:  # undone before pytest's own clean-up looks around
         during.setattr(Path, "exists", exists)
         during.setattr(layout, "detect_bundle", detect)
-        assert shortcut.follow(bundle, platform="win32", run=run) is None
+        assert shortcut.stale_target(bundle, platform="win32") is None
+        assert shortcut.follow(bundle, platform="win32", write=_never_write) is None
     assert probed == []
-    assert not any("Save()" in command[-1] for command, _env in run.calls)
 
 
 def test_two_live_installs_do_not_take_the_shortcut_back_and_forth(tmp_path):
     older = _bundle(tmp_path / "older", tmp_path / "AppData" / "Roaming")
     newer = _old_bundle(tmp_path, "0.1.0-rc.1", "newer").parent
-    _link(older).write_bytes(b"lnk")
-    run = FakePowerShell(target=str(newer / "Polder.cmd"))
+    _existing(older, newer / "Polder.cmd")
 
-    assert shortcut.follow(older, platform="win32", run=run) is None, (
+    assert shortcut.follow(older, platform="win32", write=_never_write) is None, (
         "an older one never takes back"
     )
 
@@ -473,42 +650,41 @@ def test_two_live_installs_do_not_take_the_shortcut_back_and_forth(tmp_path):
     (new.root / "bundle.json").write_text(
         (newer / "bundle.json").read_text(encoding="utf-8"), encoding="utf-8"
     )
-    _link(new).write_bytes(b"lnk")
-    run = FakePowerShell(target=str(older.root / "Polder.cmd"))
-    assert shortcut.follow(new, platform="win32", run=run) == older.root, "a newer one takes over"
+    _existing(new, older.root / "Polder.cmd")
+    write = FakeWriter()
+    assert shortcut.follow(new, platform="win32", write=write) == older.root, (
+        "a newer one takes over"
+    )
 
 
-def test_follow_leaves_a_shortcut_it_cannot_read(bundle):
+def test_a_shortcut_that_cannot_be_read_is_not_taken_over(bundle):
     _link(bundle).write_bytes(b"lnk")
-    run = FakePowerShell(returncode=1)
 
-    assert shortcut.follow(bundle, platform="win32", run=run) is None
-    assert len(run.calls) == 1, "only the read"
+    assert shortcut.stale_target(bundle, platform="win32") is None
+    assert shortcut.follow(bundle, platform="win32", write=_never_write) is None
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
-def test_follow_runs_only_on_windows(bundle, tmp_path, platform):
-    _link(bundle).write_bytes(b"lnk")
-    run = FakePowerShell(target=str(_old_bundle(tmp_path)))
+def test_a_shortcut_is_taken_over_only_on_windows(bundle, tmp_path, platform):
+    _existing(bundle, _old_bundle(tmp_path))
 
-    assert shortcut.follow(bundle, platform=platform, run=run) is None
-    assert run.calls == []
+    assert shortcut.stale_target(bundle, platform=platform) is None
+    assert shortcut.follow(bundle, platform=platform, write=_never_write) is None
 
 
-def test_follow_runs_only_for_a_bundle(tmp_path):
+def test_a_shortcut_is_taken_over_only_for_a_bundle(tmp_path):
     root = tmp_path / "checkout"
     (root / "tools").mkdir(parents=True)
     appdata = tmp_path / "AppData"
     appdata.joinpath(*PROGRAMS).mkdir(parents=True)
     installation = Installation(root=root, env={"APPDATA": str(appdata)})
-    _link(installation).write_bytes(b"lnk")
-    run = FakePowerShell(target=str(_old_bundle(tmp_path)))
+    _existing(installation, _old_bundle(tmp_path))
 
-    assert shortcut.follow(installation, platform="win32", run=run) is None
-    assert run.calls == []
+    assert shortcut.stale_target(installation, platform="win32") is None
+    assert shortcut.follow(installation, platform="win32", write=_never_write) is None
 
 
-def _start_while_running(installation: Installation, run: Any) -> tuple[int, list[str]]:
+def _start_while_running(installation: Installation, *extra: str) -> tuple[int, list[str]]:
     """``polder start`` on Windows while Polder runs: only what follows a start runs."""
     from .test_cli import FakeSupervisor
     from .test_tray_macos import FakePopen as StartPopen
@@ -518,42 +694,67 @@ def _start_while_running(installation: Installation, run: Any) -> tuple[int, lis
     try:
         ctx = cli.Context(
             load=lambda: installation,
-            run=run,
             popen=StartPopen(),
             out=out.append,
             platform="win32",
+            write_shortcut=_never_write,
         )
-        code = cli.main(["start", "--no-browser"], ctx)
+        code = cli.main(["start", "--no-browser", *extra], ctx)
     finally:
         supervisor.close()
     return code, out
 
 
-def test_a_windows_start_points_the_old_shortcut_at_this_folder(bundle, tmp_path):
-    _link(bundle).write_bytes(b"lnk")
-    run = FakePowerShell(target=str(_old_bundle(tmp_path)))
+def test_a_windows_start_names_the_old_folder_and_leaves_the_shortcut(bundle, tmp_path):
+    """#453: a start only reads the shortcut; it says what to choose to point it here."""
+    old = _old_bundle(tmp_path)
+    before = _existing(bundle, old)
 
-    code, out = _start_while_running(bundle, run)
+    code, out = _start_while_running(bundle)
 
     assert code == cli.EXIT_OK
-    assert run.target == str(bundle.root / "Polder.cmd")
-    assert f"The Start menu shortcut now starts Polder from {bundle.root}." in out
+    assert _link(bundle).read_bytes() == before, "the start did not touch the shortcut"
+    note = next(line for line in out if line.startswith("Note: the Start menu shortcut"))
+    assert f"still starts Polder from {old.parent}." in note
+    assert '"Use this folder for the shortcut and autostart"' in note
+    assert r"`.\Polder.cmd shortcut`" in note
+    assert "--autostart" not in note, "the autostart is not stale here"
     icon = "The Polder icon is in the notification area of the taskbar."
-    assert out.index(icon) < out.index(
-        f"The Start menu shortcut now starts Polder from {bundle.root}."
-    )
+    assert out.index(icon) < out.index(note)
 
 
-def test_a_shortcut_that_cannot_be_rewritten_never_fails_the_start(bundle, tmp_path):
-    _link(bundle).write_bytes(b"lnk")
-    old = str(_old_bundle(tmp_path))
-    run = FakePowerShell(target=old, saves_as=old)  # the write does not take
+def test_without_the_icon_the_note_gives_the_commands_first(bundle, tmp_path):
+    old = _old_bundle(tmp_path)
+    _existing(bundle, old)
 
-    code, out = _start_while_running(bundle, run)
+    code, out = _start_while_running(bundle, "--no-tray")
 
     assert code == cli.EXIT_OK
     note = next(line for line in out if line.startswith("Note: the Start menu shortcut"))
-    assert r"`.\Polder.cmd shortcut` tries again" in note
+    assert r"To use this folder, run `.\Polder.cmd shortcut`, or run `.\Polder.cmd tray` " in note
+    assert note.endswith(
+        'to show the Polder icon and choose "Use this folder for the shortcut and autostart" '
+        "in its menu."
+    )
+    assert "notification area" not in "\n".join(out), "no icon was started"
+
+
+def test_a_windows_start_says_nothing_when_the_shortcut_starts_this_folder(bundle):
+    _existing(bundle, bundle.root / "Polder.cmd")
+
+    code, out = _start_while_running(bundle)
+
+    assert code == cli.EXIT_OK
+    assert not any(line.startswith("Note:") for line in out)
+
+
+def test_a_shortcut_that_cannot_be_read_never_fails_the_start(bundle):
+    _link(bundle).write_bytes(b"lnk")
+
+    code, out = _start_while_running(bundle)
+
+    assert code == cli.EXIT_OK
+    assert not any(line.startswith("Note:") for line in out)
 
 
 @pytest.mark.parametrize(
@@ -571,3 +772,58 @@ def test_a_shortcut_that_cannot_be_rewritten_never_fails_the_start(bundle, tmp_p
 )
 def test_only_a_lettered_drive_is_local(path, local):
     assert layout.is_local_drive(path) is local
+
+
+# ---------------------------------------------------------------------------
+# The COM writer, on Windows only (#453)
+# ---------------------------------------------------------------------------
+
+
+def _same_file(a: str | Path | None, b: Path) -> bool:
+    return a is not None and os.path.normcase(str(Path(a).resolve())) == os.path.normcase(
+        str(b.resolve())
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="IShellLinkW exists only on Windows")
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("Pölder 'bundle'", id="ansi-code-page"),
+        # No ANSI code page holds Han, Hangul, and Devanagari together, so the Shell writes
+        # the Unicode LinkInfo fields, which lnk then reads.
+        pytest.param("Polder 文書 바탕 पोल्डर", id="unicode-only"),
+    ],
+)
+def test_the_com_writer_writes_a_shortcut_that_lnk_reads_back(tmp_path, name):
+    from polder_launcher import shortcut_win32
+
+    folder = tmp_path / name
+    folder.mkdir()
+    target = folder / "Polder.cmd"
+    target.write_text("@echo off\r\n", encoding="utf-8")
+    icon = folder / "polder.ico"
+    icon.write_bytes(b"\x00\x00\x01\x00")
+    made = shortcut.Shortcut(
+        path=tmp_path / "Polder.lnk", target=target, working_dir=folder, icon=icon
+    )
+
+    shortcut_win32.write_shortcut(made)
+
+    link = lnk.read(made.path)
+    assert link is not None
+    assert _same_file(link.target, target)
+    assert _same_file(link.working_dir, folder)
+    assert link.description == "Start Polder"
+    assert link.icon_location is not None
+    assert link.icon_location.lower().endswith("polder.ico")
+    assert link.icon_index == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="IShellLinkW exists only on Windows")
+def test_create_writes_and_reads_back_a_real_shortcut_on_windows(bundle):
+    made = shortcut.create(bundle, platform="win32")
+
+    assert made.path.is_file()
+    assert shortcut.points_here(shortcut.read_target(made.path) or Path(), bundle)
+    assert shortcut.remove(bundle, platform="win32") == made.path

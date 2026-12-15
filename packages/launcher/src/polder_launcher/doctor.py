@@ -691,7 +691,7 @@ def run_checks(
     result = preflight(installation, run_all_args, run)
     checks += _services(result, info is not None, installation.polder_command("stop"), entry)
     checks += _agent_manifests(installation)
-    checks += _start_menu(installation, run, sys.platform if platform is None else platform)
+    checks += _start_menu(installation, sys.platform if platform is None else platform)
     return checks
 
 
@@ -803,7 +803,7 @@ def _agent_manifests(installation: Installation) -> list[Check]:
     return checks
 
 
-def _start_menu(installation: Installation, run: Runner, platform: str) -> list[Check]:
+def _start_menu(installation: Installation, platform: str) -> list[Check]:
     """A Windows bundle's Start menu shortcut that starts another folder (#234).
 
     No shortcut is no finding: it is optional. A shortcut that points at another folder means the
@@ -815,7 +815,7 @@ def _start_menu(installation: Installation, run: Runner, platform: str) -> list[
     if path is None or not path.is_file():
         return []
     fix = f"run `{installation.polder_command('shortcut', windows=True)}` in {installation.root}"
-    target = shortcut.read_target(path, installation.env, run)
+    target = shortcut.read_started(path)  # text only: a network form is never looked at
     if target is None:
         return [Check(WARN, f"the Start menu shortcut could not be read: {path}", fix)]
     if not shortcut.points_here(target, installation):

@@ -4,9 +4,10 @@
                                                  start everything in the background, wait until
                                                  the gateway answers, open the browser; on a
                                                  Windows or macOS bundle also show the status
-                                                 icon while Polder runs, and on Windows point
-                                                 the Start menu shortcut and the icon's
-                                                 autostart at this folder after an update
+                                                 icon while Polder runs, and on Windows say
+                                                 when the Start menu shortcut or the icon's
+                                                 autostart still starts an older install folder
+                                                 (it changes neither)
     polder status                                what runs, and whether it answers
     polder index                                 index the documents (no second terminal)
     polder stop                                  stop cleanly, then report
@@ -125,6 +126,8 @@ class Context:
     home: Path | None = None
     #: Whether a macOS desktop session is there to show the menu bar icon in.
     gui_session: Callable[[], bool] = tray.gui_session
+    #: Writes the Start menu shortcut; None is the in-process COM writer (Windows only).
+    write_shortcut: shortcut.Writer | None = None
 
 
 # C0 and C1 control characters (escape sequences included), except tab: text from the supervisor,
@@ -476,10 +479,10 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
 
 
 def _after_start(args: argparse.Namespace, ctx: Context, installation: Installation) -> None:
-    """After a start that leaves Polder running: the icon first (the PowerShell read of the
-    shortcut must not delay it), then this folder's shortcut and autostart."""
+    """After a start that leaves Polder running: the icon first, then a note when the shortcut
+    or the autostart still starts an older install folder."""
     _icon_after_start(args, ctx, installation)
-    _follow_this_folder(ctx, installation)
+    _note_other_folders(ctx, installation, icon=not getattr(args, "no_tray", False))
 
 
 def win_registry() -> tray.Registry:
@@ -489,37 +492,50 @@ def win_registry() -> tray.Registry:
     return WinRegistry()
 
 
-def _follow_this_folder(ctx: Context, installation: Installation) -> None:
-    """On a Windows bundle, point the Start menu shortcut and the icon's "Start the tray with
-    Windows" at this folder when they start another Polder install folder (an update, #283).
+def _note_other_folders(ctx: Context, installation: Installation, *, icon: bool = True) -> None:
+    """On a Windows bundle, say when the Start menu shortcut or the icon's "Start the tray with
+    Windows" still starts an older Polder install folder (an update, #283), and how to point it
+    here.
 
-    Neither is ever made here: that stays the user's choice. A failure never fails the start;
-    it says which command or menu item does it by hand.
+    Only reads (#453): a start never rewrites the shortcut or the Run value, as that looks like
+    persistence to security software. The user chooses the tray's menu item, or runs the
+    command. Without the icon (``start --no-tray``, ``icon`` False) the note names the commands
+    first, and the one that shows the icon. Nothing here can fail the start.
     """
     if ctx.platform != "win32" or not installation.bundle.is_bundle:
         return
-    try:
-        moved = shortcut.follow(installation, platform=ctx.platform, run=ctx.run)
-    except Exception as exc:  # the shortcut is extra; the start went well
-        reason = printable(str(exc)) or type(exc).__name__
-        ctx.out(
-            f"Note: the Start menu shortcut could not be pointed at this folder ({reason}); "
-            f"`{installation.polder_command('shortcut', windows=True)}` tries again."
-        )
+    found = tray.other_folders(installation, win_registry, ctx.platform)
+    if not found:
+        return
+    shortcut_from, autostart_from = found.shortcut, found.autostart
+    if shortcut_from is not None and autostart_from is not None:
+        if shortcut_from == autostart_from:
+            what = (
+                "the Start menu shortcut and the icon's autostart still start Polder from "
+                f"{printable(str(shortcut_from))}"
+            )
+        else:
+            what = (
+                f"the Start menu shortcut still starts Polder from {printable(str(shortcut_from))}"
+                f", and the icon's autostart from {printable(str(autostart_from))}"
+            )
+    elif shortcut_from is not None:
+        what = f"the Start menu shortcut still starts Polder from {printable(str(shortcut_from))}"
     else:
-        if moved is not None:
-            ctx.out(f"The Start menu shortcut now starts Polder from {installation.root}.")
-    try:
-        other = tray.Autostart(win_registry(), installation, platform=ctx.platform).follow()
-    except Exception as exc:  # as above
-        reason = printable(str(exc)) or type(exc).__name__
-        ctx.out(
-            f"Note: the icon's autostart could not be pointed at this folder ({reason}); "
-            f"choose {tray.label(tray.Action.AUTOSTART, ctx.platform)} in the icon's menu."
-        )
+        what = f"the icon's autostart still starts Polder from {printable(str(autostart_from))}"
+    commands = []
+    if shortcut_from is not None:
+        commands.append(f"`{installation.polder_command('shortcut', windows=True)}`")
+    if autostart_from is not None:
+        commands.append(f"`{installation.polder_command('tray', windows=True)} --autostart on`")
+    item = f'"{tray.label(tray.Action.USE_THIS_FOLDER, ctx.platform)}"'
+    run = " and ".join(commands)
+    if icon:
+        how = f"choose {item} in the Polder icon's menu, or run {run}"
     else:
-        if other is not None:
-            ctx.out("The Polder icon now starts with Windows from this folder.")
+        show = f"`{installation.polder_command('tray', windows=True)}`"
+        how = f"run {run}, or run {show} to show the Polder icon and choose {item} in its menu"
+    ctx.out(f"Note: {what}. To use this folder, {how}.")
 
 
 def _icon_where(platform: str) -> str:
@@ -1064,13 +1080,13 @@ def cmd_shortcut(args: argparse.Namespace, ctx: Context) -> int:
     """Add, refresh, or remove the user's Start menu shortcut (Windows bundle, #234)."""
     installation = ctx.load()
     if args.remove:
-        removed = shortcut.remove(installation, platform=ctx.platform, run=ctx.run)
+        removed = shortcut.remove(installation, platform=ctx.platform)
         if removed is None:
             ctx.out("There is no Polder shortcut in the Start menu.")
         else:
             ctx.out(f"Removed the Start menu shortcut: {removed}")
         return EXIT_OK
-    made = shortcut.create(installation, platform=ctx.platform, run=ctx.run)
+    made = shortcut.create(installation, platform=ctx.platform, write=ctx.write_shortcut)
     ctx.out(f"Added Polder to the Start menu: {made.path}")
     ctx.out(
         "Type Polder in Windows search to start it. "

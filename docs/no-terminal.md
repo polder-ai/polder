@@ -207,7 +207,9 @@ The tooltip, and the grey first line of the menu, say the state in words.
     The icon appears by itself every time you start Polder, in the notification area at the right
     end of the taskbar. If you do not see it, click the small arrow (**Show hidden icons**).
     Right-click the icon. The menu has **Open Polder**, **Start**, **Stop**, **Index the
-    documents**, **Show the log**, **Run doctor**, **Start the tray with Windows**, and **Quit**.
+    documents**, **Show the log**, **Run doctor**, **Start the tray with Windows**, **Use this
+    folder for the shortcut and autostart** (after an update, see [Update](#update-polder)), and
+    **Quit**.
     Choose **Start the tray with Windows** once, and the icon is also there after every sign-in,
     before you start Polder. The icon stays when Polder stops, so you can start Polder again from
     its menu. If you quit the icon, start Polder again the usual way: that brings the icon back.
@@ -279,12 +281,14 @@ a new version over the old install folder.
 
     === "Windows"
 
-        Nothing to do. The first start from the new folder moves the Start menu shortcut and the
-        **Start the tray with Windows** setting to the new folder, if you use them, and its window
-        says so. A newer version takes over from an older one, never the other way round, so
-        starting an old folder later does not move them back. If the window says instead that it could not, run `.\Polder.cmd shortcut` in the
-        new folder (a **pasted line**), or choose **Start the tray with Windows** in the icon's
-        menu.
+        If you use the Start menu shortcut or **Start the tray with Windows**, they still start
+        the old folder. The first start from the new folder says so in its window, and names the
+        old folder; it changes neither by itself. Right-click the new icon and choose **Use this
+        folder for the shortcut and autostart**. The item can be chosen only while the shortcut
+        or the setting starts an old folder that is gone or holds an older version: a newer
+        version takes over from an older one, never the other way round. To use the new folder
+        in any case, run `.\Polder.cmd shortcut` in it (a **pasted line**) for the shortcut, and
+        choose **Start the tray with Windows** in the new icon's menu for the setting.
 
     === "macOS"
 

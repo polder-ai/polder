@@ -13,9 +13,11 @@ run-all outside the tray's job as ``polder start`` always does. The tray opens n
 Autostart is opt-in and per user, written and removed only on the user's request
 (:class:`Autostart`): on Windows a value under ``HKCU\\...\\CurrentVersion\\Run`` that starts the
 tray, on macOS a LaunchAgent in ``~/Library/LaunchAgents`` (:class:`LaunchAgent`, "Open at Login").
-A Windows value that starts the tray of another Polder install folder (an update unpacked into a
-new folder) is pointed at this one by ``polder start`` (:meth:`Autostart.follow`, #283); a value
-is never written where the user did not opt in.
+After an update unpacked into a new folder, the Windows value and the Start menu shortcut can still
+start the old install folder. ``polder start`` only names that folder (:func:`other_folders`); the
+Windows menu item "Use this folder for the shortcut and autostart" points both at this folder, on
+the user's choice (:func:`use_this_folder`, #283, #453). A value is never written where the user
+did not opt in, and a start never changes one.
 
 On Windows the icon starts from the logo an administrator uploaded, when there is one
 (:mod:`polder_launcher.logo`), else from the bundle's ``polder.ico``. :class:`LogoWatch` looks for a
@@ -41,9 +43,15 @@ from pathlib import Path
 from typing import Any, Protocol
 from xml.parsers.expat import ExpatError
 
-from polder_launcher import logo
+from polder_launcher import logo, shortcut
 from polder_launcher.client import ChannelError, ControlClient, Supervisor, SupervisorState
-from polder_launcher.layout import LOG_PATTERN, Installation, is_local_drive, may_take_over
+from polder_launcher.layout import (
+    LOG_PATTERN,
+    Installation,
+    LauncherError,
+    is_local_drive,
+    may_take_over,
+)
 from polder_sdk import paths
 from polder_sdk.runfile import loopback_url
 
@@ -119,6 +127,7 @@ class Action(Enum):
     LOGS = "Show the log"
     DOCTOR = "Run doctor"
     AUTOSTART = "Start the tray with Windows"
+    USE_THIS_FOLDER = "Use this folder for the shortcut and autostart"
     QUIT = "Quit"
 
 
@@ -140,9 +149,19 @@ MENU: tuple[Action | None, ...] = (
     Action.LOGS,
     Action.DOCTOR,
     Action.AUTOSTART,
+    Action.USE_THIS_FOLDER,
     None,
     Action.QUIT,
 )
+#: Items only the Windows tray has: macOS has no Start menu shortcut or Run value to point here.
+WINDOWS_ONLY: frozenset[Action] = frozenset({Action.USE_THIS_FOLDER})
+
+
+def menu(platform: str = sys.platform) -> tuple[Action | None, ...]:
+    """:data:`MENU` as ``platform`` (a ``sys.platform`` value) shows it."""
+    if platform == "win32":
+        return MENU
+    return tuple(action for action in MENU if action not in WINDOWS_ONLY)
 
 
 @dataclass(frozen=True)
@@ -175,20 +194,26 @@ class MenuEntry:
 
 
 def menu_entries(
-    view: TrayView, autostart_on: bool, platform: str = sys.platform
+    view: TrayView,
+    autostart_on: bool,
+    platform: str = sys.platform,
+    use_this_folder: bool = False,
 ) -> list[MenuEntry | None]:
     """The menu for ``view``, top to bottom; ``None`` is a separator.
 
-    First a header that cannot be chosen and names the state in words, then :data:`MENU`. The
-    autostart item has a check mark while autostart is on.
+    First a header that cannot be chosen and names the state in words, then :func:`menu` for
+    ``platform``. The autostart item has a check mark while autostart is on. "Use this folder
+    for the shortcut and autostart" is enabled only with ``use_this_folder`` (see
+    :func:`other_folders`), whatever the state.
     """
     entries: list[MenuEntry | None] = [MenuEntry(view.tooltip, None, False), None]
-    for action in MENU:
+    for action in menu(platform):
         if action is None:
             entries.append(None)
             continue
         checked = action is Action.AUTOSTART and autostart_on
-        entries.append(MenuEntry(label(action, platform), action, action in view.enabled, checked))
+        enabled = use_this_folder if action is Action.USE_THIS_FOLDER else action in view.enabled
+        entries.append(MenuEntry(label(action, platform), action, enabled, checked))
     return entries
 
 
@@ -533,17 +558,16 @@ class Autostart:
         self.registry.set(self.command())
         return True
 
-    def follow(self) -> Path | None:
-        """Point a Windows autostart that starts the tray of an older Polder install folder at
-        this one; that folder when it did, else None (#283).
+    def stale_folder(self) -> Path | None:
+        """The older Polder install folder a Windows autostart starts the tray of, when this
+        installation would take it over; else None (#283). Only reads.
 
         An update is unpacked into a new folder, so the stored value still starts the old one.
-        Only a value in the exact form :meth:`command` writes is changed, and only when its
+        Only a value in the exact form :meth:`command` writes counts, and only when its
         interpreter sits where this installation's does (``runtime\\python\\pythonw.exe`` in a
         bundle) under a folder that is gone or a Polder bundle of an older release (see
         :func:`polder_launcher.layout.may_take_over`): a newer release takes over, an older one
-        does not take back. No value is written where there was none: autostart stays the
-        user's choice.
+        does not take back.
         """
         if self.platform != "win32":
             return None
@@ -554,7 +578,17 @@ class Autostart:
         program = windows_program(stored, arguments)
         if program is None or not is_local_drive(str(program)):
             return None  # before any look at the file system: a network path must not be probed
-        other = self._install_folder(program)
+        return self._install_folder(program)
+
+    def follow(self) -> Path | None:
+        """Point the autostart at this installation when :meth:`stale_folder` names another
+        install folder; that folder when it did, else None.
+
+        Runs only on the user's choice ("Use this folder for the shortcut and autostart"),
+        never on its own at a start (#453). No value is written where there was none:
+        autostart stays the user's choice.
+        """
+        other = self.stale_folder()
         if other is None:
             return None
         self.registry.set(self.command())
@@ -577,6 +611,83 @@ class Autostart:
         if os.path.normcase(str(other)) == os.path.normcase(str(root)):
             return None
         return other if may_take_over(self.installation, other) else None
+
+
+@dataclass(frozen=True)
+class OtherFolders:
+    """The older Polder install folders the Start menu shortcut and the icon's autostart still
+    start, when this installation would take them over; None where it would not."""
+
+    shortcut: Path | None = None
+    autostart: Path | None = None
+
+    def __bool__(self) -> bool:
+        return self.shortcut is not None or self.autostart is not None
+
+
+def other_folders(
+    installation: Installation, registry: Callable[[], Registry], platform: str = sys.platform
+) -> OtherFolders:
+    """What "Use this folder for the shortcut and autostart" would take over (Windows bundle).
+
+    Only reads: the shortcut file and the Run value, never a write. A part that cannot be read
+    counts as nothing to take over. Nothing on the network is looked at: not a shortcut in a
+    Start menu folder redirected to a share, nor a target or a Run value on one (see
+    :func:`polder_launcher.shortcut.stale_target` and :meth:`Autostart.stale_folder`). The
+    Windows tray calls it on its worker thread, never on the window's.
+    """
+    if platform != "win32" or not installation.bundle.is_bundle:
+        return OtherFolders()
+    try:
+        link = shortcut.stale_target(installation, platform=platform)
+    except Exception:  # the check is extra: a broken file must not break the caller
+        link = None
+    try:
+        autostart = Autostart(registry(), installation, platform=platform).stale_folder()
+    except Exception:  # as above
+        autostart = None
+    return OtherFolders(link, autostart)
+
+
+def use_this_folder(
+    installation: Installation,
+    registry: Registry,
+    platform: str = sys.platform,
+    write: shortcut.Writer | None = None,
+) -> OtherFolders:
+    """Point the Start menu shortcut and the icon's autostart at this installation where
+    :func:`other_folders` names an older install folder; returns what was moved.
+
+    The user's choice in the Windows menu. Neither is made where there was none. One that
+    fails does not keep the other from moving.
+
+    Raises:
+        LauncherError: the shortcut or the Run value could not be rewritten; says which.
+    """
+    problems: list[str] = []
+    link: Path | None = None
+    autostart: Path | None = None
+    try:
+        link = shortcut.follow(installation, platform=platform, write=write)
+    except (LauncherError, OSError) as exc:
+        problems.append(str(exc))
+    try:
+        autostart = Autostart(registry, installation, platform=platform).follow()
+    except OSError as exc:
+        problems.append(f"the autostart could not be changed: {exc}")
+    if problems:
+        raise LauncherError("; ".join(problems))
+    return OtherFolders(link, autostart)
+
+
+def moved_text(moved: OtherFolders, root: Path) -> str:
+    """What :func:`use_this_folder` did, in words, for the message the tray shows."""
+    lines = []
+    if moved.shortcut is not None:
+        lines.append(f"The Start menu shortcut now starts Polder from {root}.")
+    if moved.autostart is not None:
+        lines.append(f"The Polder icon now starts with Windows from {root}.")
+    return "\n".join(lines) or "Nothing to change: neither starts an older Polder install folder."
 
 
 def windows_program(command: str, arguments: str) -> Path | None:

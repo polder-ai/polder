@@ -12,7 +12,8 @@ The LaunchAgent behind "Open at Login" is written only under a home folder the t
 The Windows Run key is never touched: :func:`polder_launcher.cli.win_registry` gives an empty
 stand-in that refuses writes, and on Windows ``WinRegistry.set`` and ``delete`` refuse too. A
 Start menu shortcut is written or removed only under an ``APPDATA`` the test passes, never the
-real one (#283: a Windows start may point the user's shortcut at its folder). These refusals
+real one (#283: the tray's "Use this folder for the shortcut and autostart" rewrites the user's
+shortcut). These refusals
 raise :class:`RealStateTouched`, a ``BaseException``, so the ``except Exception`` of a command
 that must not fail on a side effect cannot swallow them.
 """

@@ -167,9 +167,10 @@ LIBREOFFICE_RESTART_FAILED = (
 FIND_LIBREOFFICE_MAX = 4
 FIND_LIBREOFFICE_TIMEOUT_S = FIND_LIBREOFFICE_MAX * libreoffice.VERSION_TIMEOUT_S + 20.0
 SET_LIBREOFFICE_TIMEOUT_S = libreoffice.VERSION_TIMEOUT_S + 20.0
-#: Seconds the ``start-menu-shortcut`` step may run: PowerShell writes the shortcut, then reads
-#: it back (``polder_launcher.shortcut.POWERSHELL_TIMEOUT_S`` each), plus the interpreter start.
-SHORTCUT_TIMEOUT_S = 80.0
+#: Seconds the ``start-menu-shortcut`` step may run: the interpreter start, then the shortcut is
+#: written in process through COM and read back (``polder_launcher.shortcut``), with no other
+#: program started; seconds on a slow disk, so this leaves ample headroom.
+SHORTCUT_TIMEOUT_S = 30.0
 
 
 #: Shape of an error or warning code, and of the names of its values: a page looks the code up
@@ -2025,7 +2026,7 @@ def _step_start_menu_shortcut(root: Path) -> int:
 
     installation = Installation(root=root, env=dict(os.environ))
     try:
-        made = shortcut.create(installation, platform=sys.platform, run=subprocess.run)
+        made = shortcut.create(installation, platform=sys.platform)
     except LauncherError as exc:
         _emit("error", str(exc)[:ERROR_CAP])
         return 1

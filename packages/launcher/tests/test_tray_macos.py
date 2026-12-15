@@ -108,7 +108,8 @@ def test_the_menu_starts_with_the_state_in_words_and_checks_autostart() -> None:
     assert (header.title, header.action, header.enabled) == ("Polder: stopped", None, False)
     assert entries[1] is None
     items = [e for e in entries[2:] if e is not None]
-    assert [e.action for e in items] == [a for a in tray.MENU if a is not None]
+    assert [e.action for e in items] == [a for a in tray.menu("darwin") if a is not None]
+    assert Action.USE_THIS_FOLDER not in [e.action for e in items], "Windows only"
     assert [e.title for e in items if e.checked] == ["Open at Login"]
     assert {e.action for e in items if e.enabled} == set(view.enabled)
     unchecked = tray.menu_entries(view, autostart_on=False, platform="darwin")

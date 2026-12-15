@@ -375,13 +375,16 @@ folder is left in place, and the command names that folder: run the command ther
 first run `.\Polder.cmd shortcut` here to point the shortcut at this folder.
 
 The shortcut points at the install folder it was made from. After you move the folder or update to
-a new one, start Polder once from the new folder: the start points the shortcut there and says
-so. A newer release takes over; an older one does not take back, so two install folders that both
-still exist do not pull the shortcut back and forth. The start changes the shortcut only when it
-starts `Polder.cmd` of a folder that is gone or that holds an older Polder release (on a local
-drive, never a network path), and it never adds a shortcut you did not ask for. If the start says
-it could not, or `.\Polder.cmd doctor` warns that the shortcut starts Polder from another folder, run
-`.\Polder.cmd shortcut` in the new folder to point it there.
+a new one, start Polder once from the new folder. When the shortcut still starts `Polder.cmd` of a
+folder that is gone or that holds an older Polder release (on a local drive, never a network path),
+the start names that folder in a note. It does not change the shortcut: rewriting a shortcut
+without being asked looks like malware to security software. Choose **Use this folder for the
+shortcut and autostart** in the icon's menu, or run `.\Polder.cmd shortcut` in the new folder, to
+point it there. That menu item can be chosen only in the case above: a newer release takes over,
+an older one does not take back, so two install folders that both still exist do not pull the
+shortcut back and forth. It never adds a shortcut you did not ask for. When
+`.\Polder.cmd doctor` warns that the shortcut starts Polder from another folder, run
+`.\Polder.cmd shortcut` in the folder you want it to start.
 
 ## Windows: the status icon
 
@@ -405,16 +408,19 @@ To show the icon without starting Polder, or to bring it back after you quit it:
 The icon is the Polder mark, or the logo an administrator uploaded, with a colored dot: green when
 Polder runs, amber while it starts or stops, red when a service is down or setup is not finished.
 When Polder is stopped, the mark is grey. A newly uploaded logo shows within a minute. The tooltip says the same in words. Right-click the icon for Open Polder, Start, Stop, Index
-the documents, Show the log, Run doctor, and Quit; double-click opens Polder in the browser. Quit
+the documents, Show the log, Run doctor, Start the tray with Windows, Use this folder for the
+shortcut and autostart, and Quit; double-click opens Polder in the browser. Quit
 asks whether Polder stops as well. The icon stays when you close the browser tab, and also when
 Polder stops, so you can start it again from there.
 
 The icon starts with Windows only when you choose "Start the tray with Windows" in its menu, or
 run `.\Polder.cmd tray --autostart on`. That adds one value for your user account only;
 `.\Polder.cmd tray --autostart off`, or the same menu item, removes it again. After an update,
-the first start from the new folder points that value at the new folder and says so, by the same
-rule as the shortcut: a newer release takes over, an older one does not take back. A start never
-adds the value when you have not chosen it.
+the value still starts the icon of the old folder. The first start from the new folder says so,
+and changes nothing. Choose **Use this folder for the shortcut and autostart** in the icon's menu
+to point the value at the new folder, by the same rule as the shortcut: a newer release takes
+over, an older one does not take back. Neither a start nor that item adds the value when you have
+not chosen it.
 
 One icon runs per user and data folder; a second one ends at once. An icon of an old install folder
 that still runs keeps that place, so quit it before you start a new version (see
@@ -509,9 +515,10 @@ interrupts it, the file `logs/tray/tray.log` in the [data folder](#where-your-da
 3. Download, verify, and extract the new version into a **new** folder, as above.
 4. On macOS, remove the quarantine mark from the new folder too, after you verified the checksum
    of the new ZIP: see [macOS: Gatekeeper and quarantine](#macos-gatekeeper-and-quarantine).
-5. Start Polder from the new folder. On Windows, this start also points the Start menu shortcut
-   and "Start the tray with Windows" at the new folder, when you use them and the old folder is
-   gone or holds an older release.
+5. Start Polder from the new folder. On Windows, when you use the Start menu shortcut or "Start
+   the tray with Windows", this start says that they still start the old folder. Choose "Use this
+   folder for the shortcut and autostart" in the new icon's menu to point them at the new folder.
+   The item can be chosen when the old folder is gone or holds an older release.
 6. When it works, delete the old install folder.
 
 The new version uses the same data folder, so your configuration, models, and indices stay

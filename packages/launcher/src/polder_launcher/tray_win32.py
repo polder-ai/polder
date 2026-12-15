@@ -13,6 +13,10 @@ draws views and passes menu choices on.
 - The icon starts from the uploaded logo when there is one (:class:`tray.LogoWatch`, checked at
   most once a minute by the worker), else from ``polder.ico``. The process is DPI-aware, so
   Windows does not stretch a 16-pixel icon on a high-DPI screen.
+- "Use this folder for the shortcut and autostart" is enabled when the Start menu shortcut or
+  the Run value still starts an older install folder (:func:`tray.other_folders`, read only).
+  The worker looks at each poll and keeps the answer under the lock; opening the menu reads no
+  file. Choosing the item points both here and wakes the worker to look again (#453).
 """
 
 from __future__ import annotations
@@ -56,6 +60,7 @@ NIF_MESSAGE, NIF_ICON, NIF_TIP = 0x1, 0x2, 0x4
 MF_STRING, MF_GRAYED, MF_CHECKED, MF_SEPARATOR = 0x0, 0x1, 0x8, 0x800
 TPM_RIGHTBUTTON, TPM_RETURNCMD, TPM_NONOTIFY = 0x2, 0x100, 0x80
 MB_YESNOCANCEL, MB_ICONQUESTION, IDYES, IDNO = 0x3, 0x20, 6, 7
+MB_ICONERROR, MB_ICONINFORMATION = 0x10, 0x40
 IMAGE_ICON, LR_LOADFROMFILE, DI_NORMAL = 1, 0x10, 0x3
 ERROR_ALREADY_EXISTS = 183
 SM_CXSMICON = 49
@@ -288,6 +293,9 @@ class TrayApp:
         self.actions = tray.TrayActions(installation)
         self.autostart = tray.Autostart(WinRegistry(), installation)
         self.view = tray.TrayView(tray.TrayState.STOPPED)
+        #: Whether "Use this folder for the shortcut and autostart" has something to do; the
+        #: worker sets it, the window thread reads it, both under ``self.lock``.
+        self.offered = False
         self.size = max(16, user32.GetSystemMetrics(SM_CXSMICON))
         self.logo = tray.LogoWatch(installation.data_dir)
         self.logo.check()
@@ -330,9 +338,16 @@ class TrayApp:
                     "",
                     frozenset({tray.Action.LOGS, tray.Action.DOCTOR, tray.Action.QUIT}),
                 )
+            # Off the window thread: the shortcut file, the Run value, the old folder's marker.
+            try:
+                found = tray.other_folders(self.installation, lambda: self.autostart.registry)
+                offered = bool(found)
+            except Exception:  # the item is extra; the poll goes on
+                offered = False
             with self.lock:
                 changed = view != self.view
                 self.view = view
+                self.offered = offered
             if changed:
                 user32.PostMessageW(self.hwnd, WM_VIEW, 0, 0)
             if self.logo.check():  # at most once a minute; never raises
@@ -364,14 +379,17 @@ class TrayApp:
     def _menu(self) -> None:
         with self.lock:
             view = self.view
+            offered = self.offered  # the worker's last look; no file is read here
+        items = tray.menu("win32")
         menu = user32.CreatePopupMenu()
         user32.AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, view.tooltip)
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-        for number, action in enumerate(tray.MENU, start=1):
+        for number, action in enumerate(items, start=1):
             if action is None:
                 user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
                 continue
-            flags = MF_STRING if action in view.enabled else MF_STRING | MF_GRAYED
+            enabled = offered if action is tray.Action.USE_THIS_FOLDER else action in view.enabled
+            flags = MF_STRING if enabled else MF_STRING | MF_GRAYED
             if action is tray.Action.AUTOSTART and self.autostart.enabled():
                 flags |= MF_CHECKED
             user32.AppendMenuW(menu, flags, number, action.value)
@@ -383,17 +401,32 @@ class TrayApp:
         user32.PostMessageW(self.hwnd, WM_NULL, 0, 0)
         user32.DestroyMenu(menu)
         if chosen:
-            self._choose(tray.MENU[chosen - 1], view)
+            self._choose(items[chosen - 1], view)
 
     def _choose(self, action: tray.Action | None, view: tray.TrayView) -> None:
         if action is None:
             return
         if action is tray.Action.AUTOSTART:
             self.autostart.toggle()
+        elif action is tray.Action.USE_THIS_FOLDER:
+            self._use_this_folder()
         elif action is tray.Action.QUIT:
             self._quit(view)
         else:
             self._in_background(action, view)
+
+    def _use_this_folder(self) -> None:
+        """Point the shortcut and the autostart here, as the user chose; say how it went."""
+        try:
+            moved = tray.use_this_folder(self.installation, self.autostart.registry, "win32")
+        except Exception as exc:  # say it; the icon keeps running
+            text = f"Polder could not use this folder for the shortcut and autostart:\n\n{exc}"
+            user32.MessageBoxW(self.hwnd, text, tray.PRODUCT, MB_ICONERROR)
+            return
+        finally:
+            self.wake.set()  # the worker looks again, so the item reflects what is left
+        text = tray.moved_text(moved, self.installation.root)
+        user32.MessageBoxW(self.hwnd, text, tray.PRODUCT, MB_ICONINFORMATION)
 
     def _quit(self, view: tray.TrayView) -> None:
         if view.state is not tray.TrayState.STOPPED:
