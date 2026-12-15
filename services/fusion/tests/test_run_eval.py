@@ -225,6 +225,8 @@ def test_declines_that_name_the_documents_are_recognized(runner: ModuleType, ans
         "De prioriteit van issue PROJY-77 is niet gevonden in de beschikbare documenten.",
         "De beschikbare documenten vermelden niet welke maximale duur een iteratie kent.",
         "De gangbare bewaartermijn wordt in de beschikbare bronnen niet vermeld.",
+        "De specifieke bedragen worden in de beschikbare documenten niet genoemd.",
+        "De maximale duur is in de verstrekte documenten niet vermeld.",
         "De bronnen die zijn verstrekt bevatten geen informatie over het maximum boetebedrag.",
     ],
 )
