@@ -303,32 +303,17 @@ The token is only ever used from a file that only you can read:
   next to the token file, removes inherited permissions and the entries for SYSTEM,
   Administrators and OWNER RIGHTS from it and grants only you full control (`icacls <folder>
   /inheritance:r /remove:g *S-1-5-18 *S-1-5-32-544 *S-1-3-4 /grant:r *<SID>:(OI)(CI)F`) while it
-  is still empty, makes you its owner (`icacls <folder> /setowner *<SID>`), checks that the
-  folder is still a real, empty folder private to you (not a junction someone put in its place;
-  the permissions are read with `icacls <folder> /save`; every `icacls` call on the staging
-  folder passes `/L`, so a junction in its place is changed and read itself, never the folder it
-  points to), creates the token file inside it (so
-  the file is private from the moment it exists), and then links the file into place and removes
-  the staging folder. Folders left by a crash are removed at the next start. A folder the gateway
-  creates for its data gets the same owner-only permissions. The first start and the check of
-  the data folder start no PowerShell. When it reads an existing file, though, which is every
-  start after the first, it still runs one hidden Windows PowerShell to read the file's owner
-  before it reads the token (no other built-in tool prints a file's owner; what replaces it is
-  pending in #453), and antivirus software may flag that. The owner must be you (or the
-  Administrators group, when you are a member, for files an elevated process wrote), else the
-  gateway refuses to start. One case these checks cannot cover: an account with Modify on the
-  data folder that opened the staging folder before the gateway made it private keeps that
-  access, so it can still rename the staging folder away and put its own in its place (and Full
-  Control on the data folder allows that at any time). Until the gateway creates the staging
-  folder owner-only from the start, the token file is only as safe as the data folder's own
-  permissions: keep the data folder in your profile or limit it to your account.
-- **The built-in Administrator.** Windows writes the computer's built-in Administrator (and
-  Guest) in permissions as an alias, not by SID. The gateway recognizes it only for an account
-  SID (`S-1-5-21-…`) of this computer (the domain part of `whoami /user` equals
-  `COMPUTERNAME`). On a domain controller, which has no local accounts, the domain's
-  Administrator is written the same way but is not recognized: its own token file never counts
-  as private, and the gateway keeps the token in memory (fails closed). Set
-  `POLDER_ADMIN_TOKEN` there.
+  is still empty, checks
+  that the folder is still a real folder owned by you and private to you (not a junction someone
+  put in its place), creates the token file inside it (so the file is private from the moment it
+  exists), and then links the file into place and removes the staging folder. Folders left by a
+  crash are removed at the next start. A folder the gateway creates for its data gets the same
+  owner-only permissions. When it reads an existing file, it checks the file's owner and
+  permissions with Windows PowerShell before it reads the token: the owner must be you (or
+  the Administrators group, when you are a member, for files an elevated process wrote), else the
+  gateway refuses to start. One case these checks cannot cover: an account with Full Control on
+  the data folder (which includes deleting its contents) can still swap the staging folder, so
+  keep the data folder in your profile or limit it to your account.
 - **A token others could read is replaced.** When an existing file can be read by other users
   (Linux and macOS: any group or other permission bit; Windows: any permission for another
   account, including inherited ones), the gateway writes a new token in its place and logs a
@@ -338,15 +323,14 @@ The token is only ever used from a file that only you can read:
   program holds the old file open (the warning then says `EPERM` or `EBUSY`); close that
   program and restart the gateway.
 - **Fail closed.** When the gateway cannot make a new file private, cannot replace an exposed
-  one, or cannot read an existing file's owner and permissions (for example because `whoami`,
-  `icacls`, or PowerShell is blocked by AppLocker or WDAC), it does not use the file. It logs a
-  `SECURITY:` warning and keeps a token in memory for that run only; sign-in links from the tool
-  do not work then. Fix the folder's permissions (or allow those tools), or set
-  `POLDER_ADMIN_TOKEN`.
+  one, or cannot read an existing file's owner and permissions (for example because `whoami` or
+  PowerShell is blocked by AppLocker or WDAC), it does not use the file. It logs a `SECURITY:`
+  warning and keeps a token in memory for that run only; sign-in links from the tool do not work
+  then. Fix the folder's permissions (or allow those tools), or set `POLDER_ADMIN_TOKEN`.
 
 `data/` is ignored by Git, and so is any file named `admin-token`. At each start the gateway also
-warns when the folder of the threads database can be read by other users (on Windows read with
-`icacls /save`; it never changes an existing folder).
+warns when the folder of the threads database can be read by other users (it never changes an
+existing folder).
 
 Anyone who can read this file can change the settings and the roles and permissions, so treat
 it like a password: do not copy it, or a sign-in link, into tickets, chats, or screenshots.

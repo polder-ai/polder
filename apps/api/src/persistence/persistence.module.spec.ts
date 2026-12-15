@@ -5,9 +5,9 @@
  * others may read it.
  */
 
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, win32 } from 'node:path';
+import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
 
 import { type RunProgram, icaclsPath, powershellPath, whoamiPath } from '../admin/admin-token';
@@ -19,14 +19,10 @@ const posixIt = process.platform !== 'win32' ? it : it.skip;
 const USER_SID = 'S-1-5-21-1000000001-1000000002-1000000003-1001';
 const WIN_ENV = { SystemRoot: 'D:\\WinRoot', USERNAME: 'alex', USERDOMAIN: 'EXAMPLE' }; // hygiene: allow
 
-/**
- * Fake whoami and icacls: `icacls <path> /save <file>` writes `dacl` to that file as icacls
- * does (UTF-16LE with a byte order mark, the name line first; null: icacls fails), any other
- * icacls exits with `icaclsStatus`. PowerShell exits 1: the data folder check never needs it.
- */
+/** Fake whoami, icacls (exit `icaclsStatus`) and PowerShell's access list (`sddl`; null: fails). */
 function fakeRun(
   icaclsStatus = 0,
-  dacl: string | null = `D:PAI(A;OICI;FA;;;${USER_SID})`,
+  sddl: string | null = `O:${USER_SID}D:PAI(A;OICI;FA;;;${USER_SID})`,
 ): { run: RunProgram; calls: [string, readonly string[]][] } {
   const calls: [string, readonly string[]][] = [];
   const run: RunProgram = (command, args) => {
@@ -34,17 +30,10 @@ function fakeRun(
     if (command === whoamiPath(WIN_ENV)) {
       return { status: 0, stdout: `"EXAMPLE\\alex","${USER_SID}"\r\n` };
     }
-    if (command === icaclsPath(WIN_ENV) && args[1] === '/save') {
-      if (dacl === null) return { status: 5 };
-      const text = `${basename(args[0] ?? '')}\r\n${dacl}\r\n`;
-      writeFileSync(
-        args[2] ?? '',
-        Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]),
-      );
-      return { status: 0 };
+    if (command === powershellPath(WIN_ENV)) {
+      return sddl === null ? { status: 1 } : { status: 0, stdout: `${sddl}\r\n` };
     }
-    if (command === icaclsPath(WIN_ENV)) return { status: icaclsStatus };
-    return { status: 1 };
+    return { status: icaclsStatus };
   };
   return { run, calls };
 }
@@ -88,7 +77,7 @@ describe('ensurePrivateDataDir', () => {
       [
         icaclsPath(WIN_ENV),
         [
-          win32.resolve(dir),
+          dir,
           '/inheritance:r',
           '/remove:g',
           '*S-1-5-18',
@@ -108,47 +97,33 @@ describe('ensurePrivateDataDir', () => {
   });
 
   describe('Windows: an existing folder', () => {
-    const existing = (dacl: string | null) => {
+    const existing = (sddl: string | null) => {
       const dir = join(root, 'data');
       mkdirSync(dir);
-      const fake = fakeRun(0, dacl);
+      const fake = fakeRun(0, sddl);
       ensurePrivateDataDir(dir, 'win32', WIN_ENV, fake.run);
-      // Read with whoami and `icacls /save` only (no PowerShell, #453); checked, never changed.
-      expect(fake.calls.map(([command, args]) => [command, args.slice(0, 2)])).toEqual([
-        [whoamiPath(WIN_ENV), ['/user', '/groups']],
-        [icaclsPath(WIN_ENV), [win32.resolve(dir), '/save']],
-      ]);
-      expect(fake.calls.map(([command]) => command)).not.toContain(powershellPath(WIN_ENV));
-      // The data folder may be a junction the user made on purpose: read what it points to (no /L).
-      expect(fake.calls[1]?.[1]).toEqual([win32.resolve(dir), '/save', fake.calls[1]?.[1][2], '/q']);
+      // Checked, never changed.
+      expect(fake.calls.filter(([command]) => command === icaclsPath(WIN_ENV))).toEqual([]);
     };
 
     it('owner-only: no warning', () => {
-      existing(`D:PAI(A;OICI;FA;;;${USER_SID})`);
+      existing(`O:${USER_SID}D:PAI(A;OICI;FA;;;${USER_SID})`);
       expect(warn).not.toHaveBeenCalled();
     });
 
-    it('the default per-user list (SYSTEM, BA, CREATOR OWNER, the user): no warning', () => {
-      existing(
-        `D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIIOID;GA;;;CO)(A;OICIID;FA;;;${USER_SID})`,
-      );
+    it('the default per-user list (SYSTEM, Administrators, the user): no warning', () => {
+      existing(`O:${USER_SID}D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${USER_SID})`);
       expect(warn).not.toHaveBeenCalled();
     });
 
     it('readable by other accounts: a warning', () => {
-      existing(`D:AI(A;OICIID;0x1301bf;;;AU)(A;OICIID;FA;;;${USER_SID})`);
+      existing(`O:${USER_SID}D:AI(A;OICIID;0x1301bf;;;AU)(A;OICIID;FA;;;${USER_SID})`);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('can be read by other accounts'));
     });
 
-    it.each([
-      ['icacls fails', null],
-      ['icacls prints no DACL', 'garbage'],
-    ])('permissions that cannot be read (%s): a warning that names icacls', (_label, dacl) => {
-      existing(dacl);
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('could not read the permissions of data folder'),
-      );
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('icacls failed'));
+    it('permissions that cannot be read: a warning', () => {
+      existing(null);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not read the permissions'));
     });
   });
 });
