@@ -608,3 +608,357 @@ def test_the_shipped_answer_patterns_load_for_both_languages(runner: ModuleType)
     assert set(runner.load_answer_patterns("xx")["limit"]) <= set(
         runner.load_answer_patterns("en")["limit"]
     )
+
+
+# --- comparison with a baseline (#448) ----------------------------------------------------
+
+
+def _entry(item_id: str, category: str, passed: bool) -> dict[str, Any]:
+    """An ``items`` entry of ``last-run.json`` for an answerable item that passes or not."""
+    return {
+        "id": item_id,
+        "category": category,
+        "abstain_expected": False,
+        "abstain_observed": False,
+        "citation_ok": passed,
+        "forbidden_hits": [],
+        "http_error": None,
+    }
+
+
+def _report(
+    passed: dict[str, bool], seed: int | None = 42, temperature: float | None = 0.1
+) -> dict[str, Any]:
+    """A report whose items are ``category/n`` ids; ``passed`` maps an id to its outcome."""
+    return {
+        "seed": seed,
+        "temperature": temperature,
+        "items": [_entry(item_id, item_id.split("/")[0], ok) for item_id, ok in passed.items()],
+    }
+
+
+_BASE_ITEMS = {"deep/1": True, "deep/2": True, "deep/3": True, "jira/1": True, "jira/2": False}
+
+
+def test_item_passed_follows_the_failure_reasons_of_the_summary(runner: ModuleType) -> None:
+    assert runner.item_passed(_entry("a/1", "a", True))
+    assert not runner.item_passed(_entry("a/1", "a", False))
+    assert not runner.item_passed({**_entry("a/1", "a", True), "forbidden_hits": ["[x-9]"]})
+    assert not runner.item_passed({**_entry("a/1", "a", True), "http_error": "boom"})
+    assert not runner.item_passed({**_entry("a/1", "a", True), "answer_form_ok": False})
+    assert runner.item_passed({**_entry("a/1", "a", True), "answer_form_ok": None})
+    expected_decline = {"abstain_expected": True, "abstain_observed": True, "citation_ok": False}
+    assert runner.item_passed({**_entry("a/1", "a", False), **expected_decline})
+    # A decline that was expected but not observed fails, even when the citation is fine.
+    not_declined = {**_entry("a/1", "a", True), "abstain_expected": True, "abstain_observed": False}
+    assert not runner.item_passed(not_declined)
+
+
+def test_a_category_that_loses_two_items_regresses(runner: ModuleType) -> None:
+    now = {**_BASE_ITEMS, "deep/1": False, "deep/2": False, "jira/2": True}
+    comparison = runner.compare_runs(_report(_BASE_ITEMS), _report(now))
+    assert comparison.failed
+    assert comparison.regressed == ["deep"]
+    assert comparison.broken == ["deep/1", "deep/2"]
+    assert comparison.fixed == ["jira/2"]
+    rows = {
+        row.category: (row.baseline_passed, row.passed, row.delta) for row in comparison.categories
+    }
+    assert rows == {"deep": (3, 1, -2), "jira": (1, 2, 1)}
+    assert comparison.warnings == []
+
+    text = runner.format_comparison(comparison, {i: i.split("/")[0] for i in now})
+    assert "deep" in text.splitlines()[2]
+    assert "3/3" in text.splitlines()[2]
+    assert "1/3" in text.splitlines()[2]
+    assert "-2" in text.splitlines()[2]
+    assert "<- regression" in text.splitlines()[2]
+    assert "jira" in text.splitlines()[3]
+    assert "+1" in text.splitlines()[3]
+    assert "Fixed (broken in the baseline, passing now): 1\n  - jira/2 [jira]" in text
+    assert "Broken (passing in the baseline, failing now): 2\n  - deep/1 [deep]" in text
+    assert "REGRESSION: deep" in text
+
+
+def test_a_category_that_loses_one_item_does_not_regress(runner: ModuleType) -> None:
+    now = {**_BASE_ITEMS, "deep/1": False}
+    comparison = runner.compare_runs(_report(_BASE_ITEMS), _report(now))
+    assert not comparison.failed
+    assert comparison.broken == ["deep/1"]
+    assert runner.compare_runs(_report(_BASE_ITEMS), _report(now), max_category_drop=0).failed
+    assert "No category lost more than 1 item(s)" in runner.format_comparison(comparison, {})
+
+
+def test_a_baseline_of_another_dataset_is_an_error(runner: ModuleType) -> None:
+    other = {**_BASE_ITEMS, "extra/1": True}
+    with pytest.raises(runner.BaselineError, match="another dataset"):
+        runner.compare_runs(_report(other), _report(_BASE_ITEMS))
+    moved = {("wiki/1" if k == "deep/1" else k): v for k, v in _BASE_ITEMS.items()}
+    with pytest.raises(runner.BaselineError, match="only in the baseline"):
+        runner.compare_runs(_report(moved), _report(_BASE_ITEMS))
+    with pytest.raises(runner.BaselineError, match="no items"):
+        runner.compare_runs({"items": []}, _report(_BASE_ITEMS))
+
+
+def test_a_missing_seed_is_a_warning(runner: ModuleType) -> None:
+    comparison = runner.compare_runs(_report(_BASE_ITEMS, seed=None), _report(_BASE_ITEMS, seed=42))
+    assert [w.split(" run ")[0] for w in comparison.warnings] == ["The baseline"]
+    assert "no seed recorded" in comparison.warnings[0]
+    both = runner.compare_runs(_report(_BASE_ITEMS, seed=None), _report(_BASE_ITEMS, seed=None))
+    assert len(both.warnings) == 2
+    different = runner.compare_runs(_report(_BASE_ITEMS, seed=1), _report(_BASE_ITEMS, seed=2))
+    assert "different seeds (1 and 2)" in different.warnings[0]
+    assert not different.failed
+
+
+def test_different_temperatures_are_a_warning(runner: ModuleType) -> None:
+    comparison = runner.compare_runs(
+        _report(_BASE_ITEMS, temperature=0.1), _report(_BASE_ITEMS, temperature=0.7)
+    )
+    assert comparison.warnings == [
+        "The runs used different temperatures (0.1 and 0.7): differences may be sampling noise."
+    ]
+    assert not comparison.failed
+    same = runner.compare_runs(_report(_BASE_ITEMS), _report(_BASE_ITEMS))
+    assert same.warnings == []
+    # A report without a temperature (made before #448) is not compared.
+    old = runner.compare_runs(_report(_BASE_ITEMS, temperature=None), _report(_BASE_ITEMS))
+    assert old.warnings == []
+
+
+def test_a_duplicate_item_id_is_an_error(runner: ModuleType) -> None:
+    twice = _report(_BASE_ITEMS)
+    twice["items"].append(_entry("deep/1", "deep", False))
+    with pytest.raises(runner.BaselineError, match=r"baseline report lists the item deep/1 twice"):
+        runner.compare_runs(twice, _report(_BASE_ITEMS))
+    with pytest.raises(runner.BaselineError, match=r"current report lists the item deep/1 twice"):
+        runner.compare_runs(_report(_BASE_ITEMS), twice)
+
+
+def _baseline_dataset(tmp_path: Path) -> Path:
+    items = [_item(f"q-{n}", "wiki", abstain=False, must_cite=["wiki-1"]) for n in (1, 2, 3)]
+    dataset = tmp_path / "dataset.yaml"
+    dataset.write_text(json.dumps({"language": "en", "items": items}), encoding="utf-8")
+    return dataset
+
+
+_HEALTH = {"status": "ok", "seed": 42, "temperature": 0.1}
+
+
+def _answers(
+    httpx_mock: HTTPXMock, cited: list[bool], health: dict[str, Any] | None = None
+) -> None:
+    httpx_mock.add_response(url=f"{_BASE}/healthz", json=_HEALTH if health is None else health)
+    for ok in cited:
+        citations = [{"snippetId": "wiki-1", "positions": [2]}] if ok else []
+        httpx_mock.add_response(
+            url=f"{_BASE}/synthesize", json={"answer": "A [wiki-1].", "citations": citations}
+        )
+
+
+def _run_against(
+    runner: ModuleType, tmp_path: Path, baseline: Path, min_citation: float = 0.0, **kwargs: Any
+) -> int:
+    code: int = runner.run(
+        _baseline_dataset(tmp_path),
+        f"{_BASE}/synthesize",
+        tmp_path / "now.json",
+        5.0,
+        0.0,
+        min_citation,
+        baseline=baseline,
+        **kwargs,
+    )
+    return code
+
+
+def _write_baseline(tmp_path: Path, passed: list[bool], seed: int | None = 42) -> Path:
+    report = _report({f"q-{n}": ok for n, ok in enumerate(passed, 1)}, seed=seed)
+    for entry in report["items"]:
+        entry["category"] = "wiki"
+    path = tmp_path / "baseline.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return path
+
+
+def test_run_exits_1_when_a_category_loses_two_items(
+    runner: ModuleType,
+    httpx_mock: HTTPXMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("POLDER_FUSION_SEED", "42")
+    baseline = _write_baseline(tmp_path, [True, True, True])
+    _answers(httpx_mock, [True, False, False])
+
+    assert _run_against(runner, tmp_path, baseline) == 1
+
+    captured = capsys.readouterr()
+    assert "wiki" in captured.out
+    assert "3/3" in captured.out
+    assert "1/3" in captured.out
+    assert "Broken (passing in the baseline, failing now): 2" in captured.out
+    assert "  - q-2 [wiki]" in captured.out
+    assert "REGRESSION: wiki" in captured.out
+    assert "WARNING" not in captured.err
+    report = json.loads((tmp_path / "now.json").read_text(encoding="utf-8"))
+    assert report["seed"] == 42
+
+
+def test_run_exits_1_on_a_global_threshold_when_no_category_regresses(
+    runner: ModuleType,
+    httpx_mock: HTTPXMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The comparison adds to the global thresholds; it does not replace them."""
+    monkeypatch.setenv("POLDER_FUSION_SEED", "42")
+    baseline = _write_baseline(tmp_path, [True, False, False])
+    _answers(httpx_mock, [True, False, False])
+
+    assert _run_against(runner, tmp_path, baseline, min_citation=0.8) == 1
+
+    out = capsys.readouterr().out
+    assert "No category lost more than 1 item(s)" in out
+    assert "REGRESSION" not in out
+
+
+def test_the_report_records_the_seed_and_temperature_of_the_service(
+    runner: ModuleType,
+    httpx_mock: HTTPXMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The runner's own environment says 7 and 0.9; the report keeps what the service said."""
+    monkeypatch.setenv("POLDER_FUSION_SEED", "7")
+    monkeypatch.setenv("POLDER_FUSION_TEMPERATURE", "0.9")
+    baseline = _write_baseline(tmp_path, [True, True, True])
+    _answers(httpx_mock, [True, True, True])
+
+    assert _run_against(runner, tmp_path, baseline) == 0
+
+    report = json.loads((tmp_path / "now.json").read_text(encoding="utf-8"))
+    assert (report["seed"], report["temperature"], report["seed_source"]) == (42, 0.1, "service")
+    err = capsys.readouterr().err
+    assert "fusion.seed=7 but the service uses seed=42" in err
+    assert "fusion.temperature=0.9 but the service uses temperature=0.1" in err
+
+
+def test_a_service_without_sampling_fields_is_recorded_as_unknown(
+    runner: ModuleType,
+    httpx_mock: HTTPXMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("POLDER_FUSION_SEED", "42")
+    baseline = _write_baseline(tmp_path, [True, True, True])
+    _answers(httpx_mock, [True, True, True], health={"status": "ok"})
+
+    assert _run_against(runner, tmp_path, baseline) == 0
+
+    report = json.loads((tmp_path / "now.json").read_text(encoding="utf-8"))
+    assert (report["seed"], report["temperature"], report["seed_source"]) == (
+        None,
+        None,
+        "unknown",
+    )
+    err = capsys.readouterr().err
+    assert "The current run has no seed recorded" in err
+    assert "but the service uses" not in err
+
+
+def test_a_service_without_a_seed_is_recorded_as_such(
+    runner: ModuleType,
+    httpx_mock: HTTPXMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("POLDER_FUSION_SEED", raising=False)
+    baseline = _write_baseline(tmp_path, [True, True, True], seed=None)
+    _answers(httpx_mock, [True, True, True], health={**_HEALTH, "seed": None})
+
+    assert _run_against(runner, tmp_path, baseline) == 0
+
+    report = json.loads((tmp_path / "now.json").read_text(encoding="utf-8"))
+    assert (report["seed"], report["seed_source"]) == (None, "service")
+
+
+def test_run_exits_0_when_a_category_loses_one_item(
+    runner: ModuleType,
+    httpx_mock: HTTPXMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("POLDER_FUSION_SEED", "42")
+    baseline = _write_baseline(tmp_path, [True, True, True])
+    _answers(httpx_mock, [True, True, False])
+
+    assert _run_against(runner, tmp_path, baseline) == 0
+    assert "No category lost more than 1 item(s)" in capsys.readouterr().out
+
+
+def test_run_honors_max_category_drop(
+    runner: ModuleType,
+    httpx_mock: HTTPXMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("POLDER_FUSION_SEED", "42")
+    baseline = _write_baseline(tmp_path, [True, True, True])
+    _answers(httpx_mock, [True, False, False])
+
+    assert _run_against(runner, tmp_path, baseline, max_category_drop=2) == 0
+
+
+def test_run_warns_when_a_run_has_no_seed(
+    runner: ModuleType,
+    httpx_mock: HTTPXMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("POLDER_FUSION_SEED", raising=False)
+    baseline = _write_baseline(tmp_path, [True, True, True], seed=None)
+    _answers(httpx_mock, [True, True, True], health={**_HEALTH, "seed": None})
+
+    assert _run_against(runner, tmp_path, baseline) == 0
+    assert capsys.readouterr().err.count("no seed recorded") == 2
+
+
+def test_run_fails_before_the_run_for_a_baseline_of_another_dataset(
+    runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No HTTP mock is registered: the check must come before any request."""
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps(_report({"deep/1": True})), encoding="utf-8")
+
+    assert _run_against(runner, tmp_path, other) == 1
+    assert "another dataset or filter" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("content", [None, "{not json", "[]"])
+def test_run_fails_for_a_missing_or_unreadable_baseline(
+    runner: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str | None
+) -> None:
+    baseline = tmp_path / "baseline.json"
+    if content is not None:
+        baseline.write_text(content, encoding="utf-8")
+
+    assert _run_against(runner, tmp_path, baseline) == 1
+    assert "baseline" in capsys.readouterr().err
+
+
+def test_the_baseline_flags_parse(runner: ModuleType, tmp_path: Path) -> None:
+    args = runner._parse_args([])
+    assert args.baseline is None
+    assert args.max_category_drop == 1
+    args = runner._parse_args(["--baseline", str(tmp_path / "b.json"), "--max-category-drop", "0"])
+    assert args.baseline == tmp_path / "b.json"
+    assert args.max_category_drop == 0
+    with pytest.raises(SystemExit):
+        runner._parse_args(["--max-category-drop", "-1"])

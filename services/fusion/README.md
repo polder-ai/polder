@@ -14,8 +14,11 @@ own and must stay behind the API gateway.
 ### `GET /healthz`
 
 ```json
-{"status": "ok", "service": "polder-fusion", "modelLoaded": true}
+{"status": "ok", "service": "polder-fusion", "modelLoaded": true, "seed": null, "temperature": 0.1}
 ```
+
+`seed` and `temperature` are the service's `fusion.seed` and `fusion.temperature`; the evaluation
+runner records them.
 
 `"status": "degraded"` with `"modelLoaded": false` means the inference server has not answered
 its health probe yet. Every request re-probes it, so the service recovers on its own.

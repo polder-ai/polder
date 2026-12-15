@@ -68,6 +68,10 @@ class HealthResponse(BaseModel):
     status: str
     service: str
     modelLoaded: bool
+    # The sampling settings the service answers with (``fusion.seed``, ``fusion.temperature``),
+    # so an evaluation run can record what the service used (#448). ``seed`` is None when unset.
+    seed: int | None = None
+    temperature: float | None = None
 
 
 class _AppState:
@@ -607,10 +611,14 @@ def _unavailable_reason() -> str:
 def healthz() -> HealthResponse:
     """Liveness and readiness: reports whether the inference server answered its probe."""
     logger.info("healthz_called")
+    # Only what the running service loaded: a health probe never reads the configuration again.
+    settings = state.settings
     return HealthResponse(
         status="ok" if state.model is not None else "degraded",
         service="polder-fusion",
         modelLoaded=state.model is not None,
+        seed=None if settings is None else settings.seed,
+        temperature=None if settings is None else settings.temperature,
     )
 
 

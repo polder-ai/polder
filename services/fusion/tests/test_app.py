@@ -61,6 +61,25 @@ def test_healthz_reports_model_loaded(client_with_model: TestClient) -> None:
     assert body["modelLoaded"] is True
 
 
+def test_healthz_reports_sampling_settings(
+    client_with_model: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/healthz carries the service's own seed and temperature (#448)."""
+    settings = fusion_app.state.settings
+    assert settings is not None
+    monkeypatch.setattr(settings, "seed", 42)
+    monkeypatch.setattr(settings, "temperature", 0.3)
+    body = client_with_model.get("/healthz").json()
+    assert body["seed"] == 42
+    assert body["temperature"] == 0.3
+
+
+def test_healthz_reports_no_seed_when_unset(client_with_model: TestClient) -> None:
+    body = client_with_model.get("/healthz").json()
+    assert body["seed"] is None
+    assert isinstance(body["temperature"], float)
+
+
 def test_healthz_reports_degraded_without_model(client_without_model: TestClient) -> None:
     resp = client_without_model.get("/healthz")
     assert resp.status_code == 200

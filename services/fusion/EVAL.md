@@ -126,12 +126,59 @@ Other flags: `--endpoint URL` (default: `/synthesize` at `fusion.host`/`fusion.p
 language of the abstain phrase and decline patterns; default: the dataset's `language`). The
 runner fails fast when `/healthz` does not answer, and exits 1 when a threshold is missed.
 
-For comparable runs, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) next to the default
-`fusion.temperature` of 0.1, so the same model and prompt give the same answers.
+The runner sends no sampling parameters itself. The fusion service samples at `fusion.temperature`
+(default 0.1, already low) and passes `fusion.seed` to the inference server when it is set. For
+runs you want to compare, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) for the service:
+the same model, build, and prompt then give the same answers, as far as the inference server is
+deterministic. Without a seed the server picks one per request, so two runs differ by sampling
+alone.
 
-`eval/last-run.json` (gitignored) holds the thresholds, a `summary` with the global metrics and a
-`by_category` breakdown, and an `items` list with the answer preview, citations, latency, and the
-`multi_source_*` fields of every item.
+`eval/last-run.json` (gitignored) holds the thresholds, the `seed` and `temperature` the service
+reported on `/healthz` (`seed_source: "service"`; a `null` seed means none is set), a `summary`
+with the global metrics and a `by_category` breakdown, and an `items` list with the answer
+preview, citations, latency, and the `multi_source_*` fields of every item. A service that does
+not report them (a build from before #448) gives `null` and `seed_source: "unknown"`. The runner
+warns when its own `fusion.seed` or `fusion.temperature` differs from the service's; the report
+keeps the service's values. Reports made before #448 have no `seed` field and count as "no seed
+recorded".
+
+## Comparing with a baseline
+
+The global thresholds can stay green while one category loses items, because another one gains
+(#446). `--baseline` compares a run with an earlier report, item by item:
+
+1. Run the eval with a fixed seed and keep the report outside the repository, for example
+   `cp services/fusion/eval/last-run.json ~/fusion-baseline.json` (on Windows PowerShell,
+   `Copy-Item services\fusion\eval\last-run.json $HOME\fusion-baseline.json`).
+2. Change the prompt, the model, or a setting, restart the service with the same
+   `POLDER_FUSION_SEED`, and run:
+
+   ```bash
+   uv run python services/fusion/eval/run_eval.py --baseline ~/fusion-baseline.json
+   ```
+
+The runner prints a table with, per category, the items that passed in the baseline, the items
+that pass now, and the difference in items, then the items *fixed* (failing in the baseline,
+passing now) and *broken* (the reverse) by id. An item passes when none of the reasons in "Items
+that do not meet the criteria" applies to it. The categories hold 2 to 12 items, so one item moves
+a category by 8 to 50 points; the table therefore counts items, not percentages.
+
+The exit code is 1 when a category loses more than `--max-category-drop N` items (default 1), on
+top of the global thresholds. A loss of exactly N items passes. With `--max-category-drop 0`, any
+loss fails.
+
+- The baseline must hold the same items as this run. A baseline from another dataset, or from a
+  `--filter-category` run when this one is unfiltered (or the reverse), stops the runner with an
+  error before it sends a request, as does a baseline file that is missing or unreadable.
+- A run without a recorded seed, or two runs with different seeds or temperatures, print a
+  warning: sampling noise can then look like a change. Treat such a comparison as a hint, not as evidence.
+- The runner reads the baseline before the run, so it may be `last-run.json` itself, which the
+  run then overwrites. Keep a copy if you want to compare against it again.
+- A baseline holds answer previews of the model: keep it out of the repository.
+
+Not done yet: running several `fusion.yaml` overlays against the same seed and printing one
+comparison table (`--variants DIR`, the other half of #448). For now, run the eval once per
+configuration and compare each report with `--baseline`.
 
 ## Reading a regression
 
@@ -223,8 +270,8 @@ Two side effects to know about:
 - **Rate limit.** The gateway allows 30 requests per minute per user by default (`rateLimit` in
   `polder.yaml`). Fast abstentions can reach it; `--delay 2` stays under it.
 
-Run it with `fusion.seed` set (see above) when you compare two configurations. Five runs per
-question show whether citing is stable, but they are a smoke test, not a statistical measurement.
+Set `fusion.seed` (see above) when you compare two configurations. Five runs per question show
+whether citing is stable, but they are a smoke test, not a statistical measurement.
 
 ## Known limitations
 
@@ -237,5 +284,7 @@ question show whether citing is stable, but they are a smoke test, not a statist
   no rerank scores, so the gate never fires here.
 - **Small N.** 60 items are enough as a smoke alarm, not for statistical significance. Swings of
   a few percentage points between runs are normal.
-- **Not deterministic.** The runner does not pin the sampling temperature, so results vary
-  slightly between runs.
+- **Deterministic only with a seed.** The service samples at `fusion.temperature` (default 0.1)
+  and sends `fusion.seed` when it is set. Without a seed, results vary slightly between runs;
+  with one, they repeat on the same model, inference server build, and hardware, but can still
+  differ on another machine or build.

@@ -42,7 +42,17 @@ Pass criteria (defaults, configurable with CLI flags):
     HTTP errors              == 0
 
 The exit code is 0 on pass and 1 on a regression. A machine-readable per-item report is
-written to ``eval/last-run.json`` next to this script.
+written to ``eval/last-run.json`` next to this script. It records the sampling ``seed`` and
+``temperature`` that the service reports on ``/healthz`` (``seed_source: "service"``; ``null`` and
+``"unknown"`` when it does not report them, as older services do), and warns when the runner's own
+settings disagree (see ``fusion.seed``).
+
+Baseline (#448): ``--baseline PATH`` compares the run with an earlier report of this script on
+the same dataset, per category and per item (an item passes when none of the failure reasons
+listed at the end of the summary applies). It prints the category table, the items fixed and
+the items broken, and exits 1 when a category loses more than ``--max-category-drop`` items
+(default 1), on top of the global thresholds. The categories hold 2 to 12 items, so the table
+counts items. Compare runs made with the same ``fusion.seed``.
 
 Usage::
 
@@ -57,7 +67,7 @@ import json
 import statistics
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -74,6 +84,7 @@ DEFAULT_MIN_CITATION = 0.80
 DEFAULT_MIN_MULTI_SOURCE = 0.70
 DEFAULT_MAX_HALLUCINATION_RATE = 0.10
 DEFAULT_MIN_ANSWER_FORM = 0.80
+DEFAULT_MAX_CATEGORY_DROP = 1
 DEFAULT_PATTERNS_PATH = Path(__file__).resolve().parent / "decline_patterns.yaml"
 DEFAULT_ANSWER_PATTERNS_PATH = Path(__file__).resolve().parent / "answer_patterns.yaml"
 FALLBACK_LANGUAGE = "en"
@@ -478,6 +489,244 @@ def _summarize(
     )
 
 
+class BaselineError(ValueError):
+    """The baseline report cannot be compared with this run (unreadable, or another dataset)."""
+
+
+@dataclass
+class CategoryDelta:
+    """One category in the comparison with a baseline, counted in items."""
+
+    category: str
+    baseline_passed: int
+    baseline_total: int
+    passed: int
+    total: int
+
+    @property
+    def delta(self) -> int:
+        """Items passing now minus items passing in the baseline."""
+        return self.passed - self.baseline_passed
+
+
+@dataclass
+class RunComparison:
+    """A run compared with a baseline: per category, per item, and the categories that regressed."""
+
+    categories: list[CategoryDelta]
+    fixed: list[str]
+    broken: list[str]
+    regressed: list[str]
+    max_category_drop: int
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def failed(self) -> bool:
+        """True when a category lost more than ``max_category_drop`` items."""
+        return bool(self.regressed)
+
+
+def item_passed(item: Mapping[str, Any]) -> bool:
+    """Whether a per-item report entry meets the criteria (the reasons listed in the summary).
+
+    Works on the ``items`` entries of ``last-run.json``, including those of older reports that
+    lack newer fields such as ``answer_form_ok``.
+    """
+    if item.get("http_error"):
+        return False
+    if item.get("abstain_expected"):
+        if not item.get("abstain_observed"):
+            return False
+    elif not item.get("citation_ok"):
+        return False
+    return not item.get("forbidden_hits") and item.get("answer_form_ok") is not False
+
+
+def _item_outcomes(report: Mapping[str, Any], label: str) -> dict[str, tuple[str, bool]]:
+    """Map item id to ``(category, passed)`` for the ``items`` of a report."""
+    items = report.get("items")
+    if not isinstance(items, list) or not items:
+        raise BaselineError(f"The {label} report has no items.")
+    outcomes: dict[str, tuple[str, bool]] = {}
+    for entry in items:
+        if not isinstance(entry, Mapping) or "id" not in entry or "category" not in entry:
+            raise BaselineError(f"The {label} report has an item without an id or a category.")
+        item_id = str(entry["id"])
+        if item_id in outcomes:
+            raise BaselineError(f"The {label} report lists the item {item_id} twice.")
+        outcomes[item_id] = (str(entry["category"]), item_passed(entry))
+    return outcomes
+
+
+def check_same_items(baseline: Mapping[str, Any], current_items: Mapping[str, str]) -> None:
+    """Raise :class:`BaselineError` unless the baseline holds exactly the items of this run.
+
+    ``current_items`` maps item id to category. Ids and categories must match: a baseline made
+    with another dataset, or with ``--filter-category``, cannot be compared item by item.
+    """
+    base = {i: cat for i, (cat, _) in _item_outcomes(baseline, "baseline").items()}
+    if base == dict(current_items):
+        return
+    missing = sorted(set(current_items) - set(base))
+    extra = sorted(set(base) - set(current_items))
+    moved = sorted(i for i in set(base) & set(current_items) if base[i] != current_items[i])
+    details = [
+        f"{label}: {', '.join(ids[:5])}{', ...' if len(ids) > 5 else ''}"
+        for label, ids in (
+            ("not in the baseline", missing),
+            ("only in the baseline", extra),
+            ("other category", moved),
+        )
+        if ids
+    ]
+    raise BaselineError(
+        "The baseline was made with another dataset or filter; its items do not match this "
+        f"run ({'; '.join(details)})."
+    )
+
+
+def load_baseline(path: Path) -> dict[str, Any]:
+    """Read an earlier report of this script; raise :class:`BaselineError` when it is unusable."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise BaselineError(f"Cannot read the baseline {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise BaselineError(f"The baseline {path} is not a report of this script.")
+    _item_outcomes(data, "baseline")
+    return data
+
+
+def compare_runs(
+    baseline: Mapping[str, Any],
+    current: Mapping[str, Any],
+    max_category_drop: int = DEFAULT_MAX_CATEGORY_DROP,
+) -> RunComparison:
+    """Compare two reports (``last-run.json`` shape) per category and per item.
+
+    A category regresses when it loses more than ``max_category_drop`` passing items. Raises
+    :class:`BaselineError` when the reports do not hold the same items. A run without a
+    recorded ``seed`` adds a warning, as do two different seeds or two different temperatures:
+    sampling noise then looks like a change.
+    """
+    before = _item_outcomes(baseline, "baseline")
+    now = _item_outcomes(current, "current")
+    check_same_items(baseline, {i: cat for i, (cat, _) in now.items()})
+
+    deltas: dict[str, CategoryDelta] = {}
+    fixed: list[str] = []
+    broken: list[str] = []
+    for item_id, (category, passed) in now.items():
+        was_passed = before[item_id][1]
+        row = deltas.setdefault(category, CategoryDelta(category, 0, 0, 0, 0))
+        row.baseline_total += 1
+        row.total += 1
+        row.baseline_passed += was_passed
+        row.passed += passed
+        if passed and not was_passed:
+            fixed.append(item_id)
+        elif was_passed and not passed:
+            broken.append(item_id)
+
+    categories = sorted(deltas.values(), key=lambda row: row.category)
+    warnings: list[str] = []
+    seeds = {"baseline": baseline.get("seed"), "current": current.get("seed")}
+    for label, seed in seeds.items():
+        if seed is None:
+            warnings.append(
+                f"The {label} run has no seed recorded: set fusion.seed (POLDER_FUSION_SEED) "
+                "so that differences are not sampling noise."
+            )
+    if None not in seeds.values() and seeds["baseline"] != seeds["current"]:
+        warnings.append(
+            f"The runs used different seeds ({seeds['baseline']} and {seeds['current']}): "
+            "differences may be sampling noise."
+        )
+    temperatures = (baseline.get("temperature"), current.get("temperature"))
+    if None not in temperatures and temperatures[0] != temperatures[1]:
+        warnings.append(
+            f"The runs used different temperatures ({temperatures[0]} and {temperatures[1]}): "
+            "differences may be sampling noise."
+        )
+    return RunComparison(
+        categories=categories,
+        fixed=sorted(fixed),
+        broken=sorted(broken),
+        regressed=[row.category for row in categories if -row.delta > max_category_drop],
+        max_category_drop=max_category_drop,
+        warnings=warnings,
+    )
+
+
+def format_comparison(comparison: RunComparison, categories_of: Mapping[str, str]) -> str:
+    """The comparison as text: category table, fixed and broken items, and the verdict.
+
+    ``categories_of`` maps item id to category, for the lists of items.
+    """
+    width = max([len("Category"), *(len(row.category) for row in comparison.categories)])
+    lines = [
+        "=== Comparison with the baseline ===",
+        f"{'Category':<{width}}  {'Baseline':>8}  {'Now':>8}  {'Delta':>5}",
+    ]
+    for row in comparison.categories:
+        mark = "  <- regression" if row.category in comparison.regressed else ""
+        lines.append(
+            f"{row.category:<{width}}  "
+            f"{f'{row.baseline_passed}/{row.baseline_total}':>8}  "
+            f"{f'{row.passed}/{row.total}':>8}  {row.delta:>+5}{mark}"
+        )
+    for title, ids in (
+        ("Fixed (broken in the baseline, passing now)", comparison.fixed),
+        ("Broken (passing in the baseline, failing now)", comparison.broken),
+    ):
+        lines.append(f"{title}: {len(ids)}")
+        lines.extend(f"  - {i} [{categories_of.get(i, '?')}]" for i in ids)
+    if comparison.failed:
+        lines.append(
+            f"REGRESSION: {', '.join(comparison.regressed)} lost more than "
+            f"{comparison.max_category_drop} item(s) (--max-category-drop)."
+        )
+    else:
+        lines.append(
+            f"No category lost more than {comparison.max_category_drop} item(s) against the "
+            "baseline."
+        )
+    return "\n".join(lines)
+
+
+def _service_sampling(health: Mapping[str, Any]) -> tuple[int | None, float | None, str]:
+    """The ``seed``, ``temperature`` and their source from a ``/healthz`` body.
+
+    A service that reports both fields is the ``"service"`` source (a ``null`` seed means none
+    is set). One that lacks them (older builds) gives ``(None, None, "unknown")``.
+    """
+    if "seed" in health and "temperature" in health:
+        seed, temperature = health["seed"], health["temperature"]
+        if (seed is None or type(seed) is int) and isinstance(temperature, int | float):
+            return seed, float(temperature), "service"
+    return None, None, "unknown"
+
+
+def _sampling_mismatch_warnings(health: Mapping[str, Any]) -> list[str]:
+    """Warn when the runner's own settings differ from what the service reports."""
+    seed, temperature, source = _service_sampling(health)
+    if source != "service":
+        return []
+    settings = get_settings()
+    warnings: list[str] = []
+    if settings.seed != seed:
+        warnings.append(
+            f"the runner reads fusion.seed={settings.seed} but the service uses seed={seed}; "
+            "the report records the service's value."
+        )
+    if settings.temperature != temperature:
+        warnings.append(
+            f"the runner reads fusion.temperature={settings.temperature} but the service uses "
+            f"temperature={temperature}; the report records the service's value."
+        )
+    return warnings
+
+
 def _print_human_summary(summary: EvalSummary, results: list[ItemResult]) -> None:
     """Print a human-readable report to stdout."""
     print()
@@ -519,15 +768,7 @@ def _print_human_summary(summary: EvalSummary, results: list[ItemResult]) -> Non
                 f"forbidden={stats.forbidden_violations}{extra}"
             )
     print()
-    failures = [
-        r
-        for r in results
-        if r.http_error
-        or (r.abstain_expected and not r.abstain_observed)
-        or (not r.abstain_expected and not r.citation_ok)
-        or r.forbidden_hits
-        or r.answer_form_ok is False
-    ]
+    failures = [r for r in results if not item_passed(asdict(r))]
     if failures:
         print("Items that do not meet the criteria:")
         for r in failures:
@@ -558,8 +799,15 @@ def run(
     filter_category: str | None = None,
     language: str | None = None,
     min_answer_form: float = DEFAULT_MIN_ANSWER_FORM,
+    baseline: Path | None = None,
+    max_category_drop: int = DEFAULT_MAX_CATEGORY_DROP,
 ) -> int:
-    """Execute the eval and return a process exit code."""
+    """Execute the eval and return a process exit code.
+
+    With ``baseline`` (an earlier report of this script), the run is also compared with it and
+    fails when a category loses more than ``max_category_drop`` items. The baseline is read
+    before the run, so ``output_path`` may be the baseline's own path.
+    """
     items, dataset_language = _load_dataset(dataset_path)
     language = language or dataset_language
     # Per language: the abstain phrase, the decline patterns, and the answer-pattern groups.
@@ -584,6 +832,16 @@ def run(
             )
             return 1
 
+    # The baseline is checked before the (long) run, so a wrong file fails at once.
+    baseline_report: dict[str, Any] | None = None
+    if baseline is not None:
+        try:
+            baseline_report = load_baseline(baseline)
+            check_same_items(baseline_report, {str(i["id"]): str(i["category"]) for i in items})
+        except BaselineError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+
     # Pre-flight: confirm the service is up. Fail fast with a clear message.
     base = endpoint.rsplit("/synthesize", 1)[0] if "/synthesize" in endpoint else endpoint
     healthz_url = base.rstrip("/") + "/healthz"
@@ -605,9 +863,13 @@ def run(
         )
         return 1
     try:
-        degraded = health.json().get("status") != "ok"
+        parsed = health.json()
     except ValueError:
-        degraded = False
+        parsed = None
+    health_body: dict[str, Any] = parsed if isinstance(parsed, dict) else {}
+    degraded = parsed is not None and health_body.get("status") != "ok"
+    for warning in _sampling_mismatch_warnings(health_body):
+        print(f"WARNING: {warning}", file=sys.stderr)
     if degraded:
         print(
             "WARNING: the fusion service reports 'degraded' (inference server not reachable "
@@ -659,30 +921,42 @@ def run(
     )
     _print_human_summary(summary, results)
 
-    output_path.write_text(
-        json.dumps(
-            {
-                "endpoint": endpoint,
-                "language": language,
-                "filter_category": filter_category,
-                "thresholds": {
-                    "min_abstain": min_abstain,
-                    "min_citation": min_citation,
-                    "min_multi_source": min_multi_source,
-                    "max_hallucination_rate": max_hallucination_rate,
-                    "min_answer_form": min_answer_form,
-                },
-                "summary": asdict(summary),
-                "items": [asdict(r) for r in results],
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
+    seed, temperature, seed_source = _service_sampling(health_body)
+    report: dict[str, Any] = {
+        "endpoint": endpoint,
+        "language": language,
+        "filter_category": filter_category,
+        # What the service reported on /healthz, not what this process reads (#448).
+        "seed": seed,
+        "temperature": temperature,
+        "seed_source": seed_source,
+        "thresholds": {
+            "min_abstain": min_abstain,
+            "min_citation": min_citation,
+            "min_multi_source": min_multi_source,
+            "max_hallucination_rate": max_hallucination_rate,
+            "min_answer_form": min_answer_form,
+        },
+        "summary": asdict(summary),
+        "items": [asdict(r) for r in results],
+    }
+    output_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"Per-item report written to: {output_path}")
 
-    return 0 if summary.passed else 1
+    regressed = False
+    if baseline_report is not None:
+        try:
+            comparison = compare_runs(baseline_report, report, max_category_drop)
+        except BaselineError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        for warning in comparison.warnings:
+            print(f"WARNING: {warning}", file=sys.stderr)
+        print()
+        print(format_comparison(comparison, {r.id: r.category for r in results}))
+        regressed = comparison.failed
+
+    return 0 if summary.passed and not regressed else 1
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -761,7 +1035,25 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="Language whose abstain phrase and decline patterns mark an abstention "
         "(default: the dataset's 'language', else 'en'). An item's own 'language' wins.",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help="An earlier report of this script (for example a saved last-run.json) on the same "
+        "dataset: print the per-category and per-item changes and exit 1 when a category loses "
+        "more than --max-category-drop items.",
+    )
+    parser.add_argument(
+        "--max-category-drop",
+        type=int,
+        default=DEFAULT_MAX_CATEGORY_DROP,
+        help="Items a category may lose against --baseline before the run fails "
+        f"(default {DEFAULT_MAX_CATEGORY_DROP}).",
+    )
+    args = parser.parse_args(argv)
+    if args.max_category_drop < 0:
+        parser.error("--max-category-drop must be 0 or more")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -779,6 +1071,8 @@ def main(argv: list[str] | None = None) -> int:
         filter_category=args.filter_category,
         language=args.language,
         min_answer_form=args.min_answer_form,
+        baseline=args.baseline,
+        max_category_drop=args.max_category_drop,
     )
 
 
