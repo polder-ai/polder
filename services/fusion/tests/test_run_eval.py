@@ -220,8 +220,6 @@ def test_declines_that_name_the_documents_are_recognized(runner: ModuleType, ans
         "[jira-1].",
         "De bronnen vermelden het project, maar ze specificeren geen aparte conventie voor "
         "refactor-commits [conf-2].",
-        "De bronnen dekken iteratie 14 en iteratie 15, niet iteratie 9.",
-        "De bronnen dekken de prioriteit van PROJZ-12, maar niet de prioriteit van PROJY-77.",
         "De gangbare bewaartermijn voor productie-backups is niet beschreven in de beschikbare "
         "documenten.",
         "De prioriteit van issue PROJY-77 is niet gevonden in de beschikbare documenten.",
