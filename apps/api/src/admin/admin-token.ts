@@ -16,9 +16,9 @@
  *   3. Neither exists: 32 random bytes, base64url, written to that file with mode 0600
  *      (exclusive create; the directory is created with 0700). Windows ignores the mode, so
  *      there the token is written through a private staging folder (writeWindowsTokenFile): a
- *      new folder with a random name, limited to the user's SID with icacls while empty, holds
- *      the temporary file, which is then hard-linked into place (a file that appeared meanwhile
- *      is never overwritten).
+ *      new folder with a random name, limited to the user's SID and given to the user as owner
+ *      with icacls while empty, holds the temporary file, which is then hard-linked into place
+ *      (a file that appeared meanwhile is never overwritten).
  * With an in-memory database and no POLDER_DATA_DIR there is no state directory: the token is
  * generated in memory and changes on every restart.
  *
@@ -36,6 +36,13 @@
  * "readable by the current user only"). On Windows, when the owner-only access list cannot be
  * set, or the owner and access list of an existing file cannot be read (whoami or PowerShell
  * blocked), the gateway warns (SECURITY) and keeps a token in memory for this run instead.
+ *
+ * Windows tools: `whoami.exe` and `icacls.exe` only, except for the owner of an existing token
+ * file, which no in-box tool but PowerShell reads (ownerAndDaclWithPowerShell). So the first
+ * start (no token file yet) and the data-folder check (persistence.module.ts) start no
+ * PowerShell, but every start that finds an existing token file still runs one hidden Windows
+ * PowerShell to read that file's owner, which antivirus software may flag. What replaces it is
+ * pending in #453.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -48,6 +55,7 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readdirSync,
@@ -58,6 +66,7 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve, win32 } from 'node:path';
 
 export const ADMIN_TOKEN_ENV = 'POLDER_ADMIN_TOKEN';
@@ -92,8 +101,8 @@ export interface AdminTokenOptions {
   platform?: NodeJS.Platform;
   warn?: (message: string) => void;
   /**
-   * Windows only: runs `icacls.exe`, `whoami.exe` and `powershell.exe` by absolute path
-   * (default: runWithoutShell).
+   * Windows only: runs `icacls.exe`, `whoami.exe` and (for an existing token file only)
+   * `powershell.exe` by absolute path (default: runWithoutShell).
    */
   run?: RunProgram;
   /** POSIX only: the current user id (default: process.getuid()). */
@@ -138,7 +147,7 @@ export function whoamiPath(env: NodeJS.ProcessEnv): string {
   return win32.join(systemRoot(env), 'System32', 'whoami.exe');
 }
 
-/** Windows PowerShell by absolute path; see systemRoot. */
+/** Windows PowerShell by absolute path (see systemRoot); for ownerAndDaclWithPowerShell only. */
 export function powershellPath(env: NodeJS.ProcessEnv): string {
   return win32.join(systemRoot(env), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 }
@@ -155,7 +164,7 @@ export interface WindowsUser {
   admin: boolean;
   /**
    * The SDDL aliases Windows writes for this account instead of its SID (see USER_ALIASES):
-   * `['LA']` for the computer's built-in Administrator, else empty.
+   * `['LA']` for the computer's built-in Administrator, `['LG']` for its Guest, else empty.
    */
   aliases: readonly string[];
 }
@@ -164,61 +173,55 @@ export interface WindowsUser {
  * SDDL writes the computer's built-in Administrator (RID 500) as `LA` and its Guest (RID 501)
  * as `LG`, never by SID. Someone who runs as one of them (the Administrator of Windows Server
  * and of many cloud images) would not recognize their own entries in an access list without
- * this, and their token file would never count as private.
+ * this, and their token file would never count as private. Only for an account SID
+ * (`S-1-5-21-…`, LOCAL_ACCOUNT_SID) of this computer: see windowsUser.
  */
 const USER_ALIASES: Readonly<Record<string, string>> = { '500': 'LA', '501': 'LG' };
-
-/**
- * The SID Windows gives the SDDL alias `alias` (ConvertStringSidToSid through .NET's
- * SecurityIdentifier), from Windows PowerShell; null when PowerShell fails or prints no SID.
- * The alias travels in an environment variable, never in the command text.
- */
-function resolveAlias(alias: string, env: NodeJS.ProcessEnv, run: RunProgram): string | null {
-  const result = run(
-    powershellPath(env),
-    [
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      '[System.Security.Principal.SecurityIdentifier]::new($env:POLDER_SID_ALIAS).Value',
-    ],
-    { POLDER_SID_ALIAS: alias },
-  );
-  const sid = (result.stdout ?? '').trim();
-  if (result.error || result.status !== 0 || !SID_PATTERN.test(sid)) return null;
-  return sid;
-}
+/** The prefix of a computer's or a domain's account SIDs; LA and LG name only these. */
+const LOCAL_ACCOUNT_SID = 'S-1-5-21-';
 
 /**
  * The current user's SID, and whether it is in Administrators, from `whoami /user /groups /fo
  * csv /nh`: SIDs read the same in every display language, names and attributes do not. Null
- * when whoami fails or prints no SID. Only for an account SDDL may write as an alias (RID 500
- * or 501, see USER_ALIASES) does Windows also say which account that alias stands for here; the
- * alias counts as the user only when it resolves to the user's own SID (a domain's
- * Administrator is not this computer's).
+ * when whoami fails or prints no SID.
+ *
+ * An account SDDL may write as an alias (RID 500 or 501, see USER_ALIASES) gets that alias only
+ * when its SID starts with `S-1-5-21-` and it is this computer's own account: the domain part of
+ * its name (`COMPUTER\name` on the /user line) equals `COMPUTERNAME`, ignoring case. A domain's
+ * Administrator, an account whose name has no domain part, or a missing COMPUTERNAME gets none
+ * (fail closed: its entries then read as someone else's).
+ *
+ * On a domain controller there are no local accounts and SDDL writes the domain's Administrator
+ * as `LA`, but its /user line names the domain, not the computer: it gets no alias, its own
+ * entries read as someone else's, and the token stays in memory (fails closed, with a SECURITY
+ * warning). Set POLDER_ADMIN_TOKEN there.
  */
 export function windowsUser(env: NodeJS.ProcessEnv, run: RunProgram): WindowsUser | null {
   const result = run(whoamiPath(env), ['/user', '/groups', '/fo', 'csv', '/nh']);
   if (result.error || result.status !== 0 || !result.stdout) return null;
   let sid: string | null = null;
+  let name = '';
   let admin = false;
   for (const line of result.stdout.split(/\r?\n/)) {
     const fields = [...line.matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? '');
     // The /user line has two fields (name, SID), a /groups line four (name, type, SID, attributes).
     if (fields.length === 2 && sid === null && SID_PATTERN.test(fields[1] ?? '')) {
       sid = fields[1] ?? null;
+      name = fields[0] ?? '';
     } else if (fields.length === 4 && fields[2] === ADMINISTRATORS_SID) {
       admin = true;
     }
   }
   if (sid === null) return null;
   const alias = USER_ALIASES[/-(\d+)$/.exec(sid)?.[1] ?? ''];
-  const aliases =
-    alias !== undefined && resolveAlias(alias, env, run)?.toUpperCase() === sid.toUpperCase()
-      ? [alias]
-      : [];
-  return { sid, admin, aliases };
+  const separator = name.indexOf('\\');
+  const domain = separator > 0 ? name.slice(0, separator) : '';
+  const computer = (env['COMPUTERNAME'] ?? '').trim();
+  const local =
+    sid.startsWith(LOCAL_ACCOUNT_SID) &&
+    computer !== '' &&
+    domain.toUpperCase() === computer.toUpperCase();
+  return { sid, admin, aliases: alias !== undefined && local ? [alias] : [] };
 }
 
 /**
@@ -238,6 +241,9 @@ export const MKDIR_TRUSTEES: readonly string[] = ['S-1-5-18', 'S-1-5-32-544', 'S
  * SID (whoami failed) the user is named `<USERDOMAIN>\<USERNAME>` instead. Returns whether it
  * worked. A failure is a warning, never a crash: the caller decides what an unprotected path
  * means, and the token's staging folder is checked afterwards (stagingProblem).
+ *
+ * `onLink`: pass `/L`, so icacls changes a symbolic link or junction at `path` itself, never the
+ * folder it points to (for the token's staging folder, which another account may have swapped).
  */
 export function restrictToOwner(
   path: string,
@@ -246,6 +252,7 @@ export function restrictToOwner(
   run: RunProgram,
   warn: (message: string) => void,
   sid: string | null = null,
+  onLink = false,
 ): boolean {
   let principal: string;
   if (sid !== null) {
@@ -268,6 +275,7 @@ export function restrictToOwner(
     ...removed.map((other) => `*${other}`),
     '/grant:r',
     `${principal}:${rights}`,
+    ...(onLink ? ['/L'] : []),
   ]);
   if (result.error || result.status !== 0) {
     warn(`could not limit ${path} to its owner with icacls; it keeps its folder's permissions`);
@@ -305,13 +313,50 @@ const SDDL_ALIASES: Readonly<Record<string, string>> = {
 const ALLOW_ACE_TYPES = new Set(['A', 'OA', 'XA', 'ZA']);
 
 /**
+ * Whether the DACL at the start of `dacl` (`D:<flags>(<ace>)…`) lets in a trustee other than
+ * `userSid` (and `alsoAllowed`); null when `dacl` does not start with `D:`. True for an allow
+ * entry that names another trustee, for a null DACL (`NO_ACCESS_CONTROL`), and whenever the
+ * entries cannot all be read: a conditional or callback ACE with nested parentheses, or anything
+ * else between the last entry and the end (or the SACL, `S:`), fails closed instead of hiding the
+ * entries after it. `userAliases` (WindowsUser.aliases) are the SDDL aliases that stand for the
+ * user.
+ */
+function daclGrantsOthers(
+  dacl: string,
+  userSid: string,
+  alsoAllowed: readonly string[],
+  userAliases: readonly string[],
+): boolean | null {
+  const head = /^D:([A-Z_]*)/.exec(dacl);
+  if (head === null) return null;
+  let rest = dacl.slice(head[0].length);
+  const aces: string[][] = [];
+  for (let ace = /^\(([^()]*)\)/.exec(rest); ace !== null; ace = /^\(([^()]*)\)/.exec(rest)) {
+    aces.push((ace[1] ?? '').split(';'));
+    rest = rest.slice(ace[0].length);
+  }
+  const allowed = new Set([userSid, ...alsoAllowed]);
+  return (
+    (rest !== '' && !rest.startsWith('S:')) ||
+    (head[1] ?? '').includes('NO_ACCESS_CONTROL') ||
+    aces.some(
+      (ace) =>
+        ALLOW_ACE_TYPES.has(ace[0] ?? '') &&
+        !allowed.has(trusteeSid(ace[5] ?? '', userSid, userAliases)),
+    )
+  );
+}
+
+/** The SID an SDDL trustee stands for: the user for one of `userAliases`, else SDDL_ALIASES. */
+function trusteeSid(trustee: string, userSid: string, userAliases: readonly string[]): string {
+  return userAliases.includes(trustee) ? userSid : (SDDL_ALIASES[trustee] ?? trustee);
+}
+
+/**
  * Reads an SDDL string (`O:<owner>G:<group>D:<flags>(<ace>)…`) as far as the token check needs
- * it. Null when it has no owner or no DACL. `grantsOthers` is true when an allow entry names a
- * trustee other than `userSid` (and `alsoAllowed`), for a null DACL (`NO_ACCESS_CONTROL`), and
- * whenever the entries cannot all be read: a conditional or callback ACE with nested
- * parentheses, or anything else between the last entry and the end (or the SACL, `S:`), fails
- * closed instead of hiding the entries after it. `userAliases` (WindowsUser.aliases) are the
- * SDDL aliases that stand for the user, as owner or trustee.
+ * it. Null when it has no owner or no DACL. `grantsOthers` follows daclGrantsOthers (the same
+ * fail-closed rules as parseDacl). `userAliases` (WindowsUser.aliases) are the SDDL aliases that
+ * stand for the user, as owner or trustee.
  */
 export function parseSddl(
   sddl: string,
@@ -319,40 +364,122 @@ export function parseSddl(
   alsoAllowed: readonly string[] = [],
   userAliases: readonly string[] = [],
 ): WindowsAcl | null {
-  const sid = (trustee: string): string =>
-    userAliases.includes(trustee) ? userSid : (SDDL_ALIASES[trustee] ?? trustee);
   const text = sddl.trim();
   const owner = /^O:(S-1-[0-9-]+|[A-Z]{2})(?=G:|D:|S:|$)/.exec(text)?.[1];
-  const dacl = /D:([A-Z_]*)/.exec(text);
+  const dacl = /D:[A-Z_]*/.exec(text);
   if (owner === undefined || dacl === null) return null;
-  let rest = text.slice(dacl.index + dacl[0].length);
-  const aces: string[][] = [];
-  for (let ace = /^\(([^()]*)\)/.exec(rest); ace !== null; ace = /^\(([^()]*)\)/.exec(rest)) {
-    aces.push((ace[1] ?? '').split(';'));
-    rest = rest.slice(ace[0].length);
-  }
-  const allowed = new Set([userSid, ...alsoAllowed]);
-  const grantsOthers =
-    (rest !== '' && !rest.startsWith('S:')) ||
-    (dacl[1] ?? '').includes('NO_ACCESS_CONTROL') ||
-    aces.some((ace) => ALLOW_ACE_TYPES.has(ace[0] ?? '') && !allowed.has(sid(ace[5] ?? '')));
-  return { owner: sid(owner), grantsOthers };
+  const grantsOthers = daclGrantsOthers(text.slice(dacl.index), userSid, alsoAllowed, userAliases);
+  if (grantsOthers === null) return null;
+  return { owner: trusteeSid(owner, userSid, userAliases), grantsOthers };
 }
 
 /**
- * Owner and access list of `path` for `user` (see readSddl); null when they cannot be
- * read: no SID, PowerShell blocked or failing, or SDDL that does not parse.
+ * Reads a DACL on its own (`D:<flags>(<ace>)…`, what `icacls /save` writes; see readDacl), with
+ * the rules of parseSddl but without an owner. Null when the text does not start with `D:`.
  */
-export function windowsAcl(
+export function parseDacl(
+  dacl: string,
+  userSid: string,
+  alsoAllowed: readonly string[] = [],
+  userAliases: readonly string[] = [],
+): { grantsOthers: boolean } | null {
+  const grantsOthers = daclGrantsOthers(dacl.trim(), userSid, alsoAllowed, userAliases);
+  return grantsOthers === null ? null : { grantsOthers };
+}
+
+/**
+ * The DACL in the output of `icacls <path> /save <file>`: one line with the object's name, one
+ * with its DACL in SDDL (`D:…`). icacls writes UTF-16LE, with or without a byte order mark (FF
+ * FE). The bytes are read as UTF-16LE first and kept when a line then starts with `D:` (a name
+ * outside Latin-1, such as Cyrillic or CJK, has no 0x00 byte that would tell UTF-16LE apart);
+ * else as UTF-8. Null unless there are exactly two non-empty lines, a name and a `D:` line: an
+ * empty file, a missing DACL, or the lines of more than one object fail closed.
+ */
+export function parseIcaclsSave(buffer: Buffer): string | null {
+  const decode = (encoding: 'utf16le' | 'utf-8'): string =>
+    buffer.toString(encoding).replace(/^\uFEFF/, '');
+  const utf16 = decode('utf16le');
+  const text = /^\s*D:/m.test(utf16) ? utf16 : decode('utf-8');
+  const lines = text.split(/\r?\n/).filter((line) => line.trim() !== '');
+  if (lines.length !== 2) return null;
+  const [name, dacl] = lines.map((line) => line.trim());
+  if (!name || name.startsWith('D:') || !dacl?.startsWith('D:')) return null;
+  return dacl;
+}
+
+/**
+ * The DACL of `path` in SDDL (`D:…`), from `icacls <path> /save <file> /q` (icacls by absolute
+ * path, without a shell). The file lives in a new private folder under the temp folder, removed
+ * afterwards. Null when icacls fails, when the saved file is not a regular file with one link
+ * (lstat: a symbolic link or a hard link to another file is never read), or when its output is
+ * not exactly one object with a DACL (see parseIcaclsSave). icacls saves no owner: see
+ * ownerAndDaclWithPowerShell for that. `onLink`: pass `/L`, so a symbolic link or junction at
+ * `path` is read itself, never the folder it points to (the token's staging folder).
+ */
+export function readDacl(
+  path: string,
+  env: NodeJS.ProcessEnv,
+  run: RunProgram,
+  onLink = false,
+): string | null {
+  let folder: string | null = null;
+  try {
+    folder = mkdtempSync(join(tmpdir(), 'polder-acl-'));
+    const saved = join(folder, 'acl.txt');
+    const result = run(icaclsPath(env), [path, '/save', saved, ...(onLink ? ['/L'] : []), '/q']);
+    if (result.error || result.status !== 0) return null;
+    const stat = lstatSync(saved);
+    if (!stat.isFile() || stat.nlink !== 1) return null;
+    return parseIcaclsSave(readFileSync(saved));
+  } catch {
+    return null;
+  } finally {
+    if (folder !== null) {
+      try {
+        rmSync(folder, { recursive: true, force: true });
+      } catch {
+        // A scanner may hold the file a moment; a leftover in the temp folder holds SIDs only.
+      }
+    }
+  }
+}
+
+/**
+ * Whether the access list of `path` lets in an account other than `user` (and `alsoAllowed`),
+ * read with icacls (readDacl, parseDacl); null when it cannot be read: no SID, icacls failing or
+ * blocked, or output that does not parse. `onLink`: see readDacl.
+ */
+export function daclGrantsOthersOf(
   path: string,
   user: WindowsUser | null,
   env: NodeJS.ProcessEnv,
   run: RunProgram,
   alsoAllowed: readonly string[] = [],
+  onLink = false,
+): boolean | null {
+  if (user === null) return null;
+  const dacl = readDacl(path, env, run, onLink);
+  if (dacl === null) return null;
+  return parseDacl(dacl, user.sid, alsoAllowed, user.aliases)?.grantsOthers ?? null;
+}
+
+/**
+ * Owner and access list of an existing token file for `user`; null when they cannot be read:
+ * no SID, PowerShell blocked or failing, or SDDL that does not parse.
+ *
+ * The only place the gateway still starts PowerShell (#453): no in-box tool but PowerShell
+ * prints a file's owner, and the owner rule (ownedBy) needs it. What replaces it is open in
+ * #453 (step A5); keep every other check on icacls.
+ */
+export function ownerAndDaclWithPowerShell(
+  path: string,
+  user: WindowsUser | null,
+  env: NodeJS.ProcessEnv,
+  run: RunProgram,
 ): WindowsAcl | null {
   if (user === null) return null;
   const sddl = readSddl(path, env, run);
-  return sddl === null ? null : parseSddl(sddl, user.sid, alsoAllowed, user.aliases);
+  return sddl === null ? null : parseSddl(sddl, user.sid, [], user.aliases);
 }
 
 /**
@@ -375,7 +502,7 @@ const READ_SDDL_COMMAND = [
 /**
  * The SDDL of `path` (owner, group, access list) from Windows PowerShell, without a cmdlet (see
  * READ_SDDL_COMMAND). The path travels in an environment variable, never in the command text.
- * Null when PowerShell fails or prints no SDDL.
+ * Null when PowerShell fails or prints no SDDL. Only for ownerAndDaclWithPowerShell (#453).
  */
 export function readSddl(path: string, env: NodeJS.ProcessEnv, run: RunProgram): string | null {
   const result = run(
@@ -426,11 +553,11 @@ function limitFileToUser(path: string, ctx: WindowsContext): boolean {
  * readable by this user only. `exposed`: owned by this user, but others may read it. `unknown`:
  * its owner and access list cannot be read (no SID, PowerShell blocked or failing); the caller
  * then does not trust the file, since a token planted by someone else would pass unseen. Throws
- * when the file belongs to someone else.
+ * when the file belongs to someone else. Reads the owner with PowerShell (#453, step A5).
  */
 function existingWindowsFile(path: string, ctx: WindowsContext): 'private' | 'exposed' | 'unknown' {
   const user = ctx.user();
-  const acl = windowsAcl(path, user, ctx.env, ctx.run);
+  const acl = ownerAndDaclWithPowerShell(path, user, ctx.env, ctx.run);
   if (user === null || acl === null) return 'unknown';
   if (!ownedBy(acl.owner, user)) {
     ctx.warn(`admin token ${path} belongs to ${acl.owner}, not to this user; refused`);
@@ -454,10 +581,18 @@ function existingWindowsFile(path: string, ctx: WindowsContext): 'private' | 'ex
  *
  * Until icacls has run, an account with Modify on the data folder can rename the new folder away
  * and put a junction (or a folder of its own) in its place, so the temporary file would land in
- * its folder. So whoami runs before the folder exists (a shorter window), and after icacls the
- * folder must be a real directory (lstat: a junction reads as a link), owned by this user and
- * private to it (readSddl), before anything is created in it. Once it is private, Modify on the
- * data folder no longer allows renaming it; Full Control there (delete child) still would.
+ * its folder. So whoami runs before the folder exists (a shorter window), and after icacls has
+ * limited the folder it also makes this user its owner (`icacls /setowner`: a folder someone
+ * else put there no longer belongs to them, and fails when this user may not take it). Then the
+ * folder must be a real directory (lstat: a junction reads as a link), empty, and private to this
+ * user (readDacl) before anything is created in it. The icacls calls on the staging folder pass
+ * `/L`, so a junction put in its place is changed and read itself, never the folder behind it.
+ *
+ * What these checks cannot cover: an account with Modify on the data folder that opened a handle
+ * to the staging folder before icacls made it private keeps that handle's access, so it can still
+ * rename the folder away afterwards (and Full Control on the data folder, delete child, allows
+ * that at any time). Until the folder is created owner-only in-process (with a security
+ * descriptor at creation), the token file is only as safe as the data folder's own access list.
  *
  * Returns null when the token was written, else why not (for memoryToken); nothing is written
  * then.
@@ -481,12 +616,15 @@ function writeWindowsTokenFile(
   const temporary = join(staging, ADMIN_TOKEN_FILE);
   let createdTemporary = false;
   try {
-    if (!restrictToOwner(staging, '(OI)(CI)F', ctx.env, ctx.run, ctx.warn, user.sid)) {
+    if (!restrictToOwner(staging, '(OI)(CI)F', ctx.env, ctx.run, ctx.warn, user.sid, true)) {
       return CANNOT_LIMIT;
     }
+    if (!setOwner(staging, user.sid, ctx)) return CANNOT_LIMIT;
     const swapped = stagingProblem(staging, user, ctx);
     if (swapped !== null) return swapped;
     // 'wx': a new file (CREATE_NEW), never an existing one or a link planted under this name.
+    // The folder checks above narrow a swap but do not exclude one: an account that holds a handle
+    // to the staging folder from before icacls ran can still rename it away (see above).
     const fd = openSync(temporary, 'wx', 0o600);
     createdTemporary = true;
     try {
@@ -514,23 +652,41 @@ function writeWindowsTokenFile(
 }
 
 /**
+ * Windows: make the account `sid` the owner of `path` (`icacls <path> /setowner *<SID> /L /q`,
+ * by absolute path, without a shell; `/L`: a link or junction at `path` itself, never the folder
+ * it points to). Returns whether it worked; a failure is a warning.
+ */
+function setOwner(path: string, sid: string, ctx: WindowsContext): boolean {
+  const result = ctx.run(icaclsPath(ctx.env), [path, '/setowner', `*${sid}`, '/L', '/q']);
+  if (result.error || result.status !== 0) {
+    ctx.warn(`could not make this account the owner of ${path} with icacls`);
+    return false;
+  }
+  return true;
+}
+
+/**
  * Null when the staging folder is still the one this call made private: a real directory (not
- * a junction or link), owned by `user` (or by Administrators for a member) and readable by it
- * only. Else why it is not, with SECURITY weight: it may have been swapped.
+ * a junction or link), empty, and readable by `user` only (its DACL, read with icacls; the owner
+ * was set just before, see setOwner). Else why it is not, with SECURITY weight: it may have been
+ * swapped.
  */
 function stagingProblem(staging: string, user: WindowsUser, ctx: WindowsContext): string | null {
   const stat = lstatSync(staging);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     return `its staging folder ${staging} was replaced by a link or a file`;
   }
-  const acl = windowsAcl(staging, user, ctx.env, ctx.run);
-  if (acl === null) {
+  if (readdirSync(staging).length > 0) {
+    return `its staging folder ${staging} is not empty (it may have been swapped)`;
+  }
+  const grantsOthers = daclGrantsOthersOf(staging, user, ctx.env, ctx.run, [], true);
+  if (grantsOthers === null) {
     return (
-      `the owner and permissions of its staging folder ${staging} cannot be read ` +
-      '(PowerShell failed or is blocked)'
+      `the permissions of its staging folder ${staging} cannot be read ` +
+      '(icacls failed or is blocked)'
     );
   }
-  if (!ownedBy(acl.owner, user) || acl.grantsOthers) {
+  if (grantsOthers) {
     return `its staging folder ${staging} is not private to this account (it may have been swapped)`;
   }
   return null;
