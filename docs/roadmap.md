@@ -367,6 +367,8 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       so "and what does that cost?" finds the subject of the conversation ([#433](https://github.com/polder-ai/polder/issues/433))
 - [ ] Measure and use KV-cache reuse of the fixed system prompt for a faster first token
       ([#434](https://github.com/polder-ai/polder/issues/434))
+- [ ] Snippets that score far below the best one after reranking are left out before they reach
+      the model, off until measured ([#449](https://github.com/polder-ai/polder/issues/449))
 
 ## 0.2.0: monitoring and domain packs
 
@@ -380,6 +382,8 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       default ([#295](https://github.com/polder-ai/polder/issues/295))
 - [ ] Hybrid retrieval (BM25 plus dense with reciprocal rank fusion) ([#296](https://github.com/polder-ai/polder/issues/296))
 - [ ] Structure-aware parsing: tables and heading paths preserved in chunks ([#297](https://github.com/polder-ai/polder/issues/297))
+- [ ] A stronger multilingual reranker evaluated on the retrieval sets, and adopted only if it
+      wins ([#450](https://github.com/polder-ai/polder/issues/450))
 - [ ] The neighboring chunks of a hit are added within the context budget, so an answer that spans
       two chunks is complete ([#435](https://github.com/polder-ai/polder/issues/435))
 - [ ] Retrieval filtered by a period or file type named in the question ([#437](https://github.com/polder-ai/polder/issues/437))
@@ -413,7 +417,7 @@ Not tied to a release yet. [Milestone](https://github.com/polder-ai/polder/miles
 
 ## Considered and not planned
 
-Ideas that were reviewed on 2026-12-14 and dropped for now, with the reason. Each can come back
+Ideas that were reviewed on 2026-12-14 and 2026-12-15 and dropped for now, with the reason. Each can come back
 when the reason no longer holds; open a discussion with the new facts.
 
 | Idea | Why not now | What would change that |
@@ -424,3 +428,7 @@ when the reason no longer holds; open a discussion with the new facts.
 | Fine-tuning a model (LoRA or QLoRA) inside Polder | Training needs memory for activations and optimizer state that most Polder machines lack, and a good training set; retrieval and prompts give more for questions about documents. Loading an adapter trained elsewhere stays possible ([#439](https://github.com/polder-ai/polder/issues/439)). | A domain pack has a training set and an evaluation that shows a clear gain. |
 | JEPA and other new model architectures | Research architectures with no local text models that Polder's runtime can serve; they solve no problem Polder has today. | Such models appear in GGUF and beat the current models on Polder's evaluations. |
 | LLM-written context per chunk (full contextual retrieval) | One model call per chunk at ingest, hours on local hardware. The light version, heading path and date in the chunk, is part of [#297](https://github.com/polder-ai/polder/issues/297). | Ingest becomes fast enough, or the evaluation shows the light version falls short. |
+| Semantic Gravity Fields (SGF): a fixed-size memory instead of a growing KV cache, for contexts of millions of tokens | One single-author preprint ([arXiv 2612.17084](https://arxiv.org/abs/2612.17084)) and a press release; the only public code is an unofficial reimplementation for transformers, without a release. llama.cpp, which Polder runs, does not support it. Polder's limit is the snippet budget (`fusion.contextBudgetTokens`, 6000 tokens by default), not the length of the context. | llama.cpp supports it, and independent runs reproduce the results on models Polder can serve. |
+| Amazon Ergo-1.0 open-weight model | A mixture of experts with 1.1 trillion parameters (55 billion active), about 626 GB at 4-bit, far beyond the 16 to 64 GB machines Polder targets. The weights carry Amazon's own license, and the hosted version runs on a cloud service ([The Batch](https://www.deeplearning.ai/the-batch/ergo-turbocharges-u-s-open-models/)). | A variant that fits a Polder profile appears in GGUF under a license that allows local use, and beats the current models on the evaluations of [#282](https://github.com/polder-ai/polder/issues/282). |
+| An LLM observability platform (Langfuse, Phoenix) as part of Polder | Each runs as its own server with its own database, and the hosted versions send prompts and answers to a third party. Polder logs scores and timings, never document text. Tracing is planned with OpenTelemetry, off by default and exported only to a self-hosted collector ([#290](https://github.com/polder-ai/polder/issues/290)); both platforms accept that export. | An operator needs traces that the OpenTelemetry export of #290 cannot deliver to a self-hosted backend. |
+| Ragas, DeepEval, or Guardrails AI as a dependency | By default they score with a cloud model as judge, or fetch validators and models at runtime, and they bring large dependency trees. Polder borrows their measures (context precision, faithfulness) in its own offline evaluations ([#282](https://github.com/polder-ai/polder/issues/282), [#448](https://github.com/polder-ai/polder/issues/448), [#449](https://github.com/polder-ai/polder/issues/449)) and keeps guardrails local ([#284](https://github.com/polder-ai/polder/issues/284), [#298](https://github.com/polder-ai/polder/issues/298)). | A version runs fully offline against a local OpenAI-compatible server, without telemetry, and measures something Polder's own evaluations cannot. |
