@@ -29,6 +29,7 @@ import {
   type CalculationRefusal,
   type CalculationResult,
   type CalculationRowStatus,
+  type CalculationUnitKind,
   type IndexPhase,
   type IndexStatus,
   type ProjectDocumentErrorCode,
@@ -38,6 +39,7 @@ import {
   isCalculationOperation,
   isCalculationRefusal,
   isCalculationRowStatus,
+  isCalculationUnitKind,
   isProjectDocumentErrorCode,
   isProjectDocumentStatus,
   isUploadStatus,
@@ -139,6 +141,8 @@ export interface AgentCalculationRow {
   /** The exact decimal ("0.214"), for a `used` row; else null. */
   value: string | null;
   unit: string | null;
+  /** With a `unit`: a price per it (`per`) or an amount of it; absent when the agent sent none. */
+  unitKind?: CalculationUnitKind;
   currency: string | null;
   /** Where the value was found (at most 200 characters), or null. */
   excerpt: string | null;
@@ -160,6 +164,8 @@ export interface AgentCalculationResult {
   notes: CalculationNote[];
   currency: string | null;
   unit: string | null;
+  /** With a `unit`: a price per it (`per`) or an amount of it; absent when the agent sent none. */
+  unitKind?: CalculationUnitKind;
   documentsUsed: number;
   documentsTotal: number;
   /**
@@ -293,6 +299,17 @@ function textOrNull(value: unknown): string | null | undefined {
   return typeof value === 'string' && value.length <= MAX_CALCULATION_TEXT ? value : undefined;
 }
 
+/**
+ * A unit kind; null when there is none (an agent before #452 sends none) or when it is a kind
+ * this gateway does not know (a newer agent's), which then reads as no kind; undefined when it
+ * is not a string at all.
+ */
+function unitKindOrNull(value: unknown): CalculationUnitKind | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') return undefined;
+  return isCalculationUnitKind(value) ? value : null;
+}
+
 function countOf(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
@@ -321,6 +338,7 @@ function parseCalculationRow(raw: unknown): AgentCalculationRow | undefined {
   const status = raw['status'];
   const value = raw['value'] ?? null;
   const unit = textOrNull(raw['unit']);
+  const unitKind = unitKindOrNull(raw['unitKind']);
   const currency = textOrNull(raw['currency']);
   const excerpt = textOrNull(raw['excerpt']);
   if (
@@ -329,12 +347,15 @@ function parseCalculationRow(raw: unknown): AgentCalculationRow | undefined {
     (value !== null && (typeof value !== 'string' || !DECIMAL.test(value))) ||
     (status === 'used' && value === null) ||
     unit === undefined ||
+    unitKind === undefined ||
     currency === undefined ||
     excerpt === undefined
   ) {
     return undefined;
   }
-  return { documentId, status, value, unit, currency, excerpt };
+  const row: AgentCalculationRow = { documentId, status, value, unit, currency, excerpt };
+  if (unitKind !== null) row.unitKind = unitKind;
+  return row;
 }
 
 function idOrNull(value: unknown): string | null | undefined {
@@ -386,6 +407,7 @@ function parseCalculationResult(raw: Record<string, unknown>): AgentCalculationR
     : undefined;
   const currency = textOrNull(raw['currency']);
   const unit = textOrNull(raw['unit']);
+  const unitKind = unitKindOrNull(raw['unitKind']);
   const explanation = textOrNull(raw['explanation']);
   const refusal = raw['refusal'] ?? null;
   const notes = raw['notes'] ?? [];
@@ -399,6 +421,7 @@ function parseCalculationResult(raw: Record<string, unknown>): AgentCalculationR
     results.some((r) => r === undefined) ||
     currency === undefined ||
     unit === undefined ||
+    unitKind === undefined ||
     explanation === undefined ||
     (refusal !== null && !isCalculationRefusal(refusal)) ||
     !Array.isArray(notes) ||
@@ -408,7 +431,7 @@ function parseCalculationResult(raw: Record<string, unknown>): AgentCalculationR
   ) {
     return undefined;
   }
-  return {
+  const result: AgentCalculationResult = {
     request,
     rows: rows as AgentCalculationRow[],
     results: results as AgentCalculationFigure[],
@@ -420,6 +443,8 @@ function parseCalculationResult(raw: Record<string, unknown>): AgentCalculationR
     explanation,
     refusal: refusal as CalculationRefusal | null,
   };
+  if (unitKind !== null) result.unitKind = unitKind;
+  return result;
 }
 
 /**

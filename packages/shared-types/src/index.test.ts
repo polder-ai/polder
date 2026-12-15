@@ -8,6 +8,7 @@ import {
   ASK_MODES,
   CALCULATION_OPERATIONS,
   CALCULATION_NOTES,
+  CALCULATION_UNIT_KINDS,
   CALCULATION_REFUSALS,
   CALCULATION_ROW_STATUSES,
   STREAM_ERROR_CODES,
@@ -35,6 +36,7 @@ import {
   UPLOAD_STATUSES,
   isAskMode,
   isCalculationNote,
+  isCalculationUnitKind,
   isCalculationOperation,
   isCalculationRefusal,
   isCalculationRowStatus,
@@ -928,6 +930,11 @@ describe('calculations over a project (#319, ADR 0023)', () => {
     expect([...CALCULATION_NOTES]).toEqual(['change_order_unclear', 'change_needs_two_values']);
     for (const note of CALCULATION_NOTES) expect(isCalculationNote(note)).toBe(true);
     expect(isCalculationNote('currency_assumed')).toBe(false);
+    expect([...CALCULATION_UNIT_KINDS]).toEqual(['per', 'quantity']);
+    for (const kind of CALCULATION_UNIT_KINDS) expect(isCalculationUnitKind(kind)).toBe(true);
+    for (const value of ['PER', 'ratio', '', null, undefined]) {
+      expect(isCalculationUnitKind(value)).toBe(false);
+    }
     for (const op of CALCULATION_OPERATIONS) expect(isCalculationOperation(op)).toBe(true);
     for (const status of CALCULATION_ROW_STATUSES)
       expect(isCalculationRowStatus(status)).toBe(true);

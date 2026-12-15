@@ -38,6 +38,7 @@ import {
   type CalculationRefusal,
   type CalculationRow,
   type CalculationSummary,
+  type CalculationUnitKind,
   type Citation,
   type Snippet,
   isSnippetId,
@@ -59,6 +60,9 @@ const MAX_LABEL = 120;
 
 /** Currency codes shown as their sign. Others are shown as written. */
 const CURRENCY_SIGNS: Readonly<Record<string, string>> = { EUR: '€', USD: '$', GBP: '£' };
+
+/** The word before a unit the values are given per: "2.40 per kg". The same in en and nl. */
+const PER = 'per';
 
 /** Display names a line names at most; the rest is "and N more". */
 const MAX_NAMES = 3;
@@ -136,13 +140,23 @@ export function formatDecimal(value: string, language: Language): string {
 }
 
 /**
- * A row's value as the table shows it: "€ 0.205", "€ 0.205 / kg", "12.5 kg". With `markdown`
- * false the currency and unit stay as written (for a snippet's plain text).
+ * A number and its unit without a currency: "2.40 per kg" when the values are given per the unit
+ * (`unitKind` `per`, #452), else "12.5 kg" (a quantity, or an agent that sent no kind).
+ */
+function withUnit(amount: string, unit: string, unitKind: CalculationUnitKind | undefined): string {
+  return unitKind === 'per' && unit !== '%' ? `${amount} ${PER} ${unit}` : `${amount} ${unit}`;
+}
+
+/**
+ * A row's value as the table shows it: "€ 0.205", "€ 0.205 / kg", "2.40 per kg", "12.5 kg".
+ * With `markdown` false the currency and unit stay as written (for a snippet's plain text). A row
+ * without a kind of its own shows the `outcomeKind` of the result it was counted in.
  */
 export function formatRowValue(
   row: AgentCalculationRow,
   language: Language,
   markdown = true,
+  outcomeKind?: CalculationUnitKind,
 ): string {
   const label = (text: string): string =>
     markdown ? markdownText(text) : text.slice(0, MAX_LABEL);
@@ -151,18 +165,29 @@ export function formatRowValue(
   const unit = row.unit ?? '';
   const amount = currency ? `${label(currency)} ${number}` : number;
   if (!unit) return amount;
-  return currency ? `${amount} / ${label(unit)}` : `${amount} ${label(unit)}`;
+  const kind = row.unitKind ?? outcomeKind;
+  return currency ? `${amount} / ${label(unit)}` : withUnit(amount, label(unit), kind);
 }
 
-/** Currency, sign, unit around a shown number: "€ 0.214 / kg", "+€ 0.007", "12.5 kg". */
-function formatAmount(shown: string, currency: string | null, unit: string | null): string {
+/**
+ * Currency, sign, unit around a shown number: "€ 0.214 / kg", "+€ 0.007", "2.40 per kg",
+ * "12.5 kg".
+ */
+function formatAmount(
+  shown: string,
+  currency: string | null,
+  unit: string | null,
+  unitKind: CalculationUnitKind | undefined,
+): string {
   const sign = /^[+-]/.test(shown) ? shown[0] : '';
   const digits = markdownText(sign ? shown.slice(1) : shown);
   const symbol = currency ? markdownText(CURRENCY_SIGNS[currency.toUpperCase()] ?? currency) : '';
   const amount = symbol ? `${sign}${symbol} ${digits}` : `${sign}${digits}`;
   if (!unit) return amount;
   if (unit === '%') return `${amount}%`;
-  return currency ? `${amount} / ${markdownText(unit)}` : `${amount} ${markdownText(unit)}`;
+  return currency
+    ? `${amount} / ${markdownText(unit)}`
+    : withUnit(amount, markdownText(unit), unitKind);
 }
 
 /** Display names of `ids`, escaped, at most MAX_NAMES and then "and N more". */
@@ -188,7 +213,7 @@ function figureLine(
   language: Language,
 ): string {
   const texts = CALCULATION_TEXTS[language];
-  const amount = `**${formatAmount(figure.display, result.currency, result.unit)}**`;
+  const amount = `**${formatAmount(figure.display, result.currency, result.unit, result.unitKind)}**`;
   if (figure.operation === 'change') {
     const label =
       figure.fromDocumentId && figure.toDocumentId
@@ -284,6 +309,7 @@ export function buildCalculationAnswer(
     rows: rows.map((row) => summaryRow(row)),
     notes: [...result.notes],
   };
+  if (result.unit !== null && result.unitKind !== undefined) summary.unitKind = result.unitKind;
 
   if (result.refusal !== null) {
     summary.refusal = result.refusal;
@@ -297,7 +323,7 @@ export function buildCalculationAnswer(
   for (const row of used) {
     const id = `prj-${snippets.length}-0`;
     const name = names.get(row.documentId) ?? '';
-    const value = formatRowValue(row, language);
+    const value = formatRowValue(row, language, true, result.unitKind);
     snippets.push({
       id,
       source: 'project',
@@ -306,7 +332,7 @@ export function buildCalculationAnswer(
       score: 1,
       // The excerpt is document text: it goes to the snippet only, which the web app shows as
       // text. Without one, the snippet shows the value.
-      text: row.excerpt ?? formatRowValue(row, language, false),
+      text: row.excerpt ?? formatRowValue(row, language, false, result.unitKind),
       metadata: { projectId, documentId: row.documentId },
     });
     const summaryEntry = summary.rows.find((r) => r.documentId === row.documentId);

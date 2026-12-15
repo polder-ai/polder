@@ -47,6 +47,7 @@ from polder_agent_filesystem.config import ProjectsCalculationConfig, ResearchCo
 from polder_agent_filesystem.projects.calculation.compute import OPERATIONS, Outcome
 from polder_agent_filesystem.projects.calculation.numbers import COMMA, DOT, find_numbers
 from polder_agent_filesystem.projects.calculation.rows import (
+    UNIT_PER,
     contains_phrase,
     measure_words,
     normalize,
@@ -538,7 +539,10 @@ def _figures_message(
     if outcome.currency:
         lines.append(f"{english.get('calculation.explain.currency_label')}: {outcome.currency}")
     if outcome.unit:
-        lines.append(f"{english.get('calculation.explain.unit_label')}: {outcome.unit}")
+        # The labels of this message are English whatever the answer's language (the model
+        # reads them, the user does not), so "per" is English too.
+        unit = f"per {outcome.unit}" if outcome.unit_kind == UNIT_PER else outcome.unit
+        lines.append(f"{english.get('calculation.explain.unit_label')}: {unit}")
     documents = english.get("calculation.explain.documents_value", used=outcome.used, total=total)
     lines.append(f"{english.get('calculation.explain.documents_label')}: {documents}")
     for figure in outcome.results:

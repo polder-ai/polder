@@ -198,10 +198,10 @@ class _Reader:
                 outcome.kind,
             )
             return Row(document_id, UNREADABLE)
-        status, value, currency, unit, excerpt = outcome
+        status, value, currency, unit, excerpt, unit_kind = outcome
         if status != USED or value is None:
             return Row(document_id, status)
-        return Row(document_id, USED, Decimal(value), currency, unit, excerpt)
+        return Row(document_id, USED, Decimal(value), currency, unit, excerpt, unit_kind)
 
     def read(self, document_id: str) -> Row:
         """One document's row: its status, and the value found in it."""
@@ -242,6 +242,7 @@ class _Reader:
             found.currency,
             found.unit,
             found.excerpt,
+            found.unit_kind,
         )
 
 
@@ -274,6 +275,7 @@ def result_event(
                 if row.value is not None
                 else None,
                 "unit": row.unit,
+                "unitKind": row.unit_kind,
                 "currency": row.currency,
                 "excerpt": row.excerpt if row.status == USED else None,
             }
@@ -294,6 +296,7 @@ def result_event(
         ],
         "currency": outcome.currency if outcome is not None else None,
         "unit": outcome.unit if outcome is not None else None,
+        "unitKind": outcome.unit_kind if outcome is not None else None,
         "notes": list(outcome.notes) if outcome is not None else [],
         "documentsUsed": outcome.used if outcome is not None and refusal is None else 0,
         "documentsTotal": total,

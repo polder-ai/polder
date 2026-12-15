@@ -16,12 +16,19 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 
 from polder_agent_filesystem.config import ParserExtensionConfig
+from polder_agent_filesystem.projects.calculation.compute import (
+    REFUSAL_MEASURE_MISSING,
+    Row,
+    compute,
+)
 from polder_agent_filesystem.projects.calculation.rows import (
     AMBIGUOUS,
     AMBIGUOUS_NUMBER,
     CURRENCY_UNKNOWN,
     NOT_FOUND,
     SCALED,
+    UNIT_PER,
+    UNIT_QUANTITY,
     UNIT_UNKNOWN,
     UNREADABLE,
     USED,
@@ -269,6 +276,156 @@ def test_a_title_gives_the_unit_and_currency_the_table_does_not(title, currency,
 def test_a_title_applies_to_a_line_of_prose_too():
     found = _found(f"All prices in EUR per ton\n\n{ITEM} price: 254", "price")
     assert (found.status, found.currency, found.unit) == (USED, "EUR", "t")
+
+
+@pytest.mark.parametrize(
+    ("text", "measure", "unit", "kind"),
+    [
+        # #452: a price per kg is not a weight.
+        ("| Product | Prijs per kg |\n|---|---|\n| Appels | 2,40 |", "prijs", "kg", UNIT_PER),
+        ("| Product | Prijs per kg |\n|---|---|\n| Appels | 2,40 |", None, "kg", UNIT_PER),
+        ("Product | Prijs/kg\nAppels | 2,40", "prijs", "kg", UNIT_PER),
+        ("Product | Prijs | Eenheid\nAppels | 2,40 | kg", "prijs", "kg", UNIT_PER),
+        ("Product | Waarde | Eenheid\nAppels | 2,40 | per kg", None, "kg", UNIT_PER),
+        ("Product | Waarde\nAppels | 2,40 per kg", None, "kg", UNIT_PER),
+        ("Product | Waarde (EUR) | Eenheid\nAppels | 2,40 | kg", None, "kg", UNIT_PER),
+        ("Alle prijzen per kg\n\nProduct | Waarde\nAppels | 2,40", None, "kg", UNIT_PER),
+        ("Appels: 2,40 per kg", None, "kg", UNIT_PER),
+        ("Appels: € 2,40/kg", None, "kg", UNIT_PER),
+        ("Appels prijs: € 2,40 kg", "prijs", "kg", UNIT_PER),
+        ("Product | Kosten\nAppels | 2,40 per kg", "kosten", "kg", UNIT_PER),
+        # A quantity stays one.
+        (
+            "| Product | Gewicht (kg) |\n|---|---|\n| Appels | 2,40 |",
+            "gewicht",
+            "kg",
+            UNIT_QUANTITY,
+        ),
+        ("Product | Gewicht\nAppels | 2,40 kg", "gewicht", "kg", UNIT_QUANTITY),
+        ("Product | Hoeveelheid | Eenheid\nAppels | 2,40 | kg", None, "kg", UNIT_QUANTITY),
+        ("Product | Omzet (kg)\nAppels | 1200", "omzet", "kg", UNIT_QUANTITY),
+        ("Appels gewicht: 12,5 kg", "gewicht", "kg", UNIT_QUANTITY),
+        ("Product | Korting\nAppels | 5%", "korting", "%", UNIT_QUANTITY),
+        # A title's "per kg" is not about a column that states an amount of kg.
+        (
+            "Prijzen per kg\n\nProduct | Voorraad (kg)\nAppels | 12",
+            "voorraad",
+            "kg",
+            UNIT_QUANTITY,
+        ),
+        # Nothing says which: a unit right after the value, under a price word too.
+        ("Appels: 12,5 kg", None, "kg", None),
+        ("Product | Kosten\nAppels | 12 kg", "kosten", "kg", None),
+        ("Appels prijs: 2,40 kg", "prijs", "kg", None),
+        # Without a unit there is no kind.
+        ("Product | Prijs\nAppels | 2,40", "prijs", None, None),
+    ],
+)
+def test_the_unit_says_whether_the_value_is_per_unit_or_a_quantity(text, measure, unit, kind):
+    found = _found(text, measure, item="Appels")
+    assert (found.status, found.unit, found.unit_kind) == (USED, unit, kind)
+
+
+def test_a_price_per_kg_and_a_weight_in_kg_of_one_document_disagree():
+    text = "Product | Prijs per kg\nAppels | 2,40\n\nProduct | Waarde (kg)\nAppels | 2,40"
+    assert _found(text, None, item="Appels").status == AMBIGUOUS
+
+
+@pytest.mark.parametrize(
+    ("text", "measure", "kind"),
+    [
+        # #452 review: a note elsewhere in the row says nothing about the value's kind.
+        (
+            "Product | Gewicht (kg) | Opmerking\nAppels | 12 | levering per kg",
+            "gewicht",
+            UNIT_QUANTITY,
+        ),
+        (
+            "Product | Gewicht (kg) | Opmerking\nAppels | 12 | zie tarief/kg",
+            "gewicht",
+            UNIT_QUANTITY,
+        ),
+        (
+            "Product | Gewicht (kg) | Opmerking\nAppels | 12 | prijs per kg op aanvraag",
+            None,
+            UNIT_QUANTITY,
+        ),
+        ("Appels | Gewicht | 12 kg | levering per kg", "gewicht", UNIT_QUANTITY),
+        # A header that states an amount wins over a "per" in the value or unit cell.
+        ("Product | Gewicht | Eenheid\nAppels | 12 | per kg", "gewicht", UNIT_QUANTITY),
+        ("Product | Gewicht (kg)\nAppels | 12 per kg", "gewicht", UNIT_QUANTITY),
+        # The unit cell still gives "per" when the header names no amount.
+        ("Product | Waarde | Eenheid\nAppels | 2,40 | per kg", None, UNIT_PER),
+        # A title's "per kg" says nothing about a column that names an amount.
+        ("Prijzen per kg\n\nProduct | Gewicht\nAppels | 12", "gewicht", UNIT_QUANTITY),
+        ("Prijzen per kg\n\nProduct | Aantal\nAppels | 12", "aantal", UNIT_QUANTITY),
+        ("Prijzen per kg\n\nAppels gewicht: 12", "gewicht", UNIT_QUANTITY),
+        ("Prijzen per kg\n\nProduct | Prijs\nAppels | 2,40", "prijs", UNIT_PER),
+        # "Rate" is no price word: a feed rate in kg is an amount.
+        ("Product | Feed rate (kg)\nAppels | 12", "rate", UNIT_QUANTITY),
+        ("Product | Rate per kg\nAppels | 12", "rate", UNIT_PER),
+    ],
+)
+def test_only_the_header_value_and_unit_cells_make_a_value_per_unit(text, measure, kind):
+    found = _found(text, measure, item="Appels")
+    assert (found.status, found.unit, found.unit_kind) == (USED, "kg", kind)
+
+
+def _compute(texts: list[str], measure: str | None):
+    rows = []
+    for i, text in enumerate(texts, 1):
+        found = _found(text, measure, item="Appels")
+        rows.append(
+            Row(
+                f"doc-{i:02d}",
+                found.status,
+                found.value,
+                found.currency,
+                found.unit,
+                unit_kind=found.unit_kind,
+            )
+        )
+    return compute(
+        rows,
+        ["sum"],
+        ordered=False,
+        display_decimals=2,
+        percent_decimals=1,
+        language="en",
+        measure_named=measure is not None,
+    )
+
+
+def test_a_note_per_kg_does_not_mix_a_weight_with_another_weight():
+    texts = [
+        "Product | Gewicht (kg) | Opmerking\nAppels | 12 | levering per kg",
+        "Product | Gewicht (kg)\nAppels | 15",
+    ]
+    outcome = _compute(texts, "gewicht")
+    assert (outcome.refusal, outcome.unit_kind) == (None, UNIT_QUANTITY)
+    assert outcome.results[0].value == Decimal("27")
+
+
+def test_identical_values_per_unit_and_as_an_amount_are_two_values():
+    # The same 2,40 kg as a price per kg and as a weight is not one value: ambiguous, which
+    # without a named measure refuses the calculation as measure_missing.
+    text = "Product | Prijs per kg\nAppels | 2,40\n\nProduct | Gewicht (kg)\nAppels | 2,40"
+    assert _found(text, None, item="Appels").status == AMBIGUOUS
+    outcome = _compute([text, "Product | Prijs per kg\nAppels | 2,60"], None)
+    assert (outcome.refusal, outcome.results) == (REFUSAL_MEASURE_MISSING, [])
+
+
+@pytest.mark.parametrize("measure", ["prijs", None])
+def test_a_value_whose_line_does_not_say_its_kind_agrees_with_the_table(measure):
+    # A prose line "Appels: 2,40 kg" says nothing against the table's "Prijs per kg".
+    text = "| Product | Prijs per kg |\n|---|---|\n| Appels | 2,40 |\n\nAppels: 2,40 kg"
+    found = _found(text, measure, item="Appels")
+    assert (found.status, found.value, found.unit, found.unit_kind) == (
+        USED,
+        Decimal("2.40"),
+        "kg",
+        UNIT_PER,
+    )
 
 
 @pytest.mark.parametrize(
@@ -713,6 +870,19 @@ def test_a_cell_that_is_not_a_number_gives_no_value(tmp_path, value):
 def _outcome(path: Path, measure: str | None = "price", max_rows: int = 2000):
     cfg = ParserExtensionConfig(max_rows_per_sheet=max_rows)
     return read_xlsx_value((str(path), ITEM, measure, 20), cfg, 100, 200)
+
+
+@pytest.mark.parametrize(
+    ("header", "measure", "kind"),
+    [("Prijs per kg", "prijs", UNIT_PER), ("Gewicht (kg)", "gewicht", UNIT_QUANTITY)],
+)
+def test_a_workbook_gives_the_kind_of_its_unit(tmp_path, header, measure, kind):
+    def build(sheet):
+        sheet.append(["Item", header])
+        sheet.append([ITEM, 2.4])
+
+    outcome = _outcome(_workbook(tmp_path, build), measure)
+    assert (outcome[0], outcome[1], outcome[3], outcome[5]) == (USED, "2.4", "kg", kind)
 
 
 def test_hidden_sheets_rows_and_columns_are_not_read(tmp_path):

@@ -833,6 +833,21 @@ export function isCalculationNote(value: unknown): value is CalculationNote {
 }
 
 /**
+ * What a calculation's unit stands for (CalculationSummary.unitKind):
+ *   - `per`: the values are given per that unit, such as a price per kg
+ *     ("2.40 per kg");
+ *   - `quantity`: the values are an amount of that unit, such as a weight in
+ *     kg ("2.40 kg").
+ */
+export const CALCULATION_UNIT_KINDS = ['per', 'quantity'] as const;
+export type CalculationUnitKind = (typeof CALCULATION_UNIT_KINDS)[number];
+
+/** True when `value` is a CalculationUnitKind. */
+export function isCalculationUnitKind(value: unknown): value is CalculationUnitKind {
+  return typeof value === 'string' && (CALCULATION_UNIT_KINDS as readonly string[]).includes(value);
+}
+
+/**
  * Why a calculation gave no result:
  *   - `request_unclear`: the question did not say clearly what to calculate;
  *   - `mixed_currency`, `mixed_unit`: the values are in different currencies
@@ -903,6 +918,8 @@ export interface CalculationSummary {
   results: CalculationResult[];
   currency: string | null;
   unit: string | null;
+  /** With a `unit`: whether the values are per that unit or an amount of it. Absent: not known. */
+  unitKind?: CalculationUnitKind;
   documentsUsed: number;
   documentsTotal: number;
   rows: CalculationRow[];

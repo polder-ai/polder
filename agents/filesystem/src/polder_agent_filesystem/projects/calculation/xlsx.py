@@ -73,8 +73,9 @@ TRUNCATED = "truncated"
 
 #: (path, item, measure, max_matches)
 XlsxTask = tuple[str, str, str | None, int]
-#: (status, exact value, currency, unit, excerpt); the last four are None unless ``used``.
-XlsxOutcome = tuple[str, str | None, str | None, str | None, str | None]
+#: (status, exact value, currency, unit, excerpt, unit kind); the last five are None unless
+#: ``used``.
+XlsxOutcome = tuple[str, str | None, str | None, str | None, str | None, str | None]
 
 #: The largest merged range spread over its cells; a larger one only keeps its first cell.
 _MAX_MERGED_CELLS = 10_000
@@ -295,12 +296,12 @@ def read_xlsx_value(
         _check_ooxml_expansion(path, cfg, max_file_size_mb)
         blocks, marks = workbook_blocks(path, cfg.max_rows_per_sheet, max_columns)
     except _Truncated:
-        return (TRUNCATED, None, None, None, None)
+        return (TRUNCATED, None, None, None, None, None)
     except MemoryError:
         raise
     except Exception as exc:  # one bad workbook must never end the calculation
         reraise_memory_error(exc)
-        return (UNREADABLE, None, None, None, None)
+        return (UNREADABLE, None, None, None, None, None)
     found = RowMatcher(item, measure, max_matches=max_matches).extract_blocks(
         blocks, marks, positional=True
     )
@@ -310,4 +311,5 @@ def read_xlsx_value(
         found.currency,
         found.unit,
         found.excerpt,
+        found.unit_kind,
     )

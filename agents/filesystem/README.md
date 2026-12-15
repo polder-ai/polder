@@ -474,11 +474,13 @@ routes. Calculations are a first version and **on by default**; set
    and not added to plain figures. This is read from the table header, the value's own row or
    line, titles above them, and a note anywhere that says it about the amounts ("All amounts
    x 1.000").
-3. **Result and explanation.** Code computes the figures. Two currencies or units are refused; a
-   value without a currency or unit next to values with one is left out (`currency_unknown`,
-   `unit_unknown`). With no value left the refusal is `no_values`, or `measure_missing` when the
-   request named no measure and a document held more than one value that could be meant (a
-   price per kg and a price per ton): the answer then asks to name the figure. `change` is computed only when the gateway sends `ordered: true` (the
+3. **Result and explanation.** Code computes the figures. Two currencies or units are refused, and
+   so is one unit on a per-unit basis in one counted document ("Prijs per kg") and a quantity in
+   another ("Gewicht (kg)"); a value without a currency or unit next to values with one is left out
+   (`currency_unknown`, `unit_unknown`). With no value left the refusal is `no_values`, or
+   `measure_missing` when the request named no measure and a document held more than one value
+   that could be meant (a price per kg and a price per ton): the answer then asks to name the
+   figure. `change` is computed only when the gateway sends `ordered: true` (the
    documents are in period order); otherwise it is left out with the note
    `change_order_unclear`. The gateway always writes the figures itself. With `explain` on (off
    by default), one more model call gets only the computed figures, never a document name, and
@@ -516,14 +518,26 @@ A result holds:
 - `rows`: one per document, in the request's order, with `documentId`, `status` (`used`,
   `not_found`, `ambiguous`, `ambiguous_number`, `currency_unknown`, `unit_unknown`, `scaled`,
   `unsupported_type`, `unreadable`, `truncated`, or `not_ready`), `value` (exact decimal string), `display`,
-  `currency`, `unit`, and `excerpt` (the matched row or line, at most 200 characters, for a `used`
-  row only).
+  `currency`, `unit`, `unitKind`, and `excerpt` (the matched row or line, at most 200 characters,
+  for a `used` row only). `unitKind` says what the unit stands for: `per` when the value is on a
+  per-unit basis (a price per kg: "per kg" or "/kg" in the header or line, or in the value cell
+  or the row's unit cell unless the header states an amount; a value with a currency; a header
+  that names a price, such as "Prijs" next to a unit column holding `kg`, unless the unit stands
+  right after the value; or a title's "per kg" when the value is a price, or when the unit comes
+  from the title and the header names no amount), `quantity` when the header or line says it is
+  an amount ("Gewicht", "Voorraad (kg)"), and `null` without a unit or when nothing says which
+  ("Appels: 2,40 kg"). Other cells of the row, such as a note "levering per kg", say nothing. A
+  value whose kind is `null` goes with either kind, and the gateway shows it with the kind of
+  the result; a value without a kind in a result without one, and a kind the gateway does not
+  know, show as "2.40 kg". The same value given per kg and as an amount in one document is two
+  values: `ambiguous`.
 - `results`: one per operation, with `operation`, `value` (exact decimal string), and `display`
   (the rounded number, without currency). `min` and `max` add `documentIds`, every document with
   that value. `change` is the last used value minus the first, signed (`+0.007`), with
   `fromDocumentId`, `toDocumentId`, `percent` and `percentDisplay` against the first value
   (`null` when that is 0).
-- `currency`, `unit`, `documentsUsed`, `documentsTotal`, `explanation`, and `notes`:
+- `currency`, `unit`, `unitKind` (the kind of the used rows' unit, or `null` when none says),
+  `documentsUsed`, `documentsTotal`, `explanation`, and `notes`:
   `change_order_unclear` or `change_needs_two_values` when the change was left out.
 - `refusal`: `null`, or `request_unclear`, `period_unsupported`, `too_many_documents`,
   `no_values`, `measure_missing`, `mixed_currency`, `mixed_unit`, `change_order_unclear`, or

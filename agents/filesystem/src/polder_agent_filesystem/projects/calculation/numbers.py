@@ -43,6 +43,8 @@ An ``M`` right next to a currency (``€m``, ``M€``, ``EUR m``, ``€ 12m``) m
 
 A number other than 1 after ``per`` or ``/`` ("per 100 kg", "€/1.000") is a price basis
 (:func:`price_bases`): the figure is not the price of one unit. A date ("per 15 March") is not.
+A unit after ``per`` or ``/`` alone ("per kg", "€/ton") is what a value is given per
+(:func:`per_units`), not a quantity.
 """
 
 from __future__ import annotations
@@ -107,6 +109,8 @@ MILLIONS_MARK: Final = re.compile(
     re.IGNORECASE,
 )
 _UNIT_MARKED = re.compile(rf"(?:/\s*|(?<![^\W_])per\s+|\(\s*)({_UNITS})(?![^\W_])", re.IGNORECASE)
+#: A unit after "per" or "/": what a price is given per ("per kg", "/ton", "€/kg").
+_UNIT_PER = re.compile(rf"(?:/\s*|(?<![^\W_])per\s+)({_UNITS})(?![^\W_])", re.IGNORECASE)
 _UNIT_WORD = re.compile(rf"(?<![^\W_])({_UNITS})(?![^\W_])", re.IGNORECASE)
 _LABEL_BEFORE = re.compile(r"([^\W\d_]+)\.?\s*[:#]?\s*$")
 #: A number after "per" or "/": "per 100", "/ 1.000", "per € 100".
@@ -420,6 +424,15 @@ def _without_millions(text: str) -> str:
 def marked_units(text: str) -> set[str]:
     """The units ``text`` gives something in: after ``/`` or ``per``, or in parentheses."""
     matches = _UNIT_MARKED.finditer(_without_millions(text))
+    return {code for m in matches if (code := _unit_code(m.group(1)))}
+
+
+def per_units(text: str) -> set[str]:
+    """The units ``text`` gives something per: after ``/`` or ``per`` ("Prijs per kg", "€/ton").
+
+    A unit in parentheses ("Gewicht (kg)") or right after a number ("12,5 kg") is not one.
+    """
+    matches = _UNIT_PER.finditer(_without_millions(text))
     return {code for m in matches if (code := _unit_code(m.group(1)))}
 
 

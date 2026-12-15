@@ -353,6 +353,37 @@ def test_a_number_whose_notation_the_document_does_not_decide_is_excluded(settin
     assert result["rows"][1]["value"] == "1234"
 
 
+@pytest.mark.parametrize(
+    ("header", "measure", "suffix", "kind", "unit_line"),
+    [
+        ("Prijs per kg", "prijs", "", "per", "Unit: per kg"),
+        ("Gewicht (kg)", "gewicht", "", "quantity", "Unit: kg"),
+        # Nothing says which: no kind, and the unit reads as before #452.
+        ("Kosten", "kosten", " kg", None, "Unit: kg"),
+    ],
+)
+def test_the_result_says_whether_its_unit_is_a_basis_or_a_quantity(
+    settings, client, model, header, measure, suffix, kind, unit_line
+):
+    # #452: "Average: 2.40 kg" read as a weight for a column "Prijs per kg".
+    for n, value in enumerate(["2,40", "2,60"], start=1):
+        add_document(
+            settings,
+            doc_id(n),
+            f"| Product | {header} |\n|---|---|\n| Appels | {value}{suffix} |",
+        )
+    model.request = {**REQUEST, "item": "Appels", "measure": measure, "operations": ["average"]}
+    model.explanation = "Het gemiddelde was 2,50 over 2 van de 2 documenten."
+    question = f"Wat is de gemiddelde {measure} van appels?"
+    result = _result(_events(_post(client, ids=IDS[:2], question=question, language="nl")))
+    assert result["refusal"] is None
+    assert (result["unit"], result["unitKind"]) == ("kg", kind)
+    assert [(r["unit"], r["unitKind"]) for r in result["rows"]] == [("kg", kind)] * 2
+    assert _figures(result)["average"]["display"] == "2,50"
+    figures_call = model.bodies[1]["messages"][1]["content"]
+    assert unit_line in figures_call.splitlines()
+
+
 def test_one_missing_period_is_named_not_skipped(settings, client, model):
     add_price_workbooks(settings, PRICES[:4])
     paths = ProjectStore(settings.projects).paths(PID)
@@ -367,6 +398,7 @@ def test_one_missing_period_is_named_not_skipped(settings, client, model):
         "value": None,
         "display": None,
         "unit": None,
+        "unitKind": None,
         "currency": None,
         "excerpt": None,
     }

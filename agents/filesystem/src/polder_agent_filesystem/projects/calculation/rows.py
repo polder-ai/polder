@@ -62,9 +62,17 @@ The document's outcome (:meth:`RowMatcher.extract_blocks`):
   anywhere in its row), a title contradicts the unit of the header
   or row, or the titles name two units and neither header nor row says which;
 - ``currency_unknown``: the same two cases for the currency;
-- ``used``: one value, with its currency and unit.
+- ``used``: one value, with its currency and unit, and what kind of unit that is
+  (:meth:`_Candidate.unit_kind`): ``per`` when the value is given per that unit (a price per
+  kg: the unit after ``per`` or ``/`` in the header, line or value; a value with a currency;
+  a header that names a price, "Prijs" next to a ``Unit`` column holding ``kg``, unless the
+  unit stands right after the value; a title's "per kg" when the unit comes from the title or
+  the value is a price), ``quantity`` when the header or line says it is an amount of it
+  ("Gewicht", "Voorraad (kg)"), and no kind when nothing says ("Appels: 2,40 kg").
 
-Candidates that agree exactly (a value repeated on two pages) count as one. Text in a document
+Candidates that agree exactly (a value repeated on two pages) count as one; so do candidates
+that differ only in the kind of their unit when one of them has none. A price per kg and an
+amount of kg disagree. Text in a document
 is only ever data here: nothing in it changes what is looked for, and a sentence naming the
 item with other words around it is never a candidate.
 """
@@ -91,6 +99,7 @@ from polder_agent_filesystem.projects.calculation.numbers import (
     is_quantity,
     marked_units,
     number_marks,
+    per_units,
     price_bases,
     states_value,
     units_in,
@@ -101,6 +110,8 @@ from polder_agent_filesystem.projects.calculation.vocabulary import (
     CURRENCY_WORDS,
     MONETARY_WORDS,
     PERIOD_WORDS,
+    PRICE_WORDS,
+    QUANTITY_WORDS,
     SLASH_ABBREVIATIONS,
     STOP_WORDS,
     SYNONYM_GROUPS,
@@ -119,6 +130,10 @@ SCALED: Final = "scaled"
 UNREADABLE: Final = "unreadable"
 UNIT_UNKNOWN: Final = "unit_unknown"
 CURRENCY_UNKNOWN: Final = "currency_unknown"
+
+#: Kinds of a value's unit: given per that unit (a price per kg), or an amount of it (a weight).
+UNIT_PER: Final = "per"
+UNIT_QUANTITY: Final = "quantity"
 
 #: The longest excerpt a row carries.
 EXCERPT_CHARS: Final = 200
@@ -286,17 +301,22 @@ _TIME_SPAN_NEXT = re.compile(rf"\s*(?:{'|'.join(TIME_SPAN_WORDS)})(?![^\W_])", r
 
 @dataclass(frozen=True)
 class TitleStatement:
-    """What titles say about the figures below them: units, currencies, a price basis."""
+    """What titles say about the figures below them: units, currencies, a price basis.
+
+    ``per_units``: the units the figures are given per ("All prices in EUR per kg").
+    """
 
     units: frozenset[str] = frozenset()
     currencies: frozenset[str] = frozenset()
     basis: bool = False
+    per_units: frozenset[str] = frozenset()
 
     def __or__(self, other: TitleStatement) -> TitleStatement:
         return TitleStatement(
             self.units | other.units,
             self.currencies | other.currencies,
             self.basis or other.basis,
+            self.per_units | other.per_units,
         )
 
 
@@ -324,7 +344,9 @@ def title_statement(text: str) -> TitleStatement:
             code for m in _TITLE_CURRENCY.finditer(text) for code in currencies_in(m.group())
         }
     basis = any(not _TIME_SPAN_NEXT.match(text, end) for _, end in price_bases(text))
-    return TitleStatement(frozenset(marked_units(text)), frozenset(currencies), basis)
+    return TitleStatement(
+        frozenset(marked_units(text)), frozenset(currencies), basis, frozenset(per_units(text))
+    )
 
 
 def _under_title(
@@ -472,6 +494,21 @@ def _prices_a_quantity(cell: Cell, column_label: str, *, labeled: bool) -> bool:
     return not labeled and is_quantity(text)
 
 
+def _names_price(text: str) -> bool:
+    """True when ``text`` names a price ("Prijs", "Kosten"), which is given per a unit."""
+    return any(w in PRICE_WORDS for w in words(text))
+
+
+def _names_quantity(text: str) -> bool:
+    """True when ``text`` names an amount ("Gewicht", "Voorraad"), which is not per a unit."""
+    return any(w in QUANTITY_WORDS for w in words(text))
+
+
+def _bracketed_units(text: str) -> set[str]:
+    """The units ``text`` names in parentheses ("Gewicht (kg)"), not after "per" or "/"."""
+    return marked_units(text) - per_units(text)
+
+
 def _excerpt(text: str) -> str:
     return " ".join(text.split())[:EXCERPT_CHARS]
 
@@ -505,13 +542,18 @@ Block = list[Line]
 
 @dataclass(frozen=True)
 class Extraction:
-    """What one document gives: a status, and for ``used`` a value with its labels."""
+    """What one document gives: a status, and for ``used`` a value with its labels.
+
+    ``unit_kind``: :data:`UNIT_PER` or :data:`UNIT_QUANTITY` with a ``unit``; None without
+    one, or when nothing in the document says which.
+    """
 
     status: str
     value: Decimal | None = None
     currency: str | None = None
     unit: str | None = None
     excerpt: str | None = None
+    unit_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -528,6 +570,15 @@ class _Candidate:
     currencies: frozenset[str] = frozenset()  # likewise every currency
     unit_unknown: bool = False  # a price basis, or a title that disagrees
     currency_unknown: bool = False
+    per_units: frozenset[str] = frozenset()  # units its header and line name after "per", "/"
+    # Likewise its value cell and the row's unit cell: a header that states an amount wins.
+    cell_per_units: frozenset[str] = frozenset()
+    title_per_units: frozenset[str] = frozenset()  # likewise the titles above it
+    unit_from_title: bool = False  # its unit is the one a title names
+    unit_in_number: bool = False  # its unit stands right after the value ("12 kg")
+    priced: bool = False  # its header (or line) names a price: "Prijs", "Kosten"
+    quantity_units: frozenset[str] = frozenset()  # units in parentheses: "Gewicht (kg)"
+    names_quantity: bool = False  # its header (or line) names an amount: "Gewicht"
 
     def under(self, titles: TitleStatement) -> _Candidate:
         """This candidate with what the titles above it say (a percentage has no unit)."""
@@ -541,7 +592,44 @@ class _Candidate:
             currency=currency,
             unit_unknown=self.unit_unknown or unit_unknown or titles.basis,
             currency_unknown=currency_unknown,
+            title_per_units=self.title_per_units | titles.per_units,
+            unit_from_title=self.unit_from_title or (self.unit is None and unit is not None),
         )
+
+    def unit_kind(self) -> str | None:
+        """:data:`UNIT_PER`, :data:`UNIT_QUANTITY`, or None when nothing says which.
+
+        Per its unit: the unit stands after "per" or "/" in its header or line; it does so in
+        its value cell or the row's unit cell ("Eenheid | per kg") and the header does not
+        state an amount ("Gewicht (kg)"); it has a currency (money is never a number of kg);
+        its header or line names a price and the unit does not stand right after the value
+        ("Kosten" over "12 kg" says nothing); or a title gives the figures per the unit and
+        the value is a price, or the unit is the title's and the header names no amount
+        ("Prijzen per kg" says nothing about a column "Voorraad (kg)" or "Gewicht"). An amount
+        of it: the header or line names an amount, or the unit in parentheses, and no price.
+        None without a unit; a percentage is a quantity. Other cells of the row ("levering per
+        kg" in a notes column) say nothing.
+        """
+        if self.unit is None:
+            return None
+        if self.unit == "%":
+            return UNIT_QUANTITY
+        priced = bool(self.currency) or self.priced
+        states_amount = self.names_quantity or self.unit in self.quantity_units
+        if (
+            self.unit in self.per_units
+            or (self.unit in self.cell_per_units and not states_amount)
+            or self.currency
+            or (self.priced and not self.unit_in_number)
+            or (
+                self.unit in self.title_per_units
+                and (priced or (self.unit_from_title and not self.names_quantity))
+            )
+        ):
+            return UNIT_PER
+        if not priced and states_amount:
+            return UNIT_QUANTITY
+        return None
 
     def key(self) -> tuple[object, ...]:
         return (
@@ -843,7 +931,9 @@ class RowMatcher:
         currency = (
             number.currency or _single(currencies_in(label)) or _single(currencies_in(row_text))
         )
-        row_unit = self._row_unit(row, item_columns)
+        # What the value is about: its header, or the row when the row names the measure.
+        about = label or (row_text if self.has_measure else "")
+        row_unit, unit_cells = self._row_unit(row, item_columns)
         unit = number.unit or _single(units_in(label)) or row_unit
         units = units_in(label) | {u for u in (number.unit, row_unit) if u}
         currencies = currencies_in(label) | currencies_in(row_text)
@@ -878,19 +968,37 @@ class RowMatcher:
             or any(
                 _is_only_basis(other.text) for c, other in enumerate(row) if c not in item_columns
             ),
+            # Only the header and the cells that give the value and its unit (or the row when
+            # it names the measure): a note "levering per kg" says nothing about the value.
+            per_units=frozenset(per_units(label)),
+            cell_per_units=frozenset(
+                per_units(cell.text)
+                .union(*(per_units(text) for text in unit_cells))
+                .union(set() if label else per_units(about))
+            ),
+            unit_in_number=number.unit is not None,
+            priced=_names_price(about),
+            quantity_units=frozenset(_bracketed_units(label)),
+            names_quantity=_names_quantity(about),
         )
 
     @staticmethod
-    def _row_unit(row: tuple[Cell, ...], skip: set[int]) -> str | None:
-        """A unit the row names in a cell of its own (a ``Unit`` column holding ``kg``)."""
+    def _row_unit(row: tuple[Cell, ...], skip: set[int]) -> tuple[str | None, list[str]]:
+        """A unit the row names in a cell of its own (a ``Unit`` column holding ``kg``).
+
+        With the texts of the cells that name it, which can say "per kg".
+        """
         found: set[str] = set()
+        texts: list[str] = []
         for column, cell in enumerate(row):
             if column in skip or cell.number is not None or not cell.text:
                 continue
             text = normalize(cell.text).removeprefix("per ").lstrip("/ ").strip()
             if text in UNIT_WORDS:
                 found.add(UNIT_WORDS[text])
-        return _single(found)
+                texts.append(cell.text)
+        unit = _single(found)
+        return unit, texts if unit else []
 
     # --- prose ----------------------------------------------------------------------------
 
@@ -984,6 +1092,11 @@ class RowMatcher:
             units=frozenset(units),
             currencies=frozenset(currencies),
             unit_unknown=bool(bases or price_bases(header)),
+            per_units=frozenset(per_units(rest) | per_units(header)),
+            unit_in_number=token.unit is not None,
+            priced=_names_price(without_numbers) or _names_price(header),
+            quantity_units=frozenset(_bracketed_units(without_numbers) | _bracketed_units(header)),
+            names_quantity=_names_quantity(without_numbers) or _names_quantity(header),
         )
 
     # --- the document ---------------------------------------------------------------------
@@ -1071,11 +1184,23 @@ class RowMatcher:
 
     @staticmethod
     def _decide(candidates: list[_Candidate]) -> Extraction:
+        """The document's one value, or why there is none.
+
+        Candidates that agree in value, currency, unit and flags are one value. A candidate
+        without a unit kind takes the kind of the others; one tagged per and one tagged
+        quantity are two values, even when the numbers are identical ("Prijs per kg | 2,40"
+        and "Gewicht (kg) | 2,40"): ``ambiguous``, which without a named measure the
+        calculation turns into ``measure_missing``.
+        """
         if not candidates:
             return Extraction(NOT_FOUND)
         if any(c.unreadable for c in candidates):
             return Extraction(UNREADABLE)
         if len({c.key() for c in candidates}) > 1:
+            return Extraction(AMBIGUOUS)
+        # The same value with and without a kind is one value; per and quantity are two.
+        kinds = {c.unit_kind() for c in candidates} - {None}
+        if len(kinds) > 1:
             return Extraction(AMBIGUOUS)
         only = candidates[0]
         if only.several:
@@ -1088,4 +1213,5 @@ class RowMatcher:
             return Extraction(UNIT_UNKNOWN)
         if only.currency_unknown:
             return Extraction(CURRENCY_UNKNOWN)
-        return Extraction(USED, only.value, only.currency, only.unit, only.excerpt)
+        kind = next(iter(kinds), None)
+        return Extraction(USED, only.value, only.currency, only.unit, only.excerpt, kind)

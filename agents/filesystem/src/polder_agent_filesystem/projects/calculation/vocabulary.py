@@ -90,6 +90,50 @@ MONETARY_WORDS: Final = frozenset(
     }
 )
 
+#: Words that name a price, which is always given per a unit: under "Prijs" next to a unit
+#: ``kg`` a value is a price per kg. An explicit list: a new word in MONETARY_WORDS does not
+#: join it by itself. Not "amount" or "omzet": "Omzet (kg)" is a quantity; nor "rate": "Feed
+#: rate (kg)" is an amount, and a rate in money names its currency.
+PRICE_WORDS: Final = frozenset(
+    {
+        # en
+        "price",
+        "prices",
+        "cost",
+        "costs",
+        "fee",
+        "fees",
+        # nl
+        "prijs",
+        "prijzen",
+        "tarief",
+        "tarieven",
+        "kosten",
+        "kost",
+        "kostprijs",
+        "vergoeding",
+    }
+)
+
+#: Words that name an amount of a unit: under "Gewicht" a value with ``kg`` is a weight, not a
+#: price per kg.
+QUANTITY_WORDS: Final = frozenset(
+    {
+        # en
+        "quantity",
+        "quantities",
+        "qty",
+        "volume",
+        "weight",
+        "stock",
+        # nl
+        "aantal",
+        "hoeveelheid",
+        "gewicht",
+        "voorraad",
+    }
+)
+
 #: Currency symbols, by the ISO code they stand for.
 CURRENCY_SYMBOLS: Final = {"€": "EUR", "$": "USD", "£": "GBP"}
 

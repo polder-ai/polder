@@ -626,6 +626,99 @@ describe('buildCalculationAnswer', () => {
   });
 });
 
+describe('a unit per kg or a quantity in kg (#452)', () => {
+  const targets: CalculationTarget[] = [
+    { id: doc(1), name: 'appels-1.md' },
+    { id: doc(2), name: 'appels-2.md' },
+  ];
+
+  /** "Prijs per kg" (or "Gewicht (kg)") with Appels 2,40 and 2,60, no currency. */
+  function appels(unitKind?: 'per' | 'quantity', currency: string | null = null) {
+    const kind = unitKind === undefined ? {} : { unitKind };
+    const rows: AgentCalculationRow[] = ['2.40', '2.60'].map((value, i) => ({
+      documentId: doc(i + 1),
+      status: 'used',
+      value,
+      unit: 'kg',
+      ...kind,
+      currency,
+      excerpt: `| Appels | ${value.replace('.', ',')} |`,
+    }));
+    return result({
+      request: { item: 'appels', measure: 'prijs', operations: ['average', 'change'] },
+      rows,
+      results: [
+        { operation: 'average', value: '2.5', display: '2.50' },
+        {
+          operation: 'change',
+          value: '0.2',
+          display: '+0.20',
+          fromDocumentId: doc(1),
+          toDocumentId: doc(2),
+        },
+      ],
+      currency,
+      unit: 'kg',
+      ...kind,
+      documentsUsed: 2,
+      documentsTotal: 2,
+    });
+  }
+
+  it('shows a value per kg as "2.40 per kg" (nl "2,40 per kg"), never as a weight', () => {
+    const en = buildCalculationAnswer(appels('per'), targets, PID, 'en');
+    expect(en.text).toContain('- Average: **2.50 per kg**');
+    expect(en.text).toContain('- Change from appels-1.md to appels-2.md: **+0.20 per kg**');
+    expect(en.text).toContain('| appels-1.md | 2.40 per kg | [prj-0-0] |');
+    expect(en.text).not.toMatch(/\d kg/);
+    expect(en.summary.unitKind).toBe('per');
+
+    const nl = buildCalculationAnswer(
+      { ...appels('per'), results: [{ operation: 'average', value: '2.5', display: '2,50' }] },
+      targets,
+      PID,
+      'nl',
+    );
+    expect(nl.text).toContain('- Gemiddelde: **2,50 per kg**');
+    expect(nl.text).toContain('| appels-2.md | 2,60 per kg | [prj-1-0] |');
+  });
+
+  it('shows the value of a row without an excerpt per kg in its snippet too', () => {
+    const plain = appels('per');
+    plain.rows = plain.rows.map((row) => ({ ...row, excerpt: null }));
+    const answer = buildCalculationAnswer(plain, targets, PID, 'en');
+    expect(answer.snippets.map((s) => s.text)).toEqual(['2.40 per kg', '2.60 per kg']);
+  });
+
+  it('still shows a quantity, or a result without a kind (an older agent), as "2.40 kg"', () => {
+    for (const kind of ['quantity', undefined] as const) {
+      const answer = buildCalculationAnswer(appels(kind), targets, PID, 'en');
+      expect(answer.text).toContain('- Average: **2.50 kg**');
+      expect(answer.text).toContain('| appels-1.md | 2.40 kg | [prj-0-0] |');
+      expect(answer.text).not.toContain('per kg');
+      expect(answer.summary.unitKind).toBe(kind);
+    }
+  });
+
+  it('shows a row without a kind of its own with the kind of the result', () => {
+    const mixed = appels('per');
+    mixed.rows = mixed.rows.map((row, i) =>
+      i === 0 ? row : { ...row, unitKind: undefined, excerpt: null },
+    );
+    const answer = buildCalculationAnswer(mixed, targets, PID, 'en');
+    expect(answer.text).toContain('| appels-2.md | 2.60 per kg | [prj-1-0] |');
+    expect(answer.snippets[1]?.text).toBe('2.60 per kg');
+  });
+
+  it('keeps "€ 2.40 / kg" for a price with a currency, and "5%" for a percentage', () => {
+    const euro = buildCalculationAnswer(appels('per', 'EUR'), targets, PID, 'en');
+    expect(euro.text).toContain('- Average: **€ 2.50 / kg**');
+    expect(euro.text).toContain('| appels-1.md | € 2.40 / kg | [prj-0-0] |');
+    const percent = buildCalculationAnswer({ ...appels('per'), unit: '%' }, targets, PID, 'en');
+    expect(percent.text).toContain('- Average: **2.50%**');
+  });
+});
+
 describe('formatting helpers', () => {
   it('formats exact decimals with the separators of the language, digits unchanged', () => {
     expect(formatDecimal('1234567.0100', 'en')).toBe('1,234,567.0100');

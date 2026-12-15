@@ -24,6 +24,7 @@ from polder_agent_filesystem.projects.calculation.numbers import (
     format_is_scaled,
     from_cell,
     number_marks,
+    per_units,
     price_bases,
     read_digits,
     with_decimals,
@@ -87,6 +88,23 @@ def test_no_float_ever_sneaks_in():
 )
 def test_what_counts_as_a_number(text, values):
     assert [t.value for t in find_numbers(text, None)] == values
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Prijs per kg", {"kg"}),
+        ("Prijs/kg", {"kg"}),
+        ("€ / ton", {"t"}),
+        ("2,40 per kg", {"kg"}),
+        ("Gewicht (kg)", set()),
+        ("12,5 kg", set()),
+        ("Prijs per 100 kg", set()),
+        ("Omzet €m", set()),
+    ],
+)
+def test_a_unit_after_per_or_a_slash_is_what_a_value_is_given_per(text, expected):
+    assert per_units(text) == expected
 
 
 def test_currencies_and_units_next_to_a_number():
