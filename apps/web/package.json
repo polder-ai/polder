@@ -5,7 +5,7 @@
   "description": "Polder web app (Angular): chat over the local agents, document analysis, and access administration.",
   "scripts": {
     "dev": "ng serve",
-    "build": "ng build && node scripts/precompress.mjs",
+    "build": "ng build && node scripts/check-no-bare-elkjs.mjs && node scripts/precompress.mjs",
     "lint": "eslint \"src/**/*.ts\"",
     "test": "ng test --watch=false && node --test scripts/precompress.test.mjs"
   },

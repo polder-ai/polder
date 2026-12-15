@@ -1,0 +1,10 @@
+{
+  "name": "elkjs",
+  "version": "0.0.0-polder-stub",
+  "private": true,
+  "description": "Stand-in for elkjs (1.5 MB, EPL-2.0 OR GPL-3.0-or-later): the ELK layout always fails. See ../../angular.json and pnpm-workspace.yaml (#362).",
+  "type": "module",
+  "exports": {
+    "./lib/elk.bundled.js": "./lib/elk.bundled.js"
+  }
+}

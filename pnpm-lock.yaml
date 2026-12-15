@@ -11,7 +11,7 @@ overrides:
   glob@>=9.0.0 <14.0.6: '>=14.0.6 <15'
   minimatch@>=7.0.0 <11.0.10: '>=11.0.10 <12'
   css-what@<8.1.0: '>=8.1.0 <9'
-  elkjs: '-'
+  elkjs: link:apps/web/vendor/elkjs-stub
 
 importers:
 
@@ -10094,6 +10094,7 @@ snapshots:
       dagre-d3-es: 7.0.14
       dayjs: 1.11.23
       dompurify: 3.5.1
+      elkjs: link:apps/web/vendor/elkjs-stub
       es-toolkit: 1.53.1
       katex: 0.18.10
       khroma: 2.1.0

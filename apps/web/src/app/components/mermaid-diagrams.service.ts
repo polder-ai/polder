@@ -8,9 +8,11 @@
  *
  * Loading: mermaid and DOMPurify are dynamic imports, so they ship as their own chunks (bundled,
  * no CDN) and load the first time an answer holds a closed Mermaid block. No font or icon pack
- * is registered. Its optional ELK layout is not shipped (`elkjs` is removed in
- * pnpm-workspace.yaml and external in angular.json): a diagram that asks for it fails to load
- * that chunk and stays code.
+ * is registered. Its optional ELK layout is not shipped: pnpm-workspace.yaml replaces `elkjs`
+ * with the stub in apps/web/vendor/elkjs-stub, whose `layout()` rejects. The default layouts
+ * never call it; a diagram that asks for ELK fails to render and stays code. (An external
+ * `elkjs` left a bare specifier in a chunk, which the browser cannot resolve, so no flowchart or
+ * ER diagram rendered. `scripts/check-no-bare-elkjs.mjs` guards the build against that.)
  *
  * The source is untrusted: it comes from documents and from the model. Mermaid lays out in a
  * temporary element of the live page, before DOMPurify sees its output, and some of its syntax
