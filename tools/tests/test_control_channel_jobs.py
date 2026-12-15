@@ -8,7 +8,6 @@ what reaches it.
 
 from __future__ import annotations
 
-import contextlib
 import http.client
 import json
 from typing import Any
@@ -200,18 +199,34 @@ def test_the_setup_routes_refuse_a_browser_even_with_the_token(channel, method, 
     assert channel.controller.calls == []
 
 
-def test_a_job_body_over_the_cap_is_refused_unread(channel):
-    # The refusal comes before the body is read, so a client that has already sent the whole
-    # body may see the 413 or, once the server closes with data unread, a connection reset
-    # (Windows and Linux both do that; which arrives first is a race). Either way the controller
-    # must not be reached and the channel must keep serving.
-    big = _json({"kind": "import-pack", "args": {"path": "x" * MAX_BODY_BYTES}})
+@pytest.mark.parametrize("send_body", [False, True], ids=["headers-only", "with-body"])
+def test_a_job_body_over_the_cap_is_refused_unread(channel, send_body):
+    # The refusal comes before the body is read. A client that sent only the headers must get
+    # the 413. A client that has already sent the body may then see the 413 or, once the server
+    # closes with data unread, a connection reset: Windows (ConnectionAbortedError /
+    # ConnectionResetError) and Linux both do that, and which one arrives first is a race.
+    # Either way the controller must not be reached and the channel must keep serving.
+    size = MAX_BODY_BYTES + 1
+    connection = http.client.HTTPConnection("127.0.0.1", channel.port, timeout=10)
     status = None
-    # A reset by the refusing server before the response could be read leaves status at None.
-    with contextlib.suppress(ConnectionError):
-        status, _ = _request(channel, "POST", "/jobs", big)
+    try:
+        connection.putrequest("POST", "/jobs")
+        connection.putheader("Authorization", f"Bearer {TOKEN}")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(size))
+        connection.endheaders()
+        if send_body:
+            connection.send(b"x" * size)
+        status = connection.getresponse().status
+    except (ConnectionError, http.client.RemoteDisconnected):
+        pass  # reset by the refusing server before the response could be read
+    finally:
+        connection.close()
 
-    assert status in (None, 413)
+    if send_body:
+        assert status in (None, 413)
+    else:
+        assert status == 413
     assert channel.controller.calls == []
     assert _request(channel, "GET", "/status")[0] == 200, "the channel keeps serving"
 

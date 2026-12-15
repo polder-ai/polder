@@ -63,6 +63,10 @@ def test_a_reserved_id_is_a_warning_that_names_the_file(installation):
     assert "agents/fusion/agent.yaml is skipped" in check.text
     assert "reserved" in check.text
     assert str(path) in check.fix
+    assert check.fix.startswith(f"Correct {path} (or remove the folder ")
+    [line] = [x for x in doctor.render([check])[0] if "Fix:" in x]
+    assert "Fix: Correct " in line
+    assert "Fix: Fix" not in line
 
 
 @pytest.mark.parametrize(

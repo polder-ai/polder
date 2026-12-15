@@ -796,7 +796,7 @@ def _agent_manifests(installation: Installation) -> list[Check]:
                 Check(
                     WARN,
                     f"agents/{entry.name}/agent.yaml is skipped: {problem}.",
-                    f"Fix {manifest} (or remove the folder {entry}); until then the gateway "
+                    f"Correct {manifest} (or remove the folder {entry}); until then the gateway "
                     "does not query this agent.",
                 )
             )
