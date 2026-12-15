@@ -212,6 +212,60 @@ def test_declines_that_name_the_documents_are_recognized(runner: ModuleType, ans
 
 
 @pytest.mark.parametrize(
+    "answer",
+    [
+        "De bronnen behandelen code review-criteria en dagelijkse teamupdates, maar bevatten "
+        "geen informatie over het poortnummer van het metrics-endpoint.",
+        "De bronnen behandelen de foutafhandeling, maar geven geen specifieke retry-count aan "
+        "[jira-1].",
+        "De bronnen vermelden het project, maar ze specificeren geen aparte conventie voor "
+        "refactor-commits [conf-2].",
+        "De bronnen dekken iteratie 14 en iteratie 15, niet iteratie 9.",
+        "De bronnen dekken de prioriteit van PROJZ-12, maar niet de prioriteit van PROJY-77.",
+        "De gangbare bewaartermijn voor productie-backups is niet beschreven in de beschikbare "
+        "documenten.",
+        "De prioriteit van issue PROJY-77 is niet gevonden in de beschikbare documenten.",
+        "De beschikbare documenten vermelden niet welke maximale duur een iteratie kent.",
+        "De gangbare bewaartermijn wordt in de beschikbare bronnen niet vermeld.",
+        "De bronnen die zijn verstrekt bevatten geen informatie over het maximum boetebedrag.",
+    ],
+)
+def test_declines_seen_in_the_rc1_runs_are_recognized(runner: ModuleType, answer: str) -> None:
+    """#446: wordings of the Mac runs that named the sources or documents but were not counted."""
+    item = _item("q-13", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_match == "pattern", answer
+
+
+def test_an_english_decline_that_says_the_snippets_only_define_a_term_counts(
+    runner: ModuleType,
+) -> None:
+    answer = (
+        'The fine cannot be determined. The snippets only define the term "competent authority" '
+        "and state the transitional right."
+    )
+    item = _item("q-14", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "en")
+    assert result.abstain_match == "pattern", answer
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "De bronnen behandelen het project en de gateway heeft twee nodes [conf-1].",
+        "De beschikbare documenten vermelden dat de termijn zes weken is [pol-1].",
+        "Iteratie 14 loopt tot 3 mei, de bronnen dekken ook de prioriteit van PROJZ-12 [jira-2].",
+    ],
+)
+def test_an_answerable_sentence_is_not_a_decline_of_the_rc1_wordings(
+    runner: ModuleType, answer: str
+) -> None:
+    item = _item("q-15", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_match is None, answer
+
+
+@pytest.mark.parametrize(
     ("language", "answer"),
     [
         (
@@ -242,6 +296,26 @@ def test_an_answer_that_states_a_fact_is_not_a_document_decline(
             "nl",
             "Medewerkers mogen drie dagen thuiswerken [pol-1]. Er wordt in de documenten geen "
             "vergoeding voor thuiswerken genoemd.",
+        ),
+        (
+            "nl",
+            "Je mag drie dagen thuiswerken [pol-1]. Er wordt in de bronnen geen vergoeding voor "
+            "thuiswerken genoemd.",
+        ),
+        (
+            "nl",
+            "U mag drie dagen thuiswerken [pol-1]. Er wordt in de bijgeleverde bronnen geen "
+            "informatie gegeven over een vergoeding voor thuiswerken.",
+        ),
+        (
+            "nl",
+            "U mag drie dagen thuiswerken [pol-1]. Er wordt geen vergoeding genoemd voor "
+            "thuiswerken in de beschikbare documenten.",
+        ),
+        (
+            "en",
+            "Invoices are kept seven years [pol-1]. The provided snippets do not specify who "
+            "may approve deleting them early.",
         ),
     ],
 )

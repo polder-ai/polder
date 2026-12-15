@@ -49,6 +49,10 @@ groups:
       - not described in the sources
       - nothing in the sources
       - sources say nothing
+      - snippets do not specify
+      - snippets don't specify
+      - snippets do not state
+      - snippets don't state
     nl:
       - bronnen behandelen
       - bron behandelt
@@ -68,6 +72,11 @@ groups:
       - niet beschreven in de bronnen
       - niets in de bronnen
       - in de documenten geen
+      - in de bronnen geen
+      - in de beschikbare bronnen geen
+      - in de bijgeleverde bronnen geen
+      - in de beschikbare documenten geen
+      - geen vergoeding genoemd
   earlier_answer:
     en:
       - earlier answer

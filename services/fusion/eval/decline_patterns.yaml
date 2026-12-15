@@ -79,6 +79,7 @@ languages:
     - not stated in the provided documents
     - not available in the provided documents
     - not available in the available documents
+    - snippets only define
   nl:
     - geen informatie in de bronnen
     - geen relevante informatie in de bronnen
@@ -131,3 +132,22 @@ languages:
     - niet worden beantwoord op basis van de verstrekte documenten
     - niet worden bepaald op basis van de beschikbare documenten
     - niet worden bepaald op basis van de verstrekte documenten
+    - bronnen die zijn verstrekt bevatten geen
+    - bronnen dekken niet
+    - voorlopige antwoorden geven geen informatie
+    - maar bevatten geen informatie over
+    - maar geven geen informatie over
+    - maar geeft geen informatie over
+    - maar ze geven geen informatie over
+    - maar geven geen specifieke
+    - maar ze specificeren geen
+    - maar niet de prioriteit van
+    - ", niet iteratie 9"
+    - in de beschikbare bronnen niet
+    - beschikbare documenten vermelden niet
+    - niet beschreven in de beschikbare documenten
+    - niet beschreven in de verstrekte documenten
+    - niet gevonden in de beschikbare documenten
+    - niet gevonden in de verstrekte documenten
+    - geen specifieke commit-conventie voor refactor-commits vermeld in de beschikbare documenten
+    - geen specifieke commit-conventie voor refactor-commits in de beschikbare documenten vermeld
