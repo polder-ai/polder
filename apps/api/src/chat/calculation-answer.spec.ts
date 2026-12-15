@@ -523,6 +523,89 @@ describe('buildCalculationAnswer', () => {
     ).toBe(`None of the 13 documents in this project gives a value for the item.\n\n${NOTES.en}`);
   });
 
+  it('lists the documents with a figure that was left out when no document gave a value', () => {
+    const targets: CalculationTarget[] = [
+      { id: doc(1), name: 'prices-a.md' },
+      { id: doc(2), name: 'prices-b.xlsx' },
+      { id: doc(3), name: 'delivery.txt' },
+      { id: doc(4), name: 'other.md' },
+    ];
+    const blank = { value: null, unit: null, currency: null, excerpt: null };
+    const rows: AgentCalculationRow[] = [
+      { documentId: doc(1), status: 'not_found', ...blank },
+      { documentId: doc(2), status: 'unit_unknown', ...blank },
+      { documentId: doc(3), status: 'ambiguous', ...blank },
+      { documentId: doc(4), status: 'not_found', ...blank },
+    ];
+    const over = {
+      refusal: 'no_values' as const,
+      request: { item: 'oats', measure: null, operations: ['average' as const] },
+      rows,
+      results: [],
+    };
+    const en = buildCalculationAnswer(result(over), targets, PID, 'en');
+    expect(en.text).toBe(
+      'None of the 4 documents in this project gives a value for oats. Not used: ' +
+        `prices-b.xlsx (${CALCULATION_TEXTS.en.reasons.unit_unknown}), ` +
+        `delivery.txt (${CALCULATION_TEXTS.en.reasons.ambiguous}).\n\n${NOTES.en}`,
+    );
+    expect(en.text).not.toContain('prices-a');
+    expect(en.text).not.toContain('other.md');
+    const nl = buildCalculationAnswer(result(over), targets, PID, 'nl');
+    expect(nl.text).toBe(
+      'Geen van de 4 documenten in dit project geeft een waarde voor oats. Niet gebruikt: ' +
+        `prices-b.xlsx (${CALCULATION_TEXTS.nl.reasons.unit_unknown}), ` +
+        `delivery.txt (${CALCULATION_TEXTS.nl.reasons.ambiguous}).\n\n${NOTES.nl}`,
+    );
+    // Only not_found rows: nothing to add.
+    const plain = buildCalculationAnswer(
+      result({ ...over, rows: rows.map((r) => ({ ...r, status: 'not_found' as const })) }),
+      targets,
+      PID,
+      'en',
+    );
+    expect(plain.text).toBe(
+      `None of the 4 documents in this project gives a value for oats.\n\n${NOTES.en}`,
+    );
+  });
+
+  it('lists the left-out documents for change_needs_two_values, not for other refusals', () => {
+    const targets: CalculationTarget[] = [
+      { id: doc(1), name: 'p1.md' },
+      { id: doc(2), name: 'p2.md' },
+    ];
+    const rows: AgentCalculationRow[] = [
+      { documentId: doc(1), status: 'used', value: '1', unit: null, currency: null, excerpt: null },
+      {
+        documentId: doc(2),
+        status: 'scaled',
+        value: null,
+        unit: null,
+        currency: null,
+        excerpt: null,
+      },
+    ];
+    const over = {
+      rows,
+      results: [],
+      request: { item: 'oats', measure: null, operations: ['change' as const] },
+    };
+    const change = buildCalculationAnswer(
+      result({ ...over, refusal: 'change_needs_two_values' }),
+      targets,
+      PID,
+      'en',
+    );
+    expect(change.text).toContain(`Not used: p2.md (${CALCULATION_TEXTS.en.reasons.scaled}).`);
+    const mixed = buildCalculationAnswer(
+      result({ ...over, refusal: 'mixed_unit' }),
+      targets,
+      PID,
+      'en',
+    );
+    expect(mixed.text).not.toContain('Not used');
+  });
+
   it('asks to name the figure when the question named none (measure_missing), in en and nl', () => {
     const { targets } = thirteen();
     const noMeasure = result({

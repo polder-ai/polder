@@ -20,7 +20,9 @@
  *   4. "Used 12 of 13 documents. Not used: name (reason)."
  *
  * A refusal (mixed currencies, no values, an unclear question …) is one sentence instead, with
- * no figures and no table.
+ * no figures and no table. When no document gave a value (or too few for a change), the sentence
+ * is followed by "Not used: name (reason)." for the documents that had a figure the agent could
+ * not use; documents that do not mention the item are not listed.
  *
  * Every answer, a refusal too, ends with an italic note that calculations are a first version.
  *
@@ -33,6 +35,7 @@
 import {
   type CalculationOperation,
   type CalculationResult,
+  type CalculationRefusal,
   type CalculationRow,
   type CalculationSummary,
   type Citation,
@@ -285,7 +288,7 @@ export function buildCalculationAnswer(
   if (result.refusal !== null) {
     summary.refusal = result.refusal;
     const refusal = fillText(texts.refusals[result.refusal], { item, total: String(total) });
-    const text = `${refusal}\n\n${firstVersionNote(language)}`;
+    const text = `${refusal}${leftOutAfterRefusal(result.refusal, rows, names, language)}\n\n${firstVersionNote(language)}`;
     return { text, snippets: [], citations: [], summary };
   }
 
@@ -366,14 +369,48 @@ function coverageLine(
 ): string {
   const texts = CALCULATION_TEXTS[language];
   const coverage = fillText(texts.coverage, { used: String(used), total: String(total) });
-  const notUsed = rows
-    .filter((row) => !(row.status === 'used' && row.value !== null))
-    .map((row) => {
-      const reason = row.status === 'used' ? texts.reasons.unreadable : texts.reasons[row.status];
-      return `${markdownText(names.get(row.documentId) ?? '', 255)} (${reason})`;
-    });
+  const notUsed = notUsedEntries(
+    rows.filter((row) => !(row.status === 'used' && row.value !== null)),
+    names,
+    language,
+  );
   if (notUsed.length === 0) return coverage;
   return `${coverage} ${fillText(texts.notUsed, { list: notUsed.join(', ') })}`;
+}
+
+/** "name (reason)" for each of `rows`, which are the rows that gave no value. */
+function notUsedEntries(
+  rows: readonly AgentCalculationRow[],
+  names: ReadonlyMap<string, string>,
+  language: Language,
+): string[] {
+  const texts = CALCULATION_TEXTS[language];
+  return rows.map((row) => {
+    const reason = row.status === 'used' ? texts.reasons.unreadable : texts.reasons[row.status];
+    return `${markdownText(names.get(row.documentId) ?? '', 255)} (${reason})`;
+  });
+}
+
+/**
+ * After a refusal for lack of values, " Not used: name (reason)." for the documents that had a
+ * figure Polder could not use, so "no document gives a value" is not the whole story. A document
+ * that does not mention the item (`not_found`) is left out: it has nothing to explain. Empty
+ * for other refusals and when every document simply lacks the item.
+ */
+function leftOutAfterRefusal(
+  refusal: CalculationRefusal,
+  rows: readonly AgentCalculationRow[],
+  names: ReadonlyMap<string, string>,
+  language: Language,
+): string {
+  if (refusal !== 'no_values' && refusal !== 'change_needs_two_values') return '';
+  const list = notUsedEntries(
+    rows.filter((row) => row.status !== 'used' && row.status !== 'not_found'),
+    names,
+    language,
+  );
+  if (list.length === 0) return '';
+  return ` ${fillText(CALCULATION_TEXTS[language].notUsed, { list: list.join(', ') })}`;
 }
 
 function summaryResult(figure: AgentCalculationFigure): CalculationResult {
