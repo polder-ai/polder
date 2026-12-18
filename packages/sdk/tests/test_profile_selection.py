@@ -791,6 +791,13 @@ def test_a_hardware_change_that_keeps_the_same_profile_needs_no_confirmation(tmp
     assert "amd-unified-64gb still fits and stays" in notice
     assert not any("Polder keeps" in warning for warning in selection.warnings)
     assert not any("hardware changed" in warning for warning in selection.warnings)
+    # The same notice as a code with its values, for a page in another language (#261).
+    [detail] = selection.notice_details
+    assert detail["code"] == "hardware_changed_kept"
+    assert detail["text"] == notice
+    assert detail["params"]["profile"] == "amd-unified-64gb"
+    assert {"field": "memory_gb", "before": 32, "after": 96} in detail["params"]["changes"]
+    assert selection.to_dict()["notice_details"] == [detail]
 
 
 def test_a_hardware_change_the_recorded_profile_no_longer_fits_needs_confirmation(tmp_path):
@@ -841,6 +848,9 @@ def test_a_kept_fallback_is_not_said_to_fit(tmp_path, monkeypatch):
         f"This computer's hardware changed since {FALLBACK_PROFILE_ID} was chosen "
         f"(memory 12 GB -> 31 GB); {FALLBACK_PROFILE_ID} is still the fallback and stays."
     ]
+    [detail] = selection.notice_details
+    assert detail["code"] == "hardware_changed_fallback_kept"
+    assert detail["params"]["profile"] == FALLBACK_PROFILE_ID
 
 
 def test_the_same_hardware_reports_no_hardware_change(tmp_path):
@@ -851,6 +861,7 @@ def test_the_same_hardware_reports_no_hardware_change(tmp_path):
 
     assert not selection.hardware_changed
     assert selection.notices == []
+    assert selection.notice_details == []
 
 
 def test_the_same_hardware_keeps_the_recorded_choice(tmp_path):

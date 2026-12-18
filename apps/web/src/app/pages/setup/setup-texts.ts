@@ -18,6 +18,7 @@ import type {
   LibreOfficeInstallation,
   ProfileHardwareChange,
   SetupBenchmarkResult,
+  SetupFindLibreOfficeResult,
   SetupHardwareResult,
   SetupJob,
 } from '@polder-ai/shared-types';
@@ -25,15 +26,48 @@ import type {
 import { type I18nParam, type I18nText, i18nText } from '../../i18n/i18n-text';
 
 /**
- * The error codes of the setup jobs (`tools/setup_jobs.py`) and of the LibreOffice checks
- * (`polder_sdk.libreoffice`); each has a text under `setup.job.errors.<code>`.
+ * The error codes of the setup jobs (`tools/setup_jobs.py`), of the tools they run
+ * (`tools/download-models.py`, `tools/model-pack.py`, `tools/setup_bench.py`, the launcher's
+ * Start menu shortcut) and of the LibreOffice checks (`polder_sdk.libreoffice`); each has a
+ * text under `setup.job.errors.<code>`.
  */
 export const SETUP_JOB_ERROR_CODES: readonly string[] = [
   'benchmark_models_missing',
+  'benchmark_no_inference_service',
   'benchmark_no_profile',
+  'benchmark_no_server',
+  'benchmark_not_configured',
+  'benchmark_not_loopback',
   'benchmark_not_serving',
+  'benchmark_other_model_running',
+  'benchmark_port_answers',
+  'benchmark_port_taken',
+  'benchmark_prompt_too_large',
+  'benchmark_request_failed',
+  'benchmark_server_exited',
+  'benchmark_server_not_ready',
+  'benchmark_server_not_tied',
   'configs_not_created',
+  'download_cannot_resume',
+  'download_cannot_write',
+  'download_connection_lost',
+  'download_gated',
+  'download_host_refused',
+  'download_http_error',
+  'download_license_refused',
+  'download_listing_broken',
+  'download_listing_unusable',
+  'download_more_than_announced',
+  'download_network_error',
+  'download_no_files_selected',
+  'download_no_space',
+  'download_request_failed',
+  'download_sha_mismatch',
+  'download_tls_failed',
+  'download_too_large',
+  'download_url_malformed',
   'folder_contains_protected',
+  'folder_has_variable',
   'folder_inside_protected',
   'folder_leads_to_device',
   'folder_leads_to_share',
@@ -43,6 +77,8 @@ export const SETUP_JOB_ERROR_CODES: readonly string[] = [
   'folder_unreadable',
   'job_crashed',
   'libreoffice_check_profile',
+  'libreoffice_choice_damaged',
+  'libreoffice_choice_unreadable',
   'libreoffice_exit_status',
   'libreoffice_no_path',
   'libreoffice_not_a_file',
@@ -61,15 +97,38 @@ export const SETUP_JOB_ERROR_CODES: readonly string[] = [
   'libreoffice_unusable_path',
   'libreoffice_writable_by_others',
   'libreoffice_wrong_name',
+  'models_config_error',
   'no_profiles',
+  'pack_cannot_extract',
+  'pack_cannot_open',
+  'pack_checksum_mismatch',
+  'pack_damaged',
   'pack_leads_to_device',
   'pack_leads_to_share',
   'pack_leads_to_webdav',
   'pack_missing',
+  'pack_name_not_zip',
+  'pack_no_space',
+  'pack_not_a_pack',
   'pack_not_zip',
+  'pack_refused',
   'pack_unreadable',
+  'pack_version_unsupported',
+  'path_device',
+  'path_not_absolute',
+  'path_share',
+  'path_webdav',
+  'profile_not_serving',
+  'profile_unknown',
   'reload_failed',
   'restart_failed',
+  'shortcut_folder_missing',
+  'shortcut_no_appdata',
+  'shortcut_not_a_bundle',
+  'shortcut_not_pointing_here',
+  'shortcut_windows_only',
+  'shortcut_write_failed',
+  'start_menu_not_offered',
   'timed_out',
 ];
 
@@ -91,6 +150,15 @@ export const SELECTION_WARNING_CODES: readonly string[] = [
   'hardware_changed',
   'recorded_unavailable',
   'recorded_differs',
+];
+
+/**
+ * The notice codes of profile selection (`polder_sdk.profile.SELECTION_NOTICE_CODES`); each has
+ * a text under `setup.steps.hardware.notices`.
+ */
+export const SELECTION_NOTICE_CODES: readonly string[] = [
+  'hardware_changed_kept',
+  'hardware_changed_fallback_kept',
 ];
 
 /**
@@ -123,6 +191,15 @@ export const CONFINEMENT_PROBLEM_CODES: readonly string[] = [
 
 /** The places a folder may not overlap (`place` of a folder error), under `setup.job.places`. */
 const PLACES: readonly string[] = ['installation', 'data_dir', 'other'];
+
+/** What a refused path is for (`what` of a path error), under `setup.job.whats`. */
+export const JOB_WHAT_CODES: readonly string[] = ['folder', 'pack', 'libreoffice', 'other'];
+
+/** The values of an error code that name a thing the page words itself, and where. */
+const WORDED_PARAMS: readonly (readonly [string, readonly string[], string])[] = [
+  ['place', PLACES, 'setup.job.places'],
+  ['what', JOB_WHAT_CODES, 'setup.job.whats'],
+];
 
 /** A value from the server, as a text parameter; a number as `lang` writes it. */
 type RawParams = Readonly<Record<string, unknown>>;
@@ -196,21 +273,54 @@ function codeText(
   return fallback ? englishText(fallback) : null;
 }
 
+/**
+ * An error in the page language when `code` is known under `setup.job.errors`, else `fallback`
+ * (the English text) as it came; null when there is neither. A value that names a place or what
+ * a path is for is worded by the page (`setup.job.places`, `setup.job.whats`).
+ */
+export function jobCodeText(
+  code: unknown,
+  params: RawParams | undefined,
+  fallback: string | null | undefined,
+  lang: string,
+): I18nText | null {
+  const text = codeText('setup.job.errors', SETUP_JOB_ERROR_CODES, code, params, fallback, lang);
+  if (!text?.params || typeof code !== 'string' || !SETUP_JOB_ERROR_CODES.includes(code)) {
+    return text;
+  }
+  const worded: Record<string, I18nParam> = {};
+  for (const [name, known, prefix] of WORDED_PARAMS) {
+    const value = params?.[name];
+    if (typeof value === 'string' && known.includes(value)) {
+      worded[name] = i18nText(`${prefix}.${value}`);
+    }
+  }
+  return Object.keys(worded).length > 0 ? i18nText(text.key, { ...text.params, ...worded }) : text;
+}
+
 /** Why a job failed, in the page language when its code is known; null without an error. */
 export function jobErrorText(job: SetupJob, lang: string): I18nText | null {
-  const text = codeText(
-    'setup.job.errors',
-    SETUP_JOB_ERROR_CODES,
-    job.errorCode,
-    job.errorParams,
-    job.error,
-    lang,
-  );
-  const place = job.errorParams?.['place'];
-  if (text?.params && typeof place === 'string' && PLACES.includes(place)) {
-    return i18nText(text.key, { ...text.params, place: i18nText(`setup.job.places.${place}`) });
-  }
-  return text;
+  return jobCodeText(job.errorCode, job.errorParams, job.error, lang);
+}
+
+/**
+ * Why run-all refused a request (400 `invalid`), in the page language when its code is known
+ * (`reasonCode` of the gateway's error body); the English `message` as it came otherwise.
+ */
+export function refusalText(
+  reason: { code: string; params: RawParams } | null,
+  message: string | null,
+  lang: string,
+): I18nText | null {
+  return jobCodeText(reason?.code, reason?.params, message, lang);
+}
+
+/** Why the stored LibreOffice choice cannot be read, in the page language when its code is known. */
+export function libreOfficeProblemText(
+  found: Pick<SetupFindLibreOfficeResult, 'problem' | 'problem_code' | 'problem_params'>,
+  lang: string,
+): I18nText | null {
+  return jobCodeText(found.problem_code, found.problem_params, found.problem, lang);
 }
 
 /** Why a LibreOffice program cannot be used, in the page language when its code is known. */
@@ -218,14 +328,7 @@ export function installationErrorText(
   item: LibreOfficeInstallation,
   lang: string,
 ): I18nText | null {
-  return codeText(
-    'setup.job.errors',
-    SETUP_JOB_ERROR_CODES,
-    item.error_code,
-    item.error_params,
-    item.error,
-    lang,
-  );
+  return jobCodeText(item.error_code, item.error_params, item.error, lang);
 }
 
 /** Why LibreOffice cannot run without network here, in the page language when known. */
@@ -256,7 +359,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * The warnings of a result: with `warning_details` (a newer server) each in the page language
- * where its code is known under `prefix`, else `warnings` as they came.
+ * where its code is known under `prefix`, else `warnings` as they came. `fields` names other
+ * lists of the same shape (the notices).
  */
 function resultWarnings(
   result: Record<string, unknown>,
@@ -264,8 +368,9 @@ function resultWarnings(
   known: readonly string[],
   lang: string,
   special: (detail: WarningDetail, params: RawParams) => I18nText | null = () => null,
+  fields: readonly [details: string, plain: string] = ['warning_details', 'warnings'],
 ): I18nText[] {
-  const details = result['warning_details'];
+  const details = result[fields[0]];
   if (Array.isArray(details)) {
     return details.flatMap((detail: unknown) => {
       if (!isRecord(detail)) return [];
@@ -277,7 +382,7 @@ function resultWarnings(
       return shown ? [shown] : [];
     });
   }
-  const warnings = result['warnings'];
+  const warnings = result[fields[1]];
   return Array.isArray(warnings)
     ? warnings.filter((w): w is string => typeof w === 'string').map((w) => englishText(w))
     : [];
@@ -448,6 +553,35 @@ export function selectionWarningTexts(result: SetupHardwareResult, lang: string)
           return null;
       }
     },
+  );
+}
+
+/**
+ * The selection notices in the page language (#261): `notice_details` where its code is known,
+ * else the English notice as it came (also from an older SDK, which sends `notices` only). A
+ * notice is information, not a warning: the profile stays.
+ */
+export function selectionNoticeTexts(result: SetupHardwareResult, lang: string): I18nText[] {
+  const prefix = `${HW}.notices`;
+  return resultWarnings(
+    result as unknown as Record<string, unknown>,
+    prefix,
+    SELECTION_NOTICE_CODES,
+    lang,
+    (detail, params) => {
+      if (typeof detail.code !== 'string' || !SELECTION_NOTICE_CODES.includes(detail.code)) {
+        return null;
+      }
+      if (text(params['profile']) === null) {
+        // A known code without its profile has no text to fill: the English detail, as it came.
+        return typeof detail.text === 'string' && detail.text ? englishText(detail.text) : null;
+      }
+      return i18nText(`${prefix}.${detail.code}`, {
+        profile: textParams(params, lang)['profile'] ?? '',
+        changes: changesPhrase(params['changes'], lang),
+      });
+    },
+    ['notice_details', 'notices'],
   );
 }
 

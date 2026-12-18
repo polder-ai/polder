@@ -102,7 +102,9 @@ def planned(installation: Installation) -> Shortcut:
     """
     path = shortcut_path(installation.env)
     if path is None:
-        raise LauncherError("APPDATA is not set, so the Start menu folder is unknown.")
+        raise LauncherError(
+            "APPDATA is not set, so the Start menu folder is unknown.", "shortcut_no_appdata"
+        )
     root = installation.root
     data_dir = _data_dir(installation)
     icon = None if data_dir is None else logo.logo_icon(data_dir)
@@ -119,9 +121,14 @@ def planned(installation: Installation) -> Shortcut:
 
 def _require_windows_bundle(installation: Installation, platform: str) -> None:
     if platform != "win32":
-        raise LauncherError("a Start menu shortcut exists only on Windows.")
+        raise LauncherError(
+            "a Start menu shortcut exists only on Windows.", "shortcut_windows_only"
+        )
     if not installation.bundle.is_bundle:
-        raise LauncherError("a Start menu shortcut is made only for an installed Polder bundle.")
+        raise LauncherError(
+            "a Start menu shortcut is made only for an installed Polder bundle.",
+            "shortcut_not_a_bundle",
+        )
 
 
 def create(installation: Installation, *, platform: str, write: Writer | None = None) -> Shortcut:
@@ -137,19 +144,30 @@ def create(installation: Installation, *, platform: str, write: Writer | None = 
     _require_windows_bundle(installation, platform)
     shortcut = planned(installation)
     if not shortcut.path.parent.is_dir():
-        raise LauncherError(f"the Start menu folder does not exist: {shortcut.path.parent}")
+        raise LauncherError(
+            f"the Start menu folder does not exist: {shortcut.path.parent}",
+            "shortcut_folder_missing",
+            path=str(shortcut.path.parent),
+        )
     try:
         (windows_writer() if write is None else write)(shortcut)
     except LauncherError:
         raise
     except Exception as exc:  # ctypes and COM fail in many ways; each one is a failed write
         reason = str(exc) or type(exc).__name__
-        raise LauncherError(f"the Start menu shortcut could not be written: {reason}") from exc
+        raise LauncherError(
+            f"the Start menu shortcut could not be written: {reason}",
+            "shortcut_write_failed",
+            reason=reason,
+        ) from exc
     written = read_started(shortcut.path)
     if written is None or not points_here(written, installation):
         raise LauncherError(
             f"the Start menu shortcut was written but does not start {shortcut.target}: "
-            f"{shortcut.path} starts {written or 'nothing that could be read'}"
+            f"{shortcut.path} starts {written or 'nothing that could be read'}",
+            "shortcut_not_pointing_here",
+            target=str(shortcut.target),
+            path=str(shortcut.path),
         )
     data_dir = _data_dir(installation)
     # Icons of earlier logos no shortcut shows any more. Only when this shortcut shows a logo

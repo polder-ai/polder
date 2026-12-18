@@ -827,3 +827,69 @@ def test_create_writes_and_reads_back_a_real_shortcut_on_windows(bundle):
     assert made.path.is_file()
     assert shortcut.points_here(shortcut.read_target(made.path) or Path(), bundle)
     assert shortcut.remove(bundle, platform="win32") == made.path
+
+
+# --- codes for the setup wizard (#261) ------------------------------------------------------------
+
+
+def test_a_failed_write_has_a_code_and_the_reason(bundle):
+    with pytest.raises(LauncherError) as caught:
+        shortcut.create(bundle, platform="win32", write=FakeWriter(error=OSError("denied")))
+
+    assert caught.value.code == "shortcut_write_failed"
+    assert caught.value.params == {"reason": "denied"}
+
+
+def test_a_shortcut_that_starts_something_else_has_a_code_with_both_places(bundle, tmp_path):
+    elsewhere = str(tmp_path / "elsewhere" / "Polder.cmd")
+
+    with pytest.raises(LauncherError) as caught:
+        shortcut.create(bundle, platform="win32", write=FakeWriter(saves_as=elsewhere))
+
+    assert caught.value.code == "shortcut_not_pointing_here"
+    assert caught.value.params == {
+        "target": str(bundle.root / "Polder.cmd"),
+        "path": str(_link(bundle)),
+    }
+
+
+def test_a_missing_start_menu_folder_has_a_code_with_its_path(tmp_path):
+    root = tmp_path / "bundle"
+    installation = _bundle(root, tmp_path / "AppData" / "Roaming")
+    folder = _link(installation).parent
+    folder.rmdir()
+
+    with pytest.raises(LauncherError) as caught:
+        shortcut.create(installation, platform="win32", write=FakeWriter())
+
+    assert caught.value.code == "shortcut_folder_missing"
+    assert caught.value.params == {"path": str(folder)}
+
+
+def test_the_refusals_before_any_write_have_codes(bundle, tmp_path):
+    with pytest.raises(LauncherError) as other_os:
+        shortcut.create(bundle, platform="linux", write=FakeWriter())
+    assert other_os.value.code == "shortcut_windows_only"
+
+    checkout = tmp_path / "checkout"
+    (checkout / "tools").mkdir(parents=True)
+    with pytest.raises(LauncherError) as not_a_bundle:
+        shortcut.create(
+            Installation(root=checkout, env={"APPDATA": str(tmp_path)}),
+            platform="win32",
+            write=FakeWriter(),
+        )
+    assert not_a_bundle.value.code == "shortcut_not_a_bundle"
+
+    with pytest.raises(LauncherError) as no_appdata:
+        shortcut.create(
+            Installation(root=bundle.root, env={}), platform="win32", write=FakeWriter()
+        )
+    assert no_appdata.value.code == "shortcut_no_appdata"
+
+
+def test_a_launcher_error_without_a_code_has_none():
+    error = LauncherError("no installation")
+
+    assert error.code is None
+    assert error.params == {}

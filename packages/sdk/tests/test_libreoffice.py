@@ -1069,3 +1069,30 @@ def test_the_command_line_reports_a_refused_path(tmp_path, capsys):
     assert libreoffice.main(["--config", str(config), "enable", "soffice"]) == 1
     assert "absolute" in capsys.readouterr().err
     assert not libreoffice.choice_file(config).exists()
+
+
+def test_a_damaged_choice_has_a_code_with_the_file(tmp_path):
+    file = tmp_path / "libreoffice.json"
+    file.write_text("{", encoding="utf-8")
+
+    with pytest.raises(LibreOfficeError) as damaged:
+        libreoffice.read_choice(file)
+
+    assert damaged.value.code == "libreoffice_choice_damaged"
+    assert damaged.value.params == {"path": str(file)}
+
+
+def test_a_choice_that_cannot_be_read_has_a_code_with_the_file(tmp_path, monkeypatch):
+    file = tmp_path / "libreoffice.json"
+    file.write_text("{}", encoding="utf-8")
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "open", refuse)
+
+    with pytest.raises(LibreOfficeError) as unreadable:
+        libreoffice.read_choice(file)
+
+    assert unreadable.value.code == "libreoffice_choice_unreadable"
+    assert unreadable.value.params == {"path": str(file)}

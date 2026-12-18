@@ -93,7 +93,7 @@ import {
   libreOfficeProgramProblem,
   pathProblem,
 } from './setup.dto';
-import { SetupException } from './setup.errors';
+import { type RefusalReason, SetupException } from './setup.errors';
 
 /** DI token: the ControlChannelClient, or null when run-all set no channel. */
 export const CONTROL_CHANNEL_CLIENT = Symbol('POLDER_CONTROL_CHANNEL_CLIENT');
@@ -290,7 +290,7 @@ export class SetupService {
     if (answer.status === 200) return { index: 'already-running' };
     throw this.mapError(
       'index',
-      new ControlChannelHttpError(answer.status, errorText(answer.body)),
+      new ControlChannelHttpError(answer.status, errorText(answer.body), answer.body),
     );
   }
 
@@ -357,7 +357,7 @@ export class SetupService {
       this.logger.warn(`setup ${route}: run-all answered HTTP ${err.status}`);
       switch (err.status) {
         case 400:
-          return SetupException.refused(err.channelMessage);
+          return SetupException.refused(err.channelMessage, refusalReason(err.channelBody));
         case 404:
           return SetupException.jobNotFound();
         case 409:
@@ -542,6 +542,15 @@ export function codeParams(value: unknown): SetupCodeParams {
   return out;
 }
 
+/**
+ * Why run-all refused a request as a code with its values (#261), when its 400 carries one of
+ * the agreed shape; null otherwise (an older run-all, or a refusal without a code).
+ */
+function refusalReason(body: Record<string, unknown>): RefusalReason | null {
+  const code = codeOf(body['code']);
+  return code === null ? null : { code, params: codeParams(body['params']) };
+}
+
 /** A channel job (snake_case) as the gateway's SetupJob (camelCase). */
 function toJob(body: Record<string, unknown>): SetupJob {
   const ref = toRef(body);
@@ -707,6 +716,12 @@ export function toFindLibreOfficeResult(
   const problem = result['problem'];
   if (typeof problem === 'string' && problem.trim()) {
     found.problem = capped(printable(problem), MAX_LIBREOFFICE_TEXT).trim();
+    // The reason as a code for the page language (#261), only next to the problem it names.
+    const code = codeOf(result['problem_code']);
+    if (code !== null) {
+      found.problem_code = code;
+      found.problem_params = codeParams(result['problem_params']);
+    }
   }
   const confinement = toConfinement(result['confinement']);
   if (confinement !== undefined) found.confinement = confinement;

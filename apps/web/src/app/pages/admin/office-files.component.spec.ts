@@ -178,6 +178,36 @@ describe('OfficeFilesComponent', () => {
     expect(el.querySelector('[data-testid="office-problem"] b')).toBeNull();
   });
 
+  it('says a damaged setting in Dutch from its code, and keeps the English for an unknown one (#261)', async () => {
+    const dutch = await setup(
+      found({
+        installations: [],
+        problem: 'libreoffice.json is not a valid LibreOffice choice (unknown layout)',
+        problem_code: 'libreoffice_choice_damaged',
+        problem_params: { path: '/data/libreoffice.json' },
+      }),
+      'nl',
+    );
+    expect(text(dutch.el, 'office-problem')).toContain(
+      'De LibreOffice-instelling /data/libreoffice.json is beschadigd: er staat geen geldige keuze in.',
+    );
+    expect(text(dutch.el, 'office-problem')).not.toContain('unknown layout');
+  });
+
+  it('keeps the English text of a problem with a code this page does not know (#261)', async () => {
+    TestBed.resetTestingModule();
+    const { el } = await setup(
+      found({
+        installations: [],
+        problem: 'something newer',
+        problem_code: 'from_a_newer_server',
+        problem_params: {},
+      }),
+      'nl',
+    );
+    expect(text(el, 'office-problem')).toContain('something newer');
+  });
+
   it('turns on with a found installation, then shows the outcome and the new state', async () => {
     const { fixture, el } = await setup();
     jobRoute(

@@ -1011,7 +1011,11 @@ def read_choice(file: Path) -> Choice | None:
         with file.open("rb") as handle:
             raw = handle.read(MAX_CHOICE_BYTES + 1)
     except OSError as exc:
-        raise LibreOfficeError(f"{file} cannot be read: {exc.strerror or exc}") from None
+        raise LibreOfficeError(
+            f"{file} cannot be read: {exc.strerror or exc}",
+            "libreoffice_choice_unreadable",
+            path=str(file),
+        ) from None
     try:
         if len(raw) > MAX_CHOICE_BYTES:
             raise ValueError("too large")
@@ -1024,7 +1028,11 @@ def read_choice(file: Path) -> Choice | None:
         if not isinstance(version, str) or (enabled and not path):
             raise ValueError("wrong types")
     except (ValueError, UnicodeDecodeError) as exc:
-        raise LibreOfficeError(f"{file} is not a valid LibreOffice choice ({exc})") from None
+        raise LibreOfficeError(
+            f"{file} is not a valid LibreOffice choice ({exc})",
+            "libreoffice_choice_damaged",
+            path=str(file),
+        ) from None
     return Choice(enabled=enabled, path=path, version=version)
 
 

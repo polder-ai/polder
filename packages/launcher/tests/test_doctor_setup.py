@@ -20,6 +20,7 @@ import pytest
 from polder_launcher import doctor
 from polder_launcher.layout import Installation
 from polder_sdk import paths
+from polder_sdk.model_fit import DOES_NOT_FIT, FitResult
 
 SETUP_AUTO = "python3 tools/setup.py --profile auto"
 IN_BROWSER = "and finish the setup in the browser"
@@ -58,7 +59,9 @@ def bundle(tmp_path) -> Installation:
 
 
 @pytest.fixture
-def checkout(tmp_path) -> Installation:
+def checkout(tmp_path, monkeypatch) -> Installation:
+    # The advice below is the POSIX wording; the Windows one has its own tests at the end.
+    monkeypatch.setattr(doctor, "_is_windows", lambda: False)
     return _installation(tmp_path / "polder", tmp_path / "data", bundled=False)
 
 
@@ -228,3 +231,90 @@ def test_a_checkout_keeps_its_hardware_and_data_dir_advice(checkout):
     data.rmdir()
     fixes = {c.fix for c in _checks(checkout)}
     assert f"Run `{SETUP_AUTO}` with POLDER_DATA_DIR set, or create the folder." in fixes
+
+
+# --- the setup command is the one that runs on this platform (#261) ----------------------------
+
+SETUP_AUTO_WINDOWS = "py -3 tools/setup.py --profile auto"
+
+
+@pytest.mark.parametrize(("windows", "command"), [(False, SETUP_AUTO), (True, SETUP_AUTO_WINDOWS)])
+def test_setup_auto_names_the_command_of_the_platform(windows, command):
+    assert doctor.setup_auto(windows) == command
+
+
+@pytest.mark.parametrize(
+    ("windows", "command"),
+    [
+        (False, "python3 tools/setup.py --profile cpu-16gb"),
+        (True, "py -3 tools/setup.py --profile cpu-16gb"),
+    ],
+)
+def test_setup_command_names_the_profile_and_the_platform(windows, command):
+    assert doctor.setup_command("cpu-16gb", windows) == command
+
+
+@pytest.mark.parametrize(
+    ("is_windows", "command"), [(False, SETUP_AUTO), (True, SETUP_AUTO_WINDOWS)]
+)
+def test_setup_auto_follows_the_running_platform_by_default(monkeypatch, is_windows, command):
+    monkeypatch.setattr(doctor, "_is_windows", lambda: is_windows)
+
+    assert doctor.setup_auto() == command
+
+
+@pytest.mark.parametrize(
+    ("is_windows", "command"), [(False, SETUP_AUTO), (True, SETUP_AUTO_WINDOWS)]
+)
+def test_every_setup_fix_of_a_checkout_names_the_command_of_its_platform(
+    checkout, monkeypatch, is_windows, command
+):
+    monkeypatch.setattr(doctor, "_is_windows", lambda: is_windows)
+    (checkout.root / ".venv").rmdir()  # the missing environment names setup too
+    services = (
+        _svc("inference", prereqs=["model missing (qwen)"]),
+        _svc("jira-agent", skipped="agents/jira/config.yaml does not exist"),
+    )
+
+    fixes = [c.fix for c in _checks(checkout, *services)]
+    does_not_fit = FitResult(profile_id="cpu-16gb", status=DOES_NOT_FIT, models=(), pools=())
+    monkeypatch.setattr(doctor, "check_profile_fit", lambda *_a, **_k: does_not_fit)
+    fixes.append(doctor._model_fit(checkout, "cpu-16gb", object(), None).fix)
+
+    assert f"Run setup once: `{command}`." in fixes
+    assert f"Run `{command}` once; it picks the profile that fits this hardware." in fixes
+    assert f"Run setup again to install what is missing: `{command}`." in fixes
+    assert (
+        f"Only needed if you use it; the filesystem agent's config is created by `{command}`."
+        in fixes
+    )
+    prefix = command.removesuffix(" auto")
+    assert any(fix.endswith(f"Run `{prefix} <id>` to choose another profile.") for fix in fixes)
+    other = SETUP_AUTO if is_windows else SETUP_AUTO_WINDOWS
+    assert not [fix for fix in fixes if other.removesuffix(" auto") in fix]
+
+
+@pytest.mark.parametrize(
+    ("is_windows", "command"), [(False, SETUP_AUTO), (True, SETUP_AUTO_WINDOWS)]
+)
+def test_the_fixes_for_a_broken_profile_and_data_folder_name_the_command_of_the_platform(
+    checkout, monkeypatch, is_windows, command
+):
+    monkeypatch.setattr(doctor, "_is_windows", lambda: is_windows)
+    checkout.state_file.write_text("{not json", encoding="utf-8")
+    missing = Installation(root=checkout.root, env={"POLDER_DATA_DIR": str(checkout.root / "gone")})
+
+    broken = _checks(checkout)
+    no_data = _checks(missing)
+
+    assert f"Remove {checkout.state_file} and run `{command}` again." in [c.fix for c in broken]
+    assert any(c.fix.startswith(f"Run `{command}` with POLDER_DATA_DIR set") for c in no_data)
+
+
+def test_a_bundle_still_points_to_the_browser_on_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor, "_is_windows", lambda: True)
+    bundle = _installation(tmp_path / "Polder", tmp_path / "data", bundled=True)
+
+    lines, _code = doctor.render(_checks(bundle, _svc("inference", prereqs=["model missing"])))
+
+    assert not [line for line in lines if "setup.py" in line]

@@ -126,7 +126,13 @@ def test_a_healthy_installation_has_no_problems(installation, monkeypatch):
     assert "an index run started at 2026-11-25T10:00:00+01:00" in texts
 
 
-def test_missing_tools_are_problems_with_a_fix(installation):
+@pytest.fixture
+def posix_setup_command(monkeypatch) -> None:
+    """These tests word the checkout's setup command for POSIX; Windows has its own (#261)."""
+    monkeypatch.setattr(doctor, "_is_windows", lambda: False)
+
+
+def test_missing_tools_are_problems_with_a_fix(installation, posix_setup_command):
     # A POLDER_UV_BIN that does not exist: uv is missing whatever this machine has.
     installation.env["POLDER_UV_BIN"] = str(installation.root / "no-such-uv")
     (installation.root / ".venv").rmdir()
@@ -362,7 +368,9 @@ def test_a_served_skip_with_unexpected_text_keeps_it(installation):
     assert "the address of ollama" in check.fix
 
 
-def test_an_older_preflight_without_skip_kind_keeps_the_generic_fix(installation):
+def test_an_older_preflight_without_skip_kind_keeps_the_generic_fix(
+    installation, posix_setup_command
+):
     # An older run-all (reached through POLDER_ROOT) sends no skip_kind: nothing new may show.
     checks = doctor.run_checks(
         installation,
@@ -400,7 +408,7 @@ def test_a_config_skip_without_an_example_keeps_the_generic_fix(installation):
     assert check.fix.startswith("Only needed if you use it; the filesystem agent's config")
 
 
-def test_no_recorded_profile_is_a_warning_with_the_setup_command(installation):
+def test_no_recorded_profile_is_a_warning_with_the_setup_command(installation, posix_setup_command):
     checks = doctor.run_checks(installation, [], run=_preflight(), which=_which({}))
 
     [check] = [c for c in checks if "No profile is recorded" in c.text]
@@ -558,6 +566,7 @@ def test_doctor_reports_fit_with_numbers(installation, monkeypatch):
 
 def test_doctor_warns_when_models_do_not_fit(installation, monkeypatch):
     monkeypatch.delenv("POLDER_PROFILES_DIR", raising=False)
+    monkeypatch.setattr(doctor, "_is_windows", lambda: False)
     _fit_files(installation)
 
     check = _fit_line(_fit_checks(installation, _report(10)))

@@ -646,7 +646,11 @@ of seconds), so the setup wizard can say it in the page language. `error` stays 
 which the wizard shows for a code it does not know. A step reports such a cause as `{"error",
 "code", "params"}`; the codes are listed in `apps/web/src/app/pages/setup/setup-texts.ts`, and
 `tools/tests/test_setup_text_codes.py` keeps them, the sources, and the translations in step. A
-folder job's warnings come with codes the same way, in `warning_details`.
+folder job's warnings come with codes the same way, in `warning_details`. The codes cover the
+tools a job runs too: a `failed` progress event of `download-models.py` or `model-pack.py` carries
+`code` and `params`, and so do the `{"error"}` lines of the computer test and the Start menu
+shortcut. A request run-all refuses with 400 names its reason the same way (`code` and `params`
+next to `error`), which the gateway passes on as `reasonCode` and `reasonParams`.
 `POST /jobs/<id>/cancel` ends the job's step and waits up to 5
 seconds: 200 with the final job, 202 when it is still ending, 409 when the job had already
 finished. A stop cancels a running job and waits up to 15 seconds.

@@ -59,7 +59,7 @@ import { LanguageService } from '../../i18n/language.service';
 import { BrandingService } from '../../services/branding.service';
 import { IndexStatusService } from '../../services/index-status.service';
 import { CodeTextComponent } from '../admin/code-text.component';
-import { SetupApiError, SetupApiService } from './setup-api.service';
+import { SetupApiError, SetupApiService, type SetupRefusalReason } from './setup-api.service';
 import { SetupBrandingComponent } from './setup-branding.component';
 import { SetupJobComponent } from './setup-job.component';
 import { SetupLanguageComponent } from './setup-language.component';
@@ -68,6 +68,8 @@ import {
   englishText,
   jobErrorText,
   recommendationText,
+  refusalText,
+  selectionNoticeTexts,
   selectionWarningTexts,
 } from './setup-texts';
 import {
@@ -113,6 +115,8 @@ interface ActionError {
   message: string | null;
   code: string | null;
   fieldErrors: Readonly<Record<string, string>>;
+  /** Why run-all refused the request, as a code (#261); null without one. */
+  reason: SetupRefusalReason | null;
 }
 
 /** How often the finish step asks for the Start menu shortcut job before it gives up waiting. */
@@ -142,9 +146,16 @@ function toActionError(err: unknown): ActionError {
       message: namesPathOnly ? null : err.serverMessage,
       code: err.code,
       fieldErrors: err.fieldErrors,
+      reason: err.reason,
     };
   }
-  return { text: i18nText('errors.unknown'), message: null, code: null, fieldErrors: {} };
+  return {
+    text: i18nText('errors.unknown'),
+    message: null,
+    code: null,
+    fieldErrors: {},
+    reason: null,
+  };
 }
 
 /** A started job as a SetupJob without progress yet. */
@@ -297,6 +308,11 @@ function restartedServices(job: SetupJob): string[] {
                   @for (warning of hardwareWarnings(); track $index) {
                     <p class="warn-text server-text" data-testid="hardware-warning">
                       {{ warning | plText }}
+                    </p>
+                  }
+                  @for (notice of hardwareNotices(); track $index) {
+                    <p class="muted server-text" data-testid="hardware-notice">
+                      {{ notice | plText }}
                     </p>
                   }
                 </div>
@@ -881,8 +897,8 @@ function restartedServices(job: SetupJob): string[] {
           @if (actionError(); as err) {
             <div class="banner error" role="alert" data-testid="action-error">
               <p>{{ err.text | plText }}</p>
-              @if (err.message) {
-                <p class="server-text" data-testid="action-error-message">{{ err.message }}</p>
+              @if (refusal(err); as why) {
+                <p class="server-text" data-testid="action-error-message">{{ why | plText }}</p>
               }
               @if (err.code === 'busy' && status()?.channel?.mode === 'running') {
                 <p data-testid="set-up-already">
@@ -1213,6 +1229,10 @@ export class SetupPageComponent {
     const result = this.hardware();
     return result !== null && notRecommended(result, id);
   }
+  /** Why run-all refused the last request, in the page language where its code is known (#261). */
+  protected refusal(err: ActionError): I18nText | null {
+    return refusalText(err.reason, err.message, this.language.lang());
+  }
   /** Download size, disk space and rough time of a profile, when the hardware step gave them. */
   protected downloadFor(id: string | null): DownloadFigures | null {
     return downloadFigures(this.hardware(), id, this.language.lang());
@@ -1226,6 +1246,11 @@ export class SetupPageComponent {
   protected readonly hardwareWarnings = computed(() => {
     const result = this.hardware();
     return result ? selectionWarningTexts(result, this.language.lang()) : [];
+  });
+  /** The selection notices (the profile stays) in the page language where their codes are known. */
+  protected readonly hardwareNotices = computed(() => {
+    const result = this.hardware();
+    return result ? selectionNoticeTexts(result, this.language.lang()) : [];
   });
   protected readonly hardwareSummary = computed(() => {
     const hw = this.hardware()?.hardware;

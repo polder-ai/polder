@@ -56,7 +56,12 @@ import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
 import { LanguageService } from '../../i18n/language.service';
 import { BrandingService } from '../../services/branding.service';
-import { confinementProblemText, installationErrorText } from '../setup/setup-texts';
+import {
+  confinementProblemText,
+  installationErrorText,
+  libreOfficeProblemText,
+  refusalText,
+} from '../setup/setup-texts';
 import { SetupApiError, SetupApiService, serverText } from '../setup/setup-api.service';
 import { SetupJobComponent } from '../setup/setup-job.component';
 import {
@@ -166,7 +171,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
         @if (problem(); as p) {
           <p class="error" role="alert" data-testid="office-problem">
             {{ 'admin.libreoffice.problem' | transloco }}
-            <span class="server-text">{{ p }}</span>
+            <span class="server-text">{{ p | plText }}</span>
           </p>
         }
 
@@ -299,8 +304,8 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
         @if (error(); as e) {
           <div class="error" role="alert" tabindex="-1" data-testid="office-error">
             <p>{{ e.text | plText }}</p>
-            @if (e.server) {
-              <p class="server-text">{{ e.server }}</p>
+            @if (e.server; as server) {
+              <p class="server-text">{{ server | plText }}</p>
             }
           </div>
         }
@@ -423,7 +428,7 @@ export class OfficeFilesComponent {
   protected readonly busy = signal<Action | null>(null);
   protected readonly job = signal<SetupJob | null>(null);
   protected readonly outcome = signal<OfficeOutcome | null>(null);
-  protected readonly error = signal<{ text: I18nText; server: string | null } | null>(null);
+  protected readonly error = signal<{ text: I18nText; server: I18nText | null } | null>(null);
   protected readonly pathError = signal<I18nText | null>(null);
   protected readonly typed = signal('');
   /** The setup routes do not exist here: sign-in is on. */
@@ -450,9 +455,13 @@ export class OfficeFilesComponent {
     return installationErrorText(item, this.language.lang());
   }
 
-  protected readonly problem = computed(() =>
-    this.unreadable() ? (this.found()?.problem ?? null) : null,
-  );
+  /** Why the stored choice cannot be read, in the page language where its code is known (#261). */
+  protected readonly problem = computed(() => {
+    const found = this.found();
+    return this.unreadable() && found?.problem
+      ? libreOfficeProblemText(found, this.language.lang())
+      : null;
+  });
 
   /** The job to show: while it runs, or when it failed (its error text). */
   protected readonly showJob = computed(() => {
@@ -530,7 +539,7 @@ export class OfficeFilesComponent {
       if (isAbort(err) || run !== this.run) return;
       this.error.set(
         err instanceof SetupApiError
-          ? { text: err.text, server: err.serverMessage }
+          ? { text: err.text, server: this.refusal(err) }
           : { text: i18nText('errors.network'), server: null },
       );
     }
@@ -623,7 +632,13 @@ export class OfficeFilesComponent {
         this.found.set({
           installations: Array.isArray(found.installations) ? found.installations : [],
           current: found.current ?? null,
-          ...(found.problem ? { problem: found.problem } : {}),
+          ...(found.problem
+            ? {
+                problem: found.problem,
+                ...(found.problem_code ? { problem_code: found.problem_code } : {}),
+                ...(found.problem_params ? { problem_params: found.problem_params } : {}),
+              }
+            : {}),
           ...(found.confinement ? { confinement: found.confinement } : {}),
         });
         this.current.set(found.current ?? null);
@@ -700,7 +715,12 @@ export class OfficeFilesComponent {
       this.focusResult();
       return;
     }
-    this.error.set({ text: err.text, server: err.serverMessage });
+    this.error.set({ text: err.text, server: this.refusal(err) });
     if (change) this.focusResult();
+  }
+
+  /** Why run-all refused the request, in the page language where its code is known (#261). */
+  private refusal(err: SetupApiError): I18nText | null {
+    return refusalText(err.reason, err.serverMessage, this.language.lang());
   }
 }

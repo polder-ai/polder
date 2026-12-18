@@ -304,6 +304,8 @@ _SHARE_WARNING = (
 LOCATION_CODES = ("device", "webdav", "share")
 #: The places :func:`_protected_places` names, as a code (``other`` for any other).
 PLACE_CODES = {"the Polder installation": "installation", "Polder's data directory": "data_dir"}
+#: What a path names, as a code of the ``what`` value of a refused path (``other`` for any other).
+WHAT_CODES = {"model pack": "pack", "folder": "folder", "LibreOffice program": "libreoffice"}
 
 
 @dataclass(frozen=True)
@@ -392,13 +394,17 @@ def _profile(value: object, ctx: JobContext) -> str:
     if not isinstance(value, str) or not value:
         raise JobError("`profile` must be a profile id")
     if value not in set(ctx.profiles()):
-        raise JobError(f"no profile {value!r} in profiles/")
+        raise JobError(f"no profile {value!r} in profiles/", "profile_unknown", profile=value)
     try:
         role = ctx.role(value)
     except ProfileError as exc:
         raise JobError(str(exc)) from exc
     if role != "serving":
-        raise JobError("this profile only indexes; set it up with tools/setup.py")
+        raise JobError(
+            "this profile only indexes; set it up with tools/setup.py",
+            "profile_not_serving",
+            profile=value,
+        )
     return value
 
 
@@ -419,19 +425,25 @@ def _absolute(value: object, what: str, *, share_ok: bool) -> Path:
         raise JobError(f"`path` must be the full path of the {what}")
     if len(value) > MAX_PATH_CHARS or any(ord(c) < 32 for c in value):
         raise JobError(f"`path` is not a usable path for the {what}")
-    problem = _location_problem(value, what, share_ok=share_ok)
-    if problem:
-        raise JobError(problem)
+    refusal = _location_refusal(value, what, share_ok=share_ok)
+    if refusal:
+        code, problem = refusal
+        raise JobError(problem, f"path_{code}", what=WHAT_CODES.get(what, "other"))
     path = Path(value)
     if not path.is_absolute():  # on Windows: a drive and a root, or a share
-        raise JobError(f"`path` must be an absolute path to the {what}, not {value!r}")
+        raise JobError(
+            f"`path` must be an absolute path to the {what}, not {value!r}",
+            "path_not_absolute",
+            what=WHAT_CODES.get(what, "other"),
+            path=value,
+        )
     return path
 
 
 def _pack(value: object) -> Path:
     path = _absolute(value, "model pack", share_ok=False)
     if path.suffix.lower() != ".zip":
-        raise JobError("a model pack is a .zip file")
+        raise JobError("a model pack is a .zip file", "pack_name_not_zip", path=str(value))
     return path
 
 
@@ -441,13 +453,22 @@ def _libreoffice_program(value: object) -> Path:
     (:func:`polder_sdk.libreoffice.validate`); nothing is run from here."""
     path = _absolute(value, "LibreOffice program", share_ok=False)
     if path.name.lower() not in libreoffice.BINARY_NAMES:
-        raise JobError("the LibreOffice program is named " + ", ".join(libreoffice.BINARY_NAMES))
+        raise JobError(
+            "the LibreOffice program is named " + ", ".join(libreoffice.BINARY_NAMES),
+            "libreoffice_wrong_name",
+            names=", ".join(libreoffice.BINARY_NAMES),
+            name=path.name,
+        )
     return path
 
 
 def _folder(value: object) -> tuple[Path, tuple[JobWarning, ...]]:
     if isinstance(value, str) and "${" in value:
-        raise JobError("a folder whose path holds `${` cannot be set (it reads as a variable)")
+        raise JobError(
+            "a folder whose path holds `${` cannot be set (it reads as a variable)",
+            "folder_has_variable",
+            path=value,
+        )
     path = _absolute(value, "folder", share_ok=True)
     warnings = (
         (JobWarning("folder_on_share", f"{value} {_SHARE_WARNING}", {"path": str(value)}),)
@@ -673,7 +694,10 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
     if kind == "start-menu-shortcut":
         _args(args, set(), set())
         if not start_menu_offered(ctx.root, ctx.platform):
-            raise JobError("a Start menu shortcut is made only for a Polder bundle on Windows")
+            raise JobError(
+                "a Start menu shortcut is made only for a Polder bundle on Windows",
+                "start_menu_not_offered",
+            )
         step = Step(
             "start-menu-shortcut",
             (*py, jobs_script, "start-menu-shortcut"),
@@ -691,7 +715,11 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
         try:
             limit = setup_bench.load_bench_config(ctx.root).timeout_s
         except (OSError, ValueError, yaml.YAMLError) as exc:
-            raise JobError(f"the test of this computer is not configured: {exc}") from None
+            raise JobError(
+                f"the test of this computer is not configured: {exc}",
+                "benchmark_not_configured",
+                detail=str(exc)[:ERROR_CAP],
+            ) from None
         step = Step(
             "benchmark",
             argv,
@@ -1417,6 +1445,8 @@ class Job:
     # The current step's first sign of what went wrong: a `failed` progress event of the
     # downloader or the pack import, and the first output line that reads as a failure.
     failed_event: str | None = None
+    #: The code and values of ``failed_event`` (:func:`coded`) when the tool gave it one, or ``{}``.
+    failed_event_code: dict[str, Any] = field(default_factory=dict)
     failure_line: str | None = None
     #: The current step ran past its ``timeout_s`` and was killed.
     timed_out: bool = False
@@ -1511,7 +1541,7 @@ class JobRunner:
         try:
             plan = self._planner(kind, args)
         except JobError as exc:
-            return 400, {"error": str(exc)}
+            return 400, {"error": str(exc), **coded(exc.code, exc.params)}
         with self._lock:
             if self._closed:
                 return 409, {"error": "Polder is stopping"}
@@ -1591,7 +1621,7 @@ class JobRunner:
                     break
                 if rc != 0:
                     state, error = "failed", self._failure(job, step, rc)
-                    code = job.step_error_code if job.step_error else {}
+                    code = self._failure_code(job)
                     break
                 done += 1
         except Exception as exc:  # the supervisor must outlive a broken job
@@ -1647,7 +1677,7 @@ class JobRunner:
                 group["process_group"] = 0
         popen = self._popen or subprocess.Popen
         job.step_result, job.step_error, job.step_error_code = None, None, {}
-        job.failed_event, job.failure_line = None, None
+        job.failed_event, job.failed_event_code, job.failure_line = None, {}, None
         job.timed_out = False
         job.tail.clear()
         proc = popen(
@@ -1710,6 +1740,7 @@ class JobRunner:
                         where = [str(progress[key]) for key in ("model", "file") if progress[key]]
                         message = str(progress.get("message") or "failed")
                         job.failed_event = ": ".join([*where, message])
+                        job.failed_event_code = coded(value.get("code"), value.get("params"))
                     return
                 if set(value) == {"result"}:
                     job.step_result = value["result"]
@@ -1740,6 +1771,14 @@ class JobRunner:
         if not cause:
             return f"{step.name} failed (exit code {rc})"
         return f"{step.name}: {cause}"[:ERROR_CAP]
+
+    @staticmethod
+    def _failure_code(job: Job) -> dict[str, Any]:
+        """The code of the cause :meth:`_failure` names: the step's own error, else its first
+        ``failed`` event; ``{}`` for a cause without a code (a line it printed)."""
+        if job.step_error:
+            return job.step_error_code
+        return job.failed_event_code if job.failed_event else {}
 
     @staticmethod
     def _result(job: Job) -> Any:
@@ -1915,6 +1954,9 @@ def _step_find_libreoffice(root: Path) -> int:
         current = libreoffice.read_choice(_choice_file(root))
     except libreoffice.LibreOfficeError as exc:
         result["problem"] = str(exc)
+        reason = coded(exc.code, exc.params)
+        if reason:
+            result["problem_code"], result["problem_params"] = reason["code"], reason["params"]
     else:
         result["current"] = current.to_dict() if current else None
     _emit("result", result)
@@ -2005,8 +2047,11 @@ def _step_benchmark(root: Path, profile_arg: str | None) -> int:
             server_env=target.env,
             key_env=target.key_env,
         )
-    except (setup_bench.BenchStepError, bench.BenchError) as exc:
-        _emit("error", str(exc)[:ERROR_CAP])
+    except setup_bench.BenchStepError as exc:
+        _emit_error(str(exc), exc.code, **exc.params)
+        return 1
+    except bench.BenchError as exc:
+        _emit_error(str(exc), "benchmark_request_failed", detail=str(exc)[:ERROR_CAP])
         return 1
     advice = setup_bench.recommend(
         measured.ttft_s, measured.generation_tok_s, config, profile_id, ladder
@@ -2028,7 +2073,7 @@ def _step_start_menu_shortcut(root: Path) -> int:
     try:
         made = shortcut.create(installation, platform=sys.platform)
     except LauncherError as exc:
-        _emit("error", str(exc)[:ERROR_CAP])
+        _emit_error(str(exc), exc.code, **exc.params)
         return 1
     _emit("result", {"path": str(made.path), "icon": made.icon is not None})
     return 0

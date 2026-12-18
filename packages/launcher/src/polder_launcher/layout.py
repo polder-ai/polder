@@ -28,6 +28,7 @@ import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
+from typing import Any
 
 from polder_sdk import paths
 from polder_sdk.bundle import Detection, detect_bundle
@@ -57,7 +58,18 @@ BUNDLE_PYTHON_FLAGS = ("-E", "-s")
 
 
 class LauncherError(RuntimeError):
-    """The installation cannot be found or used; the message says what to do."""
+    """The installation cannot be found or used; the message says what to do.
+
+    ``code`` names the reason for a page in another language (the setup wizard's
+    ``setup.job.errors.<code>``), ``params`` the values it names; the message stays the English
+    text, the fallback. Only the errors the wizard can show have a code; without one,
+    ``code`` is None.
+    """
+
+    def __init__(self, message: str, code: str | None = None, **params: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.params: dict[str, Any] = params
 
 
 def _candidates(env: Mapping[str, str], cwd: Path, module_file: Path) -> Iterable[Path]:

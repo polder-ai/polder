@@ -187,6 +187,11 @@ export interface ProfileRecommendation {
   reason_params?: ProfileReasonParams;
   /** `warnings` with their codes, in the same order; absent from an older SDK. */
   warning_details?: ProfileWarningDetail[];
+  /**
+   * `notices` with their codes (`polder_sdk.profile.SELECTION_NOTICE_CODES`), in the same order,
+   * for a page in another language; absent from an older SDK, which sends `notices` only.
+   */
+  notice_details?: ProfileWarningDetail[];
   candidates: ProfileCandidate[];
   warnings: string[];
   needs_confirmation: boolean;
@@ -323,6 +328,12 @@ export interface SetupFindLibreOfficeResult {
   installations: LibreOfficeInstallation[];
   current: LibreOfficeChoice | null;
   problem?: string;
+  /**
+   * `problem` as a code (SETUP_CODE_PATTERN) with its values, for a page in another language;
+   * absent when it has none, and from an older run-all.
+   */
+  problem_code?: string;
+  problem_params?: SetupCodeParams;
   /**
    * Whether LibreOffice can run without network here. Absent from an older run-all, which does
    * not report it.
@@ -643,4 +654,12 @@ export interface SetupErrorBody {
   message: string;
   /** Per field, an English reason; present on `invalid`. */
   fieldErrors?: Record<string, string>;
+  /**
+   * Why run-all refused the request (`invalid` without `fieldErrors`) as a code
+   * (SETUP_CODE_PATTERN) with its values, so a page can say it in its own language (#261);
+   * `message` is the English fallback. Absent when run-all gave no code, and from an older
+   * run-all.
+   */
+  reasonCode?: string;
+  reasonParams?: SetupCodeParams;
 }

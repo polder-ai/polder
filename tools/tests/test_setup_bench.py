@@ -345,7 +345,7 @@ def test_a_server_that_never_gets_ready_is_stopped(bench, tmp_path, monkeypatch)
     popen = Recorder()
     monkeypatch.setattr(setup_bench, "HEALTH_POLL_S", 0.05)
     quick = setup_bench.BenchConfig(**{**CONFIG.__dict__, "timeout_s": 1.0})
-    with pytest.raises(setup_bench.BenchStepError, match="did not get ready"):
+    with pytest.raises(setup_bench.BenchStepError, match="did not get ready") as raised:
         setup_bench.run_benchmark(
             bench=bench,
             config=quick,
@@ -356,6 +356,7 @@ def test_a_server_that_never_gets_ready_is_stopped(bench, tmp_path, monkeypatch)
             progress=lambda phase: None,
             popen=popen,
         )
+    assert raised.value.code == "benchmark_server_not_ready"
     (proc,) = popen.procs
     assert proc.poll() is not None
 
@@ -383,7 +384,7 @@ def test_a_running_server_with_the_model_is_measured_instead(bench, fake, monkey
         assert source == "running"
         assert popen.procs == []
         assert measured.generation_tok_s == 20.0
-        with pytest.raises(setup_bench.BenchStepError, match="another model"):
+        with pytest.raises(setup_bench.BenchStepError, match="another model") as raised:
             setup_bench.run_benchmark(
                 bench=bench,
                 config=CONFIG,
@@ -394,6 +395,7 @@ def test_a_running_server_with_the_model_is_measured_instead(bench, fake, monkey
                 progress=lambda phase: None,
                 popen=popen,
             )
+        assert raised.value.code == "benchmark_other_model_running"
         assert popen.procs == []
     finally:
         running.kill()
@@ -426,7 +428,7 @@ def test_an_unchecked_server_on_the_inference_port_blocks_a_second_model(
         url = f"http://127.0.0.1:{command[command.index('--port') + 1]}"
         _wait_listening(url)
         popen = Recorder()
-        with pytest.raises(setup_bench.BenchStepError, match="could not be checked"):
+        with pytest.raises(setup_bench.BenchStepError, match="could not be checked") as raised:
             setup_bench.run_benchmark(
                 bench=bench,
                 config=CONFIG,
@@ -437,6 +439,7 @@ def test_an_unchecked_server_on_the_inference_port_blocks_a_second_model(
                 progress=lambda phase: None,
                 popen=popen,
             )
+        assert raised.value.code == "benchmark_port_answers"
         assert popen.procs == [], "no second model may start next to an unchecked server"
     finally:
         running.kill()
@@ -468,7 +471,7 @@ def test_a_server_that_exits_while_loading_fails_at_once(bench, tmp_path):
     quitter.write_text("raise SystemExit(3)\n", encoding="utf-8")
     popen = Recorder()
     started = time.monotonic()
-    with pytest.raises(setup_bench.BenchStepError, match="exit code 3"):
+    with pytest.raises(setup_bench.BenchStepError, match="exit code 3") as raised:
         setup_bench.run_benchmark(
             bench=bench,
             config=CONFIG,
@@ -479,6 +482,8 @@ def test_a_server_that_exits_while_loading_fails_at_once(bench, tmp_path):
             progress=lambda phase: None,
             popen=popen,
         )
+    assert raised.value.code == "benchmark_server_exited"
+    assert raised.value.params == {"exit_code": 3}
     assert time.monotonic() - started < 15, "it must not wait for the time limit"
 
 
@@ -561,7 +566,7 @@ def test_a_lost_port_is_retried_a_bounded_number_of_times(bench, fake):
             picks.append(taken)
             return taken
 
-        with pytest.raises(setup_bench.BenchStepError, match="taken by another program"):
+        with pytest.raises(setup_bench.BenchStepError, match="taken by another program") as raised:
             setup_bench.run_benchmark(
                 bench=bench,
                 config=CONFIG,
@@ -573,6 +578,7 @@ def test_a_lost_port_is_retried_a_bounded_number_of_times(bench, fake):
                 popen=popen,
                 pick_port=pick,
             )
+        assert raised.value.code == "benchmark_port_taken"
     assert len(popen.procs) == setup_bench.START_ATTEMPTS
     assert len(picks) == setup_bench.START_ATTEMPTS - 1
     assert all(proc.poll() is not None for proc in popen.procs)
@@ -586,7 +592,7 @@ def test_a_server_that_exits_for_another_reason_is_not_started_again(bench, tmp_
     def pick() -> int:
         raise AssertionError("no new port may be picked")
 
-    with pytest.raises(setup_bench.BenchStepError, match="exit code 3"):
+    with pytest.raises(setup_bench.BenchStepError, match="exit code 3") as raised:
         setup_bench.run_benchmark(
             bench=bench,
             config=CONFIG,
@@ -598,6 +604,8 @@ def test_a_server_that_exits_for_another_reason_is_not_started_again(bench, tmp_
             popen=popen,
             pick_port=pick,
         )
+    assert raised.value.code == "benchmark_server_exited"
+    assert raised.value.params == {"exit_code": 3}
     assert len(popen.procs) == 1
 
 
@@ -620,10 +628,11 @@ def test_without_a_kill_on_close_job_the_server_is_stopped_and_the_test_refused(
     monkeypatch.setattr(setup_bench.win_supervision, "close_handle", closed.append)
     popen = Recorder()
     with (
-        pytest.raises(setup_bench.BenchStepError, match="denied"),
+        pytest.raises(setup_bench.BenchStepError, match="denied") as raised,
         setup_bench.started_server(_command(fake), dict(os.environ), popen=popen, platform="win32"),
     ):
         pytest.fail("the test must not run without the job object")
+    assert raised.value.code == "benchmark_server_not_tied"
     (proc,) = popen.procs
     assert proc.poll() is not None, "the server must be stopped"
     assert closed == ([42] if fails == "assign" else [])
@@ -639,10 +648,11 @@ def test_a_server_not_on_loopback_is_never_started(fake):
     popen = Recorder()
     command = _command(fake, host="0.0.0.0")
     with (
-        pytest.raises(setup_bench.BenchStepError, match=r"127\.0\.0\.1"),
+        pytest.raises(setup_bench.BenchStepError, match=r"127\.0\.0\.1") as raised,
         setup_bench.started_server(command, {}, popen=popen),
     ):
         pass
+    assert raised.value.code == "benchmark_not_loopback"
     assert popen.procs == []
 
 
@@ -688,3 +698,64 @@ def test_the_result_is_recorded_next_to_the_profile(tmp_path):
     assert document["ports"] == {"x": 1}
     assert document["benchmark"]["verdict"] == "keep"
     assert document["benchmark"]["hardware_fingerprint"].startswith("sha256:")
+
+
+# --- the codes the wizard says in the page language (#261) ---------------------------------------
+
+
+def _step_with(monkeypatch, tmp_path, error):
+    """The benchmark step with a run that raises ``error``; its stdout lines as JSON."""
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(PROFILES))
+    monkeypatch.setenv("POLDER_DATA_DIR", str(tmp_path / "data"))
+    report = _mac(64)
+    monkeypatch.setattr("polder_sdk.hardware.detect_hardware", lambda: report)
+    monkeypatch.setattr(setup_jobs, "installed_models_present", lambda tools, profile: True)
+    stub = SimpleNamespace(BenchError=ValueError, default_url=lambda tools, profile: None)
+    monkeypatch.setattr(setup_jobs, "_load_tool", lambda *args: stub)
+    target = SimpleNamespace(model_file=Path("fake.gguf"), command=[], env={}, key_env="KEY")
+    monkeypatch.setattr(setup_bench, "inference_spec", lambda root, profile: {})
+    monkeypatch.setattr(setup_bench, "build_target", lambda *args: target)
+
+    def run(**kwargs):
+        raise error
+
+    monkeypatch.setattr(setup_bench, "run_benchmark", run)
+
+
+def test_a_step_error_of_the_test_carries_its_code_and_values(tmp_path, monkeypatch, capsys):
+    error = setup_bench.ServerExitedError("it stopped", "benchmark_server_exited", exit_code=3)
+    _step_with(monkeypatch, tmp_path, error)
+
+    assert setup_jobs._step_benchmark(TOOLS.parent, "apple-silicon-16gb") == 1
+
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line == {
+        "error": "it stopped",
+        "code": "benchmark_server_exited",
+        "params": {"exit_code": 3},
+    }
+
+
+def test_a_request_error_of_the_server_is_coded_with_its_message(tmp_path, monkeypatch, capsys):
+    _step_with(monkeypatch, tmp_path, ValueError("/props: HTTP 500"))
+
+    assert setup_jobs._step_benchmark(TOOLS.parent, "apple-silicon-16gb") == 1
+
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["code"] == "benchmark_request_failed"
+    assert line["params"] == {"detail": "/props: HTTP 500"}
+
+
+def test_every_step_error_of_the_test_has_a_code():
+    """A BenchStepError raised without a code would show in English on a Dutch page."""
+    import ast
+
+    tree = ast.parse(Path(setup_bench.__file__).read_text(encoding="utf-8"))
+    raised = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", "") in ("BenchStepError", "ServerExitedError")
+    ]
+    assert len(raised) >= 10
+    assert all(len(node.args) >= 2 for node in raised)

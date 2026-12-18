@@ -1175,11 +1175,19 @@ class Selection:
     #: ``warnings`` as ``{"code", "params", "text"}``, in the same order; ``text`` is the
     #: English warning. The codes are in :data:`SELECTION_WARNING_CODES`.
     warning_details: list[dict[str, Any]] = field(default_factory=list)
+    #: ``notices`` as ``{"code", "params", "text"}``, in the same order, like ``warning_details``.
+    #: The codes are in :data:`SELECTION_NOTICE_CODES`.
+    notice_details: list[dict[str, Any]] = field(default_factory=list)
 
     def warn(self, code: str, text: str, **params: Any) -> None:
         """Add a warning: its English ``text`` and its ``code`` with the values it names."""
         self.warnings.append(text)
         self.warning_details.append({"code": code, "params": params, "text": text})
+
+    def notify(self, code: str, text: str, **params: Any) -> None:
+        """Add a notice: its English ``text`` and its ``code`` with the values it names."""
+        self.notices.append(text)
+        self.notice_details.append({"code": code, "params": params, "text": text})
 
     @property
     def profile_to_use(self) -> str | None:
@@ -1205,6 +1213,9 @@ SELECTION_WARNING_CODES = (
     "recorded_unavailable",
     "recorded_differs",
 )
+
+#: The codes of :attr:`Selection.notice_details` (the setup wizard translates each one).
+SELECTION_NOTICE_CODES = ("hardware_changed_kept", "hardware_changed_fallback_kept")
 
 
 def reason_params(facts: MachineFacts, profile: Profile | None) -> dict[str, Any]:
@@ -1523,9 +1534,12 @@ def _apply_state(
         changed = "; ".join(selection.hardware_changes) or "details differ"
         if selection.profile_id == state.profile_id:
             stays = "is still the fallback" if selection.fallback else "still fits"
-            selection.notices.append(
+            selection.notify(
+                "hardware_changed_fallback_kept" if selection.fallback else "hardware_changed_kept",
                 f"This computer's hardware changed since {state.profile_id} was chosen "
-                f"({changed}); {state.profile_id} {stays} and stays."
+                f"({changed}); {state.profile_id} {stays} and stays.",
+                profile=state.profile_id,
+                changes=hardware_change_details(state.hardware, summary),
             )
             return
         selection.needs_confirmation = True

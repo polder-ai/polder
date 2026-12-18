@@ -232,6 +232,16 @@ def test_find_libreoffice_reports_a_damaged_choice_instead_of_failing(config, ca
     assert result["installations"] == []
     assert result["current"] is None
     assert "not a valid LibreOffice choice" in result["problem"]
+    assert result["problem_code"] == "libreoffice_choice_damaged"
+    assert result["problem_params"] == {"path": str(config.parent / "libreoffice.json")}
+
+
+def test_find_libreoffice_gives_no_problem_code_when_the_choice_reads(config, capsys, monkeypatch):
+    monkeypatch.setattr(libreoffice, "detect", lambda *a, **k: [])
+    assert setup_jobs.main(["find-libreoffice"]) == 0
+    result = _result(capsys)
+    assert "problem" not in result
+    assert "problem_code" not in result
 
 
 def test_find_libreoffice_reports_whether_the_network_can_be_blocked(config, capsys, monkeypatch):

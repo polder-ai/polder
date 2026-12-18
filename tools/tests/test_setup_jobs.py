@@ -1862,3 +1862,163 @@ def test_profile_downloads_is_empty_without_an_estimate_block(tmp_path):
     models_yaml.write_text("models: []\n", encoding="utf-8")
 
     assert setup_jobs.profile_downloads(models_yaml, ["cpu-16gb"]) == {}
+
+
+# ---------------------------------------------------------------------------
+# Codes for the texts of a request run-all refuses and of a failed download (#261)
+# ---------------------------------------------------------------------------
+
+
+def _refusal(kind: str, args: dict[str, Any], install: Path) -> JobError:
+    with pytest.raises(JobError) as refused:
+        setup_jobs.plan_job(kind, args, _ctx(install))
+    return refused.value
+
+
+@pytest.mark.parametrize(
+    ("path", "code"),
+    [
+        ("\\\\.\\pipe\\models.zip", "path_device"),
+        ("\\\\files.example.test@SSL@443\\dav\\models.zip", "path_webdav"),
+        ("\\\\server\\share\\models.zip", "path_share"),
+    ],
+)
+def test_a_refused_pack_location_has_a_code_and_says_what_it_is_for(install, path, code):
+    error = _refusal("import-pack", {"profile": "cpu-16gb", "path": path}, install)
+    assert (error.code, error.params) == (code, {"what": "pack"})
+
+
+def test_a_refused_folder_location_says_it_is_for_a_folder(install):
+    error = _refusal("filesystem-root", {"path": "\\\\.\\pipe\\x"}, install)
+    assert (error.code, error.params) == ("path_device", {"what": "folder"})
+
+
+def test_a_relative_path_has_a_code_with_the_path(install):
+    error = _refusal("import-pack", {"profile": "cpu-16gb", "path": "models.zip"}, install)
+    assert error.code == "path_not_absolute"
+    assert error.params == {"what": "pack", "path": "models.zip"}
+
+
+def test_a_pack_without_the_zip_name_has_a_code(install, tmp_path):
+    other = str(tmp_path / "models.tar")
+    error = _refusal("import-pack", {"profile": "cpu-16gb", "path": other}, install)
+    assert (error.code, error.params) == ("pack_name_not_zip", {"path": other})
+
+
+def test_a_folder_with_a_variable_has_a_code(install):
+    error = _refusal("filesystem-root", {"path": "/data/${HOME}"}, install)
+    assert (error.code, error.params) == ("folder_has_variable", {"path": "/data/${HOME}"})
+
+
+def test_an_unknown_or_indexing_profile_has_a_code(install):
+    unknown = _refusal("download-models", {"profile": "nope"}, install)
+    assert (unknown.code, unknown.params) == ("profile_unknown", {"profile": "nope"})
+    ingest = _refusal("download-models", {"profile": "ingest-box"}, install)
+    assert (ingest.code, ingest.params) == ("profile_not_serving", {"profile": "ingest-box"})
+
+
+def test_the_400_of_a_submitted_job_carries_the_code_and_the_values(install):
+    runner = JobRunner(
+        lambda kind, args: setup_jobs.plan_job(kind, args, _ctx(install)),
+        cwd=install,
+        new_group=False,
+        log=lambda line: None,
+    )
+
+    status, body = runner.submit("import-pack", {"profile": "cpu-16gb", "path": "models.zip"})
+
+    assert status == 400
+    assert body["error"].startswith("`path` must be an absolute path")
+    assert body["code"] == "path_not_absolute"
+    assert body["params"] == {"what": "pack", "path": "models.zip"}
+
+
+def test_the_400_of_a_refusal_without_a_code_has_no_code_fields(install):
+    runner = JobRunner(
+        lambda kind, args: setup_jobs.plan_job(kind, args, _ctx(install)),
+        cwd=install,
+        new_group=False,
+        log=lambda line: None,
+    )
+
+    status, body = runner.submit("hardware", {"surprise": 1})
+
+    assert status == 400
+    assert set(body) == {"error"}
+
+
+def test_a_failed_download_event_with_a_code_reaches_the_job(tmp_path):
+    """download-models.py and model-pack.py name a failed file by a code (no ``error`` line)."""
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'phase': 'failed', 'model': 'm', 'file': 'f.gguf',\n"
+        "    'message': 'HTTP 404 from example.test', 'code': 'download_http_error',\n"
+        "    'params': {'host': 'example.test', 'status': 404}}), flush=True)\n"
+        "sys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("download", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "failed"
+    assert job["error"] == "download: m: f.gguf: HTTP 404 from example.test"
+    assert job["error_code"] == "download_http_error"
+    assert job["error_params"] == {"host": "example.test", "status": 404}
+
+
+def test_a_step_error_wins_over_an_earlier_failed_event_for_the_code(tmp_path):
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'phase': 'failed', 'model': 'm', 'file': 'f', 'message': 'a',\n"
+        "    'code': 'download_http_error', 'params': {}}), flush=True)\n"
+        "print(json.dumps({'error': 'b', 'code': 'download_no_space', 'params': {}}))\n"
+        "sys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("download", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["error"] == "download: b"
+    assert job["error_code"] == "download_no_space"
+
+
+def test_a_failed_event_without_a_code_gives_the_job_none(tmp_path):
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'phase': 'failed', 'model': 'm', 'file': 'f', 'message': 'odd'}),\n"
+        "    flush=True)\n"
+        "sys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("download", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["error"] == "download: m: f: odd"
+    assert "error_code" not in job
+
+
+def test_a_failed_event_code_does_not_leak_into_the_next_step(tmp_path):
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json\nprint(json.dumps({'phase': 'failed', 'model': 'm', 'file': 'f',\n"
+        "    'message': 'a', 'code': 'download_http_error', 'params': {}}), flush=True)\n",
+    )
+    second = _script(
+        tmp_path, "second.py", "import sys\nprint('ERROR: the disk is full')\nsys.exit(1)\n"
+    )
+    runner = _runner(
+        tmp_path,
+        {"demo": JobPlan("demo", (Step("one", (*PY, first)), Step("two", (*PY, second))))},
+    )
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "failed"
+    assert "error_code" not in job

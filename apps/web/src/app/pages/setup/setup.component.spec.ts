@@ -541,6 +541,59 @@ describe('SetupPageComponent', () => {
     expect(warnings[1]).toBe('something newer');
   });
 
+  it('shows the hardware notice in Dutch, and an older SDK notice as it came (#261)', async () => {
+    localStorage.setItem(LANG_STORAGE_KEY, 'nl');
+    gateway.status(status());
+    const withNotices: SetupHardwareResult = {
+      ...CODED,
+      notices: ["This computer's hardware changed since cpu-16gb was chosen; it stays."],
+      notice_details: [
+        {
+          code: 'hardware_changed_kept',
+          params: {
+            profile: 'amd-unified-64gb',
+            changes: [{ field: 'memory_gb', before: 32, after: 96 }],
+          },
+          text: "This computer's hardware changed since amd-unified-64gb was chosen (memory 32 GB -> 96 GB); amd-unified-64gb still fits and stays.",
+        },
+        { code: 'from_a_newer_sdk', params: {}, text: 'a newer notice' },
+        {
+          code: 'hardware_changed_kept',
+          params: {},
+          text: 'The hardware changed; the profile stays.',
+        },
+      ],
+    };
+    gateway.on(
+      'POST /api/setup/hardware',
+      ok(job({ state: 'succeeded', result: withNotices }), 202),
+    );
+    render();
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    const notices = [...el().querySelectorAll('[data-testid="hardware-notice"]')].map((n) =>
+      n.textContent!.replace(/\s+/g, ' ').trim(),
+    );
+    expect(notices[0]).toBe(
+      'De hardware van deze computer is veranderd sinds amd-unified-64gb werd gekozen ' +
+        '(geheugen 32 GB → 96 GB). amd-unified-64gb past nog steeds en blijft gekozen.',
+    );
+    expect(notices[1]).toBe('a newer notice');
+    // A known code without its profile has no values to fill: the English detail text shows.
+    expect(notices[2]).toBe('The hardware changed; the profile stays.');
+    expect(notices).toHaveLength(3);
+  });
+
+  it('shows no notice when the SDK sends none', async () => {
+    gateway.status(status());
+    gateway.on('POST /api/setup/hardware', ok(job({ state: 'succeeded', result: CODED }), 202));
+    render();
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    expect(q('hardware-notice')).toBeNull();
+  });
+
   it('keeps the English sentence of an older SDK, and a profile it does not know (#391)', async () => {
     gateway.status(status());
     const other: SetupHardwareResult = {
@@ -1227,6 +1280,54 @@ describe('SetupPageComponent', () => {
     for (const tag of ['img', 'b', 'script']) {
       expect(el().querySelector(tag), tag).toBeNull();
     }
+  });
+
+  it("says run-all's refusal of a request in Dutch from its code, without the English text (#261)", async () => {
+    localStorage.setItem(LANG_STORAGE_KEY, 'nl');
+    gateway.status(status());
+    await throughHardware();
+    gateway.on('POST /api/setup/models/download', {
+      status: 400,
+      body: {
+        statusCode: 400,
+        error: 'Bad Request',
+        code: 'invalid',
+        message: "no profile 'nope' in profiles/",
+        reasonCode: 'profile_unknown',
+        reasonParams: { profile: 'nope' },
+      },
+    });
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await click('download');
+    await click('download-confirm');
+    await until(() => q('action-error-message') !== null, 'the refusal');
+
+    expect(q('action-error-message')!.textContent!.trim()).toBe(
+      'Er is geen profiel nope in deze installatie.',
+    );
+  });
+
+  it('shows the English refusal of an older run-all, and of a code it does not know (#261)', async () => {
+    gateway.status(status());
+    await throughHardware();
+    gateway.on('POST /api/setup/models/download', {
+      status: 400,
+      body: {
+        statusCode: 400,
+        error: 'Bad Request',
+        code: 'invalid',
+        message: 'something only a newer run-all says',
+        reasonCode: 'from_a_newer_server',
+        reasonParams: {},
+      },
+    });
+    await click('download');
+    await click('download-confirm');
+    await until(() => q('action-error-message') !== null, 'the refusal');
+
+    expect(q('action-error-message')!.textContent!.trim()).toBe(
+      'something only a newer run-all says',
+    );
   });
 
   /* ---- branding and folder --------------------------------------------------------- */

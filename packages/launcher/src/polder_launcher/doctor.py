@@ -35,7 +35,26 @@ from polder_sdk.runfile import RunInfo, private_file_problems
 
 OK, WARN, PROBLEM = "ok", "warning", "problem"
 
-SETUP_AUTO = "python3 tools/setup.py --profile auto"
+#: How a checkout runs setup, as the fixes name it (the README: on Windows `py -3` in place of
+#: `python3`, since `python3` there is often only the Microsoft Store's stub).
+SETUP_COMMAND = "python3 tools/setup.py"
+SETUP_COMMAND_WINDOWS = "py -3 tools/setup.py"
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def setup_command(profile: str, windows: bool | None = None) -> str:
+    """The command that runs setup with ``profile`` on this platform, or on ``windows`` if set."""
+    is_windows = _is_windows() if windows is None else windows
+    base = SETUP_COMMAND_WINDOWS if is_windows else SETUP_COMMAND
+    return f"{base} --profile {profile}"
+
+
+def setup_auto(windows: bool | None = None) -> str:
+    """The command that runs setup in a checkout, for the platform this runs on (or ``windows``)."""
+    return setup_command("auto", windows)
 
 
 def bundle_entry(installation: Installation, *, windows: bool | None = None) -> str | None:
@@ -46,7 +65,7 @@ def bundle_entry(installation: Installation, *, windows: bool | None = None) -> 
     """
     if not installation.bundle.is_bundle:
         return None
-    is_windows = os.name == "nt" if windows is None else windows
+    is_windows = _is_windows() if windows is None else windows
     return BUNDLE_ENTRY_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
 
 
@@ -259,7 +278,7 @@ def _tools(
     if venv.is_dir():
         checks.append(Check(OK, f"Python environment found: {venv}"))
     else:
-        checks.append(Check(PROBLEM, f"{venv} is missing.", f"Run setup once: `{SETUP_AUTO}`."))
+        checks.append(Check(PROBLEM, f"{venv} is missing.", f"Run setup once: `{setup_auto()}`."))
     return checks
 
 
@@ -273,7 +292,7 @@ def _profile(
         fix = (
             f"Remove {path}, then {_in_browser(entry)}."
             if entry
-            else f"Remove {path} and run `{SETUP_AUTO}` again."
+            else f"Remove {path} and run `{setup_auto()}` again."
         )
         return [Check(PROBLEM, str(exc), fix)]
     if state is None:
@@ -281,7 +300,7 @@ def _profile(
         fix = (
             _in_browser(entry, "Start") + "; it recommends the profile that fits this hardware."
             if entry
-            else f"Run `{SETUP_AUTO}` once; it picks the profile that fits this hardware."
+            else f"Run `{setup_auto()}` once; it picks the profile that fits this hardware."
         )
         return [Check(WARN, f"No profile is recorded for this computer ({path}).", fix)]
     checks = [Check(OK, f"profile {state.profile_id} (chosen {state.chosen}, {path})")]
@@ -298,7 +317,7 @@ def _profile(
                 f"Stop Polder (`{entry} stop`), remove {path}, then {_in_browser(entry)}; it "
                 "recommends a profile for this hardware."
                 if entry
-                else f"Run `{SETUP_AUTO}` to choose a profile for this hardware."
+                else f"Run `{setup_auto()}` to choose a profile for this hardware."
             )
             checks.append(Check(WARN, warning, fix))
         if report is not None:
@@ -349,7 +368,7 @@ def _model_fit(
             f"{_in_browser(entry)}; choose a profile that fits this hardware."
         )
     else:
-        change = "Run `python3 tools/setup.py --profile <id>` to choose another profile."
+        change = f"Run `{setup_command('<id>')}` to choose another profile."
     return Check(
         WARN, _one_printable_line(result.message), f"{_one_printable_line(result.advice)} {change}"
     )
@@ -419,7 +438,7 @@ def _data_dir(installation: Installation, entry: str | None = None) -> list[Chec
                 f"the data directory {data} does not exist.",
                 f"Start Polder with `{entry}`; it creates the folder."
                 if entry
-                else f"Run `{SETUP_AUTO}` with {paths.ENV_DATA_DIR} set, or create the folder.",
+                else f"Run `{setup_auto()}` with {paths.ENV_DATA_DIR} set, or create the folder.",
             )
         ]
     problems: list[str] = []
@@ -527,7 +546,7 @@ def _skipped(
     else:
         fix = (
             "Only needed if you use it; the filesystem agent's config is created by "
-            f"`{SETUP_AUTO}`."
+            f"`{setup_auto()}`."
         )
     return Check(WARN, f"{name} does not start: {skipped}.", fix)
 
@@ -640,7 +659,7 @@ def _services(
         prereq_fix = (
             _in_browser(entry, "Start") + "; if Polder is set up already, install Polder again."
             if entry
-            else f"Run setup again to install what is missing: `{SETUP_AUTO}`."
+            else f"Run setup again to install what is missing: `{setup_auto()}`."
         )
         checks.extend(
             Check(PROBLEM, f"{name}: {hint}", prereq_fix) for hint in service.get("prereqs") or []

@@ -272,6 +272,46 @@ describe('setup HTTP API', () => {
       );
       expect(res.status).toBe(400);
       expect(res.body).toMatchObject({ code: 'invalid', message: 'unknown profile' });
+      expect(res.body).not.toHaveProperty('reasonCode');
+      expect(res.body).not.toHaveProperty('reasonParams');
+    });
+
+    it("passes on the code and values of run-all's refusal, checked (#261)", async () => {
+      channel.routes.set('POST /jobs', () => ({
+        status: 400,
+        body: {
+          error: 'a Start menu shortcut is made only for a Polder bundle on Windows',
+          code: 'start_menu_not_offered',
+          params: { path: 'D:/x', 'x-y': 1, nested: { a: 1 }, big: 3 },
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/download')).send(
+        download,
+      );
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({
+        code: 'invalid',
+        message: 'a Start menu shortcut is made only for a Polder bundle on Windows',
+        reasonCode: 'start_menu_not_offered',
+        reasonParams: { path: 'D:/x', big: 3 },
+      });
+      expect(res.body.reasonParams).not.toHaveProperty('x-y');
+      expect(res.body.reasonParams).not.toHaveProperty('nested');
+    });
+
+    it('drops a refusal code that breaks the rules, keeping the English text', async () => {
+      channel.routes.set('POST /jobs', () => ({
+        status: 400,
+        body: { error: 'odd', code: '<b>Not A Code</b>', params: { a: 1 } },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/download')).send(
+        download,
+      );
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ code: 'invalid', message: 'odd' });
+      expect(res.body).not.toHaveProperty('reasonCode');
     });
   });
 
@@ -914,6 +954,32 @@ describe('setup HTTP API', () => {
       );
       expect(res.body.result.current).toBeNull();
       expect(res.body.result.problem).toBe('the choice file is damaged (x)');
+      expect(res.body.result).not.toHaveProperty('problem_code');
+    });
+
+    it("passes on the code of a damaged choice file's problem, checked (#261)", async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: null,
+        problem: 'libreoffice.json is not a valid LibreOffice choice',
+        problem_code: 'libreoffice_choice_damaged',
+        problem_params: { path: '/data/libreoffice.json', 'x-y': 1 },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result.problem_code).toBe('libreoffice_choice_damaged');
+      expect(res.body.result.problem_params).toEqual({ path: '/data/libreoffice.json' });
+    });
+
+    it('drops the code of a problem when there is no problem text, or the code is odd', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: null,
+        problem_code: 'libreoffice_choice_damaged',
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result).not.toHaveProperty('problem_code');
     });
 
     it('passes on whether LibreOffice can run without network, checked field by field', async () => {

@@ -5,7 +5,13 @@
  */
 
 import { HttpException, HttpStatus } from '@nestjs/common';
-import type { SetupErrorBody } from '@polder-ai/shared-types';
+import type { SetupCodeParams, SetupErrorBody } from '@polder-ai/shared-types';
+
+/** Why run-all refused a request, as a code with its values (SetupErrorBody.reasonCode). */
+export interface RefusalReason {
+  code: string;
+  params: SetupCodeParams;
+}
 
 export class SetupException extends HttpException {
   constructor(readonly body: SetupErrorBody) {
@@ -33,13 +39,17 @@ export class SetupException extends HttpException {
     });
   }
 
-  /** The channel refused the request as invalid (it validates again); its text, capped. */
-  static refused(message: string): SetupException {
+  /**
+   * The channel refused the request as invalid (it validates again); its text, capped, and its
+   * reason as a code when it gave one, so the page can say it in its own language.
+   */
+  static refused(message: string, reason: RefusalReason | null = null): SetupException {
     return new SetupException({
       statusCode: HttpStatus.BAD_REQUEST,
       error: 'Bad Request',
       code: 'invalid',
       message: message || 'run-all refused the setup request',
+      ...(reason ? { reasonCode: reason.code, reasonParams: reason.params } : {}),
     });
   }
 

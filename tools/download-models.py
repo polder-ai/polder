@@ -160,11 +160,25 @@ class ModelConfigError(ValueError):
 
 
 class DownloadError(Exception):
-    """A download failed, and another attempt now would not help."""
+    """A download failed, and another attempt now would not help.
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    ``code`` names the reason for the setup wizard, which says it in the page language
+    (``setup.job.errors.<code>``), and ``params`` the values it names; the message stays the
+    English text, the fallback. Without a code, ``code`` is None.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        code: str | None = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
+        self.params: dict[str, Any] = dict(params or {})
 
 
 class TransientError(DownloadError):
@@ -523,8 +537,11 @@ class Progress:
 
     In JSON mode every event is one object on ``stream`` with the keys ``model``, ``file``,
     ``phase``, ``bytes``, ``total``, ``rate`` (bytes per second) and ``eta`` (seconds), plus
-    ``message``, ``sha256`` or ``pinned`` where they apply; unknown numbers are null. The phases
-    are listed in docs/operations/model-downloads.md.
+    ``message``, ``sha256`` or ``pinned`` where they apply; unknown numbers are null. A
+    ``failed`` event also carries ``code`` and ``params`` when the cause has a code the setup
+    wizard says in the page language, and :meth:`error` writes the ``{"error", "code",
+    "params"}`` line of a failure without a file. The phases are listed in
+    docs/operations/model-downloads.md.
     """
 
     def __init__(
@@ -573,6 +590,14 @@ class Progress:
         elif phase in ("retry", "restart"):
             print(f"[download] {model}: {file}: {extra.get('message', phase)}", file=sys.stderr)
 
+    def error(self, message: str, code: str, **params: Any) -> None:
+        """In JSON mode, the step's own ``{"error", "code", "params"}`` line (the cause of a
+        failure that has no ``failed`` event); human mode already printed the message."""
+        if self.json:
+            stream = self.stream or sys.stdout
+            stream.write(json.dumps({"error": message, "code": code, "params": params}) + "\n")
+            stream.flush()
+
     def begin_transfer(self) -> None:
         self._last_emit = 0.0
         self._last_percent = -100
@@ -613,6 +638,21 @@ class Progress:
 # ---------------------------------------------------------------------------
 
 
+def _refused(message: str, host: str) -> HostRefused:
+    """A refused address, with the code the setup wizard says in the page language.
+
+    ``host`` is a host name only, never a whole URL: a redirect target may carry a signed query
+    string or credentials, and the code's values reach the wizard and its logs.
+    """
+    return HostRefused(message, code="download_host_refused", params={"host": host})
+
+
+def _malformed(message: str) -> HostRefused:
+    """An address that cannot be read, or has no host name. It names nothing of the URL: what
+    cannot be read cannot be told apart from a secret."""
+    return HostRefused(message, code="download_url_malformed")
+
+
 @dataclass(frozen=True)
 class NetworkPolicy:
     """Where a download may go: one endpoint, exact host names, HTTPS on its default port.
@@ -635,22 +675,25 @@ class NetworkPolicy:
             parsed = urllib.parse.urlsplit(url)
             host = (parsed.hostname or "").lower()
         except ValueError as exc:  # a malformed URL, such as an unclosed IPv6 bracket
-            raise HostRefused(f"refusing a malformed URL: {exc}") from None
+            raise _malformed(f"refusing a malformed URL: {exc}") from None
+        if not host:
+            raise _malformed("refusing a URL without a host name")
         if parsed.scheme not in self.schemes:
-            raise HostRefused(f"refusing {parsed.scheme or 'a schemeless'} URL to {host or url!r}")
+            raise _refused(f"refusing {parsed.scheme or 'a schemeless'} URL to {host!r}", host)
         if host not in self.hosts:
-            raise HostRefused(
-                f"refusing to contact {host or url!r}: not on the download allow-list "
-                "(ALLOWED_HOSTS in tools/download-models.py)"
+            raise _refused(
+                f"refusing to contact {host!r}: not on the download allow-list "
+                "(ALLOWED_HOSTS in tools/download-models.py)",
+                host,
             )
         if parsed.username or parsed.password:
-            raise HostRefused(f"refusing a URL with credentials for {host}")
+            raise _refused(f"refusing a URL with credentials for {host}", host)
         try:
             port = parsed.port
         except ValueError:
-            raise HostRefused(f"refusing {host}: invalid port") from None
+            raise _refused(f"refusing {host}: invalid port", host) from None
         if port is not None and port != 443 and not self.any_port:
-            raise HostRefused(f"refusing {host}:{port}: only the HTTPS port is allowed")
+            raise _refused(f"refusing {host}:{port}: only the HTTPS port is allowed", host)
 
     def sends_token(self, url: str) -> bool:
         """Whether ``HF_TOKEN`` may go to ``url``: an allowed URL on the token host only."""
@@ -690,7 +733,9 @@ class _AllowListRedirects(urllib.request.HTTPRedirectHandler):
             self.policy.check(newurl)
         except HostRefused as exc:
             fp.close()
-            raise HostRefused(f"redirect refused: {exc}") from None
+            raise HostRefused(
+                f"redirect refused: {exc}", code=exc.code, params=exc.params
+            ) from None
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None:
             _add_token(new, self.policy)
@@ -744,11 +789,11 @@ class Downloader:
             exc.close()
             raise _http_error(exc.code, url) from None
         except http.client.InvalidURL as exc:
-            raise DownloadError(f"cannot request {_host(url)}: {exc}") from None
+            raise _request_error(url, exc) from None
         except (OSError, http.client.HTTPException) as exc:
             raise _network_error(exc) from None
         except ValueError as exc:  # a malformed URL or header, from urllib or http.client
-            raise DownloadError(f"cannot request {_host(url)}: {exc}") from None
+            raise _request_error(url, exc) from None
 
 
 def _host(url: str) -> str:
@@ -758,21 +803,40 @@ def _host(url: str) -> str:
         return repr(url)
 
 
+def _request_error(url: str, exc: BaseException) -> DownloadError:
+    return DownloadError(
+        f"cannot request {_host(url)}: {exc}",
+        code="download_request_failed",
+        params={"host": _host(url), "reason": str(exc)},
+    )
+
+
 def _http_error(code: int, url: str) -> DownloadError:
     hint = ""
     if code in (401, 403):
         hint = " (a gated repository needs HF_TOKEN, and its terms accepted on the model page)"
     message = f"HTTP {code} from {_host(url)}{hint}"
-    if code in TRANSIENT_STATUS:
-        return TransientError(message, status=code)
-    return DownloadError(message, status=code)
+    error = TransientError if code in TRANSIENT_STATUS else DownloadError
+    return error(
+        message,
+        status=code,
+        code="download_gated" if hint else "download_http_error",
+        params={"host": _host(url), "status": code},
+    )
 
 
 def _network_error(exc: BaseException) -> DownloadError:
     reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
     if isinstance(reason, ssl.SSLCertVerificationError):
-        return DownloadError(f"the TLS certificate check failed: {reason}")
-    return TransientError(f"network error: {reason or type(reason).__name__}")
+        return DownloadError(
+            f"the TLS certificate check failed: {reason}",
+            code="download_tls_failed",
+            params={"reason": str(reason)},
+        )
+    shown = str(reason or type(reason).__name__)
+    return TransientError(
+        f"network error: {shown}", code="download_network_error", params={"reason": shown}
+    )
 
 
 def with_retries[T](dl: Downloader, model: str, file: str, attempt: Callable[[], T]) -> T:
@@ -794,7 +858,11 @@ def with_retries[T](dl: Downloader, model: str, file: str, attempt: Callable[[],
             failures += 1
             if failures >= dl.retries:
                 raise DownloadError(
-                    f"gave up after {failures} failed attempt(s); the last error was: {exc}"
+                    f"gave up after {failures} failed attempt(s); the last error was: {exc}",
+                    code=exc.code,
+                    # The reason of the last attempt; a text for a transient code names the
+                    # attempts it took.
+                    params={**exc.params, "attempts": failures} if exc.code else None,
                 ) from exc
             delay = min(dl.backoff * 2 ** (failures - 1), dl.max_backoff)
             dl.progress.event(
@@ -1046,7 +1114,10 @@ def _fetch_once(
             if exc.status == 416 and resume is not None:
                 resume.handle.close()
                 discard_part(part)
-                raise StartOver("the server cannot continue the partial download") from None
+                raise StartOver(
+                    "the server cannot continue the partial download",
+                    code="download_cannot_resume",
+                ) from None
             raise
         status = response.status
         etag, last_modified = _validators(response.headers)
@@ -1074,15 +1145,31 @@ def _fetch_once(
                 resume.handle.close()
                 discard_part(part)
             if status == 206 and resume is not None:
-                raise StartOver("the server's partial response does not continue the file")
-            raise DownloadError(f"unexpected HTTP {status} from {_host(url)}", status=status)
+                raise StartOver(
+                    "the server's partial response does not continue the file",
+                    code="download_cannot_resume",
+                )
+            raise DownloadError(
+                f"unexpected HTTP {status} from {_host(url)}",
+                status=status,
+                code="download_http_error",
+                params={"host": _host(url), "status": status},
+            )
         if total is not None and total > limit:
-            raise TooLarge(f"the server announces {total} bytes, more than the {limit} expected")
+            raise TooLarge(
+                f"the server announces {total} bytes, more than the {limit} expected",
+                code="download_too_large",
+                params={"limit": limit},
+            )
         done = _stream(
             dl, response, out, offset=offset, total=total, limit=limit, model=model, file=file
         )
     if total is not None and done < total:
-        raise TransientError(f"the connection closed after {done} of {total} bytes")
+        raise TransientError(
+            f"the connection closed after {done} of {total} bytes",
+            code="download_connection_lost",
+            params={"done": done},
+        )
     return FetchResult(resumed=resumed, size=done)
 
 
@@ -1105,23 +1192,51 @@ def _stream(
             chunk = response.read(CHUNK)
         except (OSError, http.client.HTTPException) as exc:
             out.flush()
-            raise TransientError(f"the connection broke after {done} bytes ({exc!r})") from None
+            raise TransientError(
+                f"the connection broke after {done} bytes ({exc!r})",
+                code="download_connection_lost",
+                params={"done": done},
+            ) from None
         if not chunk:
             return done
         out.write(chunk)
         done += len(chunk)
         if total is not None and done > total:
-            raise DownloadError(f"the server sent more than the {total} bytes it announced")
+            raise DownloadError(
+                f"the server sent more than the {total} bytes it announced",
+                code="download_more_than_announced",
+                params={"total": total},
+            )
         if done > limit:
-            raise TooLarge(f"the file is larger than the {limit} bytes expected")
+            raise TooLarge(
+                f"the file is larger than the {limit} bytes expected",
+                code="download_too_large",
+                params={"limit": limit},
+            )
         dl.progress.transfer(
             model=model, file=file, done=done, total=total, started=started, offset=offset
         )
 
 
-def _fail(dl: Downloader, model: str, file: str, message: str) -> None:
+def _fail(
+    dl: Downloader,
+    model: str,
+    file: str,
+    message: str,
+    code: str | None = None,
+    params: Mapping[str, Any] | None = None,
+) -> None:
+    """Report a failed file; ``code`` and ``params`` let the setup wizard say it in the page
+    language (a ``failed`` event of a job step carries them next to the English ``message``)."""
     print(f"[download] {model}: {file}: {message}", file=sys.stderr)
-    dl.progress.event("failed", model=model, file=file, message=message)
+    dl.progress.event(
+        "failed",
+        model=model,
+        file=file,
+        message=message,
+        code=code,
+        params=dict(params) if code and params else None,
+    )
 
 
 def fetch_verified(
@@ -1156,10 +1271,24 @@ def fetch_verified(
             if isinstance(exc, TooLarge):
                 discard_part(part)
             kept = " The partial download is kept; run the same command again to resume it."
-            _fail(dl, model, file, f"{exc}.{kept if os.path.lexists(part) else ''}")
+            _fail(
+                dl,
+                model,
+                file,
+                f"{exc}.{kept if os.path.lexists(part) else ''}",
+                exc.code,
+                exc.params,
+            )
             return None
         except OSError as exc:
-            _fail(dl, model, file, f"cannot write {part}: {exc}")
+            _fail(
+                dl,
+                model,
+                file,
+                f"cannot write {part}: {exc}",
+                "download_cannot_write",
+                {"path": str(part), "reason": exc.strerror or str(exc)},
+            )
             return None
         dl.progress.event(
             "verify", model=model, file=file, bytes_done=result.size, total=result.size
@@ -1182,6 +1311,8 @@ def fetch_verified(
             model,
             file,
             f"SHA256 MISMATCH (expected {pin}, got {actual}). The download was deleted.",
+            "download_sha_mismatch",
+            {"expected": pin, "actual": actual},
         )
         return None
     return None
@@ -1424,6 +1555,11 @@ class RepoFile:
     lfs_sha256: str | None
 
 
+def _listing_error(message: str) -> DownloadError:
+    """A repository file listing the download cannot use; the wizard says it in its language."""
+    return DownloadError(message, code="download_listing_unusable", params={"detail": message})
+
+
 def list_repo_files(dl: Downloader, entry: ModelEntry) -> dict[str, RepoFile]:
     """The repository's files at the pinned revision, with sizes and LFS hashes (Hub API).
 
@@ -1437,9 +1573,11 @@ def list_repo_files(dl: Downloader, entry: ModelEntry) -> dict[str, RepoFile]:
             try:
                 body: bytes = response.read(LISTING_LIMIT + 1)
             except (OSError, http.client.HTTPException) as exc:
-                raise TransientError(f"the file listing broke off ({exc!r})") from None
+                raise TransientError(
+                    f"the file listing broke off ({exc!r})", code="download_listing_broken"
+                ) from None
         if len(body) > LISTING_LIMIT:
-            raise DownloadError("the repository file listing is larger than expected")
+            raise _listing_error("the repository file listing is larger than expected")
         return body
 
     body = with_retries(dl, entry.name, "(file list)", attempt)
@@ -1448,20 +1586,20 @@ def list_repo_files(dl: Downloader, entry: ModelEntry) -> dict[str, RepoFile]:
         siblings = list(data["siblings"])
         listed_revision = data.get("sha")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
-        raise DownloadError(f"cannot read the repository file listing: {exc}") from None
+        raise _listing_error(f"cannot read the repository file listing: {exc}") from None
     if listed_revision != entry.revision:
-        raise DownloadError(f"the file listing is for revision {listed_revision!r}")
+        raise _listing_error(f"the file listing is for revision {listed_revision!r}")
     files: dict[str, RepoFile] = {}
     for item in siblings:
         if not isinstance(item, dict) or not isinstance(item.get("rfilename"), str):
-            raise DownloadError("cannot read the repository file listing: a file without a name")
+            raise _listing_error("cannot read the repository file listing: a file without a name")
         path = item["rfilename"]
         if not allowed_by(path, entry.allow_patterns):
             continue
         try:
             safe_repo_path(path)
         except ValueError as exc:
-            raise DownloadError(f"refusing the repository file listing: {exc}") from None
+            raise _listing_error(f"refusing the repository file listing: {exc}") from None
         size = item.get("size")
         lfs = item.get("lfs")
         digest = str(lfs.get("sha256") or "").lower() if isinstance(lfs, dict) else ""
@@ -1577,10 +1715,16 @@ def download_hf(
     try:
         paths = hf_files(dl, entry)
     except DownloadError as exc:
-        _fail(dl, entry.name, "(file list)", str(exc))
+        _fail(dl, entry.name, "(file list)", str(exc), exc.code, exc.params)
         return False
     if not paths:
-        _fail(dl, entry.name, "(file list)", "allow_patterns select no file of the repository")
+        _fail(
+            dl,
+            entry.name,
+            "(file list)",
+            "allow_patterns select no file of the repository",
+            "download_no_files_selected",
+        )
         return False
     pins = entry.file_pins
     ok = True
@@ -1795,8 +1939,21 @@ def _existing_folder(path: Path) -> Path:
     return Path(path.anchor or ".")
 
 
+def _shortfall_line(anchor: Path, total: int, free: int) -> str:
+    """One volume of :func:`space_shortfalls` as English text."""
+    return f"{anchor}: the models need {total / 1e9:.1f} GB, {free / 1e9:.1f} GB is free"
+
+
 def space_problems(entries: Sequence[ModelEntry]) -> list[str]:
-    """Volumes that lack room for the GGUF files the download still has to fetch (#279).
+    """Volumes that lack room for the GGUF files the download still has to fetch (#279), as
+    text; :func:`space_shortfalls` has the same volumes as figures.
+    """
+    return [_shortfall_line(*shortfall) for shortfall in space_shortfalls(entries)]
+
+
+def space_shortfalls(entries: Sequence[ModelEntry]) -> list[tuple[Path, int, int]]:
+    """Volumes that lack room for the GGUF files the download still has to fetch (#279), as
+    ``(a folder on the volume, bytes needed, bytes free)``.
 
     Counts each ``kind: gguf`` entry with a ``size``, less the bytes its ``.part`` file holds.
     A pinned entry whose target already has that size counts as present. A same-size file
@@ -1825,17 +1982,15 @@ def space_problems(entries: Sequence[ModelEntry]) -> list[str]:
             continue
         anchor, total = needed.get(device, (folder, 0))
         needed[device] = (anchor, total + entry.size - kept)
-    problems = []
+    shortfalls = []
     for anchor, total in needed.values():
         try:
             free = shutil.disk_usage(anchor).free
         except OSError:
             continue
         if total > free:
-            problems.append(
-                f"{anchor}: the models need {total / 1e9:.1f} GB, {free / 1e9:.1f} GB are free"
-            )
-    return problems
+            shortfalls.append((anchor, total, free))
+    return shortfalls
 
 
 def cmd_download(
@@ -1854,15 +2009,28 @@ def cmd_download(
         for entry in refused:
             print(f"[license] REFUSED: {license_refusal_message(entry)}", file=sys.stderr)
         print("[download] nothing was downloaded.", file=sys.stderr)
+        names = ", ".join(entry.name for entry in refused)
+        dl.progress.error(
+            f"restricted license not accepted: {names}", "download_license_refused", models=names
+        )
         return 2
-    space = space_problems(entries)
-    if space:
-        for line in space:
+    shortfalls = space_shortfalls(entries)
+    if shortfalls:
+        for shortfall in shortfalls:
+            line = _shortfall_line(*shortfall)
             print(f"[download] REFUSED, not enough free disk space: {line}", file=sys.stderr)
         print(
             "[download] nothing was downloaded. Free up space, or move the models folder "
             "(paths.modelsDir in polder.yaml) to a disk with more room.",
             file=sys.stderr,
+        )
+        anchor, needed, free = shortfalls[0]
+        dl.progress.error(
+            f"not enough free disk space: {_shortfall_line(anchor, needed, free)}",
+            "download_no_space",
+            path=str(anchor),
+            needed_gb=round(needed / 1e9, 1),
+            free_gb=round(free / 1e9, 1),
         )
         return 2
 
@@ -2065,6 +2233,7 @@ def _run(args: argparse.Namespace, progress: Progress) -> int:
         )
     except ModelConfigError as exc:
         print(f"[models] ERROR: {exc}", file=sys.stderr)
+        progress.error(str(exc), "models_config_error", detail=str(exc)[:500])
         return 1
     use_models_location(models_dir)
     if models_dir is not None:

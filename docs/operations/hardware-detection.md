@@ -137,7 +137,8 @@ Recommended: amd-unified-64gb. This computer has 96 GB of memory and a graphics 
 `unified`, `dedicated`, or `other`, `gpu_name`, `gpu_memory_gb`, and for a recommendation the
 `profile` and its own English ending, `because`), and `warning_details`, one
 `{"code", "params", "text"}` per entry of `warnings`, in the same order. The setup wizard words
-these itself; it shows the English text for a code it does not know.
+these itself; it shows the English text for a code it does not know. `notice_details` does the
+same for `notices` (the hardware changed, but the recorded profile still fits and stays).
 
 How the report becomes the facts the rules check:
 

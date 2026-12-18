@@ -34,6 +34,12 @@ import { type I18nText, i18nText } from '../../i18n/i18n-text';
 /** Longest server text the wizard shows; run-all's own texts are far shorter. */
 const MAX_SERVER_TEXT = 500;
 
+/** The reason of a refusal as a code for the page language (`reasonCode`, `reasonParams`). */
+export interface SetupRefusalReason {
+  code: string;
+  params: Readonly<Record<string, unknown>>;
+}
+
 export class SetupApiError extends Error {
   constructor(
     readonly status: number,
@@ -44,6 +50,8 @@ export class SetupApiError extends Error {
     readonly serverMessage: string | null = null,
     /** Per rejected field, the API's English reason. */
     readonly fieldErrors: Readonly<Record<string, string>> = {},
+    /** Why run-all refused the request, as a code with its values (#261); null without one. */
+    readonly reason: SetupRefusalReason | null = null,
   ) {
     super(text.key);
     this.name = 'SetupApiError';
@@ -213,11 +221,24 @@ async function toError(res: Response): Promise<SetupApiError> {
           }),
         )
       : {};
+  const reasonCode = body['reasonCode'];
+  const reasonParams = body['reasonParams'];
+  const reason: SetupRefusalReason | null =
+    typeof reasonCode === 'string' && reasonCode !== ''
+      ? {
+          code: reasonCode,
+          params:
+            reasonParams !== null && typeof reasonParams === 'object'
+              ? (reasonParams as Record<string, unknown>)
+              : {},
+        }
+      : null;
   return new SetupApiError(
     res.status,
     i18nText(`setup.errors.${code}`),
     code,
     serverText(body['message']),
     fieldErrors,
+    reason,
   );
 }
