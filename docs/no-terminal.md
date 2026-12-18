@@ -105,11 +105,21 @@ is sent anywhere.
 
     === "Windows"
 
-        1. Right-click the ZIP and choose **Extract All...**.
-        2. Replace the proposed folder with a short one: a folder named `Polder` directly on your
-           system drive, followed by `\polder-<release>`. Explorer creates it. Do not extract into
-           `Downloads`, `Documents`, or a folder that OneDrive syncs.
-        3. Click **Extract**. This can take a while: the ZIP holds tens of thousands of files.
+        1. In File Explorer, click the address bar, type `%LOCALAPPDATA%\Programs`, and press
+           Enter. If Windows cannot find it, type `%LOCALAPPDATA%`, press Enter, and create a
+           folder named `Programs` there. Open it.
+        2. Create a folder named `Polder` and open it. In it, create a folder named
+           `polder-<release>` and open that.
+        3. Click the address bar and copy the path that it shows (Ctrl+C).
+        4. Right-click the ZIP and choose **Extract All...**. Replace the proposed folder with the
+           path you copied (Ctrl+V). Do not extract into `Downloads`, `Documents`, or a folder
+           that OneDrive syncs.
+        5. Click **Extract**. This can take a while: the ZIP holds tens of thousands of files.
+
+        This folder is yours alone. A folder directly on your system drive is shorter, but every
+        account on the computer may usually change what is in it, and Polder trusts the files in
+        its install folder like program code. Use one only when nobody else has an account on
+        this computer.
 
     === "macOS"
 
@@ -299,8 +309,8 @@ a new version over the old install folder.
 
 7. **Delete the old install folder** when the new version works. It is the folder of the old
    version, `polder-<old release>` (on macOS `polder-<old release>-macos-arm64`), inside the
-   `Polder` folder you made: on your system drive on Windows, in your home folder on macOS. Move
-   it to the Recycle Bin or the Trash. Never delete the data folder in this step: that is
+   `Polder` folder you made: in `%LOCALAPPDATA%\Programs` on Windows (or on your system drive, if
+   you installed there), in your home folder on macOS. Move it to the Recycle Bin or the Trash. Never delete the data folder in this step: that is
    `%LOCALAPPDATA%\Polder` on Windows and `~/Library/Application Support/Polder` on macOS, a
    different folder that also has the name `Polder`.
 

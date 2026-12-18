@@ -694,6 +694,383 @@ def test_grants_others_with_more_accounts_allowed():
     assert winacl.grants_others(None, USER, winacl.FOLDER_ALSO_ALLOWED) is True
 
 
+# --- folder_writers / folder_write_access ----------------------------------------------------
+
+READ_EXECUTE = 0x1200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE: what Users get by default
+MODIFY = 0x1301BF  # the "Modify" permission
+FULL = 0x1F01FF
+LIST_AND_ADD_SUBFOLDER = 0x0004 | 0x0001  # (CI)(AD): what Users get on a drive root
+EXTENDED_ATTRIBUTES_ONLY = 0x0010  # FILE_WRITE_EA
+SYSTEM_ADMINS_USER = ((0, SYSTEM), (0, ADMINISTRATORS), (0, USER))
+TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+INHERIT = 0x01 | 0x02  # OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+INHERIT_ONLY = INHERIT | 0x08  # ... and INHERIT_ONLY_ACE: not for the folder itself
+
+
+def _dacl(
+    *entries: tuple[int, str | None, int] | tuple[int, str | None, int, int], owner: str = USER
+) -> Security:
+    """A DACL of ``(type, trustee, mask)`` or ``(type, trustee, mask, flags)`` entries."""
+    return Security(
+        owner,
+        tuple((entry[0], entry[1]) for entry in entries),
+        f"O:{owner}D:AI",
+        tuple(entry[2] for entry in entries),
+        tuple(entry[3] if len(entry) == 4 else 0 for entry in entries),
+    )
+
+
+def test_a_per_user_folder_has_no_writers():
+    security = _dacl(
+        (0, SYSTEM, FULL), (0, ADMINISTRATORS, FULL), (0, USER, FULL), (0, CREATOR_OWNER, FULL)
+    )
+
+    assert winacl.folder_writers(security, USER) == []
+
+
+@pytest.mark.parametrize(
+    ("label", "mask"),
+    [
+        ("Modify", MODIFY),
+        ("Full control", FULL),
+        ("create files", 0x0002),
+        ("create folders", 0x0004),
+        ("delete subfolders and files", 0x0040),
+        ("delete", 0x00010000),
+        ("change permissions", 0x00040000),
+        ("take ownership", 0x00080000),
+        ("write attributes (a reparse point)", 0x0100),
+        ("generic write", 0x40000000),
+        ("generic all", 0x10000000),
+    ],
+)
+def test_write_type_rights_make_an_account_a_writer(label, mask):
+    security = _dacl((0, USER, FULL), (0, AUTHENTICATED_USERS, mask))
+
+    assert winacl.folder_writers(security, USER) == [AUTHENTICATED_USERS], label
+
+
+@pytest.mark.parametrize(
+    ("label", "mask"),
+    [
+        ("Read and execute", READ_EXECUTE),
+        ("list and read", 0x0001 | 0x0080 | 0x00020000),
+        ("write extended attributes", EXTENDED_ATTRIBUTES_ONLY),
+        ("nothing", 0),
+    ],
+)
+def test_read_only_and_attribute_rights_are_not_writers(label, mask):
+    security = _dacl((0, USER, FULL), (0, "S-1-5-32-545", mask))
+
+    assert winacl.folder_writers(security, USER) == [], label
+    # grants_others counts the same entry: that is why it cannot answer this question.
+    assert winacl.grants_others(security.aces, USER) is True
+
+
+def test_a_deny_entry_before_an_allow_entry_takes_those_rights_away():
+    security = _dacl(
+        (1, AUTHENTICATED_USERS, MODIFY),  # deny, canonical order: first
+        (0, AUTHENTICATED_USERS, MODIFY),
+        (0, OTHER, MODIFY),
+        (0, USER, FULL),
+    )
+
+    assert winacl.folder_writers(security, USER) == [OTHER]
+
+
+def test_a_deny_entry_takes_away_only_the_rights_it_names():
+    security = _dacl((1, OTHER, 0x0002), (0, OTHER, MODIFY), (0, USER, FULL))
+
+    assert winacl.folder_writers(security, USER) == [OTHER]
+
+
+def test_an_inherit_only_deny_entry_takes_nothing_away_from_the_folder():
+    # (D;OICIIO;...) reaches only what is made in the folder: on the folder itself the allow
+    # entry still grants the rights.
+    security = _dacl(
+        (1, AUTHENTICATED_USERS, MODIFY, INHERIT_ONLY),
+        (0, AUTHENTICATED_USERS, MODIFY),
+        (0, USER, FULL),
+    )
+
+    assert winacl.folder_writers(security, USER) == [AUTHENTICATED_USERS]
+    # The same deny entry for the folder itself does take them away.
+    security = _dacl(
+        (1, AUTHENTICATED_USERS, MODIFY, INHERIT),
+        (0, AUTHENTICATED_USERS, MODIFY),
+        (0, USER, FULL),
+    )
+    assert winacl.folder_writers(security, USER) == []
+
+
+def test_without_flags_a_deny_entry_takes_nothing_away():
+    security = Security(
+        USER,
+        ((1, AUTHENTICATED_USERS), (0, AUTHENTICATED_USERS), (0, USER)),
+        f"O:{USER}D:AI",
+        (MODIFY, MODIFY, FULL),
+    )
+
+    assert winacl.folder_writers(security, USER) == [AUTHENTICATED_USERS]
+
+
+def test_a_deny_entry_after_the_allow_entry_does_not_count():
+    security = _dacl((0, OTHER, MODIFY), (1, OTHER, MODIFY), (0, USER, FULL))
+
+    assert winacl.folder_writers(security, USER) == [OTHER]
+
+
+def test_a_deny_entry_for_one_account_leaves_another_alone():
+    security = _dacl((1, OTHER, MODIFY), (0, AUTHENTICATED_USERS, MODIFY), (0, USER, FULL))
+
+    assert winacl.folder_writers(security, USER) == [AUTHENTICATED_USERS]
+
+
+def test_the_default_drive_root_grants_are_found():
+    # What a folder made directly under C:\ inherits: Authenticated Users may modify.
+    security = _dacl(
+        (0, SYSTEM, FULL),
+        (0, ADMINISTRATORS, FULL),
+        (0, AUTHENTICATED_USERS, MODIFY),
+        (0, "S-1-5-32-545", READ_EXECUTE),
+    )
+
+    assert winacl.folder_writers(security, USER) == [AUTHENTICATED_USERS]
+
+
+def test_a_writer_is_listed_once_in_the_order_of_the_list():
+    security = _dacl(
+        (0, OTHER, 0x0002),
+        (0, AUTHENTICATED_USERS, MODIFY),
+        (0, OTHER, MODIFY),
+        (0, USER, FULL),
+    )
+
+    assert winacl.folder_writers(security, USER) == [OTHER, AUTHENTICATED_USERS]
+
+
+def test_the_accounts_allowed_to_write_are_not_listed():
+    security = _dacl((0, SYSTEM, FULL), (0, ADMINISTRATORS, FULL), (0, CREATOR_OWNER, FULL))
+
+    assert winacl.folder_writers(security, USER) == []
+    # ... unless the caller allows fewer.
+    assert winacl.folder_writers(security, USER, also=(SYSTEM,)) == [ADMINISTRATORS, CREATOR_OWNER]
+    assert winacl.WRITERS_ALLOWED == (SYSTEM, ADMINISTRATORS, CREATOR_OWNER, TRUSTED_INSTALLER)
+
+
+def test_trusted_installer_may_own_and_write():
+    security = _dacl((0, TRUSTED_INSTALLER, FULL), (0, USER, FULL), owner=TRUSTED_INSTALLER)
+
+    assert winacl.folder_writers(security, USER) == []
+
+
+@pytest.mark.parametrize(("owner", "expected"), [(USER, []), (OTHER, [OTHER])])
+def test_owner_rights_stands_for_the_owner(owner, expected):
+    security = _dacl((0, OWNER_RIGHTS, MODIFY), (0, USER, FULL), owner=owner)
+
+    assert winacl.folder_writers(security, USER) == expected
+
+
+def test_a_folder_above_counts_only_rights_that_rename_what_is_in_it():
+    # The system drive's root: Authenticated Users may add a folder (AD) and get Modify on what
+    # is made in it (inherit only); neither lets them rename a folder that is there.
+    drive_root = _dacl(
+        (0, SYSTEM, FULL, INHERIT),
+        (0, ADMINISTRATORS, FULL, INHERIT),
+        (0, "S-1-5-32-545", READ_EXECUTE, INHERIT),
+        (0, AUTHENTICATED_USERS, MODIFY, INHERIT_ONLY),
+        (0, AUTHENTICATED_USERS, LIST_AND_ADD_SUBFOLDER),
+        (0, CREATOR_OWNER, FULL, INHERIT_ONLY),
+        owner=TRUSTED_INSTALLER,
+    )
+    above = {"rights": winacl.PARENT_WRITE_RIGHTS, "inherit_only": False}
+
+    assert winacl.folder_writers(drive_root, USER, **above) == []
+    # As the folder that holds the installation itself, the inherit-only Modify counts.
+    assert winacl.folder_writers(drive_root, USER) == [AUTHENTICATED_USERS]
+
+
+@pytest.mark.parametrize(
+    ("label", "mask"),
+    [
+        ("delete subfolders and files", 0x0040),
+        ("delete (rename the folder itself)", 0x00010000),
+        ("change permissions", 0x00040000),
+        ("take ownership", 0x00080000),
+        ("generic all", 0x10000000),
+        ("Modify (holds delete)", MODIFY),
+    ],
+)
+def test_rights_on_a_folder_above_that_rename_or_replace(label, mask):
+    security = _dacl((0, USER, FULL), (0, AUTHENTICATED_USERS, mask, INHERIT))
+
+    writers = winacl.folder_writers(
+        security, USER, rights=winacl.PARENT_WRITE_RIGHTS, inherit_only=False
+    )
+
+    assert writers == [AUTHENTICATED_USERS], label
+
+
+@pytest.mark.parametrize("mask", [0x0002, 0x0004, 0x0100, READ_EXECUTE])
+def test_adding_to_a_folder_above_is_no_finding(mask):
+    security = _dacl((0, USER, FULL), (0, AUTHENTICATED_USERS, mask))
+
+    assert (
+        winacl.folder_writers(security, USER, rights=winacl.PARENT_WRITE_RIGHTS, inherit_only=False)
+        == []
+    )
+
+
+def test_without_flags_an_entry_on_a_folder_above_counts():
+    security = Security(
+        USER, ((0, USER), (0, AUTHENTICATED_USERS)), f"O:{USER}D:AI", (FULL, MODIFY)
+    )
+
+    assert winacl.folder_writers(
+        security, USER, rights=winacl.PARENT_WRITE_RIGHTS, inherit_only=False
+    ) == [AUTHENTICATED_USERS]
+
+
+def test_an_owner_who_is_not_the_account_may_change_the_list():
+    security = _dacl((0, USER, FULL), owner=OTHER)
+
+    assert winacl.folder_writers(security, USER) == [OTHER]
+    assert winacl.folder_writers(_dacl((0, USER, FULL), owner=ADMINISTRATORS), USER) == []
+
+
+def test_a_null_dacl_lets_everyone_write():
+    security = Security(USER, None, f"O:{USER}D:", None)
+
+    assert winacl.folder_writers(security, USER) == [winacl.EVERYONE_SID]
+
+
+@pytest.mark.parametrize("kind", [5, 9, 11])
+def test_an_allow_entry_of_another_form_fails_closed(kind):
+    security = _dacl((0, USER, FULL), (kind, None, 0))
+
+    assert winacl.folder_writers(security, USER) == [winacl.UNREADABLE_ENTRY]
+
+
+def test_object_deny_entries_grant_nothing_and_limit_nothing():
+    security = _dacl((6, None, 0), (0, USER, FULL))
+
+    assert winacl.folder_writers(security, USER) == []
+
+
+def test_a_dacl_without_masks_cannot_be_judged():
+    security = Security(USER, ((0, USER), (0, OTHER)), f"O:{USER}D:AI")
+
+    assert winacl.folder_writers(security, USER) == [winacl.UNREADABLE_ENTRY]
+
+
+def test_account_name_names_well_known_groups_only():
+    assert (
+        winacl.account_name(AUTHENTICATED_USERS) == f"Authenticated Users ({AUTHENTICATED_USERS})"
+    )
+    assert winacl.account_name("s-1-1-0") == "Everyone (s-1-1-0)"
+    assert winacl.account_name(OTHER) == OTHER
+
+
+def test_folder_write_access_reads_one_handle_and_changes_nothing():
+    security = _dacl(
+        (0, SYSTEM, FULL), (0, AUTHENTICATED_USERS, MODIFY), (0, USER, FULL), owner=ADMINISTRATORS
+    )
+    api = FakeApi(folder_security=security)
+
+    answer = winacl.folder_write_access(PureWindowsPath(FOLDER_PATH), api, winacl.Steps())
+
+    assert answer == {"sid": USER, "owner": ADMINISTRATORS, "writers": [AUTHENTICATED_USERS]}
+    assert api.calls == [
+        ("current_sid",),
+        ("open_folder", PureWindowsPath(FOLDER_PATH), True, False),
+        ("identity_of_handle", FOLDER_HANDLE),
+        ("security_of_handle", FOLDER_HANDLE),
+        ("close", FOLDER_HANDLE),
+    ]
+
+
+def test_folder_write_access_passes_rights_on_for_a_folder_above():
+    security = _dacl((0, USER, FULL), (0, AUTHENTICATED_USERS, MODIFY, INHERIT_ONLY))
+    api = FakeApi(folder_security=security)
+
+    answer = winacl.folder_write_access(
+        PureWindowsPath(FOLDER_PATH),
+        api,
+        winacl.Steps(),
+        rights=winacl.PARENT_WRITE_RIGHTS,
+        inherit_only=False,
+    )
+
+    assert answer["writers"] == []
+
+
+def test_folder_write_access_reads_a_file_and_refuses_a_folder():
+    security = _dacl((0, USER, FULL), (0, AUTHENTICATED_USERS, MODIFY))
+    api = FakeApi(folder_identity=PLAIN, folder_security=security)
+
+    answer = winacl.folder_write_access(PureWindowsPath(TARGET), api, winacl.Steps(), file=True)
+
+    assert answer["writers"] == [AUTHENTICATED_USERS]
+    api = FakeApi(folder_security=security)  # a folder
+    steps = winacl.Steps()
+    with pytest.raises(winacl.StepFailed):
+        winacl.folder_write_access(PureWindowsPath(TARGET), api, steps, file=True)
+    assert any("a folder, not a file" in line for line in steps.lines)
+    assert api.calls[-1] == ("close", FOLDER_HANDLE)
+
+
+def test_folder_write_access_refuses_a_file_and_closes_the_handle():
+    api = FakeApi(folder_identity=FileIdentity(volume=1, file_id=2, attributes=0x20))
+    steps = winacl.Steps()
+
+    with pytest.raises(winacl.StepFailed):
+        winacl.folder_write_access(PureWindowsPath(FOLDER_PATH), api, steps)
+
+    assert api.calls[-1] == ("close", FOLDER_HANDLE)
+    assert any("a file, not a folder" in line for line in steps.lines)
+
+
+@pytest.mark.parametrize("failing", ["open_folder", "security_of_handle"])
+def test_folder_write_access_fails_with_the_failing_step(failing):
+    api = FakeApi(fail={failing: Win32Error(failing, 5)})
+    steps = winacl.Steps()
+
+    with pytest.raises(OSError, match=failing):
+        winacl.folder_write_access(PureWindowsPath(FOLDER_PATH), api, steps)
+
+    assert ("close", FOLDER_HANDLE) in api.calls or failing == "open_folder"
+
+
+def test_folder_write_access_rejects_a_descriptor_in_another_form():
+    api = FakeApi(folder_security=Security(USER, ((0, USER),), "nonsense", (FULL,)))
+
+    with pytest.raises(OSError, match="expected form"):
+        winacl.folder_write_access(PureWindowsPath(FOLDER_PATH), api, winacl.Steps())
+
+    assert api.calls[-1] == ("close", FOLDER_HANDLE)
+
+
+@windows_only
+def test_on_this_host_a_new_private_folder_has_no_writers(tmp_path):
+    path = tmp_path / "private"
+    assert winacl.main(["mkdir", str(path)]) == winacl.EXIT_OK
+
+    answer = winacl.folder_write_access(
+        PureWindowsPath(str(path)), winacl.WindowsApi(), winacl.Steps()
+    )
+
+    assert answer["writers"] == []
+    # The reader passes on each entry's mask and flags: (A;OICI;FA;;;<sid>).
+    api = winacl.WindowsApi()
+    handle = api.open_folder(PureWindowsPath(str(path)), follow=True)
+    try:
+        security = api.security_of_handle(handle)
+    finally:
+        api.close(handle)
+    assert security.masks == (FULL,)
+    assert security.flags == (INHERIT,)
+
+
 def test_folder_reads_the_owner_of_a_link_or_junction_at_the_path():
     """Whoever owns a junction at the data folder's place can point it elsewhere."""
     api = FakeApi(

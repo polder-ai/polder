@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -13,8 +15,8 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PurePath, PureWindowsPath
+from typing import Any, cast
 
 import yaml
 
@@ -27,7 +29,7 @@ from polder_launcher.layout import (
     Installation,
 )
 from polder_launcher.runall import Preflight, Runner, preflight
-from polder_sdk import paths
+from polder_sdk import paths, winacl
 from polder_sdk.bundle import Bundle
 from polder_sdk.model_fit import DOES_NOT_FIT, check_profile_fit
 from polder_sdk.profile import (
@@ -709,6 +711,7 @@ def run_checks(
     checks += _services(result, info is not None, installation.polder_command("stop"), entry)
     checks += _agent_manifests(installation)
     checks += _start_menu(installation, sys.platform if platform is None else platform)
+    checks += _install_access(installation, sys.platform if platform is None else platform)
     return checks
 
 
@@ -839,6 +842,359 @@ def _start_menu(installation: Installation, platform: str) -> list[Check]:
         text = f"the Start menu shortcut starts Polder from another folder: {target}"
         return [Check(WARN, text, fix)]
     return [Check(OK, f"Start menu shortcut: {path}")]
+
+
+#: Where the install check looks below the installation root, besides each ``agents/<id>/`` and
+#: its ``agent.yaml``: the gateway trusts the agent manifests like code (ADR 0025), and ``tools/``
+#: holds run-all, which starts every service.
+_ACCESS_FOLDERS = (".", "agents", "tools")
+#: At most this many ``agents/<id>/`` folders (each with its manifest) and this many folders above
+#: the installation root are read, so the check stays a few dozen reads.
+_ACCESS_MAX_AGENTS = 32
+_ACCESS_MAX_PARENTS = 16
+#: At most this many paths are named per finding; the rest are counted.
+_ACCESS_MAX_NAMED = 5
+#: What the install check reads: a folder in the installation, an agent manifest, or a folder
+#: above the installation root (where only renaming or replacing what is in it matters).
+_FOLDER, _FILE, _PARENT = "folder", "file", "parent"
+#: The Linux extended attributes that hold a POSIX access list (of the object, and the default
+#: one that folders pass on to what is made in them).
+_POSIX_ACL_ACCESS = "system.posix_acl_access"
+_POSIX_ACL_DEFAULT = "system.posix_acl_default"
+#: macOS ``acl_type_t`` of the access lists macOS uses (sys/acl.h).
+_MACOS_ACL_TYPE_EXTENDED = 0x00000100
+_HAS_ACL = "it has an access list (check who may write in it)"
+
+
+@dataclass(frozen=True)
+class _AccessTarget:
+    """One path the install check reads; ``name`` is how the report names it."""
+
+    path: PurePath
+    kind: str  # _FOLDER, _FILE or _PARENT
+    name: str
+
+
+def _access_targets(root: Path, parents: Sequence[PurePath]) -> tuple[list[_AccessTarget], int]:
+    """The paths to read below and above ``root``, and how many agent folders were left out."""
+    targets: list[_AccessTarget] = []
+    for relative in _ACCESS_FOLDERS:
+        folder = root / relative
+        if relative != "." and not folder.is_dir():
+            continue
+        name = "the installation folder" if relative == "." else f"{relative}/"
+        targets.append(_AccessTarget(folder, _FOLDER, name))
+    try:
+        agents = sorted(
+            (entry for entry in (root / "agents").iterdir() if entry.is_dir()),
+            key=lambda entry: entry.name,
+        )
+    except OSError:
+        agents = []
+    for entry in agents[:_ACCESS_MAX_AGENTS]:
+        targets.append(_AccessTarget(entry, _FOLDER, f"agents/{entry.name}/"))
+        manifest = entry / "agent.yaml"
+        try:
+            manifest.lstat()
+        except OSError:
+            continue
+        targets.append(_AccessTarget(manifest, _FILE, f"agents/{entry.name}/agent.yaml"))
+    for parent in parents[:_ACCESS_MAX_PARENTS]:
+        targets.append(_AccessTarget(parent, _PARENT, f"{parent} (above the installation folder)"))
+    return targets, max(0, len(agents) - _ACCESS_MAX_AGENTS)
+
+
+def _windows_writers(path: PureWindowsPath, kind: str) -> list[str] | None:
+    """The accounts besides this user, SYSTEM, Administrators and TrustedInstaller that may write
+    in ``path`` (``kind`` _FOLDER or _FILE), or rename what is in it (_PARENT).
+
+    None when the answer cannot be read (not Windows, not a folder or a file as expected, no
+    access, a path that is not absolute, a drive root but as a folder above): the doctor then says
+    that it could not check rather than guess.
+    """
+    if not path.is_absolute() or (kind != _PARENT and not path.name):
+        return None
+    above = kind == _PARENT
+    try:
+        answer = winacl.folder_write_access(
+            path,
+            winacl.WindowsApi(),
+            winacl.Steps(),
+            file=kind == _FILE,
+            rights=winacl.PARENT_WRITE_RIGHTS if above else winacl.FOLDER_WRITE_RIGHTS,
+            inherit_only=not above,
+        )
+    except (OSError, winacl.StepFailed):
+        return None
+    writers = answer.get("writers")
+    return [str(writer) for writer in writers] if isinstance(writers, list) else None
+
+
+def _group_is_private(gid: int, uid: int) -> bool:
+    """Whether ``gid`` is this user's own group: Linux's per-user default, where a group-writable
+    folder is still the user's alone.
+
+    Own: the group has the user's name, no other member, and no other account has it as its
+    primary group. Anything that cannot be read (no such group or user, the account database
+    cannot be listed) means not private (fail closed).
+    """
+    if sys.platform == "win32":
+        return False
+    import grp
+    import pwd
+
+    try:
+        group = grp.getgrgid(gid)
+        user = pwd.getpwuid(uid)
+        if group.gr_name != user.pw_name or not set(group.gr_mem) <= {user.pw_name}:
+            return False
+        return not any(entry.pw_gid == gid and entry.pw_uid != uid for entry in pwd.getpwall())
+    except (KeyError, OSError):
+        return False
+
+
+def _posix_exposure(
+    info: os.stat_result,
+    uid: int,
+    private_group: Callable[[int], bool],
+    *,
+    parent: bool = False,
+) -> str:
+    """Why other accounts may change a path with this ``info``, or "" when they may not.
+
+    Other accounts may when it is writable by group or other (a group that is only the user's own
+    does not count), or owned by someone but this user and root. A folder above the installation
+    (``parent``) only matters for renaming what is in it: the sticky bit prevents that, so its
+    write bits then do not count.
+    """
+    reasons: list[str] = []
+    mode = stat.S_IMODE(info.st_mode)
+    what = "rename what is in it" if parent else "write in it"
+    if not (parent and mode & stat.S_ISVTX):
+        if mode & stat.S_IWOTH:
+            reasons.append(f"everyone may {what}")
+        if mode & stat.S_IWGRP and not mode & stat.S_IWOTH and not private_group(info.st_gid):
+            reasons.append(f"its group may {what}")
+    if info.st_uid not in (uid, 0):
+        reasons.append(f"it belongs to another user (uid {info.st_uid})")
+    if not reasons:
+        return ""
+    return f"{' and '.join(reasons)} (mode {mode:04o})"
+
+
+def _macos_acl_allows(text: str) -> bool:
+    """Whether the ``acl_to_text`` form of a macOS access list holds an entry that is not a deny
+    entry (fail closed: an entry that cannot be read counts).
+
+    Each entry is a line ``user|group:<uuid>:<name>:<id>:allow|deny:<rights>``; home folders
+    carry ``group:everyone deny delete`` by default, which lets nobody write.
+    """
+    entries = [line for line in text.splitlines() if line.strip() and not line.startswith("!#")]
+    return any("deny" not in line.split(":") for line in entries)
+
+
+def _macos_acl(path: Path) -> str | None:
+    """The macOS access list finding of ``path`` ("" when it has none that may grant), None
+    when it cannot be read.
+
+    ``acl_get_file(path, ACL_TYPE_EXTENDED)`` from libc (ctypes): NULL with ENOENT means no
+    access list (the path itself was just read); ``acl_to_text`` gives the entries.
+    """
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+    import ctypes.util
+
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        get_file = libc.acl_get_file
+        to_text = libc.acl_to_text
+        free = libc.acl_free
+    except (OSError, AttributeError):
+        return None
+    get_file.restype = ctypes.c_void_p
+    get_file.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    to_text.restype = ctypes.c_void_p
+    to_text.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    free.restype = ctypes.c_int
+    free.argtypes = [ctypes.c_void_p]
+    acl = get_file(os.fsencode(path), _MACOS_ACL_TYPE_EXTENDED)
+    if not acl:
+        return "" if ctypes.get_errno() == errno.ENOENT else None
+    try:
+        text = to_text(acl, None)
+        if not text:
+            return _HAS_ACL  # an access list that cannot be read: fail closed
+        try:
+            entries = ctypes.string_at(text).decode("utf-8", "replace")
+        finally:
+            free(text)
+    finally:
+        free(acl)
+    return _HAS_ACL if _macos_acl_allows(entries) else ""
+
+
+def _posix_acl(path: Path, kind: str) -> str | None:
+    """The access list finding of ``path``: "" when it has none, None when that cannot be read.
+
+    Linux: a POSIX access list shows as the extended attribute ``system.posix_acl_access`` (and a
+    folder's default list as ``system.posix_acl_default``, which reaches what is made in it; a
+    folder above only counts with the first); a file system without extended attributes has
+    none. macOS: :func:`_macos_acl`. Any entry may grant write access, so either is a finding
+    (fail closed) but for macOS lists of deny entries only.
+    """
+    if sys.platform == "darwin":
+        return _macos_acl(path)
+    if sys.platform != "linux":
+        return ""
+    try:
+        names = set(os.listxattr(path))
+    except OSError as exc:
+        return "" if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP) else None
+    wanted = {_POSIX_ACL_ACCESS} | ({_POSIX_ACL_DEFAULT} if kind == _FOLDER else set())
+    return _HAS_ACL if names & wanted else ""
+
+
+def _posix_uid() -> int:
+    if sys.platform == "win32":
+        return -1
+    return os.geteuid()
+
+
+def _named(names: Sequence[str]) -> str:
+    """``names`` joined for a sentence, at most :data:`_ACCESS_MAX_NAMED` of them by name."""
+    shown = list(names[:_ACCESS_MAX_NAMED])
+    rest = len(names) - len(shown)
+    if rest:
+        return f"{', '.join(shown)} and {rest} more"
+    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
+
+
+def _install_access(
+    installation: Installation,
+    platform: str,
+    *,
+    writers: Callable[[PureWindowsPath, str], list[str] | None] = _windows_writers,
+    stat_of: Callable[[Path], os.stat_result] = os.stat,
+    uid: Callable[[], int] = _posix_uid,
+    acl_of: Callable[[Path, str], str | None] = _posix_acl,
+) -> list[Check]:
+    """A warning when other local accounts may change what Polder runs from its install folder.
+
+    The gateway trusts ``agents/*/agent.yaml`` like code (ADR 0025), so whoever may write there
+    can make Polder run what they chose. Read: the installation root, ``agents/``, ``tools/``,
+    each ``agents/<id>/`` and its ``agent.yaml``, and the folders above the root (whoever may
+    rename what is in one can put another installation in its place). One warning names every
+    affected path. Windows: the access list (``polder_sdk.winacl``) grants write rights to an
+    account besides this user, SYSTEM, Administrators and TrustedInstaller, or rights to rename
+    what is in a folder above; a folder made directly under a drive root usually does
+    (Authenticated Users may modify). macOS and Linux (a packaged installation only): the mode
+    bits, the owner and the sticky bit of a folder above, and any access list (fail closed). A
+    path that cannot be read gives an ok line that says so; a failure of the check itself never
+    stops the doctor. ``writers``, ``stat_of``, ``uid`` and ``acl_of`` are replaced by tests.
+    """
+    try:
+        return _install_access_checks(
+            installation, platform, writers=writers, stat_of=stat_of, uid=uid, acl_of=acl_of
+        )
+    except Exception as exc:  # the doctor reports what it can; this check never aborts it
+        return [Check(OK, f"could not check the access of the installation folder ({exc!r})")]
+
+
+def _install_access_checks(
+    installation: Installation,
+    platform: str,
+    *,
+    writers: Callable[[PureWindowsPath, str], list[str] | None],
+    stat_of: Callable[[Path], os.stat_result],
+    uid: Callable[[], int],
+    acl_of: Callable[[Path, str], str | None],
+) -> list[Check]:
+    """:func:`_install_access` without its guard."""
+    root = installation.root
+    problem_of: Callable[[_AccessTarget], str | None]
+    if platform == "win32":
+        targets, left_out = _access_targets(root, list(PureWindowsPath(str(root)).parents))
+
+        def problem_of(target: _AccessTarget) -> str | None:
+            # A folder above is a Windows path already (the parents of the converted root).
+            path = (
+                cast(PureWindowsPath, target.path)
+                if target.kind == _PARENT
+                else PureWindowsPath(str(target.path))
+            )
+            who = writers(path, target.kind)
+            if who is None:
+                return None
+            names = ", ".join(winacl.account_name(account) for account in who)
+            if names and target.kind == _PARENT:
+                return f"{names} may rename what is in it"
+            return names
+
+    elif platform in ("darwin", "linux") and installation.bundle.is_bundle:
+        targets, left_out = _access_targets(root, list(root.absolute().parents))
+        user = uid()
+        private: dict[int, bool] = {}
+
+        def private_group(gid: int) -> bool:
+            if gid not in private:
+                private[gid] = _group_is_private(gid, user)
+            return private[gid]
+
+        def problem_of(target: _AccessTarget) -> str | None:
+            path = Path(target.path)
+            try:
+                info = stat_of(path)
+            except OSError:
+                return None
+            exposure = _posix_exposure(info, user, private_group, parent=target.kind == _PARENT)
+            acl = acl_of(path, target.kind)
+            if acl is None and not exposure:
+                return None  # the mode bits are fine, the access list unknown
+            return "; ".join(reason for reason in (exposure, acl) if reason)
+
+    else:
+        return []
+    findings: dict[tuple[str, bool], list[str]] = {}
+    unchecked: list[str] = []
+    for target in targets:
+        problem = problem_of(target)
+        if problem is None:
+            unchecked.append(target.name)
+        elif problem:
+            findings.setdefault((problem, target.kind == _PARENT), []).append(target.name)
+    checks: list[Check] = []
+    if findings:
+        parts = [f"{_named(names)}: {problem}" for (problem, _above), names in findings.items()]
+        text = f"other accounts on this computer may change {'; '.join(parts)}."
+        above = any(is_parent for _problem, is_parent in findings)
+        if platform == "win32":
+            fix = (
+                "move the installation to a folder of your own, such as "
+                "%LOCALAPPDATA%\\Programs\\Polder\\polder-<release> (extract the ZIP there), or "
+                f"remove the write permission of those accounts on {root}"
+                + (" and the folders above it named here" if above else "")
+                + " (folder Properties, Security, Advanced). Polder trusts the agent manifests "
+                "in this folder like code."
+            )
+        else:
+            fix = (
+                "move the installation to a folder of your own, such as ~/Polder, or run "
+                f"`chmod -R go-w {shlex.quote(str(root))}`, keep the folder yours and remove "
+                "access lists that let others write"
+                + (
+                    ", and make sure no one else may rename what is in the folders above it"
+                    if above
+                    else ""
+                )
+                + ". Polder trusts the agent manifests in this folder like code."
+            )
+        checks.append(Check(WARN, text, fix))
+    if unchecked:
+        checks.append(Check(OK, f"could not check the access of {_named(unchecked)}"))
+    if left_out:
+        checks.append(Check(OK, f"the access of {left_out} more agent folder(s) was not checked"))
+    return checks
 
 
 def render(checks: Sequence[Check]) -> tuple[list[str], int]:

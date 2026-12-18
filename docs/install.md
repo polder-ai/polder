@@ -97,12 +97,27 @@ characters.
 
 === "Windows"
 
-    1. Right-click the ZIP and choose **Extract All...**.
-    2. Explorer proposes a new folder named after the ZIP, next to the ZIP. That default path can
-       be too long, especially in `Downloads` or `Documents` under OneDrive. Replace it with a
-       short path, such as a folder named `Polder` directly on your system drive, followed by
-       `\polder-<release>`. Explorer creates the folder.
-    3. Click **Extract**.
+    Extract to `%LOCALAPPDATA%\Programs\Polder\polder-<release>`, a folder of your own: only you
+    (and the administrators) may change what is in it.
+
+    1. In File Explorer, click the address bar, type `%LOCALAPPDATA%\Programs`, and press Enter.
+       If Windows cannot find it, type `%LOCALAPPDATA%` instead, press Enter, and create a folder
+       named `Programs` there. Open it.
+    2. Create a folder named `Polder` and open it. In it, create a folder named
+       `polder-<release>` and open that.
+    3. Click the address bar and copy the path that it shows (Ctrl+C). It ends in
+       `AppData\Local\Programs\Polder\polder-<release>`.
+    4. Right-click the ZIP and choose **Extract All...**. Explorer proposes a new folder named
+       after the ZIP, next to the ZIP. That default path can be too long, especially in
+       `Downloads` or `Documents` under OneDrive. Replace it with the path you copied (Ctrl+V).
+    5. Click **Extract**.
+
+    A folder directly on your system drive, such as `Polder\polder-<release>` there, gives a
+    shorter path, but on most computers every account on the computer may change what is in it.
+    Polder trusts the agent files in its install folder like program code, so another account
+    could change what Polder runs. Use such a folder only when nobody else has an account on the
+    computer; `polder doctor` warns when other accounts can change the install folder or the
+    folders above it.
 
     If you get a security warning later, you can avoid part of it now: before you extract,
     right-click the ZIP, choose **Properties**, tick **Unblock** at the bottom if it is there, and
@@ -112,12 +127,12 @@ characters.
     time to extract them. On one Windows 11 machine with real-time endpoint protection, about
     38,500 files took 11 minutes 44 seconds with Explorer and 53 seconds with `tar`, which comes
     with Windows. Check the checksum first. Then, in PowerShell in the folder that holds the
-    download, run these commands. They use the same short path, on your system drive. Replace
-    `<release>` with the release in the name of your ZIP first:
+    download, run these commands. They use the same folder of your own. Replace `<release>` with
+    the release in the name of your ZIP first:
 
     ```powershell
-    mkdir $env:SystemDrive\Polder\polder-<release>
-    tar -xf .\polder-<release>-windows-x86_64.zip -C $env:SystemDrive\Polder\polder-<release>
+    mkdir "$env:LOCALAPPDATA\Programs\Polder\polder-<release>"
+    tar -xf .\polder-<release>-windows-x86_64.zip -C "$env:LOCALAPPDATA\Programs\Polder\polder-<release>"
     ```
 
     `tar` does not pass the ZIP's "downloaded from the internet" mark (Mark-of-the-Web) on to the

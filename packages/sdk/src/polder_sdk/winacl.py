@@ -51,6 +51,13 @@ the accounts that may read every file anyway or only stand for whoever creates a
 (:data:`FOLDER_ALSO_ALLOWED`: SYSTEM, Administrators, CREATOR OWNER), so the default per-user
 folder passes. The folder is never changed.
 
+:func:`folder_write_access` is a Python API of its own (``polder doctor`` uses it; there is no
+command): it reads the same folder (or a file) the same way and answers who besides this account,
+SYSTEM, Administrators and TrustedInstaller may add, change or delete in it
+(:data:`FOLDER_WRITE_RIGHTS`, from the access masks and flags of the entries), or for a folder
+above an install folder who may rename what is in it (:data:`PARENT_WRITE_RIGHTS`), which
+``grants_others`` cannot say, since it counts read-only entries too.
+
 ``mkdir`` creates a new data folder private to this account from the moment it exists:
 ``CreateDirectoryW`` with a security descriptor that makes this account the owner and grants only
 it full control, inherited by the files and folders made in it (``O:<sid>D:P(A;OICI;FA;;;<sid>)``).
@@ -168,6 +175,9 @@ FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
 #: ACE flag (winnt.h) of an entry inherited from the folder above.
 INHERITED_ACE = 0x10
+#: ACE flag (winnt.h) of an entry that only passes on to what is made in the folder: it does not
+#: apply to the folder itself.
+INHERIT_ONLY_ACE = 0x08
 
 #: The local Administrators group.
 ADMINISTRATORS_SID = "S-1-5-32-544"
@@ -198,12 +208,17 @@ class Security:
 
     ``aces`` lists ``(ACE type, trustee SID string)`` per entry, the SID ``None`` for an ACE
     type whose trustee is not read (not 0 or 1); ``aces`` is None for a null DACL (everyone).
-    ``sddl`` is the descriptor in SDDL, for diagnosis only.
+    ``sddl`` is the descriptor in SDDL, for diagnosis only. ``masks`` holds the access mask of
+    each entry in the same order (0 for a type whose mask is not read), ``flags`` the ACE flags
+    of each entry's header (``AceFlags``), each None when not read; :func:`folder_writers` needs
+    them, the owner-only checks do not.
     """
 
     owner: str
     aces: tuple[tuple[int, str | None], ...] | None
     sddl: str
+    masks: tuple[int, ...] | None = None
+    flags: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -309,6 +324,132 @@ def grants_others(
         if ace_type != ACCESS_ALLOWED_ACE_TYPE or (trustee or "").upper() not in allowed:
             return True
     return False
+
+
+#: Access rights (winnt.h) that let an account change a folder or what is in it: add a file
+#: (FILE_WRITE_DATA) or a subfolder (FILE_APPEND_DATA), delete a child (FILE_DELETE_CHILD), delete
+#: or re-protect the folder itself (DELETE, WRITE_DAC, WRITE_OWNER), and the generic write and
+#: all-access bits (GENERIC_WRITE, GENERIC_ALL), which an entry may still carry unmapped.
+#: FILE_WRITE_ATTRIBUTES is in it too: NTFS lets a handle with that right alone set a reparse
+#: point (FSCTL_SET_REPARSE_POINT), which turns an empty folder into a junction that leads
+#: elsewhere. Reading, listing, traversing and writing extended attributes are not in it.
+FILE_WRITE_DATA = 0x0002
+FILE_APPEND_DATA = 0x0004
+FILE_DELETE_CHILD = 0x0040
+FILE_WRITE_ATTRIBUTES = 0x0100
+DELETE_RIGHT = 0x00010000
+WRITE_DAC_RIGHT = 0x00040000
+WRITE_OWNER_RIGHT = 0x00080000
+GENERIC_WRITE_RIGHT = 0x40000000
+GENERIC_ALL_RIGHT = 0x10000000
+FOLDER_WRITE_RIGHTS = (
+    FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_DELETE_CHILD
+    | FILE_WRITE_ATTRIBUTES
+    | DELETE_RIGHT
+    | WRITE_DAC_RIGHT
+    | WRITE_OWNER_RIGHT
+    | GENERIC_WRITE_RIGHT
+    | GENERIC_ALL_RIGHT
+)
+#: Access rights on a folder above an install folder that let an account rename or replace the
+#: folder below it (FILE_DELETE_CHILD), rename the folder itself (DELETE), or give itself any
+#: right (WRITE_DAC, WRITE_OWNER, GENERIC_ALL). Adding a file or a subfolder is not in it: every
+#: account may add a folder directly under a drive root, and that changes nothing below.
+PARENT_WRITE_RIGHTS = (
+    FILE_DELETE_CHILD | DELETE_RIGHT | WRITE_DAC_RIGHT | WRITE_OWNER_RIGHT | GENERIC_ALL_RIGHT
+)
+#: The TrustedInstaller service (NT SERVICE\TrustedInstaller), which owns Windows' own folders,
+#: the system drive's root among them.
+TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+#: OWNER RIGHTS: an entry for it stands for whoever owns the object.
+OWNER_RIGHTS_SID = "S-1-3-4"
+#: Accounts a folder may let write besides this account (:func:`folder_writers`): SYSTEM,
+#: Administrators and TrustedInstaller can change every file anyway, CREATOR OWNER only stands
+#: for whoever creates a file in it.
+WRITERS_ALLOWED = ("S-1-5-18", ADMINISTRATORS_SID, "S-1-3-0", TRUSTED_INSTALLER_SID)
+#: The SID a null DACL stands for.
+EVERYONE_SID = "S-1-1-0"
+#: What a DACL entry that is neither ACCESS_ALLOWED nor a deny type is reported as (fail closed).
+UNREADABLE_ENTRY = "(an entry that cannot be read)"
+#: Plain names of the accounts an install folder most often grants, for a message.
+ACCOUNT_NAMES = {
+    EVERYONE_SID: "Everyone",
+    "S-1-5-11": "Authenticated Users",
+    "S-1-5-32-545": "Users",
+    "S-1-5-32-546": "Guests",
+    "S-1-5-4": "Interactive",
+    "S-1-5-13": "Terminal Server Users",
+}
+
+
+def account_name(sid: str) -> str:
+    """``sid`` as the name Windows shows for a well-known group, else the SID string itself."""
+    name = ACCOUNT_NAMES.get(sid.upper())
+    return f"{name} ({sid})" if name else sid
+
+
+def folder_writers(
+    security: Security,
+    sid: str,
+    also: Sequence[str] = WRITERS_ALLOWED,
+    *,
+    rights: int = FOLDER_WRITE_RIGHTS,
+    inherit_only: bool = True,
+) -> list[str]:
+    """The accounts in ``security`` that hold one of ``rights`` on the object, but ``sid`` and
+    ``also`` (SID strings, in the order of the access list; each once).
+
+    An allow entry counts when its mask holds one of ``rights`` that no earlier deny entry for
+    the same account takes away (the access list is in canonical order: a deny entry only
+    matters before the allow entry it limits). A deny entry marked INHERIT_ONLY_ACE takes nothing
+    away, since it does not apply to the object itself; without ``flags`` no deny entry counts
+    (fail closed). An inherit-only allow entry counts when ``inherit_only`` is True (the default:
+    it reaches what is made in the folder), not when it is False (a folder above, where only the
+    folder itself matters; without ``flags`` it counts then too). An entry for OWNER RIGHTS
+    stands for the owner. A null DACL lets everyone in; an entry of another allow form (object,
+    callback, conditional) cannot be read and counts as a writer named
+    :data:`UNREADABLE_ENTRY` (fail closed, as :func:`grants_others`); a DACL without masks
+    cannot be judged and does the same. The owner may always change the access list: an owner
+    who is not ``sid`` or in ``also`` is a writer too.
+    """
+    ignored = {sid.upper(), *(other.upper() for other in also)}
+    writers: list[str] = []
+
+    def add(who: str) -> None:
+        if who.upper() not in ignored and who not in writers:
+            writers.append(who)
+
+    add(security.owner)
+    if security.aces is None:
+        add(EVERYONE_SID)
+        return writers
+    if security.masks is None or len(security.masks) != len(security.aces):
+        add(UNREADABLE_ENTRY)
+        return writers
+    flags = security.flags
+    if flags is not None and len(flags) != len(security.aces):
+        flags = None
+    denied: dict[str, int] = {}
+    for index, ((ace_type, trustee), mask) in enumerate(
+        zip(security.aces, security.masks, strict=True)
+    ):
+        if trustee is not None and trustee.upper() == OWNER_RIGHTS_SID:
+            trustee = security.owner
+        who = (trustee or "").upper()
+        # Known to pass on only (None: the flags were not read).
+        passes_on = None if flags is None else bool(flags[index] & INHERIT_ONLY_ACE)
+        if ace_type in _DENY_ACE_TYPES:
+            if ace_type == ACCESS_DENIED_ACE_TYPE and who and passes_on is False:
+                denied[who] = denied.get(who, 0) | mask
+        elif ace_type != ACCESS_ALLOWED_ACE_TYPE or not who:
+            add(UNREADABLE_ENTRY)
+        elif passes_on and not inherit_only:
+            continue
+        elif mask & rights & ~denied.get(who, 0):
+            add(trustee or "")
+    return writers
 
 
 class Api(Protocol):
@@ -471,6 +612,53 @@ def folder(path: PureWindowsPath, api: Api, steps: Steps, *, limit: bool) -> dic
         if not limit:
             answer["link_owner"] = link_owner
         return answer
+    finally:
+        with contextlib.suppress(OSError):
+            steps.run("close", lambda: api.close(handle))
+
+
+def folder_write_access(
+    path: PureWindowsPath,
+    api: Api,
+    steps: Steps,
+    *,
+    file: bool = False,
+    rights: int = FOLDER_WRITE_RIGHTS,
+    inherit_only: bool = True,
+) -> dict[str, object]:
+    """Who besides this account (and :data:`WRITERS_ALLOWED`) may write in the folder ``path``.
+
+    A Python API for ``polder doctor``, not a command: it opens ``path`` like ``folder`` does (a
+    link or junction is followed, the object is never changed), reads owner and access list
+    through that handle, and answers ``{"sid": …, "owner": …, "writers": [SID, …]}`` with the
+    accounts of :func:`folder_writers` (``rights`` and ``inherit_only`` are passed on: a folder
+    above an install folder asks for :data:`PARENT_WRITE_RIGHTS` without inherit-only entries).
+    With ``file`` it reads a file instead (an agent manifest) and refuses a folder.
+
+    Raises:
+        StepFailed: ``path`` is not a folder (with ``file``: is a folder).
+        OSError: the object cannot be opened, or its access list cannot be read.
+    """
+    sid = steps.run("account", api.current_sid)
+    handle = steps.run(
+        "open (READ_CONTROL, a link or junction followed)",
+        lambda: api.open_folder(path, follow=True),
+    )
+    try:
+        identity = steps.run("read attributes", lambda: api.identity_of_handle(handle))
+        if file:
+            is_folder = identity.attributes & FILE_ATTRIBUTE_DIRECTORY
+            problem = "a folder, not a file" if is_folder else ""
+        else:
+            problem = folder_problem(identity, followed=True)
+        what = "file" if file else "folder"
+        if problem:
+            steps.note(f"step check {what}: {problem}; refused")
+            raise StepFailed(EXIT_ERROR)
+        steps.note(f"step check {what}: ok")
+        security = _read_back(handle, api, steps, changed=None)
+        writers = folder_writers(security, sid, rights=rights, inherit_only=inherit_only)
+        return {"sid": sid, "owner": security.owner, "writers": writers}
     finally:
         with contextlib.suppress(OSError):
             steps.run("close", lambda: api.close(handle))
@@ -978,6 +1166,8 @@ if sys.platform == "win32":
             finally:
                 _k32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
             aces: tuple[tuple[int, str | None], ...] | None = None
+            access: tuple[int, ...] | None = None
+            flags: tuple[int, ...] | None = None
             if dacl.value:
                 size = _AclSizeInformation()
                 if not _adv.GetAclInformation(
@@ -985,6 +1175,8 @@ if sys.platform == "win32":
                 ):
                     raise _last_error("GetAclInformation")
                 entries: list[tuple[int, str | None]] = []
+                masks: list[int] = []
+                ace_flags: list[int] = []
                 for index in range(size.AceCount):
                     ace = ctypes.c_void_p()
                     if not _adv.GetAce(dacl, index, ctypes.byref(ace)):
@@ -994,8 +1186,22 @@ if sys.platform == "win32":
                     if header.AceType in (ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE):
                         trustee = _sid_string((ace.value or 0) + _ACE_SID_OFFSET)
                     entries.append((int(header.AceType), trustee))
+                    ace_flags.append(int(header.AceFlags))
+                    # ACCESS_ALLOWED_ACE and ACCESS_DENIED_ACE: the mask follows the header.
+                    mask = 0
+                    if trustee is not None:
+                        mask = int(
+                            wintypes.DWORD.from_address(
+                                (ace.value or 0) + ctypes.sizeof(_AceHeader)
+                            ).value
+                        )
+                    masks.append(mask)
                 aces = tuple(entries)
-            return Security(owner=_sid_string(owner.value), aces=aces, sddl=sddl)
+                access = tuple(masks)
+                flags = tuple(ace_flags)
+            return Security(
+                owner=_sid_string(owner.value), aces=aces, sddl=sddl, masks=access, flags=flags
+            )
         finally:
             _k32.LocalFree(descriptor)
 
