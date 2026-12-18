@@ -86,6 +86,29 @@ ENV_PROFILE = "POLDER_PROFILE"
 ENV_PROFILES_DIR = "POLDER_PROFILES_DIR"
 ENV_STRICT = "POLDER_PROFILE_STRICT"
 
+#: How a checkout runs setup, as the fixes name it (the README: on Windows `py -3` in place of
+#: `python3`, since `python3` there is often only the Microsoft Store's stub). Only for texts a
+#: checkout reads; a bundle has no tools/setup.py and points to its browser or Polder.cmd.
+SETUP_COMMAND = "python3 tools/setup.py"
+SETUP_COMMAND_WINDOWS = "py -3 tools/setup.py"
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def setup_invocation(windows: bool | None = None) -> str:
+    """The command that runs ``tools/setup.py`` here, or on Windows if ``windows`` is set."""
+    return (
+        SETUP_COMMAND_WINDOWS if (_is_windows() if windows is None else windows) else SETUP_COMMAND
+    )
+
+
+def setup_command(profile: str, windows: bool | None = None) -> str:
+    """The command that runs setup with ``profile`` on this platform, or on ``windows`` if set."""
+    return f"{setup_invocation(windows)} --profile {profile}"
+
+
 VALID_ROLES = ("serving", "ingest")
 # Keys of `profile:` that describe the profile itself; every other key is a runtime block.
 HEADER_KEYS = ("id", "role", "description", "match", "expect", "reason")
@@ -1585,7 +1608,7 @@ def check_recorded_profile(
     return (
         f"this computer's hardware changed since profile {profile_id} was chosen"
         f"{f' ({changes})' if changes else ''}; it stays active. Run "
-        "`python3 tools/setup.py --profile auto` to choose again."
+        f"`{setup_command(AUTO_PROFILE)}` to choose again."
     )
 
 
@@ -1599,10 +1622,7 @@ def _print_selection(selection: Selection, state_path: Path | None) -> None:
     if selection.current_profile_id and state_path is not None:
         print(f"Current: {selection.current_profile_id} (recorded in {state_path})")
     if selection.needs_confirmation and selection.profile_id:
-        print(
-            "Not switched. To use the recommendation: "
-            f"python3 tools/setup.py --profile {selection.profile_id}"
-        )
+        print(f"Not switched. To use the recommendation: {setup_command(selection.profile_id)}")
     for notice in selection.notices:
         print(notice)
     for warning in selection.warnings:

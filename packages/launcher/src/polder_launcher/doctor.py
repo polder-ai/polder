@@ -30,15 +30,15 @@ from polder_launcher.runall import Preflight, Runner, preflight
 from polder_sdk import paths
 from polder_sdk.bundle import Bundle
 from polder_sdk.model_fit import DOES_NOT_FIT, check_profile_fit
-from polder_sdk.profile import ProfileError, check_recorded_profile, read_profile_state
+from polder_sdk.profile import (
+    ProfileError,
+    check_recorded_profile,
+    read_profile_state,
+)
+from polder_sdk.profile import setup_command as sdk_setup_command
 from polder_sdk.runfile import RunInfo, private_file_problems
 
 OK, WARN, PROBLEM = "ok", "warning", "problem"
-
-#: How a checkout runs setup, as the fixes name it (the README: on Windows `py -3` in place of
-#: `python3`, since `python3` there is often only the Microsoft Store's stub).
-SETUP_COMMAND = "python3 tools/setup.py"
-SETUP_COMMAND_WINDOWS = "py -3 tools/setup.py"
 
 
 def _is_windows() -> bool:
@@ -47,9 +47,7 @@ def _is_windows() -> bool:
 
 def setup_command(profile: str, windows: bool | None = None) -> str:
     """The command that runs setup with ``profile`` on this platform, or on ``windows`` if set."""
-    is_windows = _is_windows() if windows is None else windows
-    base = SETUP_COMMAND_WINDOWS if is_windows else SETUP_COMMAND
-    return f"{base} --profile {profile}"
+    return sdk_setup_command(profile, _is_windows() if windows is None else windows)
 
 
 def setup_auto(windows: bool | None = None) -> str:

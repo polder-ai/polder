@@ -235,6 +235,19 @@ def test_an_inventory_without_a_setup_service_still_needs_a_recorded_profile(
     assert "tools/setup.py --profile auto" in err
 
 
+@pytest.mark.parametrize(("windows", "command"), [(False, "python3"), (True, "py -3")])
+def test_the_missing_setup_service_error_names_the_setup_command_of_the_platform(
+    tmp_path, monkeypatch, capsys, windows, command
+):
+    config = _inventory(tmp_path, setup=False)
+    _no_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(run_all, "IS_WINDOWS", windows)
+    monkeypatch.setattr(sys, "argv", [*AUTO, str(config), "--no-env-file", "--preflight"])
+
+    assert run_all.main() == 1
+    assert f"`{command} tools/setup.py --profile auto`" in capsys.readouterr().err
+
+
 def test_setup_mode_needs_a_setup_service_among_the_selected(tmp_path, monkeypatch, capsys):
     config = _inventory(tmp_path)
     _no_state(monkeypatch, tmp_path)

@@ -230,6 +230,8 @@ from polder_sdk.profile import (  # noqa: E402
     check_recorded_profile,
     load_profile,
     read_profile_state,
+    setup_command,
+    setup_invocation,
     state_file,
     summary_lines,
 )
@@ -927,7 +929,7 @@ def _pnpm_missing_hint() -> str:
     return (
         "pnpm not found on PATH. If Node is managed by fnm or nvm, activate it first (for "
         f"example `{fnm_use}`); then `npm install -g {pinned_pnpm()}`, or on Node.js 22 and 24 "
-        "`corepack enable`; or run `python3 tools/setup.py --only node`"
+        f"`corepack enable`; or run `{setup_invocation(IS_WINDOWS)} --only node`"
     )
 
 
@@ -4566,7 +4568,7 @@ def recorded_profile_id(detect: Callable[[], Any] | None = None) -> str:
     if state is None:
         raise NoRecordedProfile(
             f"--profile auto: no profile recorded in {path}. Run "
-            "`python3 tools/setup.py --profile auto` once, or pass --profile <id>."
+            f"`{setup_command(AUTO_PROFILE, IS_WINDOWS)}` once, or pass --profile <id>."
         )
     if detect is None:
         from polder_sdk.hardware import detect_hardware
@@ -4660,8 +4662,8 @@ def main() -> int:
         "--bootstrap",
         action="store_true",
         help=(
-            "run `python tools/setup.py` first (workspace dependencies, llama.cpp, models) "
-            "before launching services. Without this flag, missing prerequisites are only "
+            f"run `{setup_invocation(IS_WINDOWS)}` first (workspace dependencies, llama.cpp, "
+            "models) before launching services. Without this flag, missing prerequisites are only "
             "reported as a hint."
         ),
     )
@@ -4900,7 +4902,7 @@ def main() -> int:
             err(
                 f"--profile auto: no profile recorded in {state_file()} yet, and no selected "
                 f"service in {config_path.name} has `setup: true` to run the setup with. Run "
-                "`python3 tools/setup.py --profile auto` once, or pass --profile <id>."
+                f"`{setup_command(AUTO_PROFILE, IS_WINDOWS)}` once, or pass --profile <id>."
             )
             return 1
         info(
@@ -4946,7 +4948,7 @@ def main() -> int:
             for item in missing:
                 warn(f"  - {item}")
             warn(
-                "run `python tools/setup.py` once, or re-run this command with "
+                f"run `{setup_invocation(IS_WINDOWS)}` once, or re-run this command with "
                 "--bootstrap to provision automatically."
             )
 

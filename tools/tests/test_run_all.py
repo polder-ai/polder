@@ -633,6 +633,14 @@ def test_the_pnpm_missing_hint_names_the_pinned_version():
     assert "corepack enable" in hint
 
 
+@pytest.mark.parametrize(("windows", "command"), [(False, "python3"), (True, "py -3")])
+def test_the_pnpm_missing_hint_names_the_setup_command_of_the_platform(
+    monkeypatch, windows, command
+):
+    monkeypatch.setattr(run_all, "IS_WINDOWS", windows)
+    assert f"or run `{command} tools/setup.py --only node`" in run_all._pnpm_missing_hint()
+
+
 @pytest.mark.parametrize(
     ("content", "expected"),
     [
@@ -2438,7 +2446,9 @@ def _role_inventory(tmp_path: Path) -> Path:
     return config
 
 
-def _main_with_profile(tmp_path, monkeypatch, role: str, *extra: str):
+def _main_with_profile(
+    tmp_path, monkeypatch, role: str, *extra: str, missing: tuple[str, ...] = ()
+):
     profiles = tmp_path / "profiles"
     _write_profile(profiles, f"example-{role}", role=role)
     monkeypatch.setenv("POLDER_PROFILES_DIR", str(profiles))
@@ -2450,7 +2460,9 @@ def _main_with_profile(tmp_path, monkeypatch, role: str, *extra: str):
         run_all, "run", lambda selected, **k: started.append([n for n, _ in selected]) or 0
     )
     monkeypatch.setattr(
-        run_all, "_missing_prereqs", lambda selected: checked.append([n for n, _ in selected]) or []
+        run_all,
+        "_missing_prereqs",
+        lambda selected: checked.append([n for n, _ in selected]) or list(missing),
     )
     monkeypatch.setattr(
         sys,
@@ -2466,6 +2478,24 @@ def _main_with_profile(tmp_path, monkeypatch, role: str, *extra: str):
         ],
     )
     return run_all.main(), started, checked
+
+
+@pytest.mark.parametrize(("windows", "command"), [(False, "python3"), (True, "py -3")])
+def test_missing_prerequisites_and_bootstrap_name_the_setup_command_of_the_platform(
+    tmp_path, monkeypatch, capsys, windows, command
+):
+    monkeypatch.setattr(run_all, "IS_WINDOWS", windows)
+
+    rc, _started, _checked = _main_with_profile(
+        tmp_path, monkeypatch, "serving", missing=("something is missing",)
+    )
+
+    assert rc == 0
+    assert f"run `{command} tools/setup.py` once, or re-run" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "argv", ["run-all.py", "--help"])
+    with pytest.raises(SystemExit):
+        run_all.main()
+    assert f"run `{command} tools/setup.py` first" in " ".join(capsys.readouterr().out.split())
 
 
 def test_an_ingest_profile_skips_serving_services_with_one_notice_each(
@@ -2991,6 +3021,17 @@ def test_profile_auto_without_a_record_asks_for_setup(data_dir, tmp_path, monkey
     err = capsys.readouterr().err
     assert "--profile auto: no profile recorded in" in err
     assert "tools/setup.py --profile auto" in err
+
+
+@pytest.mark.parametrize(("windows", "command"), [(False, "python3"), (True, "py -3")])
+def test_profile_auto_without_a_record_names_the_setup_command_of_the_platform(
+    data_dir, tmp_path, monkeypatch, capsys, windows, command
+):
+    monkeypatch.setattr(run_all, "IS_WINDOWS", windows)
+
+    assert _auto_main(monkeypatch, tmp_path, _example_report(16)) == 1
+
+    assert f"`{command} tools/setup.py --profile auto`" in capsys.readouterr().err
 
 
 def test_profile_auto_uses_the_recorded_profile(data_dir, tmp_path, monkeypatch, capsys):

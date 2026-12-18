@@ -950,7 +950,8 @@ def test_cli_select_json_and_with_llama(capsys, tmp_path):
     assert calls == [tmp_path / "llama-server"]
 
 
-def test_cli_record_then_select_after_a_hardware_change_exits_2(capsys, tmp_path):
+def test_cli_record_then_select_after_a_hardware_change_exits_2(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(profile_mod, "_is_windows", lambda: False)
     detect_old, _ = _fake_detect(mac("Apple M2", 16))
     detect_new, _ = _fake_detect(mac("Apple M2", 36))
 
