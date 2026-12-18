@@ -495,8 +495,14 @@ def test_on_this_host_write_then_read_an_owner_only_file(tmp_path):
     assert answer["grants_others"] is False
     read = _module("read", path)
     assert read.returncode == 0, read.stderr
-    assert json.loads(read.stdout) == {**answer, "dacl": json.loads(read.stdout)["dacl"]}
-    assert json.loads(read.stdout)["grants_others"] is False
+    checked = json.loads(read.stdout)
+    # A read also names the file it checked (volume and file id), which a write does not.
+    assert {key: checked[key] for key in answer if key != "dacl"} == {
+        key: value for key, value in answer.items() if key != "dacl"
+    }
+    assert checked["grants_others"] is False
+    stat = path.stat()
+    assert (int(checked["volume"]), int(checked["file_id"])) == (stat.st_dev, stat.st_ino)
 
 
 @windows_only
