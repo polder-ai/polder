@@ -385,6 +385,15 @@ workflow does, and publishing is the last step. A wrong file in a published rele
 patch release, and the tag of a deleted release cannot be used again. Releases published before
 the setting was turned on (0.1.0-beta.2 and older) are not locked.
 
+After you publish the release, announce it in GitHub Discussions, in the **Announcements** category
+(model: the post for 0.1.0-beta.2, [#219](https://github.com/polder-ai/polder/discussions/219)).
+Title it `Polder X.Y.Z is out` (the SemVer form, as in the tag). Write it in US English from the
+published release notes only: a short intro, the download link and the install guide, the new
+things in a few bullets, a link to the release page and the changelog, and the same "Tell us what
+breaks" links. Run `python3 tools/check_public_hygiene.py` on the text before you post it, with
+`POLDER_PRIVATE_DENYLIST` set to the private denylist. Pin the new post in the web UI (the API
+cannot pin) and unpin the previous release announcement, so the newest one is pinned.
+
 Pull requests that change the bundle build also build the macOS bundle
 (`.github/workflows/bundle.yml`), so a broken build shows up before a tag. It uploads nothing, and
 it is not a required check: it runs only for those paths.
