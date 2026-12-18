@@ -55,6 +55,7 @@ import {
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
 import { LanguageService } from '../../i18n/language.service';
+import { BrandingService } from '../../services/branding.service';
 import { confinementProblemText, installationErrorText } from '../setup/setup-texts';
 import { SetupApiError, SetupApiService, serverText } from '../setup/setup-api.service';
 import { SetupJobComponent } from '../setup/setup-job.component';
@@ -111,10 +112,10 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
   template: `
     <section class="office" aria-labelledby="office-title" data-testid="office">
       <h2 id="office-title">{{ 'admin.libreoffice.title' | transloco }}</h2>
-      <p class="hint">{{ 'admin.libreoffice.intro' | transloco }}</p>
+      <p class="hint">{{ 'admin.libreoffice.intro' | transloco: product() }}</p>
       <details class="why" data-testid="office-why">
         <summary>{{ 'admin.libreoffice.why.title' | transloco }}</summary>
-        <p>{{ 'admin.libreoffice.why.body' | transloco }}</p>
+        <p>{{ 'admin.libreoffice.why.body' | transloco: product() }}</p>
         <ul>
           <li>{{ 'admin.libreoffice.why.parts' | transloco }}</li>
           <li>{{ 'admin.libreoffice.why.images' | transloco }}</li>
@@ -138,18 +139,23 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
           } @else if (unreadable()) {
             {{ 'admin.libreoffice.stateDamaged' | transloco }}
           } @else if (c?.enabled && noNetworkBlock()) {
-            <span data-testid="office-not-used">{{ 'admin.libreoffice.notUsed' | transloco }}</span>
+            <span data-testid="office-not-used">{{
+              'admin.libreoffice.notUsed' | transloco: product()
+            }}</span>
             <code data-testid="office-current-path">{{ c?.path }}</code>
           } @else if (c?.enabled) {
-            {{ 'admin.libreoffice.stateOn' | transloco: { version: c?.version || '?' } }}
+            {{
+              'admin.libreoffice.stateOn'
+                | transloco: { version: c?.version || '?', product: branding.name() }
+            }}
             <code data-testid="office-current-path">{{ c?.path }}</code>
           } @else {
-            {{ 'admin.libreoffice.stateOff' | transloco }}
+            {{ 'admin.libreoffice.stateOff' | transloco: product() }}
           }
         </p>
         @if (noNetworkBlock(); as block) {
           <p class="note" data-testid="office-no-network-block">
-            {{ 'admin.libreoffice.noNetworkBlock' | transloco }}
+            {{ 'admin.libreoffice.noNetworkBlock' | transloco: product() }}
             @if (blockProblem(); as why) {
               <span class="muted server-text" data-testid="office-block-problem"
                 >({{ why | plText }})</span
@@ -172,7 +178,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
             tabindex="-1"
             data-testid="office-outcome"
           >
-            {{ key | transloco }}
+            {{ key | transloco: product() }}
             @if (outcomeServer(); as server) {
               <span class="server-text" data-testid="office-outcome-server">{{ server }}</span>
             }
@@ -267,7 +273,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
               (input)="typePath($event)"
             />
             <small class="hint" id="office-path-hint">{{
-              'admin.libreoffice.pathHint' | transloco
+              'admin.libreoffice.pathHint' | transloco: product()
             }}</small>
             @if (pathError(); as e) {
               <small class="field-error" id="office-path-error" data-testid="office-path-error">{{
@@ -385,6 +391,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
 export class OfficeFilesComponent {
   private readonly api = inject(SetupApiService);
   private readonly language = inject(LanguageService);
+  protected readonly branding = inject(BrandingService);
   private readonly intervals = inject(SETUP_POLL_INTERVALS);
   private readonly abort = new AbortController();
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -401,6 +408,9 @@ export class OfficeFilesComponent {
   private typedChange = false;
   /** The `run` of the search started on load; its "busy" answer is not an error to show. */
   private loadRun = -1;
+
+  /** The product name for the texts that say it (`{{ product }}`); follows a rename. */
+  protected readonly product = computed(() => ({ product: this.branding.name() }));
 
   /** What the last search found; null until one answered. */
   protected readonly found = signal<SetupFindLibreOfficeResult | null>(null);

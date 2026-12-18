@@ -59,6 +59,16 @@ function params(text: string): string[] {
  * so add a key here only after checking where it is rendered.
  */
 const PRODUCT_KEYS = [
+  'admin.libreoffice.intro',
+  'admin.libreoffice.noNetworkBlock',
+  'admin.libreoffice.notUsed',
+  'admin.libreoffice.outcome.offLater',
+  'admin.libreoffice.outcome.onLater',
+  'admin.libreoffice.outcome.restartFailed',
+  'admin.libreoffice.pathHint',
+  'admin.libreoffice.stateOff',
+  'admin.libreoffice.stateOn',
+  'admin.libreoffice.why.body',
   'admin.preview.admission.no',
   'admin.settings.signOutHint',
   'auth.blocked.body',
