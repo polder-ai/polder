@@ -42,6 +42,7 @@ import {
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
+import { isInventoryQuestion } from '../common/inventory-intent';
 import { GatewayService } from '../gateway/gateway.service';
 import { FusionService } from '../fusion/fusion.service';
 import { ProjectsService } from '../projects/projects.service';
@@ -168,11 +169,15 @@ export class AskService {
     });
     const fusionInputSnippets = rerankOutcome.snippets;
 
+    // A project question about its documents as a whole skips fusion's relevance gate (#455);
+    // never All sources. FusionService sends the field only when true.
+    const inventory = req.projectId !== undefined && isInventoryQuestion(req.question);
     const { response: fusionRes, fusionLatencyMs } = await this.fusion.synthesize(
       req.question,
       fusionInputSnippets,
       requestId,
       threadSummary,
+      inventory,
     );
 
     // Strictly `true`: a fusion service that predates the flag omits it.

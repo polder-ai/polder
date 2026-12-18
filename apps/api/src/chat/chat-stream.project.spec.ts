@@ -282,6 +282,59 @@ describe('POST /api/chat/stream — project questions', () => {
     expect(purged.snippets).toBe('');
   });
 
+  describe('an overview question asks fusion to skip its relevance gate (#455)', () => {
+    const OVERVIEW = 'Geef een lijst van alle documenten met één zin per document';
+    /** The `inventory` argument of the one fusion call. */
+    const inventoryArg = (): unknown => synthesizeStream.mock.calls[0][5];
+
+    it('sends inventory for a project overview question', async () => {
+      await boot();
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+
+      await post({ question: OVERVIEW, projectId });
+
+      expect(synthesizeStream).toHaveBeenCalledTimes(1);
+      expect(inventoryArg()).toBe(true);
+    });
+
+    it('does not send it for a project content question', async () => {
+      await boot();
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+
+      await post({ question: 'Wat staat er in het contract over opzegtermijnen?', projectId });
+
+      expect(synthesizeStream).toHaveBeenCalledTimes(1);
+      expect(inventoryArg()).toBe(false);
+    });
+
+    it('does not send it for the same question under All sources', async () => {
+      await boot();
+      agents.confluence.mockResolvedValue([
+        {
+          id: 'conf-1',
+          source: 'confluence',
+          title: 'Synthetic page',
+          url: 'https://wiki.example.test/synthetic',
+          score: 0.8,
+          text: SYNTHETIC_TEXT,
+          metadata: {},
+        },
+      ]);
+
+      await post({ question: OVERVIEW });
+
+      expect(agents.confluence).toHaveBeenCalled();
+      expect(synthesizeStream).toHaveBeenCalledTimes(1);
+      expect(inventoryArg()).toBe(false);
+    });
+  });
+
   it('keeps every project hit through rerank and says when the answer used fewer documents (#318)', async () => {
     await boot();
     const { projectId, documentId } = await seedProject(projects, USER_A);

@@ -284,6 +284,25 @@ probability model and must be replaced, not kept. To choose a value:
 When the gate fires, the service logs `synthesize_relevance_gate` with the best score and the
 threshold.
 
+A question about a project's documents as a whole, such as "Geef een lijst van alle documenten
+met één zin per document", scores low against every chunk, because no chunk is about "all
+documents" (#455: best score -6.91, in the range of unanswerable questions). Lowering the
+threshold for projects would let unanswerable questions through as well, so the request carries
+`inventory: true` instead. The API gateway sets it only for a project question that asks for the
+documents themselves: "list/overview/summary of the documents", "which documents are there" or
+"do I have", or "all documents" without a preposition before it ("list all documents", not "the
+deadline in all documents"); in Dutch "lijst/overzicht van de documenten", "welke documenten
+zitten/staan/heb ik", or "alle documenten". "Each", "every" or "per document" ("elk", "ieder",
+"per document") count only together with an overview verb such as "list", "summarize", or
+"describe" ("geef", "vat ... samen", "beschrijf", "noem") or a unit such as "in one sentence"
+("in één zin"), so "does each file mention GDPR?" keeps the gate, and so does a count question
+such as "how many documents". It is never set for All sources, the files of a chat, or an
+incognito chat. With `inventory: true` the gate does not fire: where it would have, the service
+logs `synthesize_relevance_gate_skipped` with the best score and the threshold, and asks the
+model, which still answers only from the snippets and cites them. Every `synthesize_request` and
+`synthesize_stream_request` log line carries `inventory`. A value that is not a JSON boolean is
+a 422.
+
 ### Inference mode
 
 | Value | Endpoint | Behavior |

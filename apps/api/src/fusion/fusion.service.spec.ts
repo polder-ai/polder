@@ -1,7 +1,8 @@
 /**
  * Tests for FusionService: every request to fusion carries the configured assistant name as
  * `persona` (only the name, never the gender), on both the synchronous and the streaming call,
- * and the language an admin saved as `language`, only while one is saved (issue #124).
+ * the language an admin saved as `language`, only while one is saved (issue #124), and
+ * `inventory` only when it is true (#455).
  */
 
 import { of } from 'rxjs';
@@ -108,6 +109,29 @@ describe('FusionService', () => {
     svc.synthesizeStream('q', snippets);
     for (const body of [c.synthesize.mock.calls[0]![0], c.synthesizeStream.mock.calls[0]![0]]) {
       expect(JSON.stringify(body)).not.toContain('"language"');
+    }
+  });
+
+  it('sends inventory: true when asked to skip the relevance gate (#455)', async () => {
+    const c = client();
+    const svc = new FusionService(c);
+    await svc.synthesize('q', snippets, 'req-1', undefined, true);
+    svc.synthesizeStream('q', snippets, 'req-1', undefined, undefined, true);
+    for (const body of [c.synthesize.mock.calls[0]![0], c.synthesizeStream.mock.calls[0]![0]]) {
+      expect((body as { inventory?: unknown }).inventory).toBe(true);
+    }
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['false', false],
+  ])('leaves inventory out when it is %s (#455)', async (_label, inventory) => {
+    const c = client();
+    const svc = new FusionService(c);
+    await svc.synthesize('q', snippets, 'req-1', undefined, inventory);
+    svc.synthesizeStream('q', snippets, 'req-1', undefined, undefined, inventory);
+    for (const body of [c.synthesize.mock.calls[0]![0], c.synthesizeStream.mock.calls[0]![0]]) {
+      expect('inventory' in (body as object)).toBe(false);
     }
   });
 

@@ -178,6 +178,7 @@ describe('AskController — project questions', () => {
       [expected],
       expect.any(String),
       undefined,
+      false,
     );
     expect(res.snippets).toEqual([expected]);
     expect(res.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
@@ -189,6 +190,54 @@ describe('AskController — project questions', () => {
     // The thread stores the project snippets like agent snippets.
     const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
     expect(JSON.parse(assistant.snippets)).toEqual([expected]);
+  });
+
+  describe('an overview question asks fusion to skip its relevance gate (#455)', () => {
+    const OVERVIEW = 'List all documents in this project with one sentence each';
+
+    it('sends inventory for a project overview question', async () => {
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+
+      await controller.post({ question: OVERVIEW, projectId }, req(USER_A));
+
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(synthesize.mock.calls[0][4]).toBe(true);
+    });
+
+    it('does not send it for a project content question', async () => {
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+
+      await controller.post({ question: 'What is the budget?', projectId }, req(USER_A));
+
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(synthesize.mock.calls[0][4]).toBe(false);
+    });
+
+    it('does not send it for the same question under All sources', async () => {
+      agents.confluence.mockResolvedValue([
+        {
+          id: 'conf-1',
+          source: 'confluence',
+          title: 'Synthetic page',
+          url: 'https://wiki.example.test/synthetic',
+          score: 0.8,
+          text: SYNTHETIC_TEXT,
+          metadata: {},
+        },
+      ]);
+
+      await controller.post({ question: OVERVIEW }, req(USER_A));
+
+      expect(agents.confluence).toHaveBeenCalled();
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(synthesize.mock.calls[0][4]).toBe(false);
+    });
   });
 
   it('keeps every project hit through rerank and says when the answer used fewer documents (#318)', async () => {

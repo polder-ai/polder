@@ -30,7 +30,9 @@ Answer form (#418, #419, #420): an item may list pattern groups of ``eval/answer
 under ``expected.required_patterns`` (the folded answer must contain a pattern of each group) and
 ``expected.forbidden_patterns`` (it must contain none). The ``scope`` group also holds every
 decline pattern, since "the sources do not mention Y" is a scope sentence too. An item's
-``thread_summary`` is sent as the request's ``threadSummary`` (the previous turn of a chat).
+``thread_summary`` is sent as the request's ``threadSummary`` (the previous turn of a chat), and
+an item's ``inventory: true`` as the request's ``inventory`` (a project overview question that
+skips the relevance gate, #455).
 
 Pass criteria (defaults, configurable with CLI flags):
 
@@ -299,6 +301,7 @@ def _build_request_payload(item: dict[str, Any]) -> dict[str, Any]:
 
     ``threadSummary`` is the item's ``thread_summary`` (None without one). ``language`` is sent
     only for an item that sets its own; other items get the service's configured language.
+    ``inventory`` is sent only for an item that sets ``inventory: true``.
     """
     payload: dict[str, Any] = {
         "question": item["question"],
@@ -318,6 +321,8 @@ def _build_request_payload(item: dict[str, Any]) -> dict[str, Any]:
     }
     if item.get("language"):
         payload["language"] = item["language"]
+    if item.get("inventory") is True:
+        payload["inventory"] = True
     return payload
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator
 
 from .llm import FinishReason
 from .persona import normalize_assistant_name
@@ -92,6 +92,11 @@ class FusionRequest(BaseModel):
     # Absent or null: the configured language (see config.FusionSettings.language). A closed
     # set that selects a shipped catalog, never a path or prompt text.
     language: RequestLanguage | None = None
+    # True for a question about a project's documents as a whole (#455): the relevance gate then
+    # asks the model even below ``min_rerank_score``, because such a question scores low against
+    # every chunk. The gateway sets it only for a project question it recognizes as one. Strict:
+    # anything but a JSON boolean (a string "true", 1, null) is a 422, never a skipped gate.
+    inventory: StrictBool = False
 
 
 class FusionResponse(BaseModel):

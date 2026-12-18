@@ -94,11 +94,14 @@ each group) and `expected.forbidden_patterns` (it must contain none):
 | `limit` | A count said to rest on the sources shown, or a pointer to Calculate in a project | Required on `count-limit` |
 
 An item with a `thread_summary` sends it as the request's `threadSummary`, in the gateway's
-format (`Previous question: ...` and `Previous answer: ...` lines). `answer_form_ok` and
-`answer_form_failures` in `eval/last-run.json` say why an item failed: `missing <group>`, or the
-forbidden pattern that matched. `tests/test_eval_dataset.py` checks that no pattern of a group
-matches the question or the snippets of an item that uses it, so a model that copies a snippet
-neither passes a required group nor fails a forbidden one by that alone.
+format (`Previous question: ...` and `Previous answer: ...` lines). An item with
+`inventory: true` sends the request's `inventory`, as the gateway does for a project overview
+question (see [README.md](README.md#relevance-gate)); no item of this set uses it yet.
+`answer_form_ok` and `answer_form_failures` in `eval/last-run.json` say why an item failed:
+`missing <group>`, or the forbidden pattern that matched. `tests/test_eval_dataset.py` checks
+that no pattern of a group matches the question or the snippets of an item that uses it, so a
+model that copies a snippet neither passes a required group nor fails a forbidden one by that
+alone.
 
 ## Running it
 

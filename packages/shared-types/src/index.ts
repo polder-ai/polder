@@ -603,6 +603,16 @@ export interface FusionRequest {
    * `fusion.language`. Any other value is a 422.
    */
   language?: AppLanguage;
+  /**
+   * True for a question about a project's documents as a whole ("list all
+   * documents with one sentence each", #455): fusion then asks the model even
+   * when the best rerank score is below `fusion.minRerankScore`, because such a
+   * question scores low against every chunk. The gateway sends it only for a
+   * project question it recognizes as one, never for All sources, a
+   * conversation or incognito. Optional: absent or false, the gate applies.
+   * Anything but a boolean is a 422.
+   */
+  inventory?: boolean;
 }
 
 /**

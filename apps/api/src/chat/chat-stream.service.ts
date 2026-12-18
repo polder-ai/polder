@@ -105,6 +105,7 @@ import {
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
+import { isInventoryQuestion } from '../common/inventory-intent';
 import { truncateForLog } from '../common/log-redact';
 import { GatewayService } from '../gateway/gateway.service';
 import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
@@ -526,8 +527,18 @@ export class ChatStreamService {
             requestId,
           );
 
+          // A project question about its documents as a whole skips fusion's relevance gate
+          // (#455); never All sources or the chat's own files.
+          const inventory = req.projectId !== undefined && isInventoryQuestion(req.question);
           fusionSub = this.fusion
-            .synthesizeStream(req.question, snippets, requestId, filteredSummary, controller.signal)
+            .synthesizeStream(
+              req.question,
+              snippets,
+              requestId,
+              filteredSummary,
+              controller.signal,
+              inventory,
+            )
             .subscribe({
               next: (chunk) => {
                 if (chunk.type === 'token') {

@@ -580,6 +580,16 @@ def test_the_payload_carries_the_thread_summary_and_the_item_language(
     assert payload["language"] == "nl"
 
 
+def test_the_payload_carries_inventory_only_for_an_item_that_sets_it(runner: ModuleType) -> None:
+    """An overview item asks fusion to skip the relevance gate (#455); others never send it."""
+    item = _item("q-61", "abstain-edge", abstain=False, must_cite=["wiki-1"])
+    assert "inventory" not in runner._build_request_payload(item)
+    item["inventory"] = False
+    assert "inventory" not in runner._build_request_payload(item)
+    item["inventory"] = True
+    assert runner._build_request_payload(item)["inventory"] is True
+
+
 def test_run_scores_each_item_in_its_own_language(
     runner: ModuleType, httpx_mock: HTTPXMock, tmp_path: Path
 ) -> None:

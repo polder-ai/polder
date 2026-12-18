@@ -525,14 +525,28 @@ def _gated_answer(
     request_id: str,
     endpoint: str,
     language: str,
+    skip: bool = False,
 ) -> str | None:
     """The abstain answer in ``language`` when the relevance gate fires, else None (ask the model).
 
     Fires only when ``min_rerank_score`` is set and the request carries rerank scores whose best
-    is below it. Logs the scores only, never snippet text or the question.
+    is below it. With ``skip`` (an inventory question, #455) it never fires: where it would have,
+    it logs ``synthesize_relevance_gate_skipped`` and the model is asked. Logs the scores only,
+    never snippet text or the question.
     """
     threshold = settings.min_rerank_score
     if threshold is None or best_score is None or best_score >= threshold:
+        return None
+    if skip:
+        logger.info(
+            "synthesize_relevance_gate_skipped",
+            extra={
+                "request_id": request_id,
+                "endpoint": endpoint,
+                "best_rerank_score": best_score,
+                "min_rerank_score": threshold,
+            },
+        )
         return None
     logger.info(
         "synthesize_relevance_gate",
@@ -636,7 +650,9 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     language = _language(request, settings)
 
     best_score = _best_rerank_score(request.snippets)
-    abstain = _gated_answer(settings, best_score, request_id, "synthesize", language)
+    abstain = _gated_answer(
+        settings, best_score, request_id, "synthesize", language, skip=request.inventory
+    )
     if abstain is not None:
         return FusionResponse(answer=abstain, citations=[], invalidCitations=None, uncited=False)
 
@@ -658,6 +674,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "inference_mode": settings.inference_mode,
             "language": language,
             "best_rerank_score": best_score,
+            "inventory": request.inventory,
             "estimated_prompt_tokens": rendered.fixed_tokens + rendered.snippet_tokens,
             "snippets_dropped": len(rendered.dropped),
             "prompt_preview": _preview(rendered.content),
@@ -777,7 +794,9 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
     language = _language(request, settings)
 
     best_score = _best_rerank_score(request.snippets)
-    abstain = _gated_answer(settings, best_score, request_id, "synthesize_stream", language)
+    abstain = _gated_answer(
+        settings, best_score, request_id, "synthesize_stream", language, skip=request.inventory
+    )
     if abstain is not None:
         abstain_text = abstain
 
@@ -812,6 +831,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             "inference_mode": settings.inference_mode,
             "language": language,
             "best_rerank_score": best_score,
+            "inventory": request.inventory,
             "estimated_prompt_tokens": rendered.fixed_tokens + rendered.snippet_tokens,
             "snippets_dropped": len(rendered.dropped),
         },
