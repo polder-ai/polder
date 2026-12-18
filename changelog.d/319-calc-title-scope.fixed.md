@@ -4,5 +4,7 @@
   such as "The price of barley per ton rose last year." gives none, so a value no longer gets a
   wrong unit or a mixed-unit refusal from text that is not about it. A date line or subheading
   under a title, or a category row inside a table, keeps the title's unit (#319).
-- Known limit: Word documents are read with all paragraphs before all tables, so this scoping
-  does not apply to them yet (#319).
+- Word documents are read in the order of the document: each table now follows its own heading
+  instead of all paragraphs coming before all tables, so the scoping above applies to Word
+  documents too, and search results keep a table next to its heading. The next indexing run
+  reads every .docx file again, and .doc files with it (#319).

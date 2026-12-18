@@ -132,12 +132,25 @@ _NATIVE_LEGACY_BUMP = (
     "LibreOffice conversion failure."
 )
 
+# Shared history text: .doc reaches parse_docx too, when it is a .docx saved under a .doc
+# name and on the opt-in LibreOffice route, so its full_text moves with the .docx reader's.
+_DOCX_BODY_ORDER_BUMP = (
+    "2026-12-18 — document order for Word documents: parse_docx walks the body and writes "
+    "paragraphs and tables in the order the document has them, instead of all paragraphs "
+    "before all tables. Each paragraph and each table row keeps its text format (a stripped "
+    "paragraph per block, ' | ' between cells, one block per table). A table now sits under "
+    "its heading, so project calculations take a unit or currency from the table's own "
+    "caption (#319) and retrieval chunks keep a table next to its heading. A .doc changes "
+    "only when it is really a .docx or parsers.doc.method is 'libreoffice'; the built-in "
+    "reader's output is unchanged."
+)
+
 # Version per file extension: bump the single extension whose parser changed.
 PARSER_VERSIONS: dict[str, int] = {
     "pdf": 6,
-    "docx": 6,
+    "docx": 7,
     "xlsx": 6,
-    "doc": 6,
+    "doc": 7,
     "xls": 6,
     "json": 3,
     "xml": 3,
@@ -165,6 +178,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         4: _RELEVANCE_CAP_BUMP,
         5: _LABELED_REDACTION_BUMP,
         6: _NEUTRAL_MARKERS_BUMP,
+        7: _DOCX_BODY_ORDER_BUMP,
     },
     "xlsx": {
         1: "2026-07-08 — initial openpyxl extractor (read-only, per-sheet rows)",
@@ -181,6 +195,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         4: _LABELED_REDACTION_BUMP,
         5: _NEUTRAL_MARKERS_BUMP,
         6: _NATIVE_LEGACY_BUMP,
+        7: _DOCX_BODY_ORDER_BUMP,
     },
     "xls": {
         1: "2026-07-08 — initial LibreOffice headless pre-conversion (optional)",

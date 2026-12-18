@@ -1378,6 +1378,34 @@ def _docx_table_rows(table) -> list[str]:
     return [" ".join(runs)] if runs else []
 
 
+def _docx_body_blocks(document: Any) -> list[str]:
+    """The body's paragraphs and tables as text blocks, in the order the document has them.
+
+    Each non-empty paragraph is one stripped block and each table one block of
+    :func:`_docx_table_rows` lines, as before; only the order changed. Writing all paragraphs
+    before all tables put every table far from its heading, which cost tables their caption in
+    project calculations and retrieval chunks their context. Only the direct ``w:p`` and
+    ``w:tbl`` children of ``w:body`` count, the same elements ``document.paragraphs`` and
+    ``document.tables`` cover, so no text is added or lost.
+    """
+    from docx.oxml.ns import qn
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    p_tag, tbl_tag = qn("w:p"), qn("w:tbl")
+    blocks: list[str] = []
+    for child in document.element.body.iterchildren():
+        if child.tag == p_tag:
+            text = Paragraph(child, document).text.strip()
+            if text:
+                blocks.append(text)
+        elif child.tag == tbl_tag:
+            rows = _docx_table_rows(Table(child, document))
+            if rows:
+                blocks.append("\n".join(rows))
+    return blocks
+
+
 def _append_media_markers(text: str, harvested: list[_HarvestedImage]) -> str:
     """Append one trailing block per harvested image.
 
@@ -1410,16 +1438,7 @@ def parse_docx(
         path, "word/media/", "docx", media_cfg, ocr_cfg, counters
     )
     document = docx.Document(str(path))
-    parts: list[str] = []
-    for para in document.paragraphs:
-        text = para.text.strip()
-        if text:
-            parts.append(text)
-    for table in document.tables:
-        rows = _docx_table_rows(table)
-        if rows:
-            parts.append("\n".join(rows))
-    text = "\n\n".join(parts)
+    text = "\n\n".join(_docx_body_blocks(document))
     if not text and ocr_cfg is not None:
         # Screenshot-only documents: all content lives in word/media images.
         text = _ocr_zip_images(

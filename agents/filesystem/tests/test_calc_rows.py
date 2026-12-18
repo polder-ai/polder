@@ -567,6 +567,59 @@ def test_a_heading_right_above_its_own_table_gives_its_unit(text, measure):
     assert (found.status, found.unit, found.unit_kind) == (USED, "t", UNIT_PER)
 
 
+def _word_price_list(path: Path, sections: list[tuple[str, list[list[str]]]]) -> str:
+    """A synthetic .docx of a heading and a table per section, read by the Word parser."""
+    import docx
+
+    from polder_agent_filesystem.processor.parser_registry import parse_docx
+
+    document = docx.Document()
+    for heading, rows in sections:
+        document.add_heading(heading, level=2)
+        table = document.add_table(rows=len(rows), cols=len(rows[0]))
+        for r, row in enumerate(rows):
+            for c, value in enumerate(row):
+                table.cell(r, c).text = value
+    document.save(str(path))
+    text, _media = parse_docx(path, ParserExtensionConfig(enabled=True))
+    return text
+
+
+def test_each_section_of_a_word_price_list_gives_its_own_table_its_unit(tmp_path):
+    # Finding 29: the Word parser wrote both headings above both tables, so the first table
+    # took the unit of the second heading and the second table got none.
+    text = _word_price_list(
+        tmp_path / "price-list.docx",
+        [
+            ("Prices per ton", [["Item", "Price"], ["Gerst", "254"]]),
+            ("Prices per kg", [["Item", "Price"], ["Appels", "2,40"]]),
+        ],
+    )
+    found = _found(text, "price", item="Gerst")
+    assert (found.status, found.value, found.unit, found.unit_kind) == (
+        USED,
+        Decimal("254"),
+        "t",
+        UNIT_PER,
+    )
+    found = _found(text, "price", item="Appels")
+    assert (found.status, found.value, found.unit, found.unit_kind) == (
+        USED,
+        Decimal("2.40"),
+        "kg",
+        UNIT_PER,
+    )
+
+    # In a calculation the Word document's kg price adds up with another document's kg price
+    # instead of being left without a unit.
+    other = _word_price_list(
+        tmp_path / "other.docx", [("Prices per kg", [["Item", "Price"], ["Appels", "2,60"]])]
+    )
+    outcome = _compute([text, other], "price")
+    assert (outcome.refusal, outcome.unit, outcome.unit_kind) == (None, "kg", UNIT_PER)
+    assert outcome.results[0].value == Decimal("5.00")
+
+
 def test_a_table_continued_on_the_next_page_keeps_its_caption():
     text = (
         "All prices in EUR per kg\n\nItem | Price\nExample grain B | 0,25\n[page 2]\n{item} | 0,21"

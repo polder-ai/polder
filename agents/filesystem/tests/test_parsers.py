@@ -230,6 +230,40 @@ def test_docx_paragraphs_and_tables(tmp_path, parsers):
     assert "system | Gateway" in text
 
 
+def test_docx_paragraphs_and_tables_keep_body_order(tmp_path, parsers):
+    """Finding 29: a table follows its own heading, not every paragraph of the document.
+
+    Writing all paragraphs before all tables took each table away from its heading, so a
+    calculation lost the table's caption and a retrieval chunk its context. The text format of
+    a paragraph and a table row is unchanged.
+    """
+    import docx
+
+    f = tmp_path / "price-list.docx"
+    d = docx.Document()
+    d.add_heading("Section A: grains", level=1)
+    t = d.add_table(rows=2, cols=2)
+    for r, row in enumerate([["Item", "Price"], ["Example grain B", "254"]]):
+        for c, val in enumerate(row):
+            t.cell(r, c).text = val
+    d.add_paragraph("  Section B: fruit  ")
+    d.add_paragraph("")
+    t = d.add_table(rows=2, cols=3)
+    for r, row in enumerate([["Item", "Unit", "Price"], ["Example fruit A", "", "2,40"]]):
+        for c, val in enumerate(row):
+            t.cell(r, c).text = val
+    d.add_paragraph("End of list.")
+    d.save(str(f))
+
+    assert extract_text(str(f), "docx", parsers) == (
+        "Section A: grains\n\n"
+        "Item | Price\nExample grain B | 254\n\n"
+        "Section B: fruit\n\n"
+        "Item | Unit | Price\nExample fruit A |  | 2,40\n\n"
+        "End of list."
+    )
+
+
 def test_xlsx_sheets_with_prefix(tmp_path, parsers):
     f = tmp_path / "overview.xlsx"
     _make_xlsx(f, {"Webservices": [["endpoint", "protocol"], ["orders", "SOAP"]], "Empty": []})

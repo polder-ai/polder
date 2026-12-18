@@ -58,10 +58,8 @@ nothing else ("All prices are given in EUR per kg."); a headline without a final
 of barley per ton") still states its unit. A price basis ("All prices per 100 kg") in any
 title above still makes the unit unknown.
 
-DOCX: the parser writes all paragraphs before all tables, so this scoping does not apply to
-Word documents yet. The paragraphs after the last one with a figure of its own together
-caption the first table (per field the last one that states a unit or currency), and a later
-table gets only an "All prices ..." caption.
+Word documents follow the same rules: the parser writes paragraphs and tables in the order of
+the document, so a table comes right after its own heading.
 
 The document's outcome (:meth:`RowMatcher.extract_blocks`):
 
