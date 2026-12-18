@@ -1,0 +1,696 @@
+# Agent manifests and whether the gateway admits them (ADR 0025, #281).
+#
+# Run by BOTH apps/api/src/config/agent-manifests.spec.ts (discoverAgentManifests) and
+# tools/tests/test_agent_discovery.py (agent_discovery.admit_agents), so run-all starts no
+# agent the gateway would skip. Each case is an installation: `agents` maps a folder under
+# agents/ to the text of its agent.yaml; `admitted` lists the ids admitted, in registry order
+# (every other folder is skipped); `ports` gives the port read from an admitted manifest.
+# Synthetic data only. Add a case here, not in one of the two test files.
+cases:
+  - name: a minimal valid agent is admitted
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: [wiki]
+    ports: {wiki: 7310}
+  - name: default_enabled true is admitted (only polder.yaml enables it)
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        default_enabled: true
+    admitted: [wiki]
+  - name: default_enabled null counts as false
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        default_enabled: null
+    admitted: [wiki]
+  - name: default_enabled must be a boolean
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        default_enabled: "true"
+    admitted: []
+  - name: default_enabled yes is a string in YAML 1.2
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        default_enabled: yes
+    admitted: []
+  - name: an unsupported contract major is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "2.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: a newer contract minor is admitted
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.7"
+        capabilities: [search]
+        port: 7310
+    admitted: [wiki]
+  - name: a contract major with a leading zero is major 1
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "01.0"
+        capabilities: [search]
+        port: 7310
+    admitted: [wiki]
+  - name: an unquoted contract is a number
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: 1.0
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: a contract with three parts is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: a contract with non-ASCII digits is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "١.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: capabilities must include search
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [ask, media]
+        port: 7310
+    admitted: []
+  - name: capabilities must be a list
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: search
+        port: 7310
+    admitted: []
+  - name: capabilities must be strings
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search, 7]
+        port: 7310
+    admitted: []
+  - name: built-in-only capabilities are dropped, not a skip
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search, admin, projects, unknown]
+        port: 7310
+    admitted: [wiki]
+  - name: version is required
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: version must be a string
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: a version that looks like a date is a string in YAML 1.2
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 2024-01-01
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: [wiki]
+  - name: port 0 is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 0
+    admitted: []
+  - name: port 65536 is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 65536
+    admitted: []
+  - name: a quoted port is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: "7310"
+    admitted: []
+  - name: a boolean port is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: true
+    admitted: []
+  - name: a fractional port is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310.5
+    admitted: []
+  - name: an integral float port is admitted
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310.0
+    admitted: [wiki]
+    ports: {wiki: 7310}
+  - name: an exponent port is admitted
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7.31e3
+    admitted: [wiki]
+    ports: {wiki: 7310}
+  - name: a hexadecimal port is admitted
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 0x1C8E
+    admitted: [wiki]
+    ports: {wiki: 7310}
+  - name: a port with a leading zero is decimal in YAML 1.2
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 07310
+    admitted: [wiki]
+    ports: {wiki: 7310}
+  - name: display_name is required
+    agents:
+      "wiki": |
+        id: wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: display_name must not be blank
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: "   "
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: display_name of 60 characters is admitted
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: [wiki]
+  - name: display_name of 61 characters is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: display_name with a bidi override is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: "Wiki\u202E"
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: display_name with a zero-width space is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: "Wi\u200Bki"
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: display_name of a built-in source is reserved
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Files
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: reserved display names ignore case and spaces
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: "  jIRA "
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: a Dutch source name is reserved too
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Dit gesprek
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: auth with a token in the agent's own namespace is admitted
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {token_env: POLDER_WIKI_TOKEN, paths: [/v1/search]}
+    admitted: [wiki]
+  - name: auth with a longer token name in its namespace is admitted
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {token_env: POLDER_WIKI_READ_ONLY_TOKEN}
+    admitted: [wiki]
+  - name: a hyphenated id uses underscores in its namespace
+    agents:
+      "team-wiki": |
+        id: team-wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {token_env: POLDER_TEAM_WIKI_TOKEN}
+    admitted: [team-wiki]
+  - name: auth null is no auth
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: null
+    admitted: [wiki]
+  - name: a token of another agent's namespace is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {token_env: POLDER_OTHER_TOKEN}
+    admitted: []
+  - name: a token that does not end in TOKEN is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {token_env: POLDER_WIKI_TOKEN_FILE}
+    admitted: []
+  - name: a lower-case token name is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {token_env: polder_wiki_token}
+    admitted: []
+  - name: a token name that is no string is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {token_env: 7}
+    admitted: []
+  - name: a built-in agent's token is skipped
+    agents:
+      "filesystem-projects": |
+        id: filesystem-projects
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {token_env: POLDER_FILESYSTEM_PROJECTS_TOKEN}
+    admitted: []
+  - name: a platform token is skipped
+    agents:
+      "document-tools": |
+        id: document-tools
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {token_env: POLDER_DOCUMENT_TOOLS_TOKEN}
+    admitted: []
+  - name: the admin token is skipped
+    agents:
+      "admin": |
+        id: admin
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {token_env: POLDER_ADMIN_TOKEN}
+    admitted: []
+  - name: auth must be a mapping
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: [POLDER_WIKI_TOKEN]
+    admitted: []
+  - name: auth paths must start with a slash
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        auth: {paths: [v1/search]}
+    admitted: []
+  - name: a duplicated key is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        port: 7311
+    admitted: []
+  - name: a merged key may be overridden
+    agents:
+      "wiki": |
+        base: &base {port: 7311, version: 0.1.0}
+        id: wiki
+        display_name: Team wiki
+        contract: "1.0"
+        capabilities: [search]
+        <<: *base
+    admitted: [wiki]
+    ports: {wiki: 7311}
+  - name: twenty aliases are allowed
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        x: &x 1
+        l: [*x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x]
+    admitted: [wiki]
+  - name: more than twenty aliases are skipped
+    agents:
+      "wiki": |
+        id: wiki
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+        x: &x 1
+        l: [*x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x, *x]
+    admitted: []
+  - name: an id that YAML 1.1 reads as a boolean is a string
+    agents:
+      "on": |
+        id: on
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: ["on"]  # quoted: YAML 1.1 readers turn on into true
+  - name: a reserved id is skipped
+    agents:
+      "fusion": |
+        id: fusion
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: an id that differs from the folder is skipped
+    agents:
+      "wiki": |
+        id: other
+        display_name: Team wiki
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: []
+  - name: invalid YAML is skipped
+    agents:
+      "wiki": |
+        id: wiki
+        port: [7310
+    admitted: []
+  - name: an empty file is skipped
+    agents:
+      "wiki": |
+        # nothing here
+    admitted: []
+  - name: a top level that is no mapping is skipped
+    agents:
+      "wiki": |
+        - id: wiki
+    admitted: []
+  - name: display names are unique ignoring case, the first in registry order keeps it
+    agents:
+      "zeta": |
+        id: zeta
+        display_name: Archive
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+      "alpha": |
+        id: alpha
+        display_name: ARCHIVE
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+      "beta": |
+        id: beta
+        display_name: Beta
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: [alpha, beta]
+  - name: a built-in agent keeps its display name and goes first
+    agents:
+      "confluence": |
+        id: confluence
+        display_name: Knowledge base
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7101
+        default_enabled: true
+      "kb": |
+        id: kb
+        display_name: knowledge BASE
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: [confluence]
+  - name: a skipped agent does not take a display name
+    agents:
+      "alpha": |
+        id: alpha
+        display_name: Archive
+        version: 0.1.0
+        contract: "2.0"
+        capabilities: [search]
+        port: 7310
+      "beta": |
+        id: beta
+        display_name: archive
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7310
+    admitted: [beta]
+  - name: the registry order puts the built-in agents first
+    agents:
+      "archive": |
+        id: archive
+        display_name: Archive
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7320
+      "jira": |
+        id: jira
+        display_name: Jira
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7102
+        default_enabled: true
+      "confluence": |
+        id: confluence
+        display_name: Confluence
+        version: 0.1.0
+        contract: "1.0"
+        capabilities: [search]
+        port: 7101
+        default_enabled: true
+    admitted: [confluence, jira, archive]

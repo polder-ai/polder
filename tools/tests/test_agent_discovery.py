@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 import agent_discovery
 from agent_discovery import (
@@ -193,3 +194,181 @@ def test_discovery_skips_and_warns_about_a_manifest_the_gateway_would_skip(
 def test_discovery_without_an_agents_folder(tmp_path) -> None:
     assert discover_agents(tmp_path) == []
     assert skipped_agents(tmp_path) == {}
+
+
+def test_builtin_ids_and_synced_folder_advice_equal_the_gateways() -> None:
+    """The built-in ids and the advice for a OneDrive folder are the TypeScript ones."""
+    source = GATEWAY_MANIFESTS.read_text(encoding="utf-8")
+    builtin = re.search(r"BUILTIN_AGENT_IDS = \[(.*?)\] as const", source, re.S)
+    assert builtin is not None
+    assert tuple(re.findall(r"'([^']+)'", builtin.group(1))) == agent_discovery.BUILTIN_AGENT_IDS
+    reason = re.search(r"SYNCED_FOLDER_REASON =\n(.*?);\n", source, re.S)
+    assert reason is not None
+    text = "".join(re.findall(r"'((?:[^'\\]|\\.)*)'", reason.group(1))).replace("\\\\", "\\")
+    assert agent_discovery.SYNCED_FOLDER_FIX in text
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        (0xA000000C, "a link, not a plain directory"),  # symbolic link
+        (0xA0000003, "a link, not a plain directory"),  # junction
+        (0x9000001A, "OneDrive"),  # IO_REPARSE_TAG_CLOUD
+        (0x9000601A, "OneDrive"),  # IO_REPARSE_TAG_CLOUD_6, what OneDrive folders carry
+        (0x80000021, "OneDrive"),  # IO_REPARSE_TAG_ONEDRIVE
+        (0x80000013, "reparse point (tag 0x80000013)"),  # dedup: another kind
+    ],
+)
+def test_reparse_problem(tag, expected) -> None:
+    assert expected in agent_discovery.reparse_problem(tag)
+
+
+def test_a_onedrive_folder_is_skipped_with_what_to_do(tmp_path, monkeypatch) -> None:
+    """Node reports every reparse point as a link, so the gateway skips a OneDrive folder."""
+    folder = _manifest(tmp_path, "jira", "id: jira\n")
+    monkeypatch.setattr(
+        agent_discovery, "reparse_tag", lambda path: 0x9000601A if path == folder else None
+    )
+    problem = manifest_problem(folder)
+    assert problem.startswith(agent_discovery.SYNCED_FOLDER_PROBLEM)
+    assert "Move the Polder folder out of the synced folder" in problem
+    assert "%USERPROFILE%\\Polder" in problem
+    assert "jira" not in discover_agents(tmp_path)
+    assert agent_discovery.read_manifest(folder) is None
+
+
+def test_reparse_tag_is_windows_only(tmp_path) -> None:
+    if agent_discovery.os.name != "nt":
+        assert agent_discovery.reparse_tag(tmp_path) is None
+
+
+def test_read_manifest_returns_an_admitted_manifest(tmp_path) -> None:
+    folder = _manifest(tmp_path, "jira", "id: jira\nport: 9999\n")
+    assert agent_discovery.read_manifest(folder) == {"id": "jira", "port": 9999}
+    assert agent_discovery.read_manifest(_manifest(tmp_path, "x", "id: y\n")) is None
+
+
+@pytest.mark.parametrize(
+    ("agents", "environ", "on", "why"),
+    [
+        ({}, {}, False, "not a built-in agent"),
+        ({"wiki": {"topK": 3}}, {}, False, "not a built-in agent"),
+        ({"wiki": {"enabled": True}}, {}, True, ""),
+        ({"wiki": {"enabled": False}}, {}, False, "enabled: false"),
+        ({"wiki": {"enabled": "true"}}, {}, False, "must be true or false"),
+        ({"wiki": {"enabled": "${ON}"}}, {"ON": "true"}, True, ""),
+        ({"wiki": {"enabled": "${ON}"}}, {}, False, "unset environment variable"),
+        ({}, {"POLDER_AGENTS_WIKI_ENABLED": "on"}, True, ""),
+        ({"wiki": {"enabled": True}}, {"POLDER_AGENTS_WIKI_ENABLED": "off"}, False, "turns it"),
+        ({}, {"POLDER_AGENTS_WIKI_ENABLED": "sure"}, False, "must be true or false"),
+    ],
+)
+def test_agent_enabled_is_the_gateways_rule(agents, environ, on, why) -> None:
+    enabled, reason = agent_discovery.agent_enabled("wiki", agents, environ)
+    assert enabled is on
+    assert why in reason
+
+
+def test_read_agents_section(tmp_path) -> None:
+    path = tmp_path / "polder.yaml"
+    path.write_text("agents:\n  wiki:\n    enabled: on\n", encoding="utf-8")
+    # YAML 1.2 booleans, as the gateway reads the file: `on` stays a string.
+    assert agent_discovery.read_agents_section(path) == ({"wiki": {"enabled": "on"}}, "")
+    assert agent_discovery.read_agents_section(None) == ({}, "")
+    path.write_text("agents: [wiki]\n", encoding="utf-8")
+    assert "must be a mapping" in agent_discovery.read_agents_section(path)[1]
+    assert "cannot read" in agent_discovery.read_agents_section(tmp_path / "missing.yaml")[1]
+
+
+# --- the gateway's admission rules, shared with agent-manifests.spec.ts ----------------------
+
+CASES_FILE = Path(__file__).resolve().parent / "fixtures" / "agent-manifests" / "cases.yaml"
+CASES = yaml.safe_load(CASES_FILE.read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
+def test_admission_equals_the_gateways(tmp_path, case) -> None:
+    """Every case of the corpus the gateway's spec runs too: the same agents are admitted."""
+    for folder, text in case["agents"].items():
+        _manifest(tmp_path, folder, text)
+    admitted, skipped = agent_discovery.admit_agents(tmp_path)
+    assert admitted == case["admitted"]
+    assert set(skipped) == set(case["agents"]) - set(case["admitted"])
+    for agent_id, port in (case.get("ports") or {}).items():
+        manifest = agent_discovery.read_manifest(tmp_path / "agents" / agent_id)
+        assert manifest is not None
+        assert agent_discovery.manifest_port(manifest) == port
+
+
+def test_admission_rules_equal_the_gateways() -> None:
+    """The constants of the admission rules are the TypeScript ones."""
+    source = GATEWAY_MANIFESTS.read_text(encoding="utf-8")
+    names = re.search(r"RESERVED_DISPLAY_NAMES: readonly string\[\] = \[(.*?)\];", source, re.S)
+    assert names is not None
+    assert tuple(re.findall(r"'([^']+)'", names.group(1))) == (
+        agent_discovery.RESERVED_DISPLAY_NAMES
+    )
+    tokens = re.search(r"PLATFORM_TOKEN_ENVS: readonly string\[\] = \[(.*?)\];", source, re.S)
+    assert tokens is not None
+    assert tuple(re.findall(r"'([^']+)'", tokens.group(1))) == agent_discovery.PLATFORM_TOKEN_ENVS
+    for name, value in (
+        ("MAX_DISPLAY_NAME_LENGTH", agent_discovery.MAX_DISPLAY_NAME_LENGTH),
+        ("SUPPORTED_CONTRACT_MAJOR", agent_discovery.SUPPORTED_CONTRACT_MAJOR),
+        ("MAX_ALIASES", agent_discovery.MAX_ALIASES),
+    ):
+        found = re.search(rf"\b{name} = (\d+);", source)
+        assert found is not None, name
+        assert int(found.group(1)) == value, name
+
+
+def test_a_built_in_agent_is_held_to_its_id_rules_only(tmp_path) -> None:
+    _manifest(tmp_path, "jira", "id: jira\nport: 9999\n")
+    assert agent_discovery.admit_agents(tmp_path) == (["jira"], {})
+
+
+def test_admission_reasons_name_the_rule(tmp_path) -> None:
+    _manifest(tmp_path, "wiki", "id: wiki\ndisplay_name: Wiki\nversion: '1'\ncontract: '2.0'\n")
+    _, skipped = agent_discovery.admit_agents(tmp_path)
+    assert skipped == {"wiki": "contract major 2 is not supported (this gateway speaks 1)"}
+
+
+def test_a_folder_that_cannot_be_inspected_is_skipped(tmp_path, monkeypatch) -> None:
+    """Fail closed: an OSError from the reparse-point probe skips the folder."""
+    folder = _manifest(tmp_path, "jira", "id: jira\n")
+
+    def broken(path):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(agent_discovery, "reparse_tag", broken)
+    assert "cannot be inspected (PermissionError)" in manifest_problem(folder)
+    assert discover_agents(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("environ", "on", "why"),
+    [
+        ({"POLDER_AGENTS_WIKI_ENABLED": "  "}, False, "must be true or false"),
+        ({"POLDER_AGENTS_WIKI_ENABLED": ""}, True, ""),  # empty: unset, polder.yaml decides
+    ],
+)
+def test_a_whitespace_override_is_off(environ, on, why) -> None:
+    enabled, reason = agent_discovery.agent_enabled("wiki", {"wiki": {"enabled": True}}, environ)
+    assert enabled is on
+    assert why in reason
+
+
+def test_an_unreadable_polder_yaml_keeps_every_other_agent_off() -> None:
+    enabled, reason = agent_discovery.agent_enabled(
+        "wiki",
+        {"wiki": {"enabled": True}},
+        {"POLDER_AGENTS_WIKI_ENABLED": "true"},
+        config_problem="cannot read polder.yaml (ScannerError)",
+    )
+    assert enabled is False
+    assert reason.startswith("cannot read polder.yaml")
+
+
+def test_a_polder_yaml_that_is_no_mapping_is_a_problem(tmp_path) -> None:
+    path = tmp_path / "polder.yaml"
+    path.write_text("- agents\n", encoding="utf-8")
+    assert "mapping at the top level" in agent_discovery.read_agents_section(path)[1]

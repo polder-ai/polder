@@ -2250,10 +2250,14 @@ version = "0.1.0b4"
 source = { editable = "packages/launcher" }
 dependencies = [
     { name = "polder-sdk" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "polder-sdk", editable = "packages/sdk" }]
+requires-dist = [
+    { name = "polder-sdk", editable = "packages/sdk" },
+    { name = "pyyaml", specifier = ">=6.0" },
+]
 
 [[package]]
 name = "polder-rerank"

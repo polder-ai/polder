@@ -12,7 +12,7 @@ import stat
 import subprocess
 import sys
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePath, PureWindowsPath
@@ -517,6 +517,8 @@ def _skipped(
     kind = str(service.get("skip_kind") or "")
     if kind == "optional":
         return Check(OK, f"{name}: {skipped}.")
+    if kind == "manifest":
+        return _manifest_skipped(name, skipped)
     if kind == "served":
         listening = _LISTENING.match(skipped)
         address = listening["address"] if listening else ""
@@ -709,7 +711,12 @@ def run_checks(
         checks += _service_health(installation, info, status or _ask_status, platform)
     result = preflight(installation, run_all_args, run)
     checks += _services(result, info is not None, installation.polder_command("stop"), entry)
-    checks += _agent_manifests(installation)
+    reported = {
+        str(service.get("agent") or "")
+        for service in result.services
+        if service.get("skip_kind") == "manifest"
+    }
+    checks += _agent_manifests(installation, reported)
     checks += _start_menu(installation, sys.platform if platform is None else platform)
     checks += _install_access(installation, sys.platform if platform is None else platform)
     return checks
@@ -738,6 +745,85 @@ _MAX_AGENT_ID_LENGTH = 40
 _MAX_MANIFEST_BYTES = 64 * 1024
 _BOOL_TAG = "tag:yaml.org,2002:bool"
 
+#: Windows reparse points: the gateway (Node) skips every agent folder that is one, a link or
+#: not. Copies of the constants and texts in tools/agent_discovery.py (a test pins them equal).
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+_IO_REPARSE_TAG_SYMLINK = 0xA000000C
+_IO_REPARSE_TAG_ONEDRIVE = 0x80000021
+_IO_REPARSE_TAG_CLOUD = 0x9000001A
+_IO_REPARSE_TAG_CLOUD_MASK = 0xFFFF0FFF
+_LINKED_FOLDER_PROBLEM = "the folder is a link, not a plain directory"
+_SYNCED_FOLDER_PROBLEM = (
+    "the folder is managed by OneDrive or another cloud-sync program (a Windows reparse point), "
+    "and Polder runs agents only from plain folders"
+)
+_SYNCED_FOLDER_FIX = (
+    "Move the Polder folder out of the synced folder (Desktop, Documents and OneDrive are often "
+    "synced), for example to a Polder folder directly in your user folder "
+    "(%USERPROFILE%\\Polder), and start Polder from there"
+)
+
+
+def _reparse_tag(folder: Path) -> int | None:
+    """The reparse tag of ``folder`` as its parent lists it (Windows); None for no reparse point.
+
+    From the directory listing, as Node reads it: ``os.lstat`` follows a OneDrive folder. An
+    OSError propagates: _folder_problem treats a folder it cannot inspect as a problem.
+    """
+    if os.name != "nt":
+        return None
+    wanted = os.path.normcase(folder.name)
+    with os.scandir(folder.parent) as entries:
+        for entry in entries:
+            if os.path.normcase(entry.name) != wanted:
+                continue
+            info = entry.stat(follow_symlinks=False)
+            if getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+                return int(getattr(info, "st_reparse_tag", 0))
+            return None
+    return None
+
+
+def _folder_problem(agent_dir: Path) -> str:
+    """Why the gateway skips the folder itself (a link or another reparse point); "" if plain.
+
+    Fails closed, as tools/agent_discovery.py: a folder it cannot inspect is a problem.
+    """
+    try:
+        tag = _reparse_tag(agent_dir)
+    except OSError as exc:
+        return f"the folder cannot be inspected ({type(exc).__name__}), so it is not run"
+    if tag is not None:
+        if tag in (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT):
+            return _LINKED_FOLDER_PROBLEM
+        if tag == _IO_REPARSE_TAG_ONEDRIVE or (
+            (tag & _IO_REPARSE_TAG_CLOUD_MASK) == _IO_REPARSE_TAG_CLOUD
+        ):
+            return _SYNCED_FOLDER_PROBLEM
+        return f"the folder is a Windows reparse point (tag 0x{tag:08X}), not a plain directory"
+    if agent_dir.is_symlink() or os.path.isjunction(agent_dir):
+        return _LINKED_FOLDER_PROBLEM
+    return ""
+
+
+def _manifest_skipped(name: str, skipped: str) -> Check:
+    """A service run-all skips because the gateway would not query its agent (``manifest``)."""
+    synced = f"{_SYNCED_FOLDER_PROBLEM}. {_SYNCED_FOLDER_FIX}"
+    if synced in skipped:
+        return Check(
+            WARN,
+            f"{name} does not start: {skipped.replace(synced, _SYNCED_FOLDER_PROBLEM)}.",
+            f"{_SYNCED_FOLDER_FIX}.",
+        )
+    return Check(
+        WARN,
+        f"{name} does not start: {skipped}.",
+        "Correct or restore the agent's folder and agent.yaml as the reason says (or remove the "
+        "service from the run-all inventory); until then the gateway does not query this agent "
+        "either.",
+    )
+
 
 class _ManifestLoader(yaml.SafeLoader):
     """``SafeLoader`` with the YAML 1.2 core booleans, as the gateway's js-yaml reads them.
@@ -758,8 +844,9 @@ _ManifestLoader.add_implicit_resolver(
 
 def _manifest_problem(agent_dir: Path) -> str:
     """Why the gateway would skip ``agent_dir``'s ``agent.yaml``; empty when its id is fine."""
-    if agent_dir.is_symlink() or os.path.isjunction(agent_dir):
-        return "the folder is a link, not a plain directory"
+    problem = _folder_problem(agent_dir)
+    if problem:
+        return problem
     path = agent_dir / "agent.yaml"
     try:
         info = path.lstat()
@@ -790,11 +877,12 @@ def _manifest_problem(agent_dir: Path) -> str:
     return ""
 
 
-def _agent_manifests(installation: Installation) -> list[Check]:
+def _agent_manifests(installation: Installation, reported: Set[str] = frozenset()) -> list[Check]:
     """One warning per agent manifest the gateway would skip, and why (#281).
 
-    Silent when every manifest is fine or there are none. The manifest text is data: the CLI
-    strips control characters from all output.
+    Silent when every manifest is fine or there are none, and for the agents in ``reported``:
+    a service check already named them (run-all's ``manifest`` skip). The manifest text is
+    data: the CLI strips control characters from all output.
     """
     agents_dir = installation.root / "agents"
     try:
@@ -810,8 +898,19 @@ def _agent_manifests(installation: Installation) -> list[Check]:
             manifest.lstat()  # no manifest: not an agent, as for the gateway
         except OSError:
             continue
+        if entry.name in reported:
+            continue
         problem = _manifest_problem(entry)
-        if problem:
+        if problem == _SYNCED_FOLDER_PROBLEM:
+            checks.append(
+                Check(
+                    WARN,
+                    f"agents/{entry.name} is skipped: {problem}; the gateway does not query this "
+                    "agent.",
+                    f"{_SYNCED_FOLDER_FIX}.",
+                )
+            )
+        elif problem:
             checks.append(
                 Check(
                     WARN,

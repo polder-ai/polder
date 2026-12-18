@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -150,3 +151,112 @@ def test_id_rules_equal_the_gateways():
     size = re.search(r"MAX_MANIFEST_BYTES = (\d+) \* (\d+);", source)
     assert size is not None
     assert int(size.group(1)) * int(size.group(2)) == doctor._MAX_MANIFEST_BYTES
+
+
+def _tools_discovery():
+    """tools/agent_discovery.py, whose texts and tags the doctor copies."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[3] / "tools" / "agent_discovery.py"
+    spec = importlib.util.spec_from_file_location("agent_discovery_for_doctor_test", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve annotations through it
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_synced_folder_texts_and_tags_equal_the_tools():
+    tools = _tools_discovery()
+    assert doctor._SYNCED_FOLDER_PROBLEM == tools.SYNCED_FOLDER_PROBLEM
+    assert doctor._SYNCED_FOLDER_FIX == tools.SYNCED_FOLDER_FIX
+    assert doctor._LINKED_FOLDER_PROBLEM == tools.LINKED_FOLDER_PROBLEM
+    for name in (
+        "FILE_ATTRIBUTE_REPARSE_POINT",
+        "IO_REPARSE_TAG_MOUNT_POINT",
+        "IO_REPARSE_TAG_SYMLINK",
+        "IO_REPARSE_TAG_ONEDRIVE",
+        "IO_REPARSE_TAG_CLOUD",
+        "IO_REPARSE_TAG_CLOUD_MASK",
+    ):
+        assert getattr(doctor, f"_{name}") == getattr(tools, name), name
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        (0x9000601A, "OneDrive"),
+        (0x80000021, "OneDrive"),
+        (0xA0000003, "a link"),
+        (0x80000013, "tag 0x80000013"),
+    ],
+)
+def test_a_reparse_point_folder_is_reported(installation, monkeypatch, tag, expected):
+    path = _manifest(installation, "jira", "id: jira\n")
+    monkeypatch.setattr(doctor, "_reparse_tag", lambda folder: tag)
+    [check] = _only(installation)
+    assert check.level == doctor.WARN
+    assert expected in check.text
+    if expected == "OneDrive":
+        assert check.text.startswith("agents/jira is skipped: the folder is managed by OneDrive")
+        assert check.fix.startswith("Move the Polder folder out of the synced folder")
+        assert "%USERPROFILE%\\Polder" in check.fix
+    else:
+        assert str(path) in check.fix
+
+
+def test_a_manifest_skip_of_run_all_is_reported_once(installation, monkeypatch):
+    """run-all skips the service of a OneDrive folder too; the doctor says it once."""
+    _manifest(installation, "jira", "id: jira\n")
+    monkeypatch.setattr(doctor, "_reparse_tag", lambda folder: 0x9000601A)
+    reason = f"agents/jira: {doctor._SYNCED_FOLDER_PROBLEM}. {doctor._SYNCED_FOLDER_FIX}"
+
+    def run(cmd, **kwargs):
+        import json
+
+        service = {"name": "jira-agent", "port": 9999, "skipped": reason}
+        service.update(skip_kind="manifest", agent="jira", prereqs=[], busy=False)
+        report = {"profile": "cpu-16gb", "gateway_url": "http://127.0.0.1:3000/"}
+        report["services"] = [service]
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(report), stderr="")
+
+    checks = doctor.run_checks(installation, [], run=run, which=lambda name: f"/usr/bin/{name}")
+    about = [c for c in checks if "OneDrive" in c.text]
+    assert len(about) == 1
+    assert about[0].level == doctor.WARN
+    assert about[0].text.startswith("jira-agent does not start: agents/jira: the folder is")
+    assert "Move the Polder" not in about[0].text
+    assert about[0].fix == f"{doctor._SYNCED_FOLDER_FIX}."
+
+
+def test_another_manifest_skip_of_run_all_names_the_reason():
+    check = doctor._skipped(
+        "wiki-agent",
+        "the wiki agent is off: it is not a built-in agent",
+        {"skip_kind": "manifest", "agent": "wiki"},
+    )
+    assert check.level == doctor.WARN
+    assert (
+        check.text
+        == "wiki-agent does not start: the wiki agent is off: it is not a built-in agent."
+    )
+    assert "agent.yaml" in check.fix
+
+
+def test_a_folder_that_cannot_be_inspected_is_reported(installation, monkeypatch):
+    """Fail closed, as tools/agent_discovery.py: an OSError of the probe is a finding."""
+    _manifest(installation, "jira", "id: jira\n")
+
+    def broken(folder):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(doctor, "_reparse_tag", broken)
+    [check] = _only(installation)
+    assert check.level == doctor.WARN
+    assert "cannot be inspected (PermissionError)" in check.text
+    tools = _tools_discovery()
+    monkeypatch.setattr(tools, "reparse_tag", broken)
+    assert doctor._manifest_problem(installation.root / "agents" / "jira") == (
+        tools.manifest_problem(installation.root / "agents" / "jira")
+    )

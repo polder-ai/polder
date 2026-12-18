@@ -608,6 +608,13 @@ quarantine](#macos-gatekeeper-and-quarantine). Then start Polder again. The same
 the command apply. While the install folder still carries the mark, `./Polder.command` and
 `./Polder.command doctor` explain it instead of starting the Python.
 
+**On Windows, answers never cite your documents, and `doctor` says an agent folder "is managed by
+OneDrive or another cloud-sync program".** The install folder is in a folder that OneDrive syncs,
+such as `Desktop` or `Documents`. Windows marks such folders as reparse points, as it marks links,
+and Polder runs agents only from plain folders, so it skips every agent. Stop Polder, move the
+install folder out of the synced folder, for example to a `Polder` folder directly in your user
+folder (`%USERPROFILE%\Polder`), and start it from there.
+
 **The window says "Port ... is taken by ..."** Another program, or an earlier Polder, uses a
 port that Polder needs. If it is an earlier Polder, run `.\Polder.cmd stop` (Windows) or
 `./Polder.command stop` (macOS) and start again. Otherwise close the program the message names.

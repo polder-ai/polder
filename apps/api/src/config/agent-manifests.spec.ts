@@ -16,6 +16,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { load } from 'js-yaml';
+
 import {
   AGENT_CAPABILITIES,
   AGENT_ID_MAX_LENGTH,
@@ -30,6 +32,8 @@ import {
   discoverAgentManifests,
   isValidAgentId,
   KNOWN_AGENT_CAPABILITIES,
+  LINKED_FOLDER_REASON,
+  linkedFolderReason,
   MANIFEST_ID_PATTERN,
   MAX_AGENT_ID_LENGTH,
   MAX_DISPLAY_NAME_LENGTH,
@@ -38,6 +42,7 @@ import {
   registryOrder,
   RESERVED_AGENT_IDS,
   RESERVED_DISPLAY_NAMES,
+  SYNCED_FOLDER_REASON,
 } from './agent-manifests';
 import { REPO_ROOT, shippedManifestText as shipped } from './agent-manifests.test-utils';
 
@@ -515,6 +520,32 @@ describe('discoverAgentManifests()', () => {
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('a link, not a plain directory'));
   });
 
+  describe('linkedFolderReason', () => {
+    const readable = (): string => '../elsewhere';
+    const unreadable = (): string => {
+      throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' });
+    };
+
+    it('calls a link a link outside Windows, without reading it', () => {
+      expect(linkedFolderReason('/x/agents/jira', 'linux', unreadable)).toBe(LINKED_FOLDER_REASON);
+      expect(linkedFolderReason('/x/agents/jira', 'darwin', unreadable)).toBe(LINKED_FOLDER_REASON);
+    });
+
+    it('calls a Windows symlink or junction a link', () => {
+      expect(linkedFolderReason('/install/agents/jira', 'win32', readable)).toBe(
+        LINKED_FOLDER_REASON,
+      );
+    });
+
+    it('says to move a folder OneDrive manages out of the synced folder', () => {
+      // A cloud files reparse point is no link: readlink fails on it.
+      const reason = linkedFolderReason('/install/agents/jira', 'win32', unreadable);
+      expect(reason).toBe(SYNCED_FOLDER_REASON);
+      expect(reason).toMatch(/OneDrive/);
+      expect(reason).toMatch(/Move the Polder folder out of the synced folder/);
+    });
+  });
+
   posix('refuses a manifest that is a symlink', () => {
     const outside = join(base, 'outside.yaml');
     writeFileSync(outside, shipped('jira'));
@@ -522,5 +553,50 @@ describe('discoverAgentManifests()', () => {
     symlinkSync(outside, join(root, 'agents', 'jira', 'agent.yaml'));
     expect(ids(discover())).toEqual([]);
     expect(log.error.mock.calls[0][0]).toMatch(/not a regular file/);
+  });
+});
+
+/**
+ * The corpus tools/tests/test_agent_discovery.py runs too (agent_discovery.admit_agents): run-all
+ * starts no agent that is not built in unless the gateway admits its manifest. Add a case
+ * there, not here.
+ */
+describe('the admission corpus shared with tools/agent_discovery.py', () => {
+  interface AdmissionCase {
+    name: string;
+    agents: Record<string, string>;
+    admitted: string[];
+    ports?: Record<string, number>;
+  }
+  const corpus = load(
+    readFileSync(
+      join(REPO_ROOT, 'tools', 'tests', 'fixtures', 'agent-manifests', 'cases.yaml'),
+      'utf-8',
+    ),
+  ) as { cases: AdmissionCase[] };
+
+  it('has cases', () => {
+    expect(corpus.cases.length).toBeGreaterThan(0);
+  });
+
+  it.each(corpus.cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'polder-admission-')));
+    try {
+      const root = join(base, 'install');
+      for (const [folder, text] of Object.entries(c.agents)) {
+        mkdirSync(join(root, 'agents', folder), { recursive: true });
+        writeFileSync(join(root, 'agents', folder, 'agent.yaml'), text);
+      }
+      const log = { warn: jest.fn(), error: jest.fn() };
+      const found = discoverAgentManifests(root, { origin: 'marker', dataDir: null, log });
+      expect(found.manifests.map((m) => m.id)).toEqual(c.admitted);
+      const skipped = Object.keys(c.agents).length - c.admitted.length;
+      expect(log.error).toHaveBeenCalledTimes(skipped);
+      for (const [id, port] of Object.entries(c.ports ?? {})) {
+        expect(found.manifests.find((m) => m.id === id)?.port).toBe(port);
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

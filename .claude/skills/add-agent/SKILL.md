@@ -3,7 +3,7 @@ name: add-agent
 description: >
   Add a new data-source agent (a plugin under agents/<id>/ that ingests one kind of source and
   answers search and ask requests over HTTP), including the little platform wiring that is still
-  manual.
+  manual (the polder.yaml block that enables it).
   Use when the user wants a new agent, connector, or data source.
 argument-hint: '[agent-id]'
 ---
@@ -39,7 +39,8 @@ empty, ask for one (lowercase, one word, named after the source type, not after 
 3. Wire the platform: every row of the "Platform wiring" table in `CONTRIBUTING.md`. A new agent
    needs no edit of `BUILTIN_AGENT_IDS`, the shared types, the gateway, or the web app: they take
    the agent from its manifest (ADR 0025 step 4b), and `agents.<id>.enabled: true` in
-   `polder.yaml` enables it. Only an agent that becomes a built-in one follows the extra steps below that
+   `polder.yaml` enables it. `tools/run-all.py` starts it from its manifest too (the console
+   script of `entrypoints.server`, as `<id>-agent`), so it needs no `tools/run-all.yaml` entry. Only an agent that becomes a built-in one follows the extra steps below that
    table, including both locales (`en` and `nl`) in the web app.
 4. Tests run offline on synthetic data written by the test itself. Never use a real export, and
    never read files under `agents/*/data/`, `agents/*/exports/`, or `agents/*/sample-data/`.

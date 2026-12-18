@@ -223,6 +223,7 @@ from polder_sdk.platform_config import (  # noqa: E402
 from polder_sdk.profile import (  # noqa: E402
     AUTO_PROFILE,
     ENV_PROFILE,
+    ENV_ROOT,
     VALID_ROLES,
     Profile,
     ProfileError,
@@ -564,6 +565,9 @@ class ResolvedCommand:
     # The variable under which the child gets this Python's absolute path (ENV_POLDER_PYTHON);
     # "" = none. Set by resolve_command() for the gateway (`gateway: true`), added at the start.
     python_env: str = ""
+    # The id of an agent that is not built in: the child then gets only the variables
+    # agent_env_allowed lets through, plus `env` (child_env). "" = run-all's whole environment.
+    agent_env: str = ""
     # Run by Service.start() before every start after the first: the first follows the
     # resolution that already did the same check. llama-server uses it to check its model against
     # the pin again at a crash restart (#382). Raises ValueError or OSError to refuse the start.
@@ -939,8 +943,8 @@ def _pnpm_missing_hint() -> str:
 #
 # Each type supplies three functions: resolve (spec -> argv, cwd, env), describe (the
 # --list column) and prereqs (a cheap pre-flight that only stats files and PATH). A new
-# type is one more entry in SERVICE_TYPES. Discovering services from the agent manifests
-# (agents/*/agent.yaml) instead of this static inventory is a later phase.
+# type is one more entry in SERVICE_TYPES. Agents: see add_agent_services, which applies their
+# manifests (agents/*/agent.yaml) to this inventory.
 
 
 def _service_cwd(spec: dict[str, Any]) -> Path:
@@ -955,13 +959,24 @@ def _resolve_uv(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     command = str(spec.get("command") or "").strip()
     if not command:
         raise ValueError(f"{name}: type 'uv' needs a `command` (a workspace entry point)")
+    target = str(spec.get(SCRIPT_TARGET) or "").strip()
     detection = detect_bundle(REPO_ROOT)
     if detection.bundle is not None:
         # A bundle (bundle.json) has no uv: its packages are installed into the bundled
-        # Python, which runs this script, and the runner calls the entry point there.
-        cmd = [sys.executable, *runner_args(command, _str_args(spec))]
+        # Python, which runs this script, and the runner calls the entry point there. For a
+        # command taken from an agent's manifest the runner also checks its target.
+        cmd = [sys.executable, *runner_args(command, _str_args(spec), target=target or None)]
         return ResolvedCommand(
             cmd=cmd,
+            cwd=_service_cwd(spec),
+            env=spec.get("env") or {},
+            llama_key_env=ENV_LLAMA_API_KEY,
+        )
+    if target:
+        # A command taken from an agent's manifest: the script add_agent_services found in the
+        # workspace venv, by its absolute path, never a name `uv run` looks up elsewhere.
+        return ResolvedCommand(
+            cmd=[str(venv_script(command)), *_str_args(spec)],
             cwd=_service_cwd(spec),
             env=spec.get("env") or {},
             llama_key_env=ENV_LLAMA_API_KEY,
@@ -978,6 +993,9 @@ def _resolve_uv(name: str, spec: dict[str, Any]) -> ResolvedCommand:
 
 
 def _describe_uv(spec: dict[str, Any]) -> str:
+    target = str(spec.get(SCRIPT_TARGET) or "")
+    if target:
+        return " ".join([str(spec.get("command", "?")), *_str_args(spec), f"({target})"])
     return " ".join(["uv run", str(spec.get("command", "?")), *_str_args(spec)])
 
 
@@ -990,6 +1008,11 @@ def _uv_prereqs(name: str, spec: dict[str, Any]) -> list[str]:
                 f"{command} is not installed in the bundled Python ({sys.executable}); "
                 "the bundle is incomplete: install Polder again"
             ]
+        return []
+    if spec.get(SCRIPT_TARGET):
+        script = venv_script(str(spec.get("command") or "").strip())
+        if not script.is_file():
+            return [f"{script} missing: run `uv sync --all-packages` at the repository root"]
         return []
     if resolve_uv() is None:
         return [_uv_missing_hint(), *([detection.problem] if detection.problem else [])]
@@ -1427,7 +1450,9 @@ def resolve_command(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     A spec with `document_tools_token: true` gets this run's document-tools token when it starts
     (ResolvedCommand.document_tools_token_env), and one with `projects_token: true` this run's
     projects token (ResolvedCommand.projects_token_env), whatever its type. The gateway
-    (`gateway: true`) gets this Python's absolute path as POLDER_PYTHON (#453).
+    (`gateway: true`) gets this Python's absolute path as POLDER_PYTHON (#453). A service of an
+    agent that is not built in (`agent:`) gets an allowlisted environment and no llama-server
+    key, and may not ask for either token.
     """
     spec_type = spec.get("type")
     handler = SERVICE_TYPES.get(str(spec_type))
@@ -1442,7 +1467,17 @@ def resolve_command(name: str, spec: dict[str, Any]) -> ResolvedCommand:
         raise ValueError(
             f"{name}: projects_token must be true or false, not {wants_projects_token!r}"
         )
+    agent = spec.get("agent")
+    restricted = isinstance(agent, str) and agent not in agent_discovery.BUILTIN_AGENT_IDS
+    if restricted and (wants_token or wants_projects_token):
+        raise ValueError(
+            f"{name}: document_tools_token and projects_token are for the built-in agents only, "
+            f"not the {agent} agent"
+        )
     resolved = handler.resolve(name, spec)
+    if restricted:
+        # ADR 0025 gives an agent that is not built in no inference: no llama-server key.
+        resolved = replace(resolved, agent_env=str(agent), llama_key_env="")
     if wants_token:
         resolved = replace(resolved, document_tools_token_env=ENV_DOCUMENT_TOOLS_TOKEN)
     if wants_projects_token:
@@ -1644,8 +1679,16 @@ def child_env(resolved: ResolvedCommand) -> dict[str, str]:
     projects token under ``resolved.projects_token_env``, and this Python's absolute path under
     ``resolved.python_env`` (all last, so a service's `env` cannot replace them). The path is
     absolute but not resolved: a virtual environment's python is a link whose target lacks
-    polder_sdk."""
-    env = {**os.environ, **resolved.env}
+    polder_sdk. For an agent that is not built in (``resolved.agent_env``) run-all's own
+    environment is first narrowed to what agent_env_allowed lets through."""
+    inherited: dict[str, str] = dict(os.environ)
+    if resolved.agent_env:
+        inherited = {
+            key: value
+            for key, value in inherited.items()
+            if agent_env_allowed(key, resolved.agent_env)
+        }
+    env = {**inherited, **resolved.env}
     if resolved.python_env and sys.executable:
         env[resolved.python_env] = os.path.abspath(sys.executable)
     if resolved.llama_key_env:
@@ -2002,6 +2045,408 @@ def load_services(config_path: Path) -> dict[str, dict[str, Any]]:
     if not isinstance(services, dict):
         raise ValueError(f"{config_path}: `services:` must be a mapping")
     return services
+
+
+# ---------------------------------------------------------------------------
+# Agents from their manifests (ADR 0025: agents/<id>/agent.yaml)
+# ---------------------------------------------------------------------------
+#
+# A service with `agent: <id>` belongs to that agent. Its manifest fills in what the entry does
+# not set (type, command, port, requires_config, config_env), and when the gateway would skip
+# the manifest (agent_discovery.admit_agents: a linked or OneDrive-managed folder, a bad id, and
+# for an agent that is not built in every other rule of the gateway) run-all skips the service
+# with the same reason instead of starting an agent nobody queries. The shipped entries of the
+# built-in agents keep their keys: other tools read them as they are (tools/diagnostics.py,
+# tools/build-bundle.py), and tests pin them to the manifests.
+#
+# An agent that is not a built-in one and has no service entry gets one from its manifest, but
+# starts only with `agents.<id>.enabled: true` in polder.yaml (or POLDER_AGENTS_<ID>_ENABLED),
+# the gateway's rule: a manifest cannot enable itself. A polder.yaml that cannot be read keeps
+# every such agent off. Its command is the one console script, installed in the Python that
+# will run it, whose target is the manifest's `entrypoints.server`: in a checkout run-all runs
+# that script by its absolute path in the workspace venv, in a bundle the runner checks the
+# target (`polder_sdk.bundle run --target`). Such an agent gets an allowlisted environment
+# (agent_env_allowed), and no llama-server key: ADR 0025 gives third-party agents no inference.
+
+#: Internal key: why an agent's service does not start (set by add_agent_services).
+MANIFEST_SKIP = "_manifest_skip"
+#: Internal key: the entry point (`module:function`) the service's console script must run. Set
+#: when the command came from the manifest; _resolve_uv then runs the script without `uv run`.
+SCRIPT_TARGET = "_script_target"
+#: The service name of an agent without an entry of its own: `<id>-agent`, as the built-ins.
+AGENT_SERVICE_SUFFIX = "-agent"
+_ENTRYPOINT_RE = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_][\w.]*", re.ASCII)
+#: A console script name run-all runs: a plain file name, never a path or an option.
+_SCRIPT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
+
+
+def _pyvenv_version(venv: Path) -> str:
+    """``MAJOR.MINOR`` of the Python a venv was made with (its ``pyvenv.cfg``), or ""."""
+    try:
+        lines = (venv / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key.strip() in ("version_info", "version"):
+            return ".".join(value.strip().split(".")[:2])
+    return ""
+
+
+def venv_site_packages(venv: Path) -> list[Path]:
+    """The ``site-packages`` folder of the venv ``venv``; empty when there is none."""
+    if IS_WINDOWS:
+        found = [venv / "Lib" / "site-packages"]
+        return [path for path in found if path.is_dir()]
+    found = sorted(path for path in venv.glob("lib/python3*/site-packages") if path.is_dir())
+    if len(found) > 1:  # left over from an older Python: the one pyvenv.cfg names
+        version = _pyvenv_version(venv)
+        found = [
+            path for path in found if path.parent.name in (f"python{version}", f"python{version}t")
+        ]
+    return found
+
+
+def venv_script(name: str, venv: Path = WORKSPACE_VENV) -> Path:
+    """Where the installer puts console script ``name`` in ``venv``."""
+    if IS_WINDOWS:
+        return venv / "Scripts" / f"{name}.exe"
+    return venv / "bin" / name
+
+
+def script_site_dirs(root: Path | None = None) -> list[Path]:
+    """The package folders of the Python that runs an agent's console script.
+
+    In a bundle that is this Python, the bundled one, which also runs the runner. In a checkout
+    it is the workspace venv (``<root>/.venv``), whatever Python runs run-all.
+    """
+    root = REPO_ROOT if root is None else root
+    if detect_bundle(root).bundle is not None:
+        import sysconfig
+
+        paths = sysconfig.get_paths()
+        found = [Path(paths["purelib"]), Path(paths["platlib"])]
+    else:
+        found = venv_site_packages(root / ".venv")
+    return list(dict.fromkeys(found))
+
+
+def agent_console_script(target: str, site_dirs: list[Path]) -> tuple[str | None, str]:
+    """The installed console script that runs ``target`` (``module:function``), or why none.
+
+    Looked up only in the distributions installed in ``site_dirs`` (script_site_dirs), the
+    environment that will run it. Exactly one console script may run ``target``, its name must
+    be a plain file name, and no other installed package may provide a script of that name.
+    """
+    from importlib.metadata import distributions
+
+    runs_target: set[str] = set()
+    providers: dict[str, set[str]] = {}
+    for dist in distributions(path=[str(folder) for folder in site_dirs]):
+        dist_name = str(dist.metadata["Name"] or "")
+        for found in dist.entry_points:
+            if found.group != "console_scripts":
+                continue
+            providers.setdefault(found.name, set()).add(f"{dist_name} ({found.value.strip()})")
+            if found.value.strip() == target:
+                runs_target.add(found.name)
+    where = ", ".join(str(folder) for folder in site_dirs) or "the environment that runs it"
+    if not runs_target:
+        return None, f"no console script installed in {where} runs {target}"
+    if len(runs_target) > 1:
+        return None, f"several console scripts run {target} ({', '.join(sorted(runs_target))})"
+    [name] = runs_target
+    if not _SCRIPT_NAME_RE.fullmatch(name):
+        return None, f"the console script that runs {target} has no plain name: {name!r}"
+    if len(providers[name]) > 1:
+        return (
+            None,
+            f"several installed packages provide {name}: {', '.join(sorted(providers[name]))}",
+        )
+    return name, ""
+
+
+def _manifest_fill(
+    agent_id: str, manifest: dict[str, Any], spec: dict[str, Any], root: Path
+) -> dict[str, Any]:
+    """``spec`` with the keys it does not set taken from ``manifest``; MANIFEST_SKIP on a gap."""
+    filled = dict(spec)
+    where = f"agents/{agent_id}/{agent_discovery.MANIFEST_NAME}"
+    filled.setdefault("type", "uv")
+    if not str(filled.get("command") or "").strip() and filled["type"] == "uv":
+        entrypoints = manifest.get("entrypoints")
+        target = entrypoints.get("server") if isinstance(entrypoints, dict) else None
+        if not isinstance(target, str) or not _ENTRYPOINT_RE.fullmatch(target.strip()):
+            filled[MANIFEST_SKIP] = f"{where} names no entrypoints.server (module:function)"
+            return filled
+        target = target.strip()
+        command, problem = agent_console_script(target, script_site_dirs(root))
+        if command is None:
+            filled[MANIFEST_SKIP] = (
+                f"{problem} (entrypoints.server in {where}); install the agent's package once "
+                "(`uv sync --all-packages` in a checkout)"
+            )
+            return filled
+        filled["command"] = command
+        filled[SCRIPT_TARGET] = target
+    if filled.get("port") is None:
+        port = agent_discovery.manifest_port(manifest)
+        if port is None:
+            filled[MANIFEST_SKIP] = f"{where} has no valid port"
+            return filled
+        filled["port"] = port
+    filled.setdefault("requires_config", f"agents/{agent_id}/{agent_discovery.LOCAL_CONFIG_NAME}")
+    # Only the agent's own variable: a manifest cannot make any variable count as its config.
+    own_env = f"POLDER_{agent_discovery.env_id(agent_id)}_CONFIG"
+    usable = agent_id in agent_discovery.BUILTIN_AGENT_IDS or agent_env_allowed(own_env, agent_id)
+    if "config_env" not in filled and manifest.get("config_env") == own_env and usable:
+        filled["config_env"] = own_env
+    return filled
+
+
+# The environment of an agent that is not built in (child_env): the operating system's basics,
+# the Polder paths, its own namespace POLDER_<ID>_*, and the service's `env:`. Nothing else of
+# run-all's environment: no llama-server key, no token or setting of the platform or a built-in
+# agent, no credential the shell or .env holds for another program.
+AGENT_OS_ENV = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "HOME",
+        "USERPROFILE",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+        "LANGUAGE",
+    }
+)
+AGENT_POLDER_ENV = frozenset(
+    {"POLDER_DATA_DIR", "POLDER_PROFILE", "POLDER_ROOT", "HF_HUB_OFFLINE", "NO_PROXY", "no_proxy"}
+)
+#: Namespaces of the platform: its configuration sections (polder.yaml, POLDER_<SECTION>_*) and
+#: its other variables. A variable in one is no agent's, even when the agent's id puts it in its
+#: namespace (an agent `llama` would otherwise get POLDER_LLAMA_API_KEY).
+PLATFORM_ENV_NAMESPACES: tuple[str, ...] = (
+    "ACCESS",
+    "ADMIN",
+    "AGENTS",
+    "API",
+    "ASSISTANT",
+    "BRANDING",
+    "CADDY",
+    "CONFIG",
+    "CONTROL",
+    "DATA",
+    "DEVICE",
+    "DOCUMENT_TOOLS",
+    "EMBED",
+    "EMBEDDING",
+    "EVAL",
+    "FUSION",
+    "IDENTITY",
+    "INCOGNITO",
+    "INFERENCE",
+    "JOB",
+    "KEYCLOAK",
+    "LANGUAGE",
+    "LLAMA",
+    "MEDIA",
+    "MODE",
+    "MODELS",
+    "OBSERVABILITY",
+    "OLLAMA",
+    "PATHS",
+    "PERSISTENCE",
+    "PRIVATE",
+    "PROFILE",
+    "PROFILES",
+    "PROJECTS",
+    "PUBLIC",
+    "PYTHON",
+    "RATE_LIMIT",
+    "RERANK",
+    "ROOT",
+    "SESSION",
+    "SETTINGS",
+    "THREADS",
+    "TLS",
+    "UV",
+    "WEB",
+)
+_SECRET_NAME = re.compile(r"TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL")
+
+
+def agent_env_allowed(name: str, agent_id: str) -> bool:
+    """Whether an agent that is not built in gets run-all's variable ``name`` (see above).
+
+    Its own namespace ``POLDER_<ID>_*`` holds its configuration (POLDER_<ID>_CONFIG) and the
+    token its manifest names (``auth.token_env``). Left out of it: a built-in agent's namespace
+    (an agent `filesystem-projects` would otherwise get POLDER_FILESYSTEM_PROJECTS_TOKEN), the
+    platform's tokens, and a platform namespace that lies inside the agent's, or that holds a
+    credential.
+    """
+    key = name.upper() if IS_WINDOWS else name
+    if key in AGENT_OS_ENV or key.startswith("LC_") or key in AGENT_POLDER_ENV:
+        return True
+    own = f"POLDER_{agent_discovery.env_id(agent_id)}_"
+    if not key.startswith(own) or key in agent_discovery.PLATFORM_TOKEN_ENVS:
+        return False
+    for builtin in agent_discovery.BUILTIN_AGENT_IDS:
+        if key.startswith(f"POLDER_{agent_discovery.env_id(builtin)}_"):
+            return False
+    for namespace in PLATFORM_ENV_NAMESPACES:
+        prefix = f"POLDER_{namespace}_"
+        if key.startswith(prefix) and (prefix.startswith(own) or _SECRET_NAME.search(key)):
+            return False
+    return True
+
+
+def _agent_of(spec: dict[str, Any]) -> str:
+    """The agent a service entry runs: its `agent:`, else the folder of its `requires_config`."""
+    agent_id = spec.get("agent")
+    if agent_id is not None:
+        return str(agent_id)
+    required = Path(str(spec.get("requires_config") or ""))
+    if len(required.parts) == 3 and required.parts[0] == "agents":
+        return required.parts[1]
+    return ""
+
+
+def add_agent_services(
+    services: dict[str, dict[str, Any]],
+    root: Path | None = None,
+    environ: Any = None,
+    log: Callable[[str], None] = info,
+) -> dict[str, dict[str, Any]]:
+    """The inventory with the agents' manifests applied (see the comment above).
+
+    Raises ValueError for an `agent:` value that is not a valid agent id.
+    """
+    root = REPO_ROOT if root is None else root
+    env = os.environ if environ is None else environ
+    found, skipped = agent_discovery.admit_agents(root)
+    agents_dir = root / "agents"
+    agents_config: dict[str, Any] | None = None
+    config_problem = ""
+
+    def enabled(agent_id: str) -> tuple[bool, str]:
+        nonlocal agents_config, config_problem
+        if agents_config is None:
+            try:
+                config_path = platform_config_path()
+            except ValueError as exc:  # POLDER_CONFIG names a missing file
+                config_path, problem = None, str(exc)
+            else:
+                problem = ""
+            agents_config, read_problem = agent_discovery.read_agents_section(config_path)
+            # Fail closed: without a readable polder.yaml no override turns such an agent on.
+            config_problem = problem or read_problem
+            if config_problem:
+                warn(f"agents: {config_problem}; agents that are not built in stay off")
+        return agent_discovery.agent_enabled(agent_id, agents_config, env, config_problem)
+
+    def apply(spec: dict[str, Any], agent_id: str) -> dict[str, Any]:
+        where = f"agents/{agent_id}"
+        if agent_id in skipped:
+            return {**spec, MANIFEST_SKIP: f"{where}: {skipped[agent_id]}"}
+        manifest = agent_discovery.read_manifest(agents_dir / agent_id)
+        if agent_id not in found or manifest is None:
+            return {
+                **spec,
+                MANIFEST_SKIP: f"{where}/{agent_discovery.MANIFEST_NAME} does not exist",
+            }
+        if agent_id not in agent_discovery.BUILTIN_AGENT_IDS:
+            on, why = enabled(agent_id)
+            if not on:
+                return {**spec, MANIFEST_SKIP: f"the {agent_id} agent is off: {why}"}
+        return _manifest_fill(agent_id, manifest, spec, root)
+
+    result: dict[str, dict[str, Any]] = {}
+    covered: set[str] = set()
+    for name, spec in services.items():
+        if not isinstance(spec, dict) or spec.get("agent") is None:
+            if isinstance(spec, dict):
+                covered.add(_agent_of(spec))
+            result[name] = spec
+            continue
+        agent_id = spec["agent"]
+        if not isinstance(agent_id, str) or not re.fullmatch(
+            agent_discovery.AGENT_ID_PATTERN, agent_id
+        ):
+            raise ValueError(f"{name}: `agent` must be an agent id, not {agent_id!r}")
+        covered.add(agent_id)
+        result[name] = apply(spec, agent_id)
+
+    extra: dict[str, dict[str, Any]] = {}
+    # The admitted agents, and the skipped folders with a valid id: enabling one of those says
+    # why it does not start (its MANIFEST_SKIP) instead of nothing.
+    others = [
+        agent_id
+        for agent_id in agent_discovery.registry_order(
+            [*found, *(name for name in skipped if agent_discovery.is_agent_id(name))]
+        )
+        if agent_id not in covered and agent_id not in agent_discovery.BUILTIN_AGENT_IDS
+    ]
+    data = data_dir()
+    if others and data is not None and agents_dir.resolve().is_relative_to(data.resolve()):
+        # The gateway never reads manifests from the data directory, so nothing starts from it.
+        warn(f"{agents_dir} is inside the data directory; agents that are not built in stay off")
+        others = []
+    for agent_id in others:
+        name = f"{agent_id}{AGENT_SERVICE_SUFFIX}"
+        if name in result or name in extra:
+            warn(f"agents/{agent_id}: the inventory has a service {name} of its own; not started")
+            continue
+        on, why = enabled(agent_id)
+        if not on:
+            if agent_id in skipped:
+                why = f"agents/{agent_id}: {skipped[agent_id]}"
+            log(f"{name} not started: {why}")
+            extra[name] = {"enabled": False, "agent": agent_id, "type": "uv"}
+            continue
+        spec: dict[str, Any] = {
+            "enabled": True,
+            "agent": agent_id,
+            "type": "uv",
+            "env": {"HF_HUB_OFFLINE": "1"},
+            "restart": "on-failure",
+        }
+        spec = apply(spec, agent_id)
+        port = None if spec.get(MANIFEST_SKIP) else service_port(spec)
+        clash = [
+            other
+            for other, other_spec in (*result.items(), *extra.items())
+            if isinstance(other_spec, dict)
+            and other_spec.get("enabled", True)
+            and port is not None
+            and service_port(other_spec) == port
+        ]
+        if clash:
+            spec[MANIFEST_SKIP] = (
+                f"port {port} of agents/{agent_id}/{agent_discovery.MANIFEST_NAME} is the port "
+                f"of {clash[0]}; give the agent a port of its own"
+            )
+        extra[name] = spec
+    if not extra:
+        return result
+    # Stop order is the reverse of the inventory: the new agents go before the gateway.
+    names = list(result)
+    gateway = next(
+        (
+            i
+            for i, n in enumerate(names)
+            if isinstance(result[n], dict) and result[n].get("gateway")
+        ),
+        len(names),
+    )
+    ordered = names[:gateway] + list(extra) + names[gateway:]
+    merged = {**result, **extra}
+    return {name: merged[name] for name in ordered}
 
 
 # ---------------------------------------------------------------------------
@@ -2892,7 +3337,9 @@ def preflight_report(
     listens on its address; ``owner`` names it when that can be learned, as for a taken port),
     ``"optional"`` (an optional service that is not installed, or one with `needed_when:` that
     no configured service uses; ``skipped`` says what needs it, and no prerequisite hint is
-    given), or ``""``. The top-level ``launch_id`` says this run-all
+    given), ``"manifest"`` (an agent the gateway would not query: its folder or manifest is
+    skipped, or it is not enabled; ``agent`` names it and ``skipped`` says why and what to do),
+    or ``""``. The top-level ``launch_id`` says this run-all
     accepts ``--launch-id``.
     """
     probe = listening or is_listening
@@ -2911,6 +3358,12 @@ def preflight_report(
             "owner": None,
         }
         services.append(entry)
+        manifest_skip = str(spec.get(MANIFEST_SKIP) or "")
+        if manifest_skip:
+            entry["skipped"] = manifest_skip
+            entry["skip_kind"] = "manifest"
+            entry["agent"] = str(spec.get("agent") or "")
+            continue
         env = {**os.environ, **(spec.get("env") or {})}
         needed = missing_config_file(spec, environ=env)
         if needed:
@@ -4041,6 +4494,14 @@ def plan_services(services_to_run: list[tuple[str, dict[str, Any]]], detached: b
     skip_reasons: dict[str, str] = {}
     for name, spec in services_to_run:
         policy = parse_restart_policy(name, spec)
+        # The gateway would not query this agent (its folder or manifest is skipped, or it is
+        # not enabled): do not start it either, and say why.
+        manifest_skip = str(spec.get(MANIFEST_SKIP) or "")
+        if manifest_skip:
+            warn(f"{name} skipped: {manifest_skip}")
+            skipped.append(name)
+            skip_reasons[name] = manifest_skip
+            continue
         # An agent without a configuration of its own would start on the example
         # placeholders. Say which file to create and move on.
         env = {**os.environ, **(spec.get("env") or {})}
@@ -4342,6 +4803,8 @@ def _missing_prereqs(
         handler = SERVICE_TYPES.get(str(spec.get("type")))
         if handler is None:
             continue  # resolve_command reports the unknown type
+        if spec.get(MANIFEST_SKIP):
+            continue  # skipped with its reason, see plan_services
         # Quiet: plan_services evaluates it again and gives the warning once.
         if unneeded_skip(name, spec, log=lambda _message: None) or optional_skip(name, spec):
             continue
@@ -4598,6 +5061,31 @@ def _launch_id(value: str) -> str:
     return value
 
 
+def pin_project_root(environ: Any = None) -> str:
+    """Set ``POLDER_ROOT`` to REPO_ROOT when it is unset; a problem text when it names another.
+
+    run-all applies the manifests under REPO_ROOT (add_agent_services), and the gateway it starts
+    discovers agents under ``POLDER_ROOT``: the two must be the same installation.
+    """
+    env = os.environ if environ is None else environ
+    configured = str(env.get(ENV_ROOT) or "").strip()
+    if not configured:
+        env[ENV_ROOT] = str(REPO_ROOT)
+        return ""
+    try:
+        same = os.path.normcase(str(Path(configured).expanduser().resolve())) == os.path.normcase(
+            str(REPO_ROOT.resolve())
+        )
+    except (OSError, RuntimeError):
+        same = False
+    if same:
+        return ""
+    return (
+        f"{ENV_ROOT} is {configured}, but this run-all belongs to {REPO_ROOT}: start the "
+        f"run-all of that installation, or unset {ENV_ROOT}"
+    )
+
+
 def main() -> int:
     global ACTIVE_PROFILE
 
@@ -4758,6 +5246,13 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    # Every child, the profile and polder.yaml lookups, and the gateway's agent discovery use
+    # this installation: the one that holds this run-all and whose manifests it applied.
+    root_problem = pin_project_root()
+    if root_problem:
+        err(root_problem)
+        return 1
+
     # Only the gateway gets the control channel's address and token, from this run (#48): an
     # inherited pair would otherwise reach every service and job.
     for name in (ENV_CONTROL_URL, ENV_CONTROL_TOKEN):
@@ -4845,7 +5340,7 @@ def main() -> int:
         warn("--skip-build has no effect together with --dev; ignored")
 
     try:
-        services = apply_mode_overrides(load_services(config_path), mode)
+        services = apply_mode_overrides(add_agent_services(load_services(config_path)), mode)
     except ValueError as exc:
         err(str(exc))
         return 1
@@ -5008,7 +5503,7 @@ def reselect_services(
     profile = load_profile(profile_id)
     profile_gpu_layers(profile)
     config_path = _resolve_config_path(config, profile_id)
-    services = apply_mode_overrides(load_services(config_path), mode)
+    services = apply_mode_overrides(add_agent_services(load_services(config_path)), mode)
     selected = filter_services(services, only & set(services) if only else None, skip)
     try:
         validate_selection(selected, profile)

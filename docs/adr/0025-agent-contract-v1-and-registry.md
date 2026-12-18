@@ -73,9 +73,9 @@ Unknown fields are allowed, so a newer manifest still loads in an older gateway.
   the same rule as `polder_sdk.profile.project_root`). In a packaged build that is the bundle's
   `agents/` folder. When the root came from the working-directory fallback, not from
   `POLDER_ROOT` or a marked ancestor, discovery is skipped with a warning: a folder the user
-  merely started the gateway in is not an installation. A configured list, `agents.manifests` in
-  `polder.yaml`, replaces the scan for deployments that keep agents elsewhere. The gateway never reads manifests from the data
-  directory or from any folder users can upload into.
+  merely started the gateway in is not an installation. A configured list of manifests,
+  `agents.manifests` in `polder.yaml`, is not planned (see step 4 below). The gateway never reads
+  manifests from the data directory or from any folder users can upload into.
 - **No network discovery.** No mDNS, no port scan, no registry service, no reload at runtime. A
   new agent needs a gateway restart, as a configuration change does today.
 - **Where the gateway sends requests does not change.** The endpoint comes from
@@ -95,8 +95,13 @@ Unknown fields are allowed, so a newer manifest still loads in an older gateway.
   and treats an agent whose `agent` or `contract` differs from its manifest as unavailable, the
   same as one that does not answer.
 
-The supervisor (`tools/run-all.py`) and setup read the same manifests in a later step; they
-already discover agents for maintenance.
+The supervisor (`tools/run-all.py`) reads the same manifests and applies the same rules: it does
+not start an agent whose folder or manifest the gateway skips (for an agent that is not built in,
+every rule of the gateway; a shared corpus of manifests runs through both), and it starts an
+agent that is not built in only with `agents.<id>.enabled: true`. It runs such an agent's
+`entrypoints.server` only through the one console script installed for it in the Python that runs
+it, with an allowlisted environment and no llama-server key: third-party agents get no inference.
+Setup configures only the filesystem agent and names no other.
 
 ### The HTTP API, v1
 
@@ -215,10 +220,10 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
    `extra`; links with an unknown scheme are blanked; and the manifests of other agents are
    logged and skipped. Part 4b: `AgentSource`, the agent stream phases, and the access-role
    sources become registry-checked values, display names come from the registry, and
-   `agents.manifests` and per-agent environment overrides for agents beyond the built-in ones
-   arrive.
+   per-agent environment overrides for agents beyond the built-in ones arrive
+   (`agents.manifests` is not planned).
 
-   Status: 4a and 4b are done, except `agents.manifests`. With 4b the gateway admits every valid
+   Status: 4a and 4b are done. With 4b the gateway admits every valid
    manifest; an id in `RESERVED_SOURCE_IDS` (`project`, `incognito`, `conversation`, `prj`,
    `inc`, `cnv`, `gateway`, `fusion`, `fatal`, `manifests`, `constructor`) or longer than
    `AGENT_ID_MAX_LENGTH` (40) is skipped. `AgentSource` is a string checked
@@ -232,9 +237,11 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
    agent is back; a write can keep such a grant but not add one. A Standard role that the seed
    wrote without sources and that nobody edited gets the enabled agents at the next boot.
 
-   Left after step 4: `agents.manifests` (a configured list of manifests instead of the scan),
-   step 5 below, and a `polder doctor` check of the install root's ACL on Windows (see
-   Consequences).
+   Left after step 4: step 5 below, and a `polder doctor` check of the install root's ACL on
+   Windows (see Consequences). `agents.manifests` (a configured list of manifests instead of the
+   scan) is not planned: `agents.<id>.enabled` already selects the agents of the installation,
+   and a list in `polder.yaml` would let a file that can live in the data directory name a
+   manifest, trusted like code, outside the installation.
 5. The unversioned routes are removed one minor release later.
 
 ## Decisions to confirm

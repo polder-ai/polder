@@ -2675,6 +2675,8 @@ def data_dir(tmp_path, monkeypatch) -> Path:
     # A root without polder.yaml: no paths.modelsDir from the developer's own file.
     (tmp_path / "repo").mkdir()
     monkeypatch.setenv("POLDER_ROOT", str(tmp_path / "repo"))
+    # main() refuses a POLDER_ROOT that is not its own installation (pin_project_root).
+    monkeypatch.setattr(run_all, "REPO_ROOT", tmp_path / "repo")
     monkeypatch.delenv("POLDER_CONFIG", raising=False)
     return data
 

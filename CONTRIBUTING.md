@@ -214,7 +214,10 @@ Copy the structure of `agents/jira` (the smallest agent):
   (`"1.0"`), `default_enabled` (`false` for a new agent), `capabilities` (`media`, `index-status`,
   `projects`, and so on; it must include `search`, or the gateway skips the manifest), and `auth`
   (`token_env` and `paths`) when routes need a token. The gateway reads it at startup and takes
-  the default port from it.
+  the default port from it. `tools/run-all.py` reads it too: it starts the console script whose
+  target is `entrypoints.server` (`module:function`, so it must equal the `polder-<id>-server`
+  script in `pyproject.toml`), on the manifest's `port`, and counts `config_env` only when it is
+  `POLDER_<ID>_CONFIG`.
 - `pyproject.toml`: package `polder-agent-<id>`, depends on `polder-sdk`, console scripts
   `polder-<id>-server`, `polder-<id>-pipeline`, `polder-<id>-rebuild-index`.
 - `src/polder_agent_<id>/`: config loader (same load order as the other agents), fetcher and
@@ -229,12 +232,12 @@ Copy the structure of `agents/jira` (the smallest agent):
 The Python tooling picks the new directory up automatically: the uv workspace, pytest, mypy, and
 ruff all use `agents/*` globs.
 
-### 2. Platform wiring (still required by hand)
+### 2. Platform wiring
 
 | Where | What to add |
 |---|---|
 | `polder.yaml` | An `agents.<id>` block with `enabled: true` (and `endpoint`, `timeoutMs`, `topK` where the defaults do not fit) enables the agent: `default_enabled` counts only for the built-in agents, and a block without `enabled: true` leaves it off. In `polder.example.yaml`, add the block commented out, so the agent stays off by default. The environment overrides are `POLDER_AGENTS_<ID>_*`, with the hyphens of the id as underscores |
-| `tools/run-all.yaml` | A service entry: `type: uv`, `command: polder-<id>-server`, `port`, `restart: on-failure` |
+| `tools/run-all.yaml` | Nothing: once `polder.yaml` enables the agent, run-all starts it from its manifest as `<id>-agent` ([Agents and their manifests](docs/operations/run-all.md#agents-and-their-manifests)). Add an entry with `agent: <id>` only for what the defaults do not cover, such as `roles`, `index`, or an `env` |
 | `tools/eval-media.py` | Only if the agent serves media: its request protocol in `SOURCES` |
 
 An id must match `AGENT_ID_PATTERN`, be at most `AGENT_ID_MAX_LENGTH` (40) characters, and must

@@ -9,7 +9,9 @@
  * - Discovery is skipped too when `<root>/agents` lies inside `POLDER_DATA_DIR`: the gateway
  *   never reads manifests from the data directory.
  * - Only plain directories count: a symlink or a junction under `agents/` is skipped, and so is
- *   a manifest that is not a regular file or is larger than MAX_MANIFEST_BYTES.
+ *   a manifest that is not a regular file or is larger than MAX_MANIFEST_BYTES. On Windows Node
+ *   reports every reparse point as a link, so a folder OneDrive manages is skipped too, with a
+ *   reason that says to move the installation out of the synced folder (linkedFolderReason).
  * - A manifest that does not parse or breaks a rule is skipped with one error line that names
  *   the file and the rule, never its content. The other agents still load.
  * - Every valid manifest is admitted, a built-in agent (BUILTIN_AGENT_IDS) or not (ADR 0025 step
@@ -30,7 +32,7 @@
  * loads this file too (configuration.ts, through data-source.ts).
  */
 
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import type { AgentCapability, AgentSource } from '@polder-ai/shared-types';
@@ -427,6 +429,38 @@ export function parseAgentManifest(
   return manifest;
 }
 
+/**
+ * Why discovery skips an agent folder: the text after "skipping <folder>: ". Kept in step with
+ * SYNCED_FOLDER_PROBLEM and SYNCED_FOLDER_FIX in tools/agent_discovery.py (a test pins them).
+ */
+export const SYNCED_FOLDER_REASON =
+  'a Windows reparse point that is not a link, as a folder that OneDrive or another ' +
+  'cloud-sync program manages is, and Polder runs agents only from plain folders. Move the ' +
+  'Polder folder out of the synced folder (Desktop, Documents and OneDrive are often synced), ' +
+  'for example to a Polder folder directly in your user folder (%USERPROFILE%\\Polder), and ' +
+  'start Polder from there';
+export const LINKED_FOLDER_REASON = 'a link, not a plain directory';
+
+/**
+ * The reason for an agent folder that Node reports as a symbolic link. On Windows that is any
+ * reparse point: a symbolic link or a junction can be read as a link, a folder that OneDrive
+ * (the cloud files API) manages cannot, and gets the advice to move the installation. Either way
+ * the folder is skipped. `readLink` is replaced by tests.
+ */
+export function linkedFolderReason(
+  dir: string,
+  platform: NodeJS.Platform = process.platform,
+  readLink: (path: string) => string = readlinkSync,
+): string {
+  if (platform !== 'win32') return LINKED_FOLDER_REASON;
+  try {
+    readLink(dir);
+    return LINKED_FOLDER_REASON;
+  } catch {
+    return SYNCED_FOLDER_REASON;
+  }
+}
+
 /** Like Python's Path.resolve(strict=False): absolute, symlinks resolved when the path exists. */
 function realPath(path: string): string {
   const absolute = resolve(path);
@@ -488,8 +522,8 @@ export function discoverAgentManifests(root: string, options: DiscoveryOptions):
   for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     const dir = join(agentsDir, entry.name);
     if (entry.isSymbolicLink()) {
-      // Node reports a Windows junction as a symbolic link too.
-      log.warn(`agent discovery: skipping ${dir}: a link, not a plain directory`);
+      // Node reports a Windows junction, and any other reparse point, as a symbolic link too.
+      log.warn(`agent discovery: skipping ${dir}: ${linkedFolderReason(dir)}`);
       continue;
     }
     if (!entry.isDirectory()) continue; // a README or another file next to the agents

@@ -166,7 +166,8 @@ the command to use (Windows). Missing prerequisites (uv, pnpm, the venv, `node_m
 llama.cpp binary, models) are listed once at startup; `--bootstrap` runs `tools/setup.py` first.
 
 An agent starts only when it has a configuration of its own: `agents/<id>/config.yaml`, or the
-environment variable named by `config_env` in `tools/run-all.yaml`. Setup creates
+environment variable named by `config_env` in `tools/run-all.yaml` (see
+[Agents and their manifests](#agents-and-their-manifests)). Setup creates
 `agents/filesystem/config.yaml` from the example. The `confluence` and `jira` agents need
 credentials, so run-all skips them with one notice each until you copy their
 `config.example.yaml` to `config.yaml` and edit it.
@@ -414,8 +415,58 @@ places and the name the `find-packs` job looks for (see
 [Setup jobs configuration](#setup-jobs-configuration)).
 
 An invalid value stops run-all before anything starts. Adding a type means adding one
-`ServiceType` (resolve, describe, prerequisites) to `SERVICE_TYPES`. Discovering agents from
-their manifests instead of this static list is planned for a later release.
+`ServiceType` (resolve, describe, prerequisites) to `SERVICE_TYPES`.
+
+### Agents and their manifests
+
+Each agent has a manifest, `agents/<id>/agent.yaml` (see
+[ADR 0025](../adr/0025-agent-contract-v1-and-registry.md)). run-all reads the manifests too:
+
+- `agent: <id>` ties a service to its agent. The manifest fills in `type` (`uv`), `command` (the
+  console script whose target is the manifest's `entrypoints.server`; see below), `port`,
+  `requires_config` (`agents/<id>/config.yaml`), and `config_env` (only `POLDER_<ID>_CONFIG`)
+  where the entry does not set them. The shipped `filesystem-agent`, `confluence-agent`, and
+  `jira-agent` entries have `agent:` and still set those keys themselves, because other tools read
+  them from the file; a test keeps them equal to the manifests.
+- When the gateway would skip the agent's folder or manifest, run-all does not start the service
+  and logs the reason. For an agent that is not built in these are all of the gateway's rules: a
+  supported `contract` major, `capabilities` with `search`, a valid `port`, a boolean
+  `default_enabled`, an `auth.token_env` in the agent's own namespace, and a `display_name` that
+  is not a built-in source's and that no agent before it in registry order has (ignoring case).
+  A folder whose reparse point cannot be read is skipped too. The log line reads, for example `jira-agent skipped: agents/jira: id must equal the directory
+  name "jira"`. `polder status` and `polder doctor` show the same reason. On Windows that includes
+  an installation in a folder that OneDrive or another cloud-sync program manages: such a folder
+  is a reparse point, like a link, and the gateway reads agents only from plain folders. The
+  message says to move the Polder folder out of the synced folder.
+- An agent that is not one of the built-in three and has no entry of its own gets one from its
+  manifest, named `<id>-agent`, with `restart: on-failure` and `HF_HUB_OFFLINE=1`. It starts only
+  when `polder.yaml` sets `agents.<id>.enabled: true` (or `POLDER_AGENTS_<ID>_ENABLED=true`, with
+  the hyphens of the id as underscores), the rule the gateway applies: the manifest's
+  `default_enabled` does not count for it. Until then `--list` shows it as not enabled and run-all
+  logs one line that says how to enable it. When `polder.yaml` cannot be read, every such agent
+  stays off, whatever `POLDER_AGENTS_<ID>_ENABLED` says, and a value of only spaces counts as
+  off. Like a built-in agent, it starts only once it has a configuration of its own. It is placed
+  before the gateway in the stop order. It does not start when its port is the port of another
+  service, or when the installation's `agents/` folder lies inside the data directory.
+- Its command is looked up only in the Python that will run it: the workspace venv (`.venv`) in a
+  checkout, the bundled Python in a bundle. Exactly one installed console script may run the
+  manifest's `entrypoints.server`, no other package may provide a script of the same name, and
+  the name must be a plain file name. In a checkout run-all starts that script by its absolute
+  path (`.venv/bin/<name>`, `.venv\Scripts\<name>.exe` on Windows), not with `uv run`; in a
+  bundle the runner checks that the script still runs that target
+  (`python -m polder_sdk.bundle run --target <module:function> <name>`). The built-in agents
+  start as before.
+- Such an agent gets a reduced environment: the operating system's basics (`PATH`, `SYSTEMROOT`,
+  `HOME` or `USERPROFILE`, `TEMP`, `TMP`, `TMPDIR`, the locale variables, and a few more Windows
+  needs), `POLDER_DATA_DIR`, `POLDER_PROFILE`, `POLDER_ROOT`, `HF_HUB_OFFLINE`, `NO_PROXY`, the
+  variables of its own namespace `POLDER_<ID>_*` (its configuration and the token its manifest
+  names), and the service's `env:`. A variable of a built-in agent's namespace or of the platform
+  (its tokens and settings) is never passed, even when the agent's id would put it in its
+  namespace. It gets no llama-server API key: ADR 0025 does not let third-party agents use
+  inference. It may not set `document_tools_token` or `projects_token`.
+- run-all sets `POLDER_ROOT` to its own installation when it is unset, so the gateway discovers
+  the agents whose manifests run-all applied, and refuses to start when `POLDER_ROOT` names
+  another installation.
 
 ### Command-line options
 
