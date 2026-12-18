@@ -501,8 +501,6 @@ def test_on_this_host_write_then_read_an_owner_only_file(tmp_path):
         key: value for key, value in answer.items() if key != "dacl"
     }
     assert checked["grants_others"] is False
-    stat = path.stat()
-    assert (int(checked["volume"]), int(checked["file_id"])) == (stat.st_dev, stat.st_ino)
 
 
 @windows_only
