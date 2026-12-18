@@ -638,7 +638,10 @@ def test_an_invalid_inference_block_stops_the_profile_from_loading(
         ({"context_budget_tokens": 0}, "fusion.context_budget_tokens"),
         ({"context_budget_tokens": "12800"}, "fusion.context_budget_tokens"),
         ({"context_budget_tokens": True}, "fusion.context_budget_tokens"),
-        ({"max_tokens": 2048}, "unknown key fusion.max_tokens"),
+        ({"max_tokens": 0}, "fusion.max_tokens"),
+        ({"max_tokens": "1536"}, "fusion.max_tokens"),
+        ({"max_tokens": 1.5}, "fusion.max_tokens"),
+        ({"temperature": 0.3}, "unknown key fusion.temperature"),
         ({}, "fusion"),
         ([12800], "fusion"),
     ],
@@ -657,7 +660,7 @@ def test_an_invalid_fusion_block_stops_the_profile_from_loading(
 def test_the_fusion_block_is_a_runtime_block():
     loaded = load_profile("apple-silicon-32gb")
 
-    assert loaded.runtime["fusion"] == {"context_budget_tokens": 12800}
+    assert loaded.runtime["fusion"] == {"context_budget_tokens": 12800, "max_tokens": 1536}
 
 
 def test_a_v1_profile_still_loads_and_keeps_its_runtime_blocks(tmp_path, monkeypatch):

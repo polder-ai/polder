@@ -195,6 +195,12 @@ previous answer in the chat leaves room for fewer. On such a profile
 the value from the profile applies, not the one in `polder.yaml`. Set
 `POLDER_FUSION_CONTEXT_BUDGET_TOKENS` to override it.
 
+The same profiles also raise the answer's length limit (`fusion.maxTokens`) from 1024 to 1536
+tokens, so a list over many documents runs half as long again before the note that the answer was
+cut off. The profile's value wins over `polder.yaml` here too, and `POLDER_FUSION_MAX_TOKENS`
+overrides it. The limit and the budget together must leave an eighth of the context free: raise
+the limit only together with a lower budget.
+
 Under "All sources", Polder keeps only the best passages of all sources together
 (`rerank.topKAfterRerank`, 5 by default). Each agent is asked for more hits than that
 (`agents.<id>.topK`, 10 by default), so rerank has a document to leave out. When that leaves out

@@ -457,3 +457,79 @@ def test_the_excerpt_floor_has_a_default_and_a_minimum(monkeypatch: pytest.Monke
     monkeypatch.setenv("POLDER_FUSION_MIN_TOKEN_BUDGET_PER_SOURCE", "0")
     with pytest.raises(ValidationError):
         FusionSettings()
+
+
+def test_the_profile_sets_the_answer_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 16384-token profile gives longer answers; without the key the default stays (#447)."""
+    _profile(tmp_path, monkeypatch, {"max_tokens": 1536})
+    settings = FusionSettings()
+    assert settings.max_tokens == 1536
+    assert (
+        settings.context_budget_tokens == 6000
+    )  # a key the profile does not set keeps its default
+
+
+def test_the_profile_max_tokens_wins_over_the_file_and_the_environment_over_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_config(
+        tmp_path / "polder.yaml", "fusion:\n  maxTokens: 1024\n  port: 9101\n", monkeypatch
+    )
+    _profile(tmp_path, monkeypatch, {"context_budget_tokens": 12800, "max_tokens": 1536})
+    settings = FusionSettings()
+    assert (settings.max_tokens, settings.context_budget_tokens) == (1536, 12800)
+    assert settings.port == 9101
+    monkeypatch.setenv("POLDER_FUSION_MAX_TOKENS", "512")
+    assert FusionSettings().max_tokens == 512
+
+
+def test_a_profile_max_tokens_over_a_different_file_value_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _write_config(
+        tmp_path / "polder.yaml",
+        "fusion:\n  maxTokens: 1024\n  contextBudgetTokens: 6000\n",
+        monkeypatch,
+    )
+    _profile(tmp_path, monkeypatch, {"context_budget_tokens": 12800, "max_tokens": 1536})
+    with caplog.at_level(logging.INFO, logger="polder_fusion.config"):
+        log_profile_overrides(FusionSettings())
+    lines = [r.getMessage() for r in caplog.records if r.name == "polder_fusion.config"]
+    assert lines == [
+        "profile example-ctx sets context_budget_tokens=12800 over polder.yaml's 6000",
+        "profile example-ctx sets max_tokens=1536 over polder.yaml's 1024",
+    ]
+
+
+def test_no_max_tokens_line_when_the_environment_sets_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _write_config(tmp_path / "polder.yaml", "fusion:\n  maxTokens: 1024\n", monkeypatch)
+    _profile(tmp_path, monkeypatch, {"max_tokens": 1536})
+    monkeypatch.setenv("POLDER_FUSION_MAX_TOKENS", "2000")
+    with caplog.at_level(logging.INFO, logger="polder_fusion.config"):
+        log_profile_overrides(FusionSettings())
+    assert [r for r in caplog.records if r.name == "polder_fusion.config"] == []
+
+
+@pytest.mark.parametrize(
+    "profile", ["apple-silicon-32gb", "apple-silicon-48gb", "apple-silicon-64gb"]
+)
+def test_the_shipped_16384_profiles_give_longer_answers(
+    monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    monkeypatch.setenv("POLDER_PROFILE", profile)
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(PROFILES_DIR))
+    settings = FusionSettings()
+    assert (settings.context_budget_tokens, settings.max_tokens) == (12800, 1536)
+
+
+@pytest.mark.parametrize("profile", ["cpu-16gb"])
+def test_a_profile_without_the_block_keeps_the_default_answer_length(
+    monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    monkeypatch.setenv("POLDER_PROFILE", profile)
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(PROFILES_DIR))
+    assert FusionSettings().max_tokens == 1024

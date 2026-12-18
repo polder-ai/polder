@@ -601,7 +601,7 @@ INFERENCE_KEYS = ("model", "ctx_size")
 #: The runtime block under ``profile:`` that the fusion service reads (#381), and its keys: the
 #: fusion settings a profile may set because they follow its hardware (``inference.ctx_size``).
 FUSION_PROFILE_BLOCK = "fusion"
-FUSION_KEYS = ("context_budget_tokens",)
+FUSION_KEYS = ("context_budget_tokens", "max_tokens")
 
 
 def _is_number(value: object) -> bool:
@@ -690,7 +690,10 @@ def validate_inference(block: object, origin: str) -> None:
 
 
 def validate_fusion(block: object, origin: str) -> None:
-    """Check a profile's ``fusion`` block: ``context_budget_tokens``, a whole number > 0.
+    """Check a profile's ``fusion`` block: ``context_budget_tokens`` and ``max_tokens``.
+
+    Each is a whole number > 0: the prompt's token budget and the answer's length limit for the
+    profile's ``inference.ctx_size``.
 
     The fusion service applies the block over the ``fusion`` section of ``polder.yaml``
     (polder_fusion.config), so an unknown key here would be a setting nobody reads.
@@ -701,7 +704,7 @@ def validate_fusion(block: object, origin: str) -> None:
     if block is None:
         return
     if not isinstance(block, dict) or not block:
-        raise ProfileError(f"{origin}: `fusion:` must be a mapping with context_budget_tokens")
+        raise ProfileError(f"{origin}: `fusion:` must be a mapping with {', '.join(FUSION_KEYS)}")
     for key, value in block.items():
         if key not in FUSION_KEYS:
             raise ProfileError(

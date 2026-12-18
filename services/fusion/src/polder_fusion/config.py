@@ -99,8 +99,8 @@ class _ProfileSource(PydanticBaseSettingsSource):
     A profile is an overlay on the base configuration, as for the agents: it wins over the
     ``fusion`` section of the file, and the environment wins over it. It only holds the keys
     :data:`polder_sdk.profile.FUSION_KEYS` allows (validated when the profile loads), so a
-    profile with a larger context can bring the context budget that matches it (#381). No
-    profile, or one without the block: nothing.
+    profile with a larger context can bring the context budget and the answer length that match it
+    (#381). No profile, or one without the block: nothing.
     """
 
     def __init__(self, settings_cls: type[BaseSettings]) -> None:
@@ -146,7 +146,9 @@ class FusionSettings(BaseSettings):
     # in "<answer>", kept as a fallback for models without a usable chat template.
     inference_mode: Literal["chat", "completion"] = "chat"
 
-    # Maximum tokens the model may generate per answer.
+    # Maximum tokens the model may generate per answer. A profile with a larger context sets its
+    # own value (``profile.fusion.max_tokens``, see _ProfileSource), kept with
+    # ``context_budget_tokens`` inside ``ctx_size``.
     max_tokens: int = Field(default=1024, ge=1)
     # Sampling temperature of the answer. Grounded answers want a low value: the model should
     # restate the snippets and cite them, not vary its wording or skip a citation. The request
@@ -248,9 +250,10 @@ def log_profile_overrides(settings: FusionSettings) -> None:
     """Log, once at startup, each profile value that replaces a different ``polder.yaml`` value.
 
     A profile overlays the ``fusion`` section silently otherwise (#381), and an admin who set
-    ``fusion.contextBudgetTokens`` in the file would not see why it does not apply. One line per
-    key, with the profile id, the key and the two numbers only. Nothing when the environment
-    sets the key (it wins over both), when the file does not set it, or when the values agree.
+    ``fusion.contextBudgetTokens`` or ``maxTokens`` in the file would not see why it does not
+    apply. One line per key, with the profile id, the key and the two numbers only. Nothing when
+    the environment sets the key (it wins over both), when the file does not set it, or when the
+    values agree.
     """
     profile = load_active_profile()
     block = profile.runtime.get(FUSION_PROFILE_BLOCK) if profile is not None else None

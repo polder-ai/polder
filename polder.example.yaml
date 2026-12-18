@@ -85,7 +85,10 @@ fusion:
   inferenceTimeoutS: 120
   # "chat" (/v1/chat/completions, uses the model's chat template) or "completion" (raw prompt).
   inferenceMode: chat
-  # Maximum tokens generated per answer.
+  # Maximum tokens generated per answer; an answer that reaches it ends with a cut-off note.
+  # A system profile with a larger context sets its own value (profile.fusion in profiles/*.yaml),
+  # which wins over this one: 1536 for ctx_size 16384. Keep contextBudgetTokens plus maxTokens
+  # below ctx_size, with a margin of an eighth of it.
   maxTokens: 1024
   # Sampling temperature of the answer, 0.0 to 2.0. Grounded answers want a low value: the model
   # should restate and cite the snippets, not vary its wording or skip a citation. Overrides

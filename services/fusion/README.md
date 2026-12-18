@@ -213,9 +213,10 @@ service desk."), an answer without the name, or a longer answer that only mentio
 
 Settings come from the `fusion` section of the platform config file (`polder.yaml`, see
 `polder_sdk.platform_config`), with `POLDER_FUSION_<SETTING>` environment variables taking
-precedence. The active system profile (`POLDER_PROFILE`) can set `contextBudgetTokens` for its
-context size; that value wins over the file, and the environment variable wins over both. [`polder.example.yaml`](../../polder.example.yaml) in the repository root lists every setting
-with its default:
+precedence. The active system profile (`POLDER_PROFILE`) can set `contextBudgetTokens` and
+`maxTokens` for its context size; that value wins over the file, and the environment variable wins
+over both. [`polder.example.yaml`](../../polder.example.yaml) in the repository root lists every
+setting with its default:
 
 | Key | Environment variable | Default | Meaning |
 |---|---|---|---|
@@ -226,7 +227,7 @@ with its default:
 | `inferenceModel` | `POLDER_FUSION_INFERENCE_MODEL` | empty | `model` sent with each request; empty omits it |
 | `inferenceTimeoutS` | `POLDER_FUSION_INFERENCE_TIMEOUT_S` | `120` | Longest silence from the inference server (s) |
 | `inferenceMode` | `POLDER_FUSION_INFERENCE_MODE` | `chat` | `chat` or `completion` (see below) |
-| `maxTokens` | `POLDER_FUSION_MAX_TOKENS` | `1024` | Maximum tokens per answer |
+| `maxTokens` | `POLDER_FUSION_MAX_TOKENS` | `1024` (`1536` from the profiles with a 16384-token context) | Maximum tokens per answer; an answer that reaches it ends with a cut-off note. A system profile can set it (`profile.fusion.max_tokens`, see [profiles/README.md](../../profiles/README.md)); with `contextBudgetTokens` it must leave an eighth of `ctx_size` free |
 | `temperature` | `POLDER_FUSION_TEMPERATURE` | `0.1` | Sampling temperature, 0.0 to 2.0; low keeps grounded answers stable and cited |
 | `seed` | `POLDER_FUSION_SEED` | none | Sampling seed for reproducible runs; not sent when unset |
 | `tokenBudgetPerSource` | `POLDER_FUSION_TOKEN_BUDGET_PER_SOURCE` | `2000` | Approximate token budget per snippet |

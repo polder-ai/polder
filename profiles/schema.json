@@ -121,10 +121,11 @@
       "additionalProperties": false
     },
     "fusion": {
-      "description": "Fusion settings that follow the hardware, applied over the fusion section of polder.yaml: the prompt's token budget for the profile's inference.ctx_size.",
+      "description": "Fusion settings that follow the hardware, applied over the fusion section of polder.yaml: the prompt's token budget and the answer's length limit for the profile's inference.ctx_size.",
       "type": "object",
       "properties": {
-        "context_budget_tokens": { "type": "integer", "minimum": 1 }
+        "context_budget_tokens": { "type": "integer", "minimum": 1 },
+        "max_tokens": { "type": "integer", "minimum": 1 }
       },
       "minProperties": 1,
       "additionalProperties": false
