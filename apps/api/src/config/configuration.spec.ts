@@ -619,9 +619,24 @@ describe('validate()', () => {
         'identity.requireHttps must be true or false, got "yes"',
       ],
       ['persistence', { autoMigrate: 1 }, 'persistence.autoMigrate must be true or false, got 1'],
+      [
+        'persistence',
+        { allowUnlimitedDataFolder: 'yes' },
+        'persistence.allowUnlimitedDataFolder must be true or false, got "yes"',
+      ],
       ['rateLimit', { limit: 2.5 }, 'rateLimit.limit must be a positive integer, got 2.5'],
     ])('%s: %p', (section, patch, error) => {
       expect(() => validate(withSection(section, patch), 'dev', ROOT)).toThrow(error);
+    });
+
+    it('fails closed on a Windows data folder it cannot make private unless told (#453)', () => {
+      expect(validate(MINIMAL, 'dev', ROOT).persistence.allowUnlimitedDataFolder).toBe(false);
+      const raw: Record<string, unknown> = { ...MINIMAL };
+      applyEnvOverrides(raw, { POLDER_PERSISTENCE_ALLOW_UNLIMITED_DATA_FOLDER: 'true' });
+      expect(validate(raw, 'dev', ROOT).persistence).toEqual({
+        autoMigrate: true,
+        allowUnlimitedDataFolder: true,
+      });
     });
 
     it.each([0, 51, 2.5])('caps agents.*.topK at 50, the agents’ own limit (topK=%p)', (topK) => {

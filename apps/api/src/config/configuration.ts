@@ -296,6 +296,12 @@ export interface ObservabilityConfig {
 export interface PersistenceConfig {
   /** When true, apply pending TypeORM migrations on boot. */
   autoMigrate: boolean;
+  /**
+   * Windows: open the threads database in a folder the gateway created but could not make
+   * private to the user (persistence.module.ts, ensurePrivateDataDir). Default false: the boot
+   * stops instead.
+   */
+  allowUnlimitedDataFolder: boolean;
 }
 
 export interface RateLimitConfig {
@@ -616,7 +622,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
       interval: 'string',
     },
   },
-  persistence: { autoMigrate: 'boolean' },
+  persistence: { autoMigrate: 'boolean', allowUnlimitedDataFolder: 'boolean' },
   media: { allowedSources: 'strings', timeoutMs: 'number' },
   access: {
     enabled: 'boolean',
@@ -1641,8 +1647,10 @@ export function validate(
     },
   };
 
+  const ps = new Section('persistence', cfg['persistence']);
   const persistence: PersistenceConfig = {
-    autoMigrate: new Section('persistence', cfg['persistence']).bool('autoMigrate', true),
+    autoMigrate: ps.bool('autoMigrate', true),
+    allowUnlimitedDataFolder: ps.bool('allowUnlimitedDataFolder', false),
   };
 
   // ---- media ----

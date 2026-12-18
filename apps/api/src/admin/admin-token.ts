@@ -18,7 +18,8 @@
  *      there the installation's own Python writes the token (writeWindowsTokenFile): a temporary
  *      file created owner-only from the start (a security descriptor at creation, no sharing),
  *      checked, written and renamed into place through its one handle (a file that appeared
- *      meanwhile is never overwritten).
+ *      meanwhile is never overwritten), in a directory it creates private from the start
+ *      (createDataFolder) when there is none.
  * With an in-memory database and no POLDER_DATA_DIR there is no state directory: the token is
  * generated in memory and changes on every restart.
  *
@@ -35,19 +36,24 @@
  *
  * The token is never used from a file that others can read or that cannot be checked (ADR 0011:
  * "readable by the current user only"). On Windows, when the file cannot be written owner-only,
- * or the owner and access list of an existing file cannot be read (whoami or the Python check
- * failing or blocked, no usable POLDER_PYTHON), the gateway warns (SECURITY, with what each step
- * printed) and keeps a token in memory for this run instead.
+ * or the owner and access list of an existing file cannot be read (the Python check failing or
+ * blocked, no usable POLDER_PYTHON), the gateway warns (SECURITY, with what each step printed)
+ * and keeps a token in memory for this run instead.
  *
- * Windows tools: `whoami.exe` and `icacls.exe` by absolute path (the account, and the data folder
- * the gateway creates), and for the token file itself the installation's own Python:
- * `POLDER_PYTHON -I -m polder_sdk.winacl read|write|replace <file>`, which reads the owner and
- * access list, and writes the file owner-only, in-process with ctypes (icacls prints no owner, and
- * Node.js cannot create a file with a security descriptor). tools/run-all.py sets POLDER_PYTHON
- * for the gateway only; it must be an absolute path with a drive letter (pythonPath), and the
- * Python starts with a minimal environment (pythonEnv). A gateway started without it keeps a
- * token in memory. No other program is started for the token file, and no script host (#453;
- * admin-token.spec.ts fails on any mention of one in the gateway's sources).
+ * Windows: the gateway starts one program only, the installation's own Python, once per check:
+ * `POLDER_PYTHON -I -m polder_sdk.winacl read|write|replace <file>` for the token file, and
+ * `mkdir|folder <folder>` for a data folder (createDataFolder, checkDataFolder). It reads the
+ * account (its SID and whether it is in Administrators, from the process token), owners and
+ * access lists, writes the token file owner-only, and creates a new data folder private from the
+ * start, all in-process with ctypes (Node.js cannot create a file or folder with a security
+ * descriptor, and no in-box tool but a script host prints a file's owner). tools/run-all.py sets
+ * POLDER_PYTHON for the gateway only; it must be an absolute path with a drive letter
+ * (pythonPath), and the Python starts with a minimal environment (pythonEnv). A gateway started
+ * without it (`pnpm --filter @polder-ai/api dev` or `start` without the variable) keeps a token
+ * in memory, creates no token folder, and warns (SECURITY) that it cannot check or create its
+ * data folders. No other program is started: no script host, and none of the Windows
+ * tools for accounts and access lists that earlier versions ran (#453; admin-token.spec.ts fails
+ * on any mention of one in the gateway's sources).
  */
 
 import { spawnSync } from 'node:child_process';
@@ -59,7 +65,6 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   openSync,
   readFileSync,
   readdirSync,
@@ -69,7 +74,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve, win32 } from 'node:path';
 
 export const ADMIN_TOKEN_ENV = 'POLDER_ADMIN_TOKEN';
@@ -112,10 +116,7 @@ export interface AdminTokenOptions {
   databasePath: string;
   platform?: NodeJS.Platform;
   warn?: (message: string) => void;
-  /**
-   * Windows only: runs `icacls.exe` and `whoami.exe` by absolute path, and POLDER_PYTHON for the
-   * token file (default: runWithoutShell).
-   */
+  /** Windows only: runs POLDER_PYTHON for the token file and its folder (default: runWithoutShell). */
   run?: RunProgram;
   /** POSIX only: the current user id (default: process.getuid()). */
   uid?: number;
@@ -156,322 +157,23 @@ function isDriveLetterPath(raw: string): boolean {
 }
 
 /**
- * `SystemRoot` (or `windir`) when it is a plain drive-letter path, else DEFAULT_SYSTEM_ROOT.
- * The Windows tools below run from there by absolute path, never through PATH, so a program
- * called `icacls` in the working directory or on PATH is not run instead.
+ * `SystemRoot` (or `windir`) when it is a plain drive-letter path, else DEFAULT_SYSTEM_ROOT: the
+ * one variable the Python check gets (pythonEnv).
  */
 function systemRoot(env: NodeJS.ProcessEnv): string {
   const raw = (env['SystemRoot'] ?? env['SYSTEMROOT'] ?? env['windir'] ?? '').trim();
   return isDriveLetterPath(raw) ? raw : DEFAULT_SYSTEM_ROOT;
 }
 
-/** `icacls.exe` by absolute path (`<SystemRoot>\System32\icacls.exe`); see systemRoot. */
-export function icaclsPath(env: NodeJS.ProcessEnv): string {
-  return win32.join(systemRoot(env), 'System32', 'icacls.exe');
-}
-
-/** `whoami.exe` by absolute path; see systemRoot. */
-export function whoamiPath(env: NodeJS.ProcessEnv): string {
-  return win32.join(systemRoot(env), 'System32', 'whoami.exe');
-}
-
 /** The well-known SID of the local Administrators group (`BA` in SDDL). */
 export const ADMINISTRATORS_SID = 'S-1-5-32-544';
-const SID_PATTERN = /^S-1-\d+(?:-\d+)+$/;
 
-/** The account the gateway runs as, on Windows. */
+/** The account the gateway runs as, on Windows, as polder_sdk.winacl `read` reports it. */
 export interface WindowsUser {
-  /** The user's SID (`S-1-5-21-…`). */
+  /** The user's SID (`S-1-5-21-…`), from the process token (TokenUser). */
   sid: string;
-  /** A member of the local Administrators group (enabled or deny-only). */
+  /** A member of the local Administrators group (enabled or deny-only, from TokenGroups). */
   admin: boolean;
-  /**
-   * The SDDL aliases Windows writes for this account instead of its SID (see USER_ALIASES):
-   * `['LA']` for the computer's built-in Administrator, `['LG']` for its Guest, else empty.
-   */
-  aliases: readonly string[];
-}
-
-/**
- * SDDL writes the computer's built-in Administrator (RID 500) as `LA` and its Guest (RID 501)
- * as `LG`, never by SID. Someone who runs as one of them (the Administrator of Windows Server
- * and of many cloud images) would not recognize their own entries in an access list without
- * this, and their token file would never count as private. Only for an account SID
- * (`S-1-5-21-…`, LOCAL_ACCOUNT_SID) of this computer: see windowsUser.
- */
-const USER_ALIASES: Readonly<Record<string, string>> = { '500': 'LA', '501': 'LG' };
-/** The prefix of a computer's or a domain's account SIDs; LA and LG name only these. */
-const LOCAL_ACCOUNT_SID = 'S-1-5-21-';
-
-/**
- * The current user's SID, and whether it is in Administrators, from `whoami /user /groups /fo
- * csv /nh`: SIDs read the same in every display language, names and attributes do not. Null
- * when whoami fails or prints no SID.
- *
- * An account SDDL may write as an alias (RID 500 or 501, see USER_ALIASES) gets that alias only
- * when its SID starts with `S-1-5-21-` and it is this computer's own account: the domain part of
- * its name (`COMPUTER\name` on the /user line) equals `COMPUTERNAME`, ignoring case. A domain's
- * Administrator, an account whose name has no domain part, or a missing COMPUTERNAME gets none
- * (fail closed: its entries then read as someone else's).
- *
- * On a domain controller there are no local accounts and SDDL writes the domain's Administrator
- * as `LA`, but its /user line names the domain, not the computer: it gets no alias, its own
- * entries read as someone else's, and the token stays in memory (fails closed, with a SECURITY
- * warning). Set POLDER_ADMIN_TOKEN there.
- */
-export function windowsUser(env: NodeJS.ProcessEnv, run: RunProgram): WindowsUser | null {
-  const result = run(whoamiPath(env), ['/user', '/groups', '/fo', 'csv', '/nh']);
-  if (result.error || result.status !== 0 || !result.stdout) return null;
-  let sid: string | null = null;
-  let name = '';
-  let admin = false;
-  for (const line of result.stdout.split(/\r?\n/)) {
-    const fields = [...line.matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? '');
-    // The /user line has two fields (name, SID), a /groups line four (name, type, SID, attributes).
-    if (fields.length === 2 && sid === null && SID_PATTERN.test(fields[1] ?? '')) {
-      sid = fields[1] ?? null;
-      name = fields[0] ?? '';
-    } else if (fields.length === 4 && fields[2] === ADMINISTRATORS_SID) {
-      admin = true;
-    }
-  }
-  if (sid === null) return null;
-  const alias = USER_ALIASES[/-(\d+)$/.exec(sid)?.[1] ?? ''];
-  const separator = name.indexOf('\\');
-  const domain = separator > 0 ? name.slice(0, separator) : '';
-  const computer = (env['COMPUTERNAME'] ?? '').trim();
-  const local =
-    sid.startsWith(LOCAL_ACCOUNT_SID) &&
-    computer !== '' &&
-    domain.toUpperCase() === computer.toUpperCase();
-  return { sid, admin, aliases: alias !== undefined && local ? [alias] : [] };
-}
-
-/**
- * The accounts restrictToOwner removes (`/remove:g`) besides the inherited entries: SYSTEM,
- * Administrators and OWNER RIGHTS. Keep this list equal to `MKDIR_TRUSTEES` in
- * packages/sdk/src/polder_sdk/runfile.py, whose `icacls_owner_only` makes the same call. Needed
- * because `icacls /inheritance:r` on a new folder in %TEMP% or in the user profile (a parent that
- * only passes on entries it inherited itself) keeps SYSTEM and Administrators as explicit
- * entries instead of removing them (seen on windows-latest, Windows Server 2025).
- */
-export const MKDIR_TRUSTEES: readonly string[] = ['S-1-5-18', 'S-1-5-32-544', 'S-1-3-4'];
-
-/**
- * Windows: limit `path` to the current user (`icacls <path> /inheritance:r /remove:g *S-1-5-18
- * *S-1-5-32-544 *S-1-3-4 /grant:r *<SID>:<rights>`), without a shell and by absolute path
- * (icaclsPath); the user's own SID is never removed (a gateway that runs as SYSTEM). Without a
- * SID (whoami failed) the user is named `<USERDOMAIN>\<USERNAME>` instead. Returns whether it
- * worked. A failure is a warning, never a crash: the caller decides what an unprotected path
- * means.
- */
-export function restrictToOwner(
-  path: string,
-  rights: string,
-  env: NodeJS.ProcessEnv,
-  run: RunProgram,
-  warn: (message: string) => void,
-  sid: string | null = null,
-): boolean {
-  let principal: string;
-  if (sid !== null) {
-    principal = `*${sid}`;
-  } else {
-    const user = (env['USERNAME'] ?? '').trim();
-    const domain = (env['USERDOMAIN'] ?? '').trim();
-    if (!user) {
-      warn(`could not limit ${path} to its owner: USERNAME is not set`);
-      return false;
-    }
-    principal = domain ? `${domain}\\${user}` : user;
-  }
-  // Never the user's own SID (a gateway that runs as SYSTEM).
-  const removed = MKDIR_TRUSTEES.filter((other) => other !== sid?.toUpperCase());
-  const result = run(icaclsPath(env), [
-    path,
-    '/inheritance:r',
-    '/remove:g',
-    ...removed.map((other) => `*${other}`),
-    '/grant:r',
-    `${principal}:${rights}`,
-  ]);
-  if (result.error || result.status !== 0) {
-    warn(`could not limit ${path} to its owner with icacls; it keeps its folder's permissions`);
-    return false;
-  }
-  return true;
-}
-
-/** Owner and access list of a file, read from its security descriptor in SDDL. */
-export interface WindowsAcl {
-  /** A SID; an SDDL alias when it is neither one of SDDL_ALIASES nor one of the user's. */
-  owner: string;
-  /** An entry of the access list grants a trustee other than the user, or the DACL is null. */
-  grantsOthers: boolean;
-}
-
-/** LocalSystem: the gateway may run as it (a service), and it can read every file anyway. */
-export const SYSTEM_SID = 'S-1-5-18';
-/** CREATOR OWNER: an inheritable placeholder for whoever creates a file in a folder. */
-export const CREATOR_OWNER_SID = 'S-1-3-0';
-
-/**
- * SDDL writes these accounts as aliases. The gateway may run as one of them (a service), and an
- * elevated process's files belong to Administrators.
- */
-const SDDL_ALIASES: Readonly<Record<string, string>> = {
-  SY: SYSTEM_SID,
-  LS: 'S-1-5-19',
-  NS: 'S-1-5-20',
-  BA: ADMINISTRATORS_SID,
-  CO: CREATOR_OWNER_SID,
-};
-
-/** Access-allowed ACE types of a DACL. Deny entries (D, OD, XD) grant nothing. */
-const ALLOW_ACE_TYPES = new Set(['A', 'OA', 'XA', 'ZA']);
-
-/**
- * Whether the DACL at the start of `dacl` (`D:<flags>(<ace>)…`) lets in a trustee other than
- * `userSid` (and `alsoAllowed`); null when `dacl` does not start with `D:`. True for an allow
- * entry that names another trustee, for a null DACL (`NO_ACCESS_CONTROL`), and whenever the
- * entries cannot all be read: a conditional or callback ACE with nested parentheses, or anything
- * else between the last entry and the end (or the SACL, `S:`), fails closed instead of hiding the
- * entries after it. `userAliases` (WindowsUser.aliases) are the SDDL aliases that stand for the
- * user.
- */
-function daclGrantsOthers(
-  dacl: string,
-  userSid: string,
-  alsoAllowed: readonly string[],
-  userAliases: readonly string[],
-): boolean | null {
-  const head = /^D:([A-Z_]*)/.exec(dacl);
-  if (head === null) return null;
-  let rest = dacl.slice(head[0].length);
-  const aces: string[][] = [];
-  for (let ace = /^\(([^()]*)\)/.exec(rest); ace !== null; ace = /^\(([^()]*)\)/.exec(rest)) {
-    aces.push((ace[1] ?? '').split(';'));
-    rest = rest.slice(ace[0].length);
-  }
-  const allowed = new Set([userSid, ...alsoAllowed]);
-  return (
-    (rest !== '' && !rest.startsWith('S:')) ||
-    (head[1] ?? '').includes('NO_ACCESS_CONTROL') ||
-    aces.some(
-      (ace) =>
-        ALLOW_ACE_TYPES.has(ace[0] ?? '') &&
-        !allowed.has(trusteeSid(ace[5] ?? '', userSid, userAliases)),
-    )
-  );
-}
-
-/** The SID an SDDL trustee stands for: the user for one of `userAliases`, else SDDL_ALIASES. */
-function trusteeSid(trustee: string, userSid: string, userAliases: readonly string[]): string {
-  return userAliases.includes(trustee) ? userSid : (SDDL_ALIASES[trustee] ?? trustee);
-}
-
-/**
- * Reads an SDDL string (`O:<owner>G:<group>D:<flags>(<ace>)…`) as far as the token check needs
- * it. Null when it has no owner or no DACL. `grantsOthers` follows daclGrantsOthers (the same
- * fail-closed rules as parseDacl). `userAliases` (WindowsUser.aliases) are the SDDL aliases that
- * stand for the user, as owner or trustee.
- */
-export function parseSddl(
-  sddl: string,
-  userSid: string,
-  alsoAllowed: readonly string[] = [],
-  userAliases: readonly string[] = [],
-): WindowsAcl | null {
-  const text = sddl.trim();
-  const owner = /^O:(S-1-[0-9-]+|[A-Z]{2})(?=G:|D:|S:|$)/.exec(text)?.[1];
-  const dacl = /D:[A-Z_]*/.exec(text);
-  if (owner === undefined || dacl === null) return null;
-  const grantsOthers = daclGrantsOthers(text.slice(dacl.index), userSid, alsoAllowed, userAliases);
-  if (grantsOthers === null) return null;
-  return { owner: trusteeSid(owner, userSid, userAliases), grantsOthers };
-}
-
-/**
- * Reads a DACL on its own (`D:<flags>(<ace>)…`, what `icacls /save` writes; see readDacl), with
- * the rules of parseSddl but without an owner. Null when the text does not start with `D:`.
- */
-export function parseDacl(
-  dacl: string,
-  userSid: string,
-  alsoAllowed: readonly string[] = [],
-  userAliases: readonly string[] = [],
-): { grantsOthers: boolean } | null {
-  const grantsOthers = daclGrantsOthers(dacl.trim(), userSid, alsoAllowed, userAliases);
-  return grantsOthers === null ? null : { grantsOthers };
-}
-
-/**
- * The DACL in the output of `icacls <path> /save <file>`: one line with the object's name, one
- * with its DACL in SDDL (`D:…`). icacls writes UTF-16LE, with or without a byte order mark (FF
- * FE). The bytes are read as UTF-16LE first and kept when a line then starts with `D:` (a name
- * outside Latin-1, such as Cyrillic or CJK, has no 0x00 byte that would tell UTF-16LE apart);
- * else as UTF-8. Null unless there are exactly two non-empty lines, a name and a `D:` line: an
- * empty file, a missing DACL, or the lines of more than one object fail closed.
- */
-export function parseIcaclsSave(buffer: Buffer): string | null {
-  const decode = (encoding: 'utf16le' | 'utf-8'): string =>
-    buffer.toString(encoding).replace(/^\uFEFF/, '');
-  const utf16 = decode('utf16le');
-  const text = /^\s*D:/m.test(utf16) ? utf16 : decode('utf-8');
-  const lines = text.split(/\r?\n/).filter((line) => line.trim() !== '');
-  if (lines.length !== 2) return null;
-  const [name, dacl] = lines.map((line) => line.trim());
-  if (!name || name.startsWith('D:') || !dacl?.startsWith('D:')) return null;
-  return dacl;
-}
-
-/**
- * The DACL of `path` in SDDL (`D:…`), from `icacls <path> /save <file> /q` (icacls by absolute
- * path, without a shell). The file lives in a new private folder under the temp folder, removed
- * afterwards. Null when icacls fails, when the saved file is not a regular file with one link
- * (lstat: a symbolic link or a hard link to another file is never read), or when its output is
- * not exactly one object with a DACL (see parseIcaclsSave). icacls saves no owner: see
- * ownerAndDaclWithPython for that.
- */
-export function readDacl(path: string, env: NodeJS.ProcessEnv, run: RunProgram): string | null {
-  let folder: string | null = null;
-  try {
-    folder = mkdtempSync(join(tmpdir(), 'polder-acl-'));
-    const saved = join(folder, 'acl.txt');
-    const result = run(icaclsPath(env), [path, '/save', saved, '/q']);
-    if (result.error || result.status !== 0) return null;
-    const stat = lstatSync(saved);
-    if (!stat.isFile() || stat.nlink !== 1) return null;
-    return parseIcaclsSave(readFileSync(saved));
-  } catch {
-    return null;
-  } finally {
-    if (folder !== null) {
-      try {
-        rmSync(folder, { recursive: true, force: true });
-      } catch {
-        // A scanner may hold the file a moment; a leftover in the temp folder holds SIDs only.
-      }
-    }
-  }
-}
-
-/**
- * Whether the access list of `path` lets in an account other than `user` (and `alsoAllowed`),
- * read with icacls (readDacl, parseDacl); null when it cannot be read: no SID, icacls failing or
- * blocked, or output that does not parse.
- */
-export function daclGrantsOthersOf(
-  path: string,
-  user: WindowsUser | null,
-  env: NodeJS.ProcessEnv,
-  run: RunProgram,
-  alsoAllowed: readonly string[] = [],
-): boolean | null {
-  if (user === null) return null;
-  const dacl = readDacl(path, env, run);
-  if (dacl === null) return null;
-  return parseDacl(dacl, user.sid, alsoAllowed, user.aliases)?.grantsOthers ?? null;
 }
 
 /** The variable that names the installation's own Python (absolute; set by tools/run-all.py). */
@@ -501,23 +203,50 @@ export function pythonEnv(env: NodeJS.ProcessEnv): Record<string, string> {
 export const WINACL_EXISTS = 3;
 export const WINACL_IN_USE = 4;
 
+/**
+ * The commands of polder_sdk.winacl: `read`, `write` and `replace` for the token file, `folder`
+ * (check), `mkdir` (create private) and `limit` (make private, then check; the gateway no longer
+ * runs it) for a data folder.
+ */
+export type WinaclCommand = 'read' | 'write' | 'replace' | 'folder' | 'mkdir' | 'limit';
+
 /** What `python -m polder_sdk.winacl write|replace <path>` prints: exactly these keys. */
 export interface WinaclAnswer {
-  /** The file's owner as a SID (`S-1-…`), never an SDDL alias. */
+  /** The owner as a SID (`S-1-…`), never an SDDL alias. */
   owner: string;
   /** Its DACL in SDDL (`D:…`), for messages only. */
   dacl: string;
-  /** Whether an allow entry names anyone but `sid`, compared by SID in-process. */
+  /**
+   * Whether an allow entry names anyone but `sid`, compared by SID in-process; for a folder,
+   * anyone but `sid`, SYSTEM, Administrators and CREATOR OWNER.
+   */
   grants_others: boolean;
   /** The account the check ran as. */
   sid: string;
 }
 
+/** What `mkdir` and `limit` print: the keys of WinaclAnswer and `admin`. */
+export interface WinaclFolderAnswer extends WinaclAnswer {
+  /** The account is a member of Administrators (enabled or deny-only); for ownedBy. */
+  admin: boolean;
+}
+
 /**
- * What `read` prints: the keys of WinaclAnswer, and which file they were read from, through the
- * one handle polder_sdk.winacl opened (a reparse point at the path is refused, never followed).
+ * What `folder` prints: the keys of WinaclFolderAnswer, and the owner of the link or junction at
+ * the path itself (null when the path is no reparse point; `owner` is the folder it leads to).
+ */
+export interface WinaclFolderCheckAnswer extends WinaclFolderAnswer {
+  link_owner: string | null;
+}
+
+/**
+ * What `read` prints: the keys of WinaclAnswer, whether the account is in Administrators, and
+ * which file they were read from, through the one handle polder_sdk.winacl opened (a reparse
+ * point at the path is refused, never followed).
  */
 export interface WinaclReadAnswer extends WinaclAnswer {
+  /** The account is a member of Administrators (enabled or deny-only); for ownedBy. */
+  admin: boolean;
   /** The volume serial number (`dwVolumeSerialNumber` of GetFileInformationByHandle, 32 bits). */
   volume: bigint;
   /** The file index (`nFileIndexHigh << 32 | nFileIndexLow`, 64 bits). */
@@ -537,18 +266,32 @@ function decimal(value: unknown, max: bigint): bigint | null {
   return number <= max ? number : null;
 }
 
+/** The keys each command prints, sorted. */
+const WINACL_KEYS: Readonly<Record<WinaclCommand, string>> = {
+  read: 'admin,dacl,file_id,grants_others,owner,sid,volume',
+  write: 'dacl,grants_others,owner,sid',
+  replace: 'dacl,grants_others,owner,sid',
+  folder: 'admin,dacl,grants_others,link_owner,owner,sid',
+  mkdir: 'admin,dacl,grants_others,owner,sid',
+  limit: 'admin,dacl,grants_others,owner,sid',
+};
+
 /**
  * Reads the one JSON line of polder_sdk.winacl strictly: a single object, nothing else on the
- * output, with exactly the keys `dacl` (SDDL starting with `D:`), `grants_others` (boolean),
- * `owner` and `sid` (`S-1-…`), and for `read` also `volume` and `file_id` (decimal strings of at
- * most 32 and 64 bits). Null on anything else (fail closed).
+ * output, with exactly the keys of its command (WINACL_KEYS): `dacl` (SDDL starting with `D:`),
+ * `grants_others` (boolean), `owner` and `sid` (`S-1-…`); for `read`, `folder`, `mkdir` and
+ * `limit` also `admin` (boolean); for `read` also `volume` and `file_id` (decimal strings of at
+ * most 32 and 64 bits); for `folder` also `link_owner` (`S-1-…` or null). Null on anything else
+ * (fail closed).
  */
 export function parseWinacl(stdout: string, command: 'read'): WinaclReadAnswer | null;
+export function parseWinacl(stdout: string, command: 'folder'): WinaclFolderCheckAnswer | null;
+export function parseWinacl(stdout: string, command: 'mkdir' | 'limit'): WinaclFolderAnswer | null;
 export function parseWinacl(stdout: string, command: 'write' | 'replace'): WinaclAnswer | null;
 export function parseWinacl(
   stdout: string,
-  command: 'read' | 'write' | 'replace',
-): WinaclAnswer | WinaclReadAnswer | null {
+  command: WinaclCommand,
+): WinaclAnswer | WinaclFolderAnswer | WinaclFolderCheckAnswer | WinaclReadAnswer | null {
   const text = stdout.trim();
   if (text === '' || /[\r\n]/.test(text)) return null;
   let raw: unknown;
@@ -558,11 +301,7 @@ export function parseWinacl(
     return null;
   }
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-  const keys =
-    command === 'read'
-      ? 'dacl,file_id,grants_others,owner,sid,volume'
-      : 'dacl,grants_others,owner,sid';
-  if (Object.keys(raw).sort().join(',') !== keys) return null;
+  if (Object.keys(raw).sort().join(',') !== WINACL_KEYS[command]) return null;
   const fields = raw as Record<string, unknown>;
   const { owner, dacl, grants_others: others, sid } = fields;
   if (
@@ -575,11 +314,19 @@ export function parseWinacl(
   }
   if (!dacl.startsWith('D:') || !SID_TEXT.test(owner) || !SID_TEXT.test(sid)) return null;
   const answer: WinaclAnswer = { owner, dacl, grants_others: others, sid };
-  if (command !== 'read') return answer;
+  if (command === 'write' || command === 'replace') return answer;
+  const admin = fields['admin'];
+  if (typeof admin !== 'boolean') return null;
+  if (command === 'mkdir' || command === 'limit') return { ...answer, admin };
+  if (command === 'folder') {
+    const link = fields['link_owner'];
+    if (link !== null && (typeof link !== 'string' || !SID_TEXT.test(link))) return null;
+    return { ...answer, admin, link_owner: link };
+  }
   const volume = decimal(fields['volume'], MAX_VOLUME);
   const fileId = decimal(fields['file_id'], MAX_FILE_ID);
   if (volume === null || fileId === null) return null;
-  return { ...answer, volume, file_id: fileId };
+  return { ...answer, admin, volume, file_id: fileId };
 }
 
 /**
@@ -626,29 +373,27 @@ export function describeRun(
 }
 
 /**
- * Owner and access list of an existing token file for `user`, read by the installation's own
- * Python (pythonPath): `<POLDER_PYTHON> -I -m polder_sdk.winacl read <path>`, without a shell,
- * hidden, with a minimal environment (pythonEnv) and the usual timeout (runWithoutShell). Null
- * when they cannot be read: no SID, no usable POLDER_PYTHON, Python failing or blocked (then
- * `warn` gets what it printed; also when `path` is a reparse point, which it refuses), output
- * that does not parse (parseWinacl), or a `sid` other than whoami's (the check ran as another
- * account). The answer names the file it was read from (`volume`, `file_id`; see sameFile).
+ * Owner and access list of an existing token file, and the account (its SID and whether it is in
+ * Administrators), read by the installation's own Python (pythonPath): `<POLDER_PYTHON> -I -m
+ * polder_sdk.winacl read <path>`, without a shell, hidden, with a minimal environment (pythonEnv)
+ * and the usual timeout (runWithoutShell). Null when they cannot be read: no usable
+ * POLDER_PYTHON, Python failing or blocked (then `warn` gets what it printed; also when `path` is
+ * a reparse point, which it refuses), or output that does not parse (parseWinacl). The answer
+ * names the file it was read from (`volume`, `file_id`; see sameFile).
  */
 export function ownerAndDaclWithPython(
   path: string,
-  user: WindowsUser | null,
   env: NodeJS.ProcessEnv,
   run: RunProgram,
   warn: (message: string) => void = () => undefined,
 ): WinaclReadAnswer | null {
-  if (user === null) return null;
   const python = pythonPath(env);
   if (python === null) return null;
   const args = ['-I', '-m', 'polder_sdk.winacl', 'read', path];
   const result = run(python, args, { env: pythonEnv(env) });
   const answer =
     result.error || result.status !== 0 ? null : parseWinacl(result.stdout ?? '', 'read');
-  if (answer === null || answer.sid !== user.sid) {
+  if (answer === null) {
     warn(`could not check admin token ${path}: ${describeRun(python, args, result)}`);
     return null;
   }
@@ -657,40 +402,166 @@ export function ownerAndDaclWithPython(
 
 /**
  * The owner rule: the user's SID, or Administrators when the user is a member (enabled or
- * deny-only, whoami's `admin`). An elevated process's files belong to Administrators by default,
- * so a gateway that is not elevated accepts a token file its elevated run wrote. Files this
- * gateway writes are owned by the user's SID itself (polder_sdk.winacl sets the owner).
+ * deny-only, polder_sdk.winacl's `admin`). An elevated process's files belong to Administrators
+ * by default, so a gateway that is not elevated accepts a token file its elevated run wrote.
+ * Files this gateway writes are owned by the user's SID itself (polder_sdk.winacl sets the owner).
  */
 export function ownedBy(owner: string, user: WindowsUser): boolean {
   return owner === user.sid || (user.admin && owner === ADMINISTRATORS_SID);
 }
 
-/** What the Windows checks of one loadOrCreateAdminToken call share; whoami runs once. */
-interface WindowsContext {
-  env: NodeJS.ProcessEnv;
-  run: RunProgram;
-  warn: (message: string) => void;
-  user: () => WindowsUser | null;
+/**
+ * The account the Windows checks of one caller ran as: null until the first answer of
+ * polder_sdk.winacl names it; every later answer must name the same (an answer for another
+ * account counts as a failed check).
+ */
+export interface WindowsAccount {
+  sid: string | null;
 }
 
-function windowsContext(
+/** Whether something (a file, a folder, a link) exists at `path`; lstat, never followed. */
+export function pathExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+/**
+ * `dir` as polder_sdk.winacl takes a folder: absolute (win32.resolve, never a relative path the
+ * Python would read against its own working directory). Null for what it refuses: a drive root
+ * (`C:\`), a share root (`\\server\share`), or a device path (`\\?\…`, `\\.\…`).
+ */
+export function winaclFolder(dir: string): string | null {
+  const absolute = win32.resolve(dir);
+  if (/^[\\/]{2}[?.][\\/]/.test(absolute)) return null;
+  return win32.parse(absolute).base === '' ? null : absolute;
+}
+
+/** Why a data folder is not checked or created when POLDER_PYTHON is not usable. */
+const NO_PYTHON =
+  `${PYTHON_ENV} is not the absolute path (with a drive letter) of Polder's Python; ` +
+  "start Polder with `polder start`, or set it to Polder's Python for a development start";
+/** Why a data folder is not checked or created when winaclFolder refuses it. */
+const UNSUPPORTED_FOLDER =
+  'a drive root, a share root or a device path is not supported as a data folder';
+
+/**
+ * Windows: checks the existing data folder `dir` with the installation's own Python (pythonPath,
+ * pythonEnv, runWithoutShell): `<POLDER_PYTHON> -I -m polder_sdk.winacl folder <dir>` (winaclFolder),
+ * one process and no other program. It changes nothing, and follows a junction to the folder it
+ * leads to (a data folder moved elsewhere on purpose), reporting who owns the junction itself.
+ * Never throws; a `SECURITY:` warning for each problem: the folder belongs to another account
+ * (ownedBy; that account can let anyone in), a link or junction at `dir` belongs to another
+ * account (it can point it elsewhere), the folder lets in any account but this one, SYSTEM,
+ * Administrators and CREATOR OWNER (decided by SID in polder_sdk.winacl), or the check cannot
+ * run, fails, or answers for another account than `account` (then nothing is known).
+ */
+export function checkDataFolder(
+  dir: string,
   env: NodeJS.ProcessEnv,
   run: RunProgram,
   warn: (message: string) => void,
-): WindowsContext {
-  let user: WindowsUser | null | undefined;
-  return {
-    env,
-    run,
-    warn,
-    user: () => {
-      if (user === undefined) {
-        user = windowsUser(env, run);
-        if (user === null) warn("could not read this account's SID with whoami");
+  account: WindowsAccount = { sid: null },
+): void {
+  const python = pythonPath(env);
+  const folder = winaclFolder(dir);
+  let why = folder === null ? UNSUPPORTED_FOLDER : NO_PYTHON;
+  if (python !== null && folder !== null) {
+    const args = ['-I', '-m', 'polder_sdk.winacl', 'folder', folder];
+    const result = run(python, args, { env: pythonEnv(env) });
+    const answer =
+      result.error || result.status !== 0 ? null : parseWinacl(result.stdout ?? '', 'folder');
+    if (answer !== null && account.sid !== null && answer.sid !== account.sid) {
+      why = `the check ran as ${answer.sid}, not ${account.sid}`;
+    } else if (answer !== null) {
+      account.sid = answer.sid;
+      if (!ownedBy(answer.owner, answer)) {
+        warn(
+          `SECURITY: data folder ${dir} belongs to ${answer.owner}, not to your account, which ` +
+            'can let any account read it; take ownership of it or use another folder ' +
+            '(Properties > Security > Advanced; see Troubleshooting in the Polder docs)',
+        );
       }
-      return user;
-    },
-  };
+      if (answer.link_owner !== null && !ownedBy(answer.link_owner, answer)) {
+        warn(
+          `SECURITY: data folder ${dir} is a link or junction that belongs to ` +
+            `${answer.link_owner}, not to your account, which can point it at another folder; ` +
+            'replace it with a folder or a link of your own',
+        );
+      }
+      if (answer.grants_others) {
+        warn(
+          `SECURITY: data folder ${dir} can be read by other accounts; limit it to your account ` +
+            '(Properties > Security; see Troubleshooting in the Polder docs)',
+        );
+      }
+      return;
+    } else {
+      why = describeRun(python, args, result);
+    }
+  }
+  warn(`SECURITY: could not read the permissions of data folder ${dir} (${why})`);
+}
+
+/** What createDataFolder did. */
+export type NewDataFolder = 'created' | 'exists' | 'failed';
+
+/**
+ * Windows: creates the data folder `dir`, and each missing folder above it, private to this
+ * account from the moment it exists, with the installation's own Python: `<POLDER_PYTHON> -I -m
+ * polder_sdk.winacl mkdir <dir>` (winaclFolder). The Python gives each new folder a security
+ * descriptor at creation (owner this account; a protected access list that grants it alone full
+ * control, inherited by what is made in it), so no other account can recreate or take the folder
+ * between its creation and a later limit, and reads it back.
+ *
+ * `created`: done, and the answer checks out (owned by the account it names, which is `account`'s
+ * when that is known, and nobody else let in). `exists`: something was there already (exit 3;
+ * never changed or followed); the caller checks it (checkDataFolder). `failed`: not created
+ * private, with a `SECURITY:` warning that says why: no usable POLDER_PYTHON, a folder
+ * winaclFolder refuses, the Python failing (a file system without permissions, such as FAT or
+ * exFAT, fails its read-back), or an answer that does not check out. `dir` may exist then (the
+ * Python made it, but the answer did not check out), or not.
+ */
+export function createDataFolder(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  run: RunProgram,
+  warn: (message: string) => void,
+  account: WindowsAccount = { sid: null },
+): NewDataFolder {
+  const python = pythonPath(env);
+  const folder = winaclFolder(dir);
+  let why = folder === null ? UNSUPPORTED_FOLDER : NO_PYTHON;
+  if (python !== null && folder !== null) {
+    const args = ['-I', '-m', 'polder_sdk.winacl', 'mkdir', folder];
+    const result = run(python, args, { env: pythonEnv(env) });
+    if (!result.error && result.status === WINACL_EXISTS) return 'exists';
+    const answer =
+      result.error || result.status !== 0 ? null : parseWinacl(result.stdout ?? '', 'mkdir');
+    if (answer !== null && account.sid !== null && answer.sid !== account.sid) {
+      why = `it ran as ${answer.sid}, not ${account.sid}`;
+    } else if (answer !== null && answer.owner === answer.sid && !answer.grants_others) {
+      account.sid = answer.sid;
+      return 'created';
+    } else {
+      why = describeRun(python, args, result);
+    }
+  }
+  warn(`SECURITY: could not create data folder ${dir} private to your account (${why})`);
+  return 'failed';
+}
+
+/**
+ * What the Windows checks of one loadOrCreateAdminToken call share. `sid`: the account the first
+ * answer of polder_sdk.winacl named; every later answer must name the same.
+ */
+interface WindowsContext extends WindowsAccount {
+  env: NodeJS.ProcessEnv;
+  run: RunProgram;
+  warn: (message: string) => void;
 }
 
 /** What existingWindowsFile found; `checked`: the answer for the private file it checked. */
@@ -703,8 +574,9 @@ type ExistingWindowsFile =
 /**
  * Windows: the state of the existing token file `path`, which lstat read as `before`.
  * `private`: owned by this user (ownedBy) and readable by this user only. `exposed`: owned by
- * this user, but others may read it. `unknown`: its owner and access list cannot be read (no SID,
- * no usable POLDER_PYTHON, the Python check failing or blocked, a reparse point); the caller then
+ * this user, but others may read it. `unknown`: its owner and access list cannot be read (no
+ * usable POLDER_PYTHON, the Python check failing or blocked, a reparse point, or a check that
+ * names another account than an earlier one of this start); the caller then
  * does not trust the file, since a token planted by someone else would pass unseen. `replaced`:
  * the Python checked another file than `before` (sameFile), so nothing is known about this one.
  * Throws when the checked file is `before` and belongs to someone else.
@@ -714,11 +586,15 @@ function existingWindowsFile(
   ctx: WindowsContext,
   before: { dev: bigint; ino: bigint },
 ): ExistingWindowsFile {
-  const user = ctx.user();
-  const acl = ownerAndDaclWithPython(path, user, ctx.env, ctx.run, ctx.warn);
-  if (user === null || acl === null) return { state: 'unknown' };
+  const acl = ownerAndDaclWithPython(path, ctx.env, ctx.run, ctx.warn);
+  if (acl === null) return { state: 'unknown' };
+  if (ctx.sid !== null && acl.sid !== ctx.sid) {
+    ctx.warn(`could not check admin token ${path}: the check ran as ${acl.sid}, not ${ctx.sid}`);
+    return { state: 'unknown' };
+  }
+  ctx.sid = acl.sid;
   if (!sameFile(acl, before)) return { state: 'replaced' };
-  if (!ownedBy(acl.owner, user)) {
+  if (!ownedBy(acl.owner, acl)) {
     ctx.warn(`admin token ${path} belongs to ${acl.owner}, not to this user; refused`);
     throw new Error(`admin token ${path} belongs to another user; remove it and restart`);
   }
@@ -743,7 +619,9 @@ function existingWindowsFile(
  *
  * Returns null when the token was written, else why not (for memoryToken); a failed run's steps
  * (each with its win32 error code, and the temporary file's owner and access list as read back)
- * are in a warning before. Throws EEXIST or EBUSY as above.
+ * are in a warning before. An answer that names another account than an earlier check of this
+ * start (ctx.sid), or a file not owned by the account it names, counts as a failure. Throws
+ * EEXIST or EBUSY as above.
  */
 function writeWindowsTokenFile(
   path: string,
@@ -751,10 +629,6 @@ function writeWindowsTokenFile(
   ctx: WindowsContext,
   replace = false,
 ): string | null {
-  const user = ctx.user();
-  if (user === null) {
-    return "this account's SID cannot be read (whoami failed or is blocked)";
-  }
   const python = pythonPath(ctx.env);
   if (python === null) {
     return (
@@ -774,8 +648,8 @@ function writeWindowsTokenFile(
       : parseWinacl(result.stdout ?? '', replace ? 'replace' : 'write');
   if (
     answer === null ||
-    answer.sid !== user.sid ||
-    answer.owner !== user.sid ||
+    (ctx.sid !== null && answer.sid !== ctx.sid) ||
+    answer.owner !== answer.sid ||
     answer.grants_others
   ) {
     ctx.warn(`could not write admin token ${path}: ${describeRun(python, args, result)}`);
@@ -925,7 +799,8 @@ export function loadOrCreateAdminToken(options: AdminTokenOptions): AdminToken {
     return { value: generateAdminToken(), source: 'memory', path: null };
   }
 
-  const windows = platform === 'win32' ? windowsContext(env, run, warn) : null;
+  const windows: WindowsContext | null =
+    platform === 'win32' ? { env, run, warn, sid: null } : null;
   if (windows !== null) removeStaleStaging(dirname(path), warn);
 
   /** A token that others could read is never used again: a new one replaces it. */
@@ -980,8 +855,8 @@ export function loadOrCreateAdminToken(options: AdminTokenOptions): AdminToken {
       return memoryToken(
         path,
         warn,
-        'its owner and permissions cannot be read (whoami or the Python check failed or is ' +
-          `blocked, or ${PYTHON_ENV} is not an absolute path with a drive letter)`,
+        'its owner and permissions cannot be read (the Python check failed or is blocked, or ' +
+          `${PYTHON_ENV} is not an absolute path with a drive letter)`,
       );
     }
     if (existing.state === 'replaced') return memoryToken(path, warn, replaced);
@@ -1013,9 +888,16 @@ export function loadOrCreateAdminToken(options: AdminTokenOptions): AdminToken {
   const existing = fromFile();
   if (existing !== null) return existing;
 
-  const createdDir = mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  if (windows !== null && createdDir !== undefined) {
-    restrictToOwner(dirname(path), '(OI)(CI)F', env, run, warn, windows.user()?.sid ?? null);
+  const folder = dirname(path);
+  if (windows === null) {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+  } else if (pythonPath(env) !== null && !pathExists(folder)) {
+    // Windows ignores the mode: Polder's Python creates the folder private from the start
+    // (without it, no token file is written, so no folder is made: memoryToken below says why).
+    const made = createDataFolder(folder, env, run, warn, windows);
+    if (made === 'exists') checkDataFolder(folder, env, run, warn, windows);
+    // `failed` warned (SECURITY); the token file itself is still written owner-only.
+    if (made === 'failed') mkdirSync(folder, { recursive: true });
   }
   const value = generateAdminToken();
   try {

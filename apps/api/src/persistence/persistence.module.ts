@@ -10,20 +10,18 @@
  */
 
 import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { dirname, win32 } from 'node:path';
+import { dirname } from 'node:path';
 import { DynamicModule, Global, Logger, Module, OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, ObjectLiteral, Repository } from 'typeorm';
 
 import {
-  ADMINISTRATORS_SID,
-  CREATOR_OWNER_SID,
   type RunProgram,
-  SYSTEM_SID,
-  daclGrantsOthersOf,
-  restrictToOwner,
+  type WindowsAccount,
+  checkDataFolder,
+  createDataFolder,
+  pathExists,
   runWithoutShell,
-  windowsUser,
 } from '../admin/admin-token';
 import type { PersistenceConfig, PolderConfig } from '../config/configuration';
 
@@ -83,8 +81,15 @@ export class PersistenceModule implements OnApplicationShutdown {
               // autoMigrate creates the SQLite file through the migration runner
               // below; this creates its folder private when it is missing (so
               // better-sqlite3 can open the file), and warns when an existing
-              // folder is open to others.
-              ensurePrivateDataDir(dirname(dbPath));
+              // folder is open to others. On Windows it throws when a new folder
+              // cannot be made private, unless persistence.allowUnlimitedDataFolder.
+              ensurePrivateDataDir(
+                dirname(dbPath),
+                process.platform,
+                process.env,
+                runWithoutShell,
+                persistence?.allowUnlimitedDataFolder === true,
+              );
             }
 
             const ds = new DataSource(buildDataSourceOptions());
@@ -181,27 +186,40 @@ export class PersistenceModule implements OnApplicationShutdown {
   }
 }
 
+/** The setting that lets the database open in a new folder that could not be made private. */
+export const ALLOW_UNLIMITED_DATA_FOLDER = 'persistence.allowUnlimitedDataFolder';
+/** Its environment variable (configuration.ts: POLDER_<SECTION>_<KEY>). */
+export const ALLOW_UNLIMITED_DATA_FOLDER_ENV = 'POLDER_PERSISTENCE_ALLOW_UNLIMITED_DATA_FOLDER';
+
 /**
  * Creates the database's folder (and missing parents) readable by the current user only: mode
- * 0700 on POSIX, and on Windows, when the folder is new, an access list that grants only this
- * user (inherited by the files created in it), set with icacls like the admin token's folder. A
- * failing icacls is a warning, not a crash.
+ * 0700 on POSIX, and on Windows private from the moment it exists, created by Polder's own Python
+ * (createDataFolder: `polder_sdk.winacl mkdir`, one process; owner the user, a protected access
+ * list that grants only the user, inherited by the files created in it).
  *
  * A folder that already exists is never changed, only checked: a warning when others may read
- * it (POSIX: group or other bits; Windows: an allow entry for an account other than this user,
- * SYSTEM, Administrators or CREATOR OWNER, read with `icacls /save`), or when that cannot be read.
- * icacls always gets the absolute path (`win32.resolve`), never a relative one it would read
- * against its own working directory or as an option.
+ * it (POSIX: group or other bits; Windows, checkDataFolder: `SECURITY:` when it belongs to another
+ * account, when a link or junction at its place belongs to another account, when an allow entry
+ * names an account other than this user, SYSTEM, Administrators or CREATOR OWNER, decided by SID
+ * by `polder_sdk.winacl folder`, or when that cannot be read, also when POLDER_PYTHON is not set).
+ *
+ * Windows, fail closed: when the folder is missing and cannot be created private (no usable
+ * POLDER_PYTHON, as in `pnpm --filter @polder-ai/api dev` without it; Polder's Python failing; a
+ * file system without permissions), this throws, and the database is not opened, unless
+ * `allowUnlimited` (persistence.allowUnlimitedDataFolder): then Node.js creates the folder, which
+ * keeps the permissions of the folder above, with a `SECURITY:` warning. An earlier gateway, which
+ * limited a new folder with another tool whatever its environment, never stopped here.
  */
 export function ensurePrivateDataDir(
   dir: string,
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
   run: RunProgram = runWithoutShell,
+  allowUnlimited = false,
 ): void {
-  const created = mkdirSync(dir, { recursive: true, mode: 0o700 });
   const warn = (message: string): void => logger.warn(message);
   if (platform !== 'win32') {
+    const created = mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (created === undefined && (statSync(dir).mode & 0o077) !== 0) {
       warn(
         `data folder ${dir} can be read by other users (mode ` +
@@ -210,27 +228,31 @@ export function ensurePrivateDataDir(
     }
     return;
   }
-  const user = windowsUser(env, run);
-  const absolute = win32.resolve(dir);
-  if (created !== undefined) {
-    restrictToOwner(absolute, '(OI)(CI)F', env, run, warn, user?.sid ?? null);
+  // One account for the checks of this folder: every answer must name the same.
+  const account: WindowsAccount = { sid: null };
+  const made = pathExists(dir) ? 'exists' : createDataFolder(dir, env, run, warn, account);
+  if (made === 'exists') {
+    // SYSTEM and Administrators can read every file anyway; CREATOR OWNER only names whoever
+    // creates a file. The default per-user folder grants exactly those, so it gives no warning.
+    checkDataFolder(dir, env, run, warn, account);
     return;
   }
-  // SYSTEM and Administrators can read every file anyway; CREATOR OWNER only names whoever
-  // creates a file. The default per-user folder grants exactly those, so it gives no warning.
-  const grantsOthers = daclGrantsOthersOf(absolute, user, env, run, [
-    SYSTEM_SID,
-    ADMINISTRATORS_SID,
-    CREATOR_OWNER_SID,
-  ]);
-  if (grantsOthers === null) {
-    warn(`could not read the permissions of data folder ${dir} (whoami or icacls failed)`);
-  } else if (grantsOthers) {
-    warn(
-      `data folder ${dir} can be read by other accounts; limit it to your account ` +
-        '(Properties > Security, or icacls)',
+  if (made === 'created') return;
+  if (!allowUnlimited) {
+    throw new Error(
+      `SECURITY: the threads database is not opened: its new folder ${dir} could not be made ` +
+        'private to your account (see the warning before). Start Polder with `polder start`, ' +
+        "or set POLDER_PYTHON to Polder's Python (on Windows, the python.exe of its virtual " +
+        `environment) for a development start; or set ${ALLOW_UNLIMITED_DATA_FOLDER}: true ` +
+        `(${ALLOW_UNLIMITED_DATA_FOLDER_ENV}=true) to use a folder with the permissions of the ` +
+        'folder above',
     );
   }
+  mkdirSync(dir, { recursive: true });
+  warn(
+    `SECURITY: data folder ${dir} keeps the permissions of the folder above, and the threads ` +
+      `database is opened there anyway (${ALLOW_UNLIMITED_DATA_FOLDER} is true)`,
+  );
 }
 
 function repositoryProvider<T extends ObjectLiteral>(

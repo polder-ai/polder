@@ -343,6 +343,9 @@ observability:
 persistence:
   # Apply pending migrations at startup; false requires pnpm --filter @polder-ai/api migration:run.
   autoMigrate: true
+  # Windows: open the database in a new folder Polder's Python could not make private to you
+  # (POLDER_PYTHON unset, or a drive without permissions). false stops the gateway instead.
+  allowUnlimitedDataFolder: false
 
 # --- API gateway: images referenced by hits -----------------------------------------------
 media:

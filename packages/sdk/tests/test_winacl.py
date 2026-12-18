@@ -1,4 +1,4 @@
-"""``python -m polder_sdk.winacl``: owner-only admin token files for the gateway (#453).
+"""``python -m polder_sdk.winacl``: owner-only admin token files and data folders (#453).
 
 The steps, their order, the exit codes and the diagnosis run on every system with a fake of the
 Windows calls (``Api``); the Windows-only tests write and read real files in a temporary folder,
@@ -19,8 +19,8 @@ from typing import Any
 
 import pytest
 
-from polder_sdk import winacl
-from polder_sdk.winacl import FileIdentity, Security, Win32Error
+from polder_sdk import runfile, winacl
+from polder_sdk.winacl import Ace, FileIdentity, Security, Win32Error
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="access lists are Windows-only")
 USER = "S-1-5-21-1000-1000-1000-1001"
@@ -33,6 +33,28 @@ OWNER_ONLY = Security(owner=USER, aces=((0, USER),), sddl=f"O:{USER}D:P(A;;FA;;;
 PLAIN = FileIdentity(volume=0xABCD1234, file_id=(0x0003_0000 << 32) | 0x0001_2345, attributes=0x20)
 #: The handle the fake returns for ``read`` (``write`` gets 7).
 READ_HANDLE = 9
+#: The handle the fake returns for a folder opened with a link followed, or for ``limit``.
+FOLDER_HANDLE = 11
+#: The handle the fake returns for a path opened as itself (``folder``'s link check, ``mkdir``).
+UNFOLLOWED_HANDLE = 13
+SYSTEM = "S-1-5-18"
+CREATOR_OWNER = "S-1-3-0"
+OWNER_RIGHTS = "S-1-3-4"
+AUTHENTICATED_USERS = "S-1-5-11"
+#: A folder (FILE_ATTRIBUTE_DIRECTORY).
+FOLDER = FileIdentity(volume=1, file_id=2, attributes=0x10)
+#: What a folder Node.js just made in a profile inherits: SYSTEM, Administrators, the user, and
+#: CREATOR OWNER (inherit only), all with INHERITED_ACE.
+NEW_FOLDER_ACES = (
+    Ace(0, 0x10 | 0x3, SYSTEM),
+    Ace(0, 0x10 | 0x3, ADMINISTRATORS),
+    Ace(0, 0x10 | 0x3, USER),
+    Ace(0, 0x10 | 0x0B, CREATOR_OWNER),
+)
+#: What ``mkdir`` gives a new folder (CreateDirectoryW with this descriptor).
+CREATED = Security(USER, ((0, USER),), f"O:{USER}D:P(A;OICI;FA;;;{USER})")
+#: A junction or symbolic link to a folder (opened as itself).
+LINK = FileIdentity(volume=1, file_id=3, attributes=0x10 | 0x400)
 
 
 @dataclass
@@ -44,6 +66,17 @@ class FakeApi:
     security: Security = OWNER_ONLY
     path_security: Security = OWNER_ONLY
     identity: FileIdentity = PLAIN
+    admin: bool = False
+    folder_identity: FileIdentity = FOLDER
+    folder_security: Security = OWNER_ONLY
+    folder_aces: tuple[Ace, ...] = NEW_FOLDER_ACES
+    limited: list[Ace] | None = None
+    unfollowed_identity: FileIdentity = FOLDER
+    unfollowed_security: Security = CREATED
+    #: Folders that exist (for ``create_folder``); a drive root always does.
+    folders: set[PureWindowsPath] = field(
+        default_factory=lambda: {PureWindowsPath("C:\\Polder")}  # hygiene: allow
+    )
     fail: dict[str, OSError] = field(default_factory=dict)
     calls: list[tuple[Any, ...]] = field(default_factory=list)
     deleting: bool = False
@@ -67,6 +100,10 @@ class FakeApi:
 
     def security_of_handle(self, handle: int) -> Security:
         self._call("security_of_handle", handle)
+        if handle == FOLDER_HANDLE:
+            return self.folder_security
+        if handle == UNFOLLOWED_HANDLE:
+            return self.unfollowed_security
         return self.path_security if handle == READ_HANDLE else self.security
 
     def write_all(self, handle: int, data: bytes) -> None:
@@ -87,7 +124,31 @@ class FakeApi:
 
     def identity_of_handle(self, handle: int) -> FileIdentity:
         self._call("identity_of_handle", handle)
-        return self.identity
+        if handle == UNFOLLOWED_HANDLE:
+            return self.unfollowed_identity
+        return self.folder_identity if handle == FOLDER_HANDLE else self.identity
+
+    def administrators_member(self) -> bool:
+        self._call("administrators_member")
+        return self.admin
+
+    def open_folder(self, path: PureWindowsPath, *, follow: bool, write_dac: bool = False) -> int:
+        self._call("open_folder", path, follow, write_dac)
+        return FOLDER_HANDLE if follow or write_dac else UNFOLLOWED_HANDLE
+
+    def create_folder(self, path: PureWindowsPath, sid: str) -> None:
+        # As CreateDirectoryW: one level only, never over an existing folder.
+        self._call("create_folder", path, sid)
+        if path in self.folders:
+            raise Win32Error("CreateDirectoryW", winacl.ERROR_ALREADY_EXISTS)
+        if path.parent.name and path.parent not in self.folders:
+            raise Win32Error("CreateDirectoryW", winacl.ERROR_PATH_NOT_FOUND)
+        self.folders.add(path)
+
+    def limit_dacl(self, handle: int, sid: str, keep: Any) -> None:
+        self._call("limit_dacl", handle, sid)
+        # As the real call: the entries kept, then the account's own (OICI, full control).
+        self.limited = [ace for ace in self.folder_aces if keep(ace)] + [Ace(0, 0x3, sid)]
 
     def names(self) -> list[str]:
         return [call[0] for call in self.calls]
@@ -328,6 +389,7 @@ def test_read_prints_owner_as_a_sid_and_whether_others_get_in():
     # One handle for everything: identity first, then owner and access list, then closed.
     assert api.calls == [
         ("current_sid",),
+        ("administrators_member",),
         ("open_existing", PureWindowsPath(TARGET)),
         ("identity_of_handle", READ_HANDLE),
         ("security_of_handle", READ_HANDLE),
@@ -340,10 +402,30 @@ def test_read_prints_owner_as_a_sid_and_whether_others_get_in():
         "dacl": "D:PAI(A;;FA;;;LA)",
         "grants_others": False,
         "sid": USER,
+        "admin": False,
         "volume": "2882343476",
         "file_id": "844424930206533",
     }
     assert result.out.count("\n") == 1
+
+
+@pytest.mark.parametrize("admin", [True, False])
+def test_read_says_whether_the_account_is_in_administrators(admin):
+    """From the token's groups (enabled or deny-only), for the gateway's owner rule."""
+    result = run(["read", TARGET], FakeApi(admin=admin))
+    assert json.loads(result.out)["admin"] is admin
+
+
+def test_read_fails_when_the_token_groups_cannot_be_read():
+    api = FakeApi(fail={"administrators_member": Win32Error("GetTokenInformation", 5)})
+
+    result = run(["read", TARGET], api)
+
+    assert result.code == winacl.EXIT_ERROR
+    assert result.out == ""
+    assert "step account groups (Administrators): GetTokenInformation failed" in result.err
+    # Nothing was opened.
+    assert "open_existing" not in api.names()
 
 
 def test_read_prints_a_file_id_above_2_to_the_53_exactly():
@@ -407,12 +489,425 @@ def test_a_failing_read_exits_2_with_its_step_and_without_the_path():
     )
     assert "secret-name" not in result.err
     # Nothing was opened, so nothing is closed.
-    assert api.names() == ["current_sid", "open_existing"]
+    assert api.names() == ["current_sid", "administrators_member", "open_existing"]
 
 
 def test_a_descriptor_in_another_form_exits_2():
     api = FakeApi(path_security=Security(USER, ((0, USER),), "G:SY"))
     assert run(["read", TARGET], api).code == winacl.EXIT_ERROR
+
+
+# --- folder / limit ------------------------------------------------------------------------------
+
+FOLDER_PATH = "C:\\Polder\\data"  # hygiene: allow
+
+
+def test_folder_reads_owner_and_access_list_through_one_handle_and_changes_nothing():
+    security = Security(
+        ADMINISTRATORS,
+        ((0, SYSTEM), (0, ADMINISTRATORS), (0, CREATOR_OWNER), (0, USER)),
+        "O:BAD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIIOID;GA;;;CO)(A;OICIID;FA;;;LA)",
+    )
+    api = FakeApi(folder_security=security)
+
+    result = run(["folder", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_OK, result.err
+    # The path itself first (no link there: its owner is not read), then followed (a data folder
+    # may be a junction the user made), never limited.
+    assert api.calls == [
+        ("current_sid",),
+        ("administrators_member",),
+        ("open_folder", PureWindowsPath(FOLDER_PATH), False, False),
+        ("identity_of_handle", UNFOLLOWED_HANDLE),
+        ("close", UNFOLLOWED_HANDLE),
+        ("open_folder", PureWindowsPath(FOLDER_PATH), True, False),
+        ("identity_of_handle", FOLDER_HANDLE),
+        ("security_of_handle", FOLDER_HANDLE),
+        ("close", FOLDER_HANDLE),
+    ]
+    # SYSTEM, Administrators and CREATOR OWNER do not count: the default per-user folder passes.
+    assert json.loads(result.out) == {
+        "owner": ADMINISTRATORS,
+        "dacl": security.sddl[security.sddl.index("D:") :],
+        "grants_others": False,
+        "sid": USER,
+        "admin": False,
+        "link_owner": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("label", "aces"),
+    [
+        ("Authenticated Users", ((0, AUTHENTICATED_USERS), (0, USER))),
+        ("OWNER RIGHTS", ((0, OWNER_RIGHTS), (0, USER))),
+        ("another account", ((0, OTHER),)),
+        ("an object entry", ((5, None), (0, USER))),
+        ("a null DACL", None),
+    ],
+)
+def test_folder_says_when_others_get_in(label, aces):
+    api = FakeApi(folder_security=Security(USER, aces, f"O:{USER}D:AI"))
+
+    result = run(["folder", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_OK, label
+    assert json.loads(result.out)["grants_others"] is True, label
+
+
+def test_folder_refuses_a_file():
+    api = FakeApi(folder_identity=FileIdentity(volume=1, file_id=2, attributes=0x20))
+
+    result = run(["folder", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_ERROR
+    assert result.out == ""
+    assert "step check folder: a file, not a folder; refused" in result.err
+    assert "security_of_handle" not in api.names()
+    assert api.calls[-1] == ("close", FOLDER_HANDLE)
+
+
+def test_folder_accepts_the_folder_a_junction_leads_to():
+    """Opened with the junction followed, the handle is the folder itself (no reparse bit);
+    a folder that is a reparse point of another kind (OneDrive) is still checked."""
+    api = FakeApi(folder_identity=FileIdentity(volume=1, file_id=2, attributes=0x10 | 0x400))
+    assert run(["folder", FOLDER_PATH], api).code == winacl.EXIT_OK
+
+
+def test_limit_replaces_the_list_of_a_new_folder_with_the_account_alone():
+    after = Security(USER, ((0, USER),), f"O:{USER}D:PAI(A;OICI;FA;;;{USER})")
+    api = FakeApi(folder_security=after)
+
+    result = run(["limit", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_OK, result.err
+    # Not followed, limited through the handle, then read back through it.
+    assert api.calls == [
+        ("current_sid",),
+        ("administrators_member",),
+        ("open_folder", PureWindowsPath(FOLDER_PATH), False, True),
+        ("identity_of_handle", FOLDER_HANDLE),
+        ("limit_dacl", FOLDER_HANDLE, USER),
+        ("security_of_handle", FOLDER_HANDLE),
+        ("close", FOLDER_HANDLE),
+    ]
+    # Every inherited entry goes; only the account's own full control is left.
+    assert api.limited == [Ace(0, 0x3, USER)]
+    assert json.loads(result.out) == {
+        "owner": USER,
+        "dacl": f"D:PAI(A;OICI;FA;;;{USER})",
+        "grants_others": False,
+        "sid": USER,
+        "admin": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("label", "attributes", "reason"),
+    [
+        ("a junction", 0x10 | 0x400, "a reparse point"),
+        ("a symbolic link to a file", 0x20 | 0x400, "a file, not a folder"),
+        ("a file", 0x20, "a file, not a folder"),
+    ],
+)
+def test_limit_refuses_anything_but_a_plain_folder(label, attributes, reason):
+    api = FakeApi(folder_identity=FileIdentity(volume=1, file_id=2, attributes=attributes))
+
+    result = run(["limit", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_ERROR, label
+    assert result.out == ""
+    assert "limit_dacl" not in api.names()
+    assert api.calls[-1] == ("close", FOLDER_HANDLE)
+    assert f"step check folder: {reason}" in result.err
+
+
+@pytest.mark.parametrize("failing", ["identity_of_handle", "limit_dacl", "security_of_handle"])
+def test_a_failing_limit_step_closes_the_handle_and_says_which(failing):
+    api = FakeApi(fail={failing: Win32Error(f"call {failing}", 1307)})
+
+    result = run(["limit", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_ERROR
+    assert result.out == ""
+    assert api.calls[-1] == ("close", FOLDER_HANDLE)
+    assert f"call {failing} failed (win32 error 1307)" in result.err
+
+
+def test_a_folder_that_cannot_be_opened_exits_2_without_its_path():
+    api = FakeApi(fail={"open_folder": Win32Error("CreateFileW", 5)})
+
+    result = run(["limit", "C:\\secret-name\\data"], api)  # hygiene: allow
+
+    assert result.code == winacl.EXIT_ERROR
+    assert "CreateFileW failed (win32 error 5)" in result.err
+    assert "secret-name" not in result.err
+    assert api.names() == ["current_sid", "administrators_member", "open_folder"]
+
+
+@pytest.mark.parametrize(
+    ("label", "ace", "kept"),
+    [
+        ("an inherited entry", Ace(0, 0x10, OTHER), False),
+        ("an inherited deny entry", Ace(1, 0x10, OTHER), False),
+        ("SYSTEM (Python's mkdir)", Ace(0, 0x3, SYSTEM), False),
+        ("Administrators (Python's mkdir)", Ace(0, 0x3, ADMINISTRATORS), False),
+        ("OWNER RIGHTS (Python's mkdir)", Ace(0, 0x3, OWNER_RIGHTS), False),
+        ("the account's own grant, replaced", Ace(0, 0x0, USER.lower()), False),
+        ("a deny entry for SYSTEM", Ace(1, 0x0, SYSTEM), True),
+        ("an explicit grant for another account", Ace(0, 0x3, OTHER), True),
+        ("an explicit grant for CREATOR OWNER", Ace(0, 0xB, CREATOR_OWNER), True),
+        ("an explicit object entry", Ace(5, 0x0, None), True),
+    ],
+)
+def test_limit_keeps_what_icacls_owner_only_keeps(label, ace, kept):
+    assert winacl.limit_keeps(ace, USER) is kept, label
+
+
+@pytest.mark.parametrize("sid", [USER, SYSTEM])
+def test_limit_removes_exactly_the_accounts_icacls_owner_only_removes(sid):
+    """The same accounts as ``runfile.icacls_owner_only``'s ``/remove:g``, never the account's
+    own grant (Polder as SYSTEM keeps full control, as ``/grant:r`` gives it)."""
+    argv = runfile.icacls_owner_only(Path("d"), sid, folder=True, program="icacls")
+    removed = argv[argv.index("/remove:g") + 1 : argv.index("/grant:r")]
+    assert argv[-1] == f"*{sid}:(OI)(CI)F"
+    dropped = [
+        other
+        for other in (*runfile.MKDIR_TRUSTEES, OTHER, AUTHENTICATED_USERS)
+        if other != sid and not winacl.limit_keeps(Ace(0, 0x3, other), sid)
+    ]
+    assert [f"*{other}" for other in dropped] == removed
+    api = FakeApi(
+        folder_aces=(Ace(0, 0x3, SYSTEM), Ace(1, 0, OTHER), Ace(0, 0x3, OTHER)),
+    )
+    api.current_sid = lambda: sid  # type: ignore[method-assign]
+    assert run(["limit", FOLDER_PATH], api).code == winacl.EXIT_OK
+    assert api.limited == [Ace(1, 0, OTHER), Ace(0, 0x3, OTHER), Ace(0, 0x3, sid)]
+
+
+def test_grants_others_with_more_accounts_allowed():
+    aces = ((0, SYSTEM), (0, USER))
+    assert winacl.grants_others(aces, USER) is True
+    assert winacl.grants_others(aces, USER, winacl.FOLDER_ALSO_ALLOWED) is False
+    assert winacl.grants_others(((1, OTHER), (0, USER)), USER) is False
+    assert winacl.grants_others(None, USER, winacl.FOLDER_ALSO_ALLOWED) is True
+
+
+def test_folder_reads_the_owner_of_a_link_or_junction_at_the_path():
+    """Whoever owns a junction at the data folder's place can point it elsewhere."""
+    api = FakeApi(
+        unfollowed_identity=LINK,
+        unfollowed_security=Security(OTHER, ((0, OTHER),), f"O:{OTHER}D:(A;;FA;;;{OTHER})"),
+    )
+
+    result = run(["folder", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_OK, result.err
+    assert api.calls[2:6] == [
+        ("open_folder", PureWindowsPath(FOLDER_PATH), False, False),
+        ("identity_of_handle", UNFOLLOWED_HANDLE),
+        ("security_of_handle", UNFOLLOWED_HANDLE),
+        ("close", UNFOLLOWED_HANDLE),
+    ]
+    answer = json.loads(result.out)
+    assert answer["link_owner"] == OTHER
+    # The folder it leads to is what owner and grants_others describe.
+    assert answer["owner"] == USER
+    assert answer["grants_others"] is False
+
+
+def test_folder_fails_when_the_owner_of_a_link_cannot_be_read():
+    api = FakeApi(unfollowed_identity=LINK, fail={"security_of_handle": Win32Error("x", 5)})
+
+    result = run(["folder", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_ERROR
+    assert result.out == ""
+    assert "step read the owner of the link: x failed (win32 error 5)" in result.err
+    assert api.calls[-1] == ("close", UNFOLLOWED_HANDLE)
+
+
+@pytest.mark.parametrize("command", ["folder", "mkdir", "limit"])
+def test_folder_commands_take_a_unc_path(command):
+    unc = "\\\\server.example.test\\share\\Polder\\data"
+    api = FakeApi(folders={PureWindowsPath("\\\\server.example.test\\share\\Polder")})
+
+    result = run([command, unc], api)
+
+    assert result.code == winacl.EXIT_OK, result.err
+    assert ("open_folder", PureWindowsPath(unc)) in [call[:2] for call in api.calls]
+
+
+def test_limit_says_when_only_the_read_back_failed():
+    api = FakeApi(fail={"security_of_handle": Win32Error("GetSecurityInfo", 1)})
+
+    result = run(["limit", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_ERROR
+    assert "step limit the access list to this account (protected): ok" in result.err
+    assert "note: the access list was limited; only reading it back failed" in result.err
+
+
+def test_a_failing_folder_check_has_no_such_note():
+    api = FakeApi(fail={"security_of_handle": Win32Error("GetSecurityInfo", 1)})
+
+    result = run(["folder", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_ERROR
+    assert "note:" not in result.err
+
+
+# --- mkdir ---------------------------------------------------------------------------------------
+
+
+def test_mkdir_creates_a_private_folder_and_reads_it_back_unfollowed():
+    api = FakeApi()
+
+    result = run(["mkdir", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_OK, result.err
+    assert api.calls == [
+        ("current_sid",),
+        ("administrators_member",),
+        ("create_folder", PureWindowsPath(FOLDER_PATH), USER),
+        ("open_folder", PureWindowsPath(FOLDER_PATH), False, False),
+        ("identity_of_handle", UNFOLLOWED_HANDLE),
+        ("security_of_handle", UNFOLLOWED_HANDLE),
+        ("close", UNFOLLOWED_HANDLE),
+    ]
+    assert json.loads(result.out) == {
+        "owner": USER,
+        "dacl": f"D:P(A;OICI;FA;;;{USER})",
+        "grants_others": False,
+        "sid": USER,
+        "admin": False,
+    }
+    assert result.err == ""
+
+
+@pytest.mark.parametrize("admin", [True, False])
+def test_mkdir_says_whether_the_account_is_in_administrators(admin):
+    result = run(["mkdir", FOLDER_PATH], FakeApi(admin=admin))
+    assert json.loads(result.out)["admin"] is admin
+
+
+@pytest.mark.parametrize("code", [winacl.ERROR_ALREADY_EXISTS, winacl.ERROR_FILE_EXISTS])
+def test_mkdir_never_takes_over_an_existing_folder_file_or_link(code):
+    api = FakeApi(fail={"create_folder": Win32Error("CreateDirectoryW", code)})
+
+    result = run(["mkdir", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_EXISTS
+    assert result.out == ""
+    # Nothing is opened, read or changed.
+    assert api.names() == ["current_sid", "administrators_member", "create_folder"]
+    assert f"win32 error {code}" in result.err
+
+
+def test_mkdir_creates_each_missing_folder_above_private_from_the_top():
+    api = FakeApi(folders=set())
+    path = "C:\\Users\\alex\\Polder\\data"  # hygiene: allow
+
+    result = run(["mkdir", path], api)
+
+    assert result.code == winacl.EXIT_OK, result.err
+    created = [call[1] for call in api.calls if call[0] == "create_folder"]
+    # Tried from the bottom until one fits, then created from the top, each for this account.
+    leaf = PureWindowsPath(path)
+    assert created == [
+        leaf,
+        leaf.parent,
+        leaf.parent.parent,
+        leaf.parent.parent.parent,
+        leaf.parent.parent,
+        leaf.parent,
+        leaf,
+    ]
+    assert {call[2] for call in api.calls if call[0] == "create_folder"} == {USER}
+    assert api.folders == {leaf, leaf.parent, leaf.parent.parent, leaf.parent.parent.parent}
+
+
+def test_mkdir_uses_a_folder_above_that_appeared_meanwhile():
+    leaf = PureWindowsPath(FOLDER_PATH)
+    api = FakeApi(folders=set())
+    real = api.create_folder
+
+    def racing(path: PureWindowsPath, sid: str) -> None:
+        if path == leaf.parent and path not in api.folders:
+            api.folders.add(path)  # another process makes it between the two calls
+        real(path, sid)
+
+    api.create_folder = racing  # type: ignore[method-assign]
+
+    result = run(["mkdir", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_OK, result.err
+    assert leaf in api.folders
+
+
+def test_mkdir_does_not_climb_above_the_drive():
+    api = FakeApi(folders=set())
+    api.fail["create_folder"] = Win32Error("CreateDirectoryW", winacl.ERROR_PATH_NOT_FOUND)
+
+    result = run(["mkdir", "Q:\\Polder\\data"], api)  # hygiene: allow
+
+    assert result.code == winacl.EXIT_ERROR
+    # The folder, then the one above it; never the drive root.
+    assert [call[1] for call in api.calls if call[0] == "create_folder"] == [
+        PureWindowsPath("Q:\\Polder\\data"),  # hygiene: allow
+        PureWindowsPath("Q:\\Polder"),  # hygiene: allow
+    ]
+    assert "open_folder" not in api.names()
+
+
+@pytest.mark.parametrize(
+    ("label", "security", "reason"),
+    [
+        (
+            "owned by Administrators",
+            Security(ADMINISTRATORS, ((0, USER),), f"O:BAD:P(A;OICI;FA;;;{USER})"),
+            "owned by S-1-5-32-544",
+        ),
+        (
+            "an inherited entry for SYSTEM",
+            Security(USER, ((0, USER), (0, SYSTEM)), f"O:{USER}D:AI(A;OICI;FA;;;{USER})"),
+            f"an allow entry for {SYSTEM}",
+        ),
+        ("a null DACL", Security(USER, None, f"O:{USER}D:NO_ACCESS_CONTROL"), "a null DACL"),
+    ],
+)
+def test_mkdir_fails_when_the_new_folder_is_not_private(label, security, reason):
+    """A file system without access lists (FAT, exFAT) or a server that ignores them."""
+    api = FakeApi(unfollowed_security=security)
+
+    result = run(["mkdir", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_ERROR, label
+    assert result.out == ""
+    assert f"winacl mkdir: new folder: {security.sddl}" in result.err
+    assert f"step check private: {reason}" in result.err
+    assert api.calls[-1] == ("close", UNFOLLOWED_HANDLE)
+
+
+def test_mkdir_refuses_a_link_found_in_place_of_the_new_folder():
+    api = FakeApi(unfollowed_identity=LINK)
+
+    result = run(["mkdir", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_ERROR
+    assert "step check folder: a reparse point" in result.err
+    assert "security_of_handle" not in api.names()
+
+
+def test_mkdir_says_when_only_the_read_back_failed():
+    api = FakeApi(fail={"security_of_handle": Win32Error("GetSecurityInfo", 1)})
+
+    result = run(["mkdir", FOLDER_PATH], api)
+
+    assert result.code == winacl.EXIT_ERROR
+    assert "note: the folder was created private; only reading it back failed" in result.err
+    assert api.calls[-1] == ("close", UNFOLLOWED_HANDLE)
 
 
 # --- arguments and platform -----------------------------------------------------------------------
@@ -432,6 +927,20 @@ def test_a_descriptor_in_another_form_exits_2():
         ["read", "\\\\?\\C:\\Polder\\admin-token"],  # hygiene: allow
         ["write", "C:\\Polder\\..\\admin-token"],  # hygiene: allow
         ["write", "C:\\"],  # hygiene: allow
+        ["limit", "C:\\"],  # hygiene: allow
+        ["mkdir", "C:\\"],  # hygiene: allow
+        ["read", "\\\\server.example.test\\share\\data"],
+        ["write", "\\\\server.example.test\\share\\admin-token"],
+        ["mkdir", "\\\\server.example.test\\share"],
+        ["folder", "\\\\server.example.test\\share\\"],
+        ["folder", "\\\\?\\C:\\Polder\\data"],  # hygiene: allow
+        ["folder", "\\\\.\\C:\\Polder\\data"],  # hygiene: allow
+        ["mkdir", "\\\\?\\UNC\\server.example.test\\share\\data"],
+        ["limit", "\\\\server.example.test\\share\\..\\data"],
+        ["read", "C:\\Polder\\admin-token:stream"],  # hygiene: allow
+        ["mkdir", "C:\\Polder\\data:stream"],  # hygiene: allow
+        ["folder", "\\\\server.example.test\\share\\data:stream"],
+        ["chmod", TARGET],
     ],
 )
 def test_anything_but_a_command_and_one_drive_letter_path_exits_2(argv):
@@ -469,7 +978,7 @@ def _module(command: str, path: Path, token: str = TOKEN) -> subprocess.Complete
     """The way the gateway calls it: isolated, a minimal environment, the token on stdin."""
     return subprocess.run(
         [sys.executable, "-I", "-m", "polder_sdk.winacl", command, str(path)],
-        input=f"{token}\n" if command != "read" else "",
+        input=f"{token}\n" if command in ("write", "replace") else "",
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -501,6 +1010,7 @@ def test_on_this_host_write_then_read_an_owner_only_file(tmp_path):
         key: value for key, value in answer.items() if key != "dacl"
     }
     assert checked["grants_others"] is False
+    assert isinstance(checked["admin"], bool)
 
 
 @windows_only
@@ -599,3 +1109,127 @@ def test_on_this_host_a_missing_file_exits_2(tmp_path):
     result = _module("read", tmp_path / "missing")
     assert result.returncode == winacl.EXIT_ERROR
     assert "win32 error 2" in result.stderr
+
+
+@windows_only
+@pytest.mark.parametrize("mode", [0o777, 0o700])
+def test_on_this_host_limit_leaves_a_new_folder_to_this_account(tmp_path, mode):
+    """0o777: a folder that inherits the temp folder's entries (as Node.js makes one); 0o700:
+    the explicit SYSTEM, Administrators and OWNER RIGHTS entries Python 3.12.4+ gives it."""
+    folder = tmp_path / "data"
+    folder.mkdir(mode=mode)
+    assert json.loads(_module("folder", folder).stdout)["sid"].startswith("S-1-")
+
+    limited = _module("limit", folder)
+
+    assert limited.returncode == 0, limited.stderr
+    answer = json.loads(limited.stdout)
+    assert answer["sid"] == winacl.WindowsApi().current_sid()
+    assert answer["grants_others"] is False
+    # Protected, and one entry: this account's full control, inherited by files and folders.
+    assert answer["dacl"].startswith("D:P"), answer["dacl"]
+    assert answer["dacl"].count("(") == 1, answer["dacl"]
+    assert "(A;OICI;FA;;;" in answer["dacl"], answer["dacl"]
+    # The same through a check (no link at the path), and a file made in it lets nobody else in
+    # either.
+    assert json.loads(_module("folder", folder).stdout) == {**answer, "link_owner": None}
+    (folder / "file").write_text("x", encoding="utf-8")
+    inside = _module("read", folder / "file")
+    assert inside.returncode == 0, inside.stderr
+    assert json.loads(inside.stdout)["grants_others"] is False
+
+
+@windows_only
+def test_on_this_host_limit_refuses_a_junction_and_folder_follows_it(tmp_path):
+    winapi = importlib.import_module("_winapi")  # Windows only
+
+    target = tmp_path / "target"
+    target.mkdir()
+    junction = tmp_path / "junction"
+    winapi.CreateJunction(str(target), str(junction))
+    before = _module("folder", target)
+    assert before.returncode == 0, before.stderr
+
+    refused = _module("limit", junction)
+
+    assert refused.returncode == winacl.EXIT_ERROR
+    assert refused.stdout == ""
+    assert "a reparse point" in refused.stderr
+    # The folder it leads to is unchanged, and a check of the junction reads that folder.
+    assert _module("folder", target).stdout == before.stdout
+    followed = _module("folder", junction)
+    assert followed.returncode == 0, followed.stderr
+    checked = json.loads(followed.stdout)
+    # The folder it leads to, and the owner of the junction itself: this account made it.
+    sid = winacl.WindowsApi().current_sid()
+    assert checked == {**json.loads(before.stdout), "link_owner": checked["link_owner"]}
+    assert json.loads(before.stdout)["link_owner"] is None
+    assert checked["link_owner"] in (sid, ADMINISTRATORS)
+
+
+@windows_only
+def test_on_this_host_folder_and_limit_refuse_a_file(tmp_path):
+    path = tmp_path / "file"
+    path.write_text("x", encoding="utf-8")
+    for command in ("folder", "limit"):
+        result = _module(command, path)
+        assert result.returncode == winacl.EXIT_ERROR, command
+        assert "a file, not a folder" in result.stderr, command
+
+
+@windows_only
+def test_on_this_host_mkdir_makes_a_folder_private_from_the_start(tmp_path):
+    folder = tmp_path / "new" / "data"  # the folder above is missing too
+
+    made = _module("mkdir", folder)
+
+    assert made.returncode == 0, made.stderr
+    answer = json.loads(made.stdout)
+    sid = winacl.WindowsApi().current_sid()
+    # Owned by this account (also when elevated), protected, one entry: its own full control,
+    # inherited by files and folders.
+    assert answer["owner"] == sid
+    assert answer["sid"] == sid
+    assert answer["grants_others"] is False
+    assert isinstance(answer["admin"], bool)
+    for created in (folder, folder.parent):
+        checked = json.loads(_module("folder", created).stdout)
+        assert checked["owner"] == sid
+        assert checked["link_owner"] is None
+        assert checked["dacl"].startswith("D:P"), checked
+        assert checked["dacl"].count("(") == 1, checked
+        assert "(A;OICI;FA;;;" in checked["dacl"], checked
+        assert checked["grants_others"] is False
+    (folder / "file").write_text("x", encoding="utf-8")
+    inside = json.loads(_module("read", folder / "file").stdout)
+    assert inside["grants_others"] is False
+
+
+@windows_only
+def test_on_this_host_mkdir_refuses_an_existing_folder_and_leaves_it(tmp_path):
+    folder = tmp_path / "data"
+    folder.mkdir()
+    before = _module("folder", folder).stdout
+
+    refused = _module("mkdir", folder)
+
+    assert refused.returncode == winacl.EXIT_EXISTS, refused.stderr
+    assert refused.stdout == ""
+    assert "win32 error 183" in refused.stderr
+    assert _module("folder", folder).stdout == before
+
+
+@windows_only
+def test_on_this_host_mkdir_refuses_a_junction_in_place_of_the_folder(tmp_path):
+    winapi = importlib.import_module("_winapi")  # Windows only
+
+    target = tmp_path / "target"
+    target.mkdir()
+    junction = tmp_path / "junction"
+    winapi.CreateJunction(str(target), str(junction))
+    before = _module("folder", target).stdout
+
+    refused = _module("mkdir", junction)
+
+    assert refused.returncode == winacl.EXIT_EXISTS, refused.stderr
+    assert _module("folder", target).stdout == before
