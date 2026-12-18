@@ -159,8 +159,12 @@ describe('ProjectDetailPageComponent', () => {
   }
 
   afterEach(() => {
-    http.verify();
-    fixture.destroy();
+    try {
+      http.verify();
+    } finally {
+      // Destroy even when verify throws, so one failure does not leave a live page behind.
+      fixture.destroy();
+    }
   });
 
   it('shows the project, its summary and its documents with a status word each', async () => {
@@ -529,6 +533,15 @@ describe('ProjectDetailPageComponent', () => {
       q<HTMLButtonElement>('[data-testid="project-uploads"] button').click();
       await settle();
       expect(root.querySelector('[data-testid="project-uploads"]')).toBeNull();
+      // The indexing document starts the poll; on a slow runner it may have asked before the
+      // upload answered. Answer any such poll with the final state.
+      for (const poll of http.match(URL_)) {
+        poll.flush({
+          project: project({ documentCount: 1 }),
+          documents: [{ ...existing, status: 'ready' }],
+        });
+      }
+      await settle();
     });
 
     it('names the earlier copy when it has another name', async () => {
