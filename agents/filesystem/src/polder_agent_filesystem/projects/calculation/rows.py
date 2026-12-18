@@ -38,7 +38,30 @@ A unit the measure names (``kg`` in "price per kg") may also come from the row i
 A title above a value can state the unit or currency of the figures ("All prices in EUR per
 kg", :func:`title_statement`): a prose line or a one-text row that speaks about prices or
 amounts, or holds nothing but the unit and currency. It applies to a value whose header and
-line state none; "Prices per supplier" states nothing.
+line state none; "Prices per supplier" states nothing. Only the value's **caption** counts.
+A line of a table or list (a **body** line: a row with values, a header row of two texts or
+more, prose with a figure of its own) ends a caption; the run of other lines since the last
+body line is one caption, across blank lines and blocks, and per field (unit, currency) the
+nearest line in it that states one gives it: "All prices in EUR per kg" above "Valid from 1
+March 2024" or "## Grains" still captions the table below. A line right after a body line
+starts a new caption, and a block with a body line ends one, so a footnote under a table
+captions nothing after it. A table row takes the caption above its table's header: a line
+inside the table (a category row "Grains", a running header or footer at a page break) does
+not change it unless it states a unit or currency of its own, so a table continued on the
+next page keeps its caption. A line of prose takes the caption right above it. A section's
+title says nothing about the table of the next section, nor a title on one sheet about another
+sheet. One exception: a caption about all the figures ("All prices in EUR per kg", "Alle
+prijzen ...") also serves a later table without any caption of its own; a table under a
+caption of its own ("Section B", even one that states nothing) does not get it. A sentence
+("The price of barley per ton rose last year.") states a unit or currency only when it says
+nothing else ("All prices are given in EUR per kg."); a headline without a final dot ("Prices
+of barley per ton") still states its unit. A price basis ("All prices per 100 kg") in any
+title above still makes the unit unknown.
+
+DOCX: the parser writes all paragraphs before all tables, so this scoping does not apply to
+Word documents yet. The paragraphs after the last one with a figure of its own together
+caption the first table (per field the last one that states a unit or currency), and a later
+table gets only an "All prices ..." caption.
 
 The document's outcome (:meth:`RowMatcher.extract_blocks`):
 
@@ -297,6 +320,59 @@ _SLASH_ABBREVIATION = re.compile(
     rf"(?<![^\W_])(?:{'|'.join(SLASH_ABBREVIATIONS)})(?![^\W_])", re.IGNORECASE
 )
 _TIME_SPAN_NEXT = re.compile(rf"\s*(?:{'|'.join(TIME_SPAN_WORDS)})(?![^\W_])", re.IGNORECASE)
+#: The end of a sentence: a full stop, question or exclamation mark, a quote or bracket aside.
+_SENTENCE_END = re.compile(r"[.!?][\"'\u2019\u201d)\]]*$")
+#: An abbreviation at the end of a line ("Prijzen per kg ca.", "(approx.)"): its dot ends no
+#: sentence. Not "etc.", which ends a sentence as often as not.
+_TRAILING_ABBREVIATION = re.compile(
+    r"(?<![^\W_])(?:ca|circa|approx|excl|incl|ex|resp|o\.a|e\.g)\.[\"'\u2019\u201d)\]]*$",
+    re.IGNORECASE,
+)
+#: Words a sentence about how the figures are given may hold besides figure, unit, currency
+#: and note filler words: "All prices are given in EUR per kg.", "Prijzen excl. btw."
+_SENTENCE_FILLER: Final = frozenset(
+    {
+        "given",
+        "quoted",
+        "listed",
+        "apply",
+        "gelden",
+        "genoteerd",
+        "worden",
+        "excl",
+        "incl",
+        "exclusief",
+        "inclusief",
+        "ex",
+        "btw",
+        "vat",
+        "approx",
+        "ca",
+        "circa",
+    }
+)
+#: A title about all the figures of a document: "All prices in EUR per kg", "Alle prijzen".
+_ALL_FIGURES = re.compile(
+    r"(?<![^\W_])(?:all|alle)\s+(?:(?:the|de|onze|our)\s+)?"
+    r"(?:amounts|figures|prices|values|rates|bedragen|cijfers|prijzen|waarden|tarieven)"
+    r"(?![^\W_])",
+    re.IGNORECASE,
+)
+
+
+def _is_sentence(text: str) -> bool:
+    """True when ``text`` ends as a sentence; the dot of a closing abbreviation does not count."""
+    return bool(_SENTENCE_END.search(_TRAILING_ABBREVIATION.sub("", text.strip())))
+
+
+def _only_about_figures(text: str) -> bool:
+    """True when a sentence says nothing but how the figures are given ("All prices are in EUR
+    per kg."): no word of its own beside the figure, unit, currency and filler words."""
+    rest = _PRICE_LIST_WORDS.sub(" ", _FIGURE_WORDS.sub(" ", text))
+    return all(
+        w in _NOTE_FILLER or w in _SENTENCE_FILLER or w in _QUALIFIER_WORDS or w.isdigit()
+        for w in words(rest)
+    )
 
 
 @dataclass(frozen=True)
@@ -304,20 +380,58 @@ class TitleStatement:
     """What titles say about the figures below them: units, currencies, a price basis.
 
     ``per_units``: the units the figures are given per ("All prices in EUR per kg").
+    ``general``: the title speaks about all the figures ("All prices ..."), so it may also
+    serve a later table without a caption of its own.
     """
 
     units: frozenset[str] = frozenset()
     currencies: frozenset[str] = frozenset()
     basis: bool = False
     per_units: frozenset[str] = frozenset()
+    general: bool = False
 
-    def __or__(self, other: TitleStatement) -> TitleStatement:
-        return TitleStatement(
-            self.units | other.units,
-            self.currencies | other.currencies,
-            self.basis or other.basis,
-            self.per_units | other.per_units,
-        )
+    def states(self) -> bool:
+        """True when it states a unit or a currency."""
+        return bool(self.units or self.currencies)
+
+
+def _caption(chain: Sequence[TitleStatement]) -> TitleStatement:
+    """What a caption of one or more lines states: per field the nearest line that states it.
+
+    "All prices in EUR per kg" above "Valid from 1 March 2024" still gives EUR and kg; "Prices
+    in EUR" above "(per ton)" gives EUR and t. The price basis is not part of it.
+    """
+    unit_line = next((s for s in reversed(chain) if s.units), None)
+    currency_line = next((s for s in reversed(chain) if s.currencies), None)
+    lines = [s for s in (unit_line, currency_line) if s is not None]
+    return TitleStatement(
+        unit_line.units if unit_line else frozenset(),
+        currency_line.currencies if currency_line else frozenset(),
+        per_units=unit_line.per_units if unit_line else frozenset(),
+        general=bool(lines) and all(s.general for s in lines),
+    )
+
+
+def _caption_of(
+    row: bool,
+    chain: Sequence[TitleStatement] | None,
+    inner: bool,
+    table: TitleStatement | None,
+    general: TitleStatement | None,
+) -> TitleStatement:
+    """What the caption above a value states (see :meth:`RowMatcher.extract_blocks`).
+
+    A table row takes its table's caption: a line inside the table (a category row, a running
+    header or footer at a page break) changes it only when it states a unit or currency of its
+    own. A line of prose takes the lines right above it. Without either, an "All prices ..."
+    caption of an earlier table still serves.
+    """
+    own = _caption(chain) if chain is not None else None
+    if row and table is not None and not (inner and own is not None and own.states()):
+        return table
+    if own is not None:
+        return own
+    return general or TitleStatement()
 
 
 def title_statement(text: str) -> TitleStatement:
@@ -326,7 +440,12 @@ def title_statement(text: str) -> TitleStatement:
     Only a line that speaks about prices or amounts ("All prices in EUR per kg"), or that
     holds nothing but units and currencies ("(EUR/ton)"), states anything; a line with a
     figure of its own ("Delivery \u20ac 15 per ton") is about that figure. A unit counts only
-    after ``per`` or ``/`` or in parentheses.
+    after ``per`` or ``/`` or in parentheses. A sentence (a line ending in ``.``, ``?`` or
+    ``!``, the dot of a closing abbreviation such as "ca." or "(approx.)" aside) tells
+    something about what it names, so it states a unit or currency only when it says nothing
+    else ("All prices are given in EUR per kg.", "Prijzen in EUR per kg excl. btw."); "The
+    price of barley per ton rose last year." states only its price basis, if any. A headline
+    without a final dot ("Prices of barley per ton") is no sentence: it still states its unit.
     """
     text = _SLASH_ABBREVIATION.sub(" ", text)
     found = words(text)
@@ -337,15 +456,21 @@ def title_statement(text: str) -> TitleStatement:
     about = _FIGURE_WORDS.search(text) or _PRICE_LIST_WORDS.search(text)
     if not (bare or about) or states_value(text):
         return TitleStatement()
+    basis = any(not _TIME_SPAN_NEXT.match(text, end) for _, end in price_bases(text))
+    if not bare and _is_sentence(text) and not _only_about_figures(text):
+        return TitleStatement(basis=basis)
     if bare:
         currencies = currencies_in(text)
     else:
         currencies = {
             code for m in _TITLE_CURRENCY.finditer(text) for code in currencies_in(m.group())
         }
-    basis = any(not _TIME_SPAN_NEXT.match(text, end) for _, end in price_bases(text))
     return TitleStatement(
-        frozenset(marked_units(text)), frozenset(currencies), basis, frozenset(per_units(text))
+        frozenset(marked_units(text)),
+        frozenset(currencies),
+        basis,
+        frozenset(per_units(text)),
+        general=_ALL_FIGURES.search(text) is not None,
     )
 
 
@@ -462,7 +587,12 @@ def _is_only_basis(text: str) -> bool:
 
 
 def _is_unit_column(label: str) -> bool:
-    """True when a column header says the column holds the unit of the price."""
+    """True when a column header says the column holds the unit of the price.
+
+    "Price per ton" and "Per ton" pass too ("per" is a unit column word): their numbers are
+    prices, not price bases, which :func:`_prices_a_quantity` checks with
+    :data:`_PER_UNIT_LABEL`.
+    """
     found = set(words(label))
     allowed = UNIT_COLUMN_WORDS | UNIT_COLUMN_FILLER | _UNIT_KEYS
     return bool(found & UNIT_COLUMN_WORDS) and found <= allowed
@@ -1124,6 +1254,16 @@ class RowMatcher:
         texts = {cell.text for cell in line if cell.text}
         return texts if len(texts) > 1 else set()
 
+    def _in_body(self, line: Line) -> bool:
+        """A line of a table or list, not its caption.
+
+        A row with values or two texts or more (a header row), or a line of prose with a figure
+        of its own (:func:`~.numbers.states_value`): a year or date in a title is none.
+        """
+        if isinstance(line, str):
+            return self._has_values(line) and states_value(line)
+        return self._has_values(line) or len({cell.text for cell in line if cell.text}) > 1
+
     @staticmethod
     def _title_of(line: Line) -> TitleStatement:
         """What a line of prose, or a one-text row, states as a title."""
@@ -1144,26 +1284,55 @@ class RowMatcher:
 
         ``marks``: the decimal marks the document's amounts show.
         ``positional``: every row holds a cell per column, empty ones included (a spreadsheet),
-        so a row and its header always align.
+        so a row and its header always align. An empty block separates two sheets: no caption
+        reaches across it.
         """
         self._positional = positional
         self._marks = marks
         candidates: list[_Candidate] = []
         # What the lines above say: a title scales every figure below it, a table header
         # also the rows below it that have none of their own (a table continued on a page).
-        title_scaled = header_scaled = header_based = False
-        titles = TitleStatement()
+        title_scaled = header_scaled = header_based = title_based = False
+        # The units and currency of a value come only from its caption (module docstring):
+        # ``chain`` holds the lines since the last body line (None: no caption since the last
+        # block with a body line), ``inner`` says it started below the current table's
+        # header, ``table`` is the caption of that table (None: no table yet), and
+        # ``general`` an "All prices ..." caption that serves later tables without one.
+        chain: list[TitleStatement] | None = None
+        inner = False
+        table: TitleStatement | None = None
+        general: TitleStatement | None = None
         # A note about the amounts scales them wherever it stands, below the table too.
         noted = any(self._is_scale_note_line(line) for block in blocks for line in block)
         for block in blocks:
+            if not block:  # the next sheet
+                chain, table, general = None, None, None
+                continue
             heading_only = not any(self._has_values(line) for line in block)
+            after_body = False  # the line above, in this block, is a body line
             for index, line in enumerate(block):
-                above = title_scaled, header_scaled, header_based, titles
+                above = title_scaled, header_scaled, header_based, title_based
+                captions = (None if chain is None else tuple(chain), inner, table, general)
                 title_scaled = title_scaled or self._is_scale_title(line, heading_only)
                 headings = self._header_texts(line)
                 header_scaled = header_scaled or any(is_scaled(t) for t in headings)
                 header_based = header_based or any(price_bases(t) for t in headings)
-                titles = titles | self._title_of(line)
+                statement = self._title_of(line)
+                title_based = title_based or statement.basis
+                body = self._in_body(line)
+                if not body:
+                    if chain is None or after_body:
+                        chain, inner = [statement], table is not None
+                    else:
+                        chain.append(statement)
+                if headings or (not body and not after_body and self._heads(block, index)):
+                    if chain is not None:
+                        table = _caption(chain)
+                        general = table if table.general else None
+                    else:
+                        table = general or TitleStatement()
+                    inner = False
+                after_body = body
                 if isinstance(line, str):
                     candidate = self._from_prose(block, index, line)
                 elif any(self._is_item_cell(cell) for cell in line):
@@ -1176,11 +1345,25 @@ class RowMatcher:
                     candidate = replace(candidate, scaled=True)
                 if candidate.headerless and above[2]:
                     candidate = replace(candidate, unit_unknown=True)
-                candidate = candidate.under(above[3])
+                stated = _caption_of(not isinstance(line, str), *captions)
+                # A price basis in any title above still leaves the unit unknown.
+                candidate = candidate.under(replace(stated, basis=above[3]))
                 candidates.append(candidate)
                 if len(candidates) > self.max_matches:
                     return Extraction(AMBIGUOUS)
+            if any(self._in_body(line) for line in block):
+                chain = None  # a line below a table or list (a footnote) captions nothing after
         return self._decide(candidates)
+
+    def _heads(self, block: Block, index: int) -> bool:
+        """The one-text row at ``index`` heads a table: a body line follows it in its block.
+
+        A header with one label (" | Price"), or a title row right above a sheet's header.
+        """
+        line = block[index]
+        return (
+            not isinstance(line, str) and index + 1 < len(block) and self._in_body(block[index + 1])
+        )
 
     @staticmethod
     def _decide(candidates: list[_Candidate]) -> Extraction:

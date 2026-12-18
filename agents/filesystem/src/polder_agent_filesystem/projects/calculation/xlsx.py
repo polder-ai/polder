@@ -29,8 +29,9 @@ A visible sheet with more rows or columns than the limits (``parsers`` ``max_row
 ``projects.calculation.max_columns_per_sheet``) is not read in part: the document is
 ``truncated``. A sheet ends at its last cell with content; styled but empty cells do not count.
 
-An empty row ends a block. The :class:`~.rows.RowMatcher` then finds the one value. The outcome
-is plain data (strings), so the parse process can send it back.
+An empty row ends a block, and an empty block separates two sheets (no title of one sheet
+reaches into the next). The :class:`~.rows.RowMatcher` then finds the one value. The outcome is
+plain data (strings), so the parse process can send it back.
 """
 
 from __future__ import annotations
@@ -235,7 +236,8 @@ def workbook_blocks(
 ) -> tuple[list[Block], frozenset[str]]:
     """The blocks of every visible sheet of the workbook at ``path``, and its amounts' marks.
 
-    The marks are those of the amounts in text cells (:func:`~.numbers.amount_marks`).
+    An empty block separates two sheets, so no title of one sheet reaches into the next. The
+    marks are those of the amounts in text cells (:func:`~.numbers.amount_marks`).
 
     Raises:
         _Truncated: a visible sheet is larger than ``max_rows`` or ``max_columns``.
@@ -265,6 +267,8 @@ def workbook_blocks(
     marks = amount_marks(texts)
     blocks: list[Block] = []
     for sheet in sheets:
+        if blocks:
+            blocks.append([])  # the next sheet
         current: Block = []
         for raw_row in sheet:
             row = tuple(_cell(raw) for raw in raw_row)
